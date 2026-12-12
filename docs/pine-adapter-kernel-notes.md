@@ -363,10 +363,11 @@ with no tolerance:
   the next bar's open.
 - *Fee or slippage.* The generic quantum applies at `p ∓ slip`:
   `4 × floor(sig10(deficit) / p / m / step) × step`, falling back to one unit.
-- *calc_on_order_fills.* A call at an extreme of a bar whose script placed
-  `strategy.close_all` recalculates the script there, and the close fills at
-  the bar's next price point (the other extreme, or the close) with the
-  close's slippage.
+- *calc_on_order_fills.* Without the magnifier, each stretch that trades
+  gives one decision at its end. The last stretch has the closing
+  calculation. A call trades from the point where it became due, like
+  other market orders. The script reads the complete bar; the broker
+  sizes and checks a new market entry at the decision quote.
 - *process_orders_on_close.* The close point's call runs beside the bar's own
   `close_all`, which was sized before the call: the `close_all` sells the
   pre-call quantity and so reverses the called units into a short, which the
@@ -422,7 +423,7 @@ The gated code is in `src/source/pine_adapter.cpp`.
 | `pooc_fee_sizing` | POOC_FEE_SIZING | on | the process_orders_on_close fee-grossed sizing unit (§1.2) | `pooc_fee_units` |
 | `long_open_close_checks` | LONG_OPEN | on | the residual call's trigger and schedule (§1.5) | `submit_tv_money_long_margin_call`, `slipped_long_margin_scope` |
 | `negative_free_cash_call` | LONG_OPEN | on | the slipped long's unit on negative free cash | `slipped_long_margin_units` |
-| `coof_next_point_close` | COOF_CLOSE | on | the calc_on_order_fills close at the next point | `close_all_at_next_point` |
+| `coof_next_point_close` | COOF_CLOSE | superseded | a close submitted after fills trades from the reached point | `deliver_confirmed_script` |
 | `close_point_reversal` | CLOSE_POINT | on | the `close_all` sized before the close point's call | `submit_tv_money_long_margin_call`, `fill_pooc_close_exits` |
 
 Comments in the adapter that say "margin rule 1" to "margin rule 5" mean the

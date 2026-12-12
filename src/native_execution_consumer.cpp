@@ -1355,6 +1355,29 @@ NativeDriverPoint margin_close(NativeCoordinate calculation, double close) {
     return point;
 }
 
+// The confirmed driver consumes one stretch at a time. Keep just its
+// latest receipt, by value: a later command can retire the journal page.
+// The host can still install its own state, including while a position
+// owns the outer slot. No receipt survives the stretch.
+struct FillStretches final : NativeHostState {
+    inline static const char tag = 0;
+    FillStretches() : NativeHostState(&tag) {}
+    std::unique_ptr<NativeHostState> host;
+    std::optional<native_order::ExecutionAppliedEvent> last;
+};
+
+template<class Slot>
+auto& position_payload(Slot& state) noexcept {
+    return state && state->kind() == &PositionMarginState::tag
+        ? static_cast<PositionMarginState&>(*state).host : state;
+}
+
+FillStretches* fill_stretches(const std::unique_ptr<NativeHostState>& state) noexcept {
+    auto* payload = position_payload(state).get();
+    return payload && payload->kind() == &FillStretches::tag
+        ? static_cast<FillStretches*>(payload) : nullptr;
+}
+
 // The request origin distinguishes these default names from host orders.
 constexpr char kNativeLiquidationLabel[] = "__kernel_liquidation__";
 constexpr char kNativeLiquidationComment[] = "Margin liquidation";
@@ -2567,6 +2590,10 @@ uint64_t NativeExecutionConsumer::continuation_hash() const noexcept {
         // spec that opted into it. Folding it conditionally keeps a default
         // run's continuation identity byte-identical to the pre-lane tree.
         if (calc_timing_on(*spec)) {
+            if (const auto* stretches = fill_stretches(host_state_)) {
+                f.s("fill-stretches/v1");
+                f.u(stretches->last ? stretches->last->ordinal : 0);
+            }
             f.u(recalc_epoch_);
             f.u(recalc_epoch_count_);
             f.u(recalculations_);
@@ -4827,17 +4854,19 @@ bool NativeExecutionConsumer::kernel_submit_liquidation(
     return true;
 }
 
+void collect_fill_stretches(NativeExecutionConsumer& consumer) {
+    consumer.adopt_host_state(std::make_unique<FillStretches>());
+}
+
 NativeHostState* NativeExecutionConsumer::host_state() const noexcept {
-    if (host_state_ && host_state_->kind() == &PositionMarginState::tag)
-        return static_cast<const PositionMarginState&>(*host_state_).host.get();
-    return host_state_.get();
+    if (auto* stretches = fill_stretches(host_state_)) return stretches->host.get();
+    return position_payload(host_state_).get();
 }
 
 NativeHostState* NativeExecutionConsumer::adopt_host_state(std::unique_ptr<NativeHostState> state) noexcept {
     auto* result = state.get();
-    if (host_state_ && host_state_->kind() == &PositionMarginState::tag)
-        static_cast<PositionMarginState&>(*host_state_).host = std::move(state);
-    else host_state_ = std::move(state);
+    if (auto* stretches = fill_stretches(host_state_)) stretches->host = std::move(state);
+    else position_payload(host_state_) = std::move(state);
     return result;
 }
 
@@ -4869,55 +4898,30 @@ void NativeExecutionConsumer::end_position_margin() noexcept {
     host_state_ = std::move(host);
 }
 
-void NativeExecutionConsumer::include_current_margin_quote() noexcept {
+void NativeExecutionConsumer::withdraw_waiting_margin(BacktestEngine& engine) {
     // A withdrawal relinquishes the pending order's place in the batch.
-    if (has_position_margin()) static_cast<PositionMarginState&>(*host_state_).waiting = {};
+    if (!has_position_margin()) return;
+    static_cast<PositionMarginState&>(*host_state_).waiting = {};
+    if (!margin_liquidation_) return;
+    const auto* point = current_point();
+    withdraw_margin_liquidation(engine, point ? point->decision.coordinate.effective_time_ms
+                                              : engine.current_bar_.timestamp, engine.bar_index_);
 }
 
 void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const NativeDriverPoint& point) {
     if (!has_position_margin() || failed() || in_callback_ || consuming_request_) return;
     const auto& at = point.coordinate;
+    // Only an order sent before this batch is eligible in it. The
+    // opening batch has already taken its market orders in rank order.
+    const bool closing_batch = at.provenance == NativePriceProvenance::Calculation
+        || at.provenance == NativePriceProvenance::AfterCalculationClose;
+    if (closing_batch && static_cast<const PositionMarginState&>(*host_state_).waiting.sent < at.ordinal) {
+        trade_waiting_margin(engine, point);
+        if (failed() || !has_position_margin()) return;
+    }
     const auto& spec = *spec_ptr();
     const double mark = order_action::nearest_tick(point.raw_price, spec.price_tick, 0.0).mark;
     const double fx = margin_check_fx(engine, make_cursor(point, 1.0));
-    const auto trade = [&](PositionMarginState::Call order) {
-        if (order.units == 0.0) return;
-        const double flow = order.units;
-        const double units = std::abs(flow);
-        const auto old_context = callback_context_;
-        const auto old_time = engine.current_bar_.timestamp;
-        try {
-            auto frame = point_frame_view(point);
-            frame.price = mark;
-            enter_point_frame(engine, frame, CallbackPhase::Tick);
-            native_order::RequestHandle target;
-            if (kernel_submit_liquidation(engine, 0.0, units, at.effective_time_ms,
-                    at.interval_index, &target, native_order::RequestOrigin::KernelLiquidation,
-                    nullptr, nullptr, order_action::Transact{flow})) {
-                (void)execute_current(engine, {target, NativeCurrentPriceRule::AsPresented});
-            }
-            finish_callback(engine, at.ordinal);
-        } catch (...) {
-            in_callback_ = false;
-            callback_phase_ = CallbackPhase::None;
-            current_frame_.reset();
-            callback_context_ = old_context;
-            engine.current_bar_.timestamp = old_time;
-            throw;
-        }
-        callback_context_ = old_context;
-        engine.current_bar_.timestamp = old_time;
-    };
-
-    // Only an order sent before this batch is eligible in it. The
-    // opening batch has already taken its market orders in rank order.
-    auto& pending = static_cast<PositionMarginState&>(*host_state_).waiting;
-    const bool closing_batch = at.provenance == NativePriceProvenance::Calculation
-        || at.provenance == NativePriceProvenance::AfterCalculationClose;
-    if (closing_batch && pending.sent < at.ordinal) {
-        trade(std::exchange(pending, {}));
-        if (failed() || !has_position_margin()) return;
-    }
     auto& state = static_cast<PositionMarginState&>(*host_state_);
     const double held = position(engine).signed_units;
     if (held == 0.0) {
@@ -4927,9 +4931,50 @@ void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const 
     const double balance = engine.initial_capital_ + (engine.gross_profit() + engine.gross_loss());
     state.checked_equity = state.equity(spec, engine.pyramid_entries_, held, balance, mark, fx);
     state.check(spec, at.ordinal, held, mark, fx, state.checked_equity);
-    if (closing_batch || (at.path_phase == NativePathPhase::Close && callback_context_.is_terminal_sub_bar))
-        return;
-    trade(std::exchange(state.waiting, {}));
+}
+
+// The waiting order enters the book as one of its market orders. The
+// batch that takes it ranks it by side and age with the others.
+std::optional<native_order::RequestHandle> NativeExecutionConsumer::queue_waiting_margin(
+        BacktestEngine& engine, const NativeCoordinate& at) {
+    if (!has_position_margin() || failed()) return std::nullopt;
+    const double flow = std::exchange(static_cast<PositionMarginState&>(*host_state_).waiting, {}).units;
+    native_order::RequestHandle target;
+    if (flow == 0.0 || !kernel_submit_liquidation(engine, 0.0, std::abs(flow), at.effective_time_ms,
+            at.interval_index, &target, native_order::RequestOrigin::KernelLiquidation,
+            nullptr, nullptr, order_action::Transact{flow})) return std::nullopt;
+    return target;
+}
+
+// The closing calculation's batch, and a driver that knows no next
+// stretch, take the order at the point itself. At the end of the path
+// it still has to wait for the closing calculation.
+void NativeExecutionConsumer::trade_waiting_margin(BacktestEngine& engine, const NativeDriverPoint& point) {
+    if (!has_position_margin() || failed() || in_callback_ || consuming_request_) return;
+    if (static_cast<const PositionMarginState&>(*host_state_).waiting.units == 0.0) return;
+    const auto& at = point.coordinate;
+    if (at.provenance != NativePriceProvenance::Calculation
+        && at.provenance != NativePriceProvenance::AfterCalculationClose
+        && at.path_phase == NativePathPhase::Close && callback_context_.is_terminal_sub_bar) return;
+    const auto old_context = callback_context_;
+    const auto old_time = engine.current_bar_.timestamp;
+    try {
+        auto frame = point_frame_view(point);
+        frame.price = order_action::nearest_tick(point.raw_price, spec_ptr()->price_tick, 0.0).mark;
+        enter_point_frame(engine, frame, CallbackPhase::Tick);
+        if (const auto target = queue_waiting_margin(engine, at))
+            (void)execute_current(engine, {*target, NativeCurrentPriceRule::AsPresented});
+        finish_callback(engine, at.ordinal);
+    } catch (...) {
+        in_callback_ = false;
+        callback_phase_ = CallbackPhase::None;
+        current_frame_.reset();
+        callback_context_ = old_context;
+        engine.current_bar_.timestamp = old_time;
+        throw;
+    }
+    callback_context_ = old_context;
+    engine.current_bar_.timestamp = old_time;
 }
 
 void NativeExecutionConsumer::maintain_margin_at(
@@ -5955,14 +6000,9 @@ void NativeExecutionConsumer::match_discrete(BacktestEngine& engine, const Nativ
     const auto& at = point.coordinate;
     if (has_position_margin() && !failed() && (at.path_phase == NativePathPhase::Open
             || at.provenance == NativePriceProvenance::ObservedPrint)) {
-        auto& pending = static_cast<PositionMarginState&>(*host_state_).waiting;
-        if (pending.units != 0.0 && pending.sent < at.ordinal) {
-            const double flow = std::exchange(pending, {}).units;
-            native_order::RequestHandle target;
-            if (kernel_submit_liquidation(engine, 0.0, std::abs(flow), at.effective_time_ms,
-                    at.interval_index, &target, native_order::RequestOrigin::KernelLiquidation,
-                    nullptr, nullptr, order_action::Transact{flow}))
-                grant_bar_open_liquidation(engine, target, at);
+        if (static_cast<const PositionMarginState&>(*host_state_).waiting.sent < at.ordinal) {
+            if (const auto target = queue_waiting_margin(engine, at))
+                grant_bar_open_liquidation(engine, *target, at);
         }
     }
     if (!match_quiet_point(engine, point, false, point.raw_price))
@@ -8076,10 +8116,9 @@ void NativeExecutionConsumer::match_path(
                         erase_provenance_for(handle);
                         continue;
                     }
-                    if (std::holds_alternative<native_order::MarketReady>(live->trigger_state)
-                        && continuous && !endpoint_market) {
-                        continue;
-                    }
+                    // Driver eligibility already excludes an unpriced
+                    // market on a nonmatching excursion. A matching leg
+                    // begins at its origin unless a destination was named.
                     hit = start;
                     kind = Kind::Fill;
                     break;
@@ -8989,15 +9028,9 @@ std::optional<NativeCurrentRefusal> NativeExecutionConsumer::activate_current_st
 // ---------------------------------------------------------------------------
 // L5 calculation timing
 //
-// The chronology at one point is the established one with exactly one
-// addition. Match and settle, then drain the applied notifications FIFO under
-// the existing re-entrancy guard, delivering on_native_applied for each; a
-// spec that asked for BarCloseAndFills (or above) then drives ONE
-// recalculation at that event's own cursor, bounded by
-// max_recalculations_per_point for the point. A request born in any of these
-// callbacks keeps the existing birth rule: born_on_remaining_path and the
-// drain order are untouched. A recalculation never records a report point —
-// only the script calculation does.
+// Applied notifications are always FIFO. A stretch consumes every
+// receipt before publishing one decision. A host consuming individual
+// executions instead calculates at the receipt's own cursor.
 // ---------------------------------------------------------------------------
 
 void NativeExecutionConsumer::open_point_epoch() noexcept { ++point_epoch_; }
@@ -9199,6 +9232,11 @@ void NativeExecutionConsumer::invoke_applied_callback(
             requests_.history_at(notification.history_index));
         if (applied.ordinal != notification.ordinal)
             throw std::logic_error("native notification identity mismatch");
+        if (auto* stretches = fill_stretches(host_state_)) {
+            const auto phase = notification.point.decision.coordinate.path_phase;
+            if (phase != NativePathPhase::Close && phase != NativePathPhase::None)
+                stretches->last = applied;
+        }
         // The kernel books rows at the end of the engine's rows, so a booking
         // below the final mark means the host removed rows since: the
         // closed-row digest forgets them, and the rows this execution booked
@@ -9278,6 +9316,7 @@ void NativeExecutionConsumer::drain_queued_notifications(BacktestEngine& engine)
         raise_floor(notification.point.decision.coordinate.effective_time_ms);
         invoke_applied_callback(engine, notification);
         if (failed() || !recalculates_on_fills()) continue;
+        if (fill_stretches(host_state_)) continue;
         // The event is delivered whatever the budget says; only the
         // recalculation it would drive is dropped once this point has spent
         // max_recalculations_per_point. Executions the callback drives
@@ -9892,6 +9931,30 @@ void NativeExecutionConsumer::deliver_confirmed_script(BacktestEngine& engine, c
     driver_statistics_.samples_per_sub_bar = 0;
     callback_context_.driver_statistics = driver_statistics_;
     present_session_day(callback_context_, base.open_ms);
+    auto* const stretches = fill_stretches(host_state_);
+    const auto reached = [&](const NativeDriverPoint& point) {
+        raise_floor(point.coordinate.effective_time_ms);
+        if (failed()) return;
+        // A margin call found here is older than what the decision sends.
+        // The last stretch leaves it to the closing calculation.
+        if (point.coordinate.path_phase != NativePathPhase::Close)
+            queue_waiting_margin(engine, point.coordinate);
+        if (failed()) return;
+        if (stretches && stretches->last) {
+            // The last receipt identifies the completed set, never the
+            // decision price. Consume it before entering the host. The
+            // last stretch has the closing calculation instead.
+            const auto cause = std::move(*stretches->last);
+            stretches->last.reset();
+            if (point.coordinate.path_phase != NativePathPhase::Close && claim_recalculation()) {
+                enter_point_frame(engine, point_frame_view(point), CallbackPhase::Applied);
+                invoke_recalculation(engine, bar, NativeCalculationReason::OrderFill, &cause);
+            }
+        }
+        recalculate_at_point(engine, bar, point);
+        // What traded inside the decision was seen there.
+        if (stretches) stretches->last.reset();
+    };
     auto emit_discrete = [&](double price, int64_t time, NativePriceProvenance provenance,
                              NativePathPhase phase, bool matching) {
         NativeDriverPoint point;
@@ -9912,9 +9975,8 @@ void NativeExecutionConsumer::deliver_confirmed_script(BacktestEngine& engine, c
             if (failed()) return;
         }
         match_discrete(engine, point);
-        raise_floor(time);
-        if (provenance != NativePriceProvenance::AfterCalculationClose)
-            recalculate_at_point(engine, bar, point);
+        if (provenance != NativePriceProvenance::AfterCalculationClose) reached(point);
+        else raise_floor(time);
     };
     auto emit_segment = [&](double from, double to, int64_t time, NativePathPhase phase) {
         NativeDriverPoint point;
@@ -9925,15 +9987,15 @@ void NativeExecutionConsumer::deliver_confirmed_script(BacktestEngine& engine, c
         point.coordinate.provenance = NativePriceProvenance::Confirmed;
         point.coordinate.path_phase = phase;
         point.raw_price = to;
-        point.matching = spec && spec->exact_waypoint_execution;
+        point.matching = stretches || (has_position_margin() && margin_liquidation_)
+            || (spec && spec->exact_waypoint_execution);
         point.excursion = true;
         record_driver(point);
         match_segment(engine, point, from);
         // A segment's destination is only reached once the segment has been
         // consumed, so the bar so far never runs ahead of the cursor.
         note_partial_point(base.open_ms, to, 0.0);
-        raise_floor(time);
-        recalculate_at_point(engine, bar, point);
+        reached(point);
     };
     const int64_t open_time = script_.first_source_time_ms != 0
         ? script_.first_source_time_ms
@@ -10263,6 +10325,7 @@ void NativeExecutionConsumer::deliver_intrabar_script(
             if (failed()) return;
             raise_floor(sub.timestamp);
             recalculate_at_point(engine, script_bar, point);
+            trade_waiting_margin(engine, point);
             if (failed()) return;
             sub_last_point = point;
             previous = price;
@@ -10687,7 +10750,8 @@ bool NativeExecutionConsumer::contribute_input(
     // Advancing to input completion first would put a waypoint's birth
     // after later destinations that share its time.
     const bool path_drives_floor = kind == InputContribution::ConfirmedBar
-        && spec && (!spec->intrabar.is_none() || spec->exact_waypoint_execution);
+        && spec && (!spec->intrabar.is_none() || spec->exact_waypoint_execution
+                    || fill_stretches(host_state_));
     if (!path_drives_floor) {
         raise_floor(native_canonical_input_completion(interval));
     }
@@ -12734,6 +12798,7 @@ bool NativeExecutionConsumer::emit_quiet_carried_open(
         if (failed()) return false;
     }
     match_point(engine, point);
+    trade_waiting_margin(engine, point);
     next_tradable_synthesis_cursor_ = interval.open_ms;
     if (failed()) return false;
     if (!contribute_input(engine, quiet, interval, next_interval_index_,
@@ -12942,6 +13007,7 @@ bool NativeExecutionConsumer::deliver_tick(BacktestEngine& engine, const TradeTi
     apply_excursion(engine, tick.price);
     raise_floor(tick.timestamp);
     recalculate_at_point(engine, tick_bar, point);
+    trade_waiting_margin(engine, point);
     if (failed()) {
         processing_input_ = false;
         return false;

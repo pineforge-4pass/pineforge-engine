@@ -364,7 +364,7 @@ public:
                              const native_order::ExecutionAppliedEvent&, std::optional<double> deferred_quote,
                              std::function<double(double, bool)> call_price);
     bool has_position_margin() const noexcept;
-    void include_current_margin_quote() noexcept;
+    void withdraw_waiting_margin(BacktestEngine& engine);
     // Retirement can still refer to the last opened cycle after its final
     // lot closes. The allocator already carries that history across flat.
     static std::int64_t last_opened_cycle(const BacktestEngine& engine) noexcept {
@@ -1553,6 +1553,8 @@ private:
     void match_discrete(BacktestEngine& engine, const NativeDriverPoint& point);
     void match_segment(BacktestEngine& engine, const NativeDriverPoint& dest, double from_price);
     void settle_point_margin(BacktestEngine&, const NativeDriverPoint&);
+    std::optional<native_order::RequestHandle> queue_waiting_margin(BacktestEngine&, const NativeCoordinate&);
+    void trade_waiting_margin(BacktestEngine&, const NativeDriverPoint&);
     void end_position_margin() noexcept;
     // match_path's no-live-request branch, taken in front of the call (the
     // optional-hook and quiet-point changes): a point with nothing live has no trigger, allowance, trail,

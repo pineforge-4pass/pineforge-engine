@@ -7,6 +7,16 @@
 #include <optional>
 #include <variant>
 
+namespace pineforge {
+inline namespace engine_script_run_v20 {
+class NativeExecutionConsumer;
+
+// Subscribe to completed stretches of the confirmed OHLC path. The
+// applied hook still receives every execution at its own cursor.
+void collect_fill_stretches(NativeExecutionConsumer&);
+}
+}
+
 namespace pineforge::order_action {
 
 struct Reduce { double units; };

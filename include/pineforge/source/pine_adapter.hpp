@@ -407,7 +407,7 @@ struct PlacementSnapshot {
     double forced_execution_price = std::numeric_limits<double>::quiet_NaN();
     double forced_waypoint_print = std::numeric_limits<double>::quiet_NaN();
     bool coof_open_stop_next_waypoint = false;
-    // This market entry's place in its cascade if it fills on its birth bar.
+    // Reserved for the existing placement layout and digest.
     std::uint8_t market_cascade_depth = 0;
     double projection_tv_carry_qty = 0.0;
     double projection_default_stop_equity = std::numeric_limits<double>::quiet_NaN();
@@ -2012,11 +2012,6 @@ public:
     bool suppress_grouped_stop_recalc(
         const native_order::ExecutionAppliedEvent&,
         const NativeDecisionContext&) const;
-    // The fill ends a chain of four fills of one historical bar that holds a
-    // strategy.exit fill: no recalculation after it (#1393).
-    bool exit_cascade_full(
-        const native_order::ExecutionAppliedEvent&,
-        const NativeDecisionContext&) const;
     // The event fills a strategy.close / close_all sent with immediately =
     // true, executed by the bar's own calculation.
     bool immediate_calculation_close(
@@ -2452,10 +2447,6 @@ private:
     bool slipped_long_book_scope() const;
     double slipped_long_margin_units(double quote) const;
     bool slipped_long_unit_shortfall(double quote) const;
-    bool close_all_at_next_point(
-        const Bar&, int fired,
-        const std::vector<std::pair<native_order::RequestHandle, PlacementSnapshot>>& closes,
-        const NativeDecisionContext&);
     bool slipped_pooc_opening_money_scope(
         const Bar&, const NativeDecisionContext&) const;
     bool submit_slipped_pooc_opening_money_call(
@@ -2666,7 +2657,9 @@ private:
         const native_order::ExecutionAppliedEvent&);
     void stage_flat_children_before_parent(const SourceId&, std::int32_t,
                                            std::int64_t);
-    bool mixed_market_cascade_full(bool has_close) const;
+    bool sampled_recalculation() const noexcept {
+        return coof_recalc_active_ && bar_magnifier_;
+    }
     bool defer_coof_tail() const noexcept;
     bool coof_fill_at_second_extreme() const noexcept;
     bool source_path_uses_high_first(const Bar&) const noexcept;
@@ -2674,9 +2667,8 @@ private:
     bool coof_fill_at_path_point(double waypoint) const noexcept;
     bool coof_waits_for_next_sub_bar() const noexcept;
     bool coof_current_fill_was_forced_waypoint() const noexcept;
-    enum class OpenBracketFill : std::uint8_t { Other, Reentry, ThroughLimit };
-    OpenBracketFill open_bracket_fill(const native_order::ExecutionAppliedEvent&,
-                                      const NativeDecisionContext&, const PlacementSnapshot&) const;
+    // Reserved zero in the adapter layout and digest.
+    enum class OpenBracketFill : std::uint8_t { Other };
     void aim_coof_order(std::optional<native_order::PathPoint>&,
                         native_order::PathPoint) const noexcept;
     double coof_next_waypoint(int* path_index = nullptr,
@@ -2748,7 +2740,6 @@ private:
     std::uint64_t key_for(const SourceId&, const SourceId& = {}) const noexcept;
     void refresh_pending_view() noexcept;
     OrderBirth capture_order_birth() const;
-    bool opening_market_short_scope(PineOrderFamily) const;
     void initialize_l4c_policy(PlacementSnapshot&, native_order::RequestHandle);
     void update_l4c_priority();
     void update_l4c_lifecycle(const native_order::ExecutionAppliedEvent&,

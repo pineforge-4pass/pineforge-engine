@@ -842,6 +842,10 @@ void source::PineStrategyHost::on_native_run_begin() {
     // "nothing read yet" here marks this host as one that polls, so the
     // kernel keeps every event above the cursor until the adapter has seen it.
     native_acknowledge_events(0);
+    // On a chart path the kernel publishes the completed stretch.
+    // Sampled paths already carry their own execution points.
+    if (scheduler_coof_enabled() && !scheduler_.bar_magnifier_enabled())
+        collect_fill_stretches(detail::run_consumer(*this));
     // The spec facts the per-bar callbacks read, once for the run (the
     // per-pump state cache, pine_host_reads.hpp).
     detail::take_run_facts(detail::run_consumer(*this), adapter_, adapter_.run_counter_);
@@ -1421,11 +1425,8 @@ void source::PineStrategyHost::on_native_applied(
     project_short_seed_report_rows(event);
     if (!other_exit_here) order_global_exit_children(event);
     scheduler_.applied(event);
-    // R6: with calc_on_order_fills the kernel drives this event's
-    // recalculation next, in the same drain iteration and at the same cursor
-    // (NativeCalculationTrigger::BarCloseAndFills). The range-end row stays
-    // after it, exactly where the adapter's own cascade used to put it.
-    // Finish the same range-end mark, then any post-calculation journal tail.
+    // The book and the receipt cursor advance on every execution, even
+    // when several executions belong to the same calculation.
     finish_applied_admission(event, context);
     // The observer seam: once per applied event, after every row this event
     // produced has settled. Empty unless a host overrides it.
@@ -1456,9 +1457,7 @@ void source::PineStrategyHost::on_native_recalculate(
         return;
     }
     if (source_prepare_failed_ || cause == nullptr) return;
-    // A fill Pine does not recalculate on (POOC's terminal close fill, a
-    // grouped-stop sibling, a replayed ordinal) still spends a kernel
-    // recalculation slot; it publishes nothing and books nothing.
+    // The cause is the last receipt. The decision frame carries the quote.
     if (!scheduler_.coof_recalculation_due(*cause, context, *this)) return;
     const std::uint64_t body_caller = request_body_caller(context);
     PineRequestCallerScope caller_scope(*this, body_caller, body_caller);
