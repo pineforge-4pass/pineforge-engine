@@ -9826,21 +9826,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && close_all_pending_script_bar_ == current_point->decision.script_bar_open_ms;
     native_order::RequestHandle preceding_close_all{};
     const bool reverses = current != 0.0 && ((current > 0.0) != is_long) && !close_all_precedes;
-    // Default-sized reversal requests are HostSized already; they can carry a
-    // fill-time close-only shape without changing explicit F7/F8 transaction
-    // intent.  Explicit affordability variants keep their established native
-    // request shape unless a separately-qualified source family lowers them.
-    const bool affordability_reversal_candidate = reverses && !priced
-        && (default_sized
-            ? (config_.default_qty_type == static_cast<int>(QtyType::FIXED)
-               || config_.default_qty_type == static_cast<int>(QtyType::CASH)
-               || (config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
-                   && config_.default_qty_value > 100.0))
-            // A per-call explicit unit quantity still resolves at the terms
-            // boundary when it reverses: the source affordability check may
-            // retain only the closing leg regardless of the configured
-            // default quantity type (ab9714be pine_fills.cpp:5529-5660).
-            : true);
     const bool direction_blocked = (risk_.direction > 0 && !is_long)
         || (risk_.direction < 0 && is_long);
     if (default_sized && reverses && current_point) {
@@ -9906,7 +9891,6 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         && (pure_stop_entry || !default_sized);
     // A reopen or position cap can change how much of a fixed order opens.
     if (default_sized || typed_sized || direction_blocked || full_close_cancel
-        || affordability_reversal_candidate
         || priced_reverse
         || (risk_.max_position_size > 0.0 && finite_positive(normalized_qty))) {
         request.intent = native_order::HostSized{native_order::HostSizedKind::Open,

@@ -9290,6 +9290,10 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
             COMMAND test_reversal_rules_c reversal_rules_c_stop_tiny_deficit_calls_one_at_high)
         add_test(NAME reversal_rules_c_stop_larger_deficit_refuses_fill
             COMMAND test_reversal_rules_c reversal_rules_c_stop_larger_deficit_refuses_fill)
+        add_test(NAME reversal_rules_c_default_turn_exceeds_paid_equity
+            COMMAND test_reversal_rules_c reversal_rules_c_default_turn_exceeds_paid_equity)
+        add_test(NAME reversal_rules_c_explicit_turn_exceeds_marked_equity
+            COMMAND test_reversal_rules_c reversal_rules_c_explicit_turn_exceeds_marked_equity)
     endif()
 endif()
 # --- lane reversal-rules-c end ---

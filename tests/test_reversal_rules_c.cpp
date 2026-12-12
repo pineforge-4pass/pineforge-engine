@@ -240,6 +240,32 @@ Result funded_stop_opens_before_call(std::string_view row) {
     {"turn", asked - called, 2, stop});
 }
 
+Result default_turn_exceeds_paid_equity(std::string_view row) {
+    constexpr double send = 25, next = 21, held = 3, asked = 11, fee = 1;
+    constexpr double capital = asked * send, equity = capital - held * fee;
+    auto config = fixed(capital, fee);
+    config.default_qty_value = asked;
+    // Derived, not measured: the paid fee leaves room only to close, even if the next open is cheaper.
+    static_assert(asked * send > equity && asked * next < equity);
+    return compare(row, config, [](Book& b, int i) {
+        if (i == 0) b.market("held", false, held);
+        if (i == 1) { b.at_signal(); b.market("turn", true); }
+    }, {level(send), level(send), level(next)}, -held,
+    {{"held", "turn", -held, 1, 2, send, next}});
+}
+
+Result explicit_turn_exceeds_marked_equity(std::string_view row) {
+    constexpr double entry = 36, send = 32, next = 26, held = 4, asked = 9, capital = 300;
+    constexpr double equity = capital + held * (send - entry);
+    // Derived, not measured: the held loss leaves only the close at submit; a gap cannot restore the sale.
+    static_assert(asked * send <= capital && asked * send > equity && asked * next < equity);
+    return compare(row, fixed(capital), [](Book& b, int i) {
+        if (i == 0) b.market("held", true, held);
+        if (i == 1) { b.at_signal(); b.market("turn", false, asked); }
+    }, {level(entry), {entry, entry, send, send}, level(next)}, held,
+    {{"held", "turn", held, 1, 2, entry, next}});
+}
+
 // #1234 2026-12-03: an explicit market reversal is too large at submission. Even a
 // cheaper next open that could fund the order fills only its closing leg.
 Result unfunded_market_turn_only_closes(std::string_view row) {
@@ -934,6 +960,8 @@ constexpr Row rows[] = {
     {"reversal_rules_c_covered_short_at_first_extreme", covered_short_at_first_extreme, off},
     {"reversal_rules_c_unfunded_stop_keeps_short", unfunded_stop_keeps_short, unfunded_stop_mark},
     {"reversal_rules_c_funded_stop_opens_before_call", funded_stop_opens_before_call, funded_stop_mark},
+    {"reversal_rules_c_default_turn_exceeds_paid_equity", default_turn_exceeds_paid_equity, off},
+    {"reversal_rules_c_explicit_turn_exceeds_marked_equity", explicit_turn_exceeds_marked_equity, off},
     {"reversal_rules_c_unfunded_market_turn_only_closes", unfunded_market_turn_only_closes, unfunded_market_mark},
     {"reversal_rules_c_funded_market_turn_is_cut_at_open", funded_market_turn_is_cut_at_open, funded_market_mark},
     {"reversal_rules_c_gap_short_by_less_than_one_lot", gap_short_by_less_than_one_lot, small_gap_mark},
