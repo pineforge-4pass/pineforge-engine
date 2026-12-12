@@ -37,11 +37,12 @@ class Book final : public source::PineStrategyHost {
 public:
     using Orders = std::function<void(Book&, int)>;
 
-    Book(double step, source::PineStrategyConfig config, const Orders& orders)
+    Book(double step, source::PineStrategyConfig config, const Orders& orders, int cap = 3,
+         bool at_close = false)
         : orders_(orders) {
         attach_pine_execution_adapter();
-        config.pyramiding = 3;
-        config.process_orders_on_close = false;
+        config.pyramiding = cap;
+        config.process_orders_on_close = at_close;
         configure_pine_strategy(config);
         set_syminfo_mintick(.25);
         set_syminfo_pointvalue(1);
@@ -62,12 +63,14 @@ public:
     }
 
     bool check(const char* name, std::vector<Bar> bars, double at_call, double after_fill,
-               std::initializer_list<Lot> lots, std::initializer_list<Fill> expected) {
+               std::initializer_list<Lot> lots, std::initializer_list<Fill> expected,
+               double within = 0.0) {
+        const auto off = [&](double got, double want) { return !(std::abs(got - want) <= within); };
         int count = 0;
         for (auto& bar : bars) bar.timestamp = ++count * 60'000;
         run(bars.data(), count, "1", "1");
         if (last_run_status() || !last_error().empty() || script_bars_processed() != count
-            || at_call_ != at_call) {
+            || off(at_call_, at_call)) {
             std::fprintf(stderr, "%s NOT COMPARED: status %d/0, error '%s'/'', bars %lld/%d, "
                          "position at call %.17g/%.17g\n", name, last_run_status(),
                          last_error().c_str(), static_cast<long long>(script_bars_processed()),
@@ -86,7 +89,7 @@ public:
         for (const auto& want : expected) {
             const auto& got = fills_[i++];
             if (got.label != want.label || got.bar != want.bar || got.phase != want.phase
-                || got.closed != want.closed || got.opened != want.opened
+                || off(got.closed, want.closed) || off(got.opened, want.opened)
                 || !same(got.price, want.price) || !same(got.passed, want.passed)) {
                 std::fprintf(stderr, "%s FAIL: fill %zu '%s'/'%s', bar %d/%d, phase %d/%d, "
                              "closed %.17g/%.17g, opened %.17g/%.17g, price %.17g/%.17g, "
@@ -100,7 +103,7 @@ public:
         }
         double final_position = 0.0;
         for (const auto& lot : lots) final_position += lot.units;
-        if (after_fill_ != after_fill || live_position_size() != final_position
+        if (off(after_fill_, after_fill) || off(live_position_size(), final_position)
             || pyramid_entries_.size() != lots.size()) {
             std::fprintf(stderr, "%s FAIL: after fill %.17g/%.17g, final %.17g/%.17g, "
                          "lots %zu/%zu; lot details NOT COMPARED\n", name, after_fill_, after_fill,
@@ -109,7 +112,7 @@ public:
         }
         int index = 0;
         for (const auto& lot : lots) {
-            if (open_trade_entry_id(index) != lot.label || open_trade_size(index) != lot.units) {
+            if (open_trade_entry_id(index) != lot.label || off(open_trade_size(index), lot.units)) {
                 std::fprintf(stderr, "%s FAIL: lot %d '%s'/'%s', signed units %.17g/%.17g\n",
                              name, index, open_trade_entry_id(index).c_str(), lot.label,
                              open_trade_size(index), lot.units);
@@ -236,6 +239,38 @@ bool turn(int side) {
         {"turn", 5, Phase::Open, rest, -side * .001},
     });
 }
+
+// A strategy on TradingView (its trade list read on 2026-12-13) holds a
+// short that two margin calls have cut to these units. One calculation
+// closes it and calls a long. The whole rest closes and the long opens at
+// the same open. Here two orders make the cuts. This row, its mirror image
+// and the rows below are derived, not measured. At these sizes the opening
+// less its cuts can end one binary64 place below the units still held.
+bool close_and_next(const char* name, int side, double next, int cap, bool at_close) {
+    source::PineStrategyConfig config;
+    config.initial_capital = 2e9;
+    Book book(.01, config, [=](Book& b, int bar) {
+        if (bar == 0) b.strategy_entry("held", side > 0, omitted, omitted, 8487252.95);
+        if (bar == 1) b.strategy_order("first", side < 0, 3395.08);
+        if (bar == 2) b.strategy_order("second", side < 0, 282812.88);
+        if (bar == 4) {
+            b.strategy_close("held");
+            b.strategy_entry("next", next > 0, omitted, omitted, std::abs(next));
+        }
+    }, cap, at_close);
+    constexpr double rest = 8201044.99;
+    const int wait = at_close ? 0 : 1;
+    const Phase phase = at_close ? Phase::Close : Phase::Open;
+    // The sizes are compared to a tenth of a step, because each side of a
+    // compare may be its own sum.
+    return book.check(name, std::vector<Bar>(7, flat(100)), side * rest, next, {{"next", next}}, {
+        {"held", 0 + wait, phase, 0, side * 8487252.95},
+        {"first", 1 + wait, phase, 3395.08, 0},
+        {"second", 2 + wait, phase, 282812.88, 0},
+        {"__close__held", 4 + wait, phase, rest, 0},
+        {"next", 4 + wait, phase, 0, next},
+    }, .001);
+}
 } // namespace
 
 int main() {
@@ -248,6 +283,12 @@ int main() {
         ok &= margin(side > 0 ? "margin long" : "margin short", side);
         ok &= turn(side);
     }
+    ok &= close_and_next("turn from short", -1, 8391379.83, 1, false);
+    ok &= close_and_next("turn from long", 1, -8391379.83, 1, false);
+    // The close frees the only slot for an entry on the same side.
+    ok &= close_and_next("short again", -1, -1, 1, false);
+    ok &= close_and_next("short again at the close", -1, -1, 1, true);
+    ok &= close_and_next("turn from short at the close", -1, 8391379.83, 1, true);
     ok &= separated_lots();
     ok &= call_at_close();
     return ok ? 0 : 1;
