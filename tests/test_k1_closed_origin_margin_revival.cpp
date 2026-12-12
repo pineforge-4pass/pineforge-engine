@@ -309,7 +309,7 @@ void closed_origin_revival_matches_retained_execution() {
                     // closes S2's remaining 248/7 at 175 on the declared path.
                     CHECK(trade.entry_incarnation != retained.legs[5].origin);
                     CHECK(trade.entry_bar_index == 2);
-                    // Back to main's value (12-12, CORE 22:25): the 36605a8a re-pin had no TradingView reading; without a declared quantity step a call is not rounded.
+                    // Back to main's value: no TradingView reading says otherwise; without a declared quantity step a call is not rounded.
                     CHECK(trade.qty == 248.0 / 7.0);
                     CHECK(trade.exit_price == 175.0);
                     CHECK(trade.exit_bar_index == expected_margin_bar);
@@ -445,7 +445,7 @@ void cycle_revival_matches_retained_execution() {
                 // Retained path at 175: equity 9800 - 40*75 = 6800,
                 // maintenance 7000; the 4x shortfall slice is 4*200/175.
                 CHECK(trade.exit_price == 175.0);
-                // Back to main's value (12-12, CORE 22:25): the 36605a8a re-pin had no TradingView reading; without a declared quantity step a call is not rounded.
+                // Back to main's value: no TradingView reading says otherwise; without a declared quantity step a call is not rounded.
                 CHECK(trade.qty == 32.0 / 7.0);
             } else if (trade.exit_id == "X") {
                 ++through_x;
@@ -464,7 +464,7 @@ void cycle_revival_matches_retained_execution() {
                     CHECK(trade.entry_bar_index == (returning ? 6 : 4));
                     CHECK(trade.exit_bar_index == expected_margin_bar);
                     CHECK(trade.exit_price == 175.0);
-                    // Back to main's value (12-12, CORE 22:25): the 36605a8a re-pin had no TradingView reading; without a declared quantity step a call is not rounded.
+                    // Back to main's value: no TradingView reading says otherwise; without a declared quantity step a call is not rounded.
                     CHECK(trade.qty == 248.0 / 7.0);
                 }
             } else {

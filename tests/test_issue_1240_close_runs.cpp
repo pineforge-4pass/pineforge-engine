@@ -277,7 +277,7 @@ void check_short_path_fills(CloseRunOrders& strategy, const std::vector<PathFill
 }
 
 void test_short_open_fill_keeps_close_run() {
-    // The short mirror had the same separate close after the open on both lanes.
+    // The short mirror had the same separate close after the open in both captures.
     CloseRunOrders strategy(FillSequence::Open, false);
     check_short_path_fills(strategy, {{NativePathPhase::Open, 100}});
     CHECK(strategy.runs == 2);
@@ -294,7 +294,7 @@ void test_short_last_fill_at_second_extreme_keeps_close_run() {
 }
 
 void test_short_limit_entry_on_return_supplies_close_run() {
-    // Both lanes of the short mirror ended the bar on the return entry, as for a long.
+    // Both captures of the short mirror ended the bar on the return entry, as for a long.
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::ReenterOnReturn, false);
     check_short_path_fills(strategy, {{Phase::Open, 100}, {Phase::Low, 88}, {Phase::Close, 94}});
@@ -303,7 +303,7 @@ void test_short_limit_entry_on_return_supplies_close_run() {
 }
 
 void test_short_stop_exit_on_return_supplies_close_run() {
-    // Both lanes of the short mirror ended the bar on the return exit, as for a long.
+    // Both captures of the short mirror ended the bar on the return exit, as for a long.
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::ExitOnReturn, false);
     check_short_path_fills(strategy, {{Phase::Low, 88}, {Phase::Close, 94}});

@@ -275,7 +275,7 @@ void check_path(const Outcome& out, int margin_bar) {
             // The retained engine's 4x shortfall slice is 4*200/175 = 32/7.
             CHECK(trade.entry_id == "S" && trade.entry_bar_index == 5);
             CHECK(trade.exit_bar_index == margin_bar && trade.exit_price == 175.0);
-            // Back to main's value (12-12, CORE 22:25): the 36605a8a re-pin had no TradingView reading; without a declared quantity step a call is not rounded.
+            // Back to main's value: no TradingView reading says otherwise; without a declared quantity step a call is not rounded.
             CHECK(trade.qty == 32.0 / 7.0);
         } else if (trade.exit_id == "X") {
             ++through_x;
@@ -291,7 +291,7 @@ void check_path(const Outcome& out, int margin_bar) {
                 CHECK(trade.entry_id == "S" && trade.entry_bar_index == 5);
                 CHECK(trade.entry_incarnation != out.legs[7].origin);
                 CHECK(trade.exit_bar_index == margin_bar && trade.exit_price == 175.0);
-                // Back to main's value (12-12, CORE 22:25): the 36605a8a re-pin had no TradingView reading; without a declared quantity step a call is not rounded.
+                // Back to main's value: no TradingView reading says otherwise; without a declared quantity step a call is not rounded.
                 CHECK(trade.qty == 248.0 / 7.0);
             }
         } else {
