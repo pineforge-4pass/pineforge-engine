@@ -1,5 +1,6 @@
 if(PINEFORGE_BUILD_SOURCE_LAYER)
-    list(APPEND TEST_SOURCES test_order_machine_programs)
+    list(APPEND TEST_SOURCES test_order_machine_programs test_stop_entry_same_bar)
     pineforge_add_unit_test(test_order_machine_programs)
     add_test(NAME test_one_order_per_id COMMAND test_order_machine_programs --one-order)
+    pineforge_add_unit_test(test_stop_entry_same_bar)
 endif()

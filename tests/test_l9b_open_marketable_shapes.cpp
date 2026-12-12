@@ -1,6 +1,5 @@
-// R4-D L9b P0-B: two opposite stop entries, including both-marketable-at-open
-// and the |h-o|=|o-l| path tie. Literals are the ab9714be output of
-// EV/tasks/r4-d/fable-delta3-probes/ord/probe2.cpp (base2.txt).
+// These synthetic bars used to pin the retired engine's output.
+// Two opposite stops can meet at one print or on different legs of a bar.
 #include "l4a_native_route_guard.hpp"
 
 #include <pineforge/engine.hpp>
@@ -72,6 +71,7 @@ public:
 struct Expectation {
     const char* entry;
     const char* exit;
+    double entry_price;
     double exit_price;
 };
 
@@ -91,6 +91,7 @@ void expect(int variant, int shape, Expectation row) {
     CHECK(t.entry_id == row.entry);
     CHECK(t.exit_id == row.exit);
     CHECK(near(t.qty, 1.0));
+    CHECK(near(t.entry_price, row.entry_price));
     CHECK(near(t.exit_price, row.exit_price));
     CHECK(t.exit_comment.empty());
 }
@@ -129,7 +130,6 @@ public:
 void expect_pooc(const char* tag, int variant, int pyr, double pos,
                  const char* entry, const char* exit, double exit_price) {
     PoocShapeHost host(variant, pyr);
-    // ab9714be l9b probe.cpp bars (P0-N3 POOC rows)
     std::vector<Bar> bars = {
         mk(1000, 4, 4, 4, 4), mk(2000, 4, 6, 2, 4), mk(3000, 4, 4.2, 3.8, 4),
         mk(4000, 4, 4.2, 0.5, 4), mk(5000, 4, 4, 4, 4)};
@@ -143,6 +143,7 @@ void expect_pooc(const char* tag, int variant, int pyr, double pos,
     CHECK(t.entry_id == entry);
     CHECK(t.exit_id == exit);
     CHECK(near(t.qty, 1.0));
+    CHECK(near(t.entry_price, 4.0));
     CHECK(near(t.exit_price, exit_price));
     CHECK(t.exit_comment.empty());
 }
@@ -150,31 +151,24 @@ void expect_pooc(const char* tag, int variant, int pyr, double pos,
 } // namespace
 
 int main() {
-    // ab9714be probe2_base / base2.txt
-    expect(0, 0, {"Short", "Long", 5.0});
-    expect(0, 1, {"Short", "Long", 5.0});
-    expect(0, 2, {"Long", "Short", 3.0});
-    expect(1, 0, {"Short", "Long", 5.0});
-    expect(1, 1, {"Short", "Long", 5.0});
-    expect(1, 2, {"Long", "Short", 3.0});
-    expect(2, 0, {"Short", "Long", 4.5});
-    expect(2, 1, {"Short", "Long", 4.5});
-    expect(2, 2, {"Short", "Long", 4.5});
-    expect(3, 0, {"Short", "Long", 4.5});
-    expect(3, 1, {"Short", "Long", 4.5});
-    expect(3, 2, {"Short", "Long", 4.5});
-    expect(4, 0, {"Long", "Short", 4.0});
-    expect(4, 1, {"Long", "Short", 4.0});
-    expect(4, 2, {"Long", "Short", 4.0});
-    expect(5, 0, {"Long", "Short", 4.0});
-    expect(5, 1, {"Long", "Short", 4.0});
-    expect(5, 2, {"Long", "Short", 4.0});
-    // ab9714be l9b/base.txt POOC rows (P0-N3)
+    // Derived from the rule; no TradingView recording.
+    // Shapes 0 (tie) and 1 reach the low first. Shape 2 reaches the high first.
+    for (int variant : {0, 1}) {
+        expect(variant, 0, {"Short", "Long", 3.0, 5.0});
+        expect(variant, 1, {"Short", "Long", 3.0, 5.0});
+        expect(variant, 2, {"Long", "Short", 5.0, 3.0});
+    }
+    for (int shape : {0, 1, 2}) {
+        // Only the sell is through at 4; the buy needs the rise to 4.5.
+        for (int variant : {2, 3}) expect(variant, shape, {"Short", "Long", 4.0, 4.5});
+        // Both are through at 4, including when the sell was called first.
+        for (int variant : {4, 5}) expect(variant, shape, {"Long", "Short", 4.0, 4.0});
+    }
+    // At the calling close the buy and the first sell both trade at 4.
     expect_pooc("S1,A,S2@1(untouched) pyr1 pooc", 0, 1, -1.0, "A", "S1", 4.0);
     expect_pooc("S1,A,S2@1(untouched) pyr3 pooc", 0, 3, -1.0, "A", "S1", 4.0);
-    expect_pooc("P0-B v5 pyr1 pooc", 1, 1, 0.0, "Long", "Short", 4.0);
-    expect_pooc("P0-B v5 pyr3 pooc", 1, 3, 0.0, "Long", "Short", 4.0);
-    // Derived, not measured: the close reaches A and S1 at 4, buy first.
+    expect_pooc("Short,Long pyr1 pooc", 1, 1, 0.0, "Long", "Short", 4.0);
+    expect_pooc("Short,Long pyr3 pooc", 1, 3, 0.0, "Long", "Short", 4.0);
     // S2 opens the short when the next bar reaches 2.5.
     expect_pooc("S1,A,S2@2.5(touched) pyr1 pooc", 2, 1, -1.0, "A", "S1", 4.0);
     expect_pooc("S1,A,S2@2.5(touched) pyr3 pooc", 2, 3, -1.0, "A", "S1", 4.0);

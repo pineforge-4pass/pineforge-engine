@@ -37,12 +37,13 @@ class PineInputDomainGates(unittest.TestCase):
         pinned = {pin['line'] for pin in PINS}
         self.assertTrue({14178, 15016, 18762, 21206}.issubset(pinned))
 
-    def test_sibling_touch_uses_the_modeled_input_domain(self):
+    def test_precommit_does_not_look_ahead_to_sibling_touches(self):
         source = (ROOT / 'src/source/pine_adapter.cpp').read_text()
-        self.assertTrue('            && leftover_flat_stop\n'
-                      '            && policy_script_bar_valid_\n'
-                      '            && !config_.calc_on_order_fills\n'
-                      '            && modeled_input()) {' in source)
+        # The matcher has reached this order. A later extreme of a modeled
+        # bar cannot decide its turn, just as on a stream of observed prices.
+        verdict = source.split('PineExecutionAdapter::precommit_verdict(', 1)[1].split('\n}', 1)[0]
+        self.assertNotIn('policy_script_bar_.high', verdict)
+        self.assertNotIn('policy_script_bar_.low', verdict)
 
     def test_pairless_callback_keys_on_the_open_hook_epoch(self):
         source = (ROOT / 'src/source/pine_adapter.cpp').read_text()

@@ -386,8 +386,8 @@ std::vector<Scenario> fixtures() {
             }
         }));
 
-    // Flat opposite stop entries resting for many bars; a gap then makes
-    // both marketable at the open (the deferred sell and its re-arm).
+    // Opposite stops rest until a gap reaches the buy at the open and
+    // the falling leg reaches the sell.
     {
         Setup setup{base_config()};
         setup.config.pyramiding = 2;
@@ -402,10 +402,8 @@ std::vector<Scenario> fixtures() {
             }));
     }
 
-    // Flat stop entries placed on the wrong side of the price -- a sell stop
-    // above, a buy stop below, the sell first -- so both are marketable at
-    // the next open: the sell is deferred behind the buy and admitted after
-    // the bar's path.
+    // Both stops are through at the next open. The buy trades first
+    // even though the sell was called first.
     {
         Setup setup{base_config()};
         setup.config.pyramiding = 2;
@@ -423,12 +421,8 @@ std::vector<Scenario> fixtures() {
             }));
     }
 
-    // A market entry and its stop, then a buy stop above, on one bar: the
-    // next bar opens A, stops it out on the way down and reaches B on the
-    // way up, from flat after an opening of the same bar -- one opening from
-    // flat per bar, so B is refused there and re-armed at the close (the
-    // throttled reopen; lane W3B-ENG-GRID: the random runs no longer reach
-    // it).
+    // A takes the only slot at its call. Stopping A out before the bar
+    // reaches B's level cannot revive the refused call. Keep the witness key.
     out.push_back(scenario("ThrottledStopEntry", Setup{base_config()},
         with(wave(40), {mk(11, 101, 104, 98, 103)}),
         [](QuietHost& h, int i, const Bar&) {
@@ -1112,12 +1106,12 @@ namespace quiet = pineforge::source::detail;
 
 const char* const kHookNames[] = {
     "ReceiptRead", "DelayedRelease", "L4cPriority", "OpenMarketAdmission",
-    "OpenMarketableSells", "GappedBracketReaccept", "DualEntryPath", "CoofTail",
+    "GappedBracketReaccept", "DualEntryPath", "CoofTail",
     "CoofDeclinedReversal", "DueCapClose", "SlippedPoocMoney", "TvMoneyLongMargin",
     "TvMoneyTrailMargin", "OpenMarginCheckpoints", "DeclinedReversalAtOpen",
     "IntradayLossClose", "IntradayLossPath",
     "BracketLegs", "PendingCloses", "PendingEntries", "RelativeExits", "PoocLimitEntryFills",
-    "PoocExitFills", "DeferredSellAdmission", "ThrottledReopens", "TerminalExplicitMarket",
+    "PoocExitFills", "TerminalExplicitMarket",
     "CloseMarginCheckpoints",
 };
 static_assert(sizeof kHookNames / sizeof kHookNames[0] == quiet::kQuietHookCount,

@@ -118,6 +118,13 @@
 {"2", "open", "-", "entry:A:sell:3:stpfar entry:D:sell:2:limfar", "order:B:buy:1:lim3 close:B:1:line2 entry:C:buy:2:lim3 order:C:buy:1:stp3 entry:A:sell:2:mkt order:A:sell:1 entry:D:sell:2:stp3 entry:B:buy:2:stp3", "4>6:1 8>Z:5"},
 {"3", "close", "C+4 B+1 B+2", "entry:D:sell:3:stpfar", "cancel:A order:C:buy:3:stpfar cancel_all entry:C:buy:3:stpfar entry:D:sell:2:mkt order:B:buy:2:stp3 cancel:B close:C:half:line8", "5>Z:2 8>Z:2 S1>5:4 S2>5:1 S3>5:2"},
 {"3", "close", "B+3", "order:A:sell:3:limfar", "order:B:buy:0 entry:C:buy:0:mkt order:C:buy:2:lim3 close:B:1:line4 order:D:sell:0 order:A:sell:0 order:A:sell:0:lim3 entry:D:sell:3:mkt", "8>3:2 8>Z:1 S1>4:1 S1>8:2"},
+// A sell stop takes its turn after the buys and the market sells.
+{"2", "open", "-", "-", "entry:D:sell:1:stp5 entry:C:buy:3:stp3", "2>1:1 2>Z:2"},
+{"2", "open", "-", "entry:C:buy:1:limfar", "entry:A:sell:2:stp3 entry:B:buy:2:stp4", "2>1:2"},
+{"2", "open", "-", "-", "entry:A:sell:2:stp3 cancel:C entry:B:buy:2:mkt entry:B:buy:1:stp3 entry:D:sell:2:stp3", "1>Z:1 4>1:1 5>Z:4"},
+{"3", "open", "-", "-", "entry:A:buy:3:mkt entry:B:sell:3:stp5 order:P:sell:3 close:B:all:line4", "1>3:3 2>Z:6"},
+{"1", "open", "B-3", "entry:D:buy:2:limfar", "entry:D:buy:1:mkt entry:B:sell:2:stp4 entry:A:buy:3:mkt order:C:sell:1 entry:C:sell:1:mkt", "1>5:1 2>Z:3 S1>1:3"},
+{"2", "open", "B-1", "-", "entry:A:buy:2:mkt entry:D:buy:1:stp3 entry:B:sell:1:mkt entry:C:sell:1:stp3 entry:C:sell:2:stp3", "1>3:2 2>3:1 5>Z:2 S1>1:1"},
 // Sizes that are no whole number of steps, recorded with the step of this test. A size is cut down
 // to whole steps. Cut to nothing, an entry or an order isn't sent; but an entry on the other side of
 // a position still closes all of it, and a close takes the whole lot.
