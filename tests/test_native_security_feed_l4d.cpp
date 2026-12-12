@@ -1044,7 +1044,7 @@ struct ExchangeDayForm {
     int requested;     // requested timeframe, minutes
     int early_close;   // minute of day the middle session-day stops at
     const char* type;  // syminfo.type
-    bool exchange;     // whether that class's session template knows early closes
+    bool exchange;     // expected delivery at the last accepted input of a short day
     bool gaps;
 };
 
@@ -1156,20 +1156,19 @@ void test_native_fixed_period_exchange_early_close() {
         // interval runs to 13:30, past the period's nominal end, so the
         // period completes on it without the early-close law.
         check_exchange_day_tape({60, 60, 0, 75, 13 * 60, "stock", true, gaps});
-        // The law is the instrument class's, not one spelling of it.
         check_exchange_day_tape({30, 30, 0, 75, 13 * 60, "futures", true, gaps});
     }
 }
 
-// The gate: an OTC quote stream has no holiday template, so its period keeps
-// its nominal end and is revealed only by the next accepted input.
+// The same undated short session ends on its last accepted input for each type.
 void test_native_fixed_period_early_close_gate() {
+    // derived from the rule (TradingView readings W2 + W3, 2026-12-11); the old value had no TradingView reading
     for (const char* type : {"crypto", "forex", "cfd"}) {
         for (int early_close : {13 * 60, 12 * 60 + 30}) {
             for (bool gaps : {false, true}) {
-                check_exchange_day_tape({30, 30, 0, 75, early_close, type, false, gaps});
-                check_exchange_day_tape({30, 5, 0, 75, early_close, type, false, gaps});
-                check_exchange_day_tape({30, 30, 5, 75, early_close, type, false, gaps});
+                check_exchange_day_tape({30, 30, 0, 75, early_close, type, true, gaps});
+                check_exchange_day_tape({30, 5, 0, 75, early_close, type, true, gaps});
+                check_exchange_day_tape({30, 30, 5, 75, early_close, type, true, gaps});
             }
         }
     }

@@ -2212,7 +2212,9 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1749 -> 1746, because U1983, U1984 and U2067 are removed.
         # derived from the allocation inventory: 1746 -> 1747. The magnifier's input_tf_
         # assignment (U2105) adds one reviewed group. It remains OPEN.
-        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1 + 3 + 7 - 3 + 2 + 2 + 4 + 1 + 9 + 7 - 6 + 2 + 1 - 3 + 1
+        # expectation corrected: 1747 -> 1746, because removing the early-close
+        # accessor also removes its local string from the inventory.
+        expected_open = 1356 + 76 + 184 + 2 - 6 + 4 + 2 + 8 - 1 + 4 + 4 + 3 + 1 + 1 + 1 + 2 + 3 + 2 + 1 + 6 + 1 + 2 + 2 + 13 - 1 + 2 + 2 + 1 + 16 + 1 + 10 + 4 + 3 + 19 + 5 + 2 + 10 - 5 - 23 + 1 + 1 + 1 + 3 + 7 - 3 + 2 + 2 + 4 + 1 + 9 + 7 - 6 + 2 + 1 - 3 + 1 - 1
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])

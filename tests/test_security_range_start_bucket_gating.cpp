@@ -888,7 +888,8 @@ static void test_month_history_at_session_open() {
     const auto bar = [](int64_t at, double price) {
         return Bar{price, price, price, price, 15, at};
     };
-    // The last June input ends before the scheduled close. July's first input completes June.
+    // No dated close is supplied, so June closes at the session's 17:00. The last
+    // June print ends before it, and July's first input completes June.
     const auto reopen = utc_ms(2025, 6, 30, 22);
     const std::vector<Bar> chart{
         bar(utc_ms(2025, 4, 1), 10),      bar(utc_ms(2025, 4, 30, 20, 30), 11),
@@ -927,6 +928,8 @@ static void test_month_history_at_session_open() {
         // The split run's one-minute feed starts with the chart. Without evidence of
         // an earlier trade in that month, the split run keeps its first close of 11.
         const bool history_matches = split ? at_open.previous_two == 11 : is_na(at_open.previous_two);
+        // The last June bar still reads May's close; the reopen completes June.
+        // derived from the rule; the old value had no TradingView reading
         if (h.reads[5].close != 21 || at_open.close != 31 || at_open.previous != 21
             || !history_matches) {
             ++failures;
