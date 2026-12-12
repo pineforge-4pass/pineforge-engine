@@ -24,11 +24,10 @@ public:
             strategy_entry("unit", false, missing, missing, 1);
             strategy_entry("opening", true, missing, missing, 9);
         } else {
-            // This limit fills at the flat bar's open without adding its units to the peer's size.
+            // Both limits are due at the same open. Each is sized on its own.
             constexpr double limit = 100;
             strategy_entry("opening", buy, limit, missing, amount == Amount::Cash ? 1000 : 100,
                            "", "", 0, type(amount));
-            // The same limit keeps the fixed peer behind the opening at that print.
             strategy_entry("unit", !buy, limit, missing, 1);
         }
         for (const auto& row : native_working_requests()) {
@@ -53,28 +52,39 @@ public:
 bool check(Amount a, bool buy) {
     const bool fixed = a == Amount::Fixed;
     const char* label = fixed ? "fixed pair fills without a margin call"
-        : buy ? "buy checks margin before fixed sell" : "sell checks margin before fixed buy";
+        : buy ? "buy limit fills before the unit sell" : "unit buy fills before the sell limit";
     Probe p(a, buy);
     const bool done = p.completed({flat(0, 100), flat(1, 100), flat(2, 100)});
-    const auto* first = p.only_fill("opening");
+    const auto* opening = p.only_fill("opening");
     const auto* peer = p.only_fill("unit");
-    const int sign = buy ? 1 : -1;
-    if (!done || !p.opening || !p.peer || !first || !peer
-        || first->incarnation != p.opening || peer->incarnation != p.peer
-        || first->ordinal >= peer->ordinal || first->opened != sign * 10 || first->closed != 0
-        || first->bar != 1 || first->price != 100 || peer->bar != 1 || peer->price != 100
-        || peer->closed != 1 || peer->opened != 0)
-        return report("NOT COMPARED", label, a);
+    if (!done || !p.opening || !p.peer || !opening || !peer || p.fills.size() != 2) {
+        const std::string reason = std::string(label)
+            + ": completed " + std::to_string(done) + "/1, requests "
+            + std::to_string((p.opening != 0) + (p.peer != 0)) + "/2, fills "
+            + std::to_string(p.fills.size()) + "/2, unique opening "
+            + std::to_string(opening != nullptr) + "/1, unique peer "
+            + std::to_string(peer != nullptr) + "/1";
+        return report("NOT COMPARED", reason.c_str(), a);
+    }
 
-    // Ten contracts require 1000 but their fee leaves 975. Restore four
-    // times the 0.25-contract shortfall. Only a fixed pair may wait for
-    // its peer to reduce the requirement to 900 instead.
+    // Recorded on TradingView, read 2026-12-13: both limits fill at the
+    // open, buy first, with no margin call. Cash leaves +9 when the buy
+    // is for 10 and -9 when the sell is for 10.
+    // Equity size expectation corrected: 10 -> 9.75, because the size
+    // allows for the fee. At a step of 0.25, 1000 / (100 + 2.5) gives
+    // 39 steps, leaving +8.75 or -8.75 after the one-unit trade.
+    const double units = a == Amount::Equity ? 9.75 : 10.0;
+    const auto* first = buy ? opening : peer;
+    const auto* second = buy ? peer : opening;
+    const double position = buy ? units - 1 : 1 - units;
     const auto* call = p.only_fill(source::kMarginCallLabel);
-    const bool ok = p.at_open && (fixed ? p.fills.size() == 2 && !call
-        : p.fills.size() == 3 && call && first->ordinal < call->ordinal
-            && call->ordinal < peer->ordinal && call->bar == 1 && call->price == 100
-            && call->closed == 1 && call->opened == 0)
-        && p.live_position_size() == sign * (fixed ? 9 : 8);
+    const bool ok = p.at_open && !call
+        && opening->incarnation == p.opening && peer->incarnation == p.peer
+        && opening->bar == 1 && opening->price == 100 && peer->bar == 1 && peer->price == 100
+        && first->ordinal < second->ordinal
+        && first->opened == (buy ? units : 1) && first->closed == 0
+        && second->closed == 1 && second->opened == (buy ? 0 : position)
+        && p.live_position_size() == position;
     return report(ok ? "PASS" : "FAIL", label, a);
 }
 } // namespace

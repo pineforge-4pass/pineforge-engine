@@ -323,14 +323,12 @@ void test_case_200pct_reversal_declined_at_fill_closes_only() {
         flat_bar(6000, 102.00),
     };
     eng.run(bars.data(), (int)bars.size());
-    CHECK(eng.position_side_ == PositionSide::FLAT);
-    CHECK(eng.trade_count() == 1);
-    if (eng.trade_count() == 1) {
-        CHECK(eng.get_trade(0).is_long);
-        CHECK(eng.get_trade(0).exit_id == "S");
-        CHECK_NEAR(eng.get_trade(0).qty, 50.0, 1e-9);
-        CHECK_NEAR(eng.get_trade(0).exit_price, 102.00, 1e-9);
-    }
+    // Recorded on TradingView 2026-12-12.
+    // Reversal expectation corrected: flat, one trade -> long 50, no trades,
+    // because 102 exceeds the budget of 100 at the fill. Neither leg fills.
+    CHECK(eng.position_side_ == PositionSide::LONG);
+    CHECK_NEAR(eng.position_size(), 50.0, 1e-9);
+    CHECK(eng.trade_count() == 0);
     CHECK(eng.trades_with_entry_id("S") == 0);
 }
 

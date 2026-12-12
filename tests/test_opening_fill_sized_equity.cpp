@@ -165,36 +165,29 @@ void check_long_close(const Trade& trade, double fill, double held) {
 
 void flat_opening_over_sized_equity() {
     for (bool is_long : {true, false}) {
-        // F1 long expectation corrected: 0 units, 0 rows -> 989 units, 2 rows, because
-        // the 39.50 excess is under one lot at 101.05. All 990 fill and one is called.
+        // Recorded on TradingView 2026-12-12. The open of 101.05 exceeds
+        // the price limit of 100000 / 990. The whole order is refused,
+        // with no one-unit allowance.
+        // Long expectation corrected: 989 units, 2 rows -> 0 units, 0 rows,
+        // because 990 x 101.05 exceeds 100000.
         FlatOpening book(is_long);
         book.feed(flat_bars(101.05));
-        const double held = is_long ? 989.0 : 0.0;
-        CHECK(book.position_at(1) == held);
-        CHECK(book.position_at(2) == held);
-        CHECK(book.trade_count() == (is_long ? 2 : 0));
-        if (!is_long || book.trade_count() != 2) continue;
-        const Trade called = book.get_trade(0);
-        CHECK(called.is_long && called.entry_id == "Entry" && called.qty == 1.0);
-        CHECK(called.entry_time == at(1) && near(called.entry_price, 101.05));
-        CHECK(called.exit_time == at(1) && near(called.exit_price, 101.05));
-        CHECK(called.exit_comment == "Margin call");
-        check_long_close(book.get_trade(1), 101.05, held);
+        CHECK(book.position_at(1) == 0.0);
+        CHECK(book.position_at(2) == 0.0);
+        CHECK(book.trade_count() == 0);
     }
 }
 
 void flat_opening_over_sized_equity_at_point_value() {
     for (bool is_long : {true, false}) {
-        // F2 long expectation corrected: 0 units, 0 rows -> 19 units, 1 row, because
-        // the 700 excess fits the 5300 allowance. The fill check at this point value
-        // does not call a flat long sized at 99 percent.
+        // Recorded on TradingView (2026-12-12) at a point value of 50.
+        // Long expectation corrected: 19 units, 1 row -> 0 units, 0 rows,
+        // because 19 x 106 x 50 exceeds 100000. The whole opening is refused.
         FlatOpening book(is_long, 50.0);
         book.feed(flat_bars(106.0));
-        const double held = is_long ? 19.0 : 0.0;
-        CHECK(book.position_at(1) == held);
-        CHECK(book.position_at(2) == held);
-        CHECK(book.trade_count() == (is_long ? 1 : 0));
-        if (is_long && book.trade_count() == 1) check_long_close(book.get_trade(0), 106.0, held);
+        CHECK(book.position_at(1) == 0.0);
+        CHECK(book.position_at(2) == 0.0);
+        CHECK(book.trade_count() == 0);
     }
 }
 

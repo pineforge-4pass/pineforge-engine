@@ -507,8 +507,12 @@ static void test_MM_tight_gross_110pct_rejects_later_leg_both_directions() {
     tsf.run(bars, 3);
     tlf.run(bars, 3);
 
-    CHECK(tsf.queued_after_signal == 2);
-    CHECK(tsf.both_own_orders_queued);
+    // Derived from the price check at the call, not measured on TradingView.
+    // Queue and pair expectation corrected: 2, true -> 1, false, because
+    // the later buy needs 5.5 + 5.5 units. With 1000 / 11 below the
+    // price of 100, only the sell waits.
+    CHECK(tsf.queued_after_signal == 1);
+    CHECK(!tsf.both_own_orders_queued);
     CHECK(near(tsf.position_after_finalization, -5.5));
     CHECK(tsf.trade_count() == 1);
     if (tsf.trade_count() == 1) {
@@ -517,8 +521,12 @@ static void test_MM_tight_gross_110pct_rejects_later_leg_both_directions() {
         CHECK(t.entry_id == "TSF-E1-S");
         CHECK(near(t.qty, 5.5));
     }
-    CHECK(tlf.queued_after_signal == 2);
-    CHECK(tlf.both_own_orders_queued);
+    // Derived from the price check at the call, not measured on TradingView.
+    // Queue and pair expectation corrected: 2, true -> 1, false, because
+    // the later sell needs 5.5 + 5.5 units. With 1000 / 11 below the
+    // price of 100, only the buy waits.
+    CHECK(tlf.queued_after_signal == 1);
+    CHECK(!tlf.both_own_orders_queued);
     CHECK(near(tlf.position_after_finalization, 5.5));
     CHECK(tlf.trade_count() == 1);
     if (tlf.trade_count() == 1) {

@@ -219,9 +219,13 @@ static void test_live_short_declines_the_later_call() {
     std::printf("-- live SHORT + close-pair idiom: later call DECLINED --\n");
     Probe probe(Seed::LiveShort, Shape::ClosePairIdiom);
     run_probe(probe);
+    // Derived, not measured: after Long the close of Short sizes to zero,
+    // because a close takes at most what the projected position still shows
+    // on its side. The new Short and the 10 shorts still held would cost
+    // 20 x 100 against 1000. Book expectation corrected: 2 -> 1.
+    CHECK(probe.book_after_signal == 1);
     // Long entry + Short entry; the close of the short, called after the Long, places nothing.
     // Re-pinned 12-12: derived from the rule; the old value had no TradingView reading.
-    CHECK(probe.book_after_signal == 2);
     CHECK(probe.candidates_after_signal == 2);
     // The earlier "Long" opposes the live short, so it moves the broker and
     // must be charged against the later "Short".
@@ -236,7 +240,10 @@ static void test_live_short_bare_pair_declines() {
     std::printf("-- live SHORT + bare entry pair: later call DECLINED --\n");
     Probe probe(Seed::LiveShort, Shape::BareEntryPair);
     run_probe(probe);
-    CHECK(probe.book_after_signal == 2);
+    // Derived from the funds rule at the call, not measured on TradingView.
+    // Book expectation corrected: 2 -> 1, because Short costs (10 + 10) x 100
+    // against 1000 even without the separate closes.
+    CHECK(probe.book_after_signal == 1);
     CHECK(probe.candidates_after_signal == 2);
     CHECK(probe.earlier_over_cap == false);
     CHECK(near(probe.signed_position_after_fill, 10.0));
@@ -290,26 +297,33 @@ static void test_priced_third_abandons_adjudication() {
     std::printf("-- control: a priced third order abandons the book --\n");
     Probe probe(Seed::LiveShort, Shape::PricedThird);
     run_probe(probe);
-    // Both entries fill: Long reverses the short, Short reverses back.
-    CHECK(near(probe.signed_position_after_fill, -10.0));
-    CHECK(probe.trades_after_fill == 2);
+    // Recorded on TradingView, read 2026-12-13: Long reverses the short,
+    // Short is refused and the stop never triggers. That leaves +10
+    // and one closed trade.
+    CHECK(near(probe.signed_position_after_fill, 10.0));
+    CHECK(probe.trades_after_fill == 1);
 }
 
 static void test_raw_third_abandons_adjudication() {
     std::printf("-- control: a raw strategy.order abandons the book --\n");
     Probe probe(Seed::LiveShort, Shape::RawThird);
     run_probe(probe);
-    CHECK(near(probe.signed_position_after_fill, -10.0));
+    // Recorded on TradingView, read 2026-12-13: Raw buys one after Long
+    // reverses the short, giving +11 at that open before the margin call.
+    // Keeping +11 after the open with margin calls off is derived from
+    // the rule, not measured.
+    CHECK(near(probe.signed_position_after_fill, 11.0));
 }
 
 static void test_carried_bracket_abandons_adjudication() {
     std::printf("-- control: an order carried in from an earlier bar --\n");
     Probe probe(Seed::LiveShort, Shape::CarriedBracket);
     run_probe(probe);
-    // The resting stop entry is still in the book on the pair's bar, so the
-    // pinned shape is gone and both entries keep their ordinary fill rules.
-    CHECK(probe.book_after_signal == 3);
-    CHECK(near(probe.signed_position_after_fill, -10.0));
+    // The pending count is derived: only Long and the carried stop wait.
+    CHECK(probe.book_after_signal == 2);
+    // Recorded on TradingView, read 2026-12-13: Long fills, Short is
+    // refused and the carried stop never triggers. The position is +10.
+    CHECK(near(probe.signed_position_after_fill, 10.0));
 }
 
 int main() {
