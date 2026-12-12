@@ -68,16 +68,11 @@ public:
     double signal_price = kNaN;
     int margin_rows = 0;
 
-    void on_source_bar(const Bar& bar) override {
+    void on_source_bar(const Bar&) override {
         if (bar_index_ == 0) {
             strategy_entry("Seed", seed_long_, kNaN, kNaN, 870000.0);
         } else if (bar_index_ == 1) {
             if (ordering_ == Ordering::CloseFirst) strategy_close("Seed");
-            // A refusal at submit leaves no pending row. Observe the sizing
-            // inputs here; for a placed order read back its actual snapshot.
-            signal_price = bar.close;
-            signal_equity = native_marked_equity(signal_price);
-            frozen_qty = default_entry_qty(signal_price);
             strategy_entry("Next", !seed_long_);
             for (const PendingOrder& order : pending_orders_) {
                 if (order.id != "Next") continue;

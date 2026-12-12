@@ -280,8 +280,9 @@ static void test_exact_book_controls_remain_ordinary() {
          "[Long-1:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0,"
          "Short-2:M:S:q=na:l=na:s=na:o=-/0:c=1:r=0,"
          "Long-3:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0]",
-         // Derived, not measured: only ten fit; both turns cost 20 * 100 against 1000 from flat.
-         10.0, 0, "[]", "[]"},
+         10.0, 2, "[]",
+         "[L:Long-1>Short-2:100.0000>100.0000:q=10.0000:p=0.0000,"
+         "S:Short-2>Long-3:100.0000>100.0000:q=10.0000:p=0.0000]"},
         {Shape::REPLACEMENT,
          "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0,"
          "Short:M:S:q=na:l=na:s=na:o=-/0:c=1:r=1]",

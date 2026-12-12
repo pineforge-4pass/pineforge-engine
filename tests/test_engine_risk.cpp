@@ -81,7 +81,7 @@ public:
         max_drawdown_ = max_dd;
     }
     void set_initial_capital(double v) { initial_capital_ = v; }
-    void set_net_profit(double v) { set_closed_profit_sums(pineforge::internal::ProfitSums::from_result(v)); }
+    void set_net_profit(double v) { net_profit_sum_ = v; }
     void set_position_qty(double v) { position_qty_ = v; }
     void set_bar(const Bar& b) { current_bar_ = b; }
 

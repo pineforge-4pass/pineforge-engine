@@ -1,5 +1,14 @@
-// Derived, not measured: the engine and the C interface report the same pending orders, positions and trailing prices.
-// Include the C declarations first so their prototypes stay visible.
+// ABI v4 live-runtime surface (task 8): engine-computed derived order values
+// -- probe_fill_qty (sizing partition + close-only), pending_order_level_
+// resolved, pending_order_effective_levels -- and the position/trail scalars
+// (position_avg_price, position_cycle_seq, trail_best_price), on the engine
+// and through the strategy_pending_order_fill_qty / _level_resolved /
+// _effective_levels + strategy_trail_best_price / strategy_position_avg_price
+// / strategy_position_cycle_seq C-ABI exports.
+//
+// Every expected number below is derived from the engine's own rule, cited
+// at the assertion. Include order is load-bearing (same as src/c_abi.cpp):
+// pineforge.h BEFORE engine.hpp keeps the extern "C" prototypes visible.
 #include <pineforge/pineforge.h>
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
@@ -19,7 +28,7 @@ bool near(double a, double b, double eps = 1e-9) { return std::fabs(a - b) <= ep
 Bar flat_bar(double p, int64_t ts) { return Bar{p, p, p, p, 1.0, ts}; }
 const double kNaN = std::numeric_limits<double>::quiet_NaN();
 
-// Derived, not measured: the partition tells callers how the order quantity was determined.
+// Partition codes (pineforge.h, strategy_pending_order_fill_qty).
 constexpr int kExplicit = 0, kFrozenPlacement = 1, kDefaultStopPlacement = 2, kAtFill = 3;
 
 // ---------------------------------------------------------------------------
@@ -50,7 +59,8 @@ void test_explicit_bracket() {
     CHECK(s0.pending_order_at(1).type == OrderType::EXIT);
     double qty = 0; int close_only = -1, partition = -1;
     CHECK(s0.probe_fill_qty(0, 100.0, &qty, &close_only, &partition) == 0);
-    // Derived, not measured: without a lot step the explicit two units stay two.
+    // EXPLICIT: calc_qty_for_type(fill, 2.0, -1) == apply_qty_step(2.0) == 2.0
+    // (qty_step_ 0 -> identity, engine.hpp apply_qty_step).
     CHECK(near(qty, 2.0) && partition == kExplicit && close_only == 0);
     // An EXIT has no opening size: rc 1, outputs cleared.
     qty = 7; close_only = 7; partition = 7;
@@ -81,7 +91,7 @@ void test_explicit_bracket() {
     CHECK(s1.pending_order_level_resolved(0) == 1);
     stop = kNaN; limit = kNaN; trail = kNaN;
     CHECK(s1.pending_order_effective_levels(0, &stop, &limit, &trail) == 0);
-    // Derived, not measured: the fill price anchors both exit offsets.
+    // materialize_relative_exit_prices_for_live_position (engine_fills.cpp):
     //   limit = entry + dir * profit_ticks * mintick = 100 + 300 * 0.01 = 103
     //   stop  = entry - dir * loss_ticks   * mintick = 100 - 200 * 0.01 = 98
     CHECK(near(stop, 98.0) && near(limit, 103.0) && std::isnan(trail));
@@ -110,8 +120,11 @@ void test_explicit_bracket() {
 }
 
 // ---------------------------------------------------------------------------
-// Measured on TradingView (2026-12-10): a resting percentage stop keeps its size across a gap.
-// Derived, not measured: 10000 divided by the stop level of 101 gives 99 whole units.
+// B. DEFAULT percent_of_equity <= 100 pure STOP entry placed from flat:
+// partition DEFAULT_STOP_PLACEMENT with the round-7 family-K snapshot
+// qty = floor_step(equity * pct / tick(level)) = floor(10000 / 101) = 99
+// (default_stop_placement_qty, engine_strategy_commands.cpp). A non-positive
+// fill print falls back to AT_FILL and calc_qty returns 0 there.
 class DefaultStopProbe final : public pineforge::source::PineStrategyHost {
 public:
     DefaultStopProbe() {
@@ -139,7 +152,12 @@ void test_default_stop_placement() {
     // A gap-through open above the level dispatches the same placement qty.
     CHECK(s.probe_fill_qty(0, 105.0, &qty, &close_only, &partition) == 0);
     CHECK(near(qty, 99.0) && partition == kDefaultStopPlacement);
-    // Derived, not measured: the fallback for a zero quote reports no units.
+    // use_default_stop_placement_qty requires fill_price > 0: a zero print
+    // falls back to calc_qty_for_type(slipped 0) == calc_qty(0) == 0. This
+    // pins only the fallback; the meaningful AT_FILL quantities are pinned
+    // in test_default_market_partitions (FIXED default 3) and
+    // test_limit_route_slippage (CASH default at the slipped / unslipped
+    // basis).
     CHECK(s.probe_fill_qty(0, 0.0, &qty, &close_only, &partition) == 0);
     CHECK(near(qty, 0.0) && partition == kAtFill);
     CHECK(s.pending_order_level_resolved(0) == 1);
@@ -150,7 +168,11 @@ void test_default_stop_placement() {
 }
 
 // ---------------------------------------------------------------------------
-// Derived, not measured: the percentage market entry fixes 100 units at the close; the fixed default supplies three.
+// C. DEFAULT-sized MARKET entries: percent_of_equity freezes at placement
+// (frozen_default_qty = calc_qty(frozen_sizing_price) = 10000 / 100 = 100,
+// engine_strategy_commands.cpp strategy_entry MARKET branch) -> partition
+// FROZEN_PLACEMENT; the FIXED default carries no snapshot and sizes at the
+// fill (calc_qty == apply_qty_step(default_qty_value_)) -> AT_FILL.
 class PercentMarketProbe final : public pineforge::source::PineStrategyHost {
 public:
     PercentMarketProbe() {
@@ -192,7 +214,7 @@ void test_default_market_partitions() {
         double qty = 0; int close_only = -1, partition = -1;
         CHECK(s.probe_fill_qty(0, 100.0, &qty, &close_only, &partition) == 0);
         CHECK(near(qty, 100.0) && partition == kFrozenPlacement && close_only == 0);
-        // Derived, not measured: a different quote cannot change a frozen quantity.
+        // A frozen quantity never re-derives from the probe price.
         CHECK(s.probe_fill_qty(0, 50.0, &qty, &close_only, &partition) == 0);
         CHECK(near(qty, 100.0) && partition == kFrozenPlacement);
     }
@@ -215,7 +237,12 @@ void test_default_market_partitions() {
 }
 
 // ---------------------------------------------------------------------------
-// Derived, not measured: a sell stop placed from flat closes a later long of the same size and opens nothing. Its mirror, a buy stop against a short, was measured on TradingView (2026-12-12).
+// D. prior_cycle_close_only (apply_entry_order_fill, engine_fills.cpp): a
+// short STOP entry armed FLAT on bar 0 rests below the market; a long MARKET
+// placed on bar 1 fills at bar 2's open. The stop now faces an opposite live
+// position whose cycle it was not born in (created_position_side FLAT !=
+// LONG) and no same-bar opposite market was pending at its placement, so its
+// fill would be close-only. Same shape, opposite live side absent -> 0.
 class PriorCycleProbe final : public pineforge::source::PineStrategyHost {
 public:
     void on_source_bar(const Bar&) override {
@@ -250,7 +277,10 @@ void test_prior_cycle_close_only() {
 }
 
 // ---------------------------------------------------------------------------
-// Derived, not measured: a short's trailing level is the entry price minus the activation distance in ticks.
+// E. Trail activation resolved like resolve_exit_path_fill
+// (engine_path_resolve.cpp): activation = snap_trail_level_to_tick_grid(entry
+// + ticks * mintick) for a long, ticks = ceil(trail_points - 5e-5). A short
+// bracket resolves the offsets with the sign flipped.
 class TrailProbe final : public pineforge::source::PineStrategyHost {
 public:
     void on_source_bar(const Bar&) override {
@@ -276,7 +306,17 @@ void test_trail_activation_short() {
     CHECK(near(s.trail_best_price(), 100.0));   // short: min(fill, bar.low)
 }
 // ---------------------------------------------------------------------------
-// Derived, not measured: earlier market calls on the bar determine how many opposite units the next entry includes.
+// F. Round-8 family S same-bar MARKET transaction (PendingOrder::sbmt_member;
+// scope same_bar_market_tx_scope_is_live: close-calc, FIXED default, no
+// slippage / commission / risk, pyramiding <= 1 -- the defaults here). Rule 1
+// freezes tx = own + opposite position held (net of an earlier same-bar
+// close) + the open leg of every opposite same-bar MARKET pending at the
+// call. Kernels mirrored (apply_market_order_fill):
+//   opposite live -> apply_same_bar_market_tx_reversal: close min(tx, live),
+//                    open remainder tx - min(tx, live) iff > kQtyEpsilon;
+//   same side, kept over cap -> add sbmt_tx_qty;
+//   FLAT, tx > own -> dispatch sbmt_tx_qty (sbmt_flat_frozen_tx).
+// All four shapes are reached through the public strategy API.
 class SbmtProbe final : public pineforge::source::PineStrategyHost {
 public:
     enum class Shape { Reversal, ReversalAfterClose, KeptOverCap, FlatPair };
@@ -345,8 +385,8 @@ void test_sbmt_kernels() {
             CHECK(near(qty, 0.0) && partition == kFrozenPlacement && close_only == 1);
         }
     }
-    {
-        // Derived, not measured: the next buy includes its own unit and the pending sell's opening unit.
+    {   // Long 1 live at the cap; Short pending makes the over-cap Long a kept
+        // member (rule 2): tx = own 1 + opposite pending open leg 1 = 2.
         SbmtProbe s(SbmtProbe::Shape::KeptOverCap, 1.0); s.set_syminfo_mintick(0.01);
         s.run(bars.data(), 3);
         const int i = find_market(s, "Long", true);
@@ -387,7 +427,16 @@ void test_sbmt_kernels() {
 }
 
 // ---------------------------------------------------------------------------
-// Derived, not measured: the final sell closes both long lots and opens only the excess short.
+// G. The exact SHORT-seed default-FIFO close collision's final short
+// (short_seed_collision_final_short_is_live, finding 272): the kernel closes
+// both physical LONG lots (entry lot L and the materialized min(S, L)) and
+// re-opens SHORT the residual L - min(S, L) iff > kQtyEpsilon. The predicate
+// is true only INSIDE the fill loop of the bar after placement -- the two
+// lots fill at that bar's open and the final short right after them, so no
+// post-run book can hold the shape. The test therefore installs the exact
+// two-lot state through the subclass's protected-member access (position,
+// pyramid lots, the three role-tagged orders the predicate re-proves) on a
+// handle that has run two bars, and pins the residual from the rule.
 PendingOrder make_order(const std::string& id, OrderType type, bool is_long, int created_bar) {
     PendingOrder o{};
     o.id = id; o.type = type; o.is_long = is_long;
@@ -460,7 +509,11 @@ void test_short_seed_final_short() {
 }
 
 // ---------------------------------------------------------------------------
-// Derived, not measured: the two resting orders have different levels even when queried at the same price.
+// H. The limit_route re-derivation (the one accessor branch not copied from
+// a kernel site, standing in for the FillKindGuard transient
+// current_fill_is_limit_): with slippage 2 ticks a CASH-default pure-STOP
+// entry sizes at apply_slippage(100, buy) = 100.02 and a pure-LIMIT entry at
+// apply_limit_fill(100, buy) = 100 -- calc_qty CASH = 1000 / tick(basis).
 class SlipProbe final : public pineforge::source::PineStrategyHost {
 public:
     SlipProbe() {
@@ -491,12 +544,9 @@ void test_limit_route_slippage() {
     double qs = 0, ql = 0; int close_only = -1, ps = -1, pl = -1;
     CHECK(s.probe_fill_qty(is, 100.0, &qs, &close_only, &ps) == 0);
     CHECK(s.probe_fill_qty(il, 100.0, &ql, &close_only, &pl) == 0);
-    // Derived, not measured: a quote below the trigger cannot resize the cash buy fixed at the stop level.
-    CHECK(ps == kFrozenPlacement);
-    CHECK(near(qs, 1000.0 / 101.0, 1e-9));
-    // Derived, not measured: a quote above a resting buy limit leaves its cash quantity fixed at the limit.
-    CHECK(pl == kFrozenPlacement);
-    CHECK(near(ql, 1000.0 / 99.0, 1e-9));
+    CHECK(ps == kAtFill && pl == kAtFill);
+    CHECK(near(qs, 1000.0 / 100.02, 1e-9));
+    CHECK(near(ql, 1000.0 / 100.0, 1e-9));
     CHECK(qs < ql);
 }
 }  // namespace

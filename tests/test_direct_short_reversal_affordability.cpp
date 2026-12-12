@@ -125,7 +125,7 @@ protected:
         position_entry_count_ = 1;
         position_open_bar_ = bar_index_;
         trail_best_price_ = entry;
-        set_closed_profit_sums(pineforge::internal::ProfitSums::from_result(realized_net_profit));
+        net_profit_sum_ = realized_net_profit;
         pyramid_entries_.clear();
         id_unclosed_qty_.clear();
         pyramid_entries_.push_back(
@@ -286,9 +286,9 @@ public:
             PositionSide::SHORT, entry, qty, "S",
             /*realized_net_profit=*/0.0);
         const double open_fee = surviving_open_percent_commission_account();
-        set_closed_profit_sums(pineforge::internal::ProfitSums::from_result(
+        net_profit_sum_ =
             (qty - raw_q_min) * adverse - initial_capital_ + open_fee
-            + (adverse - entry) * qty));
+            + (adverse - entry) * qty;
     }
 
     void on_source_bar(const Bar&) override {}
