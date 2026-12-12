@@ -453,10 +453,7 @@ void BacktestEngine::fill_trades_section(ReportC* out) const {
     out->trades_len = 0;
     out->net_profit = 0.0;
     internal::ProfitSums sums;
-    const auto account = [&](double pnl) {
-        sums.add(pnl);
-        out->net_profit = report::finite_value(sums.net(), "summary.net_pnl");
-    };
+    const auto account = [&](double pnl) { out->net_profit = report::add_profit(sums, pnl); };
     if (report_mode_ != ReportMode::FULL) {
         // O1 R13: summary and streamed capture keep the logical total and the
         // two signed totals and materialize no TradeC row array. Every row
@@ -551,8 +548,7 @@ internal::ProfitSums BacktestEngine::report_closed_profit_sums() const {
     for (std::size_t index = trades_.base(); index < trades_.size(); ++index) {
         const Trade trade = trades_.numeric_at(index);
         report::validate_trade(trade);
-        sums.add(trade.pnl);
-        report::finite_value(sums.net(), "summary.net_pnl");
+        (void)report::add_profit(sums, trade.pnl);
     }
     return sums;
 }
