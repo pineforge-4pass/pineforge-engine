@@ -282,9 +282,8 @@ inline bool present_window(History& history, double source, std::uint64_t count,
 
 // ta.stoch(source, high, low, length) with a series length:
 // 100 * (source - lowest(low, length)) / (highest(high, length) - lowest(low, length)),
-// multiplying first. A missing source with both bounds present, or a present source
-// with a zero window range, holds the previous bar's result (na if there is none).
-// Otherwise a missing source or window extreme gives na, as in ta::Stoch.
+// multiplying first. A missing source holds the previous bar's result as in
+// ta::Stoch. Each window still samples its own bound.
 class SeriesStoch {
 public:
     SeriesStoch() : SeriesStoch(window_cache_capacity()) {}
@@ -307,9 +306,7 @@ private:
         const double hi = highest_.update_series(high, length, advance, true, "stoch").value;
         const double lo = lowest_.update_series(low, length, advance, false, "stoch").value;
         result_.begin_bar(advance);
-        // An all-na bar's value is not measured; it keeps its na result.
-        const bool hold = is_na(source) && !is_na(high) && !is_na(low);
-        return result_.finish(hold, source, hi, lo);
+        return result_.finish(is_na(source), source, hi, lo);
     }
 
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();

@@ -65,8 +65,8 @@ template<> inline double na<double>() { return std::numeric_limits<double>::quie
 template<> inline int na<int>() { return std::numeric_limits<int>::min(); }
 template<> inline int64_t na<int64_t>() { return std::numeric_limits<int64_t>::min(); }
 template<> inline bool na<bool>() { return false; }
-
-inline bool is_na(double v) { return std::isnan(v); }
+// Missingness is a read: it does not discard the sign used by ordered comparisons.
+inline bool is_na(double v) { return !std::isfinite(v); }
 
 // Generic integer is_na: covers int, long, long long, int64_t, etc.
 template<typename T, typename = std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool>>>

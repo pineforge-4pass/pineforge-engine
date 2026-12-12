@@ -40,6 +40,7 @@ public:
     bool seed_long;
     double literal_qty;
     double frozen = na, after = na;
+    int pending_new = -1;
     Reversal(Ordering order, bool direction, double extra = 0.0,
              double literal = na, double percent = 100.0)
         : ordering(order), seed_long(direction), literal_qty(literal) {
@@ -60,8 +61,12 @@ public:
         if (bar_index_ == 1) {
             if (ordering == Ordering::CloseFirst) strategy_close("Seed");
             strategy_entry("New", !seed_long, na, na, literal_qty);
-            for (const auto& order : pending_orders_)
-                if (order.id == "New") frozen = order.frozen_default_qty;
+            pending_new = 0;
+            for (const auto& order : pending_orders_) {
+                if (order.id != "New") continue;
+                ++pending_new;
+                frozen = order.frozen_default_qty;
+            }
             if (ordering == Ordering::EntryFirst) strategy_close("Seed");
         }
         if (bar_index_ == 2) { after = signed_position_size(); strategy_close_all(); }
@@ -85,7 +90,12 @@ void test_ordering_and_direction() {
             Reversal engine(ordering, seed_long);
             execute(engine);
             const double sign = seed_long ? 1.0 : -1.0;
-            CHECK(near(engine.frozen, 7.80692));
+            // Derived from the rule; the old value had no TradingView reading.
+            // Only a preceding close leaves a small enough opening to fund.
+            const bool admitted = ordering == Ordering::CloseFirst;
+            CHECK(engine.pending_new == (admitted ? 1 : 0));
+            if (admitted) CHECK(near(engine.frozen, 7.80692));
+            else CHECK(std::isnan(engine.frozen));
             if (ordering == Ordering::CloseFirst) {
                 CHECK(near(engine.after, -sign * 7.80692));
                 CHECK(engine.rows().size() == 2);
@@ -111,7 +121,11 @@ void test_funding_and_sizing_controls() {
         execute(engine);
         const bool admitted = extra < 0.0 || extra >= 0.0003;
         const double qty = extra < 0.0 ? 7.80691 : 7.80692;
-        CHECK(near(engine.frozen, qty));
+        // Derived from the rule; the old value had no TradingView reading.
+        // A failed price check leaves no pending turn or frozen size.
+        CHECK(engine.pending_new == (admitted ? 1 : 0));
+        if (admitted) CHECK(near(engine.frozen, qty));
+        else CHECK(std::isnan(engine.frozen));
         CHECK(near(engine.after, admitted ? -qty : 0.0));
         CHECK(engine.rows().size() == (admitted ? 2u : 1u));
     }

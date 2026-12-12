@@ -173,14 +173,10 @@ BAR_VIEW_READS = {
         # bar opens before the chart's first bar (the one warm-up rule for
         # requested series, #1380 / #1390); it reads one timestamp and no close.
         'return !feed.bars.empty() && feed.bars.front().timestamp < security_first_chart_bar_ms_;',
-        # pine_feed_security_eval_state, chart-dated days: asks only whether a bound
-        # "D" feed holds bars (none: a two-leg session's trading days are dated by the
-        # chart's own bars); it reads no bar and no close.
-        'return !feed.bars.empty() && internal::native_feed_period(feed.tf) == internal::daily_feed_period; });',
         # pine_feed_security_eval_state, fixed-period lookahead route: each period
         # reads its feed through the routing index prepare_native_security_feeds
         # set (src/engine_aux_security.cpp:298), at least 0 on this route
-        # (src/engine_security.cpp:103). The read refuses the run when the feed
+        # (src/engine_security.cpp:80). The read refuses the run when the feed
         # list changed after that routing (src/engine_aux_security.cpp:104, :128
         # and :130, src/native_execution_consumer.cpp:10107) or the index is past
         # it (src/source/pine_security_eval.cpp:1215).
@@ -189,6 +185,12 @@ BAR_VIEW_READS = {
         'feed.close_ms = held.close_ms;',
         'site.close_ms = 0;',
         'site.close_ms = close_ms;',
+        # read_foreign_intrabar_arrays: a lower timeframe array read from another
+        # symbol delivers each installed feed bar that opens before the chart
+        # bar's close to the expression; it reads the bar and its close.
+        'while (static_cast<std::size_t>(site.delivered) < feed.bars.size) {',
+        'const Bar& bar = feed.bars.data[at];',
+        'run_foreign_site_bar(sec_id, site, bar, feed.close_ms[at]);',
         'while (static_cast<std::size_t>(site.delivered) < feed.bars.size) {',
         'const bool visible = site.lookahead ? feed.bars.data[at].timestamp <= chart_bar.timestamp',
         ': feed.close_ms[at] <= chart_close;',
@@ -233,6 +235,8 @@ BAR_VIEW_READS = {
         # bound "D" feed holds bars (one present keeps its precedence over the symbol
         # calendar, #1472); it reads no bar and no close.
         'return !feed.bars.empty()',
+        # PineStrategyHost::time_close reads the foreign bar's close (src/source/pine_strategy_host.cpp:4751).
+        'if (foreign_context_) return foreign_context_->close_ms;',
         'descriptors[i] = {{slot.bars, slot.size}, slot.close_ms};',
     ),
     'src/source/pine_adapter.cpp': (
@@ -1182,7 +1186,7 @@ def check_texts(files):
                  'f.u(static_cast<uint64_t>(value.first_match));',
                  'if (value.scope != native_order::NativeArmScope::OwnerLot) {',
                  'f.u(static_cast<uint64_t>(value.scope));',
-                 '&& !armed_after_print_here(*live);',
+                 '&& !armed_after_print_here(*live));',
                  'bool hidden_until_armed(const native_order::LiveRequest& live) noexcept {',
                  'if (hidden_until_armed(live)) continue;'):
         if fold not in consumer_src:
@@ -1196,7 +1200,8 @@ def check_texts(files):
                   'bool path_uses_high_first(',
                   'path_uses_high_first(sub, spec->path_order)',
                   'const bool path_drives_floor = kind == InputContribution::ConfirmedBar\n'
-                  '        && spec && (!spec->intrabar.is_none() || spec->exact_waypoint_execution);',
+                  '        && spec && (!spec->intrabar.is_none() || spec->exact_waypoint_execution\n'
+                  '                    || fill_stretches(host_state_));',
                   'input_callback_context_', 'hash_input_context',
                   'tick_callback_context_', 'hash_tick_context',
                   'invoke_tick_callback(engine, tick_bar, tick_context)',
@@ -1398,8 +1403,6 @@ def check_texts(files):
         # overridable entry point.
         (r'(?<!virtual )void\s+declare_native_bar_open_hook\s*\(\s*bool\s+\w+\s*\)\s*;',
          "declare_native_bar_open_hook"),
-        (r'(?<!virtual )void\s+declare_native_precommit_hook\s*\(\s*bool\s+\w+\s*\)\s*;',
-         "declare_native_precommit_hook"),
     )
     for pattern, name in required_host_methods:
         if len(re.findall(pattern, host)) != 1:
@@ -1440,8 +1443,7 @@ def check_texts(files):
              "NativeStrategyHost::native_risk_state",
              "NativeStrategyHost::native_sized_units",
              "NativeStrategyHost::native_open_lots",
-             "NativeStrategyHost::declare_native_bar_open_hook",
-             "NativeStrategyHost::declare_native_precommit_hook"),
+             "NativeStrategyHost::declare_native_bar_open_hook"),
             "engine_script_run_v20", r'\bNAME\s*\(')
 
 

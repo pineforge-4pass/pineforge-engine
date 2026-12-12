@@ -1,4 +1,5 @@
 #include <pineforge/source/pine_strategy_host.hpp>
+#include <pineforge/source/magnifier_intrabars.hpp>
 #include <pineforge/detail/udt_graph.hpp>
 #include <pineforge/selected_window.h>
 
@@ -323,6 +324,67 @@ void projected_timing() {
     }
 }
 
+void magnifier_coverage_rows() {
+    struct Window {
+        int open, end, available_from, slots, points;
+        const char* phase;
+    };
+    const auto check = [](const char* session, const char* input, const char* script, int step,
+                          const char* input_clock, const char* lower_clock,
+                          const std::vector<Window>& want) {
+        std::vector<Bar> feed;
+        for (int t = want.front().open; t < want.back().end; t += step)
+            feed.push_back({10, 12, 9, 11, 1, t});
+        NativeBeginArgs args{};
+        args.bars = feed.data(); args.n = static_cast<int>(feed.size());
+        args.input_tf = input; args.script_tf = script; args.bar_magnifier = true;
+        StagedConfiguration staged{};
+        staged.syminfo.session = session;
+        staged.syminfo.timezone = "UTC";
+        PineExecutionAdapter projector;
+        std::string error;
+        try {
+            (void)projector.project(history_config(), staged, args);
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        CHECK(error.empty());
+        const auto& rows = projector.history_tick_coverage();
+        if (!expect_count("magnified chart rows", rows.size(), want.size())) return;
+        for (std::size_t i = 0; i < want.size(); ++i) {
+            const auto& row = rows[i];
+            const auto& w = want[i];
+            CHECK(row.chart_open_ms == w.open && row.chart_end_ms == w.end);
+            CHECK(row.available_from_ms == w.available_from && row.available_to_ms == w.end);
+            CHECK(!row.missing_from_ms && !row.missing_to_ms);
+            CHECK(row.session == session && row.timezone == "UTC");
+            CHECK(row.required_input_clock == input_clock && row.actual_input_clock == input_clock);
+            CHECK(row.lower_clock == lower_clock && row.path_kind == "retained lower");
+            CHECK(row.phase == w.phase && row.reason.empty());
+            CHECK(row.required_slots == w.slots && row.actual_slots == w.slots);
+            CHECK(row.required_points == w.points && row.actual_points == w.points);
+            CHECK(!row.bodies && row.observations.empty());
+        }
+    };
+    constexpr int m = 60000;
+    // derived from the rule; the old value had no TradingView reading
+    // expectation corrected: 29/33 -> 28/32, because consecutive opens and closes match.
+    check("24x7", "1", "15", m, "1m", "2m",
+          {{0, 15 * m, 0, 7, 28, "aligned open"},
+           {15 * m, 30 * m, 14 * m, 8, 32, "starts with straddler"}});
+    for (const char* session : {"24x7", "0007-0052"})
+        check(session, "10S", "1", 10000, "10s", "10s",
+              {{8 * m, 9 * m, 8 * m, 6, 24, "aligned open"}});
+    // The slot from minute 21 to 23 belongs to the middle bar. The last
+    // slot trades only from minute 51 to the session close at minute 52.
+    // derived from the rule; the old value had no TradingView reading
+    // expectation corrected: 29/33/32 -> 28/32/32, because the two boundary prices match.
+    check("0007-0052", "1", "15", m, "1m", "2m",
+          {{7 * m, 22 * m, 7 * m, 7, 28, "aligned open"},
+           {22 * m, 37 * m, 21 * m, 8, 32, "starts with straddler"},
+           {37 * m, 52 * m, 37 * m, 8, 32, "aligned open"}});
+}
+
 void magnifier_ownership() {
     std::vector<Bar> minutes;
     for (int i = 0; i < 60; ++i) {
@@ -369,38 +431,111 @@ void magnifier_ownership() {
             CHECK(client.reads[execution++].quote == quote);
         }
     }
+    magnifier_coverage_rows();
+}
+
+void flat_intrabar_inside_chart_bar() {
+    std::vector<Bar> minutes;
+    for (int i = 0; i < 15; ++i)
+        minutes.push_back({10, 12, 9, 11, 1, i * 60000});
+    for (int i : {4, 5}) minutes[i] = {20, 20, 20, 20, 0, i * 60000};
+    Client client(history_config());
+    client.set_syminfo_session("24x7");
+    client.set_syminfo_timezone("UTC");
+    client.walk(minutes, "1", "15", true);
+    const auto& rows = client.history_tick_coverage();
+    if (!expect_count("chart rows with a flat intrabar", rows.size(), 1)) return;
+    const auto& row = rows.front();
+    CHECK(row.reason.empty() && client.last_error().empty());
+    CHECK(row.path_kind == "retained lower" && !row.missing_from_ms && !row.missing_to_ms);
+    CHECK(row.required_slots == 7 && row.actual_slots == 7);
+    // derived from the rule; the old value had no TradingView reading
+    // expectation corrected: 26 -> 25, because the chart close shares the last pair's close.
+    CHECK(row.required_points == 25 && row.actual_points == 25 && row.bodies == 25);
+    if (!expect_count("history ticks with a flat intrabar", client.reads.size(), 25)) return;
+    CHECK(client.reads[8].quote == 20 && client.reads[9].quote == 10);
 }
 
 void incomplete_or_unmeasured_window() {
+    flat_intrabar_inside_chart_bar();
     for (int which : {0, 1, 2, 3}) {
-        const bool late = which == 1, other = which == 2, no_print = which == 3;
+        const bool late = which == 1, seventeen_minutes = which == 2, flat = which == 3;
         std::vector<Bar> feed;
-        const int step = other || which == 0 ? 60000 : 10000;
-        for (int t = late ? 10000 : 0; t < (other ? 17 : 1) * 60000; t += step)
-            feed.push_back({10, 10, 10, 10, no_print && t == 0 ? 0.0 : 1.0, t});
+        const int step = late || flat ? 10000 : 60000;
+        for (int t = late ? 10000 : 0; t < (seventeen_minutes ? 17 : 1) * 60000; t += step)
+            feed.push_back({10, 10, 10, 10, flat && t == 0 ? 0.0 : 1.0, t});
         Client client(history_config());
-        client.walk(feed, step == 60000 ? "1" : "10S", other ? "17" : "1", true);
+        client.walk(feed, step == 60000 ? "1" : "10S", seventeen_minutes ? "17" : "1", true);
+        const auto& coverage = client.history_tick_coverage();
+        if (!expect_count("input admission rows", coverage.size(), 1)) continue;
+        const auto& row = coverage.front();
+        if (seventeen_minutes || flat) {
+            const int slots = seventeen_minutes ? 8 : 6;
+            // derived from the rule; the old value had no TradingView reading
+            // expectation corrected: 33 -> 32, because the 17-minute chart close matches the last slot's close.
+            const int points = seventeen_minutes
+                ? 32  // Eight slots give four prints each.
+                : 21; // Five slots give four prints each, and the flat slot gives one.
+            const char* name = seventeen_minutes ? "17-minute chart" : "one-minute chart with a flat intrabar";
+            if (row.bodies)
+                std::fprintf(stdout, "%s bodies: %d\n", name, *row.bodies);
+            else
+                std::fprintf(stdout, "%s bodies: NOT COMPARED (expected %d, got none)\n", name, points);
+            CHECK(client.last_run_status() == 0 && client.last_error().empty());
+            CHECK(row.reason.empty() && row.path_kind == "retained lower");
+            CHECK(row.required_slots == slots && row.actual_slots == slots);
+            CHECK(row.required_points == points && row.actual_points == points);
+            CHECK(row.bodies == points);
+            expect_count(std::string(name) + " reads", client.reads.size(), points);
+            continue;
+        }
         CHECK(run_failure_value_of(client).code == RunFailureCode::run_options_rejected);
         CHECK(!client.last_error().empty() && client.reads.empty() && client.snapshots == 0);
-        const auto& coverage = client.history_tick_coverage();
-        CHECK(coverage.size() == 1);
-        if (coverage.size() != 1) continue;
-        const auto& row = coverage.front();
         CHECK(!row.bodies.has_value());
-        if (other) {
-            CHECK(row.reason == "history magnifier sub-bars do not tile the chart bar; "
-                                "adjacent-bar TradingView ownership is unverified");
-            CHECK(client.last_error().find(row.reason) != std::string::npos);
-        } else if (no_print) {
-            CHECK(!row.reason.empty() && row.actual_points < row.required_points);
-        } else {
-            CHECK(row.required_input_clock == "10s" && row.actual_input_clock == (late ? "10s" : "1m"));
-            CHECK(row.required_slots == 6 && row.actual_slots == (late ? 5 : 0));
-            CHECK(row.required_points == 24 && row.actual_points == (late ? 20 : 4));
-            CHECK(row.path_kind == (late ? "partial lower" : "chart OHLC only"));
-            CHECK(row.missing_from_ms == 0 && row.missing_to_ms == (late ? 10000 : 60000));
-        }
+        CHECK(row.reason == (late ? "incomplete lower-timeframe feed" : "missing lower-timeframe feed"));
+        if (!row.reason.empty()) CHECK(client.last_error().find(row.reason) != std::string::npos);
+        CHECK(row.required_input_clock == "10s" && row.actual_input_clock == (late ? "10s" : "1m"));
+        CHECK(row.required_slots == 6 && row.actual_slots == (late ? 5 : 0));
+        CHECK(row.required_points == 24 && row.actual_points == (late ? 20 : 4));
+        CHECK(row.path_kind == (late ? "partial lower" : "chart OHLC only"));
+        CHECK(row.missing_from_ms == 0 && row.missing_to_ms == (late ? 10000 : 60000));
     }
+
+    std::vector<Bar> feed;
+    for (int i = 0; i < 15; ++i) {
+        const double open = 100 + 2 * i;
+        feed.push_back({open, open + 1, open - 1, open, 1, i * 120000});
+    }
+    Client client(history_config());
+    client.set_syminfo_session("24x7");
+    client.set_syminfo_timezone("UTC");
+    client.walk(feed, "2", "30", true);
+    const auto& rows = client.history_tick_coverage();
+    if (!expect_count("chart rows with two-minute input", rows.size(), 1)) return;
+    const auto& row = rows.front();
+    constexpr int points = 24;  // Six five-minute slots give four prints each, with no boundary print.
+    if (row.bodies)
+        std::fprintf(stdout, "two-minute input into five-minute slots bodies: %d\n", *row.bodies);
+    else
+        std::fprintf(stdout, "two-minute input into five-minute slots bodies: "
+                             "NOT COMPARED (expected %d, got none)\n", points);
+    CHECK(client.last_run_status() == 0 && client.last_error().empty());
+    CHECK(row.reason.empty() && row.path_kind == "retained lower");
+    CHECK(!row.missing_from_ms && !row.missing_to_ms);
+    CHECK(row.required_slots == 6 && row.actual_slots == 6);
+    CHECK(row.required_points == points && row.actual_points == points);
+    CHECK(row.bodies == points);
+    if (expect_count("reads with two-minute input", client.reads.size(), points)) {
+        // The input from minute four to six opens the second slot.
+        CHECK(client.reads[3].quote == feed[1].close && client.reads[4].quote == feed[2].open);
+    }
+
+    const auto path = tradingview_magnifier_bars(feed.data(), static_cast<int>(feed.size()),
+                                                "2", "30", "24x7", "UTC");
+    // The 30-minute bar owns six five-minute slots and needs no extra open or close.
+    if (!expect_count("standalone five-minute bars", path.size(), 6)) return;
+    CHECK(path[0].close == feed[1].close);
+    CHECK(path[1].open == feed[2].open);
 }
 
 enum class Close { EmptyId, FullPercent, PartialWithCap, ReissuedExit, Immediately };
@@ -1008,7 +1143,8 @@ void declared_switch_market_fill_point() {
 }
 
 void intraday_market_fill_point() {
-    // 00:00, 00:15 and 00:30 on 1 Jan 1970 UTC.
+    // Intraday market fills at the placement point, with the close order at the next open:
+    // measured on TradingView with owned scripts (2026-12-01). The three UTC bars are invented.
     market_fill_points("24x7", "UTC", "15", {0, 900000, 1800000}, kAtPlacementPoint);
 }
 } // namespace

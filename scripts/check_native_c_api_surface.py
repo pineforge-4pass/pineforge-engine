@@ -149,7 +149,6 @@ ENUM_TWINS: dict[str, tuple[str, str, dict[str, str]]] = {
     "pf_native_opening_shape_e": ("native_order.hpp", "OpeningShape", {}),
     "pf_native_candidate_price_e": ("native_order.hpp", "NativeCandidatePriceKind", {}),
     "pf_native_driver_class_e": ("native_order.hpp", "DriverEligibilityClass", {}),
-    "pf_native_precommit_verdict_e": ("native_host.hpp", "NativePrecommitVerdict", {}),
     "pf_native_anchored_trigger_e": ("native_host.hpp", "NativeAnchoredTrigger", {}),
     "pf_native_fx_curve_error_e": ("native_fx_curve.hpp", "NativeFxCurveError", {}),
 }
@@ -235,8 +234,7 @@ C_V1_EXCLUSIONS: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
         ("@declarations", r"\bstrategy_(?!net_profit_sum\b)\w*(?:max_contracts_held|capital_held|open_profit"
                           r"|gross_profit|gross_loss|net_profit|runup|drawdown)\w*"),)),
     "hook_views": ("native_host.hpp", "struct NativeExecutionTermsFacts", (
-        ("pf_native_terms_view_v1", r"\b\w*(?:definition|allowance)\w*"),
-        ("pf_native_precommit_view_v1", r"\b\w*(?:definition|readiness)\w*"))),
+        ("pf_native_terms_view_v1", r"\b\w*(?:definition|allowance)\w*"),)),
     "event_payloads": ("native_order.hpp", "enum class CommandSurface", (
         ("pf_native_event_v1", r"\b\w*(?:surface|authority|definition|attempted|requested_delta"
                                r"|kept_handle|allowance|projection)\w*"),)),

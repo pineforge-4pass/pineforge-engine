@@ -65,6 +65,8 @@ int main() {
         return !row.is_long && row.entry_id == "Short" && row.entry_bar_index == 1
             && row.entry_price == kOpen && row.exit_bar_index == 1;
     };
+    // Not measured on TradingView with an owned script; the stored TradingView reading
+    // named in the margin open rules test has no date.
     if (!is_opening(call) || !is_opening(cover)
         || call.exit_comment != "Margin call" || call.exit_price != kOpen || call.qty != 1.0
         || cover.exit_id != "Cover" || cover.exit_price != kCover || cover.qty != kUnits - 1.0

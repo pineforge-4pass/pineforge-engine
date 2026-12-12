@@ -1,12 +1,12 @@
 // Percentage exits on two openings: target fills and report rows against hand-derived values.
 #include <pineforge/source/pine_strategy_host.hpp>
 
-#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <limits>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -201,7 +201,7 @@ constexpr const char* order_row = "percentage.target-fills";
 constexpr const char* fifo_row = "percentage.report-rows";
 constexpr const char* control_row = "control.target-touch";
 
-void verdict(const char* name, const std::string& problem, const char* reason) {
+void verdict(const char* name, const std::string& problem, const std::string& reason) {
     if (!problem.empty()) ++failures;
     std::cout << (problem.empty() ? "PASS " : "FAIL ") << name << ": " << reason << '\n';
     if (!problem.empty()) std::cout << "  " << problem << '\n';
@@ -226,34 +226,151 @@ void compare(const std::vector<Bar>& bars, bool partial) {
     verdict(count_row, host.report_trade_count() == static_cast<int>(want.rows.size())
                 ? "" : "wrong hand-derived report count",
             partial ? "three hand-derived rows" : "two hand-derived rows");
-    verdict(order_row, check_targets(host, want), "distinct handles, hand-derived target fills");
+    const auto baseline_problem = check_targets(host, want);
+    verdict(order_row, baseline_problem, "distinct handles, hand-derived target fills");
     verdict(fifo_row, compare_rows(host, want.rows, bars), "report rows match the hand-derived rows");
 
     auto changed = bars;
     changed[2].high = bars.at(1).open * 1.01 - 0.01;
     Replay control(partial);
     control.run(changed.data(), static_cast<int>(changed.size()), "60", "60");
-    const bool same_count = control.targets.size() == host.targets.size();
-    bool same_targets = true;
-    const std::size_t compared = std::min(host.targets.size(), control.targets.size());
-    for (std::size_t index = 0; index < compared; ++index) {
-        const auto& baseline = host.targets[index];
-        const auto& changed_target = control.targets[index];
-        const bool same_fill = baseline.bar == changed_target.bar
-            && std::abs(baseline.price - changed_target.price) < 1e-8;
-        std::cerr << "  "
-                  << "control target " << index << " changed "
-                  << changed_target.bar << '@' << changed_target.price
-                  << ", baseline " << baseline.bar << '@' << baseline.price
-                  << "; expected different bar or price " << !same_fill << '\n';
-        same_targets &= same_fill;
+    // Both equal lots survive to bar 4. Bar 5 reaches their average plus 1%.
+    const double target = (bars[1].open + bars[4].open) / 2 * 1.01;
+    Expected control_want;
+    if (partial) control_want.targets = {{1, 5, target, share}, {4, 5, target, share}};
+    else control_want.targets = {{4, 5, target, 2 * entry_qty}};
+    const bool clean = host.last_error().empty() && control.last_error().empty();
+    std::string problem = baseline_problem;
+    if (!clean) {
+        problem = "NOT COMPARED: expected both replay errors empty";
+    } else {
+        const auto changed_problem = check_targets(control, control_want);
+        if (!changed_problem.empty()) problem = changed_problem;
     }
-    const bool changed_result = !same_count || !same_targets;
-    std::cerr << (changed_result ? "  " : "  NOT COMPARED: ")
-              << "control target fills " << control.targets.size() << ", baseline "
-              << host.targets.size() << "; expected different count or bar/price\n";
-    verdict(control_row, changed_result ? "" : "changed bar did not change target fills",
-            "lower target-touch high changes the result");
+    std::ostringstream detail;
+    const auto print = [&](const char* label, const auto& observed, const auto& targets) {
+        detail << ' ' << label << '=' << observed.size() << '/' << targets.size() << " got";
+        for (const auto& fill : observed)
+            detail << ' ' << fill.bar << '@' << fill.price << 'x' << fill.units;
+        detail << " expected";
+        for (const auto& expected_fill : targets)
+            detail << ' ' << expected_fill.exit << '@' << expected_fill.price << 'x' << expected_fill.units;
+    };
+    detail << (partial ? "half" : "full");
+    print("baseline", host.targets, want.targets);
+    print("changed", control.targets, control_want.targets);
+    detail << " errors='" << host.last_error() << "'/'" << control.last_error()
+           << "' expected empty";
+    verdict(control_row, problem, detail.str());
+}
+
+class NamedExits final : public source::PineStrategyHost {
+public:
+    NamedExits(bool paired, double pair_units) : paired_(paired), pair_units_(pair_units) {
+        attach_pine_execution_adapter();
+        source::PineStrategyConfig config;
+        config.initial_capital = 10000;
+        config.pyramiding = 2;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(0.25);
+        set_syminfo_metadata("qty_step", 1.0);
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+    }
+    void on_source_bar(const Bar& bar) override {
+        const int i = pine_bar_index();
+        if (i == 0) strategy_entry("A", true, no_price, no_price, 2);
+        if (i == 2) {
+            strategy_entry("B", true, no_price, no_price, 2);
+            if (paired_) strategy_exit("XB", "B", bar.close + 0.5, no_price,
+                                       no_price, no_price, no_price, 100, "", pair_units_);
+        }
+        if (i == 3 && !paired_) {
+            strategy_exit("XA", "A", 44, no_price, no_price, no_price, no_price, 50);
+            strategy_exit("XB", "B", bar.open + 5, no_price, no_price, no_price, no_price, 50);
+        }
+        if (i == 5) strategy_close_all();
+    }
+private:
+    bool paired_;
+    double pair_units_;
+};
+
+Bar hour_bar(int i, double open, double high, double low, double close) {
+    return {open, high, low, close, 10, first_hour + i * hour};
+}
+
+struct NamedTrade {
+    const char* entry;
+    const char* exit;
+    int entry_bar, exit_bar;
+    double units, price;
+};
+
+void check_named(const char* name, bool paired, const Bar& third, const Bar& fourth,
+                 const Bar& fifth, const std::vector<NamedTrade>& expected, double pair_units = no_price) {
+    const std::vector<Bar> bars{hour_bar(0, 40, 40, 40, 40), hour_bar(1, 40, 41, 39, 40),
+        hour_bar(2, 40, 42, 40, 42), third, fourth, fifth, hour_bar(6, 43, 43, 43, 43)};
+    NamedExits host(paired, pair_units);
+    host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+    if (!host.last_error().empty() || host.report_trade_count() != static_cast<int>(expected.size())) {
+        std::cerr << "NOT COMPARED: error '" << host.last_error() << "', expected ''; rows "
+                  << host.report_trade_count() << ", expected " << expected.size() << '\n';
+        verdict(name, "replay or trade count differs", "named exit bookings");
+        return;
+    }
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const auto got = host.get_report_trade(static_cast<int>(i));
+        const auto& want = expected[i];
+        if (got.open_at_end || !got.is_long || got.entry_id != want.entry || got.exit_id != want.exit
+            || got.entry_bar_index != want.entry_bar || got.exit_bar_index != want.exit_bar
+            || got.entry_price != bars[want.entry_bar].open || got.exit_price != want.price
+            || got.qty != want.units) {
+            std::cerr << "trade " << i << ": " << got.entry_id << '/' << got.exit_id << ' '
+                      << got.qty << " from " << got.entry_bar_index << '@' << got.entry_price
+                      << " to " << got.exit_bar_index << '@' << got.exit_price << "; expected "
+                      << want.entry << '/' << want.exit << ' ' << want.units << " from "
+                      << want.entry_bar << '@' << bars[want.entry_bar].open << " to "
+                      << want.exit_bar << '@' << want.price << '\n';
+            verdict(name, "different trade", "named exit bookings");
+            return;
+        }
+    }
+    verdict(name, {}, "named exit bookings");
+}
+
+void named_exits() {
+    // #1483 follow-up: each exit takes half of its named entry's size, but both close the oldest lot.
+    // The higher limit fills first if both fill at the open; otherwise the first reach wins.
+    // measured on TradingView with owned scripts (2026-12-10); the bars are invented.
+    const auto b = hour_bar(3, 42, 43, 41, 42);
+    const auto quiet = hour_bar(5, 43, 43, 42, 43);
+    const NamedTrade finish{"B", "__close__", 3, 6, 2, 43};
+    check_named("both limits below the open", false, b, hour_bar(4, 49, 50, 48, 49), quiet,
+                {{"A", "XB", 1, 4, 1, 49}, {"A", "XA", 1, 4, 1, 49}, finish});
+    check_named("open between limits", false, b, hour_bar(4, 45, 48, 43, 46), quiet,
+                {{"A", "XA", 1, 4, 1, 45}, {"A", "XB", 1, 4, 1, 47}, finish});
+    check_named("both limits above the open", false, b, hour_bar(4, 42, 48, 41, 46), quiet,
+                {{"A", "XA", 1, 4, 1, 44}, {"A", "XB", 1, 4, 1, 47}, finish});
+    check_named("limits on successive bars", false, b, hour_bar(4, 42, 45, 41, 43),
+                hour_bar(5, 43, 48, 42, 46),
+                {{"A", "XA", 1, 4, 1, 44}, {"A", "XB", 1, 5, 1, 47}, finish});
+    check_named("only the lower limit trades", false, b, hour_bar(4, 42, 45, 41, 43), quiet,
+                {{"A", "XA", 1, 4, 1, 44}, {"A", "__close__", 1, 6, 1, 43}, finish});
+    check_named("only the second entry's limit trades", false, hour_bar(3, 36, 37, 35, 36),
+                hour_bar(4, 38, 42, 37, 40), quiet,
+                {{"A", "XB", 1, 4, 1, 41}, {"A", "__close__", 1, 6, 1, 43}, finish});
+    check_named("neither limit trades", false, b, hour_bar(4, 42, 43, 41, 42), quiet,
+                {{"A", "__close__", 1, 6, 2, 43}, finish});
+
+    // #1483 follow-up: the exit sent with the second entry closes the first lot when its limit trades.
+    // measured on TradingView with owned scripts (2026-12-10); the bars are invented.
+    check_named("entry open then exit at its limit", true, hour_bar(3, 42, 43, 41, 42),
+                hour_bar(4, 42, 43, 41, 42), quiet, {{"A", "XB", 1, 3, 2, 42.5}, finish});
+    check_named("entry and exit for two units at the same open", true, hour_bar(3, 45, 46, 44, 45),
+                hour_bar(4, 42, 43, 41, 42), quiet, {{"A", "XB", 1, 3, 2, 45}, finish}, 2);
+    check_named("entry open before a later limit", true, hour_bar(3, 41, 42, 40, 41),
+                hour_bar(4, 42, 43, 41, 42), quiet, {{"A", "XB", 1, 4, 2, 42.5}, finish});
 }
 }  // namespace
 
@@ -261,5 +378,6 @@ int main() {
     const auto bars = hourly_bars();
     compare(bars, true);
     compare(bars, false);
+    named_exits();
     return failures == 0 ? 0 : 1;
 }

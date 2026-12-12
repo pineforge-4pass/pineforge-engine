@@ -31,13 +31,12 @@
  * completeness, but directed exits never hit them. The R-rows below therefore
  * realise "stop -> waypoint" as the confirmed subsequent-leg exact fill.
  *
- * Marketable-at-placement exits generally use the pre-existing
- * coof_suppress_*_on_entry_bar mechanism (they roll), NOT a placement-price
- * fill — see M1. R5-R7 pin the narrow exception for a marketable LIMIT born
- * after a later same-O fill; G3 proves marketable STOP remains suppressed and
+ * An exit level the entry's leg has already passed is judged at the price the
+ * leg ends at, not at the fill: see M1 for a stop inside that leg. R5-R7 pin a
+ * LIMIT born after a later same-O fill; G3 pins the STOP there and
  * G4 preserves the pre-refinement trailing-order path reach.
  *
- * R1-R4 are RED against b6e4e35; R5-R7 are RED against ada0ca1. G/M rows lock
+ * R1-R4 are RED against b6e4e35; R5-R7 are RED against ada0ca1. G rows lock
  * behaviour that must NOT change.
  */
 
@@ -213,16 +212,15 @@ void test_g1_unreachable_cascade_exit_rolls() {
     }
 }
 
-// ── M1 — marketable-at-placement is SUPPRESSED and rolls, not filled at the
-//         placement price. This documents the one deliberate departure from the
-//         pinned-rule prose ("marketable -> fills at p"): the engine's existing
-//         coof_suppress_*_on_entry_bar path owns that case and rolls it, and the
-//         byte-exact coof cohort is validated with that behaviour. Green before
-//         AND after — the exit-cascade change does not touch it. ─────────────
-void test_m1_marketable_at_placement_is_suppressed_and_rolls() {
-    std::printf("test_m1_marketable_at_placement_is_suppressed_and_rolls\n");
-    // SL=100.6 is above ap=100.5: a long sell-stop already breached at
-    // placement (marketable). Suppressed on the entry bar -> rolls to bar 2.
+// ── M1 — a stop between the entry's fill and the end of its leg. The fills of
+//         one leg share one calculation, made where the leg ends, and an exit
+//         sent there works from that price. TradingView recorded this in
+//         December 2026 for long and short positions. These prices are
+//         derived from that rule, not measured. ──────────────────────────────
+void test_m1_stop_inside_the_entry_leg_fills_on_the_way_back() {
+    std::printf("test_m1_stop_inside_the_entry_leg_fills_on_the_way_back\n");
+    // The entry fills at 100.5 and its leg ends at 101. From there the sell
+    // stop at 100.6 waits, and the fall to 90 reaches it on the same bar.
     CascadeExitProbe p(/*entry_stop=*/100.5, /*exit_limit=*/kNaN, /*exit_stop=*/100.6);
     auto bars = make_bars({100.0, 101.0, 90.0, 95.0, 1000.0, 1'800'000});
     p.run(bars.data(), bars.size());
@@ -231,7 +229,8 @@ void test_m1_marketable_at_placement_is_suppressed_and_rolls() {
     CHECK(p.trade_count() == 1);
     if (p.trade_count() == 1) {
         CHECK(near(p.get_trade(0).entry_price, 100.5));
-        CHECK(p.get_trade(0).exit_bar_index == 2);            // NOT filled at 100.5 on bar 1
+        CHECK(p.get_trade(0).exit_bar_index == 1);
+        CHECK(near(p.get_trade(0).exit_price, 100.6));
     }
 }
 
@@ -547,7 +546,7 @@ int main() {
     test_r3_subsequent_leg_stop_at_waypoint();
     test_r4_bracket_inflight_limit_gap_fill();
     test_g1_unreachable_cascade_exit_rolls();
-    test_m1_marketable_at_placement_is_suppressed_and_rolls();
+    test_m1_stop_inside_the_entry_leg_fills_on_the_way_back();
     test_g2_bar_open_recalc_exit_exact_level_unchanged();
     test_r5_second_same_open_refill_resumes_remaining_path();
     test_r6_second_same_open_short_combined_bracket();

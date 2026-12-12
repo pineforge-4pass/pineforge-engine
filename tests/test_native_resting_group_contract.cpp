@@ -227,6 +227,52 @@ void g1_partial_cancel_until_terminal(double sign) {
     finish(h);
 }
 
+// A group deduction and then a point budget spend the same order in pieces.
+// Its last piece still opens the fractional lot specified at submission.
+void compensated_group_remainder(double sign) {
+    Host h;
+    start(h, "group-remainder");
+    put(h, tx(-sign * 2.0, "old"));
+    h.tick(0, 100);
+    auto target = tx(sign, "turn");
+    target.intent = no::Transact::sum(sign * 2.0, sign * 0.1);
+    target.trigger = no::Limit{far_open(sign)};
+    target.capacity = no::PointBudget{0.5};
+    target.group = no::Member{3, 2, no::GroupEffect::Reduce};
+    const auto handle = put(h, target);
+    auto debit = tx(sign, "debit");
+    debit.group = no::Member{3, 1, no::GroupEffect::Reduce};
+    put(h, debit);
+    h.tick(1, 100);
+    const auto reductions = events<no::ReservationReducedEvent>(h, handle);
+    REQUIRE(reductions.size() == 1);
+    CHECK(reductions.front().actual_deduction == 1.0);
+    for (int i = 2; i <= 4; ++i) h.tick(i, far_open(sign));
+    const auto applied = fills(h, handle);
+    REQUIRE(applied.size() == 3);
+    CHECK(applied[0].closed_units == 0.5 && applied[0].opened_units == 0.0);
+    CHECK(applied[1].closed_units == 0.5 && applied[1].opened_units == 0.0);
+    CHECK(applied[2].closed_units == 0.0 && applied[2].opened_units == sign * 0.1);
+    CHECK(applied[2].terminal && h.physical_position().signed_units == sign * 0.1);
+    finish(h);
+}
+
+void fill_priority_uses_queue_sequence() {
+    Host h;
+    start(h, "fill-priority");
+    auto request = tx(1.0);
+    request.fill_priority = {3, 3};
+    const auto first = put(h, request);
+    const auto second = put(h, request);
+    request.fill_priority = {1, 1};
+    const auto ahead = put(h, request);
+    h.tick(0, 100);
+    const auto applied = events<no::ExecutionAppliedEvent>(h);
+    REQUIRE(applied.size() == 3);
+    CHECK(applied[0].handle() == ahead && applied[1].handle() == first && applied[2].handle() == second);
+    finish(h);
+}
+
 // G1: clipped TargetExhausted terminal Cancel still emits.
 void g1_target_exhausted_cancel_emits(double sign) {
     Host h;
@@ -800,7 +846,10 @@ void run_case(const char* name, const std::function<void()>& body) {
 }  // namespace
 
 int main() {
+    run_case("common fill priority and queue sequence", fill_priority_uses_queue_sequence);
     for (double sign : {1.0, -1.0}) {
+        run_case("group deduction and partial fill preserve the final fraction",
+                 [&] { compensated_group_remainder(sign); });
         run_case(sign > 0 ? "G1 long partial Cancel silent until terminal"
                           : "G1 short partial Cancel silent until terminal",
                  [&] { g1_partial_cancel_until_terminal(sign); });

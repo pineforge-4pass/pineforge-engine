@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace pineforge;
@@ -124,7 +125,7 @@ bool aligned(const char* row, const DailyRequests& host, const std::vector<Bar>&
     return true;
 }
 
-int short_week(const char* type, bool ahead) {
+int short_week(const char* type, bool listed, bool ahead) {
     // Each daily stamp is 17:00 New York on the evening before its trading
     // date. April 11 has a bar; April 18 does not. The next stamp is April 20.
     constexpr std::int64_t april6 = 1'743'973'200'000;  // 2025-04-06 21:00 UTC
@@ -144,8 +145,25 @@ int short_week(const char* type, bool ahead) {
     // Use the ordinary evaluator in both modes so the control observes real
     // completions as well as the price visible while the week is forming.
     host.set_syminfo_metadata("historical_security_lookahead_projection", 0);
-    const bool exchange = std::string(type) == "futures";
-    const char* row = ahead ? "short-week-ahead" : exchange ? "short-week-futures" : "short-week-cfd";
+    if (listed) {
+        // A dated roster lists every session of these weeks, 18:00 to 17:00,
+        // and omits the Friday without a bar (stamp 17); one more session
+        // bounds the last week.
+        std::vector<std::pair<std::int64_t, std::int64_t>> sessions;
+        for (const int date : {6, 7, 8, 9, 10, 13, 14, 15, 16, 20, 21, 22, 23, 24, 27}) {
+            const auto stamp = april6 + (date - 6) * day_ms;
+            sessions.emplace_back(stamp + 4 * quarter_ms, stamp + day_ms);
+        }
+        host.set_syminfo_metadata("symbol_calendar_days", static_cast<double>(sessions.size()));
+        for (std::size_t i = 0; i < sessions.size(); ++i) {
+            const auto index = std::to_string(i);
+            host.set_syminfo_metadata("symbol_calendar_open:" + index,
+                                      static_cast<double>(sessions[i].first));
+            host.set_syminfo_metadata("symbol_calendar_close:" + index,
+                                      static_cast<double>(sessions[i].second));
+        }
+    }
+    const char* row = ahead ? "short-week-ahead" : listed ? "short-week-listed" : "short-week-unlisted";
     if (!host.set_aux_security_feed(quarters.data(), static_cast<int>(quarters.size()), "15")) {
         std::fprintf(stderr, "%s NOT COMPARED: expected accepted quarter-hour feed, got '%s'\n",
                      row, host.last_error().c_str());
@@ -156,7 +174,12 @@ int short_week(const char* type, bool ahead) {
     int failures = check_close("full-week", 3, host.reads[3].confirmed_close, na<double>());
     failures += check_close("full-week", 4, host.reads[4].confirmed_close, 110);
     failures += check_close(row, 7, host.reads[7].confirmed_close, 110);
-    failures += check_close(row, 8, host.reads[8].confirmed_close, exchange || ahead ? 116 : 110);
+    // Row 8 is the short week's Thursday. With the roster: TradingView weekly
+    // reading W2, a week whose calendar omits its last weekday completes on its
+    // last listed session's daily bar. Without it: TradingView weekly reading
+    // W3, a week whose last scheduled session has no print completes on the
+    // next week's first bar. Read ahead, the forming week already shows Thursday.
+    failures += check_close(row, 8, host.reads[8].confirmed_close, listed || ahead ? 116 : 110);
     failures += check_close(row, 9, host.reads[9].confirmed_close, 116);
     failures += check_close(row, 9, host.reads[9].week_close, ahead ? 120 : 116);
     return failures;
@@ -241,9 +264,9 @@ int main() {
                     feed.daily[d].close, read.half_hour.close);
         if (!ok) ++failures;
     }
-    failures += short_week("cfd", false);
-    failures += short_week("futures", false);
-    failures += short_week("cfd", true);
+    failures += short_week("cfd", false, false);
+    failures += short_week("futures", true, false);
+    failures += short_week("cfd", false, true);
     failures += sparse_two_day_ratio();
     return failures == 0 ? 0 : 1;
 }

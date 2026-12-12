@@ -223,13 +223,13 @@ public:
             if (oca_type_ == 1) {
                 strategy_order("sibling", is_long_, 1.0, is_long_ ? 0.5 : 1.5,
                                kNaN, "cancel", 1);
-                sibling_at_placement = pending_quantity("sibling");
+                read_pending_quantity("sibling", sibling_at_placement);
             }
-            source_quantity = pending_quantity("open");
+            read_pending_quantity("open", source_quantity);
         }
         if (pine_bar_index() == placement_bar + 1) {
             position_after_primary = live_position_size();
-            sibling_after_primary = pending_quantity("sibling");
+            sibling_pending = read_pending_quantity("sibling", sibling_after_primary);
         }
         if (pine_bar_index() == close_bar) {
             position_before_close = live_position_size();
@@ -239,20 +239,22 @@ public:
 
     double source_quantity = kNaN;
     double sibling_at_placement = kNaN;
-    double sibling_after_primary = kNaN;
+    double sibling_after_primary = 0;
+    bool sibling_pending = true;
     double position_after_primary = kNaN;
     double position_before_close = kNaN;
 
 private:
-    double pending_quantity(const char* id) const {
+    bool read_pending_quantity(const char* id, double& units) const {
         for (int i = 0; i < pending_order_count(); ++i) {
             pf_pending_order_v1_t row{};
             if (pending_intent_view().copy_v1(i, &row) == 0
                 && std::strcmp(row.id, id) == 0) {
-                return row.quantity_intent_units;
+                units = row.quantity_intent_units;
+                return true;
             }
         }
-        return kNaN;
+        return false;
     }
 
     double requested_;
@@ -324,27 +326,34 @@ void test_explicit_order_decimal_boundary(const char* cancel_control_row = nullp
             // unfloored tree. Its quantities must equal either the independent
             // decimal floor or the raw input magnitude. The default matrix
             // always requires the exact floor, including the above-grid row.
-            const auto matches_units = [&](double actual) {
-                return bits(actual) == bits(expected)
+            const auto matches_units = [&](double actual, double sibling = 0.0) {
+                return bits(actual) == bits(expected + sibling)
                     || (cancel_control_row
-                        && bits(actual) == bits(std::abs(row.request)));
+                        && bits(actual) == bits(std::abs(row.request) + sibling));
             };
             ExplicitOrderProbe probe(row.request, step, is_long, 1);
             probe.run(cancel_bars.data(), static_cast<int>(cancel_bars.size()));
             CHECK(probe.last_error().empty());
             CHECK(bits(probe.source_quantity) == bits(row.request));
             CHECK(bits(probe.sibling_at_placement) == bits(1.0));
-            CHECK(std::isnan(probe.sibling_after_primary));
+            // A market order belongs to no group: the limit it names one with
+            // keeps working and adds its lot when its price is reached.
+            CHECK(probe.sibling_pending);
+            CHECK(bits(probe.sibling_after_primary) == bits(1.0));
             CHECK(matches_units(is_long ? probe.position_after_primary
                                         : -probe.position_after_primary));
             CHECK(matches_units(is_long ? probe.position_before_close
-                                        : -probe.position_before_close));
-            CHECK(probe.trade_count() == 1);
+                                        : -probe.position_before_close, 1.0));
+            CHECK(probe.trade_count() == 2);
             CHECK(probe.live_position_size() == 0.0);
-            for (std::size_t i = 0; i < probe.trade_count(); ++i) {
-                CHECK(probe.get_trade(i).entry_id != "sibling");
-            }
-            if (probe.trade_count() != 1) continue;
+            if (probe.trade_count() != 2) continue;
+            const auto added = probe.get_trade(1);
+            CHECK(bits(added.qty) == bits(1.0));
+            CHECK(added.is_long == is_long);
+            CHECK(added.entry_id == "sibling");
+            CHECK(added.entry_time == cancel_bars[2].timestamp);
+            CHECK(added.exit_time == cancel_bars[2].timestamp);
+            CHECK(!added.open_at_end);
             const auto trade = probe.get_trade(0);
             CHECK(matches_units(trade.qty));
             CHECK(trade.is_long == is_long);
@@ -372,13 +381,20 @@ void test_oca_cancel_floored_opposite_bound() {
         CHECK(probe.last_error().empty());
         CHECK(bits(probe.source_quantity) == bits(request));
         CHECK(bits(probe.sibling_at_placement) == bits(1.0));
-        CHECK(probe.position_after_primary == 0.0);
+        // expectation corrected: flat -> the signed remainder, because the
+        // whole raw order trades and only the held part closes the seed.
+        // Derived, not measured: 2.625 rounds down to 2.5 in quarter steps,
+        // so the primary order closes one unit and opens 1.5 on bar 1.
+        const double remainder = executable - opposite_units;
+        const double position = is_long ? remainder : -remainder;
+        CHECK(bits(probe.position_after_primary) == bits(position));
+        // The market order left the limit alone, so its lot joins the book.
+        CHECK(probe.sibling_pending);
         CHECK(bits(probe.sibling_after_primary) == bits(1.0));
-        CHECK(bits(probe.position_before_close)
-              == bits(is_long ? 1.0 : -1.0));
+        CHECK(bits(probe.position_before_close) == bits(position + (is_long ? 1.0 : -1.0)));
         CHECK(probe.live_position_size() == 0.0);
-        CHECK(probe.trade_count() == 2);
-        if (probe.trade_count() != 2) continue;
+        CHECK(probe.trade_count() == 3);
+        if (probe.trade_count() != 3) continue;
         const auto seed = probe.get_trade(0);
         CHECK(bits(seed.qty) == bits(opposite_units));
         CHECK(seed.is_long == !is_long);
@@ -386,13 +402,20 @@ void test_oca_cancel_floored_opposite_bound() {
         CHECK(seed.entry_time == bars[0].timestamp);
         CHECK(seed.exit_time == bars[1].timestamp);
         CHECK(!seed.open_at_end);
-        const auto sibling = probe.get_trade(1);
-        CHECK(bits(sibling.qty) == bits(1.0));
-        CHECK(sibling.is_long == is_long);
-        CHECK(sibling.entry_id == "sibling");
-        CHECK(sibling.entry_time == bars[3].timestamp);
-        CHECK(sibling.exit_time == bars[3].timestamp);
-        CHECK(!sibling.open_at_end);
+        const auto opened = probe.get_trade(1);
+        CHECK(bits(opened.qty) == bits(remainder));
+        CHECK(opened.is_long == is_long);
+        CHECK(opened.entry_id == "open");
+        CHECK(opened.entry_time == bars[1].timestamp);
+        CHECK(opened.exit_time == bars[3].timestamp);
+        CHECK(!opened.open_at_end);
+        const auto added = probe.get_trade(2);
+        CHECK(bits(added.qty) == bits(1.0));
+        CHECK(added.is_long == is_long);
+        CHECK(added.entry_id == "sibling");
+        CHECK(added.entry_time == bars[3].timestamp);
+        CHECK(added.exit_time == bars[3].timestamp);
+        CHECK(!added.open_at_end);
     }
 }
 

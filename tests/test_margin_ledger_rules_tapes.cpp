@@ -23,13 +23,10 @@
  * Signal column are not compared. The range-end rows come from the host
  * itself (report_trade_count() / get_report_trade()).
  *
- * The tree ships every margin rule switch
- * (pineforge::source::detail::MarginRuleSwitches) on, which this test
- * checks; the pass runs with the shipped switches. kKnownDivergences names
+ * kKnownDivergences names
  * the tapes the engine is known not to reproduce yet: every unlisted tape
  * must match and every listed tape must still differ, so the list shrinks as
- * the engine learns a rule. The two admission halves are then turned off one
- * at a time, and each must cost tapes.
+ * the engine learns a rule.
  */
 
 #include <pineforge/bar.hpp>
@@ -341,6 +338,59 @@ private:
     std::map<std::int64_t, std::vector<std::size_t>> at_time_;
 };
 
+// One long at 0.6, then a request to close it and open one short. The
+// opening costs 0.9 on the money grid. Three ticks of 0.3 mark the long
+// one step below the raw close, so only the close fits at the lower capital.
+bool check_send_close_mark() {
+    const Bar bars[] = {
+        {0.6, 0.6, 0.6, 0.6, 1.0, 15 * kMinute},
+        {0.6, 0.9, 0.6, 0.9, 1.0, 30 * kMinute},
+    };
+    Case c;
+    c.symbol = "AAA:XXX";
+    c.tick = 0.3;
+    c.margin_long = 50.0;
+    c.events = {{bars[0].timestamp, Op::Entry, "Hold", true, 1.0},
+                {bars[1].timestamp, Op::Entry, "Turn", false, 1.0}};
+    for (double capital : {0.6, std::nextafter(0.6, 1.0)}) {
+        c.capital = capital;
+        LedgerHost host(c);
+        host.set_syminfo_string("tickerid", c.symbol);
+        host.set_syminfo_metadata("qty_step", 1.0);
+        // Inspect the submitted amount before a fill can change the book.
+        if (!host.stream_begin(bars, 2, "15", "15")) {
+            std::fprintf(stderr, "send close: NOT COMPARED: stream_begin false, expected true: %s\n",
+                         host.last_error().c_str());
+            return false;
+        }
+        const double held = host.live_position_size();
+        const double entry = host.position_avg_price();
+        const int pending = host.pending_order_count();
+        double opening = kNaN;
+        int close_only = -1, partition = -1;
+        const int status = host.probe_fill_qty(0, bars[1].close, &opening, &close_only, &partition);
+        if (!host.stream_end()) {
+            std::fprintf(stderr, "send close: NOT COMPARED: stream_end false, expected true: %s\n",
+                         host.last_error().c_str());
+            return false;
+        }
+        if (held != 1.0 || entry != 0.6 || pending != 1 || status != 0) {
+            std::fprintf(stderr, "send close: NOT COMPARED: held %.17g at %.17g, pending %d, status %d; "
+                         "expected 1 at 0.6, 1, 0\n", held, entry, pending, status);
+            return false;
+        }
+        const int expected_close_only = capital == 0.6;
+        const double expected_opening = expected_close_only ? 0.0 : 1.0;
+        if (opening != expected_opening || close_only != expected_close_only) {
+            std::fprintf(stderr, "send close: FAIL capital %.17g: opening %.17g, close only %d; "
+                         "expected %.17g, %d\n", capital, opening, close_only,
+                         expected_opening, expected_close_only);
+            return false;
+        }
+    }
+    return true;
+}
+
 struct Outcome {
     std::vector<Row> rows;
     std::string error;
@@ -386,34 +436,6 @@ std::string first_difference(const std::vector<Row>& tv, const Outcome& engine) 
     return count;
 }
 
-// Every margin rule on. Every field of MarginRuleSwitches is named here: the
-// static_assert stops the build when one is added, so it is turned on here
-// too rather than left at its tree default.
-pineforge::source::detail::MarginRuleSwitches all_rules_on() {
-    using pineforge::source::detail::MarginRuleSwitches;
-    static_assert(sizeof(MarginRuleSwitches) == 17 * sizeof(bool),
-                  "MarginRuleSwitches changed: name its new field in all_rules_on() and main()");
-    MarginRuleSwitches on;
-    on.decimal_sizing = true;
-    on.slipped_signal_admission = true;
-    on.unified_placement = true;
-    on.fill_price_recheck = true;
-    on.close_first_admission = true;
-    on.gain_loss_money = true;
-    on.dust_unit_call = true;
-    on.long_open_close_checks = true;
-    on.negative_free_cash_call = true;
-    on.coof_next_point_close = true;
-    on.close_point_reversal = true;
-    on.pooc_fee_sizing = true;
-    on.point_fills_before_margin = true;
-    on.point_order_trailing_exits = true;
-    on.pyramiding_ledger_records = true;
-    on.exit_child_tombstones = true;
-    on.tie_reversal_beside_exits = true;
-    return on;
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -434,27 +456,10 @@ int main(int argc, char** argv) {
         return entry_fill_tape::matches(host, c.events[0].id, tv) ? 0 : 1;
     }
     if (argc != 1) return 1;
+    if (!check_send_close_mark()) return 1;
     std::printf("=== margin_ledger_rules: TradingView tapes of event-ledger margin, sizing and admission probes ===\n");
     const std::vector<Case> cases = load_cases();
     CHECK(cases.size() == kTapes);
-
-    // The tree ships every rule on; the pass runs with the shipped switches.
-    auto& switches = pineforge::source::detail::margin_rule_switches();
-    const pineforge::source::detail::MarginRuleSwitches tree_defaults = switches;
-    {
-        const pineforge::source::detail::MarginRuleSwitches on = all_rules_on();
-        CHECK(std::memcmp(&tree_defaults, &on, sizeof(on)) == 0);
-    }
-    CHECK(tree_defaults.decimal_sizing);
-    CHECK(tree_defaults.slipped_signal_admission);
-    CHECK(tree_defaults.fill_price_recheck);
-    CHECK(tree_defaults.gain_loss_money);
-    CHECK(tree_defaults.dust_unit_call);
-    CHECK(tree_defaults.long_open_close_checks);
-    CHECK(tree_defaults.negative_free_cash_call);
-    CHECK(tree_defaults.coof_next_point_close);
-    CHECK(tree_defaults.close_point_reversal);
-    CHECK(tree_defaults.pooc_fee_sizing);
 
     std::map<std::string, std::string> known;
     for (const auto& [path, reason] : kKnownDivergences) {
@@ -499,29 +504,6 @@ int main(int argc, char** argv) {
     CHECK(tv_rows == kTvRows);
     std::printf("margin_ledger_rules: %zu/%zu tapes match, %zu TV rows\n", matched, cases.size(), tv_rows);
 
-    // The admission halves, off one at a time: each costs tapes this pass
-    // matched (the 104 gap-regime ledgers the fill half was pinned on, and
-    // the reversal ledgers rule 2 keeps to their closing leg).
-    using S = pineforge::source::detail::MarginRuleSwitches;
-    const std::pair<const char*, bool S::*> halves[] = {
-        {"unified_placement", &S::unified_placement},
-        {"fill_price_recheck", &S::fill_price_recheck},
-    };
-    for (const auto& [name, flag] : halves) {
-        switches = tree_defaults;
-        switches.*flag = false;
-        std::size_t lost = 0;
-        std::map<std::string, Outcome> off_runs;
-        for (const Case& c : cases) {
-            if (known.count(c.path)) continue;
-            auto run = off_runs.find(c.name);
-            if (run == off_runs.end()) run = off_runs.emplace(c.name, replay(c, feeds.at(c.bars))).first;
-            if (!first_difference(tape_rows(c), run->second).empty()) ++lost;
-        }
-        std::printf("ablation %s off: %zu tapes lost\n", name, lost);
-        CHECK(lost > 0);
-    }
-    switches = tree_defaults;
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed ? 1 : 0;
 }

@@ -971,79 +971,6 @@ std::vector<std::vector<Trade>> trades_by_pass(const Scenario& s) {
     return out;
 }
 
-bool same_bits(double a, double b) { return std::memcmp(&a, &b, sizeof a) == 0; }
-
-// Every field test_adapter_quiet_bar's fold_trade folds, which is every
-// field of Trade: two trades are the same only when all of them are.
-bool same_trade(const Trade& a, const Trade& b) {
-    return a.entry_time == b.entry_time && a.exit_time == b.exit_time
-        && same_bits(a.entry_price, b.entry_price) && same_bits(a.exit_price, b.exit_price)
-        && same_bits(a.qty, b.qty) && same_bits(a.pnl, b.pnl)
-        && same_bits(a.pnl_pct, b.pnl_pct) && a.is_long == b.is_long
-        && a.entry_bar_index == b.entry_bar_index && a.exit_bar_index == b.exit_bar_index
-        && a.entry_id == b.entry_id && a.entry_comment == b.entry_comment
-        && a.exit_comment == b.exit_comment && a.exit_id == b.exit_id
-        && a.exit_from_bracket == b.exit_from_bracket
-        && same_bits(a.max_runup, b.max_runup) && same_bits(a.max_drawdown, b.max_drawdown)
-        && same_bits(a.commission, b.commission) && a.entry_incarnation == b.entry_incarnation
-        && a.open_at_end == b.open_at_end && a.close_cause == b.close_cause;
-}
-
-// The nine run-passes where the G + L money once parted from the engine's
-// own equity (MarginRuleSwitches::gain_loss_money): a commission written
-// into a live configuration, cash fees recorded at an opening, a pyramided
-// book, a continuous or non-decimal lot. No TradingView tape pins a tie in
-// any of them, so the mirror must equal the engine's equity there: every
-// closed trade of the pass equals, field for field and bit for bit, the
-// same pass with gain_loss_money off.
-void the_mirror_holds_off_its_ties() {
-    struct RunPass {
-        const char* name;
-        std::size_t pass;
-    };
-    const RunPass cases[] = {
-        {"Config01", 3},         {"Config01M", 3},        {"ConfigFlags103", 1},
-        {"ConfigFlags103", 2},   {"ConfigFlags103M", 1},  {"ConfigFlags103M", 2},
-        {"ConfigFlags104", 1},   {"Storm09M", 1},         {"Storm17", 1},
-    };
-    const auto all = battery();
-    auto& switches = source::detail::margin_rule_switches();
-    const source::detail::MarginRuleSwitches shipped = switches;
-    source::detail::MarginRuleSwitches mirror_off = shipped;
-    mirror_off.gain_loss_money = false;
-    std::size_t held = 0;
-    std::size_t compared_trades = 0;
-    for (const RunPass& c : cases) {
-        const auto found = std::find_if(all.begin(), all.end(),
-                                        [&](const Scenario& s) { return s.name == c.name; });
-        CHECK(found != all.end());
-        if (found == all.end()) continue;
-        switches = shipped;
-        const auto with = trades_by_pass(*found);
-        switches = mirror_off;
-        const auto without = trades_by_pass(*found);
-        switches = shipped;
-        CHECK(with.size() >= c.pass && without.size() == with.size());
-        if (with.size() < c.pass || without.size() != with.size()) continue;
-        const auto& a = with[c.pass - 1];
-        const auto& b = without[c.pass - 1];
-        // Not vacuous: the pass books trades.
-        CHECK(!a.empty());
-        bool same = a.size() == b.size();
-        for (std::size_t i = 0; same && i < a.size(); ++i) same = same_trade(a[i], b[i]);
-        if (!same) {
-            std::fprintf(stderr, "  %s pass %zu: the G + L mirror moves its closed trades\n",
-                         c.name, c.pass);
-        } else {
-            ++held;
-        }
-        CHECK(same);
-        compared_trades += a.size();
-    }
-    std::printf("  the G + L mirror equals the engine's equity on %zu of 9 fuzz run-passes "
-                "(%zu closed trades compared)\n", held, compared_trades);
-}
-
 // No order quantity leaves the lot grid, with every switch as shipped, over
 // the whole battery and every pass: on a run with a quantity step every
 // closed trade's lots are a whole number of steps, exactly; and no run books
@@ -1097,7 +1024,6 @@ int main() {
     return 0;
 #else
     every_run_matches_the_base_tree();
-    the_mirror_holds_off_its_ties();
     no_quantity_leaves_the_lot_grid();
     if (failures == 0) {
         std::printf("test_publication_witness: ok (%d checks)\n", checks);

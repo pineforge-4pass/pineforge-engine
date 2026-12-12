@@ -988,7 +988,7 @@ int serialize_old(const RawRow& selected, const std::vector<RawRow>& rows,
     out->coof_cascade_seg_i = snapshot.coof_cascade_seg_i;
     out->coof_cascade_inflight_fires = snapshot.coof_cascade_inflight_fires ? 1U : 0U;
     out->created_position_side = snapshot.projection_position_side;
-    out->created_position_cycle_seq = snapshot.placement_cycle;
+    out->created_position_cycle_seq = snapshot.placement_cycle();
     out->created_after_position_close_in_bar = snapshot.projection_after_close ? 1U : 0U;
     out->over_pyramiding_cap_at_placement = snapshot.projection_over_pyramiding ? 1U : 0U;
     out->same_id_stop_deferred_close_all_bar = snapshot.cancellation.cause

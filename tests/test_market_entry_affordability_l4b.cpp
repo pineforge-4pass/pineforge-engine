@@ -16,8 +16,9 @@
  * tick(fill) against the same placement snapshot. "Resulting position" is the
  * new side's qty on a reversal (the closing leg is not counted) and held + add
  * on a same-direction add. Commission is NOT in the notional; there is no
- * max(equity, signal_notional) admission floor. A rejected reversal drops the
- * ENTRY leg only — its closing leg still executes.
+ * max(equity, signal_notional) admission floor. A reversal rejected at
+ * placement keeps its closing leg; one rejected at the fill fills nothing, so
+ * the held lot stays whole.
  *
  * Every non-crypto scenario uses invented prices and timestamps; the
  * instrument constants supply only tick, lot and point-value specifications.
@@ -324,9 +325,9 @@ void test_reversal_uses_mtm_equity_and_new_side_only() {
 
 // Placement MTM = 8300+(420-400)*20=8700 >= 1*420*20=8400.
 // The fill gaps to 460: 1*460*20=9200 > the frozen 8700 snapshot.
-// Only the entry leg is dropped; the closing leg still exits at 460.
-void test_reversal_declined_at_fill_closes_only() {
-    std::printf("-- reversal declined at fill: close leg only --\n");
+// Rejected at the fill: nothing fills, and the long is held.
+void test_reversal_declined_at_fill_keeps_held_lot() {
+    std::printf("-- reversal declined at fill: held lot kept --\n");
     Probe eng(8300.0, kNQ, QtyType::FIXED, 1.0, 0.0, 100.0, 0, false);
     eng.script = "L.S...";
     std::vector<Bar> bars = {
@@ -338,14 +339,10 @@ void test_reversal_declined_at_fill_closes_only() {
         flat_bar(6000, 460.0),
     };
     eng.run(bars.data(), (int)bars.size());
-    CHECK(eng.position_side_ == PositionSide::FLAT);   // pre-fix: SHORT
-    CHECK(eng.trade_count() == 1);
-    if (eng.trade_count() == 1) {
-        CHECK(eng.get_trade(0).is_long);
-        CHECK(eng.get_trade(0).exit_id == "S");
-        CHECK_NEAR(eng.get_trade(0).exit_price, 460.0, 1e-9);
-        CHECK_NEAR(eng.get_trade(0).qty, 1.0, 1e-9);
-    }
+    // Re-pinned 12-12: TradingView measured that a reversal declined at the fill fills nothing, so the held lot stays whole.
+    CHECK(eng.position_side_ == PositionSide::LONG);
+    CHECK(eng.trade_count() == 0);
+    CHECK(eng.position_size() == 1.0);
     CHECK(eng.trades_with_entry_id("S") == 0);
 }
 
@@ -406,9 +403,8 @@ void test_rampatel_reversal_close_leg_executes_no_entry() {
     }
 }
 
-// A same-bar strategy.close co-queued AFTER the declined reversal is a no-op
-// (the entry's closing leg already flattened the account): exactly one exit
-// row, attributed to the entry id.
+// A same-bar strategy.close co-queued after a reversal declined at the fill
+// places nothing (its q is 0 at the call), and the long is held: no exit row.
 void test_declined_reversal_with_coqueued_close() {
     std::printf("-- declined reversal + co-queued close: one exit row --\n");
     class P2 : public Probe {
@@ -434,12 +430,10 @@ void test_declined_reversal_with_coqueued_close() {
         flat_bar(6000, 460.0),
     };
     eng.run(bars.data(), (int)bars.size());
-    CHECK(eng.position_side_ == PositionSide::FLAT);
-    CHECK(eng.trade_count() == 1);
-    if (eng.trade_count() == 1) {
-        CHECK(eng.get_trade(0).exit_id == "S");
-        CHECK_NEAR(eng.get_trade(0).qty, 1.0, 1e-9);
-    }
+    // Re-pinned 12-12: TradingView measured that a reversal declined at the fill fills nothing, so the held lot stays whole; a close called after it places nothing.
+    CHECK(eng.position_side_ == PositionSide::LONG);
+    CHECK(eng.trade_count() == 0);
+    CHECK(eng.position_size() == 1.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -648,7 +642,7 @@ int main() {
     test_nq_exact_tie_admits();
     test_nq_margin_scaling_and_zero_inert();
     test_reversal_uses_mtm_equity_and_new_side_only();
-    test_reversal_declined_at_fill_closes_only();
+    test_reversal_declined_at_fill_keeps_held_lot();
     test_rampatel_reversal_close_leg_executes_no_entry();
     test_declined_reversal_with_coqueued_close();
     test_pyramiding_add_costed_as_resulting_position();

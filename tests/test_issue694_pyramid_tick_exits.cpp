@@ -467,7 +467,7 @@ void check_crossover(const std::vector<Bar>& bars, int pyramiding) {
                 pyramid ? 700.0 : 600.0, pyramid ? 600.0 : kNaN, bars.size());
     const bool pass = host.last_error().empty() && host.first_possible_entry.size() == bars.size()
         && host.trade_count() == want_closed && invalid == 0 && other_level == expected_other
-        && (!pyramid || (first_stop == 1 && second_stop == 1));
+        && (pyramid ? (first_stop == 1 && second_stop == 1) : near(first_exit, 600.0));
     std::printf("ROW %s RUN kind=%s\n", row, pyramid ? "red-on-base" : "control");
     std::printf("ROW %s %s\n", row, pass ? "PASS" : "FAIL");
     ++rows_run;
@@ -479,11 +479,18 @@ void check_crossover(const std::vector<Bar>& bars, int pyramiding) {
     CrossoverHost control(pyramiding);
     control.run(control_bars.data(), static_cast<int>(control_bars.size()), "60", "60");
     const int changed = control.trade_count();
-    const bool control_pass = control.last_error().empty() && changed != host.trade_count();
-    std::printf("ROW %s CONTROL observed_closed=%d baseline_closed=%d "
-                "expected_different=1 error=\"%s\"\n", row, changed, host.trade_count(),
-                control.last_error().c_str());
-    std::printf("ROW %s CONTROL %s\n", row, control_pass ? "PASS" : "FAIL");
+    const int expected = pyramid ? 1 : 0;
+    const bool ready = host.last_error().empty() && control.last_error().empty();
+    const bool control_pass = ready && host.trade_count() == want_closed && changed == expected;
+    if (!ready) {
+        std::printf("ROW %s CONTROL NOT COMPARED: baseline error=\"%s\" changed error=\"%s\" "
+                    "expected both empty\n", row, host.last_error().c_str(),
+                    control.last_error().c_str());
+    }
+    std::printf("ROW %s CONTROL %s baseline_closed=%d/%d changed_closed=%d/%d "
+                "baseline_error=\"%s\" changed_error=\"%s\" expected_empty\n",
+                row, control_pass ? "PASS" : "FAIL", host.trade_count(), want_closed,
+                changed, expected, host.last_error().c_str(), control.last_error().c_str());
     if (!control_pass) ++rows_failed;
 }
 

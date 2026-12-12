@@ -18,7 +18,8 @@ struct LiveReportAccumulator::State {
     const NativeExecutionConsumer* consumer = nullptr;
     std::uint64_t generation = 0, cursor = 0, interval;
     std::size_t closed = 0, hashes = 0, names = 0, reported_points = 0;
-    double capital = 0.0, net_prefix = 0.0;
+    double capital = 0.0;
+    internal::ProfitSums profit_prefix;
     std::unique_ptr<metrics::TradeStatsAccumulator> all, longs, shorts;
     metrics::EquityMetricsFold equity_fold;
     // Raw engine points staged so far, including its held point. Presentation
@@ -236,14 +237,14 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     auto& rows = state.trade_rows;
     rows.clear();
     rows.reserve(closed + open - trade_start);
-    double net = state.net_prefix;
+    auto sums = state.profit_prefix;
     for (std::size_t i = trade_start; i < closed + open; ++i) {
         const Trade row = i < closed ? engine.trades_.numeric_at(i)
                                     : engine.range_end_trades_.row(i - closed);
         ++state.work.trade_rows_materialized;
         report::validate_trade(row);
         rows.push_back(internal::report_trade_row(row));
-        net = report::finite_value(net + row.pnl, "summary.net_pnl");
+        (void)report::add_profit(sums, row.pnl);
         ++state.work.trade_rows_folded;
     }
 
@@ -272,7 +273,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     presented.total_trades = static_cast<int>(closed + open);
     presented.trades = rows.empty() ? nullptr : rows.data();
     presented.trades_len = static_cast<int>(rows.size());
-    presented.net_profit = net;
+    presented.net_profit = sums.net();
     presented.input_bars_processed = engine.diag_input_bars_processed_;
     presented.script_bars_processed = engine.diag_script_bars_processed_;
     presented.magnifier_sub_bars_total = engine.diag_magnifier_sub_bars_processed_;
@@ -313,7 +314,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     };
     for (std::size_t i = trade_start; i + 1 < closed; ++i) {
         const auto& row = rows[i - trade_start];
-        state.net_prefix = report::finite_value(state.net_prefix + row.pnl, "summary.net_pnl");
+        (void)report::add_profit(state.profit_prefix, row.pnl);
         ++state.work.trade_rows_folded;
         fold_trade(*state.all, *state.longs, *state.shorts, row);
     }

@@ -483,7 +483,7 @@ public:
             for (const auto& row : rows) {
                 const auto& q = row.second;
                 if (!oracle_exit(q.family) || q.source_id != "X"
-                    || !q.from_entry.empty() || q.placement_cycle != cycle) continue;
+                    || !q.from_entry.empty() || q.last_opening_at_placement() != cycle) continue;
                 before_.emplace_back(row.first, q);
                 if (!q.legs.dormant() || q.legs.target().incarnation == 0
                     || oracle_withdrawn(q.legs)) continue;

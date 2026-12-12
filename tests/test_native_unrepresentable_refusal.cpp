@@ -31,11 +31,9 @@
 //   c-host-*           survivor and absorbed-opening through
 //                      strategy_native_submit_v1, read back as MATCH_REJECTED
 //                      rows of strategy_native_events_v1
-//   grid-fraction-*    Reduce{ScopeFraction{1}} of books that settlement
-//                      moved off a 0.1 grid: 0.09999999999999859 (found
-//                      nothing to close), 0.19999999999999857 (closed one
-//                      step), {0.10000000000000142, 0.2} (left 2^-50 dust);
-//                      each now closes the book whole
+//   grid-fraction-*    Reduce{ScopeFraction{1}} of books seeded off a 0.1
+//                      grid, below one step, below two, and across lots;
+//                      each closes the book whole
 //   grid-own-lot,      a Reduce of a FIFO boundary of its scope -- the head
 //   grid-boundaries,   lot's own off-grid size, a prefix, the whole book, a
 //   grid-bound-*       bound opening's lot -- was OffGrid at submit and now
@@ -125,7 +123,7 @@ const double kSurvivor = 1.5 - 1.3;   // 0x1.9999999999998p-3
 
 struct Step {
     enum Kind {
-        Transact, Reduce, Fraction, Flatten, BoundReduce,
+        Transact, Reduce, Fraction, Flatten, BoundReduce, Seed,
         BudgetReduce,     // Reduce{value} with a PointBudget{1} capacity
         BoundThenReduce,  // in ONE callback: BoundReduce{value, bind}, then an
                           // Independent Reduce{value}; the step reports the second
@@ -197,6 +195,7 @@ NativeRunSpec spec_for(const Case& c) {
 no::Request request_of(const Step& s) {
     no::Request r;
     switch (s.kind) {
+    case Step::Seed: break;  // fixture input, never submitted
     case Step::Transact: r.intent = no::Transact{s.value}; break;
     case Step::Reduce: r.intent = no::Reduce{no::ExplicitUnits{s.value}}; break;
     case Step::Fraction: r.intent = no::Reduce{no::ScopeFraction{s.value}}; break;
@@ -214,8 +213,19 @@ no::Request request_of(const Step& s) {
     return r;
 }
 
+// Supply a genuinely fractional holding without a fill. Preserve the
+// opening's handle for scope-bound requests and its flat-price basis.
+class GridFixture : public NativeStrategyHost {
+public:
+    void seed(std::size_t index, double units) {
+        pyramid_entries_.at(index).qty = units;
+        position_qty_ = 0;
+        for (const auto& lot : pyramid_entries_) position_qty_ += lot.qty;
+    }
+};
+
 // Places step k at bar 2k and reads the book at bar 2k + 2.
-class Host final : public NativeStrategyHost {
+class Host final : public GridFixture {
 public:
     Host(const Case& c, bool direct) : case_(c) {
         as_native_consumer(execution_consumer()).set_direct_mutation(direct);
@@ -228,6 +238,13 @@ public:
         if (k > 0 && k - 1 < steps.size()) steps[k - 1].book = book();
         if (k >= case_.steps.size()) return;
         StepOutcome out;
+        if (case_.steps[k].kind == Step::Seed) {
+            seed(case_.steps[k].bind, case_.steps[k].value);
+            handles.emplace_back();
+            incarnations.push_back(0);
+            steps.push_back(out);
+            return;
+        }
         auto request = request_of(case_.steps[k]);
         const int bind = case_.steps[k].bind;
         const bool bound = case_.steps[k].kind == Step::BoundReduce
@@ -461,6 +478,7 @@ int c_on_bar(void* user, const pf_bar_t*, const pf_native_decision_v1*) {
         r.intent_value = step.value;
         break;
     case Step::Flatten: r.intent = PF_NATIVE_INTENT_FLATTEN; break;
+    case Step::Seed:
     case Step::BoundReduce:
     case Step::BudgetReduce:
     case Step::BoundThenReduce:
@@ -703,55 +721,64 @@ void refusal_cases() {
 }
 
 void grid_cases() {
-    const double left_a = 0.2 - (39.1 - 39.0);   // 0x1.9999999999934p-4
-    const double left_b = 0.3 - (39.1 - 39.0);   // 0x1.9999999999966p-3
-    const double left_c = 39.0 - 38.9;           // 0x1.9999999999ap-4
+    // A split across two lots and a split on one lot both count steps.
+    // Without a grid, and with a non-integral input, keep binary subtraction.
+    filled(run_case({"grid-across", {{Step::Transact, 39.0}, {Step::Transact, 0.2},
+                    {Step::Transact, -39.1}}, 0.1}), 2, 39.1, -0.0, 39.1, {0.1});
+    filled(run_case({"grid-single", {{Step::Transact, 39.0}, {Step::Reduce, 38.9}}, 0.1}),
+           1, 38.9, 0.0, 38.9, {0.1});
+    filled(run_case({"no-grid-single", {{Step::Transact, 39.0}, {Step::Reduce, 38.9}}}),
+           1, 38.9, 0.0, 38.9, {39.0 - 38.9});
+    filled(run_case({"grid-fractional-input", {{Step::Transact, 0.3}, {Step::Seed, 0.29, 0},
+                    {Step::Reduce, 0.1}}, 0.1}), 2, 0.1, 0.0, 0.1, {0.29 - 0.1});
+    const double left_a = 0.075, left_b = 0.1875, left_c = 0.125;
     CHECK(!no::quantity_on_grid(left_a, 0.1));
     CHECK(!no::quantity_on_grid(left_b, 0.1));
     CHECK(!no::quantity_on_grid(left_c, 0.1));
-    // Reduce{ScopeFraction{1}} of a book the settlement moved off its grid
-    // resolves to the book's own held total and closes it whole.
+    // Seed the fractional lot directly because subtracting whole steps
+    // now leaves a whole number of steps. The close follows the seed.
+    // Derived, not measured: a 100% close takes every lot at its actual
+    // size, even when that size falls between steps of 0.1.
     {
         const auto o = run_case({"grid-fraction-no-fill",
-            {{Step::Transact, 39.0}, {Step::Transact, 0.2}, {Step::Transact, -39.1},
+            {{Step::Transact, 0.1}, {Step::Seed, left_a, 0},
              {Step::Fraction, 1.0}}, 0.1});
-        filled(o, 2, 39.1, -0.0, 39.1, {left_a});
-        filled(o, 3, left_a, 0.0, left_a, {});
+        filled(o, 2, left_a, 0.0, left_a, {});
     }
     {
         const auto o = run_case({"grid-fraction-step",
-            {{Step::Transact, 39.0}, {Step::Transact, 0.3}, {Step::Transact, -39.1},
+            {{Step::Transact, 0.2}, {Step::Seed, left_b, 0},
              {Step::Fraction, 1.0}}, 0.1});
-        filled(o, 3, left_b, 0.0, left_b, {});
+        filled(o, 2, left_b, 0.0, left_b, {});
     }
     {
         const auto o = run_case({"grid-fraction-dust",
-            {{Step::Transact, 39.0}, {Step::Transact, 0.2}, {Step::Reduce, 38.9},
+            {{Step::Transact, 0.1}, {Step::Transact, 0.2}, {Step::Seed, left_c, 0},
              {Step::Fraction, 1.0}}, 0.1});
         filled(o, 3, left_c + 0.2, 0.0, left_c + 0.2, {});
         CHECK(o.steps.size() == 4 && o.steps[3].rows == std::vector<double>({left_c, 0.2}));
     }
-    // A fraction below one is still floored onto the grid.
+    // Derived, not measured: 75% of 0.1875 is 0.140625, which rounds
+    // down to one step of 0.1 and leaves 0.0875.
     {
         const auto o = run_case({"grid-fraction-part",
-            {{Step::Transact, 39.0}, {Step::Transact, 0.3}, {Step::Transact, -39.1},
+            {{Step::Transact, 0.2}, {Step::Seed, left_b, 0},
              {Step::Fraction, 0.75}}, 0.1});
-        filled(o, 3, 0.1, 0.0, 0.1, {left_b - 0.1});
+        filled(o, 2, 0.1, 0.0, 0.1, {left_b - 0.1});
     }
-    // A Reduce whose units are a FIFO boundary of its scope -- the head lot's
-    // own size, a prefix, the whole book -- is admitted on the grid and closes
-    // whole lots.
+    // Derived, not measured: a reduction can close a whole lot or a
+    // sequence of whole lots in FIFO order without rounding their sum.
     {
         const auto o = run_case({"grid-own-lot",
-            {{Step::Transact, 39.0}, {Step::Transact, 0.2}, {Step::Transact, -39.1},
+            {{Step::Transact, 0.1}, {Step::Seed, left_a, 0},
              {Step::Reduce, left_a}}, 0.1});
-        filled(o, 3, left_a, 0.0, left_a, {});
+        filled(o, 2, left_a, 0.0, left_a, {});
     }
-    // {fl(39 - 38.9), 0.2, 0.3}: the head lot's own size, then the prefix of
+    // {0.125, 0.2, 0.3}: the head lot's own size, then the prefix of
     // the first two lots, each off the 0.1 grid.
     {
         const auto o = run_case({"grid-boundaries-head",
-            {{Step::Transact, 39.0}, {Step::Transact, 0.2}, {Step::Reduce, 38.9},
+            {{Step::Transact, 0.1}, {Step::Transact, 0.2}, {Step::Seed, left_c, 0},
              {Step::Transact, 0.3}, {Step::Reduce, left_c}}, 0.1});
         filled(o, 4, left_c, 0.0, left_c, {0.2, 0.3});
         CHECK(o.steps.size() == 5 && o.steps[4].rows == std::vector<double>({left_c}));
@@ -760,19 +787,20 @@ void grid_cases() {
         const double prefix = left_c + 0.2;
         CHECK(!no::quantity_on_grid(prefix, 0.1));
         const auto o = run_case({"grid-boundaries-prefix",
-            {{Step::Transact, 39.0}, {Step::Transact, 0.2}, {Step::Reduce, 38.9},
+            {{Step::Transact, 0.1}, {Step::Transact, 0.2}, {Step::Seed, left_c, 0},
              {Step::Transact, 0.3}, {Step::Reduce, prefix}}, 0.1});
         filled(o, 4, prefix, 0.0, prefix, {0.3});
         CHECK(o.steps.size() == 5 && o.steps[4].rows == std::vector<double>({left_c, 0.2}));
     }
-    // A bound scope's own boundary: its opening's lot.
+    // Derived, not measured: binding the close to the second lot lets
+    // it take all 0.125 units without splitting the first lot of 0.5.
     {
-        const double big = 1000.1 - 1000.0;   // 0x1.99999999a3p-4 on a 0.1 grid
+        const double big = 0.125;
         CHECK(!no::quantity_on_grid(big, 0.1));
         const auto o = run_case({"grid-bound-boundary",
-            {{Step::Transact, 0.5}, {Step::Transact, 1000.1}, {Step::BoundReduce, 1000.0, 1},
+            {{Step::Transact, 0.5}, {Step::Transact, 0.1}, {Step::Seed, big, 1},
              {Step::BoundReduce, big, 1}}, 0.1});
-        filled(o, 2, 1000.0, 0.0, 1000.0, {0.5, big});
+        CHECK(o.steps.at(2).book == std::vector<double>({0.5, big}));
         filled(o, 3, big, 0.0, big, {0.5});
     }
     // Not a boundary: a Book-scope Reduce of the second lot's size would take
@@ -780,9 +808,9 @@ void grid_cases() {
     // is still OffGrid; so is any Transact (it could open), and any other
     // off-grid quantity.
     {
-        const double big = 1000.1 - 1000.0;
+        const double big = 0.125;
         const auto o = run_case({"grid-off-grid-still-refused",
-            {{Step::Transact, 0.5}, {Step::Transact, 1000.1}, {Step::BoundReduce, 1000.0, 1},
+            {{Step::Transact, 0.5}, {Step::Transact, 0.1}, {Step::Seed, big, 1},
              {Step::Reduce, big}, {Step::Transact, -0.5 - big},
              {Step::Reduce, std::nextafter(0.5 + big, 0.0)}}, 0.1});
         CHECK(o.steps.size() == 6);
@@ -794,14 +822,14 @@ void grid_cases() {
         }
     }
     // The boundary must still hold when the Reduce matches. {A', 0.5}, A' =
-    // fl(1000.1 - 1000): a bound close of A' and an Independent Reduce{A'} in
+    // 0.125: a bound close of A' and an Independent Reduce{A'} in
     // one callback -- the second is the head boundary at submit, but by its
     // candidate the bound close has taken A', and on {0.5} it would split the
     // on-grid lot off the grid: typed refusal, the 0.5 lot untouched.
     {
-        const double big = 1000.1 - 1000.0;
+        const double big = 0.125;
         const auto o = run_case({"grid-boundary-moved",
-            {{Step::Transact, 1000.1}, {Step::BoundReduce, 1000.0, 0}, {Step::Transact, 0.5},
+            {{Step::Transact, 0.1}, {Step::Seed, big, 0}, {Step::Transact, 0.5},
              {Step::BoundThenReduce, big, 0}}, 0.1});
         filled(o, 2, 0.0, 0.5, 0.5, {big, 0.5});
         refused(o, 3, {0.5});
@@ -809,16 +837,17 @@ void grid_cases() {
     // The exemption is for a close that settles in one fill: a point-budget
     // Reduce of the same boundary is gridded.
     {
-        const double big = 1000.1 - 1000.0;
+        const double big = 0.125;
         const auto o = run_case({"grid-boundary-budget",
-            {{Step::Transact, 1000.1}, {Step::BoundReduce, 1000.0, 0}, {Step::Transact, 0.5},
+            {{Step::Transact, 0.1}, {Step::Seed, big, 0}, {Step::Transact, 0.5},
              {Step::BudgetReduce, big}}, 0.1});
         CHECK(o.steps.size() == 4
               && o.steps[3].submit == static_cast<int>(no::RequestRejectReason::OffGrid));
     }
-    // AUDIT4 F5b/c/d: after the whole-scope close nothing is left to trip on.
+    // Derived, not measured: the full close takes both 0.125 and 0.2,
+    // so each following order starts with an empty book.
     const std::vector<Step> dust_book = {
-        {Step::Transact, 39.0}, {Step::Transact, 0.2}, {Step::Reduce, 38.9}, {Step::Fraction, 1.0}};
+        {Step::Transact, 0.1}, {Step::Transact, 0.2}, {Step::Seed, left_c, 0}, {Step::Fraction, 1.0}};
     {
         auto steps = dust_book;
         steps.push_back({Step::Transact, 200.0});
@@ -848,22 +877,22 @@ void grid_cases() {
         CHECK(o.steps.size() == 4);
         if (o.steps.size() == 4) {
             CHECK(o.steps[3].terminal == 1);
-            CHECK(o.steps[3].filled == std::vector<double>({left_b}));
+            // expectation corrected: 0.3 - (39.1 - 39) -> 0.2, two steps remain.
+            // Derived, not measured: the sale takes 391 of 393 tenths,
+            // leaving exactly two tenths for the final close.
+            CHECK(o.steps[3].filled == std::vector<double>({0.2}));
             CHECK(o.steps[3].book.empty());
         }
     }
 }
 
 // ---- Scripted cases: resting triggers, OCA-Reduce groups, claims ------------
-// Each bar may place requests. Bars 0-4 build {0.5, A'} with A' = fl(1000.1 -
-// 1000) off the 0.1 grid: open 0.5, open 1000.1, then a close of 1000 bound to
-// the second opening. The book's own quantities are 0.5, U = fl(0.5 + A') and
-// what settlement leaves of them.
+// Bars 0-4 build {0.5, A'} with A' seeded off the 0.1 grid.
 
 class ScriptHost;
 using Script = std::map<int, std::function<void(ScriptHost&)>>;
 
-class ScriptHost final : public NativeStrategyHost {
+class ScriptHost final : public GridFixture {
 public:
     ScriptHost(Script script, bool direct) : script_(std::move(script)) {
         as_native_consumer(execution_consumer()).set_direct_mutation(direct);
@@ -1003,16 +1032,13 @@ no::Request script_request(no::OrderIntent intent) {
     return r;
 }
 
-// {0.5, A'} by bar 4.
+// Open the second lot on the grid, then set its size to 0.125 on bar 4
+// so it keeps its original handle but no longer fits the 0.1 grid.
 Script dust_book_script() {
     Script s;
     s[0] = [](ScriptHost& h) { h.put("open-0.5", script_request(no::Transact{0.5})); };
-    s[2] = [](ScriptHost& h) { h.put("open-1000.1", script_request(no::Transact{1000.1})); };
-    s[4] = [](ScriptHost& h) {
-        auto r = script_request(no::Reduce{no::ExplicitUnits{1000.0}});
-        r.owner = no::BindOpening{h.handles.at("open-1000.1"), h.cycle()};
-        h.put("bound-1000", r);
-    };
+    s[2] = [](ScriptHost& h) { h.put("second", script_request(no::Transact{0.1})); };
+    s[4] = [](ScriptHost& h) { h.seed(1, 0.125); };
     return s;
 }
 
@@ -1024,7 +1050,9 @@ const Terminal& terminal_of(const ScriptOutcome& o, const char* label) {
 }
 
 void scripted_grid_cases() {
-    const double a = 1000.1 - 1000.0;   // A' = 0x1.99999999a3p-4
+    // The second lot holds the 0.125 set on bar 4, so both that lot
+    // and the full 0.625 book fall between grid steps.
+    const double a = 0.125;
     const double u = 0.5 + a;           // U, the book's own total
     const double two = 0.5 - 0.3;       // what a close of 0.3 leaves of the 0.5 lot
     CHECK(!no::quantity_on_grid(a, 0.1) && !no::quantity_on_grid(u, 0.1));

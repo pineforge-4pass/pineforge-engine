@@ -48,7 +48,9 @@ struct Host : NativeStrategyHost {
     double net() const { return net_profit_sum_; }
     double balance() const { return initial_capital_+net_profit_sum_; }
     // Protected test-only poison/setup, following the existing R3 fixtures.
-    void poison_net(double value) { net_profit_sum_=value; }
+    void poison_net(double value) {
+        set_closed_profit_sums(internal::ProfitSums::from_result(value));
+    }
     void poison_gross(double value) { gross_profit_sum_=value; }
     void poison_loss(double value) { gross_loss_sum_=value; }
     void poison_counter() { win_trades_count_=std::numeric_limits<int>::max(); }

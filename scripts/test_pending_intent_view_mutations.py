@@ -36,8 +36,8 @@ class ProjectionCoverage(unittest.TestCase):
         result, diagnostic = self.check()
         self.assertIsNotNone(result, diagnostic)
         self.assertEqual(result["mirror"], 406)
-        self.assertEqual(result["dynamic"], 406)
-        self.assertEqual(result["debt"], 0)
+        self.assertEqual(result["dynamic"], 404)
+        self.assertEqual(result["debt"], 2)
 
     def test_arbitrary_field_cannot_be_folded_to_zero(self):
         result, diagnostic = self.check(((
@@ -76,12 +76,12 @@ class ProjectionCoverage(unittest.TestCase):
         self.assertIn("created_seq", diagnostic)
 
     def test_stale_debt_row_is_rejected_after_live_projection_lands(self):
-        # Integrated tree: every field is projected live, so a re-added debt
-        # row for a live field must be rejected as stale.
+        # A row for a field that reports a live fact must be rejected as
+        # stale.
         result, diagnostic = self.check(((
             "scripts/pending_intent_constant_debt.txt",
-            "# (empty since MERGE-L8",
-            "legs_last_bind_owner\n# (empty since MERGE-L8"),))
+            "over_pyramiding_cap_at_placement",
+            "legs_last_bind_owner\nover_pyramiding_cap_at_placement"),))
         self.assertIsNone(result)
         self.assertIn("legs_last_bind_owner", diagnostic)
 

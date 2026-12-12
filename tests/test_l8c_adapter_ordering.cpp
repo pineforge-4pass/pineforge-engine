@@ -173,7 +173,9 @@ class EqualCommandTieProbe final : public source::PineNativeHost {
 public:
     EqualCommandTieProbe() {
         source::PineStrategyConfig config;
-        config.initial_capital = 150.0;
+        // A is still pending, so B must cover both units of its reversal
+        // at 100 each. With 150, B is never sent and there is no tie.
+        config.initial_capital = 200.0;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.default_qty_value = 1.0;
         config.pyramiding = 1;

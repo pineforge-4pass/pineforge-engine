@@ -1,0 +1,437 @@
+#include <pineforge/bar.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <cstdio>
+#include <limits>
+#include <vector>
+
+namespace {
+using namespace pineforge;
+using Phase = NativePathPhase;
+constexpr double absent = std::numeric_limits<double>::quiet_NaN();
+
+// A fill names the stretch being walked. A decision names the point
+// reached, or None for the closing calculation.
+struct Event {
+    char kind;     // E opened, X closed, M maintenance, C calculation, F follow-up
+    Phase phase;
+    double price;
+    double units;  // signed opening or position, positive reduction
+};
+
+enum class Begin {
+    Long, Short, Market, Stops, HeldShort, StopShort, LimitExit, StopExit, Gap, Leveraged,
+    Entries, Exits, Five, Together, InTurn, LateCall, LateCallOnClose,
+    BuyWithCall, BuyBeforeCall, CancelCall, RestingWithCall
+};
+
+struct Levels {
+    bool buy = true;
+    double first = absent, second = absent;
+    double first_limit = absent, second_limit = absent;
+};
+
+class Book final : public source::PineStrategyHost {
+public:
+    Book(Begin start, double capital, Levels levels) : start_(start), levels_(levels) {
+        attach_pine_execution_adapter();
+        source::PineStrategyConfig config;
+        config.calc_on_order_fills = start != Begin::RestingWithCall;
+        config.process_orders_on_close = start == Begin::Long || start == Begin::Short
+            || start == Begin::HeldShort || start == Begin::Gap || start == Begin::Leveraged
+            || start == Begin::LateCallOnClose;
+        config.pyramiding = 2;
+        config.initial_capital = capital;
+        if (start == Begin::BuyBeforeCall) config.margin_long = 50;
+        if (start == Begin::Long || start == Begin::Short) {
+            config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+            config.commission_value = 10;
+        }
+        if (start == Begin::LimitExit || start == Begin::StopExit) {
+            config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+            config.default_qty_value = start == Begin::LimitExit ? 50 : 90;
+        }
+        if (start == Begin::Gap || start == Begin::Leveraged) {
+            config.margin_long = config.margin_short = start == Begin::Gap ? 0 : 50;
+            config.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
+            config.commission_value = start == Begin::Gap ? 0 : 1;
+        }
+        configure_pine_strategy(config);
+        set_syminfo_string("tickerid", "AAA:XXX");
+        set_syminfo_mintick(1);
+        set_syminfo_pointvalue(1);
+        set_syminfo_metadata("qty_step", 1);
+    }
+
+    std::vector<Event> events;
+    double chart_close = absent;
+    int accepted_buys = 0;
+
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext&) override {
+        const bool call = fill.request().label == source::kMarginCallLabel;
+        const bool open = fill.opened_units != 0;
+        const bool follow = fill.request().label == "M";
+        events.push_back({follow ? 'F' : call ? 'M' : open ? 'E' : 'X', fill.cursor.point.path_phase,
+                          fill.resolved_price, open ? fill.opened_units : fill.closed_units});
+    }
+
+    void on_source_bar(const Bar& bar) override {
+        const auto point = current_execution_point();
+        const double held = signed_position_size();
+        events.push_back({'C', point ? point->decision.coordinate.path_phase : Phase::None,
+                          point ? point->price : absent, held});
+        if (start_ == Begin::BuyWithCall || start_ == Begin::BuyBeforeCall
+            || start_ == Begin::CancelCall || start_ == Begin::RestingWithCall) {
+            call_at_high(events.back().phase);
+            return;
+        }
+        if (start_ == Begin::Entries || start_ == Begin::Exits) {
+            paired_orders(held);
+            return;
+        }
+        if (start_ == Begin::Five || start_ == Begin::Together || start_ == Begin::InTurn) {
+            immediate_closes(std::abs(held));
+            return;
+        }
+        if (start_ == Begin::LateCall || start_ == Begin::LateCallOnClose) {
+            if (pine_bar_index() == 0) {
+                strategy_entry("short", false, absent, 98, 10);
+            } else if (!reentered_ && events.back().phase == Phase::None) {
+                reentered_ = true;
+                strategy_close("short");
+            }
+            return;
+        }
+        const bool chain = start_ == Begin::Gap || start_ == Begin::Leveraged;
+        const bool priced_exit = start_ == Begin::LimitExit || start_ == Begin::StopExit;
+        if (pine_bar_index() == 0) {
+            if (start_ == Begin::Stops) {
+                strategy_entry("first", true, absent, 101, 1);
+                strategy_entry("second", true, absent, 102, 1);
+            } else if (start_ == Begin::StopShort) {
+                strategy_entry("short", false, absent, 98, 10);
+            } else if (chain) {
+                strategy_entry("seed", false, absent, start_ == Begin::Gap ? 105 : absent, 20);
+            } else {
+                strategy_entry("seed", priced_exit || start_ == Begin::Long || start_ == Begin::Market,
+                               absent, absent, start_ == Begin::Market ? 1 : 10);
+            }
+            return;
+        }
+        if (start_ == Begin::Stops || start_ == Begin::StopShort || start_ == Begin::HeldShort)
+            return;
+        if (priced_exit) {
+            if (held > 0)
+                strategy_exit("exit", "seed", start_ == Begin::LimitExit ? 102 : absent,
+                              start_ == Begin::StopExit ? 98 : absent);
+            else if (!reentered_ && closed_trade_count()) {
+                reentered_ = true;
+                chart_close = bar.close;
+                strategy_entry("next", false);
+            }
+            return;
+        }
+        if (held != 0) strategy_close(reentered_ ? "next" : "seed");
+        else if (!reentered_) {
+            reentered_ = true;
+            strategy_entry("next", chain, absent, absent, chain ? 18 : 1);
+        }
+    }
+
+private:
+    void call_at_high(Phase phase) {
+        if (pine_bar_index() == 0) {
+            if (start_ == Begin::BuyBeforeCall) {
+                strategy_order("near", true, 10, absent, 101);
+                strategy_order("far", true, 10, absent, 102);
+            } else {
+                strategy_order("near", false, 10, 101);
+                strategy_order("far", false, 10, 102);
+                if (start_ == Begin::RestingWithCall) {
+                    strategy_order("bid", true, 1, 98);
+                    // The second sale arms a market buy without a calculation.
+                    // It needs a matching print of its own, even with a call due.
+                    for (const auto& row : native_working_requests()) {
+                        if (row.definition->request.label != "far") continue;
+                        native_order::Request buy{native_order::Transact{1}, "M", ""};
+                        buy.owner = native_order::WaitForApplied{row.definition->handle};
+                        if (submit(buy).handle) ++accepted_buys;
+                    }
+                }
+            }
+        } else if (phase == Phase::High) {
+            if (start_ == Begin::CancelCall) strategy_cancel_all();
+            else strategy_order("M", true, 1);
+        }
+    }
+
+    void paired_orders(double held) {
+        const bool exits = start_ == Begin::Exits;
+        if (pine_bar_index() == 0) {
+            if (exits) {
+                strategy_entry("seed", levels_.buy, absent, absent, 2);
+            } else {
+                strategy_entry("near", levels_.buy, levels_.first_limit, levels_.first, 1);
+                if (std::isfinite(levels_.second))
+                    strategy_entry("far", levels_.buy, levels_.second_limit, levels_.second, 1);
+            }
+            return;
+        }
+        if (exits && !armed_) {
+            armed_ = true;
+            strategy_exit("near", "seed", absent, levels_.first, absent, absent, absent, 100, {}, 1);
+            strategy_exit("far", "seed", absent, levels_.second, absent, absent, absent, 100, {}, 1);
+        }
+        if (!reentered_ && (exits ? closed_trade_count() == 2 : std::abs(held) == 2)) {
+            reentered_ = true;
+            strategy_order("M", !levels_.buy, 1);
+        }
+    }
+
+    // Every close is sent with immediately = true.
+    void immediate_closes(double held) {
+        const bool five = start_ == Begin::Five;
+        if (pine_bar_index() == 0) {
+            // In turn: a stop whose level is already passed fills at the open.
+            strategy_entry("first", levels_.buy, absent, levels_.first, five ? 5 : 1);
+            if (start_ == Begin::Together) strategy_entry("second", levels_.buy, absent, absent, 1);
+        } else if (five) {
+            if (held > 0) strategy_close("first", "", 1, absent, true);
+        } else if (held == 2) {
+            strategy_close("first", "", absent, absent, true);
+            strategy_close("second", "", absent, absent, true);
+        } else if (held == 1 && !reentered_) {
+            reentered_ = true;
+            strategy_entry("second", levels_.buy, absent, absent, 1);
+        }
+    }
+
+    Begin start_;
+    Levels levels_;
+    bool armed_ = false;
+    bool reentered_ = false;
+};
+
+bool check(const char* name, Begin start, double capital, Bar path,
+           const std::vector<Event>& expected, Levels levels = {}, const Bar* later = nullptr) {
+    const double initial = start == Begin::Gap ? 110 : 100;
+    const Bar bars[] = {{initial, initial, initial, initial, 1, 60'000}, path, later ? *later : Bar{}};
+    const int count = later ? 3 : 2;
+    Book book(start, capital, levels);
+    book.run(bars, count, "1", "1");
+    if (book.last_run_status() != 0 || !book.last_error().empty()
+        || book.script_bars_processed() != count) {
+        std::fprintf(stderr, "%s NOT COMPARED: expected status 0, no error and %d bars; "
+                     "got %d, '%s' and %lld bars\n", name, count, book.last_run_status(),
+                     book.last_error().c_str(), static_cast<long long>(book.script_bars_processed()));
+        return false;
+    }
+    if (start == Begin::RestingWithCall && book.accepted_buys != 1) {
+        std::fprintf(stderr, "%s NOT COMPARED: accepted contingent buys %d/1\n",
+                     name, book.accepted_buys);
+        return false;
+    }
+    if (book.events.size() != expected.size()) {
+        std::fprintf(stderr, "%s FAIL: expected %zu events, got %zu; sequence NOT COMPARED\n",
+                     name, expected.size(), book.events.size());
+        return false;
+    }
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const auto& a = book.events[i];
+        const auto& e = expected[i];
+        if (a.kind == e.kind && a.phase == e.phase && a.price == e.price && a.units == e.units)
+            continue;
+        std::fprintf(stderr, "%s FAIL event %zu: expected %c phase %d at %g units %g; "
+                     "got %c phase %d at %g units %g\n", name, i, e.kind,
+                     static_cast<int>(e.phase), e.price, e.units, a.kind,
+                     static_cast<int>(a.phase), a.price, a.units);
+        return false;
+    }
+    if ((start == Begin::LimitExit || start == Begin::StopExit) && book.chart_close != path.close) {
+        std::fprintf(stderr, "%s FAIL: expected chart close %g at entry, got %g\n",
+                     name, path.close, book.chart_close);
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+int main() {
+    constexpr auto O = Phase::Open, H = Phase::High, L = Phase::Low;
+    constexpr auto C = Phase::Close, end = Phase::None;
+    constexpr Event signal{'C', end, 100, 0};
+    const Bar path{99, 103, 90, 101, 1, 120'000};
+    // Ten at 100 leave 995 after the fee. The call must wait for 99,
+    // even for the short which is funded again by then.
+    bool ok = check("R1 long then short", Begin::Long, 1005, path, {
+        signal, {'E', C, 100, 10}, {'M', O, 99, 1}, {'C', O, 99, 9},
+        {'X', H, 99, 9}, {'C', H, 103, 0}, {'E', L, 103, -1},
+        {'C', L, 90, -1}, {'X', C, 90, 1}, {'C', end, 101, 0}});
+    ok &= check("R2 short then short", Begin::Short, 1005, path, {
+        signal, {'E', C, 100, -10}, {'M', O, 99, 1}, {'C', O, 99, -9},
+        {'X', H, 99, 9}, {'C', H, 103, 0}, {'E', L, 103, -1},
+        {'C', L, 90, -1}, {'X', C, 90, 1}, {'C', end, 101, 0}});
+    ok &= check("R3 market chain", Begin::Market, 1000, path, {
+        signal, {'E', O, 99, 1}, {'C', O, 99, 1}, {'X', H, 99, 1},
+        {'C', H, 103, 0}, {'E', L, 103, -1}, {'C', L, 90, -1},
+        {'X', C, 90, 1}, {'C', end, 101, 0}});
+    ok &= check("R4 two stops", Begin::Stops, 1000, path, {
+        signal, {'E', H, 101, 1}, {'E', H, 102, 1}, {'C', H, 103, 2},
+        {'C', end, 101, 2}});
+    // At 103 equity is 1000 against 1030; the buy starts the falling leg.
+    ok &= check("R5 call at high", Begin::HeldShort, 1030, path, {
+        signal, {'E', C, 100, -10}, {'M', L, 103, 1}, {'C', L, 90, -9},
+        {'C', end, 101, -9}});
+    ok &= check("R6 call at close", Begin::StopShort, 1040,
+                {100, 104, 90, 103, 1, 120'000}, {
+        signal, {'E', L, 98, -10}, {'C', L, 90, -10}, {'C', end, 103, -10},
+        {'M', C, 103, 1}});
+    // Half of 4385 + 20 buys 20 at 110, versus 21 at the exit, 23 at
+    // the chart close, or 19 before including the realized gain.
+    ok &= check("R7 limit then default size", Begin::LimitExit, 4385,
+                {100, 110, 80, 93, 1, 120'000}, {
+        signal, {'E', O, 100, 10}, {'C', O, 100, 10}, {'X', H, 102, 10},
+        {'C', H, 110, 0}, {'E', L, 110, -20}, {'C', L, 80, -20}, {'C', end, 93, -20}});
+    // 90% of 1010 funds ten at the low. Using the final close for
+    // admission refuses the short. The later rise calls the whole lot.
+    ok &= check("R8 stop then market", Begin::StopExit, 1030,
+                {100, 120, 90, 118, 1, 120'000}, {
+        signal, {'E', O, 100, 10}, {'C', O, 100, 10}, {'X', L, 98, 10},
+        {'C', L, 90, 0}, {'E', H, 90, -10}, {'C', H, 120, -10},
+        {'M', C, 120, 10}, {'C', end, 118, 0}});
+    // With fees, 960 remains after covering. Eighteen fit at the low
+    // (810 margin) but not at the chart close (1080).
+    const Bar rally{100, 130, 90, 120, 1, 120'000};
+    ok &= check("R9 carried stop", Begin::Gap, 1000, rally, {
+        {'C', end, 110, 0}, {'E', O, 100, -20}, {'C', O, 100, -20},
+        {'X', L, 100, 20}, {'C', L, 90, 0}, {'E', H, 90, 18},
+        {'C', H, 130, 18}, {'X', C, 130, 18}, {'C', end, 120, 0}});
+    ok &= check("R9 waiting call", Begin::Leveraged, 1000, rally, {
+        signal, {'E', C, 100, -20}, {'M', O, 100, 1}, {'C', O, 100, -19},
+        {'X', L, 100, 19}, {'C', L, 90, 0}, {'E', H, 90, 18},
+        {'C', H, 130, 18}, {'X', C, 130, 18}, {'C', end, 120, 0}});
+
+    // recorded on TradingView with owned scripts (2026-12-12): two fills in one stretch get one calculation
+    // M is an opposing one-unit market order. Its receipt is F in the
+    // trace, distinct from the maintenance receipts in the rows above.
+    const Bar up{100, 106, 90, 99, 1, 120'000};
+    const Bar down{100, 110, 94, 101, 1, 120'000};
+    ok &= check("R10 two sell stops", Begin::Entries, 1000, down, {
+        signal, {'E', L, 98, -1}, {'E', L, 96, -1}, {'C', L, 94, -2},
+        {'F', H, 94, 1}, {'C', H, 110, -1}, {'C', end, 101, -1}},
+        {false, 98, 96});
+    // A gap reaches only the nearer stop. The two decisions cannot merge.
+    ok &= check("R10 separate stretches", Begin::Entries, 1000,
+                {97, 110, 94, 101, 1, 120'000}, {
+        signal, {'E', O, 97, -1}, {'C', O, 97, -1}, {'E', L, 96, -1},
+        {'C', L, 94, -2}, {'F', H, 94, 1}, {'C', H, 110, -1}, {'C', end, 101, -1}},
+        {false, 98, 96});
+    // Both limits can execute as soon as their respective stops arm.
+    ok &= check("R11 buy at activation", Begin::Entries, 1000, up, {
+        signal, {'E', H, 102, 1}, {'E', H, 104, 1}, {'C', H, 106, 2},
+        {'F', L, 106, 1}, {'C', L, 90, 1}, {'C', end, 99, 1}},
+        {true, 102, 104, 103, 105});
+    ok &= check("R11 sell at activation", Begin::Entries, 1000, down, {
+        signal, {'E', L, 98, -1}, {'E', L, 96, -1}, {'C', L, 94, -2},
+        {'F', H, 94, 1}, {'C', H, 110, -1}, {'C', end, 101, -1}},
+        {false, 98, 96, 97, 95});
+    // Activation alone triggers no decision. Both limits wait for the return.
+    ok &= check("R12 buy on return", Begin::Entries, 1000, up, {
+        signal, {'E', L, 98, 1}, {'E', L, 96, 1}, {'C', L, 90, 2},
+        {'F', C, 90, 1}, {'C', end, 99, 1}}, {true, 102, 104, 98, 96});
+    ok &= check("R12 sell on return", Begin::Entries, 1000, down, {
+        signal, {'E', H, 102, -1}, {'E', H, 104, -1}, {'C', H, 110, -2},
+        {'F', C, 110, 1}, {'C', end, 101, -1}}, {false, 98, 96, 102, 104});
+    ok &= check("R13 two long exits", Begin::Exits, 1000, down, {
+        signal, {'E', O, 100, 2}, {'C', O, 100, 2}, {'X', L, 98, 1},
+        {'X', L, 96, 1}, {'C', L, 94, 0}, {'F', H, 94, -1},
+        {'C', H, 110, -1}, {'C', end, 101, -1}}, {true, 98, 96});
+    ok &= check("R13 two short exits", Begin::Exits, 1000, up, {
+        signal, {'E', O, 100, -2}, {'C', O, 100, -2}, {'X', H, 102, 1},
+        {'X', H, 104, 1}, {'C', H, 106, 0}, {'F', L, 106, 1},
+        {'C', L, 90, 1}, {'C', end, 99, 1}}, {false, 102, 104});
+    const Bar later{101, 102, 95, 99, 1, 180'000};
+    ok &= check("R14 last leg", Begin::Entries, 1000,
+                {100, 110, 94, 95, 1, 120'000}, {
+        signal, {'E', C, 98, 1}, {'E', C, 96, 1}, {'C', end, 95, 2},
+        {'F', O, 101, 1}, {'C', O, 101, 1}, {'C', end, 99, 1}},
+        {true, 102, 104, 98, 96}, &later);
+    // The first dip precedes activation. Prove the order survives by
+    // reaching its limit again on the following bar.
+    ok &= check("R15 limit before stop", Begin::Entries, 1000, down, {
+        signal, {'C', end, 101, 0}, {'E', L, 98, 1}, {'C', L, 95, 1},
+        {'C', end, 99, 1}}, {true, 104, absent, 98}, &later);
+
+    // Recorded on TradingView with owned scripts (2026-12-13), long and
+    // short. An immediate close trades where the calculation that sent it
+    // stands, and the next calculation is the first to see it.
+    // Five units, one closed per calculation: four go on the entry bar at
+    // its four points, the last one at the close of the next bar.
+    ok &= check("R16 five long units", Begin::Five, 1000, path, {
+        signal, {'E', O, 99, 5}, {'C', O, 99, 5}, {'X', H, 99, 1}, {'C', H, 103, 4},
+        {'X', L, 103, 1}, {'C', L, 90, 3}, {'X', C, 90, 1}, {'C', end, 101, 2},
+        {'X', end, 101, 1}, {'C', end, 99, 1}, {'X', end, 99, 1}}, {}, &later);
+    ok &= check("R16 five short units", Begin::Five, 1000, path, {
+        signal, {'E', O, 99, -5}, {'C', O, 99, -5}, {'X', H, 99, 1}, {'C', H, 103, -4},
+        {'X', L, 103, 1}, {'C', L, 90, -3}, {'X', C, 90, 1}, {'C', end, 101, -2},
+        {'X', end, 101, 1}, {'C', end, 99, -1}, {'X', end, 99, 1}}, {false}, &later);
+    // Two entries sent together: the calculation at the open sees both, so
+    // both closes fill at the open's price.
+    ok &= check("R17 two entries sent together", Begin::Together, 1000, path, {
+        signal, {'E', O, 99, 1}, {'E', O, 99, 1}, {'C', O, 99, 2}, {'X', H, 99, 1},
+        {'X', H, 99, 1}, {'C', H, 103, 0}, {'C', end, 101, 0}});
+    // The second is sent after the first one's fill. It trades at the open
+    // too, but is first seen at the first extreme, where both closes fill.
+    ok &= check("R18 second entry sent after the first", Begin::InTurn, 1000, path, {
+        signal, {'E', O, 99, 1}, {'C', O, 99, 1}, {'E', H, 99, 1}, {'C', H, 103, 2},
+        {'X', L, 103, 1}, {'X', L, 103, 1}, {'C', L, 90, 0}, {'C', end, 101, 0}}, {true, 90});
+
+    // Derived, not measured: these prices are invented. The check at the
+    // close finds the shortage, the closing calculation still sees all ten
+    // units, and the call trades at the close itself. The script's own close
+    // comes after it and keeps the ten units of its call, so it closes nine
+    // and opens one. TradingView showed that size for a close at the next
+    // open (measured 2026-12-12), and that order and size at the same close
+    // (measured 2026-12-13, long and short, with and without fill
+    // calculations).
+    const Bar rise{100, 104, 90, 103, 1, 120'000};
+    ok &= check("R19 call at close, then the script's order on close", Begin::LateCallOnClose, 1040, rise, {
+        signal, {'E', L, 98, -10}, {'C', L, 90, -10}, {'C', end, 103, -10},
+        {'M', C, 103, 1}, {'E', C, 103, 1}});
+    ok &= check("R19 call at close, then the next open", Begin::LateCall, 1040, rise, {
+        signal, {'E', L, 98, -10}, {'C', L, 90, -10}, {'C', end, 103, -10},
+        {'M', C, 103, 1}, {'E', O, 101, 1}, {'C', O, 101, 1}, {'C', end, 99, 1}}, {}, &later);
+
+    // Derived, not measured: at the high 2060 - 1770 calls eight, and that
+    // buy is older than the buy sent by the calculation at the high.
+    const Bar peak{100, 103, 96, 97, 1, 120'000};
+    ok &= check("R20 older buy at the high", Begin::BuyWithCall, 1800, peak, {
+        signal, {'E', H, 101, -10}, {'E', H, 102, -10}, {'C', H, 103, -20},
+        {'M', L, 103, 8}, {'F', L, 103, 1}, {'C', L, 96, -11}, {'C', end, 97, -11}});
+
+    // Derived, not measured: the second stop leaves 1010 against 1020,
+    // calling one; the high funds 21 units but keeps the sell, so the buy
+    // ranks ahead of it at the start of the last stretch.
+    ok &= check("R21 buy before the older sell", Begin::BuyBeforeCall, 1000,
+                {100, 110, 99, 109, 1, 120'000}, {
+        signal, {'E', H, 101, 10}, {'E', H, 102, 10}, {'C', H, 110, 20},
+        {'F', C, 110, 1}, {'M', C, 110, 1}, {'C', end, 109, 20}});
+
+    // Derived, not measured: cancellation removes the eight at the high;
+    // the low finds 1910 against 1920 and sends a new buy for one.
+    ok &= check("R22 cancel at the high", Begin::CancelCall, 1800, peak, {
+        signal, {'E', H, 101, -10}, {'E', H, 102, -10}, {'C', H, 103, -20},
+        {'M', C, 96, 1}, {'C', end, 97, -19}});
+
+    // Derived, not measured: without fill calculations only the call trades
+    // from the high; the bid still fills on the fall and the armed market
+    // waits for the next open, just as on the funded path.
+    ok &= check("R23 call without fill calculations", Begin::RestingWithCall, 1800, peak, {
+        signal, {'E', H, 101, -10}, {'E', H, 102, -10}, {'M', L, 103, 8},
+        {'X', L, 98, 1}, {'C', end, 97, -11}, {'F', O, 101, 1}, {'C', end, 99, -10}}, {}, &later);
+    ok &= check("R23 funded path", Begin::RestingWithCall, 2600, peak, {
+        signal, {'E', H, 101, -10}, {'E', H, 102, -10},
+        {'X', L, 98, 1}, {'C', end, 97, -19}, {'F', O, 101, 1}, {'C', end, 99, -18}}, {}, &later);
+    return ok ? 0 : 1;
+}

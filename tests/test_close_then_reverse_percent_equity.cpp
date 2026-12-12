@@ -196,7 +196,7 @@ int check_closed_trades(bool round_trip, const char* row,
                     row, count, N);
         return 2;
     }
-    const double expected_after_entry = 1.0;
+    const double expected_after_entry = round_trip ? -1.0 : 1.0;
     bool same = strategy.after_entry == expected_after_entry
         && strategy.live_position_size() == 0.0;
     for (std::size_t i = 0; i < N; ++i) {
@@ -222,14 +222,15 @@ int check_closed_trades(bool round_trip, const char* row,
 int main() {
     const int next_open = compare(false);
     const int on_close = compare(true);
-    // Expected: engine main's shape before this change at qty_step 0.25
-    // (SHORT bars 1-3, LONG bars 3-5, one unit each). TradingView agrees with
-    // main on the four-call reversal probe; this fixture itself has no
-    // TradingView reading.
+    // Both buys fill first: one closes the short, one opens the long. The
+    // last entry closes that long and opens the new short. The close of LONG
+    // has nothing open to close. Derived from the recorded rules for calls of
+    // one calculation, not measured for percent-of-equity sizes.
     const int round_trip = check_closed_trades(true, "round-trip",
-        std::array<ExpectedTrade, 2>{{
+        std::array<ExpectedTrade, 3>{{
             {"SHORT", nullptr, false, 1, 3},
-            {"LONG", nullptr, true, 3, 5},
+            {"LONG", nullptr, true, 3, 3},
+            {"SHORT", nullptr, false, 3, 5},
         }});
     const int one_lot = check_closed_trades(false, "one-lot-after-close",
         std::array<ExpectedTrade, 2>{{

@@ -352,13 +352,14 @@ void test_site_conditions() {
     condition("heikinashi", grid_bars(64), Site{"60", false, false, true}, Shape{}, false, false, {});
     condition("security_lower_tf", grid_bars(64), Site{"1", false, false, false, true}, Shape{},
               false, false, {});
-    // OTC daily pins (:1578): a forex intraday run that starts mid-day has no
-    // partial first D bar; the kernel delivers it at bar 71 and holds it until
-    // the first full day completes at bar 167. From midnight nothing differs.
+    // A forex intraday run that starts mid-day has no partial first D bar. Only
+    // the bare kernel delivers it at bar 71 and holds it through bar 166.
+    // From midnight the first day is whole and can route.
     Shape forex;
     forex.type = "forex";
     condition("forex D from 06:00Z", grid_bars(480, 24), Site{"D"}, forex, false, true, {{71, 166}});
-    condition("forex D from 00:00Z", grid_bars(480), Site{"D"}, forex, false, true, {});
+    // derived from the rule; the old value had no TradingView reading
+    condition("forex D from 00:00Z", grid_bars(480), Site{"D"}, forex, true, true, {});
     // A sec_id that is not the site's index (:1567): structural only.
     Site second;
     second.tf = "60";
@@ -448,6 +449,55 @@ void test_confirmed_daily_publication() {
     }
 }
 
+// On 15-minute charts with lookahead off, TradingView shows the first
+// requested daily bucket at its last bar when bar 0 is at the daily open
+// (forex, futures and crypto).
+void test_symbol_type_daily_site() {
+    const auto check = [](const char* row, const std::vector<Bar>& bars,
+                          std::initializer_list<const char*> measured,
+                          std::initializer_list<const char*> route_only) {
+        const char* saved = scenario;
+        std::string name;
+        const auto run = [&](GeneratedShape& pine, const char* type) {
+            name = std::string(row) + " " + type;
+            scenario = name.c_str();
+            Shape shape;
+            shape.type = type;
+            pine.site = Site{"D"};
+            prime(pine, shape);
+            run_pine(pine, bars, shape);
+        };
+        bool control_route = false;
+        std::vector<double> control;
+        for (auto type = measured.begin(); type != measured.end(); ++type) {
+            GeneratedShape pine;
+            run(pine, *type);
+            if (type == measured.begin()) {
+                control_route = pine.kernel_routed();
+                control = pine.visible;
+            }
+            CHECK(pine.kernel_routed() == control_route);
+            const bool aligned = pine.visible.size() == control.size()
+                              && control.size() == bars.size();
+            CHECK(aligned);
+            if (!aligned) {
+                std::printf("NOT COMPARED [%s]: %zu visible, %zu control, %zu chart bars\n",
+                            scenario, pine.visible.size(), control.size(), bars.size());
+                continue;
+            }
+            CHECK(differing(pine.visible, control).empty());
+        }
+        for (const char* type : route_only) {
+            GeneratedShape pine;
+            run(pine, type);
+            CHECK(pine.kernel_routed() == control_route);
+        }
+        scenario = saved;
+    };
+    check("R1 D from 00:00Z", grid_bars(480),
+          {"forex", "futures", "crypto"}, {"stock", "cfd"});
+}
+
 }  // namespace
 
 int main() {
@@ -457,6 +507,7 @@ int main() {
     test_kernel_refusal();
     test_route_only_conditions();
     test_confirmed_daily_publication();
+    test_symbol_type_daily_site();
     std::printf("adapter security route conditions: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

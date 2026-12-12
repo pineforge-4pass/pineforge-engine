@@ -22,30 +22,13 @@ For every tape the engine must book TradingView's trades exactly: the same
 count and, row for row, the same side, quantity, entry and exit time, entry
 and exit price and entry id. known_divergences.json names the tapes whose
 departure is a read this rule does not serve (each with its reason and first
-departing row); for those the test requires exactly that first departure,
-with the switches on and with each part cleared.
+departing row); for those the test requires exactly that first departure.
+Every tape is replayed as a forward stream too (strategy_stream_begin over
+1 and 30 bars, then strategy_stream_push_bar per bar) and must book the
+trades of a backtest over the same bars. The recording run must include
+the exit bar's broker-state hash.
 
-The rule has two switches (PoocCloseFillViewSwitches): the re-issued exit the
-adapter fills at its call keeps the script's position view
-(current_exit_keeps_position_view) and its average price
-(current_exit_keeps_average_price). switch_off_departures.json records, per
-setting, the tapes that move with a part cleared and their first departing
-row; each must depart from TradingView, and no other tape may move. Every
-tape is replayed as a forward stream too (strategy_stream_begin over 1 and 30
-bars, then strategy_stream_push_bar per bar) and must book the trades of a
-backtest over the same bars, with both parts on and with both off: the rule
-has no stream-only branch.
-
-The average part writes the pre-fill average into the flat book for the rest
-of one pass; release_script_average_price() restores 0 right after the script,
-before the bar's broker state is folded. position_entry_price_ is part of the
-broker-state hash, so every tape is also run with the per-bar hash recorded,
-the average part on and off: the hashes must be identical wherever the trades
-are, and otherwise first differ after the exit bar's fold. A hold that outlived
-its pass moves the exit bar's fold.
-
-usage: test_pooc_close_fill_view_tapes.py <fixtures dir> <module> <scripts dir> [--record]
-  --record rewrites switch_off_departures.json from this run instead of checking it.
+usage: test_pooc_close_fill_view_tapes.py <fixtures dir> <module> <scripts dir>
 """
 import csv
 import ctypes
@@ -56,16 +39,10 @@ import sys
 from pathlib import Path
 
 STREAM_WARMUPS = (1, 30)
-# (current_exit_keeps_position_view, current_exit_keeps_average_price)
-SETTINGS = {"average off": (1, 0), "view off": (0, 1), "both off": (0, 0)}
-# The re-issued short exit through the close is the only call the adapter
-# fills at the call without a freeze; the long mirror, strategy.close,
-# strategy.close_all and a first-issue exit never move.
+# The re-issued short exits pin the size and average seen after the call.
 REISSUED_SHORT = {"short-reissued-exit-size", "short-reissued-exit-cooldown",
                   "atr-exit-cooldown-pyramiding-0", "short-reissued-exit-average",
                   "short-reissued-limit-exit"}
-EXPECTED_MOVERS = {"average off": {"short-reissued-exit-average", "short-reissued-limit-exit"},
-                   "view off": REISSUED_SHORT, "both off": REISSUED_SHORT}
 # 2026-01-08 23:15 UTC: every tape's order fills at this bar's close.
 EXIT_BAR_MS = 1767914100000
 
@@ -177,10 +154,6 @@ def prefix_of(name):
     return "pooc_close_fill_view_" + re.sub(r"[^A-Za-z0-9_]", "_", name) + "__"
 
 
-def set_switches(lib, view, average):
-    assert lib.pooc_close_fill_view_tapes_set_switches(view, average) == view * 2 + average
-
-
 def run_tape(fixtures, name, lib, strategy_class, inputs_run_kwargs, *args):
     tape = fixtures / name
     conf = json.loads((tape / "configuration.json").read_text())
@@ -204,21 +177,15 @@ def run_tapes(fixtures, names, lib, strategy_class, inputs_run_kwargs):
 def stream_departures(fixtures, names, lib, batch_class, stream_class, inputs_run_kwargs):
     failures = []
     for name in names:
-        for view, average in ((1, 1), (0, 0)):
-            set_switches(lib, view, average)
-            try:
-                batch = run_tape(fixtures, name, lib, batch_class, inputs_run_kwargs)
-                for warm in STREAM_WARMUPS:
-                    streamed = run_tape(fixtures, name, lib, stream_class, inputs_run_kwargs, warm)
-                    if full_trades(streamed) != full_trades(batch):
-                        failures.append(f"{name} stream ({warm} warm-up bars, switches "
-                                        f"{'on' if view else 'off'}) books other trades than "
-                                        f"the backtest")
-            finally:
-                set_switches(lib, 1, 1)
-            if not batch["trades"]:
-                failures.append(f"{name}: no trade to stream")
-        print(f"  {name}: stream == backtest with both parts on and off "
+        batch = run_tape(fixtures, name, lib, batch_class, inputs_run_kwargs)
+        for warm in STREAM_WARMUPS:
+            streamed = run_tape(fixtures, name, lib, stream_class, inputs_run_kwargs, warm)
+            if full_trades(streamed) != full_trades(batch):
+                failures.append(f"{name} stream ({warm} warm-up bars) books other trades than "
+                                f"the backtest")
+        if not batch["trades"]:
+            failures.append(f"{name}: no trade to stream")
+        print(f"  {name}: stream and backtest "
               f"({', '.join(str(w) for w in STREAM_WARMUPS)} warm-up bars)")
     return failures
 
@@ -229,53 +196,26 @@ def exit_bar_index(bars_csv):
     return times.index(EXIT_BAR_MS)
 
 
-def hold_release_departures(fixtures, names, lib, strategy_class, inputs_run_kwargs):
-    """Per tape, the per-bar broker-state hashes with the average part on and
-    off (the view part on): identical where the trades are equal, and otherwise
-    first different after the exit bar's fold."""
+def recording_failures(fixtures, names, lib, strategy_class, inputs_run_kwargs):
     failures = []
-    equal = after = 0
     for name in names:
         tape = fixtures / name
         conf = json.loads((tape / "configuration.json").read_text())
         exit_bar = exit_bar_index(fixtures / conf["bars"])
-        runs = {}
-        for average in (1, 0):
-            set_switches(lib, 1, average)
-            try:
-                bars, kwargs = inputs_run_kwargs(conf, tape, fixtures / conf["bars"])
-                result = strategy_class(lib, prefix_of(name)).run(
-                    bars, params=conf, broker_state_hash_recording=True, **kwargs)
-            finally:
-                set_switches(lib, 1, 1)
-            if result.get("error"):
-                raise AssertionError(f"{name}: run error {result['error']}")
-            runs[average] = (result["broker_state_hash"], full_trades(result))
-        (on_hashes, on_trades), (off_hashes, off_trades) = runs[1], runs[0]
-        if not on_hashes or len(on_hashes) != len(off_hashes) or len(on_hashes) <= exit_bar:
-            failures.append(f"{name}: per-bar broker-state hashes not recorded "
-                            f"({len(on_hashes)} and {len(off_hashes)} folds)")
-            continue
-        first = next((i for i, (a, b) in enumerate(zip(on_hashes, off_hashes)) if a != b), None)
-        if first is None:
-            equal += 1
-        elif on_trades == off_trades:
-            failures.append(f"{name}: average part on and off book the same trades, but the "
-                            f"broker-state hash differs from fold {first}: the held average "
-                            f"outlived its pass")
-        elif first <= exit_bar:
-            failures.append(f"{name}: average part on and off: the broker-state hash differs "
-                            f"from fold {first}, at or before the exit bar's fold {exit_bar}")
-        else:
-            after += 1
-    print(f"  average part on and off: per-bar broker-state hashes equal on {equal} tapes; "
-          f"on {after} they first differ after the exit bar's fold, with the trades")
+        bars, kwargs = inputs_run_kwargs(conf, tape, fixtures / conf["bars"])
+        result = strategy_class(lib, prefix_of(name)).run(
+            bars, params=conf, broker_state_hash_recording=True, **kwargs)
+        if result.get("error"):
+            raise AssertionError(f"{name}: run error {result['error']}")
+        hashes = result["broker_state_hash"]
+        if not hashes or len(hashes) <= exit_bar:
+            failures.append(f"NOT COMPARED {name}: recorded {len(hashes)} hashes, "
+                            f"expected at least {exit_bar + 1} through the exit bar")
     return failures
 
 
 def main():
     fixtures, module, scripts = (Path(a).resolve() for a in sys.argv[1:4])
-    record = "--record" in sys.argv[4:]
     sys.path.insert(0, str(scripts))
     from run_strategy import Strategy, _check_abi, inputs_run_kwargs  # noqa: E402
 
@@ -292,8 +232,6 @@ def main():
             self._setup_signatures()
 
     lib = ctypes.CDLL(str(module))
-    lib.pooc_close_fill_view_tapes_set_switches.argtypes = [ctypes.c_int, ctypes.c_int]
-    lib.pooc_close_fill_view_tapes_set_switches.restype = ctypes.c_int
     lib.strategy_stream_push_bar.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.strategy_stream_push_bar.restype = ctypes.c_int
     lib.strategy_stream_order_actions_clear.argtypes = [ctypes.c_void_p]
@@ -304,9 +242,8 @@ def main():
 
     known = json.loads((fixtures / "known_divergences.json").read_text())
     assert set(known) <= set(names), "known divergences name only tapes"
-    assert not set(known) & set().union(*EXPECTED_MOVERS.values()), "a pinned tape is no known divergence"
+    assert not set(known) & REISSUED_SHORT, "a pinned tape is no known divergence"
 
-    set_switches(lib, 1, 1)
     on = run_tapes(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
     equal = 0
     for name in names:
@@ -325,34 +262,7 @@ def main():
     failures += stream_departures(fixtures, names, lib, TapeStrategy, StreamStrategy,
                                   inputs_run_kwargs)
 
-    recorded_path = fixtures / "switch_off_departures.json"
-    moved_by_setting = {}
-    for setting, (view, average) in SETTINGS.items():
-        set_switches(lib, view, average)
-        try:
-            off = run_tapes(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
-        finally:
-            set_switches(lib, 1, 1)
-        moved = {name: off[name] for name in names if off[name] != on[name]}
-        print(f"  {setting}: {len(moved)} tapes move ({', '.join(sorted(moved))})")
-        if set(moved) != EXPECTED_MOVERS[setting]:
-            failures.append(f"{setting} moves {sorted(moved)}, expected "
-                            f"{sorted(EXPECTED_MOVERS[setting])}")
-        for name, departure in moved.items():
-            if departure is None:
-                failures.append(f"{setting}: {name} equals TradingView with the part cleared")
-        moved_by_setting[setting] = moved
-    if record:
-        recorded_path.write_text(json.dumps(moved_by_setting, indent=1, sort_keys=True) + "\n")
-        print(f"recorded {recorded_path}")
-    else:
-        recorded = json.loads(recorded_path.read_text())
-        for setting in SETTINGS:
-            if moved_by_setting[setting] != recorded.get(setting):
-                failures.append(f"{setting}: recorded {recorded.get(setting)}, "
-                                f"now {moved_by_setting[setting]}")
-
-    failures += hold_release_departures(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
+    failures += recording_failures(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
 
     for failure in failures:
         print("FAIL", failure)

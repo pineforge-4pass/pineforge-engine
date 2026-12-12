@@ -1384,7 +1384,10 @@ def percentile(xs: list[float], p: float) -> float:
 _HISTORY_TICK_GRIDS = {
     (0, 4): None,
     (6, 24): (60_000, 10, 10),
+    # measured on TradingView with owned scripts (2026-12-11)
+    (7, 28): (900_000, 120, 60),
     (7, 29): (900_000, 120, 60),
+    (8, 32): (900_000, 120, 60),  # measured on TradingView with owned scripts (2026-12-11)
     (8, 33): (900_000, 120, 60),
 }
 

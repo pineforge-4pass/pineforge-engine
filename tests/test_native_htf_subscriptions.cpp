@@ -1343,7 +1343,7 @@ struct ExchangeDayRoute {
     int aux;           // auxiliary feed the series is built from, minutes; 0: the input
     int early_close;   // minute of day the middle session-day stops at
     const char* type;  // instrument class of the run spec
-    bool exchange;     // whether that class's session template knows early closes
+    bool exchange;     // expected delivery at the last accepted input of a short day
 };
 
 // Replays `bars` (and `aux`, when the route names an auxiliary feed) and holds
@@ -1480,20 +1480,18 @@ void test_fixed_period_exchange_early_close() {
     // A 60-minute input bar that opens at 12:30 is accepted to 13:30, past the
     // period's nominal end: the period completes on it without the law.
     check_exchange_day_series({60, 60, 0, 13 * 60, "stock", true});
-    // The law is the instrument class's, not one spelling of it.
     check_exchange_day_series({30, 30, 0, 13 * 60, "futures", true});
 }
 
-// The gate: an OTC quote stream has no holiday template. Its period keeps its
-// nominal end and is delivered by the next accepted input, never by the last
-// input of the short day.
+// The same undated short session ends on its last accepted input for each type.
 void test_fixed_period_early_close_gate() {
+    // derived from the rule (TradingView readings W2 + W3, 2026-12-11); the old value had no TradingView reading
     for (const char* type : {"crypto", "forex", "cfd"}) {
         for (int early_close : {13 * 60, 12 * 60 + 30}) {
-            check_exchange_day_series({30, 30, 0, early_close, type, false});
-            check_exchange_day_series({30, 5, 0, early_close, type, false});
-            check_exchange_day_series({60, 5, 0, early_close, type, false});
-            check_exchange_day_series({30, 30, 5, early_close, type, false});
+            check_exchange_day_series({30, 30, 0, early_close, type, true});
+            check_exchange_day_series({30, 5, 0, early_close, type, true});
+            check_exchange_day_series({60, 5, 0, early_close, type, true});
+            check_exchange_day_series({30, 30, 5, early_close, type, true});
         }
     }
 }

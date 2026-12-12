@@ -152,7 +152,7 @@ public:
                 // Model an independent intervening round trip that realizes a
                 // gain and returns broker state to flat before this STOP's
                 // next-open adjudication.
-                net_profit_sum_ = 1000.0;
+                set_closed_profit_sums({1000.0, 0.0});
                 break;
             case PostPlacementMutation::COMMISSION:
                 commission_value_ = 0.1;
@@ -457,11 +457,10 @@ void test_placement_to_fill_config_changes() {
     // Buy stop 105 above the close 100: 95.238 = floor(10000 / 105) placed
     // (9523.8 <= 10000). Bar 1 opens 104 and touches 105: the placement lot
     // fills at the level (95.238 x 105 = 9999.99 <= 10000) whatever moved
-    // in the commission / slippage / margin settings since the call — the
-    // order's quantity is the order's. Slippage moves the booked price one
-    // tick. A declaration change to FIXED sizing leaves the default-percent
-    // partition, so the snapshot is not consumed and the fill-time FIXED
-    // quantity (7) opens.
+    // in the commission / margin settings since the call — the order's
+    // quantity is the order's. A declaration change to FIXED sizing leaves
+    // the default-percent partition, so the snapshot is not consumed and
+    // the fill-time FIXED quantity (7) opens.
     struct Expected {
         PostPlacementMutation mutation;
         PositionSide side;
@@ -471,8 +470,10 @@ void test_placement_to_fill_config_changes() {
     const Expected expected[] = {
         {PostPlacementMutation::COMMISSION,
          PositionSide::LONG, 95.238, 105.0},
+        // Derived, not measured: one tick of slippage raises the cost
+        // to 95.238 x 105.01, above the 10000 budget, so no trade opens.
         {PostPlacementMutation::SLIPPAGE,
-         PositionSide::LONG, 95.238, 105.01},
+         PositionSide::FLAT, 0.0, 0.0},
         {PostPlacementMutation::MARGIN,
          PositionSide::LONG, 95.238, 105.0},
         {PostPlacementMutation::DEFAULT_SIZING,

@@ -1044,7 +1044,7 @@ struct ExchangeDayForm {
     int requested;     // requested timeframe, minutes
     int early_close;   // minute of day the middle session-day stops at
     const char* type;  // syminfo.type
-    bool exchange;     // whether that class's session template knows early closes
+    bool exchange;     // expected delivery at the last accepted input of a short day
     bool gaps;
 };
 
@@ -1156,20 +1156,19 @@ void test_native_fixed_period_exchange_early_close() {
         // interval runs to 13:30, past the period's nominal end, so the
         // period completes on it without the early-close law.
         check_exchange_day_tape({60, 60, 0, 75, 13 * 60, "stock", true, gaps});
-        // The law is the instrument class's, not one spelling of it.
         check_exchange_day_tape({30, 30, 0, 75, 13 * 60, "futures", true, gaps});
     }
 }
 
-// The gate: an OTC quote stream has no holiday template, so its period keeps
-// its nominal end and is revealed only by the next accepted input.
+// The same undated short session ends on its last accepted input for each type.
 void test_native_fixed_period_early_close_gate() {
+    // derived from the rule (TradingView readings W2 + W3, 2026-12-11); the old value had no TradingView reading
     for (const char* type : {"crypto", "forex", "cfd"}) {
         for (int early_close : {13 * 60, 12 * 60 + 30}) {
             for (bool gaps : {false, true}) {
-                check_exchange_day_tape({30, 30, 0, 75, early_close, type, false, gaps});
-                check_exchange_day_tape({30, 5, 0, 75, early_close, type, false, gaps});
-                check_exchange_day_tape({30, 30, 5, 75, early_close, type, false, gaps});
+                check_exchange_day_tape({30, 30, 0, 75, early_close, type, true, gaps});
+                check_exchange_day_tape({30, 5, 0, 75, early_close, type, true, gaps});
+                check_exchange_day_tape({30, 30, 5, 75, early_close, type, true, gaps});
             }
         }
     }
@@ -1289,6 +1288,7 @@ struct LaterInputForm {
     int hole_day;             // a session-day with supplied bars missing; -1: none
     int hole_from;            // the first missing minute of that day
     int hole_to;              // the first minute supplied again
+    std::vector<int> scheduled_closes;  // empty when the run supplies no dated closes
 };
 
 #define LATER_INPUT_CHECK(condition) do { if (!(condition)) { \
@@ -1415,25 +1415,28 @@ void check_later_input_tape(const LaterInputForm& form, bool gaps) {
         ++calculated;
     }
 
-    // Site 1: the whole session-days. A session-day is complete on its last
-    // supplied bar when that bar reaches the session close, or when a later
-    // session-day follows it (an exchange's early close).
+    // Site 1: the recorded daily request on a short day (2025-12-24)
+    // completes on the last bar. A partial final day has no successor.
     struct DayBar {
         Bar bar;
         int session_day;
-        std::int64_t close_ms;  // the close of its last supplied bar
+        std::int64_t close_ms;  // end of the input that makes this day visible
     };
     std::vector<DayBar> day_bars;
-    const int last_day = day::day_of(bars.back().timestamp);
     for (int d = 0; d < days; ++d) {
         Bar aggregate{};
         if (!supplied(day::at(d, 0), day::at(d + 1, 0), aggregate)) continue;
-        std::int64_t close = 0;
+        // expectation corrected: next open -> last bar, because the recorded daily
+        // request on a short day (2025-12-24) completes on the last bar.
+        const auto index = static_cast<std::size_t>(d);
+        const auto scheduled = day::at(d, form.scheduled_closes.empty()
+            ? (d + 1 < days ? form.closes[index] : day::kCloseMinute) : form.scheduled_closes[index]);
         for (const Bar& bar : bars) {
-            if (day::day_of(bar.timestamp) == d) close = day::bar_close(bar, kStep);
+            const auto close = day::bar_close(bar, kStep);
+            if (close < scheduled) continue;
+            day_bars.push_back({aggregate, d, close});
+            break;
         }
-        if (close < day::at(d, day::kCloseMinute) && d >= last_day) continue;
-        day_bars.push_back({aggregate, d, close});
     }
 
     LaterInputProbe host;
@@ -1443,6 +1446,12 @@ void check_later_input_tape(const LaterInputForm& form, bool gaps) {
     host.set_syminfo_timezone(day::kTimezone);
     host.set_syminfo_session(day::kSession);
     host.set_syminfo_type("stock");
+    SessionDates sessions;
+    for (int d = 0; d < static_cast<int>(form.scheduled_closes.size()); ++d) {
+        sessions.emplace_back(day::at(d, day::kOpenMinute),
+                              day::at(d, form.scheduled_closes[static_cast<std::size_t>(d)]));
+    }
+    LATER_INPUT_CHECK(sessions.empty() || host.set_symbol_calendar(std::move(sessions)));
     LATER_INPUT_CHECK(strategy_set_native_security_feed(
         static_cast<pf_strategy_t>(&host), host.requested.c_str(),
         reinterpret_cast<const pf_bar_t*>(rows.data()),
@@ -1474,8 +1483,7 @@ void check_later_input_tape(const LaterInputForm& form, bool gaps) {
             LATER_INPUT_CHECK(got.bar.volume == period.volume);
         }
 
-        // Site 1: the latest session-day whose last supplied bar this chart
-        // bar holds or follows.
+        // Site 1: the latest daily completion visible to this chart bar.
         int day_want = -1;
         for (std::size_t k = 0; k < day_bars.size(); ++k) {
             if (day_bars[k].close_ms <= chart.accepted_ms) day_want = static_cast<int>(k);
@@ -1484,6 +1492,7 @@ void check_later_input_tape(const LaterInputForm& form, bool gaps) {
         LATER_INPUT_CHECK(day_got.present == (day_want >= 0));
         if (day_got.present && day_want >= 0) {
             const DayBar& whole = day_bars[static_cast<std::size_t>(day_want)];
+            // The recorded daily request on a short day (2025-12-24) completes on the last bar.
             LATER_INPUT_CHECK(day::day_of(day_got.bar.timestamp) == whole.session_day);
             LATER_INPUT_CHECK(day_got.bar.open == whole.bar.open
                               && day_got.bar.high == whole.bar.high);
@@ -1551,10 +1560,11 @@ void test_inputs_after_a_chart_bar_calculated_ahead_reach_every_site() {
     namespace day = native_fixed_period_fixture::exchange;
     const int whole = day::kCloseMinute;
     const LaterInputForm forms[] = {
-        {"early close", {whole, 13 * 60, whole}, -1, 0, 0},
-        {"hole", {whole, whole, whole}, 0, 13 * 60, 14 * 60 + 30},
-        {"two early closes", {whole, 13 * 60, 12 * 60 + 30, whole}, -1, 0, 0},
-        {"partial last day", {whole, 13 * 60, 11 * 60}, -1, 0, 0},
+        {"early close", {whole, 13 * 60, whole}, -1, 0, 0, {whole, 13 * 60, whole}},
+        {"hole", {whole, whole, whole}, 0, 13 * 60, 14 * 60 + 30, {}},
+        {"two early closes", {whole, 13 * 60, 12 * 60 + 30, whole}, -1, 0, 0,
+         {whole, 13 * 60, 12 * 60 + 30, whole}},
+        {"partial last day", {whole, 13 * 60, 11 * 60}, -1, 0, 0, {}},
     };
     for (const LaterInputForm& form : forms) {
         for (bool gaps : {false, true}) check_later_input_tape(form, gaps);

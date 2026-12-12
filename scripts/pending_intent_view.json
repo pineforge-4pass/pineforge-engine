@@ -10,7 +10,7 @@
   "conventions": {
     "allocation": "Every view read is allocation-free: request definitions/live state are borrowed and PlacementSnapshot/receipt facts are looked up by RequestHandle.",
     "no_write": "Observer reads never mutate a request, PlacementSnapshot, receipt, cohort, or native live state.",
-    "no_constant": "A compatibility field is never populated by a synthetic constant. Missing optional numeric facts use the named NaN convention; missing handles use 0 only where the legacy ABI already specifies it.",
+    "no_constant": "A compatibility field is never populated by a synthetic constant, except the fields that scripts/pending_intent_constant_debt.txt names with their reason. Missing optional numeric facts use the named NaN convention; missing handles use 0 only where the legacy ABI already specifies it.",
     "nan": "Absent price/quantity/optional floating facts are IEEE quiet NaN. A present NaN payload is preserved, not normalized.",
     "minus_one": "Invalid index and no applicable integer fact return -1 and do not write output pointers.",
     "booleans": "Boolean C fields are 0/1 derived from the named fact only.",
@@ -752,8 +752,8 @@
       "field": "over_pyramiding_cap_at_placement",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::projection_over_pyramiding",
-      "derivation": "entry-capacity predicate at placement",
+      "source": "source::PineExecutionAdapter::place_entry",
+      "derivation": "always 0: an entry without room under the cap is refused at its call and never placed",
       "no_write": true
     },
     {
@@ -1096,8 +1096,8 @@
       "field": "sbmt_kept_over_cap",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::frozen_market_instruction",
-      "derivation": "transaction active and placement_at_entry_capacity",
+      "source": "source::PineExecutionAdapter::place_entry",
+      "derivation": "always 0: an entry without room under the cap is refused at its call and never placed",
       "no_write": true
     },
     {

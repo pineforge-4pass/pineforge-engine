@@ -27,11 +27,6 @@ struct PlacementTag {
     friend type access(PlacementTag);
 };
 template struct PrivateAccess<PlacementTag, &ps::PineExecutionAdapter::placement_>;
-struct CycleTag {
-    using type = std::int64_t ps::PineExecutionAdapter::*;
-    friend type access(CycleTag);
-};
-template struct PrivateAccess<CycleTag, &ps::PineExecutionAdapter::current_position_cycle_>;
 
 int checks = 0;
 int failures = 0;
@@ -131,7 +126,7 @@ public:
         out_.observations.push_back(f.h);
         out_.positions.push_back(live_position_size());
         out_.exposure.push_back(adapter_.source_unclosed_qty_for(""));
-        out_.cycles.push_back(adapter_.*access(CycleTag{}));
+        out_.cycles.push_back(position_cycle_seq());
         Leg leg;
         for (const auto& row : adapter_.*access(PlacementTag{})) {
             const auto& snapshot = row.second;
@@ -195,8 +190,8 @@ std::vector<Bar> tape() {
     add(105.0, 105.2, 104.8, 105.0); // 8: place all-in reversal / close pair
     add(160.0, 160.2, 159.8, 160.0); // 9: decline; suspend original global X
     add(160.0, 160.2, 159.8, 160.0); // 10: inspect the dormant original
-    add(160.0, 175.0, 159.8, 175.0); // 11: chart margin checkpoint
-    add(175.0, 175.0, 175.0, 175.0); // 12: sampled path's first 175 checkpoint
+    add(160.0, 175.0, 159.8, 175.0); // 11: margin call at the 175 high
+    add(175.0, 175.0, 175.0, 175.0); // 12: 175 after the call
     add(175.0, 175.0, 175.0, 175.0); // 13: inspect original restoration
     return bars;
 }
@@ -256,7 +251,7 @@ void check_path(const Outcome& out, int margin_bar) {
     CHECK(out.legs[7].predecessor == 0);
     CHECK(out.legs[3].origin == out.legs[7].origin);
     // Measured F2 suffix shifted +3: reversal on 8, gap decline on 9,
-    // dormant original on 10, chart margin on 11 / sampled margin on 12.
+    // dormant original on 10, margin call on 11.
     CHECK(out.positions[10] == -40.0);
     CHECK(out.cycles[7] == out.cycles[10]);
     CHECK(out.legs[10].present && out.legs[10].dormant);
@@ -280,6 +275,7 @@ void check_path(const Outcome& out, int margin_bar) {
             // The retained engine's 4x shortfall slice is 4*200/175 = 32/7.
             CHECK(trade.entry_id == "S" && trade.entry_bar_index == 5);
             CHECK(trade.exit_bar_index == margin_bar && trade.exit_price == 175.0);
+            // Back to main's value: no TradingView reading says otherwise; without a declared quantity step a call is not rounded.
             CHECK(trade.qty == 32.0 / 7.0);
         } else if (trade.exit_id == "X") {
             ++through_x;
@@ -295,6 +291,7 @@ void check_path(const Outcome& out, int margin_bar) {
                 CHECK(trade.entry_id == "S" && trade.entry_bar_index == 5);
                 CHECK(trade.entry_incarnation != out.legs[7].origin);
                 CHECK(trade.exit_bar_index == margin_bar && trade.exit_price == 175.0);
+                // Back to main's value: no TradingView reading says otherwise; without a declared quantity step a call is not rounded.
                 CHECK(trade.qty == 248.0 / 7.0);
             }
         } else {
@@ -315,9 +312,10 @@ void check_path(const Outcome& out, int margin_bar) {
 
 void global_original_revives_on_the_base_and_lane() {
     for (bool magnifier : {false, true}) for (bool recording : {false, true}) {
-        // Same suffix as measured F2, shifted +3: its chart bar 8 becomes
-        // 11; its first sampled 175 checkpoint (bar 9) becomes 12.
-        const int margin_bar = magnifier ? 12 : 11;
+        // Same suffix as measured F2, shifted +3: its margin bar 8 becomes
+        // 11, with or without distribution samples (re-pinned to the
+        // margin-call rule measured 2026-12-11).
+        const int margin_bar = 11;
         const auto retained = run(true, magnifier, recording);
         const auto erased = run(false, magnifier, recording);
         check_path(retained, margin_bar);

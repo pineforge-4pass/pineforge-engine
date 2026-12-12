@@ -293,26 +293,17 @@ static void test_cross_group_isolation() {
     // regression. Nothing to assert about B_SL in that branch.
 }
 
-// OCA-CANCEL full-fill gate: when a CANCEL-group order fires for less
-// qty than its requested ``order.qty`` (because the position is smaller
-// than the order size), TV does NOT cancel the remaining siblings until
-// the originating order fully fills. The engine guards this by
-// comparing ``filled_qty`` against ``order.qty`` in
-// apply_filled_order_to_state.
-//
-// In our engine, RAW_ORDER opposite-direction fills close the FULL
-// position regardless of order.qty (apply_raw_order_fill, line 494),
-// so for OCA-cancel siblings of size > position the fill IS partial
-// and ``filled_qty < order.qty``. With the gate, A_SL stays alive.
-// Without the gate, A_SL is wiped immediately.
-static void test_cancel_oca_partial_fill_keeps_sibling() {
-    std::printf("test_cancel_oca_partial_fill_keeps_sibling\n");
-    class PartialFillProbe : public pineforge::source::PineStrategyHost {
+// The sell limit closes the long and opens the remaining units short.
+// Its execution cancels the other order in the group.
+static void test_cancel_oca_oversized_fill_cancels_sibling() {
+    std::printf("test_cancel_oca_oversized_fill_cancels_sibling\n");
+    class OversizedFillProbe : public pineforge::source::PineStrategyHost {
     public:
         struct PendingSnap { std::string id; double qty; };
         std::vector<std::vector<PendingSnap>> pending_per_bar;
+        std::vector<double> positions;
 
-        PartialFillProbe() {
+        OversizedFillProbe() {
             initial_capital_ = 1'000'000;
             default_qty_type_ = QtyType::FIXED;
             default_qty_value_ = 1.0;
@@ -329,15 +320,8 @@ static void test_cancel_oca_partial_fill_keeps_sibling() {
                                std::numeric_limits<double>::quiet_NaN(),
                                2.0, "long entry");
             }
-            // Bar 2: place A_TP (limit, short, qty=4 — bigger than
-            // position) and A_SL (stop, short, qty=4) in OCA-CANCEL.
-            // A_SL has stop BELOW the bar range (80) so only A_TP
-            // (limit=100) is touched at fire time. When A_TP fires,
-            // the engine fills a SHORT order against the long position
-            // — this closes the position (qty=2), not the full order
-            // qty 4. filled_qty (2) < order.qty (4) → fully_filled =
-            // false → cancel_oca_group should NOT run. A_SL remains
-            // pending.
+            // Both sells request four units. Only the limit is reached.
+            // It closes two long units and opens two short.
             if (bar_index_ == 2 && position_side_ == PositionSide::LONG) {
                 strategy_order("A_TP", false, 4.0, /*limit=*/100.0,
                                std::numeric_limits<double>::quiet_NaN(),
@@ -347,6 +331,7 @@ static void test_cancel_oca_partial_fill_keeps_sibling() {
                                /*stop=*/80.0,
                                "GRP_A", 1);
             }
+            positions.push_back(live_position_size());
             std::vector<PendingSnap> snap;
             for (const auto& po : pending_orders_) {
                 snap.push_back({po.id, po.qty});
@@ -361,22 +346,21 @@ static void test_cancel_oca_partial_fill_keeps_sibling() {
             return nullptr;
         }
     };
-    PartialFillProbe p;
+    OversizedFillProbe p;
     Bar bars[5] = {
         {100, 105,  95, 100, 1000,  60'000},
         {100, 105,  95, 100, 1000, 120'000},  // place L
         {100, 105,  95, 100, 1000, 180'000},  // place A_TP/A_SL while long
-        {100, 110,  90, 105, 1000, 240'000},  // A_TP @100 fires; partial fill (only qty 2)
+        {100, 110,  90, 105, 1000, 240'000},  // The limit sells all four units.
         {100, 110,  90, 105, 1000, 300'000},
     };
     p.run(bars, 5);
 
-    // After bar 3: A_TP filled qty=2 against position size 2. order.qty
-    // was 4 — so fully_filled=false. A_SL must remain pending.
-    CHECK(p.find(3, "A_TP") == nullptr);  // A_TP itself is gone (consumed)
-    auto* a_sl = p.find(3, "A_SL");
-    CHECK(a_sl != nullptr);
-    if (a_sl) CHECK(near(a_sl->qty, 4.0));  // unchanged
+    // TradingView reading, 2026-12-12: an oversized opposite order in a cancel group trades its whole size; its sibling never fills
+    CHECK(p.find(3, "A_TP") == nullptr);
+    CHECK(p.find(3, "A_SL") == nullptr);
+    CHECK(p.positions.at(2) == 2.0);
+    CHECK(p.positions.at(3) == -2.0);
 }
 
 // Sanity: oca.none leaves siblings untouched on fill.
@@ -1065,7 +1049,7 @@ int main() {
     test_reduce_full_fill_cascade();
     test_cancel_unchanged();
     test_cross_group_isolation();
-    test_cancel_oca_partial_fill_keeps_sibling();
+    test_cancel_oca_oversized_fill_cancels_sibling();
     test_none_unchanged();
     test_strategy_exit_two_brackets_independent_oca_groups();
     test_oca_group_keyed_by_name_and_type_entry_long();

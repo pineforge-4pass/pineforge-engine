@@ -313,6 +313,7 @@ set(TEST_SOURCES
     test_chart_ema_na_warmup
     test_security_tf_validation
     test_security_lower_tf_input_passthrough
+    test_security_lower_tf_symbol_feed
     test_ltf_buffer_no_leak
     test_security_lower_tf_script_bound
     test_lower_tf_seconds_suffix
@@ -1132,12 +1133,19 @@ list(APPEND TEST_SOURCES test_int29_rule_compositions)
 # all-in reversal entry belongs to that reversal
 # (tests/fixtures/reversal_close_all), on TradingView's tapes.
 list(APPEND TEST_SOURCES test_reversal_close_all_tapes)
+list(APPEND TEST_SOURCES test_close_after_turn_projected)
 # Lane W5B-ENG-MARGIN-RESIDUAL: the margin-family residuals at Pine v6's
 # defaults (tests/fixtures/margin_residual), on TradingView's tapes.
 list(APPEND TEST_SOURCES test_margin_residual_tapes)
 # Margin-call, admission and sizing rules on 172 TradingView tapes of synthetic
 # probes (tests/fixtures/margin_call_rules, README.md there).
 list(APPEND TEST_SOURCES test_margin_call_rules_tapes)
+# A fee can leave the position short at successive points with the same quote.
+list(APPEND TEST_SOURCES test_margin_settlement_before_calculation)
+# A close after a liquidation, an add or a refused turn on invented bars.
+list(APPEND TEST_SOURCES test_margin_sizing_outcome)
+# The same shortfall with a fractional restore, a sub-step restore and no grid.
+list(APPEND TEST_SOURCES test_margin_restore_step)
 # The margin-call schedule rules (MarginScheduleSwitches) on 39 TradingView
 # tapes of synthetic controls (tests/fixtures/margin_schedule_rules, README.md
 # there), in a backtest and in a forward (stream) run.
@@ -4669,7 +4677,7 @@ pineforge_add_twin_test(test_c_abi test_c_abi)
 
 # The ABI stamp test loads synthetic strategy modules through run_json.
 if(UNIX)
-    foreach(_pf_abi_stamp stamp_4 stamp_5 previous current)
+    foreach(_pf_abi_stamp stamp_4 stamp_5 stamp_6 previous current)
         add_library(strategy_abi_${_pf_abi_stamp} MODULE test_live_contract_plugins.cpp)
         target_include_directories(strategy_abi_${_pf_abi_stamp} PRIVATE
             ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
@@ -4678,10 +4686,11 @@ if(UNIX)
     endforeach()
     target_compile_definitions(strategy_abi_stamp_4 PRIVATE PF_LIVE_ABI_STAMP=4)
     target_compile_definitions(strategy_abi_stamp_5 PRIVATE PF_LIVE_ABI_STAMP=5)
-    # expectation corrected: current 6 -> 7 and previous 5 -> 6, because the
-    # public source adapter's placement struct gains the exit's requested percentage.
+    target_compile_definitions(strategy_abi_stamp_6 PRIVATE PF_LIVE_ABI_STAMP=6)
+    # expectation corrected: current 7 -> 8 and previous 6 -> 7, because
+    # the native callback table lost two slots.
     # Keep this pair on the preceding header so the same test checks the old loader.
-    set(_pf_abi_first_current 7)
+    set(_pf_abi_first_current 8)
     set(_pf_abi_current "(PF_ABI_VERSION < ${_pf_abi_first_current} ? ${_pf_abi_first_current} : PF_ABI_VERSION)")
     target_compile_definitions(strategy_abi_previous PRIVATE "PF_LIVE_ABI_STAMP=${_pf_abi_current} - 1")
     target_compile_definitions(strategy_abi_current PRIVATE "PF_LIVE_ABI_STAMP=${_pf_abi_current}")
@@ -4689,7 +4698,8 @@ if(UNIX)
         COMMAND ${Python3_EXECUTABLE} -E -B ${PROJECT_SOURCE_DIR}/tests/test_run_json_bin.py
             --abi-epoch ${_pf_abi_first_current}
             $<TARGET_FILE:strategy_abi_previous> $<TARGET_FILE:strategy_abi_current>
-            $<TARGET_FILE:strategy_abi_stamp_4> $<TARGET_FILE:strategy_abi_stamp_5>)
+            $<TARGET_FILE:strategy_abi_stamp_4> $<TARGET_FILE:strategy_abi_stamp_5>
+            $<TARGET_FILE:strategy_abi_stamp_6>)
 endif()
 
 # Lane REL10: the four spellings ADR-0001 "Deprecated public spellings"
@@ -4743,7 +4753,7 @@ pineforge_add_twin_test(test_native_c_api test_native_c_api)
 pineforge_add_twin_test(test_native_c_api_frozen_header test_native_c_api_frozen_header)
 
 # A frozen native C object compiled with the db98990c C header closure
-# must receive the decision tail its 168-byte policy-hook table published.
+# must not dispatch its old 168-byte policy-hook table against the new slots.
 # The fixture include path precedes the live headers for this target only.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/native_c_api/int23/pineforge/native_c_api.h")
 add_executable(test_native_c_api_int23_header test_native_c_api_int23_header.c)
@@ -8004,6 +8014,13 @@ list(APPEND TEST_SOURCES test_session_grid_anchor_structure)
 pineforge_add_unit_test(test_session_grid_anchor_structure)
 
 if(PINEFORGE_BUILD_SOURCE_LAYER)
+    add_executable(test_adapter_position_cycle test_adapter_position_cycle.cpp)
+    target_link_libraries(test_adapter_position_cycle PRIVATE pineforge)
+    target_compile_options(test_adapter_position_cycle PRIVATE -ffp-contract=off)
+    add_test(NAME test_adapter_cycle_flat_placement COMMAND test_adapter_position_cycle flat)
+    add_test(NAME test_adapter_cycle_queued_transitions COMMAND test_adapter_position_cycle queued)
+    add_test(NAME test_adapter_cycle_removed_small_lot COMMAND test_adapter_position_cycle small)
+
     add_executable(test_history_tick_adapter test_history_tick_adapter.cpp)
     target_link_libraries(test_history_tick_adapter PRIVATE pineforge)
     target_compile_options(test_history_tick_adapter PRIVATE -ffp-contract=off)
@@ -8087,6 +8104,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     pineforge_add_unit_test(test_issue_1424_split_session_risk)
     list(APPEND TEST_SOURCES test_issue_1449_daily_cons_loss_days)
     pineforge_add_unit_test(test_issue_1449_daily_cons_loss_days)
+    list(APPEND TEST_SOURCES test_trading_day_month)
+    pineforge_add_unit_test(test_trading_day_month)
 endif()
 
 # A run's first limit entry, placed after a long stretch with no order on the
@@ -8973,6 +8992,16 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         target_compile_options(test_reversal_rules_a PRIVATE ${_pf_cov_test_flags})
     endif()
     if(TARGET test_reversal_rules_a)
+        add_test(NAME reversal_rules_a_resting_entry_keeps_relative_exit_across_turns
+            COMMAND test_reversal_rules_a reversal_rules_a_resting_entry_keeps_relative_exit_across_turns)
+        add_test(NAME reversal_rules_a_entry_cap_uses_the_projected_side
+            COMMAND test_reversal_rules_a reversal_rules_a_entry_cap_uses_the_projected_side)
+        add_test(NAME reversal_rules_a_opening_margin_counts_the_whole_market_ticket
+            COMMAND test_reversal_rules_a reversal_rules_a_opening_margin_counts_the_whole_market_ticket)
+        add_test(NAME reversal_rules_a_market_recall_replaces_staged_limit
+            COMMAND test_reversal_rules_a reversal_rules_a_market_recall_replaces_staged_limit)
+        add_test(NAME reversal_rules_a_exit_waits_for_its_named_lot
+            COMMAND test_reversal_rules_a reversal_rules_a_exit_waits_for_its_named_lot)
         add_test(NAME reversal_rules_a_sell_then_buy_from_flat
             COMMAND test_reversal_rules_a reversal_rules_a_sell_then_buy_from_flat)
         add_test(NAME reversal_rules_a_market_turn_across_a_gap
@@ -9027,6 +9056,14 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
             COMMAND test_reversal_rules_a reversal_rules_a_unaffordable_turn_at_full_margin)
         add_test(NAME reversal_rules_a_trim_then_turn_at_the_closing_print
             COMMAND test_reversal_rules_a reversal_rules_a_trim_then_turn_at_the_closing_print)
+        add_test(NAME reversal_rules_a_fifo_half_close_turn_transaction
+            COMMAND test_reversal_rules_a reversal_rules_a_fifo_half_close_turn_transaction)
+        add_test(NAME reversal_rules_a_any_half_close_turn_transaction
+            COMMAND test_reversal_rules_a reversal_rules_a_any_half_close_turn_transaction)
+        add_test(NAME reversal_rules_a_partial_market_close_has_no_limit
+            COMMAND test_reversal_rules_a reversal_rules_a_partial_market_close_has_no_limit)
+        add_test(NAME reversal_rules_a_priced_entry_keeps_its_quantity_at_the_close
+            COMMAND test_reversal_rules_a reversal_rules_a_priced_entry_keeps_its_quantity_at_the_close)
     endif()
 endif()
 # --- lane reversal-rules-a end ---
@@ -9067,6 +9104,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
             COMMAND test_reversal_rules_b reversal_rules_b_exit_before_funded_stop)
         add_test(NAME reversal_rules_b_closing_stop_before_exit
             COMMAND test_reversal_rules_b reversal_rules_b_closing_stop_before_exit)
+        add_test(NAME reversal_rules_b_closing_stop_before_exit_turn_called_first
+            COMMAND test_reversal_rules_b reversal_rules_b_closing_stop_before_exit_turn_called_first)
         add_test(NAME reversal_rules_b_exit_buys_between_entries
             COMMAND test_reversal_rules_b reversal_rules_b_exit_buys_between_entries)
         add_test(NAME reversal_rules_b_exit_opens_short_after_entries
@@ -9087,6 +9126,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
             COMMAND test_reversal_rules_b reversal_rules_b_turn_names_held_lots_exit)
         add_test(NAME reversal_rules_b_exit_comment_names_new_lot
             COMMAND test_reversal_rules_b reversal_rules_b_exit_comment_names_new_lot)
+        add_test(NAME reversal_rules_b_exit_comment_names_new_lot_turn_called_first
+            COMMAND test_reversal_rules_b reversal_rules_b_exit_comment_names_new_lot_turn_called_first)
         add_test(NAME reversal_rules_b_older_lot_takes_first_stop
             COMMAND test_reversal_rules_b reversal_rules_b_older_lot_takes_first_stop)
     endif()
@@ -9184,6 +9225,38 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         target_compile_options(test_reversal_rules_c PRIVATE ${_pf_cov_test_flags})
     endif()
     if(TARGET test_reversal_rules_c)
+        add_test(NAME reversal_rules_c_covered_short_at_first_extreme
+            COMMAND test_reversal_rules_c reversal_rules_c_covered_short_at_first_extreme)
+        add_test(NAME reversal_rules_c_market_call_keeps_only_funded_flow
+            COMMAND test_reversal_rules_c reversal_rules_c_market_call_keeps_only_funded_flow)
+        add_test(NAME reversal_rules_c_short_stop_kernel_slice
+            COMMAND test_reversal_rules_c reversal_rules_c_short_stop_kernel_slice)
+        add_test(NAME reversal_rules_c_named_close_after_later_short_call
+            COMMAND test_reversal_rules_c reversal_rules_c_named_close_after_later_short_call)
+        add_test(NAME reversal_rules_c_slipped_call_then_close_print
+            COMMAND test_reversal_rules_c reversal_rules_c_slipped_call_then_close_print)
+        add_test(NAME reversal_rules_c_slipped_stop_at_high_then_low
+            COMMAND test_reversal_rules_c reversal_rules_c_slipped_stop_at_high_then_low)
+        add_test(NAME reversal_rules_c_take_profit_precedes_margin_call
+            COMMAND test_reversal_rules_c reversal_rules_c_take_profit_precedes_margin_call)
+        add_test(NAME reversal_rules_c_stop_limit_above_send_budget
+            COMMAND test_reversal_rules_c reversal_rules_c_stop_limit_above_send_budget)
+        add_test(NAME reversal_rules_c_stop_turn_gaps_over_send_budget
+            COMMAND test_reversal_rules_c reversal_rules_c_stop_turn_gaps_over_send_budget)
+        add_test(NAME reversal_rules_c_stop_turn_keeps_send_close_budget
+            COMMAND test_reversal_rules_c reversal_rules_c_stop_turn_keeps_send_close_budget)
+        add_test(NAME reversal_rules_c_limit_opening_uses_booked_price
+            COMMAND test_reversal_rules_c reversal_rules_c_limit_opening_uses_booked_price)
+        add_test(NAME reversal_rules_c_limit_fits_only_at_its_fill
+            COMMAND test_reversal_rules_c reversal_rules_c_limit_fits_only_at_its_fill)
+        add_test(NAME reversal_rules_c_market_slippage_exceeds_send_funds
+            COMMAND test_reversal_rules_c reversal_rules_c_market_slippage_exceeds_send_funds)
+        add_test(NAME reversal_rules_c_market_turn_fails_only_at_fill
+            COMMAND test_reversal_rules_c reversal_rules_c_market_turn_fails_only_at_fill)
+        add_test(NAME reversal_rules_c_explicit_stop_turn_fails_only_at_fill
+            COMMAND test_reversal_rules_c reversal_rules_c_explicit_stop_turn_fails_only_at_fill)
+        add_test(NAME reversal_rules_c_add_needs_only_opening_funds
+            COMMAND test_reversal_rules_c reversal_rules_c_add_needs_only_opening_funds)
         add_test(NAME reversal_rules_c_unfunded_stop_keeps_short
             COMMAND test_reversal_rules_c reversal_rules_c_unfunded_stop_keeps_short)
         add_test(NAME reversal_rules_c_funded_stop_opens_before_call
@@ -9216,9 +9289,69 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
             COMMAND test_reversal_rules_c reversal_rules_c_whole_close_books_one_short_trade)
         add_test(NAME reversal_rules_c_lot_opens_and_ends_at_one_print
             COMMAND test_reversal_rules_c reversal_rules_c_lot_opens_and_ends_at_one_print)
+        add_test(NAME reversal_rules_c_stop_tiny_deficit_calls_one_at_high
+            COMMAND test_reversal_rules_c reversal_rules_c_stop_tiny_deficit_calls_one_at_high)
+        add_test(NAME reversal_rules_c_stop_larger_deficit_refuses_fill
+            COMMAND test_reversal_rules_c reversal_rules_c_stop_larger_deficit_refuses_fill)
+        add_test(NAME reversal_rules_c_default_turn_exceeds_paid_equity
+            COMMAND test_reversal_rules_c reversal_rules_c_default_turn_exceeds_paid_equity)
+        add_test(NAME reversal_rules_c_explicit_turn_exceeds_marked_equity
+            COMMAND test_reversal_rules_c reversal_rules_c_explicit_turn_exceeds_marked_equity)
+        add_test(NAME reversal_rules_c_percent_add_works_at_call
+            COMMAND test_reversal_rules_c reversal_rules_c_percent_add_works_at_call)
     endif()
 endif()
 # --- lane reversal-rules-c end ---
+
+# --- lane order-funds-and-settlement begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    add_executable(test_order_funds_and_settlement test_order_funds_and_settlement.cpp)
+    target_link_libraries(test_order_funds_and_settlement PRIVATE pineforge)
+    target_compile_options(test_order_funds_and_settlement PRIVATE -ffp-contract=off)
+    add_test(NAME order_model_stop_submit_closing_units
+        COMMAND test_order_funds_and_settlement stop_submit_closing_units)
+    add_test(NAME order_model_stop_limit_unfunded_replacement
+        COMMAND test_order_funds_and_settlement stop_limit_unfunded_replacement)
+    add_test(NAME order_model_stop_limit_closing_units_wait_for_limit
+        COMMAND test_order_funds_and_settlement stop_limit_closing_units_wait_for_limit)
+    add_test(NAME order_model_stop_opening_units_fit
+        COMMAND test_order_funds_and_settlement stop_opening_units_fit)
+    add_test(NAME order_model_exit_has_no_opening_margin
+        COMMAND test_order_funds_and_settlement exit_has_no_opening_margin)
+    add_test(NAME order_model_three_resting_stops_at_gap
+        COMMAND test_order_funds_and_settlement three_resting_stops_at_gap)
+    add_test(NAME order_model_resent_stop_uses_replacement_equity
+        COMMAND test_order_funds_and_settlement resent_stop_uses_replacement_equity)
+endif()
+# --- lane order-funds-and-settlement end ---
+# --- lane explicit-quantity-floor begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    add_executable(test_explicit_quantity_floor test_explicit_quantity_floor.cpp)
+    target_link_libraries(test_explicit_quantity_floor PRIVATE pineforge)
+    add_test(NAME o29_entry_long_15 COMMAND test_explicit_quantity_floor entry_long_15)
+    add_test(NAME o29_entry_long_19 COMMAND test_explicit_quantity_floor entry_long_19)
+    add_test(NAME o29_entry_short_15 COMMAND test_explicit_quantity_floor entry_short_15)
+    add_test(NAME o29_entry_short_19 COMMAND test_explicit_quantity_floor entry_short_19)
+    add_test(NAME o29_close_long_15 COMMAND test_explicit_quantity_floor close_long_15)
+    add_test(NAME o29_close_long_19 COMMAND test_explicit_quantity_floor close_long_19)
+    add_test(NAME o29_close_short_15 COMMAND test_explicit_quantity_floor close_short_15)
+    add_test(NAME o29_close_short_19 COMMAND test_explicit_quantity_floor close_short_19)
+endif()
+# --- lane explicit-quantity-floor end ---
+
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    add_executable(test_open_buy_before_sell test_open_buy_before_sell.cpp)
+    target_link_libraries(test_open_buy_before_sell PRIVATE pineforge)
+    target_compile_options(test_open_buy_before_sell PRIVATE -ffp-contract=off)
+    add_test(NAME open_buy_before_sell_order_sell_buy COMMAND test_open_buy_before_sell order_sell_buy)
+    add_test(NAME open_buy_before_sell_entry_sell_buy COMMAND test_open_buy_before_sell entry_sell_buy)
+    add_test(NAME open_buy_before_sell_order_buy_sell COMMAND test_open_buy_before_sell order_buy_sell)
+    add_test(NAME open_buy_before_sell_entry_buy_sell COMMAND test_open_buy_before_sell entry_buy_sell)
+    add_test(NAME open_buy_before_sell_held_long_p1 COMMAND test_open_buy_before_sell held_long_p1)
+    add_test(NAME open_buy_before_sell_held_long_p2 COMMAND test_open_buy_before_sell held_long_p2)
+    add_test(NAME open_buy_before_sell_held_short_p1 COMMAND test_open_buy_before_sell held_short_p1)
+    add_test(NAME open_buy_before_sell_held_short_p2 COMMAND test_open_buy_before_sell held_short_p2)
+endif()
 
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

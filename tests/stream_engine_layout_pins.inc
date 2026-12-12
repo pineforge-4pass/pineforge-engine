@@ -13,7 +13,7 @@
 // and replace every row below with the table the test prints for the new
 // stamp. The preflight stage abi-pin-guard refuses a change of these rows that
 // does not raise the stamp.
-PF_STREAM_LAYOUT_STAMP(20u)
+PF_STREAM_LAYOUT_STAMP(22u)
 PF_STREAM_LAYOUT_SIZE(BacktestEngine, 6480)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 1344, 4)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 3080, 1)
@@ -46,11 +46,12 @@ PF_STREAM_LAYOUT_MEMBER(BacktestEngine, stream_phase_, 3496, 4)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trace_buffer_, 5288, 24)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trace_names_, 5312, 24)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trades_, 896, 8)
-PF_STREAM_LAYOUT_SIZE(NativeExecutionConsumer, 11864)
+// measured on the build box (Linux x86_64 GNU Release) for stamp 22
+PF_STREAM_LAYOUT_SIZE(NativeExecutionConsumer, 11880)
 PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, consumed_high_water_, 2224, 8)
 PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, rows_current_, 2232, 1)
 PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, running_spec_, 1672, 8)
-PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.admitted_selected, 11288, 1)
-PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.generation_counter, 11304, 8)
-PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.phase_observed, 11289, 1)
+PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.admitted_selected, 11304, 1)
+PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.generation_counter, 11320, 8)
+PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.phase_observed, 11305, 1)
 PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, state_, 448, 1208)

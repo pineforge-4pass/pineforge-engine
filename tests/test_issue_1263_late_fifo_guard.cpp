@@ -16,10 +16,15 @@ constexpr std::int64_t start = 1704067200000LL;
 constexpr std::int64_t step = 900000LL;
 constexpr std::int64_t minute = 60000LL;
 
-// Issue #1263, case 1, as measured on TradingView with an owned script: an entry is held, and
-// on bar 1 an opposite limit entry (the turn) is placed once, under FIFO, with orders processed
-// on close and recalculated on fills. On the bar T where the turn fills, it closes the held
-// entry at its fill price and opens its own lot there; close_all closes that lot on T + 1.
+// Issue #1263, case 1:
+// Not measured on TradingView in this shape. The nearest reading (2026-12-04) also
+// placed a half close of the held lot before the turn and closed all on a later bar,
+// not the next one.
+//
+// An entry is held, and on bar 1 an opposite limit entry (the turn) is placed
+// once, under FIFO, with orders processed on close and recalculated on fills.
+// On the bar T where the turn fills, it closes the held entry at its fill price
+// and opens its own lot there; close_all closes that lot on T + 1.
 // The bar magnifier changes none of this. A partial close of the held entry before the turn
 // fills is a separate case and is not pinned here.
 class Script final : public source::PineStrategyHost {

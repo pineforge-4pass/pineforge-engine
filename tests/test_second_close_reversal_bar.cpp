@@ -27,8 +27,10 @@ struct Row {
     }
     bool split() const { return calls == Calls::Sum; }
     bool check_drop() const {
+        // Reusing the ID also leaves no old units for a second close,
+        // so check that the journal gains no command.
         return magnified && (calls == Calls::Between || calls == Calls::Before
-                             || calls == Calls::Sum);
+                             || calls == Calls::Sum || calls == Calls::Reopen);
     }
 };
 
@@ -146,7 +148,11 @@ std::vector<Leg> trades(Row r) {
     }
     if (r.split())
         legs.push_back({r.held(), r.held_long, 1, 3, 1, first});
-    const int exit = r.calls == Calls::Reopen ? 3 : r.calls == Calls::Reopened ? 4 : 5;
+    // Recorded family, derived for this row: a close takes the smallest of its quantity, the
+    // units its id holds and what the projected position still shows on that side.
+    // expectation corrected: 2 -> 1 closed trades, because the old side has no units left.
+    if (r.calls == Calls::Reopen) return legs;
+    const int exit = r.calls == Calls::Reopened ? 4 : 5;
     legs.push_back({r.next(), !r.held_long, 3, exit, 1, std::string("__close__") + r.next()});
     return legs;
 }
@@ -203,7 +209,10 @@ int check(Row row) {
         equal(n + "exit ID", t.exit_id, w.exit_id);
         equal(n + "open at end", t.open_at_end, false);
     }
-    equal("final position", host.live_position_size(), 0.0);
+    // expectation corrected: 0 -> 1 for Reopen, because the new long stays open.
+    // Derived, not measured: the first close takes the only short,
+    // so the second cannot close the new long just because it shares the ID.
+    equal("final position", host.live_position_size(), row.calls == Calls::Reopen ? 1.0 : 0.0);
     if (row.check_drop()) {
         // The dropped statement leaves the preceding orders alone at the call,
         // emits no command event and takes no ordinal from the next real order.
@@ -211,7 +220,9 @@ int check(Row row) {
         equal("rows before second close", host.before_rows, preceding);
         equal("rows after second close", host.after_rows, preceding);
         equal("events during second close", host.events_during_close, 0U);
-        equal("finish ordinal", host.finish_ordinal, row.calls == Calls::Sum ? 5U : 4U);
+        // Reopen sends no finish order, so there is no ordinal to check.
+        if (row.calls != Calls::Reopen)
+            equal("finish ordinal", host.finish_ordinal, row.calls == Calls::Sum ? 5U : 4U);
     }
     if (ok) std::cout << "PASS " << row.name << '\n';
     return ok ? 0 : 1;

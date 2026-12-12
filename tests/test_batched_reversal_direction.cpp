@@ -1,44 +1,6 @@
-// A reversal the adapter's position-sign counter does not see is booked the
-// same way whichever side it opens, and a reversal on a reused entry id after
-// it keeps that id's own units in both directions.
-//
-// tests/test_p0_reversal_reused_id.cpp runs one such reversal: a long is
-// closed by strategy.close_all while an opposite entry and a same-side entry
-// of the same bar wait behind it, so the book goes +32 -> 0 -> -32 -> +32 at
-// one open and the adapter samples the live sign only after all three fills.
-// A reversal on a reused entry id follows, then two percentage exits that
-// read that id's units.
-//
-// When a reversal's fill is applied, the adapter takes the exits of the side
-// it closed off the book and clears the units of the entry ids that opened on
-// that side (purge_brackets_after_applied_reversal,
-// src/source/pine_adapter.cpp). It skips the reversing entry's own id, whose
-// units can only be the new lot's. That call used to be made only for a
-// reversal that opened long, the direction of the reused id's reversal in
-// that scenario. It is now made in both directions, so in the sign image of
-// the scenario it is reached with the reused id on the other side.
-//
-// This test runs the scenario and its sign image. "into-long" is the
-// reference, the commands of test_p0_reversal_reused_id.cpp unchanged.
-// "into-short" flips every side and reflects every price about 100, the open
-// and the close of every bar; the bars reflect onto themselves. Each exit's
-// limit lies strictly inside every bar, a quarter point from 100, so it is
-// reached on the bar after it is placed whichever of the high and the low
-// that bar reaches first.
-//
-// Each direction also runs a control. "reused-id" reverses "B" with "B".
-// "distinct-ids" reverses "C" with "B", so the id the exits read never opened
-// on the other side. Both must give the same numbers.
-//
-// All four runs gave these numbers before the call was made in both
-// directions, and must keep them. The second exit is the reader that tells
-// whether the reversing id kept its units: it is sized from the entry's 32
-// units, not from the 16 the first exit leaves
-// (test_p0_reversal_reused_id.cpp pairs the two exits for that reason).
-//
-// The test asserts what a strategy can observe: the position and the
-// closed-trade rows. Every expected value is derived by hand from the inputs
-// below.
+// Mirror a pair of opposite entries followed by a whole close. The
+// subsequent reversal uses either a fresh id or the previous lot's id.
+// Both percentage exits must still read the new opening's original size.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -63,24 +25,6 @@ constexpr double kQty = 32.0;            // the default quantity of every entry
 constexpr double kLimitOffset = 0.25;    // an exit's limit: one tick from the close
 constexpr double kFirstPercent = 50.0;   // exit "B50"
 constexpr double kSecondPercent = 25.0;  // exit "B25"
-
-// Hand derivation. `s` is +1 in "into-long" and -1 in "into-short". A market
-// order placed on bar i fills at the open of bar i + 1. An opposite
-// strategy.entry reverses: it trades the held quantity plus its own
-// (docs/pages/pine-to-native.md, the strategy.entry row).
-//   Bar 1: "L" opens s * 32.
-//   Bar 3: close_all closes L's lot (row 0), "S" opens -s * 32 at the same
-//   open, and "T" reverses it there: T trades 32 + 32, closes S's lot (row 1,
-//   opened and closed on bar 3) and leaves s * 32.
-//   Bar 5: the first "B" (or "C") reverses: row 2 closes T's lot, position
-//   -s * 32.
-//   Bar 7: "B" reverses: row 3 closes that lot, position s * 32. B now holds
-//   one lot of 32 units, opened on bar 7.
-//   Bar 9: "B50" is a limit-only percentage target of entry "B". It is sized
-//   from that entry's own units: 50 % of 32 = 16 (row 4). Position s * 16.
-//   Bar 11: "B25" is a different target of the same entry, sized from the
-//   same 32 units, not from the 16 left: 25 % of 32 = 8 (row 5). Position
-//   s * 8 to the end.
 
 struct Observation {
     int bar;
@@ -120,8 +64,7 @@ public:
         const double s = into_long ? 1.0 : -1.0;
         if (i == 0) strategy_entry("L", held);
         if (i == 2) {
-            // S is already live when T is placed, and close_all then closes
-            // the position ahead of both: all three fill at the next open.
+            // Each entry includes the opposite lot projected at its call.
             strategy_entry("S", !held);
             strategy_entry("T", held);
             strategy_close_all();
@@ -183,10 +126,11 @@ void verify(const BatchedHost& host, Checks& checks) {
     const double s = host.into_long ? 1.0 : -1.0;
     const double first_exit = kQty * kFirstPercent / 100.0;    // 16
     const double second_exit = kQty * kSecondPercent / 100.0;  // 8
+    // Measured on TradingView (2026-12-12): buys fill first; the whole close sells the last long or buys a lot the final sell closes.
     const std::array<ExpectedRow, 6> rows{{
-        {"L", held, kQty, 1, 3, "__close__"},
-        {"S", !held, kQty, 3, 3, nullptr},
-        {"T", held, kQty, 3, 5, nullptr},
+        {"L", held, kQty, 1, 3, "S"},
+        {held ? "T" : "S", true, kQty, 3, 3, held ? "S" : "T"},
+        {held ? "T" : "__close__", true, kQty, 3, 3, held ? "__close__" : "T"},
         {host.first_reversal_id, !held, kQty, 5, 7, nullptr},
         {"B", held, first_exit, 7, 9, "B50"},
         {"B", held, second_exit, 7, 11, "B25"}}};
@@ -230,11 +174,11 @@ void verify(const BatchedHost& host, Checks& checks) {
         checks.count(static_cast<long long>(seen.closed), static_cast<long long>(closed),
                      label + " closed rows");
     };
-    // The bars test_p0_reversal_reused_id.cpp reads, with the sign applied.
     position(0, 0.0, 0);
     position(2, s * kQty, 0);
-    position(3, s * kQty, 2);
-    position(4, s * kQty, 2);
+    // Measured on TradingView (2026-12-12): all three trades close at the same open and the next entry starts flat.
+    position(3, 0.0, 3);
+    position(4, 0.0, 3);
     position(6, -s * kQty, 3);
     position(8, s * kQty, 4);
     position(10, s * (kQty - first_exit), 5);                 // 16

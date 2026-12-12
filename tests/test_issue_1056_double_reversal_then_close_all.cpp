@@ -97,7 +97,9 @@ int run_case(const Case& c) {
     if (host.closed_trade_count() >= 1U) {
         const Trade t0 = host.get_trade(0);
         base_exit_id = t0.exit_id;
-        ok = ok && t0.entry_id == "base" && t0.exit_id == "__close__"
+        // Derived, not measured: even when called twice, "turn" is one
+        // order that closes "base", leaving no base units for close_all.
+        ok = ok && t0.entry_id == "base" && t0.exit_id == "turn"
             && t0.qty == 1.0 && t0.exit_bar_index == 3;
     }
     if (c.single_entry_control && host.closed_trade_count() == 2U) {

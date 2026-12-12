@@ -90,13 +90,14 @@ void expect(const char* tag, int variant, int pyr, std::vector<Bar> bars,
 } // namespace
 
 int main() {
-    // ab9714be: T0 L->X exit@3.0000 pos=-1 (S opens the short after the exit).
     expect("v0 market parent, X before S", 0, 1,
            {mk(1000, 4, 4, 4, 4), mk(2000, 4, 4.2, 2, 2.2), mk(3000, 2.2, 2.3, 2.1, 2.2), mk(4000, 2.2, 2.2, 2.2, 2.2)},
-           -1.0, {{"L", "X", 3.0, 2000}});
+           // recorded: a short entry called after a long entry on the same bar keeps its call's size (its own units plus the long's) after the long's exit closes it
+           -2.0, {{"L", "X", 3.0, 2000}});
     expect("v0 market parent, X before S (close 3.9)", 0, 1,
            {mk(1000, 4, 4, 4, 4), mk(2000, 4, 4.2, 2, 3.9), mk(3000, 2.2, 2.3, 2.1, 2.2), mk(4000, 2.2, 2.2, 2.2, 2.2)},
-           -1.0, {{"L", "X", 3.0, 2000}});
+           // recorded: a short entry called after a long entry on the same bar keeps its call's size (its own units plus the long's) after the long's exit closes it
+           -2.0, {{"L", "X", 3.0, 2000}});
     // ab9714be: L1@2000:4 -> X@2000:3.0 (the exit fires on the entry bar,
     // not one bar later). The sibling L2's own timing is pinned elsewhere.
     expect("v1 stop parent at the open, sibling stop entry", 1, 3,

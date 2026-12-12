@@ -64,9 +64,14 @@ bool run(bool buy, double raw_open) {
 } // namespace
 
 int main() {
+    // Not measured on TradingView: the cap close uses the booked entry tick
+    // for either side when the raw opening quote is off the tick grid.
     bool ok = run(true, 100.20);
     ok &= run(false, 100.30);
+    // A buy that hits the cap at the open closes there:
+    // measured on TradingView with owned scripts (2026-12-05).
     ok &= run(true, opening_tick);
+    // Not measured on TradingView: the on-tick sell mirrors the buy.
     ok &= run(false, opening_tick);
     return ok ? 0 : 1;
 }

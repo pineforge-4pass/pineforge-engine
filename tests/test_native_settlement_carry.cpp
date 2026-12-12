@@ -321,7 +321,7 @@ void rewritten_quotes_carry_alike() {
 class UndeclaredHost final : public l2_fused::FusedHost {
 public:
     explicit UndeclaredHost(const l2_fused::Config& config) : FusedHost(config) {
-        declare_native_precommit_hook(false);
+        NativeExecutionConsumer::bound(*this).declare_precommit_hook(false);
     }
 };
 

@@ -963,7 +963,7 @@ public:
     /// identity price with no units, which is what every bare host wants. Answering no
     /// units for a HostSized candidate is MatchRejectReason::TermsUnresolved. It does
     /// not supply a second matcher, book or cash path. C spelling: on_execution_terms
-    /// (price, shape, grid) and on_close_units (a host-sized close's units only).
+    /// (price, shape, grid). C requests carry their sizing.
     virtual native_order::ExecutionTerms resolve_execution_terms(
             const NativeExecutionTermsFacts& facts) const {
         return {facts.default_resolved_price, std::nullopt,
@@ -973,10 +973,7 @@ public:
     /// and never during inspect_current_execution. Proceed takes the kernel's own
     /// path, Refuse records a nonfinancial HostPrecommit rejection, and
     /// AdmitWithHostMargin hands that one opening margin check to the host. The
-    /// default proceeds; a host that keeps it says so:
-    /// declare_native_precommit_hook(false). C spelling:
-    /// pf_native_callbacks_v1::on_precommit, the view flattened into
-    /// pf_native_precommit_view_v1.
+    /// default proceeds. The C callback table has no settlement veto.
     virtual NativePrecommitVerdict validate_execution_precommit(
             const NativePrecommitView&) const {
         return NativePrecommitVerdict::Admit;
@@ -1052,12 +1049,6 @@ public:
         return {};
     }
 
-    /// Which of two optional hooks this host implements (the optional-hook and quiet-point changes). A host
-    /// that declares nothing implements both, which is every host written before
-    /// the declarations existed; a declaration stands, across runs, until the
-    /// host makes another. Neither moves a value: each lets the kernel skip work
-    /// whose only reader is a hook the host does not have.
-    ///
     /// declare_native_bar_open_hook(false): on_native_bar_open does nothing, so
     /// the kernel does not call it. It keeps every effect of the call's boundary
     /// that is its own -- the decision context, the point's epoch, the complete
@@ -1065,14 +1056,6 @@ public:
     /// notifications -- so the run is the run of a host whose hook is empty. C
     /// spelling: a pf_native_callbacks_v1 without on_bar_open declares it.
     void declare_native_bar_open_hook(bool implemented);
-    /// declare_native_precommit_hook(false): validate_execution_precommit is the
-    /// default admission, so the kernel does not consult it, and builds the
-    /// settlement preview it would have been shown (prepare, then project) only
-    /// for a host that owns lot excursions, whose closed_lot_excursion every
-    /// closing row of that preview consults. The abort check that follows the
-    /// hook is kept. C spelling: a pf_native_callbacks_v1 without on_precommit
-    /// declares it.
-    void declare_native_precommit_hook(bool implemented);
 
     /// The bar so far, folded from the path points this script bar has
     /// already consumed: open of its first point, running high/low, close at

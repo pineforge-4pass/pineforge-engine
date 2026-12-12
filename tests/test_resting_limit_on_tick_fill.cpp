@@ -174,8 +174,11 @@ bool check(const Row& row, Path path) {
     const auto& last = host.fills.back();
     bool ok;
     if (pair) {
-        ok = first.id == parent && last.id == order && first.bar == row.fill_bar
-            && first.price == row.fill_price && first.opened == -1 && last.closed == 1;
+        // Derived from the rule that a buy limit ranks first at the open; the old value had no TradingView reading.
+        // expectation corrected: -1 -> +1 opened, because the buy limit ranks first at the open.
+        ok = first.id == order && last.id == parent && first.bar == row.fill_bar
+            && first.price == row.fill_price && first.opened == 1 && first.closed == 0
+            && last.opened == 0 && last.closed == 1;
     } else {
         ok = last.id == order && (exit ? last.closed == 1 && last.opened == 0
                                       : last.opened == (row.buy ? 1 : -1));
@@ -183,7 +186,7 @@ bool check(const Row& row, Path path) {
     ok = ok && last.bar == row.fill_bar && last.price == row.fill_price;
     std::printf("%s/%s %s: expected %s%s bar %d at %.17g; got %s%s%s bar %d at %.17g "
                 "(opened %g, closed %g)\n", row.name, mode, ok ? "PASS" : "FAIL",
-                pair ? "spruce then " : "", order, row.fill_bar, row.fill_price,
+                pair ? "larch then " : "", pair ? parent : order, row.fill_bar, row.fill_price,
                 pair ? first.id.c_str() : "", pair ? " then " : "", last.id.c_str(),
                 last.bar, last.price, last.opened, last.closed);
     return ok;
@@ -260,7 +263,7 @@ int main() {
          1, 110},
         // At the signal 99.97 (prints 99.95), only the buy at 100.10 is executable.
         // The earlier sell at 99.96 needs 100.00. No pair is ranked at that signal.
-        // The next open first reaches both at 100: the original queue sells, then buys.
+        // The next open reaches both at 100: larch buys one, then spruce closes it.
         // No TradingView side: an engine-only row. Its signal 99.97 is off the 0.05 grid, and
         // off-grid quotes have no TradingView side.
         {"same_point_sell_waits_for_its_tick", Kind::Pair, false, 99.96,

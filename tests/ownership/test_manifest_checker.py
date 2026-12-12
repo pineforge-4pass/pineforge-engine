@@ -589,6 +589,12 @@ class ManifestCheckerTests(unittest.TestCase):
                 self.assertEqual(actual["native_order." + name],
                                  {"file": file, "anchor": name, "fields": fields})
 
+    def test_field_declared_with_nested_type_uses_member_name(self):
+        cpp_files = self.native_order_descriptor_fixture(
+            "struct Request { struct Ordering { unsigned rank{}; } priority{}; };")
+        actual = ownership.discover_descriptors(cpp_files)
+        self.assertEqual(actual["native_order.Request"]["fields"], ["priority"])
+
     def test_native_order_descriptor_without_provider_is_rejected(self):
         cpp_files = self.native_order_descriptor_fixture(
             "struct UnmappedDescriptor; struct Request {};")

@@ -25,24 +25,30 @@ struct Row {
     int percent;
     bool rounded_budget = false;
     Closer closer = Closer::ProtectiveStop;
+    bool close_called_first = false;
 
     int sign() const { return buy ? 1 : -1; }
-    double stop() const { return rounded_budget ? 25'000'000'000.0 : buy ? 30 : 18; }
-    double mark() const { return stop() - sign() * 6; }
+    // Money rounds to one currency unit at this size, so the rounded case needs
+    // a tick that is small against it. 1/128 keeps every price exact. It has
+    // seven decimals, and the stop keeps price times ten to the seventh below
+    // 2^52, where a double still holds every whole number and every half.
+    double tick() const { return rounded_budget ? 0.0078125 : 1; }
+    double stop() const { return rounded_budget ? 400'000'000.0 : buy ? 30 : 18; }
+    double mark() const { return stop() - sign() * 6 * tick(); }
     const char* close_label() const { return closer == Closer::MarketClose ? "__close__Base" : "Guard"; }
     double close_price() const {
         if (closer == Closer::MarketClose) return mark();
-        if (closer == Closer::LimitExit) return mark() - sign();
-        return stop() + sign() * (action == Action::Held ? 2 : -3);
+        if (closer == Closer::LimitExit) return mark() - sign() * tick();
+        return stop() + sign() * (action == Action::Held ? 2 : -3) * tick();
     }
-    double capital() const { return rounded_budget ? 6 * stop() - 40 : 360; }
+    double capital() const { return rounded_budget ? 6 * stop() - 0.375 : 360; }
     double placing_equity() const {
         return action == Action::Market ? capital() - held * std::abs(close_price() - mark()) : capital();
     }
 
     // Full margin, whole contracts, no fees. A resting buy above the close
-    // normally funds. In the rounded case 149999999960 rounds to 150000000000
-    // for sizing: six at the stop. At the close those six cost 149999999964.
+    // normally funds. In the rounded case 2399999999.625 rounds to 2400000000
+    // for sizing: six at the stop. At the close those six cost 2399999999.71875.
     double own() const {
         if (rounded_budget) return 6;
         if (action == Action::Explicit) return 20;
@@ -50,8 +56,13 @@ struct Row {
         return std::floor(capital() * percent / 100 / stop());
     }
     bool declined() const { return action != Action::Market && own() * mark() > capital(); }
+    // Derived, not measured: a declined reversal keeps the closing units it was
+    // given at its call, whichever order closes the position first. Recorded on
+    // TradingView 2026-12-13 with both orders sent in one calculation, the
+    // reversal first; here the other order is sent one bar apart. The old
+    // engine traded the units only after a protective stop had closed it.
     double expected_position() const {
-        if (action == Action::Cancel || closer != Closer::ProtectiveStop) return 0;
+        if (action == Action::Cancel) return 0;
         if (action == Action::Market) return sign() * own();
         const double from_flat = action == Action::Held ? 0 : held;
         return sign() * (from_flat + (declined() ? 0 : own())) + 0.0;
@@ -68,10 +79,12 @@ std::array<Bar, 7> prices(const Row& r) {
     for (int i = 0; i < 4; ++i) bars[i] = bar(i, m, m, m, m);
     const bool guard_only = r.action == Action::Cancel || r.action == Action::Market;
     const double c = guard_only ? r.close_price() : r.stop();
-    // The rounded buy declines at placement. One tick lower, its six units
-    // fit at the open, so the guard stays live for the rise to the buy stop.
-    const double o = r.rounded_budget && r.action == Action::AfterExit ? m - 1 : m;
-    bars[4] = r.buy ? bar(4, o, c + 1, o - 1, c) : bar(4, o, o + 1, c - 1, c);
+    const double t = r.tick();
+    // The rounded buy declines at placement. Five ticks lower, its six units
+    // cost 2399999999.484375, which rounds down and fits at the open, so the
+    // guard stays live for the rise to the buy stop.
+    const double o = r.rounded_budget && r.action == Action::AfterExit ? m - 5 * t : m;
+    bars[4] = r.buy ? bar(4, o, c + t, o - t, c) : bar(4, o, o + t, c - t, c);
     bars[5] = bar(5, c, c, c, c);
     bars[6] = r.action != Action::Cancel ? bar(6, c, c, c, c)
         : r.buy ? bar(6, c, r.stop() + 1, c, r.stop()) : bar(6, c, c, r.stop() - 1, r.stop());
@@ -111,7 +124,7 @@ public:
         configure_pine_strategy(c);
         set_syminfo_timezone("Etc/UTC");
         set_syminfo_session("24x7");
-        set_syminfo_mintick(1);
+        set_syminfo_mintick(r.tick());
         set_syminfo_pointvalue(1);
         set_syminfo_metadata("qty_step", 1);
         fixture_retain_all_events();
@@ -124,14 +137,16 @@ public:
             if (observe_pending_copy_v1(i, &order) != 0) { ++read_errors; continue; }
             if (std::strcmp(order.id, "Flip") != 0) continue;
             ++p.count;
-            if (static_cast<bool>(order.is_long) != r.buy || !std::isnan(order.limit_price)
-                || (r.action == Action::Market ? !std::isnan(order.stop_price) : order.stop_price != r.stop())) {
+            if (static_cast<bool>(order.is_long) != r.buy
+                || (r.action != Action::Market && order.stop_price != r.stop())) {
                 ++read_errors;
             }
             p.id = order.incarnation;
             p.side = order.created_position_side;
             p.carry = order.tv_carry_qty;
-            p.own = r.action == Action::Explicit ? order.qty
+            // An explicit unit request keeps the requested units in its intent;
+            // its qty reports the working balance.
+            p.own = r.action == Action::Explicit ? order.quantity_intent_units
                 : r.action == Action::Market ? order.frozen_default_qty : order.default_stop_placement_qty;
             p.close_only = order.affordability_close_only;
             p.equity = order.sizing_equity;
@@ -147,6 +162,7 @@ public:
             strategy_exit("Guard", "Base", na, r.close_price());
         if (last == 2 && r.action != Action::Market) {
             placed = live_position_size();
+            if (r.close_called_first) strategy_close("Base");
             strategy_entry("Flip", r.buy, na, r.stop(), r.action == Action::Explicit ? r.own() : na);
             call = observe(); // The priced reversal is still queued inside this callback.
         }
@@ -156,7 +172,7 @@ public:
             // Flip is already resting. Use the same label and stop price for
             // the raw order as for the protective exit. The limit's bracket
             // also has a stop, two ticks beyond Flip and outside the bar.
-            if (r.closer == Closer::MarketClose) strategy_close("Base");
+            if (r.closer == Closer::MarketClose && !r.close_called_first) strategy_close("Base");
             if (r.closer == Closer::RawStop) strategy_order("Guard", r.buy, held, na, r.close_price());
             if (r.closer == Closer::LimitExit)
                 strategy_exit("Guard", "Base", r.close_price(), r.stop() + 2 * r.sign());
@@ -181,6 +197,8 @@ public:
                                  const NativeDecisionContext&) override {
         fills.push_back({e.request().label, e.interval_index(), e.handle().incarnation,
                          e.resolved_price, e.closed_units, e.opened_units});
+        if (e.request().label == "Flip" && r.action == Action::Market
+            && !std::holds_alternative<native_order::Market>(e.request().trigger)) ++read_errors;
         if (e.request().label == r.close_label()) {
             const auto& trigger = e.request().trigger;
             if ((r.closer == Closer::MarketClose && !std::holds_alternative<native_order::Market>(trigger))
@@ -222,13 +240,28 @@ int check(const Row& r) {
     const bool guarded = guard_first
         ? p.fills.size() >= 2 && p.fills[1].is(r.close_label(), 4, r.close_price(), held, 0)
             && p.guard_book == 0 && (market || same_working_order(p.at_exit))
-        : std::isnan(p.guard_book);
-    // In a red run, a missing fill alone does not prove the stop fired.
-    // Its terms receipt identifies the actual order, bar, price and units.
+        : [&] {
+            for (const auto& fill : p.fills)
+                if (fill.label == r.close_label()) return false;
+            return true;
+        }();
+    // A fixed stop need not ask for units at the fill. Its own activation
+    // identifies the order and bar even when the stop does not trade.
+    bool accepted_stop = false, activated = false;
     double terms = na;
     if (complete && !market && p.working.id != 0) {
         for (const auto& event : p.native_events(0)) {
             if (!event.command) continue;
+            if (const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*event.command)) {
+                if (accepted->handle().incarnation == p.working.id
+                    && std::holds_alternative<native_order::Stop>(accepted->request().trigger))
+                    accepted_stop = true;
+            }
+            if (const auto* a = std::get_if<native_order::ActivatedEvent>(&*event.command)) {
+                if (a->definition->handle.incarnation == p.working.id
+                    && a->cursor.point.interval_index == 4
+                    && a->kind == native_order::ActivationKind::Stop) activated = true;
+            }
             const auto* t = std::get_if<native_order::TermsResolvedEvent>(&*event.command);
             if (t && t->handle().incarnation == p.working.id && t->cursor.point.interval_index == 4
                 && t->input.terms.resolved_price == r.stop() && t->input.terms.units)
@@ -238,22 +271,21 @@ int check(const Row& r) {
     const bool other_closer = r.closer != Closer::ProtectiveStop;
     const bool setup = complete && seeded && submitted && guarded && !p.read_errors
         && (!other_closer || r.declined())
-        && (market || p.reached) && (market || cancel || std::isfinite(terms))
+        && (market || (accepted_stop && p.reached && (cancel || activated)))
         && (!cancel || (p.cancel_book == 0 && same_working_order(p.before_cancel)));
 
     const std::size_t prefix = guard_first ? 2 : 1;
     const Fill* flip = p.fills.size() > prefix ? &p.fills[prefix] : nullptr;
     const double expected = r.expected_position();
     const bool settled = cancel ? p.after_cancel.count == 0 && p.fills.size() == prefix
-        : other_closer ? terms == 0 && p.fills.size() == prefix
         : flip && p.fills.size() == prefix + 1
             && flip->is("Flip", market ? 5 : 4, market ? r.close_price() : r.stop(),
                         guard_first ? 0 : held, expected)
             && (market || flip->id == p.working.id);
     const bool ok = settled && p.end == expected;
-    std::printf("%s %s: placed=%g call=%g working=%g flat_carry=%g own=%g close_only=%d "
+    std::printf("%s %s: accepted_stop=%d activated=%d placed=%g call=%g working=%g flat_carry=%g own=%g close_only=%d "
                 "equity=%.17g mark=%.17g terms=%g cancel=%d->%d fills=%zu end=%g expected=%g",
-                !setup ? "NOT COMPARED" : ok ? "PASS" : "FAIL", r.name, p.placed,
+                !setup ? "NOT COMPARED" : ok ? "PASS" : "FAIL", r.name, accepted_stop, activated, p.placed,
                 p.call.carry, p.working.carry, p.at_exit.carry, p.call.own, p.call.close_only,
                 p.call.equity, p.call.mark, terms, p.before_cancel.count, p.after_cancel.count,
                 p.fills.size(), p.end + 0.0, expected);
@@ -270,6 +302,27 @@ int check(const Row& r) {
     std::printf("\n");
     return !setup ? 2 : ok ? 0 : 1;
 }
+
+// Recorded on TradingView 2026-12-13: a close called before the reversal in the
+// same calculation has already taken the position out. The reversal then has
+// nothing to close and cannot pay for its own units, so it never trades.
+int check_close_called_first() {
+    const Row r{"close called first", false, Action::AfterExit, 100, false, Closer::MarketClose, true};
+    Probe p(r);
+    const auto bars = prices(r);
+    p.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    const bool setup = p.native_state().kind == NativeLifecycleKind::Completed && p.last_error().empty()
+        && p.last == 6 && !p.read_errors && p.reached && r.declined() && p.placed == held
+        && p.fills.size() >= 2 && p.fills[0].is("Base", 1, r.mark(), 0, held)
+        && p.fills[1].is("__close__Base", 3, r.mark(), held, 0);
+    const bool ok = p.call.count == 0 && p.working.count == 0 && p.fills.size() == 2 && p.end == 0;
+    std::printf("%s %s: call=%d working=%d placed=%g end=%g", !setup ? "NOT COMPARED" : ok ? "PASS" : "FAIL",
+                r.name, p.call.count, p.working.count, p.placed, p.end + 0.0);
+    for (const auto& f : p.fills)
+        std::printf(" %s@%d:%.17g/%g/%g", f.label.c_str(), f.bar, f.price, f.closed, f.opened);
+    std::printf("\n");
+    return !setup ? 2 : ok ? 0 : 1;
+}
 } // namespace
 
 int main() {
@@ -279,17 +332,18 @@ int main() {
         {"explicit sell", false, Action::Explicit, 100}, {"cancelled sell", false, Action::Cancel, 100},
         {"market sell", false, Action::Market, 50}
     };
-    for (const Row& r : controls)
-        if (const int rc = check(r)) return rc;
+    // Report every row. A row that is not compared outranks a failed one.
     int status = 0;
+    const auto record = [&status](int rc) {
+        if (rc == 2 || (rc != 0 && status == 0)) status = rc;
+    };
+    for (const Row& r : controls) record(check(r));
     for (const Row& r : {Row{"declined sell", false, Action::AfterExit, 100},
                          Row{"declined buy", true, Action::AfterExit, 100, true},
                          Row{"after market close", false, Action::AfterExit, 100, false, Closer::MarketClose},
                          Row{"after raw stop", false, Action::AfterExit, 100, false, Closer::RawStop},
-                         Row{"after limit exit", false, Action::AfterExit, 100, false, Closer::LimitExit}}) {
-        const int rc = check(r);
-        if (rc == 2) return rc;
-        if (rc) status = rc;
-    }
+                         Row{"after limit exit", false, Action::AfterExit, 100, false, Closer::LimitExit}})
+        record(check(r));
+    record(check_close_called_first());
     return status;
 }

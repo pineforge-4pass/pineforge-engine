@@ -1,5 +1,10 @@
-# DELTA P1-5/L8d fail-closed bridge to the concurrent L8b projection repair.
-# Each row is currently zeroed only by copy_v1's POD memset. The checker
-# requires this set to be exact: a new constant fails, and any L8b live fold
-# makes the corresponding row stale so integration must delete it.
-# (empty since MERGE-L8: every field is projected live by the L8b lifecycle/reservation repair)
+# Fields of the public pending-order record that always report the same value.
+# The checker requires this set to be exact: a new constant field fails, and a
+# row whose field reports a live fact again is stale and must be deleted.
+#
+# Both fields told whether a waiting order stood above the entry cap. The cap
+# is now counted once, when the entry is called, and an entry without room is
+# never placed. No waiting order can stand above the cap, so both report 0.
+# They remain because the public record keeps its layout.
+over_pyramiding_cap_at_placement
+sbmt_kept_over_cap

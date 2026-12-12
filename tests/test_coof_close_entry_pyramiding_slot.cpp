@@ -270,8 +270,8 @@ public:
                 strategy_close("", "", kNaN, kNaN, false);
         } else if (!submitted_second && i == (on_close_ ? 20 : 21)
                    && signed_position_size() == -2.0) {
-            // The close's fill callback sees the short physically settled,
-            // before the short's own queued applied notification is drained.
+            // Derived, not measured: both opening fills are reported
+            // before the calculation sees the short.
             // Terminal close processing schedules no such source callback.
             submitted_second = true;
             submission_bar = i;
@@ -448,15 +448,10 @@ void check_unfilled_replacement(bool pending_limit, int cap, double admitted_qty
     CHECK(p.final_size() == 0.0);
 }
 
-// POOC only suppresses terminal-close fill callbacks. A resting buy stop
-// at O11=122 waits through C10=121, then fills at the next open.
-// Its first-open callback submits a close and its paired short of 2.
-// First-open requests retain native market triggers, so the close's applied
-// handler can settle its child before recalculating the close. A mid-leg
-// initial fill instead converts the child to a waypoint stop; synchronous
-// execution accepts only market triggers, so that child's own notification
-// would arrive before a callback sees the short. It cannot test this interval.
-// That callback submits the second sell limit, so this is an admission test.
+// Derived, not measured: the buy stop at O11 prompts the close and short.
+// Both trade from O11 toward the low, where the script sends the sell
+// limit. A buy limit reached on the fall shifts both decisions one stretch
+// later: the pair is sent at the low and the sell limit at the high.
 // At cap 1 only the short of 2 may survive; cap 2 must also admit short 3.
 // Sell limit O[k]+2 first touches at k: H[k-1]=O[k]+1 < O[k]+2 < H[k].
 // The final close is C30=161. Long PnL=(122-122)*1=0;
@@ -539,9 +534,7 @@ public:
 protected:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext&) override {
-        // This observer runs after adapter credit, before the source recalc.
-        // The first-open rows submit before the short observer runs; the
-        // mid-leg control and ordinary evaluation on 11 see it after credit.
+        // Derived, not measured: each fill precedes its stretch's calculation.
         if (event.definition && event.opened_units != 0.0
             && event.definition->request.label == "short")
             ++short_open_notifications;
@@ -569,23 +562,24 @@ void check_pooc_intrabar_slot(bool same_id, int cap, int limit_bar = 24) {
         std::printf("  run error: %s\n", p.last_error().c_str());
         return;
     }
-    // Three nonterminal fills on 11: the initial stop, its close, and the
-    // paired short. Plus exactly one ordinary evaluation. The second entry
-    // is sent by callback 2, before short notification 1, never at the close.
+    // Derived, not measured: the stop at the open sends the pair on the fall.
     CHECK(p.requested_pair);
     CHECK(p.pair_request_callback == 1);
     CHECK(p.pair_request_size == 1.0);
     CHECK(p.pair_request_price == bars[11].open);
     CHECK(p.pair_request_lots == 1U);
-    CHECK(p.fill_callbacks == 3);
+    // Derived, not measured: the two fills on the fall share one
+    // calculation at the low after both notifications.
+    // The rule itself was recorded on 2026-12-12.
+    CHECK(p.fill_callbacks == 2);
     CHECK(p.ordinary_callbacks == 1);
     CHECK(p.submitted_second);
     CHECK(p.submission_callback == 2);
     CHECK(p.submission_bar == 11);
-    CHECK(p.submission_price == bars[11].open);
+    CHECK(p.submission_price == bars[11].low);
     CHECK(p.submission_size == -2.0);
     CHECK(p.submission_lots == 1U);
-    CHECK(p.short_notifications_at_submission == 0);
+    CHECK(p.short_notifications_at_submission == 1);
     CHECK(p.close_notifications_at_submission == 1);
     CHECK(p.short_notifications_at_ordinary == 1);
 
@@ -632,18 +626,19 @@ void check_pooc_midleg_control() {
     p.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
     CHECK(p.last_error().empty());
     if (!p.last_error().empty()) return;
-    // Mutate only the initial trigger: buy limit 120.5 fills mid-leg.
-    // The native waypoint stop cannot execute synchronously in the close
-    // handler, so callback 2 sees flat and callback 3 sees the notified short.
-    // This control must differ from the queued-child rows' 2 / 0 assertions.
+    // Derived, not measured: the limit fills on the fall, so the low's
+    // calculation sends the close and the short together on the rise.
     CHECK(p.requested_pair);
     CHECK(p.pair_request_callback == 1);
-    CHECK(p.pair_request_price == first_limit);
-    CHECK(p.fill_callbacks == 3);
+    // Derived, not measured: each traded stretch gets one calculation
+    // at its end, here at the low and then at the high.
+    // The rule itself was recorded on 2026-12-12.
+    CHECK(p.pair_request_price == bars[11].low);
+    CHECK(p.fill_callbacks == 2);
     CHECK(p.ordinary_callbacks == 1);
     CHECK(p.submitted_second);
-    CHECK(p.submission_callback == 3);
-    CHECK(p.submission_price == bars[11].low);
+    CHECK(p.submission_callback == 2);
+    CHECK(p.submission_price == bars[11].high);
     CHECK(p.submission_size == -2.0);
     CHECK(p.submission_lots == 1U);
     CHECK(p.short_notifications_at_submission == 1);

@@ -3,8 +3,7 @@
 // The report's trade statistics as src/engine_metrics.cpp
 // computed them at 3fc010a8b (the lane's base commit), before lane L7a moved
 // the loop body into TradeStatsAccumulator::fold() and the tail into
-// finish(). Transcribed verbatim into this namespace; only the function and
-// helper names differ.
+// finish(). Net now uses the two independent totals in this reference.
 //
 // tests/test_report_sink_metrics.cpp compares every field of the engine's
 // accumulator against this reference on fixed edge rows and on random rows,
@@ -32,7 +31,7 @@ inline bool match(const TradeC& t, TradeFilter f) {
 
 }  // namespace
 
-// Verbatim body of src/engine_metrics.cpp:122-200 at 3fc010a8b.
+// Independent array reference, including the report's positive loss sign.
 inline pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
                                             TradeFilter filter, double initial_capital) {
     pf_trade_stats_t s{};
@@ -46,7 +45,6 @@ inline pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
         const TradeC& t = trades[i];
         if (!match(t, filter)) continue;
         ++s.num_trades;
-        s.net_profit += t.pnl;
         s.commission_paid += t.commission;
         pct_sum += t.pnl_pct;
         // TV counts bars-in-trade inclusively of the entry bar (TV=9 vs the
@@ -84,6 +82,7 @@ inline pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
         }
     }
 
+    s.net_profit = s.gross_profit - s.gross_loss;
     const bool cap_ok = initial_capital > 0.0;
     s.net_profit_pct   = cap_ok ? s.net_profit   / initial_capital * 100.0 : kNaN;
     s.gross_profit_pct = cap_ok ? s.gross_profit / initial_capital * 100.0 : kNaN;
