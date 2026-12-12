@@ -348,10 +348,10 @@ struct PlacementSnapshot {
     double price_exposure() const noexcept {
         return long_margin_per_price_unit + short_margin_per_price_unit;
     }
-    bool price_fits(double price) const noexcept {
+    bool price_fits(double price, std::optional<double> step) const noexcept {
         const double rate = paired_flat_market_signal_pointvalue * paired_flat_market_signal_fx
             * (paired_flat_market_signal_margin_pct / 100.0);
-        return order_action::price_fits(fill_budget(), price_exposure(), rate, price);
+        return order_action::price_fits(fill_budget(), price_exposure(), rate, price, step);
     }
     std::int64_t placement_script_open_ms = 0;
     std::int64_t placement_sub_open_ms = 0;

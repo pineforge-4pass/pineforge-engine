@@ -501,10 +501,11 @@ double source_bar_fill_price(double raw, double tick, int slippage, bool is_buy)
 
 // Bracket handling can need the admission answer before matching starts.
 // Use the same price and the same captured funds as the eventual fill.
-bool opening_quote_fits(const PlacementSnapshot& row, double open, double tick, int slippage) {
+bool opening_quote_fits(const PlacementSnapshot& row, double open, double tick, int slippage,
+                        std::optional<double> step) {
     const double fill = finite_positive(row.forced_execution_price)
         ? row.forced_execution_price : source_bar_fill_price(open, tick, slippage, row.is_long);
-    return row.price_fits(nearest_tick(fill, tick));
+    return row.price_fits(nearest_tick(fill, tick), step);
 }
 
 int price_grid_decimals(double tick) noexcept {
@@ -2447,7 +2448,8 @@ void PineExecutionAdapter::suspend_coof_declined_reversal_at_open(
             || !reversal.reverse_to || !opposite || !market_entry) {
             continue;
         }
-        if (opening_quote_fits(reversal, bar.open, staged_.syminfo.mintick, config_.slippage)) continue;
+        if (opening_quote_fits(reversal, bar.open, staged_.syminfo.mintick, config_.slippage,
+                                staged_.quantity_grid)) continue;
         const auto domain = config_.calc_on_order_fills ? exit_legs::Domain::FillRecalc
                                                         : exit_legs::Domain::Ordinary;
         const exit_legs::Frame cause{context.coordinate.ordinal,
@@ -5311,8 +5313,10 @@ bool PineExecutionAdapter::qualify_short_seed_plan(const ShortSeedPlan& plan) co
                           : std::abs(long_entry.sizing.frozen_units - final_short.sizing.frozen_units) <= 1e-12)
         && std::abs(materialize.projection_tv_carry_qty - plan.seed_qty) <= 1e-12
         && finite_positive(open)
-        && opening_quote_fits(long_entry, open, staged_.syminfo.mintick, config_.slippage)
-        && opening_quote_fits(final_short, open, staged_.syminfo.mintick, config_.slippage);
+        && opening_quote_fits(long_entry, open, staged_.syminfo.mintick, config_.slippage,
+                                staged_.quantity_grid)
+        && opening_quote_fits(final_short, open, staged_.syminfo.mintick, config_.slippage,
+                                staged_.quantity_grid);
 }
 
 void PineExecutionAdapter::activate_short_seed_plan_at_open(const NativeDecisionContext&) {
@@ -8823,7 +8827,7 @@ bool PineExecutionAdapter::admit_submit_transaction(
         row.affordability_close_only = true;
         row.projection_remaining_qty = std::abs(admitted.signed_units);
     }
-    if (row.price_fits(funds.slipped)) return true;
+    if (row.price_fits(funds.slipped, staged_.quantity_grid)) return true;
 
     // Only a price failure alone can leave a matching order in place.
     // If cost already removed the opening, withdraw the old order. Either
@@ -19457,7 +19461,7 @@ bool PineExecutionAdapter::unified_fill_admits(const PlacementSnapshot& source,
 
     // Earlier fills may change settlement, but not this order's budget.
     const double quote = nearest_tick(order_action::booked_fill_price(view), staged_.syminfo.mintick);
-    return source.price_fits(quote);
+    return source.price_fits(quote, staged_.quantity_grid);
 }
 
 // Margin rule 3's scope, as pinned: one commission-free long lot that a
@@ -20866,7 +20870,8 @@ bool PineExecutionAdapter::declined_reversal_at_open(const Bar& bar) const {
             || std::isfinite(candidate.requested_qty)) {
             continue;
         }
-        if (!opening_quote_fits(candidate, bar.open, staged_.syminfo.mintick, config_.slippage)) {
+        if (!opening_quote_fits(candidate, bar.open, staged_.syminfo.mintick, config_.slippage,
+                                staged_.quantity_grid)) {
             return true;
         }
     }
@@ -20955,7 +20960,8 @@ void PineExecutionAdapter::defer_declined_reversal_exits_at_adverse(
             || std::isfinite(candidate.requested_qty)) {
             continue;
         }
-        if (!opening_quote_fits(candidate, bar.open, staged_.syminfo.mintick, config_.slippage)) {
+        if (!opening_quote_fits(candidate, bar.open, staged_.syminfo.mintick, config_.slippage,
+                                staged_.quantity_grid)) {
             declined_reversal = &candidate;
             break;
         }
@@ -21720,7 +21726,8 @@ void PineExecutionAdapter::apply_reversal_gap_bracket_policy(
         }
         // Placement already applied the cost cut and price test.
         opposite_market = true;
-        if (!opening_quote_fits(entry, bar.open, staged_.syminfo.mintick, config_.slippage)) {
+        if (!opening_quote_fits(entry, bar.open, staged_.syminfo.mintick, config_.slippage,
+                                staged_.quantity_grid)) {
             gap_decline = true;
             break;
         }

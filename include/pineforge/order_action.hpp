@@ -140,10 +140,20 @@ inline double price_budget(double equity, double units, double rate = 1.0) noexc
     return money_round(money_round(equity / rate) / units);
 }
 
-inline bool price_fits(double equity, double units, double rate, double price) noexcept {
+// How far a need exceeds what is available, for every money test. With a
+// declared quantity step the amounts count to the last bit. Without one an
+// all-in size spends exactly the available money, so each side is rounded
+// once to ten digits and the division's own error cannot decide.
+inline double money_short(double available, double need, std::optional<double> step) noexcept {
+    return step ? need - available : money_round(need) - money_round(available);
+}
+
+inline bool price_fits(double equity, double units, double rate, double price,
+                       std::optional<double> step) noexcept {
     if (!(rate > 0.0) || !finite(units) || !(units > 0.0)
         || !finite(price) || !(price > 0.0)) return true;
-    return !(price_budget(equity, units, rate) < price);
+    const double budget = step ? price_budget(equity, units, rate) : equity / rate / units;
+    return !(money_short(budget, price, step) > 0.0);
 }
 
 template<class Money>
@@ -213,14 +223,9 @@ inline long double decimal_amount(double value) noexcept {
 struct MaintenanceTerms {
     double rate, multiple;
 
-    static double comparable_equity(double equity, std::optional<double> grid) noexcept {
-        return grid ? equity : money_round(equity);
-    }
-
     bool fits(double equity, double left, double point_value, double fx, double price,
               std::optional<double> grid) const noexcept {
-        return price_fits(comparable_equity(equity, grid), std::abs(left),
-                          point_value * fx * rate, price);
+        return price_fits(equity, std::abs(left), point_value * fx * rate, price, grid);
     }
 
     double slice(double held, double mark, double point_value, double fx, double equity) const noexcept {
@@ -235,7 +240,7 @@ struct MaintenanceTerms {
         // Use the contract value at the check, before execution costs,
         // both for the requirement and for the margin each unit releases.
         const double need = money_round(std::abs(held) * mark * point_value * fx * rate);
-        const double shortfall = money_round(need - comparable_equity(equity, quantity_step));
+        const double shortfall = money_round(money_short(equity, need, quantity_step));
         if (!(shortfall > 0.0)) return 0.0;
         // No step means there is no cut and the amount stays undivided.
         if (!quantity_step) return std::min(std::abs(held), multiple * (shortfall / (unit_value * rate)));
@@ -263,8 +268,7 @@ struct MaintenanceTerms {
 
 inline Transact SubmitFunds::admit(const Plan& change, Transact flow, double margin,
                                    std::optional<double> grid) const noexcept {
-    if (margin == 0.0 || MaintenanceTerms::comparable_equity(equity, grid) >= money_round(margin))
-        return flow;
+    if (margin == 0.0 || money_short(equity, money_round(margin), grid) <= 0.0) return flow;
     return {std::copysign(change.close_units(), flow.signed_units)};
 }
 
