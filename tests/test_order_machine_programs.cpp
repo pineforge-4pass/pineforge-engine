@@ -11,7 +11,6 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <iterator>
 #include <limits>
 #include <map>
 #include <sstream>
@@ -33,6 +32,10 @@ struct Program {
 
 const Program programs[] = {
 #include "order_programs.inc"
+};
+
+const Program one_order_programs[] = {
+#include "order_programs_one_order.inc"
 };
 
 // Keep empty fields: a missing operand is not a default quantity or price.
@@ -682,6 +685,14 @@ void play(const Program& p, Counts& counts, const std::string& label,
     std::cout << '\n';
 }
 
+template<std::size_t N>
+int play_all(const Program (&list)[N], const std::string& name) {
+    Counts total;
+    for (std::size_t i = 0; i < N; ++i) play(list[i], total, name + " " + std::to_string(i + 1));
+    total.print(name, false);
+    return total.failed || total.stopped ? 1 : 0;
+}
+
 bool read_line(std::istream& in, std::string& line) {
     if (!std::getline(in, line)) return false;
     if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -731,17 +742,14 @@ bool table(const char* path, Results& results) {
 } // namespace
 
 int main(int argc, char** argv) {
-    Counts total;
-    if (argc == 1) {
-        for (std::size_t i = 0; i < std::size(programs); ++i)
-            play(programs[i], total, "program " + std::to_string(i + 1));
-        total.print("programs", false);
-        return total.failed || total.stopped ? 1 : 0;
-    }
+    if (argc == 1) return play_all(programs, "program");
+    if (argc == 2 && std::string(argv[1]) == "--one-order")
+        return play_all(one_order_programs, "one order program");
     if (argc != 2) {
         std::cout << "NOT COMPARED: expected zero or one table path, got " << argc - 1 << '\n';
         return 1;
     }
+    Counts total;
     Results results;
     if (!table(argv[1], results)) return 1;
     for (const auto& [set, counts] : results) {

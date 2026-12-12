@@ -1,4 +1,5 @@
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_order_machine_programs)
     pineforge_add_unit_test(test_order_machine_programs)
+    add_test(NAME test_one_order_per_id COMMAND test_order_machine_programs --one-order)
 endif()
