@@ -48,18 +48,28 @@ RUNNER_ALLOWLIST_REPOSITORY = 'pineforge-4pass/pineforge-engine'
 RUNNER_ALLOWLIST_FILE = '.github/runner-group-allowlist.txt'
 PROTECTED_RUNNER_ALLOWLIST_FILE = '.github/runner-group-15-allowlist.txt'
 # Pin the exact ordered names extracted from the CMake slow-label list.
-# Verifier and command-after slices inherit slow labels; their covers do not.
+# Both CI suites include their covers; the command-after cover runs in every build.
 PR_SLOW_ROWS = (
     'test_adapter_live_state_equivalence',
     'test_adapter_live_state_scaling',
     'test_adapter_reissue_binding',
+    'test_adapter_spec_shadowing_mutations',
     'test_aggregate_cpp_versions',
     'test_broker_state_hash_coverage_mutations',
     'test_chart_day_memo',
+    *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
+    'test_ci_preflight_slices_cover',
+    'test_ci_verify_fetch_lock',
     *sorted(f'test_ci_verify_slice_{index}' for index in range(1, 49)),
+    'test_ci_verify_slices_cover',
+    'test_cmake_version_source',
+    'test_compile_inventory_pipeline',
+    'test_docs_doxygen_retry',
+    'test_kernel_profile_rows_controls',
     'test_l10recon1_merge_fill_liveness',
     'test_local_time_fields',
     'test_magnifier_endpoints4',
+    'test_market_admission_schema_mutations',
     'test_native_bar_open_hook',
     'test_native_command_after_slice_1',
     'test_native_command_after_slice_2',
@@ -78,6 +88,7 @@ PR_SLOW_ROWS = (
     'test_native_group_keep_handle',
     'test_native_handle_stable_replace',
     'test_native_host_reads',
+    'test_native_include_independence_tooling',
     'test_native_lookup_memos',
     'test_native_match_band_precheck',
     'test_native_match_row_reuse',
@@ -86,6 +97,8 @@ PR_SLOW_ROWS = (
     'test_native_runtime_ambient',
     'test_native_script_bucket_completions',
     'test_native_settlement_carry',
+    *(f'test_selected_window_ownership_manifest_controls_shard_{index}of4'
+      for index in range(1, 5)),
 )
 PR_FAST_ROWS_SHA256 = '2cb4ca445fbf30f813a8bc036e5a88e7b157be40496d9502445581dcd81ea4f7'
 # Every migrated job runs on a standard hosted Ubuntu image: x86 on
@@ -5892,8 +5905,8 @@ def slow_row_findings(cmake: str) -> list[str]:
     blocks = re.findall(r'^set\(PINEFORGE_PR_SLOW_TESTS\n(.*?)^\)', cmake,
                         re.MULTILINE | re.DOTALL)
     names = re.findall(r'^    (test_[A-Za-z0-9_]+)$', blocks[0], re.MULTILINE) if len(blocks) == 1 else []
-    # expectation corrected: 43 -> 83, because 48 verifier slices replace eight.
-    if (len(blocks) != 1 or len(names) != 83 or len(set(names)) != 83
+    # expectation corrected: 83 -> 105, because Release owns 22 more script rows.
+    if (len(blocks) != 1 or len(names) != 105 or len(set(names)) != 105
             or tuple(names) != PR_SLOW_ROWS
             or cmake.count('APPEND PROPERTY LABELS slow') != 1
             or 'set_property(TEST ${_pf_slow_test} APPEND PROPERTY LABELS slow)' not in cmake

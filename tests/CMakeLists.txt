@@ -2431,14 +2431,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             ${PROJECT_SOURCE_DIR}/tests/report_channel/test_contract.py
             -k "assertions_reject_removed_pipe_deadline"
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
-    set_tests_properties(test_report_channel_mutation_control PROPERTIES LABELS "report-channel")
+    set_tests_properties(test_report_channel_mutation_control PROPERTIES LABELS "report-channel;slow")
     add_test(NAME test_report_channel_deadlines
         COMMAND ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
             --basetemp "${CMAKE_BINARY_DIR}/pytest-tmp/test_report_channel_deadlines"
             ${PROJECT_SOURCE_DIR}/tests/report_channel_deadlines/test_deadlines.py
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
-    set_tests_properties(test_report_channel_contract PROPERTIES LABELS "report-channel")
-    set_tests_properties(test_report_channel_deadlines PROPERTIES LABELS "report-channel" RUN_SERIAL TRUE)
+    set_tests_properties(test_report_channel_contract PROPERTIES LABELS "report-channel;slow")
+    set_tests_properties(test_report_channel_deadlines PROPERTIES LABELS "report-channel;slow" RUN_SERIAL TRUE)
     if(NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
         add_test(NAME test_entrypoint_compile_limits COMMAND ${CMAKE_COMMAND} -E env
                 "PINEFORGE_ENTRYPOINT_TEST_ARCHIVE=$<TARGET_FILE:pineforge>"
@@ -5120,15 +5120,26 @@ endif()
 # PR smoke timing selection: sanitizer job 107895095058 and later
 # sanitizer/Debug jobs 107996509646, 107996511076, 107996511419.
 # A row is slow when it exceeded 60 s in either sanitizer run or 30 s in
-# either Debug run. This is the single home of the PR exclusion population;
-# full push, dispatch, and maintainer verification still register and run it.
+# either Debug run. Release also owns the profile-independent scripts here.
+# expectation corrected: 83 -> 105, because 22 script rows join the exclusion.
 set(PINEFORGE_PR_SLOW_TESTS
     test_adapter_live_state_equivalence
     test_adapter_live_state_scaling
     test_adapter_reissue_binding
+    test_adapter_spec_shadowing_mutations
     test_aggregate_cpp_versions
     test_broker_state_hash_coverage_mutations
     test_chart_day_memo
+    test_ci_preflight_slice_1
+    test_ci_preflight_slice_2
+    test_ci_preflight_slice_3
+    test_ci_preflight_slice_4
+    test_ci_preflight_slice_5
+    test_ci_preflight_slice_6
+    test_ci_preflight_slice_7
+    test_ci_preflight_slice_8
+    test_ci_preflight_slices_cover
+    test_ci_verify_fetch_lock
     test_ci_verify_slice_1
     test_ci_verify_slice_10
     test_ci_verify_slice_11
@@ -5177,9 +5188,15 @@ set(PINEFORGE_PR_SLOW_TESTS
     test_ci_verify_slice_7
     test_ci_verify_slice_8
     test_ci_verify_slice_9
+    test_ci_verify_slices_cover
+    test_cmake_version_source
+    test_compile_inventory_pipeline
+    test_docs_doxygen_retry
+    test_kernel_profile_rows_controls
     test_l10recon1_merge_fill_liveness
     test_local_time_fields
     test_magnifier_endpoints4
+    test_market_admission_schema_mutations
     test_native_bar_open_hook
     test_native_command_after_slice_1
     test_native_command_after_slice_2
@@ -5198,6 +5215,7 @@ set(PINEFORGE_PR_SLOW_TESTS
     test_native_group_keep_handle
     test_native_handle_stable_replace
     test_native_host_reads
+    test_native_include_independence_tooling
     test_native_lookup_memos
     test_native_match_band_precheck
     test_native_match_row_reuse
@@ -5206,6 +5224,10 @@ set(PINEFORGE_PR_SLOW_TESTS
     test_native_runtime_ambient
     test_native_script_bucket_completions
     test_native_settlement_carry
+    test_selected_window_ownership_manifest_controls_shard_1of4
+    test_selected_window_ownership_manifest_controls_shard_2of4
+    test_selected_window_ownership_manifest_controls_shard_3of4
+    test_selected_window_ownership_manifest_controls_shard_4of4
 )
 
 # The guard and the slow label for PINEFORGE_PR_SLOW_TESTS run near the end of
@@ -7742,11 +7764,10 @@ endforeach()
 # verifier stage bound it is never cut off for slowness (owner rule,
 # 2026-10-12), and its 3600 s collision with the native-live stage deadline is
 # gone with both. The preflight suite uses eight slices of sorted unittest
-# IDs plus one collection-only cover, outside PINEFORGE_PR_SLOW_TESTS; the
-# test_ci_verify slices inherit that timing-derived PR exclusion population and
-# full runs (the lab job set among them, which is where its controls run) still
-# execute every slice. Both covers only collect and stay outside the slow
-# population. All are PUBLIC with no private-fixture label or SKIP_RETURN_CODE,
+# IDs plus one collection-only cover. Both suites, their covers and the
+# fetch-lock control run in Release. Debug and sanitizer verification
+# exclude them as slow; direct CTest selectors still work in every build.
+# All are PUBLIC with no private-fixture label or SKIP_RETURN_CODE,
 # and register in both fixture modes.
 set_tests_properties(${PINEFORGE_CI_VERIFY_SLICES} test_ci_verify_slices_cover test_ci_verify_fetch_lock PROPERTIES
     ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp")
@@ -7903,6 +7924,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             -- -q -p no:cacheprovider
             --basetemp "${CMAKE_BINARY_DIR}/pytest-tmp/test_parity_jailed_adapter"
             ${PROJECT_SOURCE_DIR}/tests/test_parity_jailed_adapter.py)
+    set_tests_properties(test_parity_jailed_adapter PROPERTIES LABELS slow)
 endif()
 
 add_test(

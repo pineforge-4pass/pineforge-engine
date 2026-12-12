@@ -115,13 +115,23 @@ EXPECTED_PR_SLOW_ROWS = (
     'test_adapter_live_state_equivalence',
     'test_adapter_live_state_scaling',
     'test_adapter_reissue_binding',
+    'test_adapter_spec_shadowing_mutations',
     'test_aggregate_cpp_versions',
     'test_broker_state_hash_coverage_mutations',
     'test_chart_day_memo',
+    *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
+    'test_ci_preflight_slices_cover',
+    'test_ci_verify_fetch_lock',
     *sorted(f'test_ci_verify_slice_{index}' for index in range(1, 49)),
+    'test_ci_verify_slices_cover',
+    'test_cmake_version_source',
+    'test_compile_inventory_pipeline',
+    'test_docs_doxygen_retry',
+    'test_kernel_profile_rows_controls',
     'test_l10recon1_merge_fill_liveness',
     'test_local_time_fields',
     'test_magnifier_endpoints4',
+    'test_market_admission_schema_mutations',
     'test_native_bar_open_hook',
     'test_native_command_after_slice_1',
     'test_native_command_after_slice_2',
@@ -140,6 +150,7 @@ EXPECTED_PR_SLOW_ROWS = (
     'test_native_group_keep_handle',
     'test_native_handle_stable_replace',
     'test_native_host_reads',
+    'test_native_include_independence_tooling',
     'test_native_lookup_memos',
     'test_native_match_band_precheck',
     'test_native_match_row_reuse',
@@ -148,6 +159,8 @@ EXPECTED_PR_SLOW_ROWS = (
     'test_native_runtime_ambient',
     'test_native_script_bucket_completions',
     'test_native_settlement_carry',
+    *(f'test_selected_window_ownership_manifest_controls_shard_{index}of4'
+      for index in range(1, 5)),
 )
 PR_SLOW_ROWS_FINDING = 'measured slow rows must keep one pinned CMake label list'
 # ci_workflow_findings' arguments, in order.
@@ -5813,8 +5826,8 @@ class PreflightFailures(unittest.TestCase):
             (2, ' --merge-tree "$MERGE_TREE"', ''),
             (2, '--ci-head "$HEAD_SHA"', '--ci-head "$MERGE_SHA"'),
             (2, 'if [ "$code" = "2" ]; then', 'if false; then'),
-            (3, '    test_chart_day_memo\n    test_ci_verify_slice_1\n',
-                '    test_chart_day_memo\n'),
+            (3, '    test_ci_verify_fetch_lock\n    test_ci_verify_slice_1\n',
+                '    test_ci_verify_fetch_lock\n'),
             (3, 'APPEND PROPERTY LABELS slow', 'APPEND PROPERTY LABELS other'),
         )
         for index, before, after in mutations:
@@ -5843,8 +5856,8 @@ class PreflightFailures(unittest.TestCase):
         self.assertEqual(actual, [[], [PR_SLOW_ROWS_FINDING]])
 
     def test_measured_slow_rows_accept_exact_literal_population(self):
-        # expectation corrected: 43 -> 83, because 48 verifier rows replace eight.
-        self.assertEqual(len(EXPECTED_PR_SLOW_ROWS), 83)
+        # expectation corrected: 83 -> 105, because Release owns 22 more script rows.
+        self.assertEqual(len(EXPECTED_PR_SLOW_ROWS), 105)
         self.assertEqual(EXPECTED_PR_SLOW_ROWS, tuple(sorted(EXPECTED_PR_SLOW_ROWS)))
         self.assertEqual(ci_preflight.PR_SLOW_ROWS, EXPECTED_PR_SLOW_ROWS)
         actual = [
@@ -5858,7 +5871,8 @@ class PreflightFailures(unittest.TestCase):
         # re-reading and checking every workflow for every missing name.
         cmake = self.literal_slow_sources()[3]
         valid = ci_preflight.slow_row_findings(cmake)
-        for family, count in (('test_ci_verify', 48), ('test_native_command_after', 8)):
+        for family, count in (('test_ci_verify', 48), ('test_ci_preflight', 8),
+                              ('test_native_command_after', 8)):
             for index in range(1, count + 1):
                 name = f'{family}_slice_{index}'
                 with self.subTest(missing=name):
@@ -5868,7 +5882,7 @@ class PreflightFailures(unittest.TestCase):
 
     def test_measured_slow_rows_refuse_added_name(self):
         # The covers are already registered; adding one changes only the slow set.
-        for family in ('test_ci_verify', 'test_native_command_after'):
+        for family in ('test_open_report_rows_flat', 'test_native_command_after'):
             with self.subTest(family=family):
                 names = tuple(sorted((*EXPECTED_PR_SLOW_ROWS, f'{family}_slices_cover')))
                 self.assert_slow_population_refused(names)
@@ -5933,9 +5947,10 @@ class PreflightFailures(unittest.TestCase):
         # row adds one direct name and one assignment site (39 -> 40).
         # expectation corrected: 94 -> 134 and 43 -> 83, because the verifier adds
         # 40 names to the timing list and none to the direct labels.
-        self.assertEqual(inventory, [('134', '83', '51')])
-        self.assertIn('The timing list contains 83 names, and 51 additional names', text)
-        self.assertIn('making 134 distinct pinned slow names.', text)
+        # expectation corrected: 134 -> 164, because 22 loop and eight direct rows move to Release.
+        self.assertEqual(inventory, [('164', '105', '59')])
+        self.assertIn('The timing list contains 105 names, and 59 additional names', text)
+        self.assertIn('making 164 distinct pinned slow names.', text)
         self.assertIn('`PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli`', text)
 
     def test_documented_slow_rows_refuse_same_size_wrong_slice(self):

@@ -320,8 +320,8 @@ registry-name or exclusion-name fields; the default exclusion still adds
 selected discovery and strict `ctest-exclusion` checks.
 
 **Slow-label bound, 2026-11-08:** `PINNED_SLOW_TEST_ROWS` in
-`scripts/ci_verify.py` pins all 134 source-labelled names: 83 from the
-`PINEFORGE_PR_SLOW_TESTS` loop and 51 direct CMake `LABELS` names across 40 assignment sites; the historical 18-name inventory gap and four new population names are already included, as are the four report slices replacing one direct name (+3 historically) and `test_cr559_map_capacity_cli`; the report and command-after covers remain outside the slow set.
+`scripts/ci_verify.py` pins all 164 source-labelled names: 105 from the
+`PINEFORGE_PR_SLOW_TESTS` loop and 59 direct CMake `LABELS` names across 48 assignment sites. Release runs the script checks shared by Debug and sanitizers. Direct CTest selectors remain available in each build; the report and command-after covers remain outside the slow set.
 Every name listed by `ctest -N -L slow` must belong to that set; conditional
 registration may omit names. An unpinned name fails `ctest-exclusion` on
 plain and 1/1 runs, or `ctest-shard-discovery` for multiple shards, with the
@@ -1329,7 +1329,7 @@ use distinct concurrency groups and remain uncanceled. A PR that changes more
 than documentation runs preflight and the parity subset with its full set;
 both Release jobs, Ubuntu Debug, kernel-only, sanitizers and the native cell
 of native-live run the registered set excluding
-the 83 CTest rows labelled `slow` in `tests/CMakeLists.txt`
+the 105 CTest rows labelled `slow` in `tests/CMakeLists.txt`
 ([PR tier versus MAIN/RELEASE](#pr-tier-versus-mainrelease-what-is-excluded-where)). The first 27 were
 chosen from the two recorded CI runs: over 60 seconds in either sanitizer run or
 over 30 seconds in either Debug run. Preflight and the proof jobs start as soon
@@ -1456,19 +1456,20 @@ both Debug legs and `sanitizers` exclude `slow`; native runs every row.
 **2026-10-24 supersedes the other non-PR row's Debug/sanitizer cell:**
 both Debug legs and `sanitizers` exclude `slow`; native runs every row.
 
-The label `slow` includes `PINEFORGE_PR_SLOW_TESTS` in `tests/CMakeLists.txt`: 83
+The label `slow` includes `PINEFORGE_PR_SLOW_TESTS` in `tests/CMakeLists.txt`: 105
 rows, among them `test_ci_verify_slice_1` through `test_ci_verify_slice_48`,
-and the eight command-after slices; neither collection-only cover is slow.
+the eight preflight slices, both CI covers, the fetch-lock test and the
+eight command-after slices. The command-after cover runs in every build.
 Debug, `sanitizers` and the native cell of `native-live` exclude them on
 a pull request; both Release jobs and `kernel-only` also exclude them. A row
 a profile does not register carries no label there; the kernel profile registers
-fewer of the 83 than Release does. `live-sanitizers`, `live-tsan` and the
+fewer of the 105 than Release does. `live-sanitizers`, `live-tsan` and the
 parity subset keep their existing selections.
 
 **The slow-label inventory also includes rows with direct labels:**
-The timing list contains 83 names, and 51 additional names are pinned for
-direct `LABELS` names across 40 assignment sites in `tests/CMakeLists.txt` and
-`tests/lanes.d/*.cmake`, making 134 distinct pinned slow names.
+The timing list contains 105 names, and 59 additional names are pinned for
+direct `LABELS` names across 48 assignment sites in `tests/CMakeLists.txt` and
+`tests/lanes.d/*.cmake`, making 164 distinct pinned slow names.
 `PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli` and bounds the discovered exclusion by those names,
 independent of the registered count; each profile may register a subset.
 

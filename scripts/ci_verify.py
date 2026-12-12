@@ -654,7 +654,7 @@ EXCLUDED_REGISTERED_MIN = {
     # 904/895/1000 + 3 = 907/898/1003; release/kernel 923/365 + 3 = 926/368.
     'debug': 906, 'sanitizers': 897, 'native': 1002,  # expectation corrected: 909/900/1005 -> 906/897/1002, because the documentation revert check's three rows are removed.
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
-    # (selected + 29 then; the current slow pin covers 134): Debug 938 - 876 = 62 and
+    # (selected + 29 then; the current slow pin covers 164): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
     # ran full there: 957 and 371. Release: 957 - 62 = 895. Kernel: the offset
     # gives 309, 17 below its registry at that vintage (326), so the original bound
@@ -947,25 +947,48 @@ PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
     'test_ci_preflight_slices_cover',
 ))
 
-# Static slow-label policy: 83 loop + 51 distinct direct LABELS names = 134.
-# The direct names span 40 assignment sites. Never derive pins from the run's registry.
+# Static slow-label policy: 105 loop + 59 distinct direct LABELS names = 164.
+# The direct names span 48 assignment sites. Never derive pins from the run's registry.
 # Conditional registration may omit pins; every discovered slow name must
 # belong to this set. A new slow row requires an explicit policy change.
-# The 83 include all 48 verifier and eight command-after slices.
-# Four report slices replace one direct name (historical +3), already in the 51;
+# The 105 include both CI suites and eight command-after slices.
+# Four report slices replace one direct name (historical +3), already in the 59;
 # report and command-after covers remain unlabelled.
 # expectation corrected: 43 -> 83 loop names, 94 -> 134 slow and 19 -> 59 ci-script,
 # because 48 verifier slices replace eight. The direct labels do not change.
 # Engine feature rows must never join the ci-script set.
+# expectation corrected: 134 -> 164, because 22 loop and eight direct scripts run in Release.
 PINNED_SLOW_TEST_ROWS = frozenset((
     # tests/CMakeLists.txt: the timing list, labelled by its slow loop.
     'test_adapter_live_state_equivalence',
     'test_adapter_live_state_scaling',
     'test_adapter_reissue_binding',
+    'test_adapter_spec_shadowing_mutations',
     'test_aggregate_cpp_versions',
     'test_broker_state_hash_coverage_mutations',
     'test_chart_day_memo',
+    *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
+    'test_ci_preflight_slices_cover',
+    'test_ci_verify_fetch_lock',
     *(f'test_ci_verify_slice_{index}' for index in range(1, 49)),
+    'test_ci_verify_slices_cover',
+    'test_cmake_version_source',
+    'test_compile_inventory_pipeline',
+    'test_docs_doxygen_retry',
+    'test_kernel_profile_rows_controls',
+    'test_market_admission_schema_mutations',
+    'test_native_include_independence_tooling',
+    *(f'test_selected_window_ownership_manifest_controls_shard_{index}of4'
+      for index in range(1, 5)),
+    # Platform-dependent and separately registered script rows.
+    'test_report_channel_contract',
+    'test_report_channel_mutation_control',
+    'test_report_channel_deadlines',
+    'test_parity_jailed_adapter',
+    'test_sink_to_json',
+    'test_sink_finalize',
+    'test_corpus_subset_sink_cr150',
+    'test_lanes_cmake_d_controls',
     'test_standing_orders_wall',
     'test_l10recon1_merge_fill_liveness',
     'test_local_time_fields',
