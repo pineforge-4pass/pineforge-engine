@@ -13,17 +13,23 @@
 namespace pineforge::order_action {
 
 // The units one market call plays into the book of its calculation: a buy
-// is positive, a sell negative. A close takes the lots of its id first.
+// is positive, a sell negative. A close takes the lots of its id first, or
+// the one lot it is bound to. A lot is named by the order that opened it.
 struct BookPlay {
     std::uint64_t call = 0;
     Transact units{0.0};
     bool close = false;
     std::string id{};
+    std::uint64_t lot = 0;
+
+    template<class Lot>
+    bool closes(const Lot& other) const { return other.id == id && (lot == 0 || other.lot == lot); }
 };
 
 struct BookLot {
     std::string_view id;
     double units;
+    std::uint64_t lot = 0;
 };
 
 // Play one call into the book. It takes lots of the other side, oldest
@@ -42,7 +48,7 @@ void play_into_book(std::vector<BookLot>& book, const BookPlay& play, const Noth
             units = spent || kept ? 0.0 : rest;
         }
     };
-    if (play.close) take([&](const BookLot& lot) { return lot.id == play.id; });
+    if (play.close) take([&](const BookLot& lot) { return play.closes(lot); });
     take([](const BookLot&) { return true; });
     book.erase(std::remove_if(book.begin(), book.end(),
         [](const BookLot& lot) { return lot.units == 0.0; }), book.end());

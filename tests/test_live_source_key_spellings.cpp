@@ -194,6 +194,41 @@ void token_close(bool any, bool pooc, std::uint64_t token, bool frozen = false) 
     CHECK_EQ(trade.pnl, 0.0);
 }
 
+class TwoLotClose final : public source::PineStrategyHost {
+public:
+    TwoLotClose(bool pooc, std::uint64_t token) : token_(token) {
+        auto value = probe_config();
+        value.close_entries_rule_any = true;
+        value.process_orders_on_close = pooc;
+        configure_pine_strategy(value);
+        set_syminfo_mintick(1.0);
+    }
+    double live_qty() const { return position_qty_; }
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0 || bar_index_ == 1) strategy_entry("E", true, na, na, 2.0);
+        if (bar_index_ == 2) strategy_close("E", {}, 1.0, na, false, token_);
+    }
+private:
+    std::uint64_t token_;
+};
+
+void two_lot_close(bool pooc, std::uint64_t token) {
+    TwoLotClose probe(pooc, token);
+    auto bars = flat_bars();
+    probe.run(bars.data(), static_cast<int>(bars.size()));
+    CHECK_EQ(probe.last_error(), std::string{});
+    // One line closes a unit of each lot, with an order for each:
+    // E#close#<token>#<the order that opened the lot>.
+    CHECK_EQ(probe.trade_count(), 2);
+    CHECK_EQ(probe.live_qty(), 2.0);
+    for (int i = 0; i < probe.trade_count(); ++i) {
+        const auto& trade = probe.get_trade(i);
+        CHECK_EQ(trade.entry_id, "E");
+        CHECK_EQ(trade.entry_bar_index, pooc ? i : i + 1);
+        CHECK_EQ(trade.qty, 1.0);
+    }
+}
+
 class SameIdCover final : public source::PineStrategyHost {
 public:
     SameIdCover() {
@@ -245,6 +280,10 @@ int main() {
     delayed_parent_cancellation(false);
     delayed_parent_cancellation(true);
     same_id_cover();
+    for (const bool pooc : {false, true})
+        for (const std::uint64_t token :
+             {std::uint64_t{0}, std::uint64_t{7}, std::numeric_limits<std::uint64_t>::max()})
+            two_lot_close(pooc, token);
     for (const bool any : {false, true}) {
         for (const bool pooc : {false, true}) {
             for (const std::uint64_t token :

@@ -8383,6 +8383,19 @@ std::optional<native_order::Transact> PineExecutionAdapter::working_movement(
         std::get_if<native_order::RemainingUnits>(&live->remaining));
 }
 
+namespace {
+std::uint64_t bound_lot(const native_order::Request& request) noexcept {
+    const auto* one = std::get_if<native_order::BindOpening>(&request.owner);
+    return one ? one->opening.incarnation : 0;
+}
+
+// Under "ANY" a line has one order for its id, or one for each lot.
+SourceId close_line_key(const SourceId& id, std::uint64_t line, std::uint64_t lot) {
+    const auto key = id + "#close#" + std::to_string(line);
+    return lot == 0 ? key : key + "#" + std::to_string(lot);
+}
+} // namespace
+
 // What this order plays into the book of the running calculation. The
 // order is its live handle or its queued request.
 template<class Order>
@@ -8391,8 +8404,15 @@ std::optional<order_action::BookPlay> PineExecutionAdapter::book_play(
     if (!contributes_now(row)) return std::nullopt;
     const auto units = working_movement(row, order, detail::run_position(require_host()).signed_units);
     if (!units) return std::nullopt;
+    std::uint64_t lot = 0;
+    if constexpr (std::is_same_v<Order, native_order::RequestHandle>) {
+        if (const auto* live = detail::run_consumer(require_host()).request_core().find_live(order))
+            lot = bound_lot(live->request());
+    } else {
+        lot = bound_lot(order);
+    }
     return order_action::BookPlay{
-        row.command_ordinal, *units, row.family == PineOrderFamily::Close, row.source_id};
+        row.command_ordinal, *units, row.family == PineOrderFamily::Close, row.source_id, lot};
 }
 
 bool PineExecutionAdapter::contributes_now(const PlacementSnapshot& row) const {
@@ -8510,8 +8530,10 @@ std::size_t PineExecutionAdapter::lots_at_call(std::optional<std::size_t> record
     const auto open_lots = records ? std::vector<NativeOpenLot>{} : host.native_open_lots(kNaN);
     if (records)
         for (const auto& record : pyramiding_records_)
-            book.push_back({record.id, std::copysign(record.units, physical.signed_units)});
-    for (const auto& lot : open_lots) book.push_back({lot.entry_label, lot.signed_units});
+            book.push_back({record.id, std::copysign(record.units, physical.signed_units),
+                            record.incarnation});
+    for (const auto& lot : open_lots)
+        book.push_back({lot.entry_label, lot.signed_units, lot.entry_incarnation});
     for (const auto& order : played) play_into_book(book, order);
     return book.size();
 }
@@ -8526,8 +8548,9 @@ void PineExecutionAdapter::play_into_book(
 std::vector<order_action::BookPlay> PineExecutionAdapter::plays_at_call() const {
     const double held = detail::run_position(require_host()).signed_units;
     auto played = projection_.plays();
-    const auto play = [&](std::uint64_t call, double units, bool close, const SourceId& id) {
-        if (projection_.plays_as_ordered(call)) played.push_back({call, {units}, close, id});
+    const auto play = [&](std::uint64_t call, double units, bool close, const SourceId& id,
+                          std::uint64_t lot = 0) {
+        if (projection_.plays_as_ordered(call)) played.push_back({call, {units}, close, id, lot});
     };
     each_projected_order([&](const PlacementSnapshot& row, const native_order::Request& request,
                              const native_order::RemainingUnits* remaining) {
@@ -8537,7 +8560,7 @@ std::vector<order_action::BookPlay> PineExecutionAdapter::plays_at_call() const 
         // An order sized at its fill opens a lot of units not known yet.
         const double unknown = std::copysign(std::numeric_limits<double>::infinity(), row.is_long - 0.5);
         play(row.command_ordinal, move ? move->signed_units : unknown,
-             row.family == PineOrderFamily::Close, row.source_id);
+             row.family == PineOrderFamily::Close, row.source_id, bound_lot(request));
     });
     const auto* point = detail::callback_point(require_host());
     if (point && close_batch_bar_ == point->decision.coordinate.interval_index)
@@ -8548,6 +8571,30 @@ std::vector<order_action::BookPlay> PineExecutionAdapter::plays_at_call() const 
     std::stable_sort(played.begin(), played.end(),
         [](const auto& a, const auto& b) { return a.call < b.call; });
     return played;
+}
+
+// The held lots of this id that the book still shows, oldest first.
+std::vector<PineExecutionAdapter::HeldLot> PineExecutionAdapter::lots_left_for_close(
+        const SourceId& id) const {
+    std::vector<HeldLot> lots;
+    const auto found = cohorts_by_id_.find_resident(id);
+    if (found == cohorts_by_id_.end()) return lots;
+    const auto open_lots = require_host().native_open_lots(kNaN);
+    std::vector<order_action::BookLot> book;
+    for (const auto& lot : open_lots)
+        book.push_back({lot.entry_label, lot.signed_units, lot.entry_incarnation});
+    const auto played = plays_at_call();
+    for (const auto& order : played) play_into_book(book, order);
+    for (const auto& opening : found->second.opened) {
+        const auto units = found->second.live_units_by_origin.find(opening.incarnation);
+        if (units == found->second.live_units_by_origin.end() || !(units->second > 0.0)) continue;
+        double left = 0.0;
+        for (const auto& lot : book)
+            if (lot.lot == opening.incarnation) left += std::abs(lot.units);
+        if (left > 0.0)
+            lots.push_back({{opening, found->second.cycle}, units->second, left, false});
+    }
+    return lots;
 }
 
 // The close ends. What it had played stays in the book.
@@ -8605,15 +8652,17 @@ void PineExecutionAdapter::make_closes_again(std::uint64_t last_call) {
 
     const auto open_lots = host.native_open_lots(kNaN);
     std::vector<order_action::BookLot> book;
-    for (const auto& lot : open_lots) book.push_back({lot.entry_label, lot.signed_units});
+    for (const auto& lot : open_lots)
+        book.push_back({lot.entry_label, lot.signed_units, lot.entry_incarnation});
     auto play = played.begin();
     for (; play->call <= last_call; ++play) play_into_book(book, *play);
     const auto before = book;
     for (; play != played.end(); ++play) play_into_book(book, *play);
-    const auto shown = [&](const std::vector<order_action::BookLot>& lots, const SourceId& id) {
+    const auto shown = [&](const std::vector<order_action::BookLot>& lots,
+                           const order_action::BookPlay& close) {
         double units = 0.0;
         for (const auto& lot : lots)
-            if (lot.id == id && (lot.units > 0.0) == (held > 0.0)) units += std::abs(lot.units);
+            if (close.closes(lot) && (lot.units > 0.0) == (held > 0.0)) units += std::abs(lot.units);
         return units;
     };
     const auto& rows = std::as_const(placement_);
@@ -8622,8 +8671,8 @@ void PineExecutionAdapter::make_closes_again(std::uint64_t last_call) {
         const auto found = rows.find(handle.incarnation);
         if (found == rows.end()) continue;
         const auto& row = found->second;
-        if (row.family == PineOrderFamily::Close && row.command_ordinal <= last_call
-            && contributes_now(row) && shown(book, row.source_id) < shown(before, row.source_id))
+        if (row.family != PineOrderFamily::Close || row.command_ordinal > last_call) continue;
+        if (const auto close = book_play(row, handle); close && shown(book, *close) < shown(before, *close))
             closes.push_back(handle);
     }
     if (closes.empty()) return;
@@ -8658,7 +8707,8 @@ void PineExecutionAdapter::make_closes_again(std::uint64_t last_call) {
         if (std::holds_alternative<native_order::HostSized>(request.intent) && units < own)
             row.fixed_exit_reservation = true;
         if (row.frozen_market_instruction) row.frozen_market_transaction_units = units;
-        projection_.make_again(std::move(*previous), {call, next, true, row.source_id});
+        const auto lot = previous->lot;
+        projection_.make_again(std::move(*previous), {call, next, true, row.source_id, lot});
         invalidate_retirement();
     }
     refresh_pending_view();
@@ -10424,6 +10474,13 @@ double PineExecutionAdapter::close_units_at_call(double held, std::size_t scope_
 
 void PineExecutionAdapter::close(const SourceId& id, const std::string& comment, double qty,
                                  double qty_percent, bool immediately, std::uint64_t callsite_token) {
+    close(id, comment, qty, qty_percent, immediately, callsite_token, nullptr);
+}
+
+// one_lot: the lot this order is bound to, or null for all that the call names.
+void PineExecutionAdapter::close(const SourceId& id, const std::string& comment, double qty,
+                                 double qty_percent, bool immediately, std::uint64_t callsite_token,
+                                 const HeldLot* one_lot) {
     if (intraday_loss_orders_blocked()) return;
     const auto* close_point = detail::callback_point(require_host());
     if (close_point && cap_placement_denied(close_point->decision)) return;
@@ -10453,22 +10510,36 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     double projected_limit = !id.empty() && (immediately || default_full_any)
         ? std::numeric_limits<double>::infinity()
         : close_units_at_call(physical.signed_units, immediately ? 0 : scope.lots);
+    if (one_lot) projected_limit = std::min(projected_limit, one_lot->left);
     // Under "ANY" a close of another line may already stand on these lots.
     // Its units leave the book once more before this call is sized. Where
     // they are exactly what the book shows, the older close stays alone.
     // Otherwise it ends, and this call gets what is left.
-    if (config_.close_entries_rule_any && !immediately && scope.lots != 0 && !id.empty()
+    if (!one_lot && config_.close_entries_rule_any && !immediately && scope.lots != 0 && !id.empty()
         && !(qty <= 0.0) && !(qty_percent <= 0.0)) {
-        const auto same_line = callsite_token == 0 ? live_by_source_key_.end()
-            : live_by_source_key_.find(checked_live_key(id + "#close#" + std::to_string(callsite_token)));
+        const auto cohort = cohorts_by_id_.find_resident(id);
+        const std::size_t live_lots = cohort == cohorts_by_id_.end()
+            ? 0 : cohort->second.live_units_by_origin.size();
+        const bool some_units = live_lots > 1
+            && (std::isfinite(qty) || (std::isfinite(qty_percent) && qty_percent < 100.0));
+        const auto& core = detail::run_consumer(require_host()).request_core();
         const auto& rows = std::as_const(placement_);
-        std::vector<native_order::RequestHandle> older;
+        std::vector<native_order::RequestHandle> older, other_form;
         double again = 0.0;
         for (const auto& handle : live_handles_) {
-            if (same_line != live_by_source_key_.end() && same_line->second == handle) continue;
             const auto found = rows.find(handle.incarnation);
             if (found == rows.end() || found->second.family != PineOrderFamily::Close
                 || found->second.source_id != id) continue;
+            const auto* order = core.find_live(handle);
+            const auto bound = order ? bound_lot(order->request()) : 0;
+            if (callsite_token != 0) {
+                const auto standing = live_by_source_key_.find(
+                    checked_live_key(close_line_key(id, callsite_token, bound)));
+                if (standing != live_by_source_key_.end() && standing->second == handle) {
+                    if ((bound != 0) != some_units) other_form.push_back(handle);
+                    continue;
+                }
+            }
             if (const auto play = book_play(found->second, handle)) {
                 older.push_back(handle);
                 again += std::abs(play->units.signed_units);
@@ -10489,6 +10560,24 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                 return;
             }
         }
+        // A close of some units takes them from every lot of its id. Each lot
+        // has an order of its own, like an exit. A lot that an earlier call
+        // has taken in the book gets none.
+        auto lots = some_units ? lots_left_for_close(id) : std::vector<HeldLot>{};
+        if (some_units && lots.empty()) {
+            refresh_pending_view();
+            return;
+        }
+        for (const auto& handle : other_form) (void)end_close(handle);
+        const bool whole_id = lots.size() == live_lots
+            && std::all_of(lots.begin(), lots.end(), [&](const HeldLot& held) {
+                return std::isfinite(qty) && qty + internal::kQtyEpsilon >= held.units;
+            });
+        for (auto& held : lots) {
+            held.whole_id = whole_id;
+            close(id, comment, qty, qty_percent, false, callsite_token, &held);
+        }
+        if (some_units) return;
     }
     if (projected_limit == 0.0 && (id.empty() || scope.lots != 0)) return;
     if (close_point && !id.empty()) {
@@ -10716,7 +10805,8 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         pending_same_bar_commands_.begin(), pending_same_bar_commands_.end(),
         [&](const PendingSameBarCommand& pc) { return pc.snapshot.source_id == id; });
     // ab9714be pine_strategy_commands.cpp:2254-2256: compute_close_target_qty drops close when target unclosed quantity is zero
-    const double closable = ledger_sized ? ledger_units : cohort_exposure_for(id);
+    const double own_units = one_lot ? one_lot->units : cohort_exposure_for(id);
+    const double closable = ledger_sized ? ledger_units : own_units;
     if (!config_.process_orders_on_close && !id.empty() && !(closable > 0.0)
         && !has_pending_entry) {
         record_dropped_close(id, comment, qty, qty_percent, immediately, callsite_token);
@@ -10744,9 +10834,8 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     double effective_qty = qty;
     const double current = physical.signed_units;
     if (config_.close_entries_rule_any && !immediately && std::isfinite(qty)) {
-        const double matching = cohort_exposure_for(id);
-        requested_percent = matching > 1e-10
-            ? std::clamp(std::abs(qty) / matching * 100.0, 0.0, 100.0)
+        requested_percent = own_units > 1e-10
+            ? std::clamp(std::abs(qty) / own_units * 100.0, 0.0, 100.0)
             : 100.0;
         // ab9714be:pine_strategy_commands.cpp:2522-2590.  An ANY close keeps
         // the already-resolved claim as a percentage-bound deferred order;
@@ -10772,14 +10861,15 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     // The line owns the FIFO order. The id selects the units for this call.
     const SourceId replacement_key = !callsite_token ? SourceId{}
         : (config_.close_entries_rule_any || (immediately && !default_fifo_close))
-            ? id + "#close#" + std::to_string(callsite_token) : close_site_key(callsite_token);
+            ? close_line_key(id, callsite_token, one_lot ? one_lot->owner.opening.incarnation : 0)
+            : close_site_key(callsite_token);
     const std::int64_t bar_key = close_point ? close_point->decision.script_bar_open_ms
                                              : require_host().native_decision_floor();
     // A FIFO ledger can still carry units after another id took the lot.
     if (projected_limit == 0.0 || (ledger_sized && !(ledger_units > 0.0))) return;
     const bool deferred = deferred_percentage && !frozen_same_bar_close && !pooc_close_basis;
     const double source_basis = ledger_sized && !pooc_close_basis
-        ? std::min(ledger_units, std::abs(current)) : cohort_exposure_for(id);
+        ? std::min(ledger_units, std::abs(current)) : own_units;
     const double close_basis = source_basis > 0.0 ? source_basis : std::abs(current);
     double claim = effective_qty;
     if (std::isnan(effective_qty) && (!deferred || std::isfinite(projected_limit))) {
@@ -10813,7 +10903,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
             whole_lot_qty_close_side_ = held > 0.0 ? 1 : -1;
         }
     }
-    const bool closes_full_position = close_basis > 0.0
+    const bool closes_full_position = (!one_lot || one_lot->whole_id) && close_basis > 0.0
         && ((std::isfinite(frozen_qty) && frozen_qty >= close_basis - 1e-10)
             || (projected_limit >= close_basis
                 && std::isnan(effective_qty) && requested_percent >= 100.0 - 1e-9));
@@ -10958,7 +11048,8 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     native_order::Request request;
     request.owner = default_fifo_close
         ? native_order::Owner{native_order::Independent{}}
-        : owner_for_close(id, host_sized);
+        : one_lot ? native_order::Owner{one_lot->owner}
+                  : owner_for_close(id, host_sized);
     const bool counted = !host_sized && std::holds_alternative<native_order::Independent>(request.owner);
     request.intent = host_sized
         ? native_order::OrderIntent{native_order::HostSized{native_order::HostSizedKind::Close, std::nullopt}}
@@ -11038,7 +11129,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     // rejected only at the next opening.  Its close must be a child of that
     // candidate: if the re-entry is refused, the legacy close is suppressed
     // rather than flattening the carried seed on its own.
-    const bool all_in_percent = std::isnan(effective_qty)
+    const bool all_in_percent = !one_lot && std::isnan(effective_qty)
         && requested_percent >= 100.0 - 1e-9
         && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
         && config_.default_qty_value >= 100.0;

@@ -23,7 +23,7 @@ struct LiveSourceIdentity {
     // production leaves them unprotected, never broken by an incomplete table.
     enum class Shape : std::uint8_t {
         Source, PairFamily, Bracket, CloseId, ShortHold, CurrentExit,
-        MarginRevival, Cover, Spelling, SeparatedFamily, Unverified
+        MarginRevival, Cover, Spelling, SeparatedFamily, CloseLot, Unverified
     };
     struct Spelling {
         std::string_view prefix;
@@ -44,6 +44,7 @@ struct LiveSourceIdentity {
     }};
 
     std::uint64_t number = 0;
+    std::uint64_t lot = 0;  // CloseLot: the order that opened the lot
     Shape shape = Shape::Unverified;
     std::uint8_t family = 0;
     std::uint8_t spelling = 0;
@@ -95,6 +96,10 @@ struct LiveSourceIdentity {
         case Shape::CloseId:
             matched = consume(key, source) && consume(key, "#close#")
                 && consume_number(key, number);
+            break;
+        case Shape::CloseLot:
+            matched = consume(key, source) && consume(key, "#close#")
+                && consume_number(key, number) && consume(key, "#") && consume_number(key, lot);
             break;
         case Shape::ShortHold:
             matched = consume(key, "__short_seed_partial_hold__") && consume(key, source);
@@ -154,10 +159,18 @@ struct LiveSourceIdentity {
             }
         }
         suffix = key;
-        if (consume(suffix, source) && consume(suffix, "#close#")
-            && read_number(suffix, identity.number)) {
-            identity.shape = Shape::CloseId;
-            if (identity.matches(key, source, from)) return identity;
+        if (consume(suffix, source) && consume(suffix, "#close#")) {
+            if (read_number(suffix, identity.number)) {
+                identity.shape = Shape::CloseId;
+                if (identity.matches(key, source, from)) return identity;
+            }
+            const auto separator = suffix.find('#');
+            if (separator != std::string_view::npos
+                && read_number(suffix.substr(0, separator), identity.number)
+                && read_number(suffix.substr(separator + 1), identity.lot)) {
+                identity.shape = Shape::CloseLot;
+                if (identity.matches(key, source, from)) return identity;
+            }
         }
         identity.shape = Shape::Spelling;
         for (std::size_t index = 0; index < spellings.size(); ++index) {

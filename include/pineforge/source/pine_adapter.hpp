@@ -2665,6 +2665,15 @@ private:
     std::vector<order_action::BookPlay> plays_at_call() const;
     void play_into_book(std::vector<order_action::BookLot>& book,
                         const order_action::BookPlay& play) const;
+    struct HeldLot {
+        native_order::BindOpening owner;
+        double units;      // held now
+        double left;       // what the book still shows of them
+        bool whole_id;     // the call takes every lot of the id whole
+    };
+    std::vector<HeldLot> lots_left_for_close(const SourceId& id) const;
+    void close(const SourceId& id, const std::string& comment, double qty, double qty_percent,
+               bool immediately, std::uint64_t callsite_token, const HeldLot* one_lot);
     bool end_close(native_order::RequestHandle handle);
     void end_closes_without_lots(const native_order::ExecutionAppliedEvent& fill);
     void make_closes_again(std::uint64_t last_call);
