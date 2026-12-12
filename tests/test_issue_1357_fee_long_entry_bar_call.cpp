@@ -2,11 +2,10 @@
 // with a percent commission, its own stop-and-limit exit placed after it on
 // the signal bar, filled at an opening print above the close it was sized on.
 //
-// TradingView's list for this shape: the opening print is the bar's high.
-// After its own fee the long is short of margin by less than one contract.
-// One contract of it is closed by a margin call on its entry bar, at the
-// bar's low: the first point of the bar's path after the fill that moves
-// away from the fill price. The rest is held and closed later by the script.
+// TradingView's list for this shape: the entry fills at the opening print
+// plus slippage. After its own fee the long is short of margin by less than
+// one contract. One contract is closed by a margin call at that same opening
+// print, minus slippage. The rest is held and closed later by the script.
 //
 // The reported run kept the whole long with no call.
 //
@@ -18,22 +17,16 @@
 // row's difference afterwards, and that difference sizes a later same-bar
 // group one contract apart, outside the check's two-percent band.
 //
-// Base reading (src/source/pine_adapter.cpp, on_applied, the opening check
-// of a fill that opens a position): a long at full margin with a point value
-// other than one, opened from flat, is checked there only as a single
-// contract entry (single_contract_entry), which needs the entry to be the
-// last command the script placed. The exit placed after it fails that, so no
-// opening check is due; the path schedule of the long at full margin
-// (schedule_tv_money_long_margin_before_trail) is out of scope for a point
-// value other than one or any commission. The long is never called: the test
-// is expected to fail on the base.
+// Fails until the engine checks the long's margin at its fill when an order
+// follows the entry (single_contract_entry in src/source/pine_adapter.cpp).
 //
 // Synthetic numbers, not the reported run's. Cash in money units: capital
 // 140200 sizes floor(140200 / 1.001 / 20000) = 7 contracts at the 800 close.
 // They fill at the 801 open: 140175 against the 140200 they were sized on
 // (admitted; the fee does not count there). The fee of 140.175 then leaves
 // the long short of its 140175 requirement by less than one contract
-// (20025): one contract is called at 798, the low, and 6 go on.
+// (20025): one contract is called at 801, the open less a slippage of zero,
+// and 6 go on.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_adapter.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -50,8 +43,9 @@ constexpr std::int64_t at(int bar) { return 946684800000LL + bar * 900000LL; }
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kPoint = 25.0;
 constexpr double kCapital = 140200.0;
-constexpr double kSized = 800.0, kOpen = 801.0, kLow = 798.0, kClose = 799.0;
+constexpr double kSized = 800.0, kOpen = 801.0, kHigh = 803.0, kLow = 798.0, kClose = 799.0;
 constexpr double kUnits = 7.0;
+constexpr int kSlippage = 0;  // Ticks; one tick is 1.0.
 constexpr int kSignalBar = 1, kEntryBar = 2, kCloseBar = 3;
 int failures = 0;
 
@@ -72,7 +66,7 @@ public:
         config.margin_long = config.margin_short = 100.0;
         config.commission_type = static_cast<int>(CommissionType::PERCENT);
         config.commission_value = 0.1;
-        config.slippage = 0;
+        config.slippage = kSlippage;
         config.pyramiding = 0;
         configure_pine_strategy(config);
         set_syminfo_mintick(1.0);
@@ -106,8 +100,9 @@ int main() {
     const Bar bars[] = {
         {kSized, kSized, kSized, kSized, 1.0, at(0)},
         {kSized, kSized, kSized, kSized, 1.0, at(kSignalBar)},
-        // The long fills at this open, the bar's high.
-        {kOpen, kOpen, kLow, kClose, 1.0, at(kEntryBar)},
+        // The long fills at this open and one contract is called there. The
+        // bar's other prices all differ from it, so a later call would show.
+        {kOpen, kHigh, kLow, kClose, 1.0, at(kEntryBar)},
         {kClose, kClose, kClose, kClose, 1.0, at(kCloseBar)},
         {kClose, kClose, kClose, kClose, 1.0, at(kCloseBar + 1)},
     };
@@ -134,13 +129,13 @@ int main() {
         if (trade.exit_id == "Risk") ++leg_fills;
         if (trade.entry_id != "Buy") continue;
         expect("long entry time", trade.entry_time == at(kEntryBar), true);
-        expect("long entry price (the open, the bar's high)", trade.entry_price, kOpen);
+        expect("long entry price (the open)", trade.entry_price, kOpen);
         if (trade.exit_comment == "Margin call") {
             ++calls;
             called_units += trade.qty;
             expect("call on the entry bar", trade.exit_time == at(kEntryBar), true);
-            expect("call price (the bar's low, the first path point away from the fill)",
-                   trade.exit_price, kLow);
+            expect("call price (the open less the slippage)",
+                   trade.exit_price, kOpen - kSlippage);
         } else {
             ++script_closes;
             expect("script close reason", trade.exit_comment == "sell", true);
