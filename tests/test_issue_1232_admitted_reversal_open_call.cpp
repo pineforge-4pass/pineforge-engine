@@ -175,11 +175,20 @@ void rounding_only_at_fill() {
     book.long_qty = qty;
     book.feed(signal, signal, open, 0.25);
     CHECK(book.signal_position == -seed);
-    CHECK(book.trade_count() == 1);
-    // Derived, not measured: at 3.3 per contract the long fits exactly,
-    // so the turn sent on bar 2 closes all ten shorts at bar 3's open.
+    // TradingView, 2026-12-13: with a point value other than one, a long
+    // that costs the whole equity has one whole unit called at the first
+    // point after its fill where the equity lies one or more binary steps
+    // below the need, and none where the two are equal. The price in money
+    // per unit is the tick count times the tick's value in money. At 3.3
+    // per contract the long fits exactly, so the turn sent on bar 2 closes
+    // all ten shorts at bar 3's open. At the high the equity lies one
+    // binary step below the need, so one whole contract is called there;
+    // the low and the close are covered after it. The old value, no call,
+    // had no TradingView reading.
+    CHECK(book.trade_count() == 2);
     book.expect_trade(0, false, seed, 1, signal, 3, open, "Long");
-    CHECK(book.position() == qty);
+    book.expect_trade(1, true, kContractStep, 3, open, 3, open + 0.25, "__margin_call__");
+    CHECK(book.position() == qty - kContractStep);
 }
 
 void declined_reversal() {
