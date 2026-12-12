@@ -58,7 +58,6 @@ enum class QuietHook : std::uint8_t {
     RelativeExits,           // anchor_relative_exits at publication: none queued
     PoocLimitEntryFills,     // flush_pooc_marketable_limit_entry_fills: no entry of this bar
     PoocExitFills,           // flush_pooc_marketable_exit_fills: no exit leg of this bar
-    ThrottledReopens,        // rearm_throttled_reopens at the close: none throttled
     TerminalExplicitMarket,  // apply_terminal_explicit_market_policy: no entry pair
     CloseMarginCheckpoints,  // on_bar_close's short checkpoints: out of scope
     Count,

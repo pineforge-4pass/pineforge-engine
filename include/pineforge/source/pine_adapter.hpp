@@ -2825,7 +2825,6 @@ private:
     static bool same_projected_order(const PlacementSnapshot& left,
                                      const PlacementSnapshot& right) noexcept;
     void apply_open_market_admission(const NativeDecisionContext&);
-    void rearm_throttled_reopens();
     // A carried trailing stop reached on the bar's tick-built path: the
     // trail's distance re-priced for one bar, then restored (pine_adapter.cpp).
     void retune_carried_trails_for_tick_reach(const Bar&, const NativeDecisionContext&);
@@ -3006,14 +3005,6 @@ private:
     std::vector<PendingBracketLeg> pending_bracket_legs_;
     std::vector<PendingEntry> pending_entries_;
     std::vector<DelayedMarketOrder> delayed_market_orders_;
-    // Flat stop entries the per-bar priced-entry throttle refused; re-armed
-    // as their original stop at the bar close (validate_precommit is const).
-    struct RestingEntry : PlacementSnapshot {
-        native_order::OrderIntent intent;
-    };
-    mutable std::vector<RestingEntry> throttled_reopen_rearm_;
-    int entry_openings_interval_index_ = -1;
-    int entry_openings_this_interval_ = 0;
     std::vector<PendingSameBarCommand> pending_same_bar_commands_;
     std::vector<SourceShadowPending> source_shadow_pending_;
     double pending_same_bar_close_qty_ = 0.0;

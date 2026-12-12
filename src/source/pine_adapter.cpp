@@ -920,23 +920,6 @@ NativeOpenDirections directions_for(int direction) noexcept {
     return NativeOpenDirections::Both;
 }
 
-// R4-D L10z review fix 1: one throttled re-arm per refused source identity.
-// A throttled opening can be refused at two driver points within the same bar;
-// the bar-close re-arm must resubmit it exactly once, so the queue is deduped
-// on the placement identity (source id + source sequence) of the refused row.
-template<class Queue>
-bool throttled_rearm_already_queued(
-        const Queue& queue,
-        const PlacementSnapshot& source) noexcept {
-    for (const auto& queued : queue) {
-        if (queued.source_id == source.source_id
-            && queued.source_sequence == source.source_sequence) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // An exit's place in TradingView's exit queue (lane W3-ENG-EXIT-ALLOC, F05).
 // TradingView reserves an entry's quantity for its exits in the order they
 // were created: re-issuing a strategy.exit modifies that order in place, it
@@ -1372,13 +1355,13 @@ PineExitCommentDefinition submission_comments(const CommentSlot& slot, const Pla
 // A queued snapshot can be copied, moved or read back from scratch. Its
 // binding follows its value, not its address. Reclaim unreachable bindings
 // at a bar boundary, amortizing the walk over discarded placements.
-template<class Relative, class PerEntry, class Bound, class Reopens, class Commands, class... Queues>
+template<class Relative, class PerEntry, class Bound, class Commands, class... Queues>
 void reclaim_exit_comments(ExitCommentBook& book, const PlacementTable& placements,
         const Relative& relative, const PerEntry& per_entry, const Bound& bound,
-        const Reopens& reopens, const Commands& commands, const Queues&... queues) {
+        const Commands& commands, const Queues&... queues) {
     auto& rows = book.rows;
     const auto owners = placements.size() + relative.size() + per_entry.size() + bound.size()
-        + reopens.size() + 2 * commands.size() + (queues.size() + ...);
+        + 2 * commands.size() + (queues.size() + ...);
     if (owners == 0) { rows.clear(); return; }
     if (rows.size() <= 64 || (rows.size() - 64) / 2 <= owners) return;
     decltype(book.rows) kept_comment_rows;
@@ -1390,7 +1373,6 @@ void reclaim_exit_comments(ExitCommentBook& book, const PlacementTable& placemen
     for (const auto& row : relative) keep(comment_key(ExitCommentOwner::Relative, row.exit_id, row.from_entry));
     for (const auto& row : per_entry) keep(comment_key(ExitCommentOwner::PerEntry, row.exit_id, row.from_entry));
     for (const auto& row : bound) keep(comment_key(ExitCommentOwner::IdBound, row.exit_id, row.from_entry));
-    for (const auto& row : reopens) keep(comment_key(row));
     for (const auto& row : commands) {
         keep(comment_key(row.snapshot));
         if (row.unbatched_snapshot) keep(comment_key(*row.unbatched_snapshot));
@@ -2943,9 +2925,6 @@ void PineExecutionAdapter::reset_for_run() {
     pending_write(pending_bracket_legs_).clear();
     pending_write(pending_entries_).clear();
     delayed_market_orders_.clear();
-    throttled_reopen_rearm_.clear();
-    entry_openings_interval_index_ = -1;
-    entry_openings_this_interval_ = 0;
     pending_write(pending_same_bar_commands_).clear();
     pending_write(source_shadow_pending_).clear();
     pending_same_bar_close_qty_ = 0.0;
@@ -4783,7 +4762,6 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
         queued_snapshot(order.snapshot);
         queued_request(order.request);
     }
-    for (const auto& snapshot : throttled_reopen_rearm_) queued_snapshot(snapshot);
     for (const auto& command : pending_same_bar_commands_) {
         queued_snapshot(command.snapshot);
         queued_request(command.request);
@@ -15750,8 +15728,7 @@ std::size_t PineExecutionAdapter::waiting_order_count() const noexcept {
     return live_handles_.size() + pending_entries_.size() + pending_same_bar_commands_.size()
         + pending_bracket_legs_.size() + pending_coof_requests_.size()
         + pending_relative_exits_.size() + anchored_relative_legs_.size()
-        + delayed_market_orders_.size()
-        + pending_margin_revivals_.size() + throttled_reopen_rearm_.size()
+        + delayed_market_orders_.size() + pending_margin_revivals_.size()
         + close_batch_callsites_.size()
         + (trade_scratch_run_ ? trade_scratch_run_->reserved_orders.size() : 0);
 }
@@ -15964,7 +15941,6 @@ void PineExecutionAdapter::cancel_all_except(std::uint64_t keep_incarnation) {
     pending_write(pending_bracket_legs_).clear();
     pending_write(pending_entries_).clear();
     delayed_market_orders_.clear();
-    throttled_reopen_rearm_.clear();
     pending_write(pending_same_bar_commands_).clear();
     pending_same_bar_close_qty_ = 0.0;
     whole_lot_qty_close_side_ = 0;
@@ -18007,78 +17983,6 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
                 || source.birth.bar() != view.cursor.point.interval_index - 1
                 || entry->second.is_long != (physical.signed_units > 0.0))
                 return NativePrecommitVerdict::Refuse;
-        }
-        // ab9714be pine_fills.cpp:7483-7537: priced (stop/limit) entries are
-        // throttled to one opening from flat per bar after an earlier entry
-        // fill. A same-direction pyramid while still in position is the
-        // exception and is admitted below by the not-flat check. Not gated on
-        // process_orders_on_close (the owner applies it at the POOC fill
-        // point too); COOF stays excluded.
-        const bool leftover_flat_stop = !config_.calc_on_every_history_tick && view.definition
-            && std::holds_alternative<native_order::Stop>(view.definition->request.trigger)
-            && !finite_positive(source.exit_levels.limit);
-        // Let an older stop touched on this bar consume the carry first.
-        if (source.family == PineOrderFamily::Entry
-            && view.account.would_open
-            && physical.signed_units == 0.0
-            && leftover_flat_stop
-            && policy_script_bar_valid_
-            && !config_.calc_on_order_fills
-            && modeled_input()) {
-            for (const auto& handle : live_handles_) {
-                if (handle == view.target) continue;
-                const auto found = placement_.find(handle.incarnation);
-                if (found == placement_.end()) continue;
-                const auto& prior = found->second;
-                if (!prior.opening || prior.family != PineOrderFamily::Entry
-                    || prior.is_long != source.is_long
-                    || !finite_positive(prior.exit_levels.stop)
-                    || finite_positive(prior.exit_levels.limit)
-                    // ab9714be pine_fills.cpp:3895-3899: stable_sort orders touched entry stops by created_seq (source_sequence)
-                    || prior.source_sequence >= source.source_sequence) {
-                    continue;
-                }
-                const auto created = static_cast<PositionSide>(
-                    prior.projection_position_side);
-                // Stops placed as same-side adds do not take the carry.
-                if (created != PositionSide::FLAT
-                    && (created == PositionSide::LONG) == prior.is_long) {
-                    continue;
-                }
-                // Same-bar siblings keep their opening or path phase.
-                if (prior.projection_created_bar == source.projection_created_bar) {
-                    continue;
-                }
-                const bool source_open_mkt = source.is_long
-                    ? policy_script_bar_.open >= source.exit_levels.stop
-                    : policy_script_bar_.open <= source.exit_levels.stop;
-                const bool prior_open_mkt = prior.is_long
-                    ? policy_script_bar_.open >= prior.exit_levels.stop
-                    : policy_script_bar_.open <= prior.exit_levels.stop;
-                if (source_open_mkt != prior_open_mkt) continue;
-                const bool prior_touched = prior.is_long
-                    ? policy_script_bar_.high >= prior.exit_levels.stop
-                    : policy_script_bar_.low <= prior.exit_levels.stop;
-                if (!prior_touched) continue;
-                if (!throttled_rearm_already_queued(throttled_reopen_rearm_, source))
-                    throttled_reopen_rearm_.push_back({source, view.definition->request.intent});
-                return NativePrecommitVerdict::Refuse;
-            }
-        }
-        if (source.family == PineOrderFamily::Entry
-            && view.account.would_open
-            && physical.signed_units == 0.0
-            && entry_openings_this_interval_ > 0
-            && view.cursor.point.interval_index == entry_openings_interval_index_
-            && leftover_flat_stop
-            && !config_.calc_on_order_fills
-            && modeled_input()) {
-            // The legacy throttle is OrderEligibility::Skip for the bar; the
-            // order keeps resting. A generic Refuse is terminal, so re-arm the
-            // original stop at the bar close (L9g).
-            if (!throttled_rearm_already_queued(throttled_reopen_rearm_, source))
-                throttled_reopen_rearm_.push_back({source, view.definition->request.intent});
-            return NativePrecommitVerdict::Refuse;
         }
         const bool opposite_entry = source.family == PineOrderFamily::Entry
             && physical.signed_units != 0.0
@@ -21496,7 +21400,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
     erase_retired_rows(context);
     if (trade_scratch_run_) {
         reclaim_exit_comments(trade_scratch_run_->exit_comments, placement_,
-            pending_relative_exits_, per_entry_exits_, id_bound_exits_, throttled_reopen_rearm_,
+            pending_relative_exits_, per_entry_exits_, id_bound_exits_,
             pending_same_bar_commands_, pending_bracket_legs_, pending_entries_, delayed_market_orders_,
             source_shadow_pending_, pending_coof_requests_, pending_margin_revivals_);
     }
@@ -21556,10 +21460,6 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
     // prior script bar, so a same-batch cap transfer remains available to its
     // designated sibling.
     source_batch_end();
-    if (context.coordinate.interval_index != entry_openings_interval_index_) {
-        entry_openings_interval_index_ = context.coordinate.interval_index;
-        entry_openings_this_interval_ = 0;
-    }
     if (context.script_bar_open_ms != last_broker_open_ms_) {
         last_broker_open_ms_ = context.script_bar_open_ms;
         ++broker_open_epoch_;
@@ -22179,45 +22079,6 @@ void PineExecutionAdapter::on_tick(
     // policy owns the financial threshold; the native request core still
     // owns request acceptance, settlement, receipts and any later matching.
     if (!position_has_margin_terms()) (void)submit_margin_call_slice(tick.close, context.decision);
-}
-
-void PineExecutionAdapter::rearm_throttled_reopens() {
-    auto queued = std::move(throttled_reopen_rearm_);
-    throttled_reopen_rearm_.clear();
-    const auto physical = detail::run_position(require_host());
-    for (auto& snapshot : queued) {
-        native_order::Request request;
-        request.intent = std::move(snapshot.intent);
-        request.label = snapshot.source_id;
-        request.comment = snapshot.comment;
-        request.trigger = native_order::Stop{snapshot.exit_levels.stop};
-        request.group = group_for(snapshot.oca_name, snapshot.oca_type);
-        const bool same_dir = physical.signed_units != 0.0
-            && ((physical.signed_units > 0.0) == snapshot.is_long);
-        const bool already_touched = policy_script_bar_valid_
-            && finite_positive(snapshot.exit_levels.stop)
-            && (snapshot.is_long
-                ? policy_script_bar_.high >= snapshot.exit_levels.stop
-                : policy_script_bar_.low <= snapshot.exit_levels.stop);
-        // The kernel already walked past the nearer stop. Keep the owner's
-        // fill price (the stop level) instead of the current path quote.
-        // ab9714be pine_fills.cpp:8008-8018: round_to_mintick_directional rounds touched stop execution price to tick
-        snapshot.forced_execution_price = (same_dir && already_touched)
-            ? (finite_positive(staged_.syminfo.mintick)
-                ? directional_tick(snapshot.exit_levels.stop, staged_.syminfo.mintick, snapshot.is_long)
-                : snapshot.exit_levels.stop)
-            : kNaN;
-        snapshot.projection_after_close = false;
-        snapshot.cancellation = {};
-        snapshot.market_admission = {};
-        const SourceId key = snapshot.source_id;
-        const auto accepted = submit_or_replace(
-            std::move(request), std::move(snapshot), true, key);
-        if (accepted && same_dir && already_touched) {
-            (void)require_host().execute_current(
-                {*accepted, NativeCurrentPriceRule::NearestTick});
-        }
-    }
 }
 
 void PineExecutionAdapter::fill_pooc_close_entries(
@@ -23491,9 +23352,6 @@ void PineExecutionAdapter::on_bar_close_policy(
                })))) {
         flush_pooc_marketable_exit_fills(bar, context);
     }
-    // Quiet: no flat stop entry was throttled.
-    if (!skip_quiet(QuietHook::ThrottledReopens, bound && throttled_reopen_rearm_.empty()))
-        rearm_throttled_reopens();
     // A tolerant stream can synthesize a pair-less script callback without a
     // separate open hook. Batch bars always pass through on_bar_open and keep
     // their completed arbitration observable after the run.
@@ -24210,12 +24068,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             && loss > 0.0 && loss + epsilon >= threshold;
     }
     last_applied_ordinal_ = event.ordinal;
-    if (placement_snapshot && placement_snapshot->family == PineOrderFamily::Entry
-        && std::abs(event.opened_units) > 0.0) {
-        entry_openings_this_interval_ += 1;
-        if (!throttled_reopen_rearm_.empty())
-            rearm_throttled_reopens();
-    }
     const auto prior_position_cycle = event.cycle_before;
     const double live_position = detail::run_position(require_host()).signed_units;
     const bool new_cycle = event.cycle_after != 0 && event.cycle_after != prior_position_cycle;
@@ -27980,7 +27832,6 @@ void PineExecutionAdapter::retire_origin_prefixes() {
     for (const auto& order : delayed_market_orders_) {
         snapshot_names(order.snapshot); request_names(order.request);
     }
-    for (const auto& row : throttled_reopen_rearm_) snapshot_names(row);
     for (const auto& command : pending_same_bar_commands_) {
         snapshot_names(command.snapshot); request_names(command.request);
     }
@@ -28033,8 +27884,7 @@ PineExecutionAdapter::retirement_population() const {
     RetirementPopulation result;
     result.live = live_handles_.size();
     result.pending = pending_bracket_legs_.size() + pending_entries_.size()
-        + delayed_market_orders_.size()
-        + throttled_reopen_rearm_.size() + pending_same_bar_commands_.size()
+        + delayed_market_orders_.size() + pending_same_bar_commands_.size()
         + source_shadow_pending_.size() + pending_coof_requests_.size()
         + pending_margin_revivals_.size() + anchored_relative_legs_.size();
     const auto owners = [&](const native_order::Request& request) {
@@ -29341,7 +29191,6 @@ bool PineExecutionAdapter::capture_retirement_inputs(RetirementInputs& inputs) c
     for (const auto& leg : pending_bracket_legs_) { snapshot(leg.snapshot); request(leg.request); }
     for (const auto& entry : pending_entries_) { snapshot(entry.snapshot); request(entry.request); }
     for (const auto& order : delayed_market_orders_) { snapshot(order.snapshot); request(order.request); }
-    for (const auto& value : throttled_reopen_rearm_) snapshot(value);
     for (const auto& command : pending_same_bar_commands_) { snapshot(command.snapshot); request(command.request); }
     for (const auto& shadow : source_shadow_pending_) snapshot(shadow.snapshot);
     for (const auto& pending : pending_coof_requests_) { snapshot(pending.snapshot); request(pending.request); }
