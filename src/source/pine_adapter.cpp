@@ -9983,15 +9983,17 @@ void PineExecutionAdapter::submit_entry_with_policy(
         pending_write(pending_entries_).push_back({std::move(request), std::move(snapshot), id});
         return;
     }
-    if (coof_market_next_open || coof_priced_next_open) {
-        request.destination = native_order::PathPoint{
-            std::int64_t{coof_context_.coordinate.interval_index} + 1, 0, 0};
+    const bool next_open = coof_market_next_open || coof_priced_next_open;
+    if (next_open || (defer_coof_tail() && !coof_market_at_second_extreme)) {
+        // This order is sent when the next bar opens. The older order of its
+        // id ends at the call, so it can't fill on the rest of this bar.
+        end_live_order(id, &next);
+        end_queued_order(id, &next);
+        if (next_open)
+            request.destination = native_order::PathPoint{
+                std::int64_t{coof_context_.coordinate.interval_index} + 1, 0, 0};
         pending_write(pending_coof_requests_).push_back(
-            {std::move(request), std::move(snapshot), id, true, 0, true});
-        return;
-    }
-    if (defer_coof_tail() && !coof_market_at_second_extreme) {
-        pending_write(pending_coof_requests_).push_back({std::move(request), std::move(snapshot), id, true, 0});
+            {std::move(request), std::move(snapshot), id, true, 0, next_open});
         return;
     }
     end_queued_order(id, &next);
