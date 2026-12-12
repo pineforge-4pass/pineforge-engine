@@ -60,7 +60,8 @@ const Row rows[] = {
      {{0, Call::BuyL}, {1, Call::FirstStop}, {2, Call::CloseL}, {3, Call::FirstStop}, {4, Call::BuyL}}, "", 1},
     {"a stop from flat, then a position", {{1, Call::FirstStop}, {4, Call::BuyL}}, "", 1},
     // Derived from the rows above, not measured: the setting comes after the
-    // stop was placed. The stop keeps the units of its call.
+    // stop was placed. The stop keeps the units of its call. A Pine script
+    // can't change the setting during a run, so TradingView can't show this.
     {"a stop before the setting", {{1, Call::FirstStop}, {2, Call::Setting}},
      "First closes 0 opens 2 at 97; ", -2},
     {"a stop on a position before the setting",

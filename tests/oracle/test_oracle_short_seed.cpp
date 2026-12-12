@@ -781,9 +781,9 @@ void run_gate_control(GateControl control) {
     // of Short opens a lot of its own, and the Short entry closes it.
     // Calculation on fills. Expectation corrected: 2 -> 3 orders, no lot ->
     // a lot. Recorded on TradingView on 2026-12-13 with this setting and
-    // the same four calls at a bar's close: the trade list equals the one
-    // without the setting. Here the calls come at the fill of the held
-    // short, inside the bar; that part is derived, not measured.
+    // the same four calls, at a bar's close and, as here, at the fill of
+    // the held short inside the bar: the close of Short opens a lot of its
+    // own both times.
     const bool artifact_expected =
         control != GateControl::AnyCloseRule
         && control != GateControl::ExtraObject
