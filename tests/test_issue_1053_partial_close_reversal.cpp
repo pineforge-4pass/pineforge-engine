@@ -370,27 +370,36 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     const std::string first = tag + (pair ? "-A" : "-base");
     const std::string second = tag + (pair ? "-B" : "-extra");
     const std::string turn = tag + (pair ? "-S" : "-turn");
-    const double lot_qty = pair ? 2.0 : 1.0;
+    const double opened_qty = c.shape == Shape::PercentOfEquitySizing ? 4.0 : (pair ? 2.0 : 1.0);
+    const double lot_qty = c.shape == Shape::SingleLotExplicitQtyWithAdd ? 1.0 : opened_qty;
     switch (c.shape) {
     case Shape::CloseAndReverse:
     case Shape::MagnifierCloseAndReverse:
+    case Shape::MagnifierCoofCloseAndReverse:
+    case Shape::CloseEntriesRuleAny:
+    case Shape::SingleLotExplicitQtyWithAdd:
     case Shape::NextOpenKeepBracket:
     case Shape::CloseAllCancelledBeforePartialClose:
     case Shape::ExplicitQtyPartialClose:
     case Shape::LimitOppositeAfterPartialClose:
+    case Shape::RestedLimitTurn:
+    case Shape::PercentOfEquitySizing:
     case Shape::PoeDefaultExplicitFixedEntry:
     case Shape::PoocAndCoof:
     case Shape::NextOpenCancelGoneExit:
+    case Shape::NextOpenCancelBeforeClose:
+    case Shape::NextOpenCancelUnplacedId:
     case Shape::SecondLotByOrder:
+    case Shape::SecondLotByOrderDefaultQty:
+    case Shape::SecondLotByOrderDefaultQtyAlt:
+    case Shape::PoocCancelFlagPyr2:
     case Shape::PoocCancelAfterTurn:
         return {
             {first, "__close__" + first, c.lot_is_long, lot_qty},
             {second, turn, c.lot_is_long, lot_qty},
-            {turn, "__close__", !c.lot_is_long, lot_qty},
+            {turn, "__close__", !c.lot_is_long, opened_qty},
         };
     case Shape::OppositeOnly:
-    case Shape::SecondLotByOrderDefaultQty:
-    case Shape::SecondLotByOrderDefaultQtyAlt:
         return {
             {first, turn, c.lot_is_long, lot_qty},
             {second, turn, c.lot_is_long, lot_qty},
@@ -421,13 +430,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
             {second, turn, c.lot_is_long, lot_qty},
             {turn, "__close__", !c.lot_is_long, 2.0 * lot_qty},
         };
-    case Shape::CloseEntriesRuleAny:
-    case Shape::MagnifierCoofCloseAndReverse:
     case Shape::PoocAndCoofRecalc:
-    case Shape::NextOpenCancelBeforeClose:
-    case Shape::NextOpenCancelUnplacedId:
-    case Shape::PoocCancelFlagPyr2:
-    case Shape::RestedLimitTurn:
         return {
             {first, "__close__" + first, c.lot_is_long, lot_qty},
             {second, turn, c.lot_is_long, lot_qty},
@@ -443,31 +446,21 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     case Shape::ReopenWithPendingRelativeExit:
         return {
             {first, "__close__" + first, c.lot_is_long, lot_qty},
-            {tag + "-reopen", turn, c.lot_is_long, lot_qty},
-        };
-    case Shape::PercentOfEquitySizing:
-        return {
-            {first, "__close__" + first, c.lot_is_long, 4.0},
-            {second, turn, c.lot_is_long, 4.0},
+            {turn, tag + "-reopen", !c.lot_is_long, lot_qty},
+            {turn, tag + "-px", !c.lot_is_long, lot_qty},
         };
     case Shape::SubLotQtyPartialClose:
         return {
             {first, "__close__" + first, c.lot_is_long, 1.0},
             {first, turn, c.lot_is_long, 1.0},
-            {second, turn, c.lot_is_long, 1.0},
-            {second, "__close__", c.lot_is_long, 1.0},
+            {second, turn, c.lot_is_long, lot_qty},
+            {turn, "__close__", !c.lot_is_long, opened_qty},
         };
     case Shape::PercentPartialClose:
         return {
             {first, "__close__" + first, c.lot_is_long, 1.0},
             {first, turn, c.lot_is_long, 1.0},
-            {turn, "__close__", !c.lot_is_long, 1.0},
-        };
-    case Shape::SingleLotExplicitQtyWithAdd:
-        return {
-            {first, "__close__" + first, c.lot_is_long, 1.0},
-            {second, turn, c.lot_is_long, 1.0},
-            {turn, "__close__", !c.lot_is_long, 1.0},
+            {turn, "__close__", !c.lot_is_long, opened_qty},
         };
     case Shape::CashSizedUnequalLots:
         return {
@@ -647,17 +640,26 @@ int main() {
         // The turn closes extra and opens 1 short for the final close.
         {"sc-magnifier", "next-open-close-then-reverse-with-magnifier-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::MagnifierCloseAndReverse, true, -1.0},
-        // scope pin: not read by TradingView; kept as today
-        {"nr-any", "close-entries-rule-any-not-read-keeps-main",
-         Schedule::NextOpenStaggered, Shape::CloseEntriesRuleAny, true, 0.0},
-        {"nr-subqty", "partial-close-by-qty-not-read-keeps-main",
-         Schedule::NextOpenSameBarPair, Shape::SubLotQtyPartialClose, true, 1.0},
-        {"nr-pct", "partial-close-by-percent-not-read-keeps-main",
-         Schedule::NextOpenSameBarPair, Shape::PercentPartialClose, true, -1.0},
-        {"nr-single-qty", "single-lot-explicit-qty-close-with-add-not-read-keeps-main",
-         Schedule::NextOpenSameBarPairCoof, Shape::SingleLotExplicitQtyWithAdd, true, -1.0},
-        {"nr-mag-coof", "magnifier-coof-not-read-keeps-main",
-         Schedule::NextOpenSameBarPairCoof, Shape::MagnifierCoofCloseAndReverse, true, 0.0},
+        // Derived, not measured: closing the named lot leaves one of two longs, so selling two opens one short.
+        // The same calls with other sizes were measured on TradingView (2026-12-12).
+        {"nr-any", "any-closes-base-then-reverses-extra",
+         Schedule::NextOpenStaggered, Shape::CloseEntriesRuleAny, true, -1.0},
+        // Derived, not measured: closing one of four leaves one in A and two in B, so selling five opens two short.
+        // The sizing rule was measured on TradingView (2026-12-12).
+        {"nr-subqty", "partial-close-by-qty-then-reverse-both-lots",
+         Schedule::NextOpenSameBarPair, Shape::SubLotQtyPartialClose, true, -2.0},
+        // Measured on TradingView (2026-12-12): the close takes half of two.
+        // The sell of three takes the other one and opens two short.
+        {"nr-pct", "half-close-then-sell-three-to-open-two-short",
+         Schedule::NextOpenSameBarPair, Shape::PercentPartialClose, true, -2.0},
+        // Derived, not measured: adding one in B and closing A leaves 1 + 1 - 1 = 1 long.
+        // The sell of three closes B and opens two short.
+        {"nr-single-qty", "add-before-explicit-close-then-reverse-the-add",
+         Schedule::NextOpenSameBarPairCoof, Shape::SingleLotExplicitQtyWithAdd, true, -2.0},
+        // Derived, not measured: closing A takes two of four units out of the projection.
+        // The sell of four closes B's two and opens two short.
+        {"nr-mag-coof", "magnifier-coof-close-first-lot-then-reverse-second",
+         Schedule::NextOpenSameBarPairCoof, Shape::MagnifierCoofCloseAndReverse, true, -2.0},
         // TradingView reading (#1155, 2026-12-08): the explicit-qty turn closes the order lot and
         // opens its own unit, as the default quantity does
         {"nr-order-lot", "second-lot-by-order-follows-tradingview",
@@ -700,28 +702,36 @@ int main() {
         // Derived, not measured: base + close + turn minus reopen = -1 + 1 + 2 - 1.
         {"nr-close-all-m", "close-all-reopen-short-to-long-not-read-keeps-main",
          Schedule::NextOpenStaggered, Shape::CloseAllReopen, false, 1.0},
-        {"nr-poe", "percent-of-equity-not-read-keeps-main",
-         Schedule::NextOpenStaggered, Shape::PercentOfEquitySizing, true, 0.0},
-        {"nr-poe-m", "percent-of-equity-short-to-long-not-read-keeps-main",
-         Schedule::NextOpenStaggered, Shape::PercentOfEquitySizing, false, 0.0},
-        {"nr-rested-limit", "rested-limit-turn-not-read-keeps-main",
-         Schedule::NextOpenStaggered, Shape::RestedLimitTurn, true, 0.0},
-        {"nr-rested-limit-m", "rested-limit-turn-short-to-long-not-read-keeps-main",
-         Schedule::NextOpenStaggered, Shape::RestedLimitTurn, false, 0.0},
-        // Default-qty twin of nr-order-lot: matches prior engine and TradingView (2026-12-02; +1/-1).
-        {"a1-order-default", "second-lot-by-order-default-qty-keeps-main",
+        // Derived, not measured: nine percent of equity gives each entry a size of four whole units.
+        // Closing four of eight leaves four, so the turn trades eight and opens four.
+        {"nr-poe", "percent-of-equity-close-four-then-reverse-to-short",
+         Schedule::NextOpenStaggered, Shape::PercentOfEquitySizing, true, -4.0},
+        {"nr-poe-m", "percent-of-equity-close-four-then-reverse-to-long",
+         Schedule::NextOpenStaggered, Shape::PercentOfEquitySizing, false, 4.0},
+        // Derived, not measured: the close leaves one of two units in the projection.
+        // The limit keeps its size of two while it waits, then closes one and opens one.
+        {"nr-rested-limit", "resting-limit-closes-extra-and-opens-short",
+         Schedule::NextOpenStaggered, Shape::RestedLimitTurn, true, -1.0},
+        {"nr-rested-limit-m", "resting-limit-closes-extra-and-opens-long",
+         Schedule::NextOpenStaggered, Shape::RestedLimitTurn, false, 1.0},
+        // Derived, not measured: the base's own close fills first, leaving one for the turn of two.
+        // The one-unit position measured on TradingView (2026-12-02) stays the same.
+        {"a1-order-default", "default-turn-closes-order-lot-and-opens-short",
          Schedule::PoocStaggered, Shape::SecondLotByOrderDefaultQty, true, -1.0},
-        {"a1-order-default-m", "second-lot-by-order-default-qty-short-to-long-keeps-main",
+        {"a1-order-default-m", "default-turn-closes-order-lot-and-opens-long",
          Schedule::PoocStaggered, Shape::SecondLotByOrderDefaultQty, false, 1.0},
-        {"a1-order-default-alt", "second-lot-by-order-default-qty-alt-feed-keeps-main",
+        // Derived, not measured: the base's own close fills first, leaving one for the turn of two.
+        // The one-unit position measured on TradingView (2026-12-02) stays the same on falling prices.
+        {"a1-order-default-alt", "falling-feed-default-turn-closes-order-lot-and-opens-short",
          Schedule::PoocStaggered, Shape::SecondLotByOrderDefaultQtyAlt, true, -1.0},
-        {"a1-order-default-alt-m", "second-lot-by-order-default-qty-alt-feed-short-to-long-keeps-main",
+        {"a1-order-default-alt-m", "falling-feed-default-turn-closes-order-lot-and-opens-long",
          Schedule::PoocStaggered, Shape::SecondLotByOrderDefaultQtyAlt, false, 1.0},
-        // scope pin: not read by TradingView; kept as today
-        {"nr-pooc-cancel-pyr2", "pooc-cancel-flag-pyr2-not-read-keeps-main",
-         Schedule::PoocStaggered, Shape::PoocCancelFlagPyr2, true, 0.0},
-        {"nr-pooc-cancel-pyr2-m", "pooc-cancel-flag-pyr2-short-to-long-not-read-keeps-main",
-         Schedule::PoocStaggered, Shape::PoocCancelFlagPyr2, false, 0.0},
+        // Derived, not measured: after the bracket is cancelled, the close takes one of two units,
+        // so the turn trades two and opens one. The rule was measured on TradingView (2026-12-12).
+        {"nr-pooc-cancel-pyr2", "pooc-cancel-before-close-then-reverse-to-short",
+         Schedule::PoocStaggered, Shape::PoocCancelFlagPyr2, true, -1.0},
+        {"nr-pooc-cancel-pyr2-m", "pooc-cancel-before-close-then-reverse-to-long",
+         Schedule::PoocStaggered, Shape::PoocCancelFlagPyr2, false, 1.0},
         // Derived, not measured as one case, from two TradingView readings (2026-12-12, 2026-12-13):
         // a cancel sent after the turn leaves the turn's size, and a close is withdrawn only by a
         // cancel of its own id or by cancel_all. The close takes base, then the turn trades two.
@@ -729,15 +739,18 @@ int main() {
          Schedule::PoocStaggered, Shape::PoocCancelAfterTurn, true, -1.0},
         {"nr-pooc-cancel-after-turn-m", "pooc-cancel-after-turn-short-to-long-keeps-the-close",
          Schedule::PoocStaggered, Shape::PoocCancelAfterTurn, false, 1.0},
-        {"nr-cancel-before-close", "next-open-cancel-before-close-not-read-keeps-main",
-         Schedule::NextOpenStaggered, Shape::NextOpenCancelBeforeClose, true, 0.0},
-        {"nr-cancel-before-close-m", "next-open-cancel-before-close-short-to-long-not-read-keeps-main",
-         Schedule::NextOpenStaggered, Shape::NextOpenCancelBeforeClose, false, 0.0},
-        // scope pin: not read; a cancel that matches no exit cancelled with this bar's close must not change the result
-        {"nr-cancel-unplaced-id", "next-open-cancel-unplaced-id-does-not-carry",
-         Schedule::NextOpenStaggered, Shape::NextOpenCancelUnplacedId, true, 0.0},
-        {"nr-cancel-unplaced-id-m", "next-open-cancel-unplaced-id-short-to-long-does-not-carry",
-         Schedule::NextOpenStaggered, Shape::NextOpenCancelUnplacedId, false, 0.0},
+        // Derived, not measured: cancelling first leaves the close to take one of two units,
+        // so the turn trades two and opens one. The rule was measured on TradingView (2026-12-12).
+        {"nr-cancel-before-close", "next-open-cancel-before-close-then-reverse-to-short",
+         Schedule::NextOpenStaggered, Shape::NextOpenCancelBeforeClose, true, -1.0},
+        {"nr-cancel-before-close-m", "next-open-cancel-before-close-then-reverse-to-long",
+         Schedule::NextOpenStaggered, Shape::NextOpenCancelBeforeClose, false, 1.0},
+        // Derived, not measured: a cancel that finds no order changes nothing.
+        // The close leaves one of two units, so the turn trades two and opens one.
+        {"nr-cancel-unplaced-id", "cancel-unused-id-keeps-close-then-reverse-to-short",
+         Schedule::NextOpenStaggered, Shape::NextOpenCancelUnplacedId, true, -1.0},
+        {"nr-cancel-unplaced-id-m", "cancel-unused-id-keeps-close-then-reverse-to-long",
+         Schedule::NextOpenStaggered, Shape::NextOpenCancelUnplacedId, false, 1.0},
         // scope pin: not read; a cancel that matches no exit cancelled with this bar's close must not change the result
         {"nr-cancel-gone-exit", "next-open-cancel-gone-exit-does-not-carry",
          Schedule::NextOpenStaggered, Shape::NextOpenCancelGoneExit, true, -1.0},
@@ -748,8 +761,9 @@ int main() {
          Schedule::NextOpenStaggered, Shape::PoeDefaultExplicitFixedEntry, true, -1.0},
         {"sc-poe-default-fixed-entry-m", "poe-default-explicit-fixed-entry-short-to-long-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::PoeDefaultExplicitFixedEntry, false, 1.0},
-        // SCOPE (not read on TradingView): one held lot, a same-bar same-side reopen and a relative exit waiting on the turn keep the current result (tracked in #1200)
-        {"nr-reopen-rel-exit", "pooc-reopen-pending-relative-exit-not-read-keeps-main",
+        // Derived, not measured: after the base closes, the buy fills before the reopen and opens two long.
+        // The reopen sells one and the relative exit takes the last one at the next open.
+        {"nr-reopen-rel-exit", "pooc-reopen-and-relative-exit-each-close-one-long",
          Schedule::PoocStaggered, Shape::ReopenWithPendingRelativeExit, false, 0.0},
     };
     int status = 0;
