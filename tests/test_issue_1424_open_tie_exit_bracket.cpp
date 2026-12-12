@@ -150,9 +150,9 @@ int main() {
         {"6 limit at open", Entry::Market, true, 100, 96, 102, 2, "limit", 100},
         // Buy at 102. Only the stop is reached at 100; the sale slips to 98.
         {"7 stop at open", Entry::Market, true, 104, 100, 102, 2, "stop", 98},
-        // The limit entry buys at 100. The callback's stop at 102 is already through:
-        // the existing gap rule books its opening waypoint, 100, rather than 102.
-        {"8 through stop", Entry::Limit, true, 106, 102, 100, 2, "stop", 100},
+        // Derived, not measured: the limit entry buys at 100. The callback's stop at 102 is
+        // already passed there, so it sells at the market price, 100, less the slippage.
+        {"8 through stop", Entry::Limit, true, 106, 102, 100, 2, "stop", 98},
         // Buy at 102. The sell limit 98 receives the better opening print, 100.
         {"9 through limit", Entry::Market, true, 98, 96, 102, 2, "limit", 100},
     };
