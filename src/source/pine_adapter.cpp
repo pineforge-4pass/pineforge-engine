@@ -20747,17 +20747,26 @@ PineExecutionAdapter::SourceMarginMoney PineExecutionAdapter::source_margin_mone
     return money;
 }
 
-// The adapter supplies a mark and a conversion scale. The kernel owns
-// the quantity calculation and the price test for the remaining book.
+namespace {
+order_action::MaintenanceTerms margin_terms(
+        const PineStrategyConfig& config, const PineExecutionAdapter::SourceMarginMoney& money) {
+    const double rates[] = {config.margin_long, config.margin_short};
+    return {rates[money.short_book] / 100.0, 4.0};
+}
+} // namespace
+
+// The snapshot's scale already contains the maintenance fraction.
+// Separate it from the contract conversion before asking the kernel.
 double PineExecutionAdapter::source_margin_units(
         const SourceMarginMoney& money, bool, bool gated, double print) const {
     if (!money.valid) return 0.0;
-    const order_action::MaintenanceTerms terms{1.0, 4.0};
-    const double units = terms.slice(money.held, money.mark, money.scale, 1.0,
+    const auto terms = margin_terms(config_, money);
+    const double contract = money.scale / terms.rate;
+    const double units = terms.slice(money.held, money.mark, contract, 1.0,
                                      money.equity, staged_.quantity_grid);
     const double price = finite_positive(print) ? print : kernel_margin_fill_price(money.mark, money.short_book);
-    return !gated || order_action::price_fits(money.equity, (money.held - units) * money.scale,
-                                              1.0, price) ? units : 0.0;
+    return !gated || terms.fits(money.equity, money.held - units, contract, 1.0,
+                                price, staged_.quantity_grid) ? units : 0.0;
 }
 
 // Compatibility read for callers supplying a historical money snapshot.
@@ -20794,9 +20803,9 @@ double PineExecutionAdapter::lagged_margin_follow_up_units(
     }
     if (!(last_short > 0.0) || !std::isfinite(last_short)) return 0.0;
     const double grid = *staged_.quantity_grid;
-    const double minimum = std::floor(source_money_round_unit_capped(last_short) / money.unit_margin / grid)
-        * grid;
-    double units = std::floor(4.0 * minimum / grid + 1e-6) * grid;
+    const double restore = order_action::money_round(source_money_round_unit_capped(last_short)
+                                                     / money.unit_margin);
+    double units = 4.0 * std::floor(restore / grid) * grid;
     units = std::min(units, money.held - called);
     if (!(units > internal::kQtyEpsilon) || !std::isfinite(units)) return 0.0;
     return units;
@@ -21254,7 +21263,8 @@ double PineExecutionAdapter::slipped_long_margin_units(double quote) const {
     // Only the one-unit call is pinned for a long: a shortfall whose
     // lot-floored quotient is a lot or more (four times it called) stays
     // with the engine's existing checkpoints.
-    if (std::floor(source_money_round_unit_capped(deficit) / quote / step) > 0.0 || !(deficit / quote < 1.0))
+    const double restore = order_action::money_round(source_money_round_unit_capped(deficit) / quote);
+    if (std::floor(restore / step) > 0.0 || !(restore < 1.0))
         return 0.0;
     return std::min(1.0, held);
 }
@@ -22593,7 +22603,9 @@ bool PineExecutionAdapter::close_point_margin_call_at_open(
         const auto found = placement_.find(handle.incarnation);
         if (found == placement_.end()) continue;
         const double left = money.held - found->second.requested_qty;
-        const bool taken = order_action::price_fits(money.equity, left * money.scale, 1.0, fill);
+        const auto terms = margin_terms(config_, money);
+        const bool taken = terms.fits(money.equity, left, money.scale / terms.rate, 1.0,
+                                      fill, staged_.quantity_grid);
         if (!taken) {
             withdraw(handle);
             continue;
