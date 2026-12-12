@@ -1798,12 +1798,12 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     };
     bool complete = false;
     if (interval) {
-        // A calendar-only input supplies its own natural close. It completes
-        // the requested period only if that close reaches the requested
-        // interval's end of trading, including on a bucket's first input.
-        // With a served daily feed, the next input's stamp also says which
-        // input was the period's last: an early-closing day ends the period
-        // on its own last bar, before the nominal close.
+        // A calendar-only input supplies its own natural close, including
+        // on a bucket's first input. A served interval can also run out of
+        // inputs before that close: the next input opens a later period.
+        // Both identify the last served bar. Neither says whether the
+        // schedule permits confirmation there; the same rule below applies
+        // to explicit intervals and to groups of native stamps.
         complete = input_close_ms >= interval->last_traded_close_ms
             || (native_periods && has_later_input && !in_interval(*next_input_ms));
     } else if (native_periods && has_later_input) {
@@ -1814,15 +1814,6 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         // 12:00 CT pause or split it from the 17:00 reopen, where TradingView
         // keeps one daily bar (lab tv esd pin, 2026-09-05).
         complete = s.agg->period_changes(input_bar.timestamp, *next_input_ms);
-        if (complete && s.agg->requires_native_period_close(s.confirmation)) {
-            // Stamps tell us which input was last. A missing session does not
-            // shorten the scheduled period of an instrument that trades OTC.
-            NativeDayPartitionScope scheduled(nullptr);
-            const auto close = calling_close_ms ? *calling_close_ms : s.confirmation.daily_input
-                ? session_period_close_ms(input_bar.timestamp, atz, asess, CalendarPeriod::DAY)
-                : calendar_sum(input_bar.timestamp, input_seconds * 1000);
-            complete = close >= nominal_close();
-        }
         if (complete && !calling_close_ms && s.confirmation.confirm
             && cal_period == CalendarPeriod::DAY) {
             // A confirmed day of a night-first two-leg session ends on the bar
@@ -1959,6 +1950,15 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     // not the period's last; its own period key decides, the same key the
     // boundary branch above splits on.
     if (complete && has_later_input) {
+        if (native_periods && s.agg->requires_native_period_close(s.confirmation)) {
+            // Read the schedule without the chart's or the request's served days.
+            NativeDayPartitionScope scheduled(nullptr);
+            internal::TradingCalendarScope scheduled_dates(nullptr, nullptr, atz, asess);
+            const auto close = calling_close_ms ? *calling_close_ms : s.confirmation.daily_input
+                ? session_period_close_ms(input_bar.timestamp, atz, asess, CalendarPeriod::DAY)
+                : calendar_sum(input_bar.timestamp, input_seconds * 1000);
+            complete = close >= nominal_close();
+        }
         const bool next_in_later_period = interval ? *next_input_ms >= interval->last_traded_close_ms
             : s.agg != nullptr
             ? s.agg->period_changes(input_bar.timestamp, *next_input_ms)
