@@ -8837,7 +8837,7 @@ order_action::PositionProjection PineExecutionAdapter::projection_after_replacem
     if (!old_amount) return projection_;
 
     auto projected = projection_;
-    if (prior->family == row.family) {
+    if (corrects_replaced_order(*prior, row)) {
         // Only the same function corrects its earlier market call.
         if (const auto next = working_movement(row, request, held))
             projected.replace(*old_amount, *next);

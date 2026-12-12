@@ -474,6 +474,13 @@ struct PlacementSnapshot {
     PineCancellationReceipt cancellation{};
 };
 
+// A call corrects the order it replaces under the same key only when both
+// come from the same function; any other call is a new order in full.
+inline bool corrects_replaced_order(const PlacementSnapshot& prior,
+                                    const PlacementSnapshot& row) noexcept {
+    return prior.family == row.family;
+}
+
 class PlacementTable;
 
 namespace detail {
