@@ -1134,6 +1134,7 @@ list(APPEND TEST_SOURCES test_int29_rule_compositions)
 # all-in reversal entry belongs to that reversal
 # (tests/fixtures/reversal_close_all), on TradingView's tapes.
 list(APPEND TEST_SOURCES test_reversal_close_all_tapes)
+list(APPEND TEST_SOURCES test_close_after_turn_projected)
 # Lane W5B-ENG-MARGIN-RESIDUAL: the margin-family residuals at Pine v6's
 # defaults (tests/fixtures/margin_residual), on TradingView's tapes.
 list(APPEND TEST_SOURCES test_margin_residual_tapes)
