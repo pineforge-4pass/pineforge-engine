@@ -14088,18 +14088,10 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                         continue;
                     }
                     const auto suffix = "\x1f" + std::to_string(share.owner.incarnation);
-                    native_order::Owner owner = native_order::Independent{};
-                    if (share.pending) {
-                        // Arm at the add's own print, but settle against the FIFO book.
-                        owner = native_order::WaitForApplied{share.owner,
-                            native_order::NativeArmVisibility::PendingUntilArmed,
-                            native_order::NativeArmFirstMatch::AtArmPrint,
-                            native_order::NativeArmScope::Book};
-                    }
-                    submit_one(std::move(owner), true,
+                    submit_one(native_order::Independent{}, true,
                         dynamic_key_prefix + std::to_string(static_cast<int>(family)) + suffix,
                         group_for(dynamic_group_name + suffix, 1, static_cast<std::int64_t>(family), true),
-                        false, share.owner, share.units);
+                        share.pending, share.owner, share.units);
                 }
                 return;
             }
@@ -15151,6 +15143,7 @@ void PineExecutionAdapter::materialize_pending_bracket_legs(
             || (point->decision.coordinate.provenance == NativePriceProvenance::Calculation
                 && std::isfinite(parent->forced_execution_price)));
     std::vector<PendingBracketLeg> ready;
+    std::vector<std::pair<std::uint64_t, std::size_t>> call_order;
     for (auto it = pending_bracket_legs_.begin(); it != pending_bracket_legs_.end();) {
         auto& leg = it->snapshot;
         const bool named_parent = parent && leg.from_entry == parent->source_id;
@@ -15167,6 +15160,7 @@ void PineExecutionAdapter::materialize_pending_bracket_legs(
                    || (leg.bracket_origin.incarnation == 0 && matches_parent)));
         if (reissued_at_close || selected) {
             pending_write(leg).bracket_origin = event.handle();
+            call_order.emplace_back(leg.command_ordinal, ready.size());
             ready.push_back(std::move(*it));
             it = pending_write(pending_bracket_legs_).erase(it);
         } else {
@@ -15175,6 +15169,12 @@ void PineExecutionAdapter::materialize_pending_bracket_legs(
             ++it;
         }
     }
+    // These legs start working at the fill. A reissue can replace a queued
+    // leg in place, so number requests by call, keeping siblings in queue
+    // order and leaving the reservation walk in its original order.
+    std::sort(call_order.begin(), call_order.end());
+    for (const auto& rank : call_order)
+        ready[rank.second].request.call_ordinal = ++command_ordinal_;
     for (auto& leg : ready) {
         // Keep the pending reservation until the whole queue has its turn.
         leg.snapshot.reservation_deferred_to_pending_entry |= leg.snapshot.from_entry.empty();
