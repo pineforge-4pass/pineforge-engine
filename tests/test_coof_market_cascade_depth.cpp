@@ -27,9 +27,12 @@ private:
     int placed_ = 0;
 
     void on_source_bar(const Bar&) override {
+        // As the owned script recorded on TradingView on 2026-12-06, this
+        // sends on any calculation once the last order has filled, the
+        // bar's closing calculation included.
         if (placed_ == 0) {
             if (bar_index_ != 0) return;
-        } else if (!current_partial_bar() || placed_ >= limit_) {
+        } else if (fill_bars.size() != static_cast<std::size_t>(placed_) || placed_ >= limit_) {
             return;
         }
         const double no_price = std::numeric_limits<double>::quiet_NaN();
@@ -81,10 +84,14 @@ void check_cascade(const char* name, int limit, int first_bar, int second_bar,
 }  // namespace
 
 int main() {
+    // derived from the rule, not measured; the old value cites no TradingView reading
+    // Four stretches still fit four fills, even on a flat bar.
     check_cascade("three entries", 3, 3, 0);
     check_cascade("five entries", 5, 4, 1);
-    // measured on TradingView with owned scripts (2026-12-04)
+    // Measured on TradingView with an owned script (2026-12-06) of seven
+    // entries: four fill on the bar, the others on the next one.
     check_cascade("C6: six entries", 6, 4, 2, flat_first_fill_bar, true);
+    // derived from the rule, not measured; the old value cites no TradingView reading
     check_cascade("eight entries", 8, 4, 4);
     check_cascade("one entry", 1, 1, 0);
 

@@ -884,9 +884,11 @@ void test_pooc_same_tick_requires_close_cursor_or_immediately() {
     immediate.run(bars, 2);
     CHECK(immediate.last_error().empty());
     CHECK(immediate.trade_count() == 2);
+    // Recorded on TradingView with owned scripts: the second entry fills on
+    // the way to the first extreme. Both closes sent there fill at its price.
     if (immediate.trade_count() == 2) {
-        CHECK(near(immediate.get_trade(0).exit_price, 100.0));
-        CHECK(near(immediate.get_trade(1).exit_price, 100.0));
+        CHECK(near(immediate.get_trade(0).exit_price, 105.0));
+        CHECK(near(immediate.get_trade(1).exit_price, 105.0));
     }
 }
 
@@ -935,12 +937,10 @@ void test_tokenized_close_respects_coof_cursor_timing() {
     }
 }
 
-// A stop entry fills on L->H and its recalc creates both a market add and a
-// stop exit for the first lot. The add fills at H; the exit then reaches its
-// exact stop on H->C. Its fill-recalc cursor is therefore both active and at
-// bar close while the added lot remains open. That broker point is already
-// consumed, so an ordinary six-argument close must bypass the same-bar
-// callsite queue.
+// The stop entry fills on L->H. At H the script sends a market add and
+// a stop for the first lot. Both fill on H->C, the add at H and the stop
+// at C. Only the ordinary closing calculation sees those fills, so the
+// branch that would send a tokenized close from a fill at C never runs.
 class PoocCloseAtCRecalcProbe final : public CoofBase {
 public:
     PoocCloseAtCRecalcProbe() {
@@ -1001,11 +1001,16 @@ void test_tokenized_close_bypasses_consumed_coof_c_cursor() {
     p.run(bars, 2);
 
     CHECK(p.last_error().empty());
-    CHECK(p.close_at_c_recalc_calls == 1);
-    CHECK(p.queued_callsite_count == 0);
-    CHECK(p.deferred_close_count == 1);
-    CHECK(p.deferred_close_born_at_c);
-    CHECK(near(p.ledger_after_close, 1.0));
+    // Derived from the rule, not measured; the old values had no TradingView reading.
+    // As recorded on TradingView with owned scripts, the final stretch
+    // starts no fill calculation, leaving the branch's observations unset.
+    CHECK(p.trade_count() == 1);
+    CHECK(p.open_lot_ids() == std::vector<std::string>{"B"});
+    CHECK(p.close_at_c_recalc_calls == 0);
+    CHECK(p.queued_callsite_count == -1);
+    CHECK(p.deferred_close_count == -1);
+    CHECK(!p.deferred_close_born_at_c);
+    CHECK(p.ledger_after_close == -1.0);
 }
 
 // A priced bracket born in an INTRABAR fill recalc is a cascade EXIT and
@@ -1531,12 +1536,11 @@ void test_pooc_ordinary_close_reversal_siblings_share_live_c() {
     CHECK(near(p.signed_size(), -1.0));
 }
 
-// TradingView applies NO per-bar fill-event budget. A carried five-unit
-// entry fills at O and each fill recalc closes one more unit immediately; with
-// the fixed 4-event cap removed, all five one-unit closes execute and the
-// position ends flat (the old budget stopped after three, leaving 2 units).
-// This control is deliberately non-POOC: its carried entry fills at O, so all
-// recalculations occur before the terminal close phase.
+// Recorded on TradingView with owned scripts: a carried five-unit entry fills
+// at O, and each calculation closes one more unit immediately. The bar has
+// four of them: at O, at each extreme and at the close. So four units close
+// on the entry bar. The next bar has no fill before its closing calculation,
+// which closes the last one. No separate budget of fills is involved.
 class RecalcChainBudgetProbe final : public CoofBase {
 public:
     void on_source_bar(const Bar&) override {
@@ -1555,13 +1559,24 @@ void test_intrabar_direct_fill_from_last_recalc_respects_event_budget() {
     Bar bars[] = {
         {100.0, 101.0, 99.0, 100.0, 1000.0,   900'000},
         {100.0, 110.0, 90.0, 104.0, 1000.0, 1'800'000},
+        {104.0, 106.0, 102.0, 105.0, 1000.0, 2'700'000},
     };
     p.run(bars, 2);
 
     CHECK(p.last_error().empty());
-    // No fill-event budget — all five one-unit closes execute (was 3).
-    CHECK(p.trade_count() == 5);
-    CHECK(near(p.signed_size(), 0.0));
+    CHECK(p.trade_count() == 4);
+    CHECK(near(p.signed_size(), 1.0));
+
+    RecalcChainBudgetProbe next;
+    next.run(bars, 3);
+    CHECK(next.last_error().empty());
+    CHECK(next.trade_count() == 5);
+    if (next.trade_count() == 5) {
+        CHECK(next.get_trade(3).exit_bar_index == 1);
+        CHECK(next.get_trade(4).exit_bar_index == 2);
+        CHECK(near(next.get_trade(4).exit_price, 105.0));
+    }
+    CHECK(near(next.signed_size(), 0.0));
 }
 
 struct IdentitySnapshot {

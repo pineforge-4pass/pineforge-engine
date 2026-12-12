@@ -7,7 +7,7 @@
 // own fill-triggered recalculation from inside on_native_applied and left
 // NativeRunSpec::calculation at BarClose. The harvest ran this very file
 // compiled with -DPF_COOF_HARVEST against that library; the run prints each
-// scenario's trace, and those strings are pinned here verbatim. The test then
+// scenario's trace. Amendments to those traces are marked below. The test then
 // re-runs the identical probes against the POST-lowering adapter, whose spec
 // selects NativeCalculationTrigger::BarCloseAndFills and whose recalculation
 // is delivered by the consumer as on_native_recalculate(..., OrderFill, cause).
@@ -176,9 +176,8 @@ private:
     bool submitted_ = false;
 };
 
-// (3) Market + limit + stop entries in the same statement block: the
-// first-open chain, the two-fills-at-open rule and the waypoint deferral all
-// run over one bar's O/H/L/C path.
+// (3) Market + limit + stop entries in the same statement block: two
+// at the open, two on the rise and one on the fall.
 class StopLimitProbe final : public TraceProbe {
 public:
     StopLimitProbe() : TraceProbe(coof_config()) {}
@@ -197,8 +196,7 @@ private:
 };
 
 // (4) process_orders_on_close: a fill at the already-consumed close is final
-// for its script bar and schedules NO source callback. The kernel still
-// offers a recalculation at that cursor; Pine refuses it.
+// for its script bar and schedules no recalculation.
 source::PineStrategyConfig pooc_config() {
     auto config = coof_config();
     config.process_orders_on_close = true;
@@ -217,8 +215,7 @@ protected:
 };
 
 // (5) Two same-entry stop exits reached on the same Low leg with pyramiding
-// off: the adapter refuses the second fill's recalculation
-// (suppress_grouped_stop_recalc), which the kernel has already offered.
+// off: the kernel reports one calculation after both fills.
 source::PineStrategyConfig grouped_stop_config() {
     source::PineStrategyConfig config;
     config.calc_on_order_fills = true;
@@ -340,25 +337,28 @@ const char kExpectRefill[] =
     "  l4 L4@101@900000\n"
     "  l5 L5@100.1@900000\n"
     "U6 C8\n";
+// recorded on TradingView with owned scripts (2026-12-12): two fills in one stretch get one calculation
+// expectation corrected: 4 -> 3, because both stops cross on the same rise.
 const char kExpectChronology[] =
     "#0:b0:u0:l0:o100:h101:l99:c100:f1\n"
-    "#1:b1:u1:l1:o100:h110:l99:c100:f1\n"
+    "#1:b1:u2:l2:o100:h110:l99:c100:f1\n"
     "#2:b1:u2:l2:o100:h110:l99:c100:f1\n"
-    "#3:b1:u2:l2:o100:h110:l99:c100:f1\n"
     "T0\n"
     "L2\n"
     "  l0 Near@105@1800000\n"
     "  l1 Far@108@1800000\n"
-    "U2 C4\n";
+    "U2 C3\n";
+// Derived, not measured: no recording shows this mix of orders. That two
+// fills in one stretch get one calculation was recorded on TradingView with
+// owned scripts (2026-12-12).
+// expectation corrected: 8 -> 6, because the open and rise each combine two fills.
 const char kExpectStopLimit[] =
     "#0:b0:u0:l0:o100:h101:l99:c100:f1\n"
-    "#1:b1:u1:l1:o100:h110:l85:c100:f1\n"
-    "#2:b1:u2:l2:o100:h110:l85:c100:f1\n"
-    "#3:b1:u3:l3:o100:h110:l85:c100:f1\n"
-    "#4:b1:u4:l4:o100:h110:l85:c100:f1\n"
-    "#5:b1:u5:l5:o100:h110:l85:c100:f1\n"
-    "#6:b1:u5:l5:o100:h110:l85:c100:f1\n"
-    "#7:b2:u5:l5:o100:h104:l90:c95:f1\n"
+    "#1:b1:u2:l2:o100:h110:l85:c100:f1\n"
+    "#2:b1:u4:l4:o100:h110:l85:c100:f1\n"
+    "#3:b1:u5:l5:o100:h110:l85:c100:f1\n"
+    "#4:b1:u5:l5:o100:h110:l85:c100:f1\n"
+    "#5:b2:u5:l5:o100:h104:l90:c95:f1\n"
     "T0\n"
     "L5\n"
     "  l0 M0@100@1800000\n"
@@ -366,7 +366,7 @@ const char kExpectStopLimit[] =
     "  l2 B103@103@1800000\n"
     "  l3 B105@105@1800000\n"
     "  l4 A@95@1800000\n"
-    "U5 C8\n";
+    "U5 C6\n";
 const char kExpectPooc[] =
     "#0:b0:u0:l0:o100:h102:l99:c101:f1\n"
     "#1:b1:u1:l1:o101:h103:l100:c102:f1\n"
@@ -388,6 +388,9 @@ const char kExpectGroupedStop[] =
     "  t1 E@100@1800000 > X2@98@2700000 qty 1 pnl -2\n"
     "L0\n"
     "U0 C5\n";
+// derived from the rule, not measured; the old value cites no TradingView reading
+// expectation corrected: 12 -> 11, because the fourth fill has only the
+// closing calculation. The recorded sequence of trades above still applies.
 const char kExpectCascade[] =
     "#0:b0:u0:l0:o100:h102:l98:c101:f1\n"
     "#1:b1:u1:l1:o101:h104:l99:c100:f1\n"
@@ -397,17 +400,16 @@ const char kExpectCascade[] =
     "#5:b3:u1:l1:o102:h106:l101:c105:f1\n"
     "#6:b3:u0:l0:o102:h106:l101:c105:f1\n"
     "#7:b3:u1:l1:o102:h106:l101:c105:f1\n"
-    "#8:b3:u1:l1:o102:h106:l101:c105:f1\n"
-    "#9:b4:u0:l0:o105:h107:l100:c101:f1\n"
+    "#8:b4:u0:l0:o105:h107:l100:c101:f1\n"
+    "#9:b4:u1:l1:o105:h107:l100:c101:f1\n"
     "#10:b4:u1:l1:o105:h107:l100:c101:f1\n"
-    "#11:b4:u1:l1:o105:h107:l100:c101:f1\n"
     "T3\n"
     "  t0 C0@101@1800000 > __close__@102@3600000 qty 1 pnl 1\n"
     "  t1 C1@102@3600000 > __close__@101@3600000 qty 1 pnl -1\n"
     "  t2 C2@106@3600000 > __close__@105@4500000 qty 1 pnl -1\n"
     "L1\n"
     "  l0 C3@105@4500000\n"
-    "U1 C12\n";
+    "U1 C11\n";
 const char kExpectStream[] =
     "T0\n"
     "L0\n"
@@ -553,10 +555,8 @@ void test_the_kernel_drives_the_cadence() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Pine still refuses the recalculations TradingView never scheduled. The
-//    kernel offers one per applied execution; the source layer publishes
-//    strictly fewer whenever a POOC close fill or a grouped-stop sibling is in
-//    the run, and the refused ones publish nothing.
+// 3. The kernel schedules no extra calculation after the closing print
+//    and only one for the stretch containing both stops.
 // ---------------------------------------------------------------------------
 
 void test_pine_refusals_compose_with_the_kernel_cadence() {
@@ -564,12 +564,9 @@ void test_pine_refusals_compose_with_the_kernel_cadence() {
     PoocProbe pooc;
     pooc.run(kPoocBars, 4);
     CHECK(pooc.last_error().empty());
-    // The kernel offered one recalculation per applied execution; Pine
-    // published strictly fewer callbacks than script bars + recalculations,
-    // which is exactly the terminal-close refusal.
-    CHECK(pooc.recalculations() > 0);
-    CHECK(pooc.callbacks()
-          < pooc.script_bars() + static_cast<std::int64_t>(pooc.recalculations()));
+    // derived from the rule, not measured; the old value cites no TradingView reading
+    // expectation corrected: positive -> zero, because terminal fills start no calculation.
+    CHECK(pooc.recalculations() == 0);
     CHECK(pooc.callbacks() == pooc.script_bars());
     CHECK(pooc.recalculations_skipped() == 0);
 
@@ -577,9 +574,11 @@ void test_pine_refusals_compose_with_the_kernel_cadence() {
     GroupedStopProbe grouped;
     grouped.run(kGroupedStopBars, 3);
     CHECK(grouped.last_error().empty());
-    CHECK(grouped.recalculations() > 0);
+    // recorded on TradingView with owned scripts (2026-12-12): two fills in one stretch get one calculation
+    // expectation corrected: fewer -> equal, because the kernel groups the stops.
+    CHECK(grouped.recalculations() == 2);
     CHECK(grouped.callbacks()
-          < grouped.script_bars() + static_cast<std::int64_t>(grouped.recalculations()));
+          == grouped.script_bars() + static_cast<std::int64_t>(grouped.recalculations()));
     CHECK(grouped.recalculations_skipped() == 0);
 }
 
