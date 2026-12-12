@@ -914,12 +914,6 @@ NativeFeeKind fee_kind_for(int commission_type) noexcept {
     }
 }
 
-NativeOpenDirections directions_for(int direction) noexcept {
-    if (direction > 0) return NativeOpenDirections::Long;
-    if (direction < 0) return NativeOpenDirections::Short;
-    return NativeOpenDirections::Both;
-}
-
 // An exit's place in TradingView's exit queue (lane W3-ENG-EXIT-ALLOC, F05).
 // TradingView reserves an entry's quantity for its exits in the order they
 // were created: re-issuing a strategy.exit modifies that order in place, it
@@ -3610,7 +3604,9 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
     // Contract P6: Pine pyramiding is adapter command policy. A resting source
     // entry must not consume a generic physical-lot cap before it fills, so
     // the projected native spec deliberately leaves max_open_lots unbounded.
-    spec.allowed_open_directions = directions_for(risk_.direction);
+    // The allowed direction is command policy too. TradingView looks at it
+    // only at an entry's call (place_entry), never at a fill.
+    spec.allowed_open_directions = NativeOpenDirections::Both;
     // Pine's frozen default sizing admits against its signal-time tuple.  The
     // generic initial-margin gate only sees the later fill-time FX rate, so
     // source admission is reproduced in validate_precommit instead: every
@@ -9573,6 +9569,10 @@ PineExecutionAdapter::CallResult PineExecutionAdapter::place_entry(
     // the opposite units projected when the entry was called.
     if (own_at_call == 0.0 && (opposite_at_call == 0.0 || snapshot.sizing.equity < 0.0))
         return CallResult::Refused;
+    // The direction setting counts only here. An entry it blocks still closes
+    // what the projected position shows on the other side. From then on it is
+    // a plain order for those units, so it can even open the blocked side.
+    if (direction_blocked && opposite_at_call == 0.0) return CallResult::Refused;
     double own = direction_blocked ? 0.0 : own_at_call;
     auto placed_amount = native_order::Transact::sum(side * opposite_at_call, side * own);
     const auto admitted = admit_submit_transaction(
@@ -9628,8 +9628,8 @@ PineExecutionAdapter::CallResult PineExecutionAdapter::place_entry(
         || ((!pure_stop_entry || default_stop_freeze) && sampled_recalculation());
     // Admission has already fixed the signed close against the book at
     // the call. A later fill changes its split, never its quantity.
-    if (snapshot.affordability_close_only || (own_at_call == 0.0 && opposite_at_call > 0.0
-        && !default_magnified_stop)) {
+    if (snapshot.affordability_close_only || direction_blocked
+        || (own_at_call == 0.0 && opposite_at_call > 0.0 && !default_magnified_stop)) {
         request.intent = placed_amount;
         snapshot.terms_priced_reverse = false;
     } else if (!held_entry && (staged_.quantity_grid
@@ -9638,7 +9638,7 @@ PineExecutionAdapter::CallResult PineExecutionAdapter::place_entry(
         // Off-grid quantities keep their host-sized intent.
         if (!(opposite_at_call > 0.0 || own > 0.0)) return CallResult::Refused;
         request.intent = placed_amount;
-    } else if (default_sized && !priced && !direction_blocked
+    } else if (default_sized && !priced
                && !pooc_fee_sized && finite_positive(snapshot.sizing.frozen_units)
                && std::holds_alternative<native_order::HostSized>(request.intent)) {
         if (auto sized = default_sizing_intent(snapshot.sizing, is_long)) request.intent = *sized;
@@ -17079,23 +17079,6 @@ native_order::ExecutionTerms PineExecutionAdapter::resolve_source_terms(
                    && facts.cursor.point.path_phase != NativePathPhase::Open) {
             result.resolved_price = directional_tick(
                 result.resolved_price, staged_.syminfo.mintick, facts.is_buy);
-        }
-        return result;
-    }
-    const bool live_direction_gate = source.family == PineOrderFamily::Entry
-        && ((risk_.direction > 0 && !source.is_long)
-            || (risk_.direction < 0 && source.is_long));
-    if (live_direction_gate) {
-        const bool opposite = facts.position.signed_units != 0.0
-            && ((facts.position.signed_units > 0.0) != source.is_long);
-        if (opposite) {
-            result.units = facts.opposite_book_units;
-            result.shape = native_order::OpeningShape::CloseOpposite;
-        } else {
-            // `allow_entry_in` rejects a flat/same-side forbidden instruction;
-            // unlike an opposite fill it never manufactures a close at the
-            // command boundary.
-            result.units = 0.0;
         }
         return result;
     }
@@ -26501,9 +26484,6 @@ int PendingIntentView::probe_fill_qty(int index, double fill_price, double* qty,
             fill_close_only = opposite;
         } else if (snapshot.family != PineOrderFamily::Entry) {
             fill_close_only = false;
-        } else if ((owner_->risk_.direction > 0 && !snapshot.is_long)
-                   || (owner_->risk_.direction < 0 && snapshot.is_long)) {
-            fill_close_only = opposite;
         } else if (snapshot.terms_priced_reverse) {
             fill_close_only = opposite
                 && owner_->frozen_reversal_closes(snapshot, physical.signed_units);
