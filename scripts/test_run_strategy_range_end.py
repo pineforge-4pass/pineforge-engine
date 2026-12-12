@@ -1183,6 +1183,28 @@ class _FeedRecordingStrategy(run_strategy.Strategy):
         return self.lib.report
 
 
+class TradeStartRangeTests(unittest.TestCase):
+    def test_trade_start_time_must_fit_the_c_setter(self):
+        strategy = _FeedRecordingStrategy(Path("fake.so"))
+        setter = strategy.lib.strategy_set_trade_start_time = mock.Mock()
+        bars = (run_strategy.BarC * 1)()
+        bars[0].timestamp = 60000
+
+        def run(stamp):
+            strategy.run(Path("chart.csv"), preloaded_bars=(bars, 1),
+                         trade_start_time_ms=stamp)
+
+        for edge, step in ((-(1 << 63), -1), ((1 << 63) - 1, 1)):
+            with self.subTest(edge=edge):
+                setter.reset_mock()
+                run(edge)
+                setter.assert_called_once_with(7, edge)
+                setter.reset_mock()
+                with self.assertRaisesRegex(ValueError, "trade_start_time_ms.*signed 64-bit"):
+                    run(edge + step)
+                setter.assert_not_called()
+
+
 class ServedRangeRequestFeedTests(unittest.TestCase):
     """Drive main() through Strategy.run to the feed setters under both readers.
 

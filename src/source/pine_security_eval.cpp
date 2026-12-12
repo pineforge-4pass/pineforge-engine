@@ -2012,8 +2012,7 @@ void source::PineStrategyHost::run_foreign_site_bar(
     site.delivered = index + 1;
     site.close_ms = close_ms;
     site.last_input = foreign_input_index_;
-    // The requested context answers pine_bar_index(), time_close() and
-    // syminfo_ while its payload runs, and the chart's once it returns; the chart's declared day roll stays out.
+    // Bind the site's history, clock and symbol only for its evaluation.
     struct ContextScope {
         PineStrategyHost& host;
         ForeignSecuritySite& site;
@@ -2039,6 +2038,7 @@ void source::PineStrategyHost::run_foreign_site_bar(
     PineRequestCallerScope caller_scope(
         *this, request_foreign_caller(sec_id, index), 0);
     dispatch_pine_request(site.eval, bar, true, index, true);
+    site.eval.current_bar = bar;  // Commit after the payload has read close[1].
 }
 
 // TradingView merges another symbol's bars into a calendar (D/W/M) chart bar

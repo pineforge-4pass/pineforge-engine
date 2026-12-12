@@ -19,8 +19,8 @@ namespace {
 
 // The environment lock (timezone.hpp). In the engine's own sources every
 // setenv, unsetenv and getenv, and every libc call that reads TZ, runs with
-// it held; the one read outside it is the placement-audit build's log path
-// at exit. Recursive: a read or a second guard under a guard cannot deadlock.
+// it held, including the placement audit's log lookup at exit. Recursive:
+// a read or a second guard under a guard cannot deadlock.
 std::recursive_mutex& timezone_mutex() {
     static std::recursive_mutex mutex;
     return mutex;
