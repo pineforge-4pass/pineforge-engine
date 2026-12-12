@@ -8,12 +8,18 @@ version number follows semantic versioning over the surfaces the
 ## Unreleased (1.16.0)
 
 - On an intraday chart, the route for a daily `request.security` site no longer depends on the symbol type.
+- API removal: `BacktestEngine::session_template_knows_early_close()` is removed. No engine code calls it; the early-close rule that used it no longer keys on the instrument class.
 - A stop that turns a position checks its opening units against the sending bar's equity. A shortfall after the fill is handled by the margin check.
 - Native C host ABI 8: rebuild modules. The former host-sized intent is
   rejected. The close-quantity and settlement-admission slots are reserved
   and ignored; the callback table retains its size and offsets. Close
   quantities come from the order, and the existing price callback still runs.
 - Exit fills follow the close rule: FIFO takes the oldest lots first and ANY takes the covered trade's own lot first, including when an entry and its exit limit fill at the same open (#1483).
+- A weekly request waits for the next week's first bar when the symbol calendar lists an unprinted final session, as TradingView does. Refs #1117
+- A weekly request starts at its first listed session and confirms on its last scheduled daily bar, including a shortened week, as on TradingView. Refs #1387
+- Without a dated close, a day, week or month request waits for the next period's first bar when the last print falls before the session's close; a session the symbol calendar lists with an early close still completes on its last bar, and a daily chart bar completes its periods at the session's close, as on TradingView. Refs #1117, Refs #1387
+- A request reads its own closing time and clips its last intraday bucket at the dated session close, matching TradingView's regular and short days. Refs #1519
+- A night leg shares the trading date of its following day leg. Each leg with its own bar grid marks its first and last regular bars regardless of risk metadata, as on TradingView. Refs #1396
 - TradingView has no requested bar that opens before the chart's first computed bar. The runner now drops those bars from every request feed when the chart has a declared series origin. Refs #1421.
 - Tests distinguish FIFO exit fills, bracket edits and opening margin calls on invented bars, and identify which expectations have a TradingView reading (#1557, #1483, #1481, #1471).
 - TradingView gives the short side the same close runs as the long side, and the engine now does too: a single-level limit entry or stop exit whose fill is the last in the bar's final segment supplies the bar's close calculation on either side (#1240).

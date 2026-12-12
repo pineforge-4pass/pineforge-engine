@@ -279,7 +279,6 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                     if (np.key != requested_key) continue;
                     state.aggregator = TimeframeAggregator(
                         state.tf, state.evaluator_input_tf, syminfo_.timezone, syminfo_.session);
-                    state.aggregator.set_early_close_completes(session_template_knows_early_close());
                     break;
                 }
             }
@@ -297,8 +296,16 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         // (OANDA's 17:00 stamp covers the 18:00 session, see
         // session_covered_instant_ms) labelled exactly as this state's
         // aggregator labels its own buckets.
-        auto label_of = [&](int64_t covered_ms) {
-            return state.aggregator.bar_label_ms(covered_ms);
+        const auto requested = daily_stamp_calendar_.empty() ? std::nullopt
+            : native_calendar::parse_timeframe(state.tf);
+        const auto scheduled = [&](int64_t stamp) {
+            return requested ? dated_period(daily_stamp_calendar_, stamp, *requested,
+                syminfo_.timezone, syminfo_.session) : std::nullopt;
+        };
+        auto label_of = [&](int64_t stamp) {
+            if (const auto bounds = scheduled(stamp)) return bounds->open;
+            return state.aggregator.bar_label_ms(session_covered_instant_ms(
+                stamp, syminfo_.timezone, syminfo_.session));
         };
         // (a) A feed of the requested timeframe itself: one native bar per
         // bucket, its stamps the evaluator's period partition (a calendar
@@ -323,8 +330,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                 first_label_ms = state.aggregator.bucket_open_ms(*first_price_ms);
             state.native_bars_by_label.reserve(bars.size());
             for (const Bar& bar : bars) {
-                const auto label = label_of(session_covered_instant_ms(
-                    bar.timestamp, syminfo_.timezone, syminfo_.session));
+                const auto label = label_of(bar.timestamp);
                 if (fixed_clock && bar.timestamp != label) {
                     throw coded<std::runtime_error>(
                         RunFailureCode::security_feed_refused,
@@ -371,12 +377,13 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                 if (first_price_ms && day.timestamp < *first_price_ms) continue;
                 const int64_t covered = session_covered_instant_ms(
                     day.timestamp, syminfo_.timezone, syminfo_.session);
-                const int64_t key = state.aggregator.bucket_open_ms(covered);
+                const auto bounds = scheduled(day.timestamp);
+                const int64_t key = bounds ? bounds->open : state.aggregator.bucket_open_ms(covered);
                 if (!open || key != period_open) {
                     if (open) state.native_bars_by_label[label] = bucket;
                     open = true;
                     period_open = key;
-                    label = label_of(covered);
+                    label = bounds ? bounds->open : state.aggregator.bar_label_ms(covered);
                     bucket = day;
                     bucket.timestamp = label;
                     continue;
@@ -444,7 +451,11 @@ bool BacktestEngine::substitute_native_security_bar(SecurityEvalState& state,
     // host that resolves a bucket ahead of its completion hands the raw
     // timestamp of a bar inside it, the label only when that bar traded at
     // the period's day stamp. Both read one key.
-    const int64_t label = state.aggregator.bar_label_ms(bar.timestamp);
+    const auto requested = daily_stamp_calendar_.empty() ? std::nullopt
+        : native_calendar::parse_timeframe(state.tf);
+    const auto bounds = requested ? dated_period(daily_stamp_calendar_, bar.timestamp, *requested,
+        syminfo_.timezone, syminfo_.session) : std::nullopt;
+    const int64_t label = bounds ? bounds->open : state.aggregator.bar_label_ms(bar.timestamp);
     const auto found = state.native_bars_by_label.find(label);
     if (found == state.native_bars_by_label.end()) {
         if (count_miss) ++diag_native_security_misses_;

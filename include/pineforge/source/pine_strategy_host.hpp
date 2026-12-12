@@ -36,6 +36,7 @@ class AuxFinerFeed;
 namespace pineforge::source {
 
 class PineStrategyHost;
+struct MultiDayFeeds;
 
 // The source adapter's by-value request facts. Generated code copies these
 // records during a callback/read and never retains a callback-scope pointer.
@@ -963,12 +964,7 @@ protected:
     void fixture_publish_source_series(const Bar& bar, bool new_history_slot) {
         scheduler_.fixture_publish_source_series(bar, new_history_slot);
     }
-    int64_t time_close() const {
-        // Inside a foreign site's payload the requested context's bar closes
-        // when its feed says it does: no calendar is guessed for the symbol.
-        if (foreign_context_ != nullptr) return foreign_context_->close_ms;
-        return chart_time_close();
-    }
+    int64_t time_close() const;
     int64_t chart_time_close() const;  // the chart bar's own (pine_strategy_host.cpp)
     // The close of the chart bar stamped `stamp`, as chart_time_close reads it.
     int64_t chart_bar_close_ms(int64_t stamp) const;
@@ -1435,6 +1431,8 @@ private:
     void prune_pine_security_states();
     // True if a native request feed with bars has the daily period.
     bool has_native_daily_feed() const;
+    std::shared_ptr<TimeframeAggregator::PeriodSource> counted_date_source(
+        MultiDayFeeds& feeds, const std::string& timeframe) const;
     // True if an installed request feed has prices before the chart start.
     // Used at the first requested bucket and when choosing the native route.
     bool request_feed_precedes_chart() const;

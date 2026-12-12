@@ -1373,7 +1373,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
                 FixedPeriodClock pending{clock.observed.timestamp, clock.observed,
                                          clock.observed_count};
                 const auto completed = state.aggregator.next_fixed_completion(
-                    pending, horizon, input_bar.timestamp, security_next_input_ms_);
+                    pending, horizon, input_bar.timestamp, security_next_input_ms_, &symbol_calendar_);
                 if (completed && completed->sub_bar_count > 0 && completed->bar.timestamp == label) {
                     clear_observations();
                     ++diag_native_security_misses_;
@@ -1459,25 +1459,12 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         return;
     }
 
-    // The next input's time (0 when unknown) and the calling bar's nominal close (split-feed path,
-    // else 0) end a calendar bucket on its period's last chart bar (security_*_ms_). On a chart
-    // dated by its own bars, a dated day of the symbol calendar ends a "D" bucket on its last whole
-    // slot, and an earlier slot whose next input opens a later dated day leaves it to that input.
-    int64_t next_ms = security_next_input_ms_, close_ms = security_calling_close_ms_;
+    const int64_t next_ms = security_next_input_ms_, close_ms = security_calling_close_ms_;
     const int64_t width = internal::tf_to_clock_seconds(
         security_input_tf_.empty() ? input_tf_ : security_input_tf_) * int64_t{1000};
-    const auto* day = bar_dated_days && !close_ms && width > 0 && calendar_period_for(state.tf)
-        == CalendarPeriod::DAY ? symbol_calendar_day(input_bar.timestamp) : nullptr;
-    if (day && (next_ms <= 0 || next_ms >= day->second)) {
-        const bool known = day + 1 != symbol_calendar().data() + symbol_calendar().size();
-        if (input_bar.timestamp + 2 * width <= day->second) next_ms = 0;
-        else if (input_bar.timestamp + width <= day->second && (next_ms > 0 || known))
-            close_ms = next_ms = next_ms > 0 ? next_ms : (day + 1)->first;
-    }
     const std::string& feed_tf = security_input_tf_.empty() ? input_tf_ : security_input_tf_;
-    AggregatedBar ab = state.aggregator.feed(input_bar, next_ms, close_ms, feed_tf, state.tf,
-        state.aggregator.native_period_confirmation(
-            state.tf, state.evaluator_input_tf, !pine.lookahead_on));
+    AggregatedBar ab = aggregate_request_input(state.aggregator, input_bar, feed_tf, state.tf,
+        next_ms, close_ms, !pine.lookahead_on, symbol_calendar_, syminfo_.timezone, syminfo_.session);
     if (ab.current_reached_end && feed_tf == script_tf_ && state.evaluator_input_tf == feed_tf) {
         ab = state.aggregator.complete_boundary_input(ab);
     }
@@ -1486,7 +1473,8 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // deliberately not at an intermediate session window's close.
     const bool minute_day = calendar_period_for(state.tf) == CalendarPeriod::NONE
         && internal::tf_to_clock_seconds(state.tf) == 86400;
-    if (!ab.is_complete && minute_day && !pine.lookahead_on
+    const auto* listed = symbol_calendar_day(input_bar.timestamp);
+    if (!listed && !ab.is_complete && minute_day && !pine.lookahead_on
         && state.aggregator.has_pending_partial()) {
         const int input_seconds = internal::tf_to_clock_seconds(security_input_tf_);
         const auto session_open = session_period_open_ms(
@@ -1629,7 +1617,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // only the first test can hold there. Requests of a day or longer (D, W,
     // M, "1440") keep their own rules.
     const int own_bucket_seconds = internal::tf_to_clock_seconds(state.tf);
-    if (!pine.lookahead_on && width > 0 && own_bucket_seconds > 0
+    if (!listed && !pine.lookahead_on && width > 0 && own_bucket_seconds > 0
         && own_bucket_seconds < kSecPerDay && state.aggregator.has_pending_partial()) {
         const int64_t own_open = state.aggregator.bucket_open_ms(input_bar.timestamp);
         // A site the second, finer feed serves is fed bars narrower than

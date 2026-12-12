@@ -43,7 +43,6 @@ void PineStrategyHost::init_security_eval_states_for_run(
             state.aggregator = TimeframeAggregator(
                 state.tf, state.evaluator_input_tf, syminfo_.timezone, syminfo_.session);
         }
-        state.aggregator.set_early_close_completes(session_template_knows_early_close());
     }
 }
 
@@ -134,7 +133,17 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
         const auto calendar = counted && counted->count() > 1
             ? native_calendar::parse_session(syminfo_.session, syminfo_.timezone) : std::nullopt;
         // Both times are known. The session-day ordinal keeps even the last millisecond of a day.
+        const auto requested = symbol_calendar_.empty() ? std::nullopt
+            : native_calendar::parse_timeframe(state.tf);
+        const auto scheduled = [&](std::int64_t at) {
+            return requested ? dated_period(symbol_calendar_, at, *requested,
+                syminfo_.timezone, syminfo_.session) : std::nullopt;
+        };
         auto crosses_requested_boundary = [&](std::int64_t from_ms, std::int64_t to_ms) {
+            if (requested) {
+                const auto a = scheduled(from_ms), b = scheduled(to_ms);
+                if (a && b) return a->open != b->open;
+            }
             if (state.aggregator.has_native_periods())
                 return state.aggregator.period_changes(from_ms, to_ms);
             if (calendar) {
@@ -163,18 +172,20 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
             Bar projected = aggregate;
             if (site_default_projection && period != CalendarPeriod::NONE)
                 projected.timestamp = state.aggregator.bar_label_ms(aggregate.timestamp);
+            const auto bounds = scheduled(aggregate.timestamp);
+            if (bounds) projected.timestamp = bounds->open;
             pine.historical_projections.push_back(
                 HistoricalSecurityProjection{projected, child_instant_ms(begin), complete});
             // Resolve the chart's official OHLCV once. Live substitutions and
             // their diagnostic counts still belong to the real completion.
             if (pine.separate_chart_publication && state.native_feed_index >= 0
                 && (!forming_tail || complete)) {
-                const auto native = state.native_bars_by_label.find(
-                    state.aggregator.bar_label_ms(aggregate.timestamp));
+                const auto native = state.native_bars_by_label.find(bounds ? bounds->open
+                    : state.aggregator.bar_label_ms(aggregate.timestamp));
                 if (native != state.native_bars_by_label.end()) {
                     auto& bar = pine.historical_projections.back().bar;
                     bar = native->second;
-                    bar.timestamp = aggregate.timestamp;
+                    bar.timestamp = bounds ? bounds->open : aggregate.timestamp;
                 }
             }
         };
@@ -200,6 +211,10 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
         const std::int64_t last_timestamp = input_bars[n_input - 1].timestamp;
         if (!forming_tail && last_timestamp <= std::numeric_limits<std::int64_t>::max() - input_ms)
             final_complete = crosses_requested_boundary(last_timestamp, last_timestamp + input_ms);
+        if (!forming_tail) {
+            if (const auto bounds = scheduled(last_timestamp))
+                final_complete = bounds->close - last_timestamp <= input_ms;
+        }
         publish_group(group_begin, aggregate, final_complete);
     }
 }

@@ -226,8 +226,7 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
 #endif
         feeds.tz = host.syminfo_.timezone;
         feeds.session = host.syminfo_.session;
-        feeds.exchange_calendar = host.session_template_knows_early_close();
-        chart_periods = make_multi_day_period_source(feeds);
+        chart_periods = host.counted_date_source(feeds, state.spec->script_tf);
         if (!chart_periods)
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                            "N-day chart partition could not be prepared");

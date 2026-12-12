@@ -2383,6 +2383,12 @@ int64_t internal::TradingCalendarScope::trading_day_ms(int64_t ms) const {
 std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
         int64_t ms, const std::string& tz, const std::string& session,
         CalendarPeriod unit, int count) {
+    return at(ms, tz, session, unit, count, nullptr);
+}
+
+std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
+        int64_t ms, const std::string& tz, const std::string& session,
+        CalendarPeriod unit, int count, const TradingSessions* dates) {
     if (unit < CalendarPeriod::WEEK) return std::nullopt;
     const auto key = [&](int64_t date) { return floor_div(arg_period_key(date, unit), count); };
     const auto lower = [](std::size_t lo, std::size_t hi, const auto& before) {
@@ -2396,7 +2402,7 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
     const auto* clock = trading_calendar;
     const bool same_clock = clock && clock->tz_ == tz && clock->session_ == session;
     const auto rows = TradingDays::at(ms, tz, session, same_clock ? clock->daily_ : nullptr,
-                                      same_clock ? clock->days_ : nullptr);
+                                      same_clock ? clock->days_ : dates);
     if (rows) {
         const auto group = [&](std::size_t n) { return key(rows->date_at(n, tz)); };
         const int64_t current = group(rows->index);

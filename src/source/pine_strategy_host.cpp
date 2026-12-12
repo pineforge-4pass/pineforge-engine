@@ -1009,14 +1009,7 @@ bool source::PineStrategyHost::set_symbol_calendar(
 
 const std::pair<std::int64_t, std::int64_t>* source::PineStrategyHost::symbol_calendar_day(
         std::int64_t ms) const {
-    const auto it = std::upper_bound(
-        symbol_calendar_.begin(), symbol_calendar_.end(), ms,
-        [](std::int64_t value, const std::pair<std::int64_t, std::int64_t>& day) {
-            return value < day.first;
-        });
-    if (it == symbol_calendar_.begin()) return nullptr;
-    const auto& day = *std::prev(it);
-    return ms < day.second ? &day : nullptr;
+    return dated_session(symbol_calendar_, ms);
 }
 
 std::int64_t source::PineStrategyHost::symbol_calendar_open_from(std::int64_t at) const {
@@ -2893,7 +2886,6 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     }
     cursor.aggregator = TimeframeAggregator(timeframe, input_tf_,
                                             cursor.timezone, cursor.session);
-    cursor.aggregator.set_early_close_completes(runtime_context_early_close_completes());
     cursor.request_selection_enabled = lookahead && !gaps && !lower_array
         && !heikinashi && !cursor.no_loaded_bars && !cursor.subdivision;
     // The generated evaluator invokes feed before opening its callback's TLS
@@ -3014,24 +3006,32 @@ void source::PineRuntimeSecurityCursor::feed(
         }
         return;
     }
-    auto aggregate = aggregator.feed(event.bar);
-    if (!aggregate.is_complete && (lower_array || !lookahead_on)) return;
-    slot_new = aggregate.bar.timestamp != slot_open;
-    slot_open = aggregate.bar.timestamp;
-    if (slot_new) ++requested_index;
-    if (heikinashi) {
-        const double close = (aggregate.bar.open + aggregate.bar.high
-                              + aggregate.bar.low + aggregate.bar.close) / 4.0;
-        const double open = ha_seeded ? (ha_open + ha_close) / 2.0
-                                      : (aggregate.bar.open + aggregate.bar.close) / 2.0;
-        aggregate.bar.high = std::max(aggregate.bar.high, std::max(open, close));
-        aggregate.bar.low = std::min(aggregate.bar.low, std::min(open, close));
-        aggregate.bar.open = open; aggregate.bar.close = close;
-        if (aggregate.is_complete) { ha_open = open; ha_close = close; ha_seeded = true; }
-    }
-    ta::BarContextScope context(requested_index, 0);
-    deliver_one(aggregate.bar, aggregate.is_complete);
-    if (lower_array) ++sub_bar_index;
+    const bool has_dates = owner && !owner->foreign_context_ && !owner->symbol_calendar().empty();
+    const auto aggregate = [&] {
+        if (!has_dates) return aggregator.feed(event.bar);
+        const auto trading_days = owner->scoped_trading_days();
+        return owner->aggregate_request_input(aggregator, event.bar, owner->input_tf_, timeframe,
+            0, 0, !lookahead_on, owner->symbol_calendar(), timezone, session);
+    }();
+    const auto publish = [&](Bar bar, bool complete) {
+        if (!complete && (lower_array || !lookahead_on)) return;
+        slot_new = bar.timestamp != slot_open;
+        slot_open = bar.timestamp;
+        if (slot_new) ++requested_index;
+        if (heikinashi) {
+            const double close = (bar.open + bar.high + bar.low + bar.close) / 4.0;
+            const double open = ha_seeded ? (ha_open + ha_close) / 2.0 : (bar.open + bar.close) / 2.0;
+            bar.high = std::max(bar.high, std::max(open, close));
+            bar.low = std::min(bar.low, std::min(open, close));
+            bar.open = open; bar.close = close;
+            if (complete) { ha_open = open; ha_close = close; ha_seeded = true; }
+        }
+        ta::BarContextScope context(requested_index, 0);
+        deliver_one(bar, complete);
+        if (lower_array) ++sub_bar_index;
+    };
+    if (aggregate.earlier_completion) publish(aggregate.earlier_completion->bar, true);
+    publish(aggregate.bar, aggregate.is_complete);
 }
 
 // Live-runtime tail (spec §3.1): the horizon freeze of last_bar_index_ /
@@ -3120,6 +3120,63 @@ void capture_security_timeframe_warnings(
 
 }  // namespace
 
+std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::counted_date_source(
+        MultiDayFeeds& feeds, const std::string& timeframe) const {
+    // Beyond the dated roster the existing generator supplies the run's
+    // partition. Inside it, a scheduled date counts even without a print.
+    auto fallback = make_multi_day_period_source(feeds);
+    const auto tf = native_calendar::parse_timeframe(timeframe);
+    if (!fallback || symbol_calendar_.empty() || !session_flag_calendar_ || !tf) return fallback;
+    using Source = TimeframeAggregator::PeriodSource;
+    class CountedDates final : public Source {
+    public:
+        CountedDates(const OwnedAllocator<CountedDates>& allocation, const PineStrategyHost& host,
+                     native_calendar::Timeframe tf, std::shared_ptr<Source> ordinary)
+            : allocation_(allocation), host_(host), tf_(std::move(tf)), ordinary_(std::move(ordinary)) {}
+        bool stamp_at(int64_t ms, int64_t& stamp, bool& last) override {
+            int64_t next = 0;
+            if (!listed(ms, stamp, next)) return ordinary_->stamp_at(ms, stamp, last);
+            last = false;
+            return true;
+        }
+        bool period_bounds(int64_t ms, int64_t& open, int64_t& next) override {
+            return listed(ms, open, next) || ordinary_->period_bounds(ms, open, next);
+        }
+        int64_t last_stamp() const override { return ordinary_->last_stamp(); }
+        std::size_t stamps_held() const override { return ordinary_->stamps_held(); }
+        void observe_owned_storage(OwnedStorage& out) const override {
+            if (!out.visit(*this)) return;
+            allocation_.observe_owned_storage(out);
+            if (!allocation_.contains(this, sizeof(*this)))
+                out.incomplete(OwnedStorageUnsupported::allocator);
+            observe_owned_members(out, tf_.literal());
+            pineforge::observe_owned_storage(out, *ordinary_);
+        }
+    private:
+        bool listed(int64_t ms, int64_t& open, int64_t& next) const {
+            const auto& dates = host_.symbol_calendar();
+            const auto it = std::upper_bound(dates.begin(), dates.end(), ms,
+                [](int64_t t, const auto& row) { return t < row.first; });
+            if (it == dates.begin()) return false;
+            const auto& calendar = *host_.session_flag_calendar_;
+            const auto bounds = dated_period(dates, (it - 1)->first, tf_,
+                                             calendar.timezone(), calendar.literal());
+            if (!bounds) return false;
+            const auto after = std::lower_bound(it, dates.end(), bounds->close,
+                [](const auto& row, int64_t end) { return row.first < end; });
+            if (after == dates.end()) return false;
+            open = bounds->open;
+            next = after->first;
+            return true;
+        }
+        OwnedAllocator<CountedDates> allocation_;
+        const PineStrategyHost& host_;
+        native_calendar::Timeframe tf_;
+        std::shared_ptr<Source> ordinary_;
+    };
+    return multi_day_detail::make_owned<CountedDates>(*this, *tf, std::move(fallback));
+}
+
 void source::PineStrategyHost::scheduler_prepare_security_sequence(
         PineScheduler::InputView bars) {
     security_input_tf_ = input_tf_;
@@ -3187,8 +3244,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
 #endif
         feeds.tz = syminfo_.timezone;
         feeds.session = syminfo_.session;
-        feeds.exchange_calendar = session_template_knows_early_close();
-        if (auto partition = make_multi_day_period_source(feeds))
+        if (auto partition = counted_date_source(feeds, state.tf))
             state.aggregator.set_native_period_source(std::move(partition));
     }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
@@ -3260,7 +3316,9 @@ bool source::PineStrategyHost::declare_security_sites_to_kernel() {
 
 bool source::PineStrategyHost::same_symbol_sites_routable(
         std::vector<NativeTimeframeSubscription>& out) {
-    if (security_eval_states_.empty()) return false;
+    // A request with a dated schedule runs in the source host's delivery
+    // scope: its expression can read that interval's time_close().
+    if (security_eval_states_.empty() || !symbol_calendar_.empty()) return false;
     // Run shapes with a Pine-only rule around the step: a stream feeds its
     // sites from realtime prints (the kernel takes confirmed bars only); an
     // aggregated chart or the bar magnifier can hold an input back until the
@@ -3309,14 +3367,9 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
             || pine.calling_close_completes_partial || pine.calling_open_latches_first) {
             return false;
         }
-        const auto unit = calendar_period_for(state.tf);
-        const bool dated = !symbol_calendar_.empty() && calendar_period_for(input_tf_) < unit;
-        // The host applies the range cut, reads dated closes and counts trading dates for N days.
+        // The host applies the range cut and counts trading dates.
         if (security_input_precedes_range_start(state, security_first_chart_bar_ms_, true))
             return false;
-        // Each group of trading dates needs the symbol's calendar while the
-        // evaluator runs, including a group spanning more than one period.
-        if (dated && unit >= CalendarPeriod::WEEK) return false;
         if (multi_day_count(state.tf) != 0) return false;
         NativeTimeframeSubscription subscription;
         subscription.tf = state.tf;
@@ -4072,9 +4125,11 @@ void source::PineStrategyHost::scheduler_update_session_state() {
     // day's edges, as TradingView did on intraday split sessions (2026-12-11).
     // "leg" selects flags for each range, as TradingView did for a session
     // with a night range that crosses midnight (2026-12-07). Which symbol
-    // data distinguishes the two cases is not known.
-    if (facts.in_session && adapter_.session_flags_per_leg_ && session_flag_calendar_
-        && session_flag_calendar_->windows().size() > 1) {
+    // data distinguishes the two cases is not known, except that a session
+    // whose legs each start their own bar grid marks each leg's first and
+    // last bars under either setting.
+    if (facts.in_session && session_flag_calendar_ && session_flag_calendar_->windows().size() > 1
+        && (adapter_.session_flags_per_leg_ || session_grid_policy::windows_anchor_own_grid(syminfo_.session))) {
         const auto span_index = [](const native_calendar::NativeSessionDay& day,
                                    std::int64_t at) -> std::optional<std::size_t> {
             for (std::size_t i = 0; i < day.spans.size(); ++i) {
@@ -4691,13 +4746,37 @@ bool source::PineStrategyHost::adapter_core_sizes_default_opening(bool is_long) 
     return adapter_.core_sizes_default_opening(is_long);
 }
 
-// The chart's time_close. A D/W/M chart bar closes at its period's last
-// traded close, to the millisecond, whatever time of day its stamp reads, as
-// time_close(timeframe.period) reads it on that chart (chart_period_close_ms,
-// src/session_time.cpp, where the rule and its tapes are stated): OANDA
-// stamps its XAUUSD daily bars at 17:00 ET, inside the 1800-1700 session's
-// break, and the time-of-day session filter the intraday path applies read
-// that stamp as out of session, so the D chart answered na.
+// A request reads the closing time of the bar whose expression is running.
+int64_t source::PineStrategyHost::time_close() const {
+    if (foreign_context_) return foreign_context_->close_ms;
+    if (!request_delivery_stack_.empty()) {
+        const auto& body = request_delivery_stack_.back();
+        const std::string* tf = nullptr;
+        if (body.runtime_cursor) tf = &body.runtime_cursor->timeframe;
+        else {
+            for (const auto& state : security_eval_states_) {
+                if (state.sec_id == body.sec_id) {
+                    tf = &state.tf;
+                    break;
+                }
+            }
+        }
+        if (tf && !tf->empty()) {
+            if (!symbol_calendar_.empty()) {
+                const auto requested = native_calendar::parse_timeframe(*tf);
+                if (requested) {
+                    const auto period = dated_period(symbol_calendar_, body.body_open_ms, *requested,
+                                                     syminfo_.timezone, syminfo_.session);
+                    if (period) return period->close;
+                }
+            }
+            return pine_time_close(body.body_open_ms, *tf, "", "", *tf,
+                                   syminfo_.timezone, syminfo_.session);
+        }
+    }
+    return chart_time_close();
+}
+
 int64_t source::PineStrategyHost::chart_time_close() const {
     return chart_bar_close_ms(current_bar_.timestamp);
 }
@@ -5345,8 +5424,7 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
 #endif
         feeds.tz = syminfo_.timezone;
         feeds.session = syminfo_.session;
-        feeds.exchange_calendar = session_template_knows_early_close();
-        return make_multi_day_period_source(feeds);
+        return counted_date_source(feeds, tf);
     };
     detail::TimeframeChangeState* const change_state = detail::timeframe_change_state(*this);
     TimeframeAggregator::PeriodSource* const periods = change_state == nullptr

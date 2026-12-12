@@ -1632,11 +1632,8 @@ protected:
     // read TradingView's trade-date daily bars (timeframe.hpp). Empty on a
     // run without the feed or on a calendar chart: every rule nominal.
     NativeDayPartition chart_day_partition_;
-    // Trading days {open, close} of an exchange calendar a front end hands
-    // over, sorted and disjoint. When given, a "D" feed's final stamp (no
-    // next stamp) takes its trade instant from the listed day that holds it
-    // (calendar_trade_instant), in the request partition and in the chart's.
-    // Empty: every rule as before.
+    // Scheduled trading days {open, exclusive close}, sorted and disjoint.
+    // They date requests and distinguish a closed day from a missing print.
     std::vector<std::pair<int64_t, int64_t>> daily_stamp_calendar_;
 
     // --- Runtime trace state ---
@@ -1736,6 +1733,10 @@ protected:
     // contributing bars, independently of the primary input's timeframe.
     void feed_security_eval_state(SecurityEvalState& state, const Bar& input_bar,
                                   const std::string& feed_tf, bool confirmed = false);
+    AggregatedBar aggregate_request_input(TimeframeAggregator& aggregator,
+        const Bar& bar, const std::string& input, const std::string& target,
+        int64_t next, int64_t caller_close, bool confirmed, const SessionDates& dates,
+        const std::string& timezone, const std::string& session);
     bool native_fixed_security_clock(const SecurityEvalState&) const;
     std::optional<AggregatedBar> next_native_fixed_security_bar(
         SecurityEvalState&, int64_t horizon_ms, int64_t input_ms = 0, int64_t next_input_ms = 0);
@@ -2534,26 +2535,12 @@ public:
         guard_native_mutation("set_syminfo_type");
         if (!t.empty()) syminfo_.type = t;
     }
-    /// Whether TradingView's session template for this symbol carries the
-    /// exchange's early closes and holidays, so a D/W/M request.security
-    /// bucket completes on a shortened session's actual last chart bar
-    /// (TimeframeAggregator::set_early_close_completes): exchange-listed
-    /// kinds (stock, futures, index, fund, dr, ...) yes -- NYSE:F's 12:45 ET
-    /// half-day bar and CME's 11:45 CT early-close bar are pinned; the OTC
-    /// quote streams -- forex, cfd, crypto -- no: their period ends at the
-    /// nominal close and a session ending early completes lazily on the
-    /// next period's first bar (OANDA:XAUUSD 15m, lab tv oanda pin, ledger
-    /// log-20260905t034240z-30be11fe). syminfo.type comes from the harness
-    /// (strategy_set_syminfo_type <- PINEFORGE_VERIFY_SYMTYPE); the
-    /// constructor default "crypto" keeps an untyped run on the lazy rule.
-    bool session_template_knows_early_close() const;
     // Generic string-field injection for the remaining OHLCV-less syminfo
     // members (ticker / tickerid / currency / basecurrency / description /
     // volumetype / type). Unknown keys and empty values are ignored; returns
     // true when a field was set.
-    // For first/last session bar flags, "session_legs" selects each range
-    // ("leg") or the whole trading day ("day", the default). Other values
-    // are refused. Risk counters always use each session range.
+    // A range with its own grid has its own first/last bars. "session_legs"
+    // can also mark other ranges separately. Risk counters use each range.
     bool set_syminfo_string(const std::string& key, const std::string& value) {
         guard_native_mutation("set_syminfo_string");
         if (value.empty()) return false;
@@ -3264,8 +3251,6 @@ public:
     // an evaluator never invalidates the registry a native pump is visiting.
     RuntimeContextService& runtime_contexts() noexcept { return runtime_contexts_; }
     const RuntimeContextService& runtime_contexts() const noexcept { return runtime_contexts_; }
-    bool runtime_context_early_close_completes() const;
-
 private:
     static std::optional<std::int64_t> default_output_series_limit() noexcept;
     // Recorder admission only, outside execution state and its hashes, like

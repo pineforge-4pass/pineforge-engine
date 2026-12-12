@@ -176,7 +176,7 @@ BAR_VIEW_READS = {
         # pine_feed_security_eval_state, fixed-period lookahead route: each period
         # reads its feed through the routing index prepare_native_security_feeds
         # set (src/engine_aux_security.cpp:298), at least 0 on this route
-        # (src/engine_security.cpp:103). The read refuses the run when the feed
+        # (src/engine_security.cpp:80). The read refuses the run when the feed
         # list changed after that routing (src/engine_aux_security.cpp:104, :128
         # and :130, src/native_execution_consumer.cpp:10107) or the index is past
         # it (src/source/pine_security_eval.cpp:1215).
@@ -235,6 +235,8 @@ BAR_VIEW_READS = {
         # bound "D" feed holds bars (one present keeps its precedence over the symbol
         # calendar, #1472); it reads no bar and no close.
         'return !feed.bars.empty()',
+        # PineStrategyHost::time_close reads the foreign bar's close (src/source/pine_strategy_host.cpp:4751).
+        'if (foreign_context_) return foreign_context_->close_ms;',
         'descriptors[i] = {{slot.bars, slot.size}, slot.close_ms};',
     ),
     'src/source/pine_adapter.cpp': (
