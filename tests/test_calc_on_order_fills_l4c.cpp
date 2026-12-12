@@ -884,8 +884,10 @@ void test_pooc_same_tick_requires_close_cursor_or_immediately() {
     immediate.run(bars, 2);
     CHECK(immediate.last_error().empty());
     CHECK(immediate.trade_count() == 2);
-    // Recorded on TradingView with owned scripts: the second entry fills on
-    // the way to the first extreme. Both closes sent there fill at its price.
+    // Derived, not measured: the script first sees both entries at the first
+    // extreme, so its immediate close fills there. TradingView (2026-12-13)
+    // shows this for two market entries with orders filling at the next open,
+    // not for a stop entry with orders filling on the close, as here.
     if (immediate.trade_count() == 2) {
         CHECK(near(immediate.get_trade(0).exit_price, 105.0));
         CHECK(near(immediate.get_trade(1).exit_price, 105.0));

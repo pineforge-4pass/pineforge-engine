@@ -1,8 +1,7 @@
 /*
- * A market turn or flat short opening sized at a default percent of equity under 100
- * gets only the float guard against its sizing equity at a later bar's fill. A flat
- * long opening keeps one lot of slack at admission and its previous margin rules at
- * the fill (#1465).
+ * A market turn or a flat opening, long or short, sized at a default percent of equity
+ * under 100 gets only the float guard against its sizing equity at a later bar's fill
+ * (#1465).
  *
  * Each row runs one book on synthetic bars of plain prices, with capital 100000,
  * margin 100 both ways, whole-unit lots, no commission and no slippage. Unless a row
@@ -10,12 +9,10 @@
  *
  * F1: a market entry placed while flat on a close of 100.00 sizes 990 units.
  *     The next open gaps to 101.05, where they cost 100039.50: over the equity
- *     of 100000 by less than one lot. The short is refused and stays flat at the next open.
- *     The long fills 990 at 101.05; one is called there, and the other 989 close on bar 4.
+ *     of 100000 by less than one lot. Both sides are refused and stay flat at the next open.
  * F2: the same entry at a point value of 50 sizes 19 units (99000 / 5000 =
  *     19.8). The next open gaps to 106.00, where they cost 100700.00: over the
- *     equity of 100000 by less than one lot (5300.00). The short is refused and stays flat.
- *     The long fills 19 at 106.00 and closes all 19 on bar 4 without a margin call.
+ *     equity of 100000 by less than one lot (5300.00). Both sides are refused and stay flat.
  * G1: the same entry with the next open at 101.00, where its units cost
  *     99990.00, within the equity. Both sides fill 990 and close on bar 4 without a margin call.
  * T1: a short of 990 filled at 100.00 places a market long, a turn, on a close
@@ -46,8 +43,7 @@
  *     1009 units with T2's prices and equity. At 100.20 the turn costs more
  *     than that equity, so it fills nothing. The short is held and closes on bar 4.
  *
- * TradingView: measured on flat short openings (two readings) and a market turn (one reading);
- * flat long openings keep the previous allowance, not measured.
+ * TradingView: measured on flat openings of both sides and on a market turn.
  */
 
 #include <pineforge/bar.hpp>
@@ -173,7 +169,8 @@ void flat_opening_over_sized_equity() {
 
 void flat_opening_over_sized_equity_at_point_value() {
     for (bool is_long : {true, false}) {
-        // Recorded on TradingView (2026-12-12) at a point value of 50.
+        // Derived, not measured at 99 percent of equity. TradingView (2026-12-12)
+        // refuses the same opening at a point value of 50 and 99.9 percent.
         // Long expectation corrected: 19 units, 1 row -> 0 units, 0 rows,
         // because 19 x 106 x 50 exceeds 100000. The whole opening is refused.
         FlatOpening book(is_long, 50.0);

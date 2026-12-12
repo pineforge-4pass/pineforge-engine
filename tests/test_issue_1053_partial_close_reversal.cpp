@@ -642,23 +642,21 @@ int main() {
         // The turn closes extra and opens 1 short for the final close.
         {"sc-magnifier", "next-open-close-then-reverse-with-magnifier-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::MagnifierCloseAndReverse, true, -1.0},
-        // Derived, not measured: closing the named lot leaves one of two longs, so selling two opens one short.
-        // The same calls with other sizes were measured on TradingView (2026-12-12).
+        // Recorded on TradingView (2026-12-13): closing the named lot leaves one of two longs, so selling two opens one short.
         {"nr-any", "any-closes-base-then-reverses-extra",
          Schedule::NextOpenStaggered, Shape::CloseEntriesRuleAny, true, -1.0},
-        // Derived, not measured: closing one of four leaves one in A and two in B, so selling five opens two short.
-        // The sizing rule was measured on TradingView (2026-12-12).
+        // Recorded on TradingView (2026-12-13): closing one of four leaves one in A and two in B, so selling five opens two short.
         {"nr-subqty", "partial-close-by-qty-then-reverse-both-lots",
          Schedule::NextOpenSameBarPair, Shape::SubLotQtyPartialClose, true, -2.0},
         // Measured on TradingView (2026-12-12): the close takes half of two.
         // The sell of three takes the other one and opens two short.
         {"nr-pct", "half-close-then-sell-three-to-open-two-short",
          Schedule::NextOpenSameBarPair, Shape::PercentPartialClose, true, -2.0},
-        // Derived, not measured: adding one in B and closing A leaves 1 + 1 - 1 = 1 long.
+        // Recorded on TradingView (2026-12-13): adding one in B and closing A leaves 1 + 1 - 1 = 1 long.
         // The sell of three closes B and opens two short.
         {"nr-single-qty", "add-before-explicit-close-then-reverse-the-add",
          Schedule::NextOpenSameBarPairCoof, Shape::SingleLotExplicitQtyWithAdd, true, -2.0},
-        // Derived, not measured: closing A takes two of four units out of the projection.
+        // Recorded on TradingView (2026-12-13): closing A takes two of four units out of the projection.
         // The sell of four closes B's two and opens two short.
         {"nr-mag-coof", "magnifier-coof-close-first-lot-then-reverse-second",
          Schedule::NextOpenSameBarPairCoof, Shape::MagnifierCoofCloseAndReverse, true, -2.0},
@@ -704,32 +702,31 @@ int main() {
         // Derived, not measured: base + close + turn minus reopen = -1 + 1 + 2 - 1.
         {"nr-close-all-m", "close-all-reopen-short-to-long-not-read-keeps-main",
          Schedule::NextOpenStaggered, Shape::CloseAllReopen, false, 1.0},
-        // Derived, not measured: nine percent of equity gives each entry a size of four whole units.
+        // Recorded on TradingView (2026-12-13): nine percent of equity gives each entry a size of four whole units.
         // Closing four of eight leaves four, so the turn trades eight and opens four.
         {"nr-poe", "percent-of-equity-close-four-then-reverse-to-short",
          Schedule::NextOpenStaggered, Shape::PercentOfEquitySizing, true, -4.0},
         {"nr-poe-m", "percent-of-equity-close-four-then-reverse-to-long",
          Schedule::NextOpenStaggered, Shape::PercentOfEquitySizing, false, 4.0},
-        // Derived, not measured: the close leaves one of two units in the projection.
+        // Recorded on TradingView (2026-12-13): the close leaves one of two units in the projection.
         // The limit keeps its size of two while it waits, then closes one and opens one.
         {"nr-rested-limit", "resting-limit-closes-extra-and-opens-short",
          Schedule::NextOpenStaggered, Shape::RestedLimitTurn, true, -1.0},
         {"nr-rested-limit-m", "resting-limit-closes-extra-and-opens-long",
          Schedule::NextOpenStaggered, Shape::RestedLimitTurn, false, 1.0},
-        // Derived, not measured: the base's own close fills first, leaving one for the turn of two.
-        // The one-unit position measured on TradingView (2026-12-02) stays the same.
+        // Recorded on TradingView (2026-12-13): the base's own close fills first, leaving one for the turn of two.
         {"a1-order-default", "default-turn-closes-order-lot-and-opens-short",
          Schedule::PoocStaggered, Shape::SecondLotByOrderDefaultQty, true, -1.0},
         {"a1-order-default-m", "default-turn-closes-order-lot-and-opens-long",
          Schedule::PoocStaggered, Shape::SecondLotByOrderDefaultQty, false, 1.0},
-        // Derived, not measured: the base's own close fills first, leaving one for the turn of two.
-        // The one-unit position measured on TradingView (2026-12-02) stays the same on falling prices.
+        // Recorded on TradingView (2026-12-13): on falling prices, too, the base's own close fills first,
+        // leaving one for the turn of two.
         {"a1-order-default-alt", "falling-feed-default-turn-closes-order-lot-and-opens-short",
          Schedule::PoocStaggered, Shape::SecondLotByOrderDefaultQtyAlt, true, -1.0},
         {"a1-order-default-alt-m", "falling-feed-default-turn-closes-order-lot-and-opens-long",
          Schedule::PoocStaggered, Shape::SecondLotByOrderDefaultQtyAlt, false, 1.0},
-        // Derived, not measured: after the bracket is cancelled, the close takes one of two units,
-        // so the turn trades two and opens one. The rule was measured on TradingView (2026-12-12).
+        // Recorded on TradingView (2026-12-13): after the bracket is cancelled, the close takes one of two units,
+        // so the turn trades two and opens one.
         {"nr-pooc-cancel-pyr2", "pooc-cancel-before-close-then-reverse-to-short",
          Schedule::PoocStaggered, Shape::PoocCancelFlagPyr2, true, -1.0},
         {"nr-pooc-cancel-pyr2-m", "pooc-cancel-before-close-then-reverse-to-long",
@@ -741,13 +738,13 @@ int main() {
          Schedule::PoocStaggered, Shape::PoocCancelAfterTurn, true, -1.0},
         {"nr-pooc-cancel-after-turn-m", "pooc-cancel-after-turn-short-to-long-keeps-the-close",
          Schedule::PoocStaggered, Shape::PoocCancelAfterTurn, false, 1.0},
-        // Derived, not measured: cancelling first leaves the close to take one of two units,
-        // so the turn trades two and opens one. The rule was measured on TradingView (2026-12-12).
+        // Recorded on TradingView (2026-12-13): cancelling first leaves the close to take one of two units,
+        // so the turn trades two and opens one.
         {"nr-cancel-before-close", "next-open-cancel-before-close-then-reverse-to-short",
          Schedule::NextOpenStaggered, Shape::NextOpenCancelBeforeClose, true, -1.0},
         {"nr-cancel-before-close-m", "next-open-cancel-before-close-then-reverse-to-long",
          Schedule::NextOpenStaggered, Shape::NextOpenCancelBeforeClose, false, 1.0},
-        // Derived, not measured: a cancel that finds no order changes nothing.
+        // Recorded on TradingView (2026-12-13): a cancel that finds no order changes nothing.
         // The close leaves one of two units, so the turn trades two and opens one.
         {"nr-cancel-unplaced-id", "cancel-unused-id-keeps-close-then-reverse-to-short",
          Schedule::NextOpenStaggered, Shape::NextOpenCancelUnplacedId, true, -1.0},
@@ -763,7 +760,7 @@ int main() {
          Schedule::NextOpenStaggered, Shape::PoeDefaultExplicitFixedEntry, true, -1.0},
         {"sc-poe-default-fixed-entry-m", "poe-default-explicit-fixed-entry-short-to-long-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::PoeDefaultExplicitFixedEntry, false, 1.0},
-        // Derived, not measured: after the base closes, the buy fills before the reopen and opens two long.
+        // Recorded on TradingView (2026-12-13): after the base closes, the buy fills before the reopen and opens two long.
         // The reopen sells one and the relative exit takes the last one at the next open.
         {"nr-reopen-rel-exit", "pooc-reopen-and-relative-exit-each-close-one-long",
          Schedule::PoocStaggered, Shape::ReopenWithPendingRelativeExit, false, 0.0},

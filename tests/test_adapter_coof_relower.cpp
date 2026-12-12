@@ -574,7 +574,8 @@ void test_pine_refusals_compose_with_the_kernel_cadence() {
     GroupedStopProbe grouped;
     grouped.run(kGroupedStopBars, 3);
     CHECK(grouped.last_error().empty());
-    // recorded on TradingView with owned scripts (2026-12-12): two fills in one stretch get one calculation
+    // Derived, not measured: two fills in one stretch get one calculation. TradingView (2026-12-12)
+    // shows it for two stops of which the farther one is sent first; here the nearer one is.
     // expectation corrected: fewer -> equal, because the kernel groups the stops.
     CHECK(grouped.recalculations() == 2);
     CHECK(grouped.callbacks()
