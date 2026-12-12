@@ -10,7 +10,7 @@ version number follows semantic versioning over the surfaces the
 - Withdrawing a resting entry or order with `strategy.cancel` withdraws its whole cancel group, even on a later bar. In a reduce group, a fill lowers orders on its side by the filled units and cancels orders on the other side.
 - A second `strategy.cancel` of an entry that the same calculation already cancelled no longer changes how a later entry of that name and its waiting exit fill.
 - A `strategy.exit` with an `oca_name` still works after an entry of a cancel group of the same name fills, also when the exit was waiting for its entry.
-- On an intraday chart, the route for a daily `request.security` site no longer depends on the symbol type.
+- On an intraday chart that starts at the daily open, the route for a daily `request.security` site no longer depends on the symbol type.
 - API removal: `BacktestEngine::session_template_knows_early_close()` is removed. No engine code calls it; the early-close rule that used it no longer keys on the instrument class.
 - A stop that turns a position checks its opening units against the sending bar's equity. A shortfall after the fill is handled by the margin check.
 - Native C host ABI 8: rebuild modules. The former host-sized intent is
@@ -31,11 +31,8 @@ version number follows semantic versioning over the surfaces the
 - An order aimed at a later point in a bar now waits for that point even when the price repeats. An order aimed at the current print can still fill there. (#1474)
 - A map whose values are object handles that declare `map_reference_value` can be checkpointed: a restore puts back which object each key refers to, and the objects' owner restores their fields.
 - Both comparison runners keep the original run when it enters before the first reference trade. They no longer restart trading from a bar chosen from the reference trade list. (#1479)
-- Pine requests honor the declared range start and the chart's first auxiliary slice. A request for the chart's own candle can use it across a finer-feed gap, historical lookahead reads the final native period close on eligible chart intervals, and fixed-day requests use the ordinary subscription route. (#1581)
 - Magnified history ticks derive the input clock from the chart, the intrabars and the session leg opens; market orders fill at their execution's price inside a group and at the next open when a group ends.
 - A magnified chart open or close that matches the adjacent execution's price shares that execution and counts once in history coverage.
-- Tests now check when an intraday chart first shows a requested close, including a chart that starts in the second window of a trading day (#1576, #1581).
-- On an intraday chart, a request keeps its first bucket when the chart starts at the bucket's trading open. If the chart starts later, the first close comes from the next whole bucket, regardless of symbol type (#1576, #1470).
 - A stop or limit entry that opens a full-margin book from flat at the bar's opening print now runs its margin check at the entry before an exit leg the bar reaches only later, as a market entry does; a leg already marketable at the opening print still fills first.
 - A full-margin long charged a fixed fee per order is checked again after each margin call on the bar it opened, on the equity with every paid fee charged, and is called again while a deficit remains.
 - Under `process_orders_on_close`, a trailing exit placed by the closing calculation now fills at that close when the closing tick reaches its stop, even when the same exit also names a protective stop.
