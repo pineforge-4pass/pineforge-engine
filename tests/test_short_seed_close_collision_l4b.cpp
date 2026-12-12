@@ -758,12 +758,17 @@ void run_gate_control(GateControl control) {
             ? 2U : 3U;
     // close(Short) is sized at its call for the short unit that the pending
     // Short order will open. At the open it fills before that order, finds
-    // nothing short to cover, and buys one unit as a new lot. Fills at the
+    // nothing short to cover, and buys its units as a new lot. Fills at the
     // close, the magnifier, a half close, slippage and a commission change
     // none of these steps.
-    // Expectation corrected: those five controls false -> true. Derived,
-    // not measured: TradingView shows the lot for the same calls under
-    // default settings, and the old values had no TradingView reading.
+    // Expectation corrected: those five controls false -> true. The old
+    // values had no TradingView reading.
+    // Half close: TradingView shows its lot, half the size.
+    // The other four are derived, not measured. TradingView shows the lot
+    // for the same calls under default settings, and each of the four
+    // differs from that case by its one setting. For orders on close it
+    // also shows that a close is sized at its call and that buys fill
+    // before sells, as at an open.
     // Without a short unit to close, or with a rule that closes by id, no
     // order opens a lot. For the repeated id, true -> false, TradingView
     // shows that too.
