@@ -729,10 +729,9 @@ void grid_cases() {
            1, 38.9, 0.0, 38.9, {0.1});
     filled(run_case({"no-grid-single", {{Step::Transact, 39.0}, {Step::Reduce, 38.9}}}),
            1, 38.9, 0.0, 38.9, {39.0 - 38.9});
-    // Derived, not measured: the seeded lot counts as three steps.
-    // expectation corrected: 0.29 - 0.1 -> 0.2, because one step leaves two.
+    // A lot off the grid is not rounded to a step: it keeps its exact value.
     filled(run_case({"grid-fractional-input", {{Step::Transact, 0.3}, {Step::Seed, 0.29, 0},
-                    {Step::Reduce, 0.1}}, 0.1}), 2, 0.1, 0.0, 0.1, {0.2});
+                    {Step::Reduce, 0.1}}, 0.1}), 2, 0.1, 0.0, 0.1, {0.29 - 0.1});
     const double left_a = 0.075, left_b = 0.1875, left_c = 0.125;
     CHECK(!no::quantity_on_grid(left_a, 0.1));
     CHECK(!no::quantity_on_grid(left_b, 0.1));
@@ -766,9 +765,8 @@ void grid_cases() {
         const auto o = run_case({"grid-fraction-part",
             {{Step::Transact, 0.2}, {Step::Seed, left_b, 0},
              {Step::Fraction, 0.75}}, 0.1});
-        // Derived, not measured: the fraction requests one of two held steps.
-        // expectation corrected: left_b - 0.1 -> 0.1, because one step remains.
-        filled(o, 2, 0.1, 0.0, 0.1, {0.1});
+        // The lot off the grid keeps its exact rest.
+        filled(o, 2, 0.1, 0.0, 0.1, {left_b - 0.1});
     }
     // Derived, not measured: a reduction can close a whole lot or a
     // sequence of whole lots in FIFO order without rounding their sum.

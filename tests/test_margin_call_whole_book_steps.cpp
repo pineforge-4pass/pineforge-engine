@@ -255,6 +255,18 @@ bool shortage_below_whole_step() {
     return false;
 }
 
+// A margin call capped at a book off the grid sells that book as it is.
+// Derived, not measured: 2.5 held at 100 needs 250; equity 100 is short
+// 150, one and a half units, so one step times four is called and the
+// cap of 2.5 held takes the whole book, not three rounded steps.
+bool cap_keeps_book_off_grid() {
+    const order_action::MaintenanceTerms terms{1.0, 4.0};
+    const double called = terms.slice(2.5, 100, 1, 1, 100, 1.0);
+    if (called == 2.5) return true;
+    std::fprintf(stderr, "cap keeps the book off the grid FAIL: called %.17g/2.5\n", called);
+    return false;
+}
+
 // Keep the behavioral rows runnable on the base, which lacks the share helper.
 using namespace pineforge::order_action;
 template<class Units>
@@ -293,5 +305,6 @@ int main() {
                       [](Book& b) { b.strategy_close("held", "", 0, 50); }, 5);
     ok &= shares(1.0);
     ok &= shortage_below_whole_step();
+    ok &= cap_keeps_book_off_grid();
     return ok ? 0 : 1;
 }
