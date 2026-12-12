@@ -1692,8 +1692,8 @@ bool source::PineStrategyHost::history_advances_new_bar() const noexcept {
     return scheduler_.history_advances_new_bar();
 }
 
-
 double source::PineStrategyHost::prev_chart_close() const {
+    if (const auto* site = foreign_context_) return site->delivered > 1 ? site->eval.current_bar.close : na<double>();
     return scheduler_.previous_chart_close();
 }
 
