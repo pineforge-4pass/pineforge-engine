@@ -277,12 +277,15 @@ int main() {
     // #1533 then moves adapter_ to 6512 (+24 B, below).
     // expectation corrected: pine_view_ 89216 -> 89200, retired_row_scratch_ 89224 -> 89208, staged_scopes_ 89896 -> 89880
     // (-16 each, with sizeof 90880 -> 90864), measured on the Linux x86_64 libstdc++ build.
+    // expectation corrected: pine_view_ 89200 -> 89144, retired_row_scratch_ 89208 -> 89152, staged_scopes_ 89880 -> 89824
+    // (-56 each, with sizeof 90864 -> 90808), because the order model changes the adapter members ahead of them,
+    // measured on the build box (Linux x86_64 GNU Release).
     pins_hold &= pin("PineExecutionAdapter::pine_view_",
-                     member_offset(adapter, access(BeforeScratch{})), 89200);
+                     member_offset(adapter, access(BeforeScratch{})), 89144);
     pins_hold &= pin("PineExecutionAdapter::retired_row_scratch_",
-                     member_offset(adapter, access(RetiredScratch{})), 89208);
+                     member_offset(adapter, access(RetiredScratch{})), 89152);
     pins_hold &= pin("PineExecutionAdapter::staged_scopes_",
-                     member_offset(adapter, access(AfterScratch{})), 89880);
+                     member_offset(adapter, access(AfterScratch{})), 89824);
     // #1533 adds an engine member ahead of adapter_: +24 B, measured on the Linux x86_64 libstdc++ build.
     pins_hold &= pin("PineStrategyHost::adapter_",
                      member_offset(host, access(HostAdapter{})), 6512);
