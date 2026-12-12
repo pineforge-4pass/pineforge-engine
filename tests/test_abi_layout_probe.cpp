@@ -109,8 +109,8 @@ static_assert(sizeof(Host) == 110336,
 // and drawdown (#900).
 // expectation corrected: 19 -> 20, because native_calendar::FixedGridLeads keeps the stamp
 // lead the declared day roll removed (#1530).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 20u,
-              "the merged engine layout requires layout stamp 20");
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 21u,
+              "signed transaction amounts and fill priorities require layout stamp 21");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif

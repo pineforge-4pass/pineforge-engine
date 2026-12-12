@@ -1091,9 +1091,10 @@ private:
     };
     struct MatchCandidate {
         native_order::RequestHandle handle;
-        // The request's place in the queue (LiveRequest::priority), which
-        // the tie between two rows at one cursor is broken by.
+        // The opaque fill-point priority is compared first; the request's
+        // queue sequence remains the final tie-break.
         uint64_t priority = 0;
+        uint64_t point_priority = 0;
         double t = 0.0;
         double price = 0.0;
         MatchKind kind = MatchKind::Fill;
@@ -1135,13 +1136,15 @@ private:
     class MatchRows {
     public:
         // The order match_path picks its winner in: the earliest cursor, then
-        // the oldest request by its place in the queue, then the kind.
+        // the order's priority there, its place in the queue, then the kind.
         static bool precedes(const MatchCandidate& row, const MatchCandidate& other) noexcept {
             return row.t < other.t
-                || (row.t == other.t && row.priority < other.priority)
-                || (row.t == other.t && row.priority == other.priority
-                    && static_cast<std::uint8_t>(row.kind)
-                           < static_cast<std::uint8_t>(other.kind));
+                || (row.t == other.t && row.point_priority < other.point_priority)
+                || (row.t == other.t && row.point_priority == other.point_priority
+                    && (row.priority < other.priority
+                        || (row.priority == other.priority
+                            && static_cast<std::uint8_t>(row.kind)
+                                   < static_cast<std::uint8_t>(other.kind))));
         }
         void clear() noexcept {
             rows_.clear();

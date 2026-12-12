@@ -1412,9 +1412,11 @@ typedef enum pf_fill_qty_partition_e {
  *  receives which sizing rule produced the value, a #pf_fill_qty_partition_t:
  *    - `0` EXPLICIT -- a script-supplied qty: for `strategy.entry` the
  *      lot-floored contracts (`apply_qty_step`) of a fixed qty, or the
- *      explicit percent/cash budget sized at the fill for a per-call
- *      qty_type override; for a `strategy.order` the qty as written (no lot
- *      step), or against an opposite position the lot-floored qty its fill books.
+ *      explicit percent/cash budget converted at the call. A market call uses
+ *      its sending close; a resting stop uses its own price and the equity
+ *      and FX available at the call. The magnified percent stop retains its
+ *      fill-price basis. For an explicit transaction, @p qty is the part
+ *      that would open after closing opposite lots.
  *    - `1` FROZEN_PLACEMENT -- a quantity fixed before the fill, never
  *      re-derived from the fill price: the default percent_of_equity /
  *      cash MARKET (or strategy.order) size frozen at the signal close
@@ -1455,12 +1457,12 @@ typedef enum pf_fill_qty_partition_e {
  *  than the live position still opens the remainder, so a consumer compares
  *  @p qty with the live position. A replaced default-percent short is dispatched
  *  with its `frozen_default_qty`: @p qty is that transaction, @p close_only 0.
- *  For a `strategy.order` facing an opposite position, @p qty is the planned
- *  transaction and @p close_only is 1 if it opens nothing. Earlier working
+ *  For an explicit `strategy.order` facing an opposite position, @p qty is
+ *  the opening remainder and @p close_only is 1 if it only closes. Earlier working
  *  market closes placed on the same bar reduce the planned position first.
  *  Under ANY a named close consumes only what its entry still holds. An OCA
- *  cancel order or an order without its own quantity can only reduce the
- *  opposite balance that remains; if flat, it opens its own size. A plain
+ *  cancel order settled as a reduction can only reduce the opposite balance
+ *  that remains; if flat, it opens its own size. A plain
  *  explicit order transacts its remaining units. Within the fill's quantity tolerance the balance
  *  is flat. If a fill recalculation queues a market close before a limit order, the close counts
  *  when the rest of the bar and, if known, the next open miss the limit. This report does not account
@@ -2255,7 +2257,7 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
 
 /** Exact C++ engine layout accepted by the live report accumulator.
  *  Bump whenever that layout changes, independently of #PF_ABI_VERSION. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 20u
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 21u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a BacktestEngine with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.

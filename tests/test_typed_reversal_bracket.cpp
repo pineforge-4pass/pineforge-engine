@@ -41,7 +41,7 @@ double equity_at(double price) {
 }
 
 // The new side is an opening, after closing the seed. No fees or slippage.
-// Derive it from the input money and the fill quote, never a host sizing read.
+// Convert the input money at the sending close; the fill quote only prices margin.
 double contracts(const Scenario& s, double price) {
     if (!s.type) return 0;
     const double money = *s.type == QtyType::PERCENT_OF_EQUITY
@@ -51,7 +51,7 @@ double contracts(const Scenario& s, double price) {
 }
 
 double required(const Scenario& s, double price) {
-    return contracts(s, price) * price * point_value * fx * s.margin_pct / 100;
+    return contracts(s, signal) * price * point_value * fx * s.margin_pct / 100;
 }
 
 std::array<Bar, last_bar + 1> feed(double open) {
@@ -253,7 +253,7 @@ bool compare(const Scenario& s) {
     }
 
     const auto* r = open.order("R");
-    const double units = contracts(s, s.open);
+    const double units = contracts(s, signal);
     const double cost = required(s, s.open);
     const bool funded = cost <= equity_at(signal);
     if (s.type) {
@@ -298,9 +298,8 @@ bool compare(const Scenario& s) {
         need(rev.request().label == "R" && rev.handle().incarnation == r->incarnation
              && rev.cursor.point.interval_index == decision_bar && rev.cursor.point.path_phase == Phase::Open
              && rev.reason == no::MatchRejectReason::HostPrecommit && o < rev.ordinal && rev.ordinal < hi
-             && rev.attempted_terms && rev.attempted_terms->shape == no::OpeningShape::ReverseTo
-             && rev.attempted_terms->units == units && rev.attempted_terms->resolved_price == s.open,
-             "decline control: R really refused at open for the independently sized reverse-to");
+             && std::get<no::Transact>(rev.request().intent).signed_units == -(seed + units),
+             "decline control: the open cannot fund the transaction placed at the sending close");
         need(suspended && leg.request().label == "X" && leg.handle().incarnation == x.incarnation
              && leg.cursor.point.interval_index == decision_bar && leg.cursor.point.path_phase == Phase::Low
              && leg.reason == no::MatchRejectReason::HostPrecommit && lo < leg.ordinal && leg.ordinal < after.point.ordinal

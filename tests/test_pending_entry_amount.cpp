@@ -25,9 +25,7 @@ public:
 
 bool check(Amount a) {
     Probe p(a);
-    // At the gapped fill, 825 / (80 * 2 * 1) floors to 5 on the quarter
-    // grid; 4.25% of 20,000 = 850, which floors to 5.25 at that fill for the
-    // typed percent amount. The declared default percent is sized at
+    // Typed and declared budgets use the resting limit. The declared default percent is sized at
     // placement on its limit, 850 / (96 * 2 * 1) = 4.427 floored to 4.25:
     // measured on TradingView with owned scripts (2026-12-05).
     // expectation corrected: 5.25 -> 4.25, because a resting limit is sized at
@@ -35,8 +33,8 @@ bool check(Amount a) {
     const bool complete = p.completed({flat(0, 120), flat(1, 80), flat(2, 80)});
     const auto* fill = p.only_fill("limit");
     const bool units = a == Amount::Fixed || a == Amount::UntypedUnits;
-    const double contracts = a == Amount::DefaultEquity ? 4.25
-        : a == Amount::Equity ? 5.25 : 5;
+    // Both 825 cash and 850 of equity buy 4.25 on the quarter-unit grid at 96.
+    const double contracts = units ? 5 : 4.25;
     const auto input_matches = [a](double q) {
         return a == Amount::DefaultEquity ? std::isnan(q) : q == operand(a);
     };
@@ -52,9 +50,9 @@ bool check(Amount a) {
     };
     const double fixed = p.row.market_admission_observation_quantized_fixed_quantity;
     bool ok = row("admission fixed quantity", units ? fixed == 5 : std::isnan(fixed));
-    ok &= row("remaining contracts before fill", units ? p.remaining == 5 : std::isnan(p.remaining));
-    ok &= row("unit intent before fill", p.row.quantity_intent_kind == (units ? 2U : 1U)
-              && p.row.quantity_intent_units == (units ? 5 : 0)
+    ok &= row("remaining contracts before fill", p.remaining == contracts);
+    ok &= row("unit intent before fill", p.row.quantity_intent_kind == 2U
+              && p.row.quantity_intent_units == contracts
               && p.row.quantity_intent_numerator == 0 && p.row.quantity_intent_denominator == 0);
     return ok;
 }

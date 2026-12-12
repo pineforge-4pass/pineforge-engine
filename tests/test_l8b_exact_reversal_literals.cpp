@@ -122,14 +122,17 @@ void exact_reversal_state_is_observed() {
     PercentProjectionRoute percent;
     percent.run(percent_bars, 5);
     CHECK(percent.last_error().empty());
+    // #139 sizes at the sending close: (1012 - 12 - 6) * 50% / 100 = 4.97.
     CHECK(bits(std::abs(percent.physical_position().signed_units))
-          == bits(4.7000000000000002));
+          == bits(4.97));
     CHECK(percent.trade_count() == 2);
     if (percent.trade_count() == 2) {
+        // The first closed unit pays one share of the fee on all 8.97 units.
         CHECK(std::abs((percent.get_trade(0).commission - 6.0)
-                       - .68965517241379315) < 1e-12);
+                       - 6.0 / 8.97) < 1e-12);
     }
-    CHECK(std::abs(percent.realized_balance() - 1037.2413793103448) < 1e-12);
+    // Opening fees and the gain leave 1040; four closed units pay four shares.
+    CHECK(std::abs(percent.realized_balance() - (1040.0 - 24.0 / 8.97)) < 1e-12);
 }
 } // namespace
 

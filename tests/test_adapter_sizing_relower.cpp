@@ -225,9 +225,6 @@ public:
     }
     std::string script;
     double exit_limit = kNaN;
-    // The R2 classification observed at every command the script writes.
-    std::vector<int> core_sized_at_command;
-
     // The placement-time frozen default quantity and its sizing price, read
     // from the adapter's pending view right after the command is written --
     // the number the source's own money band and affordability gates consume
@@ -246,12 +243,10 @@ public:
         if (bar_index_ < 0 || bar_index_ >= static_cast<int>(script.size())) return;
         switch (script[bar_index_]) {
         case 'L':
-            core_sized_at_command.push_back(adapter_core_sizes_default_opening(true) ? 1 : 0);
             strategy_entry("L", true);
             capture_frozen();
             break;
         case 'S':
-            core_sized_at_command.push_back(adapter_core_sizes_default_opening(false) ? 1 : 0);
             strategy_entry("S", false);
             capture_frozen();
             break;
@@ -260,6 +255,9 @@ public:
             // close: sized at its own trigger level, never at the signal rule.
             strategy_entry("T", true, kNaN, current_close_ + 1.0);
             capture_frozen();
+            break;
+        case 'B':
+            strategy_entry("B", true, current_close_ + 2.0, current_close_ + 1.0);
             break;
         case 'e': strategy_entry("L", true, kNaN, kNaN, 10.0); break;
         case 'C': strategy_close_all(); break;
@@ -401,7 +399,7 @@ std::vector<Bar> flat_bars(double close, int count) {
 // ===========================================================================
 // 1. The classification is live.
 // ===========================================================================
-void the_adapter_lowers_exactly_the_paths_the_core_can_name() {
+void default_budgets_open_their_call_time_units() {
     Account account;
     account.capital = 100000.0;
     const auto bars = flat_bars(125.0, 4);
@@ -410,29 +408,24 @@ void the_adapter_lowers_exactly_the_paths_the_core_can_name() {
     PineProbe cash(account, QtyType::CASH, 5000.0);
     cash.script = "L.C.";
     cash.run(bars.data(), static_cast<int>(bars.size()));
-    REQUIRE(cash.core_sized_at_command.size() == 1);
-    CHECK(cash.core_sized_at_command[0] == 1);
+    REQUIRE(cash.trade_count() == 1);
+    CHECK(bits(cash.rows()[0].qty) == bits(5000.0 / 125.0));
 
     // A percentage default quantity: lowered.
     PineProbe percent(account, QtyType::PERCENT_OF_EQUITY, 25.0);
     percent.script = "L.C.";
     percent.run(bars.data(), static_cast<int>(bars.size()));
-    REQUIRE(percent.core_sized_at_command.size() == 1);
-    CHECK(percent.core_sized_at_command[0] == 1);
+    REQUIRE(percent.trade_count() == 1);
+    CHECK(bits(percent.rows()[0].qty) == bits(25000.0 / 125.0));
 
     // A FIXED declaration has no money of its own to convert: not lowered,
     // and its quantity never leaves the source.
     PineProbe fixed(account, QtyType::FIXED, 3.0);
     fixed.script = "L.C.";
     fixed.run(bars.data(), static_cast<int>(bars.size()));
-    REQUIRE(fixed.core_sized_at_command.size() == 1);
-    CHECK(fixed.core_sized_at_command[0] == 0);
     REQUIRE(fixed.trade_count() == 1);
     CHECK(bits(fixed.rows()[0].qty) == bits(3.0));
 
-    std::printf("  [classification] cash=%d percent=%d fixed=%d\n",
-                cash.core_sized_at_command[0], percent.core_sized_at_command[0],
-                fixed.core_sized_at_command[0]);
 }
 
 // ===========================================================================
@@ -479,8 +472,6 @@ void a_cash_entry_is_the_core_quotient_under_the_source_floor() {
         pine.run(bars.data(), static_cast<int>(bars.size()));
         REQUIRE(pine.trade_count() == 1);
         const double adapter_units = pine.rows()[0].qty;
-        REQUIRE(pine.core_sized_at_command.size() == 1);
-        CHECK(pine.core_sized_at_command[0] == 1);
         CHECK(bits(adapter_units) == bits(previous));
 
         // (c) the core resolves the quotient, the override applies the floor.
@@ -530,8 +521,6 @@ void a_percent_entry_with_fee_and_grid_is_the_core_quotient() {
     pine.run(bars.data(), static_cast<int>(bars.size()));
     REQUIRE(pine.trade_count() == 1);
     CHECK(bits(pine.rows()[0].qty) == bits(previous));
-    REQUIRE(pine.core_sized_at_command.size() == 1);
-    CHECK(pine.core_sized_at_command[0] == 1);
 
     const auto core = core_opened_units(
         account, "r2-percent",
@@ -572,18 +561,14 @@ void a_default_sized_reversal_keeps_both_rows() {
     pine.script = "L.S.C.";
     pine.run(bars.data(), static_cast<int>(bars.size()));
     REQUIRE(pine.trade_count() == 2);
-    REQUIRE(pine.core_sized_at_command.size() == 2);
-    CHECK(pine.core_sized_at_command[0] == 1);
-    CHECK(pine.core_sized_at_command[1] == 1);
     const double opened_long = pine.rows()[0].qty;
     const double opened_short = pine.rows()[1].qty;
     // 100 % of 10000 at 100 = 100 units long; the reversal closes them and
     // opens the short the same way.
     CHECK(bits(opened_long) == bits(100.0));
     CHECK(opened_short > 0.0);
-    std::printf("  [reversal] rows=%d long=%.17g short=%.17g core_sized=%d,%d\n",
-                static_cast<int>(pine.trade_count()), opened_long, opened_short,
-                pine.core_sized_at_command[0], pine.core_sized_at_command[1]);
+    std::printf("  [reversal] rows=%d long=%.17g short=%.17g\n",
+                static_cast<int>(pine.trade_count()), opened_long, opened_short);
 
     // The core accepts a Sized opening for the same shape: a 100-unit long
     // reversed into the sized short is one transaction on the declared side.
@@ -968,6 +953,24 @@ void a_pure_stop_default_entry_keeps_its_own_sizing_branch() {
     CHECK(bits(pine.rows()[0].qty) != bits(100.0));
 }
 
+void a_resting_order_sizes_at_its_rounded_limit() {
+    Account account;
+    account.capital = 10000.0;
+    account.qty_step = 0.01;
+    account.fee_percent = 0.1;
+    account.slippage = 2;
+    auto bars = flat_bars(100.0, 4);
+    bars[1] = mk_bar(1, 100.0, 102.0, 100.0, 101.0);
+    PineProbe pine(account, QtyType::PERCENT_OF_EQUITY, 10.0);
+    pine.script = "B.C.";
+    pine.run(bars.data(), static_cast<int>(bars.size()));
+    REQUIRE(pine.trade_count() == 1);
+    CHECK(pine.rows()[0].entry_price == 101.0);
+    // The entry books at 101, but its budget used the limit of 102:
+    // 1000 / 1.001 / 102 floors to 9.79 contracts.
+    CHECK(bits(pine.rows()[0].qty) == bits(979 * account.qty_step));
+}
+
 // ===========================================================================
 // 11. A typed per-entry quantity is the kernel's conversion too (R5 lane F7).
 // ===========================================================================
@@ -1122,17 +1125,15 @@ void a_typed_quantity_is_the_kernel_quotient_under_the_source_floor() {
         REQUIRE(pine.trade_count() == 2);
         CHECK(bits(pine.rows()[0].qty) == bits(10.0));
         const double booked = pine.rows()[1].qty;
-        CHECK(bits(booked) == bits(4.0));
+        // #139 fixes the budget at the sending close: 500 / 100 buys five.
+        CHECK(bits(booked) == bits(5.0));
         CHECK(bits(pine.rows()[1].entry_price) == bits(104.0));
-        const double quotient = kernel_quotient(account, 500.0, 104.0, false);
+        const double quotient = kernel_quotient(account, 500.0, 100.0, false);
         CHECK(bits(floor_quantity_grid(quotient, account.qty_step)) == bits(booked));
         std::printf("  [typed cash reversal] booked=%.17g kernel=%.17g\n", booked, quotient);
     }
-    // (d) A typed PERCENT reversal sizes from the hypothetical Flatten's
-    //     realized balance, net of the 0.1 % reserve: 10 long at 100, reversed
-    //     at 110 by a 50 % short. Balance 10000 + 100 - 1.0 (entry fee)
-    //     - 1.1 (the flatten's fee) = 10097.9; 5048.95 / 1.001 / 110 = 45.85
-    //     -> 45 on the one-unit grid.
+    // The turn sizes at the sending close of 100, including both one-unit
+    // fees on the old ten contracts. Its execution price is still 110.
     {
         Account account;
         account.capital = 10000.0;
@@ -1151,10 +1152,11 @@ void a_typed_quantity_is_the_kernel_quotient_under_the_source_floor() {
         REQUIRE(pine.trade_count() == 2);
         CHECK(bits(pine.rows()[0].qty) == bits(10.0));
         const double booked = pine.rows()[1].qty;
-        CHECK(bits(booked) == bits(45.0));
+        // #139: floor(9998 * 50% / 1.001 / 100) = 49.
+        CHECK(bits(booked) == bits(49.0));
         CHECK(bits(pine.rows()[1].entry_price) == bits(110.0));
-        const double balance = 10000.0 + (110.0 - 100.0) * 10.0 - 1.0 - 1.1;
-        const double quotient = kernel_quotient(account, balance * 50.0 / 100.0, 110.0, true);
+        const double balance = 10000.0 - 1.0 - 1.0;
+        const double quotient = kernel_quotient(account, balance * 50.0 / 100.0, 100.0, true);
         CHECK(bits(floor_quantity_grid(quotient, account.qty_step)) == bits(booked));
         std::printf("  [typed percent rev  ] booked=%.17g kernel=%.17g\n", booked, quotient);
     }
@@ -1241,14 +1243,8 @@ void a_staged_fx_series_keeps_sized_where_the_rates_agree() {
     restated.run(bars.data(), 4);
     REQUIRE(plain.trade_count() == 1);
     REQUIRE(restated.trade_count() == 1);
-    REQUIRE(restated.core_sized_at_command.size() == 1);
-    CHECK(plain.core_sized_at_command[0] == 1);
-    CHECK(restated.core_sized_at_command[0] == 1);
     CHECK(bits(restated.rows()[0].qty) == bits(plain.rows()[0].qty));
     CHECK(bits(restated.rows()[0].qty) == bits(50.0));
-    std::printf("  [fx one point] core_sized=%d booked=%.17g (no series: %d, %.17g)\n",
-                restated.core_sized_at_command[0], restated.rows()[0].qty,
-                plain.core_sized_at_command[0], plain.rows()[0].qty);
 
     // (b) On an aggregated chart (1-minute inputs, 5-minute script bars) a
     //     script calculation is accepted at the NEXT script bar's open while
@@ -1270,18 +1266,10 @@ void a_staged_fx_series_keeps_sized_where_the_rates_agree() {
     stepped.script = "L.CL.C.L.C.";
     stepped.run(minutes.data(), static_cast<int>(minutes.size()), "1", "5", false);
     REQUIRE(stepped.last_error().empty());
-    REQUIRE(stepped.core_sized_at_command.size() == 3);
     REQUIRE(stepped.trade_count() == 3);
-    CHECK(stepped.core_sized_at_command[0] == 1);
-    CHECK(stepped.core_sized_at_command[1] == 0);
-    CHECK(stepped.core_sized_at_command[2] == 1);
     CHECK(bits(stepped.rows()[0].qty) == bits(50.0));
     CHECK(bits(stepped.rows()[1].qty) == bits(50.0));
     CHECK(bits(stepped.rows()[2].qty) == bits(25.0));
-    std::printf("  [fx step] core_sized=%d,%d,%d booked=%.17g,%.17g,%.17g\n",
-                stepped.core_sized_at_command[0], stepped.core_sized_at_command[1],
-                stepped.core_sized_at_command[2], stepped.rows()[0].qty,
-                stepped.rows()[1].qty, stepped.rows()[2].qty);
 
     // (c) Both rates the comparison reads are the kernel's own lookup
     //     (BacktestEngine::account_currency_fx_at over the engine's curve):
@@ -1336,8 +1324,6 @@ void cash_and_percent_declared_step_long_and_short() {
             pine.script = is_long ? "L.C." : "S.C.";
             pine.run(bars.data(), static_cast<int>(bars.size()));
             REQUIRE(pine.trade_count() == 1);
-            REQUIRE(pine.core_sized_at_command.size() == 1);
-            CHECK(pine.core_sized_at_command[0] == 1);
             const double adapter_units = pine.rows()[0].qty;
 
             const auto core = core_opened_units(
@@ -1371,7 +1357,7 @@ void test(const char* name, void (*fn)()) {
 }  // namespace
 
 int main() {
-    test("the classification is live", the_adapter_lowers_exactly_the_paths_the_core_can_name);
+    test("default budgets open their call-time units", default_budgets_open_their_call_time_units);
     test("cash entry", a_cash_entry_is_the_core_quotient_under_the_source_floor);
     test("percent entry with fee and grid", a_percent_entry_with_fee_and_grid_is_the_core_quotient);
     test("default-sized reversal", a_default_sized_reversal_keeps_both_rows);
@@ -1384,6 +1370,8 @@ int main() {
          the_source_lot_floors_are_not_the_kernel_floor);
     test("pure-stop default entry keeps its own branch",
          a_pure_stop_default_entry_keeps_its_own_sizing_branch);
+    test("resting order sizes at its rounded limit",
+         a_resting_order_sizes_at_its_rounded_limit);
     test("a typed quantity is the kernel quotient",
          a_typed_quantity_is_the_kernel_quotient_under_the_source_floor);
     test("a staged FX series keeps Sized where the rates agree",

@@ -930,10 +930,9 @@ using pineforge::source::detail::MarginRuleSwitches;
 // too: the static_assert stops the build until it is.
 template <typename S>
 S every_rule(bool value) {
-    static_assert(sizeof(S) == 17 && alignof(S) == 1,
+    static_assert(sizeof(S) == 15 && alignof(S) == 1,
                   "MarginRuleSwitches gained a field: set it in every_rule()");
     S s;
-    s.decimal_sizing = value;
     s.slipped_signal_admission = value;
     s.unified_placement = value;
     s.fill_price_recheck = value;
@@ -944,7 +943,6 @@ S every_rule(bool value) {
     s.negative_free_cash_call = value;
     s.coof_next_point_close = value;
     s.close_point_reversal = value;
-    s.pooc_fee_sizing = value;
     s.point_fills_before_margin = value;
     s.point_order_trailing_exits = value;
     s.pyramiding_ledger_records = value;

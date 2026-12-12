@@ -53,12 +53,11 @@ bool check(Amount a, Schedule s) {
         || seed->opened != 1 || seed->price != (sell ? 80 : 100)
         || (!sell && (!protect || protect->bar != 1 || protect->price != 96 || protect->closed != 1)))
         return report("NOT COMPARED", label, a);
-    // Sell: 825 or 850 at 80 (point value 2), less the one closed. The
-    // marketable default froze at the signal, 120. Buy: the stopped seed
-    // cost 8, so the money is 825 or 4.25% of 19,992 at the gapped 140.
-    // The default froze its 850 at the stop, 120.
-    const double contracts = a == Amount::DefaultEquity ? 3.5
-        : sell ? (a == Amount::Cash ? 5 : 5.25) : (a == Amount::Cash ? 2.75 : 3);
+    // A rearm is not a second call. The default marketable sell uses the signal
+    // of 120. The typed sells use their own stop of 124; the buy stop is 120.
+    const double price = sell && a != Amount::DefaultEquity ? 124.0 : 120.0;
+    const double money = a == Amount::Cash ? 825.0 : 20'000.0 * 0.0425;
+    const double contracts = std::floor(money / (price * 2) / 0.25) * 0.25;
     const double opened = sell ? -(contracts - 1) : contracts;
     const auto* fill = p.only_fill("stop");
     const bool ok = fill && fill->incarnation == successor && fill->ordinal > seed->ordinal

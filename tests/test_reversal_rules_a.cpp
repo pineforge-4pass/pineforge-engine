@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -660,6 +661,50 @@ constexpr auto mark_reentry_of_the_just_closed_id = off;
 constexpr auto mark_unaffordable_turn_at_full_margin = off;
 constexpr auto mark_trim_then_turn_at_the_closing_print = off;
 
+// #1236: the named half close leaves six projected short units. The buy
+// must carry those six plus its own three, regardless of lot attribution.
+Result half_close_turn_transaction(bool any) {
+    Config c = settings(2);
+    c.close_entries_rule_any = any;
+    constexpr double lot = 4, turn = 3, half = lot / 2;
+    Book b(c, [](Book& s, int i) {
+        if (i == 0) s.entry("first", false, lot);
+        if (i == 1) s.entry("second", false, lot);
+        if (i != 2) return;
+        s.held();
+        s.strategy_close("second", "partial", missing, 50);
+        s.entry("turn", true, turn);
+    });
+    b.fixture_retain_all_events();
+    const Bars feed = bars();
+    b.run(feed.data(), static_cast<int>(feed.size()), "15", "15", false);
+    if (b.last_run_status() != 0 || !b.last_error().empty() || b.before != -2 * lot
+        || b.starting_lots != 2 || b.starting_trades != 0) {
+        std::fprintf(stderr, "turn setup: status %d, error '%s', position %g, lots %d, trades %d\n",
+                     b.last_run_status(), b.last_error().c_str(), b.before, b.starting_lots, b.starting_trades);
+        return Result::not_compared;
+    }
+
+    int fills = 0;
+    double submitted = missing;
+    for (const auto& event : b.native_events(0)) {
+        if (!event.command) continue;
+        const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(&*event.command);
+        if (!fill || fill->request().label != "turn") continue;
+        ++fills;
+        if (const auto* tx = std::get_if<native_order::Transact>(&fill->request().intent))
+            submitted = tx->signed_units;
+    }
+    constexpr double expected = 2 * lot - half + turn;
+    if (fills == 1 && submitted == expected) return Result::match;
+    std::fprintf(stderr, "turn applied %d times, signed transaction %g; expected one buy of %g\n",
+                 fills, submitted, expected);
+    return Result::difference;
+}
+
+Result fifo_half_close_turn_transaction() { return half_close_turn_transaction(false); }
+Result any_half_close_turn_transaction() { return half_close_turn_transaction(true); }
+
 struct Row {
     std::string_view name;
     Result (*check)();
@@ -695,6 +740,8 @@ constexpr Row rows[] = {
     ROW(reentry_of_the_just_closed_id),
     ROW(unaffordable_turn_at_full_margin),
     ROW(trim_then_turn_at_the_closing_print),
+    {"reversal_rules_a_fifo_half_close_turn_transaction", fifo_half_close_turn_transaction, off},
+    {"reversal_rules_a_any_half_close_turn_transaction", any_half_close_turn_transaction, off},
 };
 #undef ROW
 }  // namespace

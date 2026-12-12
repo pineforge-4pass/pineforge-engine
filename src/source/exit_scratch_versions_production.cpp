@@ -52,7 +52,9 @@ constexpr std::uint64_t history_flag = 1;        // the history suffix
 constexpr std::uint64_t coplaced_stop_flag = 2;  // coplaced_stop_over_pyramiding
 constexpr std::uint64_t closing_loss_flag = 4;   // closing_loss_reentry
 constexpr std::uint64_t requested_percent_flag = 8;
-constexpr std::uint64_t later_flags = coplaced_stop_flag | closing_loss_flag | requested_percent_flag;
+constexpr std::uint64_t request_amount_flag = 16;
+constexpr std::uint64_t placement_flags = coplaced_stop_flag | closing_loss_flag | requested_percent_flag;
+constexpr std::uint64_t later_flags = placement_flags | request_amount_flag;
 enum : std::uint64_t {
     sequence_kind = 2, placement_kind = 3, request_kind = 4, pending_kind = 5
 };
@@ -102,6 +104,7 @@ template<class Archive, class T> void payload_fields(Archive&, T&);
 class PayloadOutput {
 public:
     static constexpr bool reading = false;
+    bool has_request_amount = false;
     bool has_closing_loss_field = false;
     bool has_requested_percent = false;
     explicit PayloadOutput(std::uint64_t offset = 0, ScratchBuffer destination = {}) noexcept
@@ -155,6 +158,7 @@ private:
 class PayloadInput {
 public:
     static constexpr bool reading = true;
+    bool has_request_amount = false;
     bool has_closing_loss_field = false;
     bool has_requested_percent = false;
     PayloadInput(const CommandScratchStore& store, ScratchHandle handle, std::uint64_t size) noexcept
@@ -364,8 +368,11 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
         a(v.run, v.incarnation);
     } else if constexpr (std::is_same_v<V, native_order::Request>) {
         a(v.intent, v.label, v.comment, v.trigger, v.capacity, v.owner, v.group, v.anchor);
-    } else if constexpr (std::is_same_v<V, native_order::Transact>
-                      || std::is_same_v<V, native_order::ReverseTo>) {
+        if (a.has_request_amount) a(v.fill_priority.open, v.fill_priority.path);
+    } else if constexpr (std::is_same_v<V, native_order::Transact>) {
+        a(v.signed_units);
+        if (a.has_request_amount) a(v.roundoff);
+    } else if constexpr (std::is_same_v<V, native_order::ReverseTo>) {
         a(v.signed_units);
     } else if constexpr (std::is_same_v<V, native_order::Reduce>) {
         a(v.size);
@@ -679,6 +686,11 @@ template<class T> std::uint64_t optional_field_flags(const T& v) noexcept {
         | (has_closing_loss_reentry(v) ? closing_loss_flag : 0)
         | (has_requested_percent(v) ? requested_percent_flag : 0);
 }
+std::uint64_t optional_field_flags(const native_order::Request& v) noexcept {
+    const auto* amount = std::get_if<native_order::Transact>(&v.intent);
+    return (v.fill_priority.open || v.fill_priority.path || (amount && amount->roundoff != 0.0))
+        ? request_amount_flag : 0;
+}
 
 template<class... T> class PayloadSource final : public ScratchByteSource {
 public:
@@ -705,6 +717,7 @@ private:
             output.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
             output.has_closing_loss_field = (flags & closing_loss_flag) != 0;
             output.has_requested_percent = (flags & requested_percent_flag) != 0;
+            output.has_request_amount = (flags & request_amount_flag) != 0;
             // Schema 4 and 5 records keep their earlier bytes; only a later
             // field makes a flagged record.
             if (flags & later_flags) output(flagged_placement_schema, flags);
@@ -734,10 +747,12 @@ template<class... T> void read_payload(const CommandScratchStore& store, Scratch
     input(schema);
     const bool placement_record = kind == placement_kind || kind == pending_kind;
     std::uint64_t flags = 0;
-    if (placement_record && schema == flagged_placement_schema) {
+    const bool has_request = kind == request_kind || kind == pending_kind;
+    if ((placement_record || has_request) && schema == flagged_placement_schema) {
         input(flags);
-        // The writer's only form: at least one later field, no unknown bit.
-        if (!(flags & later_flags) || (flags & ~(history_flag | later_flags))) input.invalid();
+        const auto allowed = (placement_record ? history_flag | placement_flags : 0)
+            | (has_request ? request_amount_flag : 0);
+        if (!(flags & later_flags) || (flags & ~allowed)) input.invalid();
     } else if (placement_record && schema == history_placement_schema) {
         flags = history_flag;
     } else if (schema != payload_schema) {
@@ -747,6 +762,7 @@ template<class... T> void read_payload(const CommandScratchStore& store, Scratch
     input.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
     input.has_closing_loss_field = (flags & closing_loss_flag) != 0;
     input.has_requested_percent = (flags & requested_percent_flag) != 0;
+    input.has_request_amount = (flags & request_amount_flag) != 0;
     input(values...);
     if (history) (history_placement_fields(input, values), ...);
     if (input.remaining()) input.invalid();

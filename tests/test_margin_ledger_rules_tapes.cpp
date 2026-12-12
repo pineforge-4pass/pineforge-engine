@@ -391,10 +391,9 @@ std::string first_difference(const std::vector<Row>& tv, const Outcome& engine) 
 // too rather than left at its tree default.
 pineforge::source::detail::MarginRuleSwitches all_rules_on() {
     using pineforge::source::detail::MarginRuleSwitches;
-    static_assert(sizeof(MarginRuleSwitches) == 17 * sizeof(bool),
+    static_assert(sizeof(MarginRuleSwitches) == 15 * sizeof(bool),
                   "MarginRuleSwitches changed: name its new field in all_rules_on() and main()");
     MarginRuleSwitches on;
-    on.decimal_sizing = true;
     on.slipped_signal_admission = true;
     on.unified_placement = true;
     on.fill_price_recheck = true;
@@ -405,7 +404,6 @@ pineforge::source::detail::MarginRuleSwitches all_rules_on() {
     on.negative_free_cash_call = true;
     on.coof_next_point_close = true;
     on.close_point_reversal = true;
-    on.pooc_fee_sizing = true;
     on.point_fills_before_margin = true;
     on.point_order_trailing_exits = true;
     on.pyramiding_ledger_records = true;
@@ -445,7 +443,6 @@ int main(int argc, char** argv) {
         const pineforge::source::detail::MarginRuleSwitches on = all_rules_on();
         CHECK(std::memcmp(&tree_defaults, &on, sizeof(on)) == 0);
     }
-    CHECK(tree_defaults.decimal_sizing);
     CHECK(tree_defaults.slipped_signal_admission);
     CHECK(tree_defaults.fill_price_recheck);
     CHECK(tree_defaults.gain_loss_money);
@@ -454,7 +451,6 @@ int main(int argc, char** argv) {
     CHECK(tree_defaults.negative_free_cash_call);
     CHECK(tree_defaults.coof_next_point_close);
     CHECK(tree_defaults.close_point_reversal);
-    CHECK(tree_defaults.pooc_fee_sizing);
 
     std::map<std::string, std::string> known;
     for (const auto& [path, reason] : kKnownDivergences) {

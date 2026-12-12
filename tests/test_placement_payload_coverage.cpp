@@ -1111,6 +1111,21 @@ bool verify_logical_decode(const char* label, const source::PlacementReadback& v
     return ok;
 }
 
+no::Request amount_request() {
+    no::Request request{no::Transact::sum(-1.0, -0.1), "coverage-req", ""};
+    request.fill_priority = {2, 7};
+    return request;
+}
+
+bool same_amount_request(const no::Request& restored, const no::Request& original) {
+    const auto* amount = std::get_if<no::Transact>(&restored.intent);
+    const auto& submitted = std::get<no::Transact>(original.intent);
+    return amount && amount->signed_units == submitted.signed_units
+        && amount->roundoff == submitted.roundoff && amount->roundoff != 0.0
+        && restored.fill_priority.open == original.fill_priority.open
+        && restored.fill_priority.path == original.fill_priority.path;
+}
+
 int run_logical_codec_check(const Snapshot& original, std::uint64_t expected_hash) {
     std::vector<std::byte> arena(kArenaBytes);
     pd::FixedMemoryScratchBacking backing({arena.data(), arena.size()}, kPageBytes);
@@ -1134,9 +1149,7 @@ int run_logical_codec_check(const Snapshot& original, std::uint64_t expected_has
         source::PlacementReadback(store, placement_ver),
         expected_hash);
 
-    no::Request request;
-    request.intent = no::Transact{1.0};
-    request.label = "coverage-req";
+    const auto request = amount_request();
     const std::string key = "coverage-key";
     pd::ScratchHandle pending_ver = 0;
     if (sd::freeze_pending(context, 1, request, original,
@@ -1152,6 +1165,22 @@ int run_logical_codec_check(const Snapshot& original, std::uint64_t expected_has
     } else {
         ok &= verify_logical_decode("logical-codec/pending", pending_view, expected_hash);
     }
+    no::RequestReadback req_view;
+    pd::PayloadReadback intent_view, amount_view, priority_view;
+    LogicalDecodeState state;
+    no::Transact amount{};
+    no::Request decoded;
+    if (source::PendingReadback(store, pending_ver).request(req_view) == Status::ok
+        && open_sub(req_view, "intent", intent_view, state)
+        && open_sub(intent_view, "value", amount_view, state)
+        && open_sub(req_view, "fill_priority", priority_view, state)) {
+        read_double(amount_view, "signed_units", amount.signed_units, state);
+        read_double(amount_view, "roundoff", amount.roundoff, state);
+        read_int(priority_view, "open", decoded.fill_priority.open, state);
+        read_int(priority_view, "path", decoded.fill_priority.path, state);
+        decoded.intent = amount;
+    }
+    ok &= state.missing.empty() && state.errors.empty() && same_amount_request(decoded, request);
 
     if (sd::release_payload_scope(context, 1) != Status::ok || store.record_count() != 0) {
         std::printf("FAIL logical-codec: scope release left %llu records\n",
@@ -1189,9 +1218,7 @@ int run_production_codec_check(const Snapshot& original, std::uint64_t expected_
         ok = false;
     }
 
-    no::Request request;
-    request.intent = no::Transact{1.0};
-    request.label = "coverage-req";
+    const auto request = amount_request();
     const std::string key = "coverage-key";
     const auto pending_ver = versions.pending(1, request, original, key);
     no::Request restored_req;
@@ -1199,7 +1226,8 @@ int run_production_codec_check(const Snapshot& original, std::uint64_t expected_
     std::string restored_key;
     reader.pending(pending_ver, restored_req, decoded_pending, restored_key);
     const std::uint64_t pending_hash = hash_one_placement(decoded_pending);
-    if (pending_hash != expected_hash || restored_req.label != request.label
+    if (pending_hash != expected_hash || !same_amount_request(restored_req, request)
+        || restored_req.label != request.label
         || restored_key != key) {
         std::printf("FAIL production-codec/pending: expected_hash=%llu actual_hash=%llu\n",
                     static_cast<unsigned long long>(expected_hash),

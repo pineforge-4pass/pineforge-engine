@@ -7,7 +7,25 @@
 namespace pineforge::order_action {
 
 struct Reduce { double units; };
-struct Transact { double signed_units; };
+
+// One signed amount. Keep the rounding error of an addition so that closing
+// a large position cannot erase the smaller quantity that should open.
+struct Transact {
+    double signed_units;
+    double roundoff = 0.0;
+
+    static Transact sum(double left, double right) noexcept {
+        const double total = left + right;
+        const double right_high = total - left;
+        return {total, (left - (total - right_high)) + (right - right_high)};
+    }
+
+    // The FIFO walk has already charged the close, including any lot-grid
+    // adjustment. Only a crossing of the book can open the remaining flow.
+    double opening_magnitude(double remaining) const noexcept {
+        return std::max(0.0, remaining + (signed_units < 0.0 ? -roundoff : roundoff));
+    }
+};
 
 // A pure quantity transition. The plan has no identity, queue lifetime,
 // accounting, policy or validity promise; callers apply it synchronously to
@@ -55,10 +73,8 @@ inline std::optional<Plan> plan(double signed_position, Reduce request) noexcept
 inline std::optional<Plan> plan(double signed_position, Transact request) noexcept {
     if (!finite(signed_position) || !finite(request.signed_units))
         return std::nullopt;
-    // Compute the resulting position once, before decomposition. This is the
-    // authoritative native arithmetic operation; close/open are its audit
-    // decomposition and never substitute a second position calculation.
-    const double after = signed_position + request.signed_units;
+    const double total = signed_position + request.signed_units;
+    const double after = request.roundoff == 0.0 ? total : total + request.roundoff;
     if (!finite(after)) return std::nullopt;
     if (request.signed_units != 0.0 && after == signed_position)
         return std::nullopt; // nonzero request was absorbed by binary64
@@ -68,8 +84,9 @@ inline std::optional<Plan> plan(double signed_position, Transact request) noexce
     if (signed_position != 0.0 && request.signed_units != 0.0
         && ((signed_position > 0.0) != (request.signed_units > 0.0))) {
         close = std::min(std::abs(signed_position), std::abs(request.signed_units));
-        const double remainder = std::abs(request.signed_units) - close;
-        open = request.signed_units > 0.0 ? remainder : -remainder;
+        const double remaining = close < std::abs(signed_position) ? 0.0
+            : request.opening_magnitude(std::abs(request.signed_units) - close);
+        open = request.signed_units < 0.0 ? -remaining : remaining;
     }
     if (!finite(close) || close < 0.0 || !finite(open)) return std::nullopt;
     return Plan(signed_position, after, close, open);

@@ -554,6 +554,13 @@ struct Request {
     Owner owner = Independent{};
     Group group = NoGroup{};
     TriggerAnchor anchor = Absolute{};
+    // Opaque adapter supplied ordering numbers. Zero preserves the ordinary
+    // request sequence; nonzero values are compared only at the requested
+    // fill point, before the sequence tie-break.
+    struct FillPointPriority {
+        std::uint64_t open = 0;
+        std::uint64_t path = 0;
+    } fill_priority{};
 };
 
 /// Complete request schema, including owner text and every opening handle.
@@ -576,7 +583,7 @@ public:
 inline OrderIntent intent_from_physical(const execution::Action& action) {
     if (std::holds_alternative<execution::Flatten>(action)) return Flatten{};
     if (const auto* transact = std::get_if<order_action::Transact>(&action)) {
-        return Transact{transact->signed_units};
+        return *transact;
     }
     const auto& reduce = std::get<order_action::Reduce>(action);
     return Reduce{ExplicitUnits{reduce.units}};
@@ -593,7 +600,8 @@ inline bool has_market_defaults(const Request& request) noexcept {
         && std::holds_alternative<ImmediateRemaining>(request.capacity)
         && std::holds_alternative<Independent>(request.owner)
         && std::holds_alternative<NoGroup>(request.group)
-        && std::holds_alternative<Absolute>(request.anchor);
+        && std::holds_alternative<Absolute>(request.anchor)
+        && request.fill_priority.open == 0 && request.fill_priority.path == 0;
 }
 
 struct EventId {
@@ -631,6 +639,13 @@ struct RemainingFlattenAll {};
 /// kernel's number and may answer with a different one.
 struct RemainingUnits {
     double q = 0.0;
+    double roundoff = 0.0;
+
+    // A budget takes a prefix. The last slice spends the rounding remainder.
+    Transact slice(double amount, bool buy) const noexcept {
+        const double tail = amount < q ? 0.0 : roundoff;
+        return {buy ? amount : -amount, buy ? tail : -tail};
+    }
 };
 struct RemainingDeferred {};
 /// A dynamic cohort has no currently live member.  This is a live deferral,
@@ -643,6 +658,7 @@ struct RemainingProjectionUnbound {};
 struct RemainingProjectionFlattenAll {};
 struct RemainingProjectionUnits {
     double q = 0.0;
+    double roundoff = 0.0;
 };
 struct RemainingProjectionDeferred {};
 struct RemainingProjectionNoTarget {};
