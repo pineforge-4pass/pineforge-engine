@@ -18424,46 +18424,14 @@ bool PineExecutionAdapter::position_has_margin_terms() const {
     return host_ && detail::run_consumer(*host_).has_position_margin();
 }
 
-// A TradingView margin checkpoint the kernel has no check point for (MG-I):
-// the bar-open mark, the script-close pass, the stream tick, the opening
-// print. The money, the mark's chart-tick rounding and the sizing are the
-// shared source_margin_* rules -- the same ones the kernel's own path check
-// reads through the requirement and units hooks -- and the slice is a market
-// execution at the current point, never a resting order: the kernel owns
-// every resting liquidation now.
+// Remaining source checkpoints supply a point, never an opening fill.
 bool PineExecutionAdapter::submit_margin_call_slice(
-        double mark_price, const NativeDecisionContext& context,
-        bool opening_checkpoint, std::optional<double> resolved_execution_price,
-        std::optional<double> paid_order_equity) {
-    const auto position = detail::run_position(require_host());
-    auto money = source_margin_money(mark_price, context.sub_bar_open_ms);
-    if (paid_order_equity) money.equity = *paid_order_equity;
-    mark_price = money.mark;
+        double mark_price, const NativeDecisionContext& context) {
+    const auto money = source_margin_money(mark_price, context.sub_bar_open_ms);
     if (!money.valid) return false;
     if (source_margin_rounded_tie_veto()) return false;
-    // A repeat at an already-resolved price -- the call TradingView repeats
-    // at one fill until the book is covered (on_applied, recheck_at_fill) --
-    // is a follow-up, not a fresh call, and the gate never reaches it.
-    const double units = source_margin_units(money, opening_checkpoint,
-                                             !resolved_execution_price.has_value());
-    if (!(units > 0.0)) return false;
-
-    // ab9714be pine_fills.cpp:1712-1726 books the checkpoint's residual
-    // against bar_fill_price(fire) and only then applies the EXIT side's own
-    // market slippage.  The opening checkpoint hands this helper the
-    // already-SLIPPED opening print, so the entry-side slippage step is undone
-    // here first and submit_margin_call_units re-applies the exit side on top
-    // of the raw chart fill.  At zero slippage the reconstruction is the
-    // identity.
-    double close_base = mark_price;
-    if (opening_checkpoint && std::isfinite(config_.slippage)
-        && config_.slippage != 0.0) {
-        close_base = source_bar_fill_tick(
-            mark_price - (position.signed_units > 0.0 ? 1.0 : -1.0)
-                * config_.slippage * staged_.syminfo.mintick,
-            staged_.syminfo.mintick);
-    }
-    return submit_margin_call_units(close_base, context, units, true, resolved_execution_price);
+    const double units = source_margin_units(money, false);
+    return units > 0.0 && submit_margin_call_units(money.mark, context, units);
 }
 
 bool PineExecutionAdapter::submit_margin_call_units(

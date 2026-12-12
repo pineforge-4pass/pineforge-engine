@@ -2388,13 +2388,7 @@ private:
                                                double live_basis);
     void reconcile_exit_reservations_after_margin();
     double active_staged_fx(std::int64_t) const noexcept;
-    // For both helpers, resolved_execution_price == nullopt prices at mark_price
-    // with exit-side slippage; a value pins that already-resolved price unchanged
-    // when the execution price is forced.
-    bool submit_margin_call_slice(double mark_price, const NativeDecisionContext&,
-                                  bool opening_checkpoint = false,
-                                  std::optional<double> resolved_execution_price = std::nullopt,
-                                  std::optional<double> paid_order_equity = std::nullopt);
+    bool submit_margin_call_slice(double mark_price, const NativeDecisionContext&);
     bool submit_margin_call_units(double mark_price, const NativeDecisionContext&,
                                   double units,
                                   bool force_execution_price = true,
