@@ -311,7 +311,7 @@ class EngineLoopTimingTests(unittest.TestCase):
             'diagnostics.warnings: [{"args":{},"code":"fixture_warning"}]',
         ])
 
-    def test_ctypes_loop_reports_the_only_run_after_an_early_entry(self):
+    def test_ctypes_loop_uses_only_the_emit_window_retry(self):
         # A synthetic reference with its first entry on bar five and a
         # recorded first computed bar on bar one. No stored tape is needed.
         zone = timezone(timedelta(hours=8))
@@ -334,11 +334,10 @@ class EngineLoopTimingTests(unittest.TestCase):
             encoding="utf-8")
         library = _TimedLibrary(self.clock, (0.25, 0.5), retry=True)
         self.assertEqual(self._run_main(library), 0)
-        # expectation corrected: two calls -> one, because an early entry no longer restarts the run.
-        self.assertEqual(library.runs, 1)
-        self.assertEqual(library.starts, [span["from"]])
-        self.assertNotIn("run again from", self.stdout.getvalue())
-        self.assertEqual(self._loop_seconds(), 0.25)
+        self.assertEqual(library.runs, 2)
+        self.assertEqual(library.starts, [60000, 240000])
+        self.assertIn("run again from", self.stdout.getvalue())
+        self.assertEqual(self._loop_seconds(), 0.5)
 
     def test_docker_cli_has_no_local_engine_loop(self):
         library = _TimedLibrary(self.clock)
