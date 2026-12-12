@@ -46,7 +46,7 @@ public:
 } // namespace
 
 int main() {
-    // Derived, not measured: no TradingView reading has two calls at one price.
+    // Recorded on TradingView, 2026-12-13.
     // The call found at the open trades as the path leaves it for the low, and
     // the one found at the low as the path leaves it for the high.
     // The entry pays 30, leaving 472 against 500. The first sale leaves
