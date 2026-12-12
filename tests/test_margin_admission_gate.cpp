@@ -575,11 +575,8 @@ void test_same_side_role_change_scope_controls() {
 // SHORT request after a SHORT->LONG first sibling:
 //   realized=-2, open=-1 at raw 100, held=100, required=2*99=198
 //   capital 301 => free=198 (admit); capital 300 => free=197 (decline).
-// LONG request after a LONG->SHORT first sibling:
-//   realized=-2, open=-1 at raw 100, held=100, required=2*101=202
-//   capital 305 => free=202 (admit); capital 304 => free=201 (decline).
-// These four edges kill raw-fill transaction pricing and slipped-mark
-// substitutions independently in both directions.
+// With a long held the buy fills before the sell. Both capitals cover
+// the two-unit buy at 101. The sale then takes one unit from each long.
 void test_same_side_role_change_slippage_basis() {
     std::printf("-- N: same-side role-change slippage basis --\n");
     {
@@ -611,7 +608,7 @@ void test_same_side_role_change_slippage_basis() {
         }
     }
     {
-        std::printf("   N.3 slipped LONG transaction exact tie admits\n");
+        std::printf("   N.3 slipped buy before sale at capital 305\n");
         Probe eng(QtyType::FIXED, 1.0, 1);
         eng.initial_capital_ = 305.0;
         eng.slippage_ = 100;
@@ -621,21 +618,29 @@ void test_same_side_role_change_slippage_basis() {
         if (eng.trade_count() == 2) {
             CHECK_NEAR(eng.all_trades()[0].entry_price, 101.0, 1e-9);
             CHECK_NEAR(eng.all_trades()[0].exit_price, 99.0, 1e-9);
-            CHECK_NEAR(eng.all_trades()[1].entry_price, 99.0, 1e-9);
-            CHECK_NEAR(eng.all_trades()[1].exit_price, 101.0, 1e-9);
+            // Derived, not measured: the second lot also buys at 100 + 1.
+            CHECK_NEAR(eng.all_trades()[1].entry_price, 101.0, 1e-9);
+            // Derived, not measured: both lots sell at 100 - 1.
+            CHECK_NEAR(eng.all_trades()[1].exit_price, 99.0, 1e-9);
         }
     }
     {
-        std::printf("   N.4 slipped LONG transaction one dollar short declines\n");
+        std::printf("   N.4 slipped buy before sale at capital 304\n");
         Probe eng(QtyType::FIXED, 1.0, 1);
         eng.initial_capital_ = 304.0;
         eng.slippage_ = 100;
         run_constant_100_script(eng, "L.C..");
-        CHECK(eng.trade_count() == 1);
-        CHECK(eng.position_side_ == PositionSide::SHORT);
-        if (eng.trade_count() == 1) {
+        // Derived, not measured: 2 * 101 fits 304 - 1; the sale takes two lots.
+        CHECK(eng.trade_count() == 2);
+        // Derived, not measured: one held plus two bought minus two sold leaves one long.
+        CHECK(eng.position_side_ == PositionSide::LONG);
+        if (eng.trade_count() == 2) {
             CHECK_NEAR(eng.all_trades()[0].entry_price, 101.0, 1e-9);
             CHECK_NEAR(eng.all_trades()[0].exit_price, 99.0, 1e-9);
+            // Derived, not measured: the second lot buys at 100 + 1.
+            CHECK_NEAR(eng.all_trades()[1].entry_price, 101.0, 1e-9);
+            // Derived, not measured: both lots sell at 100 - 1.
+            CHECK_NEAR(eng.all_trades()[1].exit_price, 99.0, 1e-9);
         }
     }
 }

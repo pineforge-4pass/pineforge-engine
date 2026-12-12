@@ -232,7 +232,7 @@ Match exit_buys_between_entries() {
 }
 
 // #1225 2026-12-10: the reading leaves a guard short after the entries.
-// The engine sells the guard between them; the return buy takes both short lots.
+// Derived, not measured: the return buy adds twice the held units before either sale.
 Match exit_opens_short_after_entries() {
     constexpr double share = 10, capital = mid * 160;
     constexpr double units = capital * share / 100 / mid;
@@ -249,8 +249,10 @@ Match exit_opens_short_after_entries() {
     if (!starts(b, 2, units)) return Match::not_compared;
     const double gap = below - 1;
     return trades(b, 0, {{"held", "sell", units, 1, 3, gap, "held", mid},
-                         {"sell", "held", -units, 3, 3, gap, "sell", gap},
-                         {"guard", "held", -units, 3, 3, gap, "guard", gap}});
+                         // Derived, not measured: the sale takes one old and one new unit.
+                         {"held", "sell", units, 3, 3, gap, "held", gap},
+                         // Derived, not measured: the stop sells the remaining new unit.
+                         {"held", "guard", units, 3, 3, gap, "held", gap}});
 }
 
 Match single_turn_past_stop() {

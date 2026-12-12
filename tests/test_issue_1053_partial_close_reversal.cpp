@@ -402,7 +402,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
             {second, "__close__", c.lot_is_long, lot_qty},
         };
     case Shape::FlattenedAndReopenedNewCycle:
-        if (c.schedule == Schedule::NextOpenStaggered || c.lot_is_long) {
+        if (c.lot_is_long) {
             return {
                 {first, "__close__" + first, c.lot_is_long, lot_qty},
                 {tag + "-reopen", turn, c.lot_is_long, lot_qty},
@@ -435,7 +435,10 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     case Shape::CloseAllReopen:
         return {
             {first, "__close__", c.lot_is_long, lot_qty},
-            {tag + "-reopen", turn, c.lot_is_long, lot_qty},
+            // Derived, not measured: the buy opens first and the sell takes one long.
+            {c.lot_is_long ? tag + "-reopen" : turn, c.lot_is_long ? turn : tag + "-reopen", true, lot_qty},
+            // Derived, not measured: the turn trades two, leaving one for the last close.
+            {turn, "__close__", !c.lot_is_long, lot_qty},
         };
     case Shape::ReopenWithPendingRelativeExit:
         return {
@@ -626,8 +629,8 @@ int main() {
         // that 1 long and opens 1 short for the final close.
         {"sc-same-cycle-next-open", "next-open-flattened-and-reopened-new-cycle-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::FlattenedAndReopenedNewCycle, true, -1.0},
-        // Bar 4: close 1 base (-1 + 1 = 0); reopen 1 short. The turn closes
-        // that 1 short and opens 1 long for the final close.
+        // Bar 4: the close ends the 1 short. The turn fills first and opens 2 long;
+        // the reopen closes 1 of them, and the final close takes the other.
         {"sc-same-cycle-next-open-m", "next-open-flattened-and-reopened-new-cycle-short-to-long-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::FlattenedAndReopenedNewCycle, false, 1.0},
         // Base is 790 / 200 = 3.95 long; extra adds 2. On bar 4 the close of
@@ -691,11 +694,12 @@ int main() {
          Schedule::NextOpenStaggered, Shape::NextOpenKeepBracket, true, -1.0},
         {"nr-keep-bracket-m", "next-open-close-then-reverse-bracket-kept-short-to-long-follows-tradingview",
          Schedule::NextOpenStaggered, Shape::NextOpenKeepBracket, false, 1.0},
-        // scope pin: not read by TradingView; kept as today
+        // Derived, not measured: base + reopen minus close and turn = 1 + 1 - 1 - 2.
         {"nr-close-all", "close-all-reopen-not-read-keeps-main",
-         Schedule::NextOpenStaggered, Shape::CloseAllReopen, true, 0.0},
+         Schedule::NextOpenStaggered, Shape::CloseAllReopen, true, -1.0},
+        // Derived, not measured: base + close + turn minus reopen = -1 + 1 + 2 - 1.
         {"nr-close-all-m", "close-all-reopen-short-to-long-not-read-keeps-main",
-         Schedule::NextOpenStaggered, Shape::CloseAllReopen, false, 0.0},
+         Schedule::NextOpenStaggered, Shape::CloseAllReopen, false, 1.0},
         {"nr-poe", "percent-of-equity-not-read-keeps-main",
          Schedule::NextOpenStaggered, Shape::PercentOfEquitySizing, true, 0.0},
         {"nr-poe-m", "percent-of-equity-short-to-long-not-read-keeps-main",

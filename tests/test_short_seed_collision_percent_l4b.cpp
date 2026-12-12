@@ -422,10 +422,14 @@ void run_percent_partial_close_control() {
     probe.run(bars, 4);
 
     const double kL = (1'010'000.0 * (10.0 / 100.0)) / 90.0;
+    const double kS = (1'000'000.0 * (10.0 / 100.0)) / 100.0;
     CHECK(probe.final_side() == PositionSide::SHORT);
-    CHECK(std::fabs(probe.final_qty() + kL) < 1e-6);
-    CHECK(probe.trade_count() == 2);
-    CHECK(!probe.has_materialized_close_trade());
+    // Derived, not measured: the buys leave L + S/2 before the sale of 2L.
+    CHECK(std::fabs(probe.final_qty() - (-kL + kS / 2.0)) < 1e-6);
+    // Derived, not measured: the seed, the long and the half close each end a trade.
+    CHECK(probe.trade_count() == 3);
+    // Derived, not measured: the half close buys after the long has taken the seed.
+    CHECK(probe.has_materialized_close_trade());
 }
 
 }  // namespace
