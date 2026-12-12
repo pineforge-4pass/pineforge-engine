@@ -370,8 +370,8 @@ Result close_all_after_one_turn() {
                                          {"turn", -1, "", 3, 5, level, level}});
 }
 
-// #1512 2026-12-08: the reading has the sell stop open first. With the
-// magnifier walking all 96 hourly bars, the engine buys at the limit first.
+// With the magnifier on, the sell stop opens a short at the touch.
+// The buy limit closes it at once even though it was called first.
 Result sell_stop_beside_a_buy_limit() {
     constexpr double touch = level - 3;
     Book b(settings(), [](Book& s, int i) {
@@ -382,8 +382,9 @@ Result sell_stop_beside_a_buy_limit() {
     });
     Bars feed = bars(4 * 24, level, day / 24);
     feed[2 * 24 + 6].low = touch;
-    return compare(b, feed, 0, 0, 0,
-                   {{"limit", 1, "stop", 2, 2, touch, touch, "", true, true}}, true, {}, 4 * 24);
+    return compare(b, feed, 0, 0, 0,  // Measured on TradingView (2026-12-08): flat after the touch.
+                   {{"stop", -1, "limit", 2, 2, touch, touch, "", true, true}},  // Measured on TradingView (2026-12-08): the limit closes the short at the same price and time.
+                   true, {}, 4 * 24);
 }
 
 // #1144 2026-12-03: the higher buy limit was placed first, but the lower buy is
@@ -649,8 +650,7 @@ constexpr auto mark_close_then_sell_then_buy = off;
 constexpr auto mark_close_all_after_one_turn = off;
 constexpr auto mark_close_all_after_a_repeated_turn = off;
 constexpr auto mark_named_close_between_repeated_turns = off;
-// Engine only. TradingView: #1512 2026-12-08.
-constexpr auto mark_sell_stop_beside_a_buy_limit = "each order fills as one signed transaction";
+constexpr auto mark_sell_stop_beside_a_buy_limit = off;
 constexpr auto mark_two_buy_limits_at_one_open = off;
 constexpr auto mark_gap_through_two_resting_stops = off;
 // Engine only. TradingView: #1236 2026-12-03.
