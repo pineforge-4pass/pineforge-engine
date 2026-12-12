@@ -1550,7 +1550,8 @@ private:
     void record_report_point(BacktestEngine& engine, int64_t report_ts) const;
     void record_open_position_report_rows(BacktestEngine& engine) const;
     void match_point(BacktestEngine& engine, const NativeDriverPoint& point);
-    void match_discrete(BacktestEngine& engine, const NativeDriverPoint& point);
+    // Returns whether the point reached its own margin check after matching.
+    bool match_discrete(BacktestEngine& engine, const NativeDriverPoint& point, NativeMarginCheckKind kind);
     void match_segment(BacktestEngine& engine, const NativeDriverPoint& dest, double from_price);
     void settle_point_margin(BacktestEngine&, const NativeDriverPoint&);
     std::optional<native_order::RequestHandle> queue_waiting_margin(BacktestEngine&, const NativeCoordinate&);

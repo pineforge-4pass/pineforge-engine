@@ -1344,6 +1344,12 @@ public:
     }
 };
 
+// Only the first print of a bar has an opening round. Later prints can
+// also carry the Open phase for matching.
+NativeMarginCheckKind print_margin_check(bool opens_bar) {
+    return opens_bar ? NativeMarginCheckKind::BarOpen : NativeMarginCheckKind::IntrabarSample;
+}
+
 // The calculation and any fills it produces share one end of the path.
 // This is a valuation point, not another matching opportunity.
 NativeDriverPoint margin_close(NativeCoordinate calculation, double close) {
@@ -5993,17 +5999,17 @@ void NativeExecutionConsumer::observe_trails(
 }
 
 void NativeExecutionConsumer::match_point(BacktestEngine& engine, const NativeDriverPoint& point) {
-    match_discrete(engine, point);
+    match_discrete(engine, point, point.coordinate.path_phase == NativePathPhase::Open
+        ? NativeMarginCheckKind::BarOpen : NativeMarginCheckKind::Calculation);
 }
 
-void NativeExecutionConsumer::match_discrete(BacktestEngine& engine, const NativeDriverPoint& point) {
+bool NativeExecutionConsumer::match_discrete(
+        BacktestEngine& engine, const NativeDriverPoint& point, NativeMarginCheckKind kind) {
     const auto& at = point.coordinate;
-    if (has_position_margin() && !failed() && (at.path_phase == NativePathPhase::Open
-            || at.provenance == NativePriceProvenance::ObservedPrint)) {
-        if (static_cast<const PositionMarginState&>(*host_state_).waiting.sent < at.ordinal) {
-            if (const auto target = queue_waiting_margin(engine, at))
-                grant_bar_open_liquidation(engine, *target, at);
-        }
+    if (kind == NativeMarginCheckKind::BarOpen && has_position_margin() && !failed()
+        && static_cast<const PositionMarginState&>(*host_state_).waiting.sent < at.ordinal) {
+        if (const auto target = queue_waiting_margin(engine, at))
+            grant_bar_open_liquidation(engine, *target, at);
     }
     if (!match_quiet_point(engine, point, false, point.raw_price))
         match_path(engine, point, false, point.raw_price, point.raw_price);
@@ -6019,7 +6025,13 @@ void NativeExecutionConsumer::match_discrete(BacktestEngine& engine, const Nativ
         activation_birth_time_ms_ = 0;
         activation_births_.clear();
     }
+    // A fill on the way can send a call, but only the next point can
+    // size and trade it. Test its age before the point check replaces it.
+    if (kind == NativeMarginCheckKind::IntrabarSample && has_position_margin()
+        && static_cast<const PositionMarginState&>(*host_state_).waiting.sent >= at.ordinal)
+        return false;
     settle_point_margin(engine, point);
+    return true;
 }
 
 bool NativeExecutionConsumer::pre_open_birth_eligible(
@@ -9974,7 +9986,7 @@ void NativeExecutionConsumer::deliver_confirmed_script(BacktestEngine& engine, c
             deliver_bar_open_checks(engine, bar, point, price, false);
             if (failed()) return;
         }
-        match_discrete(engine, point);
+        match_point(engine, point);
         if (provenance != NativePriceProvenance::AfterCalculationClose) reached(point);
         else raise_floor(time);
     };
@@ -10255,8 +10267,8 @@ void NativeExecutionConsumer::deliver_intrabar_script(
             point.coordinate.ordinal = take_ordinal(engine);
             point.coordinate.effective_time_ms = sub.timestamp;
             point.coordinate.source_price_time_ms = sub.timestamp;
+            const bool at_open = sub_index == 0 && sample_index == 0;
             if (distribution_samples) {
-                const bool at_open = sub_index == 0 && sample_index == 0;
                 const bool at_close = sub_index + 1 == sub_bars.size()
                     && sample_index + 1 == samples.size() && price == bar.close;
                 int slot = 5;
@@ -10298,7 +10310,7 @@ void NativeExecutionConsumer::deliver_intrabar_script(
             if (distribution_samples || sample_index == 0) {
                 note_partial_point(base.open_ms, price, 0.0);
             }
-            if (sub_index == 0 && sample_index == 0) {
+            if (at_open) {
                 deliver_bar_open_checks(engine, script_bar, point, price, true);
                 if (failed()) return;
             } else if (!distribution_samples) {
@@ -10315,8 +10327,9 @@ void NativeExecutionConsumer::deliver_intrabar_script(
                     NativeMarginCheckKind::IntrabarSample);
                 if (failed()) return;
             }
+            bool margin_checked = true;
             if (distribution_samples || sample_index == 0) {
-                match_discrete(engine, point);
+                margin_checked = match_discrete(engine, point, print_margin_check(at_open));
                 if (!failed()) apply_excursion(engine, price);
             } else {
                 match_segment(engine, point, previous);
@@ -10325,7 +10338,7 @@ void NativeExecutionConsumer::deliver_intrabar_script(
             if (failed()) return;
             raise_floor(sub.timestamp);
             recalculate_at_point(engine, script_bar, point);
-            trade_waiting_margin(engine, point);
+            if (margin_checked) trade_waiting_margin(engine, point);
             if (failed()) return;
             sub_last_point = point;
             previous = price;
@@ -12782,7 +12795,8 @@ bool NativeExecutionConsumer::emit_quiet_carried_open(
     record_driver(point);
     const Bar quiet{last_price_, last_price_, last_price_, last_price_, 0.0, interval.open_ms};
     const int64_t script_open_ms = script_interval ? script_interval->open_ms : interval.open_ms;
-    if (!partial_has_ || partial_script_open_ms_ != script_open_ms) {
+    const bool opens_script_bar = !partial_has_ || partial_script_open_ms_ != script_open_ms;
+    if (opens_script_bar) {
         calculating_bar_ = quiet;
         calculating_bar_has_ = true;
         callback_context_ = NativeDecisionContext{};
@@ -12797,8 +12811,8 @@ bool NativeExecutionConsumer::emit_quiet_carried_open(
         deliver_bar_open_checks(engine, quiet, point, last_price_, true);
         if (failed()) return false;
     }
-    match_point(engine, point);
-    trade_waiting_margin(engine, point);
+    if (match_discrete(engine, point, print_margin_check(opens_script_bar)))
+        trade_waiting_margin(engine, point);
     next_tradable_synthesis_cursor_ = interval.open_ms;
     if (failed()) return false;
     if (!contribute_input(engine, quiet, interval, next_interval_index_,
@@ -13003,11 +13017,11 @@ bool NativeExecutionConsumer::deliver_tick(BacktestEngine& engine, const TradeTi
         processing_input_ = false;
         return false;
     }
-    match_point(engine, point);
+    const bool margin_checked = match_discrete(engine, point, print_margin_check(opens_script_bar));
     apply_excursion(engine, tick.price);
     raise_floor(tick.timestamp);
     recalculate_at_point(engine, tick_bar, point);
-    trade_waiting_margin(engine, point);
+    if (margin_checked) trade_waiting_margin(engine, point);
     if (failed()) {
         processing_input_ = false;
         return false;
