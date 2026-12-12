@@ -24826,55 +24826,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         }
         (void)schedule_margin_call_path(policy_script_bar_, context);
     }
-    if (placement_snapshot && event.closed_units > 0.0
-        && (placement_snapshot->family == PineOrderFamily::ExitLimit
-            || placement_snapshot->family == PineOrderFamily::ExitStop
-            || placement_snapshot->family == PineOrderFamily::ExitTrail)
-        && policy_script_bar_valid_
-        && policy_script_bar_.timestamp == context.script_bar_open_ms
-        && !config_.process_orders_on_close && !config_.calc_on_order_fills
-        && staged_.account_fx_effective_from_ms.empty()) {
-        // ab9714be pine_scheduler.cpp:267-282: the ordinary margin call runs
-        // once after every order of the bar, on the post-fill book; only an
-        // adverse extreme that strictly precedes the priced exit's fill takes
-        // the slice ahead of it (pine_fills.cpp:2224), and that slice has
-        // already settled by now, as has a carried open-price slice
-        // (pine_scheduler.cpp:177-183).  A path slice still live here was sized on
-        // the pre-exit position, so re-size it from the reduced book.  The
-        // 1x-long TV-money slice keeps its own scheduler.
-        const auto after_exit = detail::run_position(require_host());
-        const bool one_x_long = after_exit.signed_units > 0.0
-            && std::abs(config_.margin_long - 100.0) < 1e-12;
-        detail::ExitScratchRows<native_order::RequestHandle> stale_margin_requests(*this);
-        for (const auto& handle : live_handles_) {
-            const auto pending = placement_.find(handle.incarnation);
-            if (pending != placement_.end()
-                && pending->second.family == PineOrderFamily::Margin) {
-                stale_margin_requests.push_back(handle);
-            }
-        }
-        if (!one_x_long && !stale_margin_requests.empty()) {
-            for (const auto& handle : stale_margin_requests) {
-                const auto cancelled = require_host().cancel(handle);
-                if (cancelled.status == native_order::CancelStatus::Cancelled)
-                    retire(handle);
-            }
-            if (after_exit.signed_units != 0.0)
-                (void)schedule_margin_call_path(policy_script_bar_, context);
-        } else if (!one_x_long) {
-            // R5: under the kernel margin model the live path slice is the
-            // kernel's, so there is no source row here to cancel and the
-            // scan above finds nothing. The re-size still has to happen --
-            // a slice sized on the pre-exit book must not survive the exit
-            // and execute against the remainder -- so admit the kernel's own
-            // check point for this driver point instead. Gated on a resting
-            // slice in margin_check_allowed, so a point where the legacy
-            // broker did nothing stays a point where nothing is done.
-            kernel_margin_resize_point_ = context.coordinate.ordinal;
-            if (after_exit.signed_units != 0.0)
-                (void)schedule_margin_call_path(policy_script_bar_, context);
-        }
-    }
     refresh_pending_view();
     // ab9714be pine_fills.cpp:7026-7033 and pine_orders.cpp:444-480:
     // after a priced from_entry bracket leg fills, every same-id MARKET
