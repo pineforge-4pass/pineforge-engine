@@ -40,7 +40,6 @@ enum class QuietHook : std::uint8_t {
     DelayedRelease,          // release_delayed_orders at the open: nothing delayed
     L4cPriority,             // update_l4c_priority at the open: no pair to rank
     OpenMarketAdmission,     // apply_open_market_admission: no entry of the prior bar
-    OpenMarketableSells,     // defer_open_marketable_sells: no marketable stop-entry pair
     GappedBracketReaccept,   // reaccept_gapped_bracket_behind_same_id_add: no market add
     DualEntryPath,           // on_bar_open's flat two-stop arbitration: no touched pair
     CoofTail,                // flush_coof_tail at the open: nothing staged
@@ -59,7 +58,6 @@ enum class QuietHook : std::uint8_t {
     RelativeExits,           // anchor_relative_exits at publication: none queued
     PoocLimitEntryFills,     // flush_pooc_marketable_limit_entry_fills: no entry of this bar
     PoocExitFills,           // flush_pooc_marketable_exit_fills: no exit leg of this bar
-    DeferredSellAdmission,   // admit_deferred_open_marketable_sells: none deferred
     ThrottledReopens,        // rearm_throttled_reopens at the close: none throttled
     TerminalExplicitMarket,  // apply_terminal_explicit_market_policy: no entry pair
     CloseMarginCheckpoints,  // on_bar_close's short checkpoints: out of scope

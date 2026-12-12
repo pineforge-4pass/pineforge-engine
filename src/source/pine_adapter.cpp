@@ -275,19 +275,6 @@ std::pair<const std::string&, int> opening_group(double limit, double stop,
     return {empty, 0};
 }
 
-bool pure_stop_entry_marketable_at(const PlacementSnapshot& snapshot, double open) noexcept {
-    if (snapshot.family != PineOrderFamily::Entry) return false;
-    if (!finite_positive(snapshot.exit_levels.stop)) return false;
-    if (finite_positive(snapshot.exit_levels.limit)
-        || finite_positive(snapshot.exit_levels.trail_points)
-        || finite_positive(snapshot.exit_levels.trail_price)
-        || finite_positive(snapshot.exit_levels.trail_offset)) {
-        return false;
-    }
-    return snapshot.is_long ? open >= snapshot.exit_levels.stop
-                            : open <= snapshot.exit_levels.stop;
-}
-
 bool source_stop_limit_order(const PlacementSnapshot& snapshot) noexcept {
     return (snapshot.family == PineOrderFamily::Entry
             || snapshot.family == PineOrderFamily::Order)
@@ -2956,7 +2943,6 @@ void PineExecutionAdapter::reset_for_run() {
     pending_write(pending_bracket_legs_).clear();
     pending_write(pending_entries_).clear();
     delayed_market_orders_.clear();
-    deferred_open_marketable_sells_.clear();
     throttled_reopen_rearm_.clear();
     entry_openings_interval_index_ = -1;
     entry_openings_this_interval_ = 0;
@@ -4797,7 +4783,6 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
         queued_snapshot(order.snapshot);
         queued_request(order.request);
     }
-    for (const auto& sell : deferred_open_marketable_sells_) queued_snapshot(sell.snapshot);
     for (const auto& snapshot : throttled_reopen_rearm_) queued_snapshot(snapshot);
     for (const auto& command : pending_same_bar_commands_) {
         queued_snapshot(command.snapshot);
@@ -8847,24 +8832,20 @@ void PineExecutionAdapter::end_queued_order(
             && (row.family == PineOrderFamily::Entry || row.family == PineOrderFamily::Order)
             && !(kept && kept->matches(order_kind(row)));
     };
-    const auto remove = [&](auto& queue) {
-        if (std::none_of(queue.begin(), queue.end(), ends)) return false;
-        pending_write(queue).erase(std::remove_if(queue.begin(), queue.end(), ends), queue.end());
-        return true;
-    };
     const auto end = [&](auto& queue) {
         for (const auto& queued : queue) {
             if (!ends(queued)) continue;
             if (next) take_place(queued.snapshot, queued.request, next->row, next->request);
             projection_ = projection_without(&queued.snapshot, queued.request, next);
         }
-        return remove(queue);
+        if (std::none_of(queue.begin(), queue.end(), ends)) return false;
+        pending_write(queue).erase(std::remove_if(queue.begin(), queue.end(), ends), queue.end());
+        return true;
     };
     end(pending_entries_);
     if (end(pending_same_bar_commands_)) source_batch_mutated_ = true;
     end(pending_coof_requests_);
     end(delayed_market_orders_);
-    remove(deferred_open_marketable_sells_);
 }
 
 // Keep an accepted entry here until the calculation ends. It is the id's
@@ -15769,7 +15750,7 @@ std::size_t PineExecutionAdapter::waiting_order_count() const noexcept {
     return live_handles_.size() + pending_entries_.size() + pending_same_bar_commands_.size()
         + pending_bracket_legs_.size() + pending_coof_requests_.size()
         + pending_relative_exits_.size() + anchored_relative_legs_.size()
-        + delayed_market_orders_.size() + deferred_open_marketable_sells_.size()
+        + delayed_market_orders_.size()
         + pending_margin_revivals_.size() + throttled_reopen_rearm_.size()
         + close_batch_callsites_.size()
         + (trade_scratch_run_ ? trade_scratch_run_->reserved_orders.size() : 0);
@@ -15797,7 +15778,6 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
         queued(pending_same_bar_commands_);
         queued(pending_entries_);
         queued(pending_coof_requests_);
-        queued(deferred_open_marketable_sells_);
     };
     std::vector<SourceId> groups, peers;
     visit_members([&](const PlacementSnapshot& row) {
@@ -15907,7 +15887,6 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
         [&](const PendingBracketLeg& leg) { return leg.snapshot.source_id == id; }),
         pending_bracket_legs_.end());
     remove_orders(delayed_market_orders_);
-    remove_orders(deferred_open_marketable_sells_);
     remove_orders(pending_write(pending_coof_requests_));
     // A gapped stop waiting for a margin-call revival is withdrawn with the
     // rest of the id (retire_cancelled_exits).
@@ -15985,7 +15964,6 @@ void PineExecutionAdapter::cancel_all_except(std::uint64_t keep_incarnation) {
     pending_write(pending_bracket_legs_).clear();
     pending_write(pending_entries_).clear();
     delayed_market_orders_.clear();
-    deferred_open_marketable_sells_.clear();
     throttled_reopen_rearm_.clear();
     pending_write(pending_same_bar_commands_).clear();
     pending_same_bar_close_qty_ = 0.0;
@@ -21025,147 +21003,6 @@ void PineExecutionAdapter::apply_open_market_admission(
                          projection_bar_index(context), review_handles);
 }
 
-void PineExecutionAdapter::defer_open_marketable_sells(const Bar& bar) {
-    if (config_.calc_on_every_history_tick || config_.calc_on_order_fills || !modeled_input())
-        return;
-    if (detail::run_position(require_host()).signed_units != 0.0) return;
-    const bool high_first = source_path_uses_high_first(bar);
-    // ab9714be pine_fills.cpp:3687-3860 is not gated on process_orders_on_close.
-    // Under POOC the fill point of a marketable order is the bar close
-    // (pine_fills.cpp:7964-7965), not the open.
-    const double fill_point_price = config_.process_orders_on_close ? bar.close : bar.open;
-    struct Candidate {
-        native_order::RequestHandle handle;
-        const PlacementSnapshot* snapshot = nullptr;
-        double path_position = 0.0;
-        bool open_marketable = false;
-        bool touched = false;
-    };
-    std::vector<Candidate> buys;
-    std::vector<Candidate> sells;
-    for (const auto& handle : live_handles_) {
-        const auto found = placement_.find(handle.incarnation);
-        if (found == placement_.end()) continue;
-        const auto& snapshot = found->second;
-        if (snapshot.family != PineOrderFamily::Entry
-            || !finite_positive(snapshot.exit_levels.stop)
-            || finite_positive(snapshot.exit_levels.limit)
-            || finite_positive(snapshot.exit_levels.trail_points)
-            || finite_positive(snapshot.exit_levels.trail_price)
-            || finite_positive(snapshot.exit_levels.trail_offset)) {
-            continue;
-        }
-        Candidate row;
-        row.handle = handle;
-        row.snapshot = &snapshot;
-        row.open_marketable = pure_stop_entry_marketable_at(snapshot, fill_point_price);
-        row.touched = internal::entry_stop_first_touch(
-            bar, high_first, snapshot.exit_levels.stop, snapshot.is_long,
-            &row.path_position);
-        if (snapshot.is_long) buys.push_back(row);
-        else sells.push_back(row);
-    }
-    if (buys.empty() || sells.empty()) return;
-    std::uint64_t min_open_buy_incarnation = std::numeric_limits<std::uint64_t>::max();
-    bool open_buy = false;
-    for (const auto& buy : buys) {
-        if (!buy.open_marketable) continue;
-        open_buy = true;
-        min_open_buy_incarnation = std::min(min_open_buy_incarnation, buy.handle.incarnation);
-    }
-    if (!open_buy) return;
-    std::vector<Candidate> deferred;
-    bool deferred_open_sell = false;
-    for (const auto& sell : sells) {
-        if (sell.open_marketable && sell.handle.incarnation < min_open_buy_incarnation) {
-            deferred.push_back(sell);
-            deferred_open_sell = true;
-        }
-    }
-    if (!deferred_open_sell) return;
-    for (const auto& sell : sells) {
-        if (sell.open_marketable) continue;
-        // ab9714be: a resting stop the bar path never reaches is not an
-        // order of this bar; it stays in the book for a later bar (L9d).
-        if (!sell.touched) continue;
-        deferred.push_back(sell);
-    }
-    std::stable_sort(deferred.begin(), deferred.end(),
-                     [](const Candidate& left, const Candidate& right) {
-                         return left.handle.incarnation < right.handle.incarnation;
-                     });
-    deferred.erase(std::unique(deferred.begin(), deferred.end(),
-                               [](const Candidate& left, const Candidate& right) {
-                                   return left.handle.incarnation == right.handle.incarnation;
-                               }),
-                   deferred.end());
-    for (const auto& sell : deferred) {
-        DeferredOpenMarketableSell row;
-        row.snapshot = *sell.snapshot;
-        const auto* live = detail::run_consumer(require_host()).request_core().find_live(sell.handle);
-        if (!live) continue;
-        row.intent = live->request().intent;
-        row.replacement_key = sell.snapshot->source_id;
-        row.fill_price = sell.open_marketable ? fill_point_price : sell.snapshot->exit_levels.stop;
-        row.path_position = sell.path_position;
-        row.open_marketable = sell.open_marketable;
-        const auto result = require_host().cancel(sell.handle);
-        if (result.status != native_order::CancelStatus::Cancelled) continue;
-        retire(sell.handle);
-        deferred_open_marketable_sells_.push_back(std::move(row));
-    }
-}
-
-void PineExecutionAdapter::admit_deferred_open_marketable_sells() {
-    require_cohort_ticket();
-    auto queued = std::move(deferred_open_marketable_sells_);
-    deferred_open_marketable_sells_.clear();
-    std::stable_sort(queued.begin(), queued.end(),
-                     [](const DeferredOpenMarketableSell& left,
-                        const DeferredOpenMarketableSell& right) {
-                         if (left.open_marketable != right.open_marketable)
-                             return !left.open_marketable && right.open_marketable;
-                         if (left.path_position != right.path_position)
-                             return left.path_position < right.path_position;
-                         return left.snapshot.command_sequence < right.snapshot.command_sequence;
-                     });
-    for (auto& row : queued) {
-        native_order::Request request;
-        request.intent = std::move(row.intent);
-        request.label = row.snapshot.source_id;
-        request.comment = row.snapshot.comment;
-        request.trigger = native_order::Market{};
-        request.group = group_for(row.snapshot.oca_name, row.snapshot.oca_type);
-        row.snapshot.forced_execution_price = row.fill_price;
-        // ab9714be pine_fills.cpp:8517-8538: the second of a flat dual-stop
-        // pair is a Transact against the already-opened side, not ReverseTo.
-        row.snapshot.projection_after_close = true;
-        row.snapshot.cancellation = {};
-        row.snapshot.market_admission = {};
-        const SourceId key = row.replacement_key;
-        // ab9714be pine_fills.cpp:7483-7537: once a priced entry filled on
-        // this bar, an entry that would open from flat is skipped for the
-        // bar and keeps resting. Re-arm the original stop for the next bar
-        // instead of filling it at the deferred price (L9d).
-        const bool throttled_reopen =
-            detail::run_position(require_host()).signed_units == 0.0
-            && !config_.calc_on_every_history_tick && entry_openings_this_interval_ > 0;
-        if (throttled_reopen) {
-            request.trigger = native_order::Stop{row.snapshot.exit_levels.stop};
-            row.snapshot.forced_execution_price = kNaN;
-            row.snapshot.projection_after_close = false;
-            (void)submit_or_replace(std::move(request), std::move(row.snapshot), true, key);
-            continue;
-        }
-        const auto accepted = submit_or_replace(
-            std::move(request), std::move(row.snapshot), true, key);
-        if (accepted) {
-            (void)require_host().execute_current(
-                {*accepted, NativeCurrentPriceRule::NearestTick});
-        }
-    }
-}
-
 void PineExecutionAdapter::apply_reversal_gap_bracket_policy(
         const Bar& bar, const NativeDecisionContext& context, bool defer_trails) {
     const auto physical = detail::run_position(require_host());
@@ -21661,7 +21498,7 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
         reclaim_exit_comments(trade_scratch_run_->exit_comments, placement_,
             pending_relative_exits_, per_entry_exits_, id_bound_exits_, throttled_reopen_rearm_,
             pending_same_bar_commands_, pending_bracket_legs_, pending_entries_, delayed_market_orders_,
-            deferred_open_marketable_sells_, source_shadow_pending_, pending_coof_requests_, pending_margin_revivals_);
+            source_shadow_pending_, pending_coof_requests_, pending_margin_revivals_);
     }
     release_closed_cohort_origins();
     retire_origin_prefixes();
@@ -21758,21 +21595,6 @@ void PineExecutionAdapter::on_bar_open(const Bar& bar, const NativeDecisionConte
                     && row.projection_created_bar == source_bar;
             }))) {
         apply_open_market_admission(context);
-    }
-    // Quiet: a sell is deferred only when both a live pure-stop buy entry and
-    // a live pure-stop sell entry are marketable at the fill point (the close
-    // under process_orders_on_close, else the open).
-    const double sell_fill_point = config_.process_orders_on_close ? bar.close : bar.open;
-    const auto marketable_stop_entry = [&](bool is_long) {
-        return has_live_family(PineOrderFamily::Entry) && any_live_row(live_handles_, placement_, [&](const PlacementSnapshot& row) {
-            return row.is_long == is_long
-                && pure_stop_entry_marketable_at(row, sell_fill_point);
-        });
-    };
-    if (!skip_quiet(QuietHook::OpenMarketableSells,
-            config_.calc_on_order_fills || !modeled_input()
-            || !marketable_stop_entry(true) || !marketable_stop_entry(false))) {
-        defer_open_marketable_sells(bar);
     }
     // Quiet: a gapped leg is re-accepted only behind a live pure market add
     // of its own id (of any id for a from_entry "" exit), which is an
@@ -23668,11 +23490,6 @@ void PineExecutionAdapter::on_bar_close_policy(
                    return pooc_close_exit_leg(row, bar_index);
                })))) {
         flush_pooc_marketable_exit_fills(bar, context);
-    }
-    // Quiet: no sell was deferred at this bar's open.
-    if (!skip_quiet(QuietHook::DeferredSellAdmission,
-                    bound && deferred_open_marketable_sells_.empty())) {
-        admit_deferred_open_marketable_sells();
     }
     // Quiet: no flat stop entry was throttled.
     if (!skip_quiet(QuietHook::ThrottledReopens, bound && throttled_reopen_rearm_.empty()))
@@ -28163,7 +27980,6 @@ void PineExecutionAdapter::retire_origin_prefixes() {
     for (const auto& order : delayed_market_orders_) {
         snapshot_names(order.snapshot); request_names(order.request);
     }
-    for (const auto& sell : deferred_open_marketable_sells_) snapshot_names(sell.snapshot);
     for (const auto& row : throttled_reopen_rearm_) snapshot_names(row);
     for (const auto& command : pending_same_bar_commands_) {
         snapshot_names(command.snapshot); request_names(command.request);
@@ -28217,7 +28033,7 @@ PineExecutionAdapter::retirement_population() const {
     RetirementPopulation result;
     result.live = live_handles_.size();
     result.pending = pending_bracket_legs_.size() + pending_entries_.size()
-        + delayed_market_orders_.size() + deferred_open_marketable_sells_.size()
+        + delayed_market_orders_.size()
         + throttled_reopen_rearm_.size() + pending_same_bar_commands_.size()
         + source_shadow_pending_.size() + pending_coof_requests_.size()
         + pending_margin_revivals_.size() + anchored_relative_legs_.size();
@@ -28416,7 +28232,6 @@ void PineExecutionAdapter::require_cohort_ticket(const SourceId* prospective) co
             if (row.snapshot.family == PineOrderFamily::Entry
                 || row.snapshot.family == PineOrderFamily::Order)
                 visit(row.snapshot.source_id);
-        for (const auto& row : deferred_open_marketable_sells_) visit(row.snapshot.source_id);
     });
 }
 
@@ -29526,7 +29341,6 @@ bool PineExecutionAdapter::capture_retirement_inputs(RetirementInputs& inputs) c
     for (const auto& leg : pending_bracket_legs_) { snapshot(leg.snapshot); request(leg.request); }
     for (const auto& entry : pending_entries_) { snapshot(entry.snapshot); request(entry.request); }
     for (const auto& order : delayed_market_orders_) { snapshot(order.snapshot); request(order.request); }
-    for (const auto& sell : deferred_open_marketable_sells_) snapshot(sell.snapshot);
     for (const auto& value : throttled_reopen_rearm_) snapshot(value);
     for (const auto& command : pending_same_bar_commands_) { snapshot(command.snapshot); request(command.request); }
     for (const auto& shadow : source_shadow_pending_) snapshot(shadow.snapshot);

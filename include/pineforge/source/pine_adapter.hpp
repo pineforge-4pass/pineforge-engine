@@ -2147,20 +2147,6 @@ private:
         bool execute_at_open = false;
     };
 
-    // A sell-side stop that is already marketable at the open, while
-    // a buy-side open-marketable stop of the same flat pair is still live,
-    // is held out of kernel matching (legacy opposing-stop pass-0 deferral)
-    // and admitted after the bar path so later-path same-direction legs can
-    // pyramid first. forced_execution_price keeps the open fill.
-    struct DeferredOpenMarketableSell {
-        PlacementSnapshot snapshot;
-        native_order::OrderIntent intent;
-        SourceId replacement_key;
-        double fill_price = std::numeric_limits<double>::quiet_NaN();
-        double path_position = 0.0;
-        bool open_marketable = false;
-    };
-
     // The legacy same-bar MARKET transaction is a source-side command batch:
     // all BUY members are admitted before SELL members at the next broker
     // open, while each member retains its placement-time physical quantity.
@@ -2839,8 +2825,6 @@ private:
     static bool same_projected_order(const PlacementSnapshot& left,
                                      const PlacementSnapshot& right) noexcept;
     void apply_open_market_admission(const NativeDecisionContext&);
-    void defer_open_marketable_sells(const Bar& bar);
-    void admit_deferred_open_marketable_sells();
     void rearm_throttled_reopens();
     // A carried trailing stop reached on the bar's tick-built path: the
     // trail's distance re-priced for one bar, then restored (pine_adapter.cpp).
@@ -3022,7 +3006,6 @@ private:
     std::vector<PendingBracketLeg> pending_bracket_legs_;
     std::vector<PendingEntry> pending_entries_;
     std::vector<DelayedMarketOrder> delayed_market_orders_;
-    std::vector<DeferredOpenMarketableSell> deferred_open_marketable_sells_;
     // Flat stop entries the per-bar priced-entry throttle refused; re-armed
     // as their original stop at the bar close (validate_precommit is const).
     struct RestingEntry : PlacementSnapshot {

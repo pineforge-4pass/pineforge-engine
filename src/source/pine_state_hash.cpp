@@ -557,12 +557,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         f.s(order.replacement_key); f.u(order.release_open_epoch);
         f.b(order.execute_at_open);
     }
-    f.u(deferred_open_marketable_sells_.size());
-    for (const auto& sell : deferred_open_marketable_sells_) {
-        hash_placement(f, sell.snapshot, comments, fee); f.s(sell.replacement_key);
-        hash_native_intent(f, sell.intent);
-        f.d(sell.fill_price); f.d(sell.path_position); f.b(sell.open_marketable);
-    }
     f.u(throttled_reopen_rearm_.size());
     for (const auto& row : throttled_reopen_rearm_) {
         hash_placement(f, row, comments, fee);
