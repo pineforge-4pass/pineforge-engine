@@ -343,6 +343,8 @@ Every shard configures and builds before running CTest. Multi-shard
 `sanitizers`, `live-sanitizers` and the private Release leg build the
 targets needed by their selected rows, the engine archives and any local
 install or gate inputs. Other runs build all enabled targets.
+Unless `--generator` is set, builds with a `--target` list use Ninja when `ninja` is on `PATH`; otherwise they report its absence and use CMake's default generator.
+If the chosen generator differs from the one in `CMakeCache.txt`, verification stops before CMake runs; delete the build directory or pass `--generator` with the cached generator name.
 `ctest-build-mapping` maps the complete registry to producers, including
 commands CTest omits until their executable exists. For these partial
 builds, `ctestBuildInventory` and `ctestBuildInventoryAfter` in

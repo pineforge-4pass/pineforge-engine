@@ -14,6 +14,7 @@ import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import cached_property
 import json
 import os
 from pathlib import Path
@@ -2173,6 +2174,31 @@ class VerifyConfig:
     ctest_shard: CTestShard | None = None
     shard_durations: dict[str, Decimal] | None = None
 
+    @cached_property
+    def narrowed(self) -> bool:
+        return narrowed_private_release(self.profile.name, self.exclude_label)
+
+    @cached_property
+    def selected_build(self) -> bool:
+        """Configure and build must agree on whether we pass a target list."""
+        return (self.profile.name == 'live-sanitizers'
+                or self.narrowed
+                or (self.profile.name == 'sanitizers'
+                    and self.ctest_shard is not None
+                    and self.ctest_shard.count > 1))
+
+    @cached_property
+    def configure_generator(self) -> str | None:
+        """Use the same generator for an existing cache and the configure command."""
+        if self.generator is not None or not self.selected_build:
+            return self.generator
+        # Ninja schedules the whole target list in one dependency graph.
+        if shutil.which('ninja'):
+            return 'Ninja'
+        print("ci_verify: selected build uses CMake's default generator "
+              "because ninja was not found on PATH", flush=True)
+        return None
+
 
 class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
@@ -2413,8 +2439,9 @@ def cmake_cache_definitions(cfg: VerifyConfig) -> dict[str, str]:
 
 def cmake_configure_argv(cfg: VerifyConfig) -> list[str]:
     argv = ['cmake', '-S', str(cfg.source), '-B', str(cfg.build_dir)]
-    if cfg.generator:
-        argv += ['-G', cfg.generator]
+    generator = cfg.configure_generator
+    if generator:
+        argv += ['-G', generator]
     argv += [f'-D{key}={value}' for key, value in cmake_cache_definitions(cfg).items()]
     return argv
 
@@ -2861,8 +2888,7 @@ def stage_rc(stage: dict) -> str:
 class Driver:
     def __init__(self, cfg: VerifyConfig):
         self.cfg = cfg
-        # The private leg (narrowed_private_release): decided once, at start.
-        self.narrowed = narrowed_private_release(cfg.profile.name, cfg.exclude_label)
+        self.narrowed = cfg.narrowed
         self.corpus_inputs: set[str] = set()
         self.logs = cfg.build_dir / 'ci-logs'
         self.install_prefix = cfg.build_dir / 'ci-install'
@@ -3687,6 +3713,15 @@ class Driver:
                 '--overlay', '--root', str(self.cfg.source)])
             if result.returncode:
                 return self.finish('failed', 1)
+        # The first CMake invocation is the version probe below.
+        cache_path = self.cfg.build_dir / 'CMakeCache.txt'
+        if cache_path.is_file() and self.cfg.configure_generator:
+            cached_generator = read_cache(cache_path).get('CMAKE_GENERATOR')
+            if cached_generator is not None and cached_generator != self.cfg.configure_generator:
+                message = 'this build directory was made with another generator; delete it or pass --generator'
+                print(f'ci_verify: {message}', file=sys.stderr)
+                self.fail_stage('configure', message)
+                return self.finish('failed', 1)
         if not self.collect_tool_versions():
             return self.finish('failed', 1)
         # The private leg builds no corpus strategy and reads no corpus file;
@@ -3718,7 +3753,6 @@ class Driver:
             return self.finish('failed', 1)
         if self.invoke('configure', cmake_configure_argv(self.cfg)).returncode != 0:
             return self.finish('failed', 1)
-        cache_path = self.cfg.build_dir / 'CMakeCache.txt'
         if not cache_path.is_file():
             self.fail_stage('configure-cache', f'missing {cache_path}')
             return self.finish('failed', 1)
@@ -3787,18 +3821,12 @@ class Driver:
             self.pass_stage('examples-assert-live',
                             f'assert() is live in all {len(targets)} targets built from '
                             'examples/native sources: ' + ', '.join(targets))
-        # The private leg builds only the targets of the rows it runs.
-        selected_build = (self.cfg.profile.name == 'live-sanitizers'
-                          or self.narrowed
-                          or (self.cfg.profile.name == 'sanitizers'
-                              and self.cfg.ctest_shard is not None
-                              and self.cfg.ctest_shard.count > 1))
         test_dir = self.cfg.build_dir
         if self.cfg.profile.name in LIVE_ONLY_PROFILES:
             test_dir /= 'runner'
         shard_discovery = None
         build_inventory = None
-        if selected_build:
+        if self.cfg.selected_build:
             if (self.cfg.profile.name == 'live-sanitizers'
                     and self.live_test_inventory(test_dir) is None):
                 return self.finish('failed', 1)
@@ -3912,7 +3940,7 @@ class Driver:
         apple_asan = (self.cfg.profile.sanitizers and sys.platform == 'darwin'
                       and not cxx_name.startswith('g++'))
         ctest_jobs = 1 if apple_asan else self.cfg.jobs
-        if self.cfg.profile.name in LIVE_ONLY_PROFILES and not selected_build:
+        if self.cfg.profile.name in LIVE_ONLY_PROFILES and not self.cfg.selected_build:
             if self.live_test_inventory(test_dir) is None:
                 return self.finish('failed', 1)
         if build_inventory is not None:
