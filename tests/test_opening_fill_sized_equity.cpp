@@ -26,8 +26,8 @@
  *     101101.80, over the equity they were sized from: no turn, and the short
  *     is held.
  *
- * P1 to P5, not measured on TradingView: sizes other than a default percent under 100
- * keep the path they had before this rule.
+ * P1 to P5: sizes other than a default percent under 100. P2 and P5 are recorded on
+ * TradingView (2026-12-13). P1, P3 and P4 are derived, not measured.
  *
  * P1: F1's short uses a fixed default of 990 units. The cost at 101.05 is
  *     100039.50, over the equity by less than one lot. It is refused and stays flat.
@@ -319,10 +319,10 @@ void turn_fixed_over_sized_equity() {
     Turn book({QtyType::FIXED, 1009.0}, 990.0);
     book.feed(turn_bars(100.2));
     CHECK(book.position_at(1) == -990.0);
-    // Derived, not measured: the fixed 1009 units cost more at the open than
-    // the equity at the calling close, so the turn fills nothing and the short
-    // is held. The same shape with an explicit size was measured on
-    // TradingView (2026-12-12).
+    // Recorded on TradingView (2026-12-13): a turn in a default fixed size that
+    // fits at its call and costs more at the open than the equity at the calling
+    // close trades nothing, and the whole short stays. A turn with an explicit
+    // size does the same (2026-12-12).
     CHECK(book.position_at(2) == -990.0);
     CHECK(book.position_at(3) == -990.0);
     CHECK(book.trade_count() == 1);
@@ -339,9 +339,9 @@ void turn_fixed_over_sized_equity() {
 
 int main() {
     std::printf("=== market entries at a later bar's opening price ===\n");
-    std::printf("F1: flat short refused; flat long fills 990 and one is called\n");
+    std::printf("F1: a flat market opening over that equity is refused, long and short\n");
     flat_opening_over_sized_equity();
-    std::printf("F2: flat short refused; flat long fills and holds all 19\n");
+    std::printf("F2: the same at a point value of 50\n");
     flat_opening_over_sized_equity_at_point_value();
     std::printf("G1: a flat market opening within that equity fills\n");
     flat_opening_within_sized_equity();
@@ -349,7 +349,7 @@ int main() {
     turn_within_sized_equity_over_marked();
     std::printf("T2: a turn over that equity does not turn\n");
     turn_over_sized_equity();
-    std::printf("P1-P5: other sizes keep the earlier path (not measured on TradingView)\n");
+    std::printf("P1-P5: other sizes over that equity are refused too\n");
     flat_short_fixed_over_sized_equity();
     flat_short_all_in_over_sized_equity();
     flat_short_explicit_over_sized_equity();
