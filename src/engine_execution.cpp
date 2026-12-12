@@ -1,6 +1,7 @@
 #include "engine_internal.hpp"
 #include "engine_settlement_stage.hpp"
 #include "engine_value_invalid.hpp"
+#include "native_execution_consumer.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -151,6 +152,44 @@ struct CloseSplit {
     execution::Status status = execution::Status::Applied;
     double amount = 0.0;
     double kept = 0.0;
+};
+
+// The charge and the FIFO prefix are binary64 sums. A gridded survivor
+// instead owns the difference in whole steps, even when the last row's
+// quantity was obtained by subtracting a large prefix from the charge.
+// Accept either representation of an exact lot: the input decimal or the
+// binary product used by a sizing policy. Never round a fractional input.
+class LotRemainder {
+public:
+    LotRemainder(double requested, double step)
+        : step_(step), left_(step > 0.0 ? steps(requested) : -1.0) {}
+
+    void take(double quantity, CloseSplit& split, double requested, double& closed, double& remaining) {
+        if (!(left_ > 0.0) || split.amount == 0.0) return;
+        const double count = steps(quantity);
+        if (count < 0.0) {
+            left_ = -1.0;
+            return;
+        }
+        if (count == left_) {
+            split.amount = quantity;
+            split.kept = 0.0;
+            closed = requested;
+            remaining = 0.0;
+        } else if (count > left_ && split.kept > 0.0) {
+            split.kept = static_cast<double>((count - left_) * order_action::decimal_amount(step_));
+        }
+        left_ -= count;
+    }
+
+private:
+    double steps(double units) const {
+        const double n = std::round(units / step_);
+        if (!(n >= 1.0 && n <= 0x1p53)) return -1.0;
+        return units == n * step_ || units == static_cast<double>(n * order_action::decimal_amount(step_))
+            ? n : -1.0;
+    }
+    double step_, left_;
 };
 
 // Identical FIFO arithmetic for inspection and commit. Book callers pass
@@ -804,13 +843,15 @@ execution::Status BacktestEngine::allocate_native_settlement_closes(
         stage.survivors.reserve(pyramid_entries_.size());
     stage.closing_indices.reserve(stage.closes ? pyramid_entries_.size() : 0);
     stage.closing_quantities.reserve(stage.closes ? pyramid_entries_.size() : 0);
+    const auto* spec = as_native_consumer(execution_consumer()).state_spec();
+    LotRemainder rest(stage.allocation_requested, spec ? spec->quantity_grid.value_or(0.0) : 0.0);
     double closed = 0.0;
     for (size_t index = 0; index < pyramid_entries_.size(); ++index) {
         const auto& lot = pyramid_entries_[index];
         const bool member = stage.use_selected
             ? stage.selected_ids.count(lot.entry_incarnation) != 0
             : selected_for_close(book_or_opening, lot);
-        const auto split = close_split(
+        auto split = close_split(
             lot, stage.closes && member,
             stage.flatten || consume_selected_exactly,
             stage.allocation_requested, native_quantity_tolerance_, closed, remaining);
@@ -819,6 +860,7 @@ execution::Status BacktestEngine::allocate_native_settlement_closes(
             stage.survivors.push_back(lot);
             continue;
         }
+        rest.take(lot.qty, split, stage.allocation_requested, closed, remaining);
         stage.closing_indices.push_back(index);
         stage.closing_quantities.push_back(split.amount);
         if (split.kept > 0.0) {

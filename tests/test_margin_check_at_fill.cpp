@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <initializer_list>
 #include <limits>
 #include <string>
@@ -152,7 +153,7 @@ bool tie(const char* name, double capital, int ticks, int first, int last, int c
 
 class Orders final : public source::PineStrategyHost {
 public:
-    using Script = void (*)(Orders&, int);
+    using Script = std::function<void(Orders&, int)>;
     Orders(Terms t, int depth, Script script) : script_(script) {
         attach_pine_execution_adapter();
         source::PineStrategyConfig config;
@@ -165,7 +166,7 @@ public:
         configure_pine_strategy(config);
         set_syminfo_string("tickerid", "AAA:XXX");
         set_syminfo_mintick(t.tick);
-        set_syminfo_metadata("qty_step", t.step);
+        if (t.step > 0) set_syminfo_metadata("qty_step", t.step);
     }
     void on_source_bar(const Bar&) override { script_(*this, pine_bar_index()); }
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& e,
@@ -227,6 +228,47 @@ bool fractional_orders() {
     });
     ok &= turn.play("fractional reversal", {flat(100), flat(100), {100, 106, 99, 101, 1, 0},
                                             flat(101), flat(101)}, {1.5, -1.5}, {.75, .75, 1.5}, 0);
+    return ok;
+}
+
+bool split_lots() {
+    // Derived from the rule: each half of 1001 steps takes 500.
+    // A close of the last step must leave exactly zero.
+    Orders halves({1000, 100, 0, 0, .001}, 1, [](Orders& s, int i) {
+        if (i == 0) s.strategy_entry("lot", true, market, market, 1.001);
+        if (i == 1) {
+            s.strategy_exit("near", "lot", 101, market, market, market, market, 50);
+            s.strategy_exit("far", "lot", 102, market, market, market, market, 50);
+        }
+        if (i == 2) s.strategy_close("lot");
+    });
+    bool ok = halves.play("two halves and a step",
+                          {flat(100), flat(100), {100, 103, 100, 103, 1, 0}, flat(103)},
+                          {1.001}, {.5, .5, .001}, 0);
+
+    // Derived from the rule: the fee leaves a shortage below one step.
+    // A whole unit comes off, and the named close takes the last step.
+    for (bool buy : {false, true}) {
+        Orders book({100.1, 100, .01, 0, .001}, 1, [buy](Orders& s, int i) {
+            if (i == 0) s.strategy_entry("lot", buy, market, market, 1.001);
+            if (i == 1) s.strategy_close("lot");
+            if (i == 2) s.strategy_entry("next", !buy, market, market, .5);
+        });
+        const double sign = buy ? 1 : -1;
+        ok &= book.play(buy ? "long last step" : "short last step",
+                        std::vector<Bar>(4, flat(100)), {sign * 1.001, -sign * .5},
+                        {1, .001}, -sign * .5);
+    }
+
+    // Derived from the rule: the opposing order takes exactly 1000
+    // steps. An exit against the opening still owns the final one.
+    Orders opposite({1000, 100, 0, 0, .001}, 1, [](Orders& s, int i) {
+        if (i == 0) s.strategy_entry("lot", true, market, market, 1.001);
+        if (i == 1) s.strategy_order("opposite", false, 1);
+        if (i == 2) s.strategy_exit("last", "lot", 101, market);
+    });
+    ok &= opposite.play("opposing flow and exit",
+                        {flat(100), flat(100), flat(100), flat(101)}, {1.001}, {1, .001}, 0);
     return ok;
 }
 
@@ -382,6 +424,7 @@ int main() {
     ok &= tie("exact quotient", 1000005.04, 404, 123764, 123765, 12);
     ok &= tie("binary quotient", 898625.2799999998, 448, 100294, 100295, 8);
     ok &= fractional_orders();
+    ok &= split_lots();
     ok &= tiny_deficit();
     ok &= batches();
     // Derived from the rule: 20 at half margin need 1000. The ticket
@@ -431,11 +474,11 @@ int main() {
                 {flat(90), flat(90), through}, {{2, Phase::High, 4, 120}}, 16, 2);
 
     // Derived from the rule: the first restore is below .01, leaving
-    // 1.02 - 1. The next gap calls the whole remainder, including its
-    // subtraction residue, without opening anything in the other direction.
+    // two steps. The next gap calls the whole remainder.
+    // expectation corrected: 1.02 - 1 -> .02, because the book keeps two steps.
     ok &= check("fractional tail", {102, 100, 0, 0, .01, .25}, {{0, -1.02, 100}},
                 {flat(100), {100, 100.25, 100, 100, 1, 0}, flat(5000)},
-                {{1, Phase::High, 1, 100.25}, {2, Phase::Open, 1.02 - 1, 5000}}, 0, 2);
+                {{1, Phase::High, 1, 100.25}, {2, Phase::Open, .02, 5000}}, 0, 2);
 
     // Derived from the rule: open profit is -20 at the print. The long
     // lacks 94 and the short 90, each less than two units of margin.
