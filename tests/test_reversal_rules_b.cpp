@@ -253,8 +253,6 @@ Match exit_opens_short_after_entries() {
                          {"guard", "held", -units, 3, 3, gap, "guard", gap}});
 }
 
-// #1434 2026-12-07: only the turn trades in the reading. At the gapped open
-// the engine fills the held lot's stop before the market sell opens its short.
 Match single_turn_past_stop() {
     Book b(fixed(), [](Book& s, int i) {
         if (i == 0) s.enter("held", true, held);
@@ -266,7 +264,8 @@ Match single_turn_past_stop() {
     b.play({flat(), flat(), flat(below - 1), flat(below - 1)});
     if (!starts(b, 1, held)) return Match::not_compared;
     const double gap = below - 1;
-    return trades(b, -held, {{"held", "guard", held, 1, 2, gap, "held", mid},
+    // Measured on TradingView (2026-12-07): the market sell reverses the long at the open and the stop never fills.
+    return trades(b, -held, {{"held", "turn", held, 1, 2, gap, "held", mid},
                              {"turn", "", -held, 2, 3, gap, "turn", gap}});
 }
 
@@ -445,8 +444,7 @@ constexpr const char* mark_closing_stop_before_exit = "open: two stops reached a
 constexpr const char* mark_exit_buys_between_entries = nullptr;
 // Engine only. TradingView: #1225 2026-12-10.
 constexpr const char* mark_exit_opens_short_after_entries = "each order fills as one signed transaction";
-// Engine only. TradingView: #1434 2026-12-07.
-constexpr const char* mark_single_turn_past_stop = "an exit ends when its trade's lots are gone";
+constexpr const char* mark_single_turn_past_stop = nullptr;
 constexpr const char* mark_bracket_before_entries_at_close = nullptr;
 constexpr const char* mark_bracket_uses_new_size = nullptr;
 constexpr const char* mark_reused_name_ends_old_bracket = nullptr;
