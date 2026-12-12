@@ -9319,10 +9319,9 @@ void PineExecutionAdapter::capture_order_funds(PlacementSnapshot& row) const {
     const auto* pine = pine_view_of(host_);
     const double close = pine ? pine->current_bar_.close : row.sizing.mark;
     row.send_close = finite_positive(close) ? close : row.sizing.mark;
-    // The equity marks the held position on the tick, as the script's own
-    // equity does (script_mark_price) and as the opening is costed below.
-    row.send_close_equity = strategy_equity_at(
-        pine ? pine->script_mark_price(row.send_close) : row.send_close, row.sizing.fx);
+    // Even an on-grid close can differ from the tick product used to cost the opening.
+    const double mark = nearest_tick(row.send_close, staged_.syminfo.mintick);
+    row.send_close_equity = strategy_equity_at(mark, row.sizing.fx);
     const double account_unit = staged_.syminfo.pointvalue * row.sizing.fx;
     row.long_margin_per_price_unit = account_unit * (config_.margin_long / 100.0);
     row.short_margin_per_price_unit = account_unit * (config_.margin_short / 100.0);
@@ -9754,20 +9753,9 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                 engine_command_value_invalid_or_count("margin.required", EngineValueStage::margin,
                                                      EngineValueReason::nonfinite);
             }
-            // Margin rule 2: an explicit quantity opening from flat at full
-            // margin, market, or a stop under process_orders_on_close, is
-            // judged at its signal close c' =
-            // ticks x mintick -- on the money scale unslipped, E against
-            // sig10(Q c'), and on the price scale with the order's slippage,
-            // sig10(sig10(E) / Q) against c' moved by the slippage ticks
-            // toward the fill. Dropped whole when either is short; nothing
-            // else is checked at placement (tests/fixtures/margin_call_rules
-            // admit, stop and stopband tapes: an F long of 2 at 27.359999
-            // drops at 13.66 + 2 ticks, an ETH long of 1.5 admitted at
-            // 2382.5849996 that the slipped money cost dropped, an EUR short
-            // whose per-unit 1.18081 sits under the ulp-dirty c').
-            const bool slipped_signal_scope = detail::margin_rule_switches().slipped_signal_admission
-                && current == 0.0 && explicit_fixed && margin == 100.0
+            // For a fixed market opening from flat, compare the unslipped
+            // cost and the slipped price on the signal's money grid.
+            const bool slipped_signal_scope = current == 0.0 && explicit_fixed && margin == 100.0
                 && !priced
                 && units == std::abs(normalized_qty) && finite_positive(units)
                 && finite_positive(mark) && finite_positive(staged_.syminfo.mintick)
@@ -22436,8 +22424,7 @@ NativePrecommitVerdict PineExecutionAdapter::precommit_verdict(const NativePreco
         // above and this one is never reached. It stays for the orders outside
         // that scope (a commission, pyramiding above one, another order
         // resting, a risk rule), which no tape decides.
-        if (PF_RARE(detail::margin_rule_switches().slipped_signal_admission
-            && source.family == PineOrderFamily::Entry && margin_pct == 100.0
+        if (PF_RARE(source.family == PineOrderFamily::Entry && margin_pct == 100.0
             && source.is_long && !config_.process_orders_on_close && config_.slippage > 0
             && std::holds_alternative<native_order::Market>(view.definition->request.trigger)
             && std::isfinite(source.requested_qty)

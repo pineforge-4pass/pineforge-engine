@@ -117,10 +117,9 @@ struct Ablation {
 // Every margin rule on. Every field of MarginRuleSwitches is named here and in
 // the ablation table: the static_assert stops the build when one is added.
 MarginRuleSwitches all_rules_on() {
-    static_assert(sizeof(MarginRuleSwitches) == 15 * sizeof(bool),
+    static_assert(sizeof(MarginRuleSwitches) == 14 * sizeof(bool),
                   "MarginRuleSwitches changed: name its new field here and in the ablation table");
     MarginRuleSwitches on;
-    on.slipped_signal_admission = true;
     on.unified_placement = true;
     on.fill_price_recheck = true;
     on.close_first_admission = true;
@@ -961,7 +960,6 @@ int main() {
     // (margin_ledger_rules, admission_rules); off alone it may not cost one
     // of these, and must not gain one.
     const std::vector<Ablation> ablations = {
-        {"slipped_signal_admission", &S::slipped_signal_admission},
         {"unified_placement", &S::unified_placement, false},
         {"fill_price_recheck", &S::fill_price_recheck},
         {"close_first_admission", &S::close_first_admission, false},

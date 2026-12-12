@@ -483,7 +483,6 @@ placement_audit_tombstones(const PlacementTable* table);
 // position it opposes, on the same bar -- from rule 5 and from the fill half;
 // rule 2 still judges it.
 struct MarginRuleSwitches {
-    bool slipped_signal_admission = true; // placement: money at c', price at c' +- slip
     bool unified_placement = true;        // placement half: rules 2 and 5 at the signal
     bool fill_price_recheck = true;       // fill half: the price-scale re-check
     bool close_first_admission = true;    // a close-first entry: rule 2 only

@@ -409,7 +409,6 @@ The gated code is in `src/source/pine_adapter.cpp`.
 | Switch | Pin name | Default | Gates | Where |
 |---|---|---|---|---|
 | `decimal_sizing` | SIZING_DEC | on | the decimal lot floor (§1.2) | `default_sizing_lot_floor` |
-| `slipped_signal_admission` | ADMIT_V2, placement | on | the money check at `c′` and the price check at `c′ ± slip` (§1.3) | placement in `entry` |
 | `unified_placement` | ADMIT_V2, placement | on | rules 2 and 5 at the signal close for default orders and reversals (§1.3) | the placement in `entry`, the signal half in `resolve_terms` |
 | `fill_price_recheck` | ADMIT_V2, fill | on | the fill's price-scale check and its whole-drop (§1.3) | `unified_fill_admits` in `resolve_terms` and `validate_precommit` |
 | `close_first_admission` | ADMIT_V2, close-first | on | a close-first entry takes rule 2 alone and fills with its quantity (§1.3) | `record_close_first`, `entry`, `resolve_terms`, `validate_precommit` |
