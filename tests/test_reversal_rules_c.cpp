@@ -442,8 +442,8 @@ Result whole_close_books_one_short_trade(std::string_view row) {
      {"held", "Close entry(s) order held", -asked, 2, 3, price + 1, price + 2}});
 }
 
-// #1512 2026-12-08: the reading has the buy stop open the lot. With the
-// magnifier walking all six sub-bars, the engine sells at the limit first.
+// TradingView, 2026-12-08: at one price the buy stop opens the lot and the
+// sell limit then closes it.
 Result lot_opens_and_ends_at_one_print(std::string_view row) {
     constexpr double send = 37, touch = 40;
     return compare(row, fixed(1800), [](Book& b, int i) {
@@ -453,7 +453,7 @@ Result lot_opens_and_ends_at_one_print(std::string_view row) {
             b.buy_stop("stop", touch, 1);
         }
     }, {level(send), {send, touch + 1, send, touch}}, 0,
-    {{"limit", "stop", -1, 1, 1, touch, touch}}, {}, 1, 1, true, true);
+    {{"stop", "limit", 1, 1, 1, touch, touch}}, {}, 1, 1, true, true);
 }
 
 constexpr auto unfunded_stop_mark = off;
@@ -471,8 +471,7 @@ constexpr auto four_times_mark = off;
 constexpr auto bar_high_mark = off;
 constexpr auto magnifier_mark = off;
 constexpr auto whole_close_mark = off;
-// Engine only. TradingView: #1512 2026-12-08.
-constexpr auto one_print_mark = "booking of a reversal";
+constexpr auto one_print_mark = off;
 
 struct Row {
     const char* name;
