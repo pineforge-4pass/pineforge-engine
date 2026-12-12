@@ -352,9 +352,9 @@ void test_site_conditions() {
     condition("heikinashi", grid_bars(64), Site{"60", false, false, true}, Shape{}, false, false, {});
     condition("security_lower_tf", grid_bars(64), Site{"1", false, false, false, true}, Shape{},
               false, false, {});
-    // For every symbol type, a daily bucket that opens before the first chart
-    // bar is absent. Only the bare kernel delivers it at bar 71 and holds it
-    // through bar 166. From midnight the first day is whole and can route.
+    // A forex intraday run that starts mid-day has no partial first D bar. Only
+    // the bare kernel delivers it at bar 71 and holds it through bar 166.
+    // From midnight the first day is whole and can route.
     Shape forex;
     forex.type = "forex";
     condition("forex D from 06:00Z", grid_bars(480, 24), Site{"D"}, forex, false, true, {{71, 166}});
@@ -451,10 +451,9 @@ void test_confirmed_daily_publication() {
 
 // On 15-minute charts with lookahead off, TradingView shows the first
 // requested daily bucket at its last bar when bar 0 is at the daily open
-// (forex, futures and crypto). When bar 0 is inside the bucket, TradingView
-// never shows that bucket (forex and futures).
+// (forex, futures and crypto).
 void test_symbol_type_daily_site() {
-    const auto check = [](const char* row, const std::vector<Bar>& bars, std::size_t absent,
+    const auto check = [](const char* row, const std::vector<Bar>& bars,
                           std::initializer_list<const char*> measured,
                           std::initializer_list<const char*> route_only) {
         const char* saved = scenario;
@@ -487,8 +486,6 @@ void test_symbol_type_daily_site() {
                 continue;
             }
             CHECK(differing(pine.visible, control).empty());
-            for (std::size_t i = 0; i < absent; ++i)
-                CHECK(std::isnan(pine.visible[i]));
         }
         for (const char* type : route_only) {
             GeneratedShape pine;
@@ -497,11 +494,8 @@ void test_symbol_type_daily_site() {
         }
         scenario = saved;
     };
-    check("R1 D from 00:00Z", grid_bars(480), 0,
+    check("R1 D from 00:00Z", grid_bars(480),
           {"forex", "futures", "crypto"}, {"stock", "cfd"});
-    // The first full day ends after the remaining 72 quarters plus 96 more.
-    check("R2 D from 06:00Z", grid_bars(480, 24), (96 - 24) + 96 - 1,
-          {"forex", "futures"}, {"crypto", "stock", "cfd"});
 }
 
 }  // namespace

@@ -2,7 +2,6 @@
 #include <pineforge/na.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
-#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <tuple>
@@ -68,9 +67,7 @@ int check(const char* row, const char* zone, const std::vector<std::int64_t>& ti
         std::cout << row << " NOT COMPARED: " << host.last_error() << '\n';
         return 1;
     }
-    const bool ok = host.groups == groups && host.times == times
-        && std::equal(host.reads.begin(), host.reads.end(), reads.begin(), reads.end(),
-            [](double a, double b) { return a == b || (pineforge::is_na(a) && pineforge::is_na(b)); });
+    const bool ok = host.groups == groups && host.times == times && host.reads == reads;
     std::cout << row << (ok ? " PASS\n" : " FAIL\n");
     if (!ok) {
         for (const auto& [time, open, close, complete] : host.groups)
@@ -94,21 +91,16 @@ int main() {
     // Raw chart labels can carry milliseconds: 23:59:59.999 is still December.
     failures += check("utc-final-millisecond", "UTC", {-1, 0},
                       {{-1, 10, 11, true}, {0, 20, 21, false}}, {11, 21});
-    const double absent = pineforge::na<double>();
-    // re-pinned: first partial group -> absent, reads 11,31,31 -> na,31,31;
-    // derived from the rule; the old value had no TradingView reading.
     failures += check("utc-2024", "UTC", {jan2 - hour, jan2, jan2 + hour},
-                      {{jan2, 20, 31, false}}, {absent, 31, 31});
+                      {{jan2 - hour, 10, 11, true}, {jan2, 20, 31, false}}, {11, 31, 31});
 
     // Etc/GMT+1 is UTC minus one hour. The same three bars open at 22:00,
     // 23:00 and 00:00 local; UTC midnight is still in the first group.
     constexpr auto west = "Etc/GMT+1";
     failures += check("west-epoch", west, {-hour, 0, hour},
                       {{-hour, 10, 21, true}, {hour, 30, 31, false}}, {21, 21, 31});
-    // re-pinned: first partial group -> absent, reads 21,21,31 -> na,na,31;
-    // derived from the rule; the old value had no TradingView reading.
     failures += check("west-2024", west, {jan2 - hour, jan2, jan2 + hour},
-                      {{jan2 + hour, 30, 31, false}}, {absent, absent, 31});
+                      {{jan2 - hour, 10, 21, true}, {jan2 + hour, 30, 31, false}}, {21, 21, 31});
     // With a gap in the hourly tape these are Dec 30 23:00,
     // Dec 31 23:00 and Jan 1 00:00. The middle group starts at Unix zero.
     failures += check("west-sparse-epoch", west, {-day, 0, hour},
@@ -127,9 +119,12 @@ int main() {
     // The first projected day contains the -1h and 0h children: open 10, close 21.
     // expectation corrected: (80,83) -> (10,21) and reads 83,83 -> 21,21, because #1380:
     // no requested bar comes from before the chart's first bar (the native daily bar stamped at -24h).
-    // This fixture begins before zero, outside the positive chart-start cut.
-    // It checks the native price bound and the projection across zero.
-    // Not measured on TradingView: no dated capture covers this 60-minute row.
+    // No TradingView side: values no one measured. The chart is 60-minute and no dated capture
+    // covers this row. The kept first day is the engine's rule at the single-feed cut in
+    // src/source/pine_security_eval.cpp: that cut takes a W/M, or a D or coarser request on a
+    // two-leg session, and this D is on a 24x7 session, so its partial first day stays. The
+    // 2026-12-07 first-bucket measurement covers a 15-minute futures chart with a night and a
+    // day leg whose first bar is a day leg, not this row.
     failures += check("native-day-spans-zero", "UTC", {-hour, 0, hour},
                       {{-hour, 10, 21, true}, {hour, 90, 94, false}}, {21, 21, 94},
                       {{80, 84, 79, 83, 7, -day}, {90, 95, 89, 94, 8, hour}});
