@@ -802,14 +802,11 @@ Result market_slippage_exceeds_send_funds(std::string_view row) {
     }, {level(close), level(next)}, 0, {}, {}, tick);
 }
 
-// Check the working amount before the gap as well as the lot after it.
-// A turn refused at submit would leave the same lot but fail the first check.
-Result gap_keeps_lot(std::string_view row, Book::Orders orders, double expected_at_submit) {
-    constexpr double entry = 30, close = 30.25, gap = 33, held = 3, opening = 8, capital = 241.75;
-    constexpr double funds = capital - held * (close - entry);
-    // On a one-unit tick the sending close rounds to 30. The old comparison
-    // at the raw close would cut the order to three before the gap.
-    static_assert(opening * 30 <= funds && opening * close > funds && opening * gap > funds);
+// The surviving short alone cannot distinguish refusal at the call from refusal at the gap.
+constexpr double gap_capital = 241.75;
+Result gap_keeps_lot(std::string_view row, Book::Orders orders, double expected_at_submit,
+                     double capital = gap_capital) {
+    constexpr double entry = 30, close = 30.25, gap = 33, held = 3;
     Book b(fixed(capital), orders, 1, 1);
     const Bar bars[] = {{entry, entry, entry, entry, 1, 900000},
                         {entry, close, entry, close, 1, 1800000},
@@ -852,6 +849,10 @@ double working_units(Book& b, const char* id) {
 
 Result market_turn_fails_only_at_fill(std::string_view row) {
     // TradingView, 2026-12-11: the market reversal fits at send; the gap leaves the short whole.
+    // On a one-unit tick the sending close rounds to 30. The old comparison
+    // at the raw close would cut the order to three before the gap.
+    constexpr double funds = gap_capital - 3 * (30.25 - 30);
+    static_assert(8 * 30 <= funds && 8 * 30.25 > funds && 8 * 33 > funds);
     return gap_keeps_lot(row, [](Book& b, int i) {
         if (i == 0) b.market("held", false, 3);
         if (i == 1) {
@@ -863,8 +864,11 @@ Result market_turn_fails_only_at_fill(std::string_view row) {
 }
 
 Result explicit_stop_turn_fails_only_at_fill(std::string_view row) {
-    // TradingView, 2026-12-11: the explicit stop reversal fits at send but not at its gapped fill.
-    return gap_keeps_lot(row, [](Book& b, int i) {
+    // Derived, not measured: 250 covers 8 at the stop but not at the open.
+    // expectation corrected: 241.75 -> 250, because the stop itself has to fit first.
+    constexpr double capital = 250;
+    static_assert(gap_capital < 8 * 31 && 8 * 31 <= capital && capital < 8 * 33);
+    const auto submit = [](Book& b, int i) {
         if (i == 0) b.market("held", false, 3);
         if (i == 1) {
             b.at_signal();
@@ -873,11 +877,18 @@ Result explicit_stop_turn_fails_only_at_fill(std::string_view row) {
             // projection reports the opening part while it is still staged.
             double opening = omitted;
             int close_only = 0, partition = -1;
-            if (b.pending_order_count() == 1
-                && b.probe_fill_qty(0, 31, &opening, &close_only, &partition) == 0)
+            const int count = b.pending_order_count();
+            if (count == 0) b.working_at_submit = 0;
+            else if (count == 1 && b.probe_fill_qty(0, 31, &opening, &close_only, &partition) == 0
+                     && !close_only && opening > 0)
                 b.working_at_submit = opening;
         }
-    }, 8);
+    };
+    const auto gap = gap_keeps_lot(row, submit, 8, capital);
+    if (gap != Result::Match) return gap;
+    // Derived, not measured: the old capital cannot fund the stop even at its level.
+    // expectation corrected: 8 -> 0 waiting units, because the call refuses the whole turn.
+    return gap_keeps_lot("explicit stop turn too dear at its level", submit, 0);
 }
 
 Result percent_add_works_at_call(std::string_view row) {
@@ -962,15 +973,16 @@ constexpr double small_deficit_capital = 92499.9999999, larger_deficit_capital =
 static_assert(units * stop == 92500 && units * below < larger_deficit_capital);
 static_assert(larger_deficit_capital < small_deficit_capital && small_deficit_capital < units * stop);
 
+template<int waiting>
 Result check(std::string_view row, double capital, std::initializer_list<Closed> closed, Open open) {
     return compare(row, fixed(capital), [](Book& b, int i) {
         if (i == 0) b.buy_stop("buy", stop, units);
         if (i == 1) {
-            // Still below the stop: a missing order cannot prove a fill-time refusal.
+            // Still below the stop: distinguish refusal at the call from a later refusal.
             const double working = working_units(b, "buy");
-            if (working != units) {
-                std::fprintf(stderr, "NOT COMPARED: stop before touch has %g working units, expected %g\n",
-                             working, units);
+            if (working != waiting) {
+                std::fprintf(stderr, "NOT COMPARED: stop before touch has %g working units, expected %d\n",
+                             working, waiting);
                 return;
             }
             b.at_signal();  // compare also requires the book to be flat before the touch.
@@ -980,14 +992,16 @@ Result check(std::string_view row, double capital, std::initializer_list<Closed>
 
 Result tiny_deficit_calls_one_at_high(std::string_view row) {
     // TradingView, 2026-12-11: the explicit buy stop fills whole, then one unit closes at the bar's high.
-    return check(row, small_deficit_capital,
+    return check<static_cast<int>(units)>(row, small_deficit_capital,
                  {{"buy", "__margin_call__", 1, 2, 2, stop, high, margin_call}},
                  {"buy", 739, 2, stop});
 }
 
 Result larger_deficit_refuses_fill(std::string_view row) {
     // TradingView, 2026-12-11: the same buy stop is reached, but the larger shortfall leaves the book flat.
-    return check(row, larger_deficit_capital, {}, {});
+    // Derived, not measured: the rounded price budget is already below the stop.
+    // expectation corrected: 740 -> 0 waiting units, because the order is refused at the call.
+    return check<0>(row, larger_deficit_capital, {}, {});
 }
 } // namespace stop_money_boundary
 

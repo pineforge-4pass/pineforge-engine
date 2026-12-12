@@ -440,9 +440,10 @@ void test_limit_route_slippage() {
     double qs = 0, ql = 0; int close_only = -1, ps = -1, pl = -1;
     CHECK(s.probe_fill_qty(is, 100.0, &qs, &close_only, &ps) == 0);
     CHECK(s.probe_fill_qty(il, 100.0, &ql, &close_only, &pl) == 0);
-    // Derived, not measured: a quote below the trigger cannot resize the cash buy fixed at the stop level.
+    // Derived, not measured: the pending query below the stop keeps the slipped size.
+    // expectation corrected: 1000/101 -> 1000/101.02, because the stop size includes two ticks.
     CHECK(ps == kFrozenPlacement);
-    CHECK(near(qs, 1000.0 / 101.0, 1e-9));
+    CHECK(near(qs, 1000.0 / 101.02, 1e-9));
     // Derived, not measured: a quote above a resting buy limit leaves its cash quantity fixed at the limit.
     CHECK(pl == kFrozenPlacement);
     CHECK(near(ql, 1000.0 / 99.0, 1e-9));

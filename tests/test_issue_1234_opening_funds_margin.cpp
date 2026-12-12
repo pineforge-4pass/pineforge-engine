@@ -332,10 +332,11 @@ int main() {
     // Measured on TradingView with owned scripts (2026-12-04)
     short_row("T3 separate close entry-bar call",
               {11200, 1, false, 10, 23, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::Call, 1);
-    // Q=floor(13165/1000)-1. sf=14400-(13265-300+200)=1235, in [1200,1500): four.
-    // Measured on TradingView with owned scripts (2026-12-04)
+    // expectation corrected: (13265, 1) -> (12465, 5), because 14400-(12465-300+1000) keeps the 1235 shortfall.
+    // Measured on TradingView with owned scripts (2026-12-04): four units called after the separate close.
+    // Derived, not measured: these inputs keep the shortfall without spending the earlier close's gain.
     short_row("V-qty T3 twelve contracts",
-              {13265, 1, false, 12, 24, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::Call, 4);
+              {12465, 5, false, 12, 24, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::Call, 4);
 
     // The same 1001-long -> 1000-short stop at 19. Fees: 1001 on the seed, 2001 on the turn.
     // Use an exactly representable deficit at 19 so admission and the intrabar check can be seen separately.

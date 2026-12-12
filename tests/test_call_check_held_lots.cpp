@@ -6,18 +6,20 @@ using namespace entry_amount;
 struct Row {
     const char* name;
     double held, limit, stop, next_open;
-    bool fits;
+    bool placed, filled;
 };
 
 // Derived: equity 20000, full margin, no fees, point value 2, tick 0.25.
 // After 75 lots at 80 the remaining 8000 buys 40 at exactly 100.
 // A resting sell limit, like a buy stop, raises the quote above the mark.
 constexpr Row rows[]{
-    {"long over", 75, missing, 100.25, 100.25, false},
-    {"long exact", 75, missing, 100, 100, true},
-    {"short over", -75, 100.25, missing, 100.25, false},
-    {"flat", 0, missing, 100.25, 100.25, true},
-    {"gap after admission", 75, missing, 100, 110, true},
+    {"long over", 75, missing, 100.25, 100.25, false, false},
+    {"long exact", 75, missing, 100, 100, true, true},
+    {"short over", -75, 100.25, missing, 100.25, false, false},
+    {"flat", 0, missing, 100.25, 100.25, true, true},
+    // Derived, not measured: the held lots still use their calling mark at the open.
+    // expectation corrected: 1 -> 0 fills, because 40 * 110 * 2 exceeds the remaining 8000.
+    {"gap after admission", 75, missing, 100, 110, true, false},
 };
 
 class Book final : public Host {
@@ -58,17 +60,17 @@ bool check(const Row& row) {
         return false;
     }
     // Observe refusal at the call, before a fill check could hide it.
-    const int expected = int(row.fits);
+    const int expected = int(row.filled);
     const int count = int(row.held != 0) + expected;
-    if (book.after != expected || book.fills.size() != static_cast<std::size_t>(count)) {
+    if (book.after != int(row.placed) || book.fills.size() != static_cast<std::size_t>(count)) {
         std::fprintf(stderr, "%s FAIL: pending at call %d/%d fills %zu/%d; "
-                     "fill details NOT COMPARED\n", row.name, book.after, expected, book.fills.size(), count);
+                     "fill details NOT COMPARED\n", row.name, book.after, int(row.placed), book.fills.size(), count);
         return false;
     }
     const auto* add = book.only_fill("add");
     const double opened = row.held < 0 ? -40 : 40;
     const double position = row.held + expected * opened;
-    if (book.live_position_size() == position && (row.fits
+    if (book.live_position_size() == position && (row.filled
             ? add && add->bar == 2 && add->price == row.next_open && add->opened == opened && add->closed == 0
             : !add)) return true;
     std::fprintf(stderr, "%s FAIL: add %d/%d bar %d/2 price %g/%g opened %g/%g closed %g/0 "

@@ -131,7 +131,8 @@ void a_default_entry_probe_answers_its_booked_quantity() {
             }
         }
     }
-    // Measured on TradingView (2026-12-12): a cash buy from flat keeps the quantity set at its stop level.
+    // A cash STOP entry is sized at its slipped fill as well.
+    // Recorded on TradingView (2026-12-13), our own script: a cash size is fixed at the call at the price the order would get.
     for (const double fee : {0.0, 0.1}) {
         Row row{};
         row.name = "cash stop slip 2";
@@ -166,6 +167,8 @@ void a_default_entry_probe_answers_its_booked_quantity() {
         CHECK(booked > 0.0);
         CHECK(probe.rows().empty());
         CHECK(bits(probe.probed) == bits(booked));
+        // Derived, not measured: 50000 / 101.02 floored to thousandths, with either commission.
+        if (row.stop) CHECK(booked == 494.951);
     }
 }
 

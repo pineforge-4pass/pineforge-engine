@@ -60,8 +60,8 @@ private:
 bool check(bool close_first) {
     // Both sales open 10 - 2 units against the send book, costing 8 * 14.
     // Sell first: 113 - 1 = 112; the later close sees no long units.
-    // Close first: 106 - 1 covers 10 * 10 at submit. At fill the close
-    // adds 2 * (14 - 10) - 1, bringing 105 to 112. The sale opens all 10.
+    // Close first: 106 - 1 covers 10 * 10 at submit, but 112 exceeds 105.
+    // The earlier close cannot credit the sale with its gain.
     const Bar bars[] = {
         {10, 10, 10, 10, 1, 60'000},
         {10, 10, 10, 10, 1, 120'000},
@@ -79,9 +79,11 @@ bool check(bool close_first) {
                      book.held, book.pending, count);
         return false;
     }
-    if (book.fills.size() != static_cast<std::size_t>(count)) {
-        std::fprintf(stderr, "%s FAIL: fills %zu expected %d; details NOT COMPARED "
-                     "(counts differ)\n", row, book.fills.size(), count);
+    // Derived, not measured: the sale uses the balance it had at the call.
+    // expectation corrected: 2 -> 1, because the sale cannot spend the earlier gain.
+    if (book.fills.size() != 1 || book.live_position_size() != (close_first ? 0 : -8)) {
+        std::fprintf(stderr, "%s FAIL: fills %zu/1 position %g/%d; details NOT COMPARED\n",
+                     row, book.fills.size(), book.live_position_size(), close_first ? 0 : -8);
         return false;
     }
     const auto expect = [&](const Fill& fill, const char* label, double closed, double opened) {
@@ -92,13 +94,13 @@ bool check(bool close_first) {
                      fill.opened, opened);
         return false;
     };
-    if (close_first && !expect(book.fills.front(), "__close__", 2, 0)) return false;
-    return expect(book.fills.back(), "sell", close_first ? 0 : 2, close_first ? -10 : -8);
+    return close_first ? expect(book.fills.front(), "__close__", 2, 0)
+                       : expect(book.fills.front(), "sell", 2, -8);
 }
 } // namespace
 
 int main() {
-    // Derived, not measured: each sale pays for the units beyond the held lot; a close that fills first funds it with its gain less its fee.
+    // Derived, not measured: each sale pays for the units beyond the held lot.
     bool ok = check(false);
     ok &= check(true);
     return ok ? 0 : 1;

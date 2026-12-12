@@ -37,8 +37,9 @@
 // expectation corrected: 2040 -> 2048, because #1223 adds sizing.placement_evaluation, history_cancel_close and history_whole_lot_close.
 // expectation corrected: 2048 -> 2056, because the placement retains the exit's requested percent.
 // expectation corrected: 2056 -> 2064, because the placement retains its send price in account currency.
+// expectation corrected: 2064 -> 2056, because the booked price needs no stored account-price copy.
 static_assert(
-    sizeof(pineforge::source::PlacementSnapshot) == 2064,
+    sizeof(pineforge::source::PlacementSnapshot) == 2056,
     "PlacementSnapshot size changed: add the new field to PAYLOAD_MEMBERS in "
     "src/source/exit_payload_codec.inc, payload_fields in "
     "src/source/exit_scratch_versions_production.cpp, and this test's field list");
@@ -421,7 +422,6 @@ Snapshot build_non_default_placement() {
     p.projection_affordability_signal_price = 27.5;
     p.projection_affordability_held_qty = 28.25;
     p.sizing = make_non_default_sizing();
-    p.send_account_price = 109.75;
     p.exit_levels = make_non_default_exit_levels();
     p.trail_activation_level = 109.25;
     p.retained_trail_best = 111.75;
@@ -1055,7 +1055,6 @@ void decode_logical_placement(const source::PlacementReadback& view,
     read_double(view, "projection_affordability_signal_price", out.projection_affordability_signal_price, st);
     read_double(view, "projection_affordability_held_qty", out.projection_affordability_held_qty, st);
     decode_sizing(view, "sizing", out.sizing, st);
-    read_double(view, "send_account_price", out.send_account_price, st);
     decode_exit_levels(view, "exit_levels", out.exit_levels, st);
     read_double(view, "trail_activation_level", out.trail_activation_level, st);
     read_double(view, "retained_trail_best", out.retained_trail_best, st);
