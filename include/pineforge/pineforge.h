@@ -100,7 +100,9 @@
  *  Value 7 (1.16.0) adds requested_qty_percent to the public source adapter's
  *  PlacementSnapshot.
  *  Value 8 rejects the former host-sized intent. Rebuild modules with a
- *  kernel-sized close. The native C callback table keeps its published layout. */
+ *  kernel-sized close. The native C callback table keeps its published layout,
+ *  but on_close_units and on_precommit are never called: an order that
+ *  on_precommit used to refuse now fills. */
 #define PF_ABI_VERSION 8
 
 /** Feature probe for the opt-in split chart/request.security feed boundary.

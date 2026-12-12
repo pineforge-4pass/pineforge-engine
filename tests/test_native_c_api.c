@@ -8055,6 +8055,62 @@ static void check_initial_margin(void) {
     strategy_native_host_free(state.host);
 }
 
+/* Interface 8 reserves the settlement-admission slot: a table that still
+ * fills it loads, the callback is never called, and the order it would have
+ * refused fills. 1 was the refusing verdict of interface 7. */
+typedef struct reserved_slot_state {
+    pf_strategy_t host;
+    uint64_t entry;
+    int calls;
+    int failures;
+} reserved_slot_state;
+
+static int reserved_slot_on_precommit(void* user, const pf_native_precommit_view_v1* view,
+                                      uint32_t* verdict) {
+    (void)view;
+    ++((reserved_slot_state*)user)->calls;
+    *verdict = 1u;
+    return PF_NATIVE_ANSWER_PROVIDED;
+}
+
+static int reserved_slot_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at) {
+    reserved_slot_state* state = (reserved_slot_state*)user;
+    pf_native_request_v1 request = blank_request();
+    (void)bar;
+    (void)at;
+    if (state->entry) return 0;
+    request.intent = PF_NATIVE_INTENT_TRANSACT;
+    request.intent_value = 2.0;
+    LCHECK(state, strategy_native_submit_v1(state->host, &request, &state->entry, NULL)
+                    == PF_NATIVE_OK, "the reserved-slot entry was not submitted");
+    return 0;
+}
+
+static void check_reserved_precommit_slot(void) {
+    pf_native_run_spec_v1 spec = twin_spec();
+    reserved_slot_state state = {0};
+    pf_native_callbacks_v1 table = blank_callbacks(&state);
+    int n = 0;
+    double units = 0.0;
+    const pf_bar_t* bars = pf_twin_bars(&n);
+    table.on_bar = reserved_slot_on_bar;
+    table.on_precommit = reserved_slot_on_precommit;
+    state.host = strategy_native_host_create_v1(&table);
+    CHECK(state.host != NULL, "a table with the reserved slot filled was not accepted");
+    if (!state.host) return;
+    spec.session_key = "native-c-api-reserved-slot";
+    CHECK_EQ_INT(strategy_configure_native_v1(state.host, &spec), 0, "reserved-slot configure");
+    CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, 6, NULL), PF_NATIVE_OK,
+                 "reserved-slot run");
+    CHECK_EQ_INT(state.failures, 0, "reserved-slot entry failed in callback");
+    CHECK(state.entry != 0, "the reserved-slot entry was never sent");
+    CHECK_EQ_INT(state.calls, 0, "the reserved settlement-admission slot was called");
+    CHECK_EQ_INT(strategy_native_position_v1(state.host, &units, NULL, NULL), PF_NATIVE_OK,
+                 "reserved-slot position read");
+    CHECK(fabs(units - 2.0) < 1e-9, "the reserved slot kept the order from filling");
+    strategy_native_host_free(state.host);
+}
+
 typedef struct anchored_state {
     pf_strategy_t host;
     int           failures;
@@ -8319,6 +8375,7 @@ static void check_hash_extension_hook(void) {
 static void check_policy_hooks(void) {
     check_execution_terms_hook();
     check_initial_margin();
+    check_reserved_precommit_slot();
     check_anchored_level_hook();
     check_hash_extension_hook();
 }
