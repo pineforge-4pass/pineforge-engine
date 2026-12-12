@@ -6849,42 +6849,6 @@ double PineExecutionAdapter::active_staged_fx(std::int64_t timestamp_ms) const n
     return pine ? pine->account_currency_fx_at(timestamp_ms) : staged_.account_fx;
 }
 
-void PineExecutionAdapter::apply_fx_opening_margin_slice(
-        const native_order::ExecutionAppliedEvent& event,
-        const NativeDecisionContext& context) {
-    // A percentage-commission percent-of-equity configuration only: any other
-    // returns before the row is copied (every fill asks).
-    if (config_.default_qty_type != static_cast<int>(QtyType::PERCENT_OF_EQUITY)
-        || config_.commission_type != static_cast<int>(CommissionType::PERCENT)
-        || !(config_.commission_value > 0.0)) {
-        return;
-    }
-    std::optional<PlacementSnapshot> opening_snapshot;
-    if (const auto found = placement_.find(event.handle().incarnation);
-        found != placement_.end()) {
-        opening_snapshot = found->second;
-    }
-    if (!opening_snapshot || !opening_snapshot->opening
-        || opening_snapshot->family != PineOrderFamily::Entry
-        || !finite_positive(opening_snapshot->sizing.frozen_units)
-        || config_.default_qty_type != static_cast<int>(QtyType::PERCENT_OF_EQUITY)
-        || config_.commission_type != static_cast<int>(CommissionType::PERCENT)
-        || !(config_.commission_value > 0.0)) {
-        return;
-    }
-    const double rate = active_staged_fx(context.sub_bar_open_ms);
-    if (!std::isfinite(opening_snapshot->sizing.fx) || opening_snapshot->sizing.fx == rate) return;
-    // The FX twin of on_applied's opening checkpoint (a full-margin opening
-    // whose rate moved between its signal and its fill): the same TradingView
-    // money and slice at the fill, settled at the same current coordinate
-    // before the next candidate (A31(b)).
-    const auto position = detail::run_position(require_host());
-    if ((position.signed_units > 0.0 ? config_.margin_long : config_.margin_short) != 100.0) {
-        return;
-    }
-    (void)submit_margin_call_slice(event.resolved_price, context, true);
-}
-
 // Whether on_applied admits the kernel's post-fill point on a leveraged
 // opening's entry bar: the run shapes ab9714be took the entry-bar suffix on
 // (pine_fills.cpp:1014-1023), and process_orders_on_close and
@@ -25336,7 +25300,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 (void)schedule_margin_call_path(policy_script_bar_, context);
         }
     }
-    if (!position_has_margin_terms()) apply_fx_opening_margin_slice(event, context);
     refresh_pending_view();
     // ab9714be pine_fills.cpp:7026-7033 and pine_orders.cpp:444-480:
     // after a priced from_entry bracket leg fills, every same-id MARKET
