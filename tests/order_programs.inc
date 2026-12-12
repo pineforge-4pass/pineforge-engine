@@ -118,3 +118,17 @@
 {"2", "open", "-", "entry:A:sell:3:stpfar entry:D:sell:2:limfar", "order:B:buy:1:lim3 close:B:1:line2 entry:C:buy:2:lim3 order:C:buy:1:stp3 entry:A:sell:2:mkt order:A:sell:1 entry:D:sell:2:stp3 entry:B:buy:2:stp3", "4>6:1 8>Z:5"},
 {"3", "close", "C+4 B+1 B+2", "entry:D:sell:3:stpfar", "cancel:A order:C:buy:3:stpfar cancel_all entry:C:buy:3:stpfar entry:D:sell:2:mkt order:B:buy:2:stp3 cancel:B close:C:half:line8", "5>Z:2 8>Z:2 S1>5:4 S2>5:1 S3>5:2"},
 {"3", "close", "B+3", "order:A:sell:3:limfar", "order:B:buy:0 entry:C:buy:0:mkt order:C:buy:2:lim3 close:B:1:line4 order:D:sell:0 order:A:sell:0 order:A:sell:0:lim3 entry:D:sell:3:mkt", "8>3:2 8>Z:1 S1>4:1 S1>8:2"},
+// Sizes that are no whole number of steps, recorded with the step of this test. A size is cut down
+// to whole steps. Cut to nothing, an entry or an order isn't sent; but an entry on the other side of
+// a position still closes all of it, and a close takes the whole lot.
+{"2", "open", "-", "-", "entry:A:buy:0.00005:mkt", "-"},
+{"2", "open", "-", "-", "entry:A:sell:0.00015:mkt", "1>Z:0.0001"},
+{"2", "open", "-", "-", "order:A:buy:0.00027", "1>Z:0.0002"},
+{"2", "open", "-", "-", "entry:A:buy:0.0002999999:mkt", "1>Z:0.0002"},
+{"2", "open", "B+0.0003", "-", "entry:A:buy:0.00005:mkt", "S1>Z:0.0003"},
+{"2", "open", "B+0.0003", "-", "entry:A:sell:0.00005:mkt", "S1>1:0.0003"},
+{"2", "open", "B-0.0003", "-", "entry:A:buy:0.00005:mkt", "S1>1:0.0003"},
+{"2", "open", "B+0.0003", "-", "order:A:sell:0.00005", "S1>Z:0.0003"},
+{"2", "open", "B+0.0003", "-", "order:A:sell:0.00025", "S1>1:0.0002 S1>Z:0.0001"},
+{"2", "open", "B+0.0003", "-", "close:B:0.00005:line1", "S1>1:0.0003"},
+{"2", "open", "B-0.0003", "-", "close:B:0.00015:line1", "S1>1:0.0001 S1>Z:0.0002"},
