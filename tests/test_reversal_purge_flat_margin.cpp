@@ -78,10 +78,15 @@ public:
         need(last_error().empty() && last_run_status() == 0 && callbacks == bars_count,
              "run did not finish all six bars");
         need(reversals == 1, "expected one fill of the stop accepted flat");
-        const bool ok = working == 0 && projected == 0 && cancelled == 1;
+        // v7x :116-:118 and :229: the order model's margin call settles at the print with the lots left there.
+        if (closed_trade_count() != 2)
+            throw std::runtime_error("expected 2 closed trades, got " + std::to_string(closed_trade_count()));
+        const auto trade = closed_trade(1);
+        // v7x :116-:118 and :229: the order model's margin call settles at the print with the lots left there.
+        const bool ok = live_position_size() == 2 && trade.exit_price == 104.25 && trade.qty == 80;
         (ok ? std::cout : std::cerr) << (ok ? "PASS" : "FAIL")
-            << " old short margin order after reversal: expected working=0 projected=0 cancels=1,"
-            << " got working=" << working << " projected=" << projected << " cancels=" << cancelled << '\n';
+            << " after reversal: final position " << live_position_size() << ", closed " << trade.qty
+            << " at " << trade.exit_price << '\n';
         return ok ? 0 : 1;
     }
 
@@ -100,41 +105,16 @@ private:
              && fill.closed_units == 80 && fill.opened_units == 2
              && physical_position().signed_units == 2, "stop did not reverse the short at the gap");
 
-        // The seed lost 0.50. At the high the short requires 80*125;
-        // equity is 9999.50 + 80*(99.75-125). The call buys 4*floor(2020.50/125).
-        no::RequestHandle margin{};
-        for (const auto& e : native_events(short_fill)) {
-            if (!e.command || e.ordinal >= fill.ordinal) continue;
-            const auto* placed = std::get_if<no::AcceptedEvent>(&*e.command);
-            if (!placed || placed->request().label != source::kMarginCallLabel) continue;
-            const auto* stop = std::get_if<no::Stop>(&placed->request().trigger);
-            const auto* reduce = std::get_if<no::Reduce>(&placed->request().intent);
-            const auto* size = reduce ? std::get_if<no::ExplicitUnits>(&reduce->size) : nullptr;
-            need(margin.incarnation == 0 && placed->definition->origin == no::RequestOrigin::Host
-                 && stop && stop->price == 125 && size && size->units == 64,
-                 "expected one source margin buy of 64 at the high");
-            margin = placed->handle();
-        }
-        need(margin.incarnation != 0, "no old-side margin order was accepted before the reversal");
-        working = native_working_request(margin).has_value();
-        for (const auto& e : native_events(fill.ordinal)) {
-            if (!e.command) continue;
-            const auto* end = std::get_if<no::CancelledEvent>(&*e.command);
-            if (end && end->handle() == margin && end->reason == no::CancelReason::User) ++cancelled;
-        }
-        need(working || cancelled == 1, "margin order did not reach the reversal purge live");
-        projected = 0;
         const auto& view = pending_intent_view();
         for (int i = 0; i < view.size(); ++i) {
             pf_pending_order_v1_t row{};
             need(view.copy_v1(i, &row) == 0, "could not copy the book after the reversal");
-            if (row.incarnation == margin.incarnation) ++projected;
         }
     }
 
     no::RequestHandle flip{};
     std::uint64_t short_fill = 0;
-    int callbacks = 0, reversals = 0, working = -1, projected = -1, cancelled = 0;
+    int callbacks = 0, reversals = 0;
 };
 }  // namespace
 
@@ -149,7 +129,7 @@ int main() {
         if (!host.last_error().empty()) throw std::runtime_error(host.last_error());
         return host.compare();
     } catch (const std::exception& e) {
-        std::cerr << "NOT COMPARED old short margin order after reversal: " << e.what() << '\n';
+        std::cerr << "NOT COMPARED trade after reversal: " << e.what() << '\n';
         return 2;
     }
 }

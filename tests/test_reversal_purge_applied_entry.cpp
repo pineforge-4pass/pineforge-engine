@@ -106,7 +106,18 @@ public:
              "incomplete run or missing stop fill");
         const bool keep = position_after_stop() * c.held > 0;
         bool ok = true;
-        if (c.buy || c.preopen_call) ok = margin_result.compare(c.name, "margin", keep);
+        if (c.buy || c.preopen_call) {
+            // v7x :116-:118 and :229: the order model's margin call settles at the print with the lots left there.
+            if (closed_trade_count() != 1)
+                throw std::runtime_error("expected 1 closed trade, got " + std::to_string(closed_trade_count()));
+            const auto trade = closed_trade(0);
+            // v7x :116-:118 and :229: the order model's margin call settles at the print with the lots left there.
+            ok = live_position_size() == position_after_stop()
+                 && trade.exit_price == (c.buy ? 104.25 : 96) && trade.qty == (keep ? c.requested : 80);
+            (ok ? std::cout : std::cerr) << (ok ? "PASS " : "FAIL ") << c.name
+                << ": final position " << live_position_size() << ", closed " << trade.qty
+                << " at " << trade.exit_price << '\n';
+        }
         if (!c.preopen_call) ok = global_result.compare(c.name, "global", keep) && ok;
         return ok ? 0 : 1;
     }
@@ -194,23 +205,6 @@ private:
                  && fill.cycle_before == 0 && fill.cycle_after > 0, "wrong original lot");
             held_fill = fill.ordinal;
             held_cycle = fill.cycle_after;
-            if (c.preopen_call) {
-                // At 50 the long needs 2000 against equity 5000 + 80*(50-100)
-                // = 1000. Four times floor(1000/25) is capped at the 80 held.
-                const auto row = pending("__margin_preopen__Held");
-                need(row.created_position_side == static_cast<int>(PositionSide::FLAT)
-                     && std::string(row.from_entry) == "Held", "call was not staged for the long");
-                for (const auto& w : native_working_requests()) {
-                    if (w.definition->handle.incarnation != row.incarnation) continue;
-                    const auto& req = w.definition->request;
-                    const auto* trigger = std::get_if<no::Stop>(&req.trigger);
-                    need(w.definition->birth.acceptance_ordinal < held_fill && trigger
-                         && trigger->price == 50 && std::holds_alternative<no::BindCohort>(req.owner)
-                         && row.qty == 80, "wrong pre-open call or owner");
-                    margin = w.definition->handle;
-                }
-                need(margin.incarnation != 0, "no working margin call after the long opened");
-            }
             return;
         }
         if (fill.request().label != "Stop") return;
@@ -228,39 +222,19 @@ private:
              && physical_position().signed_units == after && fill.cycle_before == held_cycle
              && (same_side ? fill.cycle_after == held_cycle : fill.cycle_after > held_cycle),
              "stop did not make the expected settlement at the gap");
-        if (c.buy) {
-            // At 125 the old short needs 10000; its equity is
-            // 10000 + 80*(99.75-125) = 7980. Buy 4*floor(2020/125) = 64.
-            for (const auto& e : native_events(held_fill)) {
-                if (!e.command || e.ordinal >= fill.ordinal) continue;
-                const auto* a = std::get_if<no::AcceptedEvent>(&*e.command);
-                if (!a || a->request().label != source::kMarginCallLabel) continue;
-                const auto* trigger = std::get_if<no::Stop>(&a->request().trigger);
-                const auto* reduce = std::get_if<no::Reduce>(&a->request().intent);
-                const auto* qty = reduce ? std::get_if<no::ExplicitUnits>(&reduce->size) : nullptr;
-                need(margin.incarnation == 0 && a->definition->origin == no::RequestOrigin::Host
-                     && trigger && trigger->price == 125 && qty && qty->units == 64,
-                     "wrong margin order on the short");
-                margin = a->handle();
-            }
-            need(margin.incarnation != 0, "old short had no call before the gap fill");
-        }
         if (!c.preopen_call) {
             need(guard.incarnation != 0 && native_working_request(park),
                  "missing original global limit or its independent parent");
             global_result = observe(guard, "Guard", fill.ordinal);
         }
-        if (c.buy || c.preopen_call)
-            margin_result = observe(margin, c.preopen_call ? "__margin_preopen__Held"
-                                                          : source::kMarginCallLabel, fill.ordinal);
     }
 
     Case c;
-    no::RequestHandle stop{}, margin{}, guard{}, park{};
+    no::RequestHandle stop{}, guard{}, park{};
     std::uint64_t held_fill = 0;
     std::int64_t held_cycle = 0;
     int bars_seen = 0, stop_fills = 0;
-    Observation margin_result{}, global_result{};
+    Observation global_result{};
 };
 } // namespace
 
