@@ -2720,6 +2720,8 @@ private:
     double working_position(double held, WorkingClaim* claim = nullptr) const;
     bool closes_whole(double units, double held) const noexcept;
     std::size_t lots_at_call() const;
+    std::size_t lots_at_call(std::optional<std::size_t> records) const;
+    double close_units_at_call(double held, std::size_t scope_lots) const;
     bool corrects_market_entry(const SourceId& id) const;
     double position_at_call(double held, WorkingClaim* claim = nullptr) const {
         return projection_.position(working_position(held, claim));
@@ -2912,8 +2914,8 @@ private:
     void reaccept_gapped_bracket_behind_same_id_add(
         const Bar&, const NativeDecisionContext&);
     void apply_terminal_explicit_market_policy(const NativeDecisionContext&, bool at_close = true);
-    bool enqueue_pooc_fifo_close(const SourceId&, const std::string&,
-                                 std::uint64_t, std::uint64_t);
+    CloseCallsiteState& enqueue_pooc_fifo_close(const SourceId&, const std::string&,
+                                               std::uint64_t, std::uint64_t, double target);
     void observe_close_ledger(const native_order::ExecutionAppliedEvent&,
                               const PlacementSnapshot*);
     bool entry_order_pending(const SourceId&) const;
