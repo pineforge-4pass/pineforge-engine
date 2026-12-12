@@ -43,7 +43,7 @@ def without_comments(text: str) -> str:
     return re.sub(r'//[^\n]*|/\*.*?\*/', '', text, flags=re.DOTALL)
 
 
-def collect_branches(cpp: str) -> tuple[int, list[tuple[str, int, int]]]:
+def collect_branches(cpp: str) -> tuple[int, list[tuple[str, int, int, int, int]]]:
     cpp = without_comments(cpp)
     counts = re.findall(r'constexpr int kSliceCount = (\d+);', cpp)
     tables = re.findall(
@@ -57,10 +57,10 @@ def collect_branches(cpp: str) -> tuple[int, list[tuple[str, int, int]]]:
             continue
         row = re.fullmatch(
             r'\s*\{ReportBranch::(FULL|SUMMARY_ONLY|FULL_SUMMARY_BITS), '
-            r'(\d+), (\d+)\},\s*', line)
+            r'(\d+), (\d+), (\d+), (\d+)\},\s*', line)
         if not row:
             raise AssertionError(f'unrecognized branch table row: {line}')
-        branches.append((row[1], int(row[2]), int(row[3])))
+        branches.append((row[1], int(row[2]), int(row[3]), int(row[4]), int(row[5])))
     return int(counts[0]), branches
 
 
@@ -74,28 +74,36 @@ def collect_rows(cmake: str) -> list[tuple[str, str]]:
     ]
 
 
-def partition(k: int, branches: list[tuple[str, int, int]],
-              rows: list[tuple[str, str]]) -> dict[int, list[tuple[str, int]]]:
+def partition(k: int, branches: list[tuple[str, int, int, int, int]],
+              rows: list[tuple[str, str]]) -> dict[int, list[tuple[str, int, int, int]]]:
     slice_rows = [(name, command) for name, command in rows
                   if re.fullmatch(PREFIX + r'_slice_\d+', name)]
     names = [name for name, _ in slice_rows]
     if len(names) != k or len(set(names)) != k:
         raise AssertionError('slice count does not match registered rows')
-    selected: dict[int, list[tuple[str, int]]] = {i: [] for i in range(1, k + 1)}
+    selected: dict[int, list[tuple[str, int, int, int]]] = {i: [] for i in range(1, k + 1)}
     for i in selected:
         expected = (f'{PREFIX}_slice_{i}', f'{PREFIX} --slice {i}/{k}')
         if slice_rows.count(expected) != 1:
             raise AssertionError(f'missing or incorrect slice command: {expected}')
-    for mode, lots, index in branches:
-        if index not in selected or lots <= 0:
+    for mode, lots, index, first, end in branches:
+        if index not in selected or not 0 <= first < end <= lots:
             raise AssertionError('branch has an invalid slice or population')
-        selected[index].append((mode, lots))
+        selected[index].append((mode, lots, first, end))
     if any(not cases for cases in selected.values()):
         raise AssertionError('empty slice')
-    full = Counter((mode, lots) for mode, lots, _ in branches)
-    union = Counter(case for cases in selected.values() for case in cases)
-    if any(count != 1 for count in union.values()) or union != full:
-        raise AssertionError('branches overlap or do not cover the full enumeration')
+    ranges = {}
+    for cases in selected.values():
+        for mode, lots, first, end in cases:
+            ranges.setdefault((mode, lots), []).append((first, end))
+    for (_, lots), parts in ranges.items():
+        cursor = 0
+        for first, end in sorted(parts):
+            if first != cursor:
+                raise AssertionError('branches overlap or leave a gap')
+            cursor = end
+        if cursor != lots:
+            raise AssertionError('branches do not cover the full enumeration')
     return selected
 
 
@@ -104,16 +112,15 @@ class OpenReportSlicesCover(unittest.TestCase):
         cpp, main_cmake, fragment = read_sources()
         cmake = main_cmake + '\n' + fragment
         rows = collect_rows(cmake)
-        # This first assertion also applies to the unsplit registration:
-        # four explicit slice rows and their cover must replace the serial row.
-        expected_names = [f'{PREFIX}_slice_{i}' for i in range(1, 5)]
+        # expectation corrected: 4 -> 8, because both large runs split four ways.
+        expected_names = [f'{PREFIX}_slice_{i}' for i in range(1, 9)]
         expected_names.append(f'{PREFIX}_slices_cover')
         self.assertCountEqual([name for name, _ in rows], expected_names)
         self.assertCountEqual(
             [name for name, _ in collect_rows(fragment)], expected_names)
 
         k, branches = collect_branches(cpp)
-        self.assertEqual(k, 4)
+        self.assertEqual(k, 8)
         selected = partition(k, branches, rows)
         # Independent population contract: deleting an executable table entry
         # must fail even if the remaining table is a perfect partition.
@@ -121,14 +128,21 @@ class OpenReportSlicesCover(unittest.TestCase):
             (mode, lots) for lots in (1, 1000, 100000)
             for mode in ('FULL', 'SUMMARY_ONLY'))
         expected_population[('FULL_SUMMARY_BITS', 64)] = 1
-        self.assertEqual(Counter((mode, lots) for mode, lots, _ in branches),
-                         expected_population)
+        # Only the interval ending at the original lot count owns the report.
+        reports = Counter((mode, lots) for mode, lots, _, _, end in branches
+                          if end == lots)
+        self.assertEqual(reports, expected_population)
         self.assertEqual(selected, {
-            1: [('FULL', 1), ('FULL', 1000)],
-            2: [('FULL', 100000)],
-            3: [('SUMMARY_ONLY', 1), ('SUMMARY_ONLY', 1000),
-                ('FULL_SUMMARY_BITS', 64)],
-            4: [('SUMMARY_ONLY', 100000)],
+            1: [('FULL', 1, 0, 1), ('FULL', 1000, 0, 1000),
+                ('FULL', 100000, 0, 50000)],
+            2: [('FULL', 100000, 86603, 100000)],
+            3: [('SUMMARY_ONLY', 1, 0, 1), ('SUMMARY_ONLY', 1000, 0, 1000),
+                ('SUMMARY_ONLY', 100000, 0, 50000), ('FULL_SUMMARY_BITS', 64, 0, 64)],
+            4: [('SUMMARY_ONLY', 100000, 86603, 100000)],
+            5: [('FULL', 100000, 50000, 70711)],
+            6: [('FULL', 100000, 70711, 86603)],
+            7: [('SUMMARY_ONLY', 100000, 50000, 70711)],
+            8: [('SUMMARY_ONLY', 100000, 70711, 86603)],
         })
 
         cover_command = next(command for name, command in rows
@@ -180,15 +194,29 @@ class OpenReportSlicesCover(unittest.TestCase):
         self.assertIn("argv[2][1] != '/'", code)
         self.assertIn("argv[2][2] != '0' + kSliceCount", code)
         self.assertIn("slice = argv[2][0] - '0';", code)
+        self.assertIn('if (slice == 0 && branch.end != branch.lots) continue;', code)
+        self.assertIn('const int first = slice == 0 ? 0 : branch.first;', code)
         for mode, call in (
-                ('FULL', 'full_population(branch.lots);'),
-                ('SUMMARY_ONLY', 'summary_population(branch.lots);'),
+                ('FULL', 'full_population(branch.end, first, branch.lots);'),
+                ('SUMMARY_ONLY', 'summary_population(branch.end, first, branch.lots);'),
                 ('FULL_SUMMARY_BITS', 'summary_matches_full_bits();')):
             self.assertRegex(
                 code, rf'case ReportBranch::{mode}:\s*'
                 + (r'CHECK\(branch.lots == 64\);\s*' if mode == 'FULL_SUMMARY_BITS' else '')
                 + re.escape(call) + r'\s*break;')
         self.assertNotIn('compare_full', code)
+        for host in ('full', 'summary'):
+            self.assertIn(f'HoldHost {host}(lots, first);', code)
+            self.assertRegex(
+                code, rf'CHECK\(run_hold\({host}, lots\)\);\s*'
+                rf'CHECK\(!{host}\.rejected\(\)\);\s*'
+                rf'CHECK\({host}\.open_lots\(\) == static_cast<std::size_t>\(lots\)\);\s*'
+                + (r'CHECK\(!full\.flat\(\)\);\s*' if host == 'full' else '')
+                + r'if \(lots != report_lots\) return;')
+        self.assertIn('if (submitted_ > 0 && submitted_ <= first_) replay_prefix();', code)
+        self.assertIn('if (submitted_ == first_) {', code)
+        self.assertIn('pyramid_entries_.swap(prefix_);', code)
+        self.assertEqual(code.count('for (int i = 0; i < lots; ++i)'), 2)
         self.assertIn('check_row(report.trades[i], expected);', code)
         self.assertIn(
             'expected_net += summary.reference_row(static_cast<std::size_t>(i)).pnl;',
@@ -208,12 +236,13 @@ class OpenReportSlicesCover(unittest.TestCase):
             partition(k, branches + [branches[0]], rows)
         with self.assertRaisesRegex(AssertionError, 'registered rows'):
             partition(k - 1, branches, rows)
-        empty_second = [(mode, lots, 1 if index == 2 else index)
-                        for mode, lots, index in branches]
+        empty_second = [(mode, lots, 1 if index == 2 else index, first, end)
+                        for mode, lots, index, first, end in branches]
         with self.assertRaisesRegex(AssertionError, 'empty slice'):
             partition(k, empty_second, rows)
 
-        print(f'Open-report cover: {len(branches)} branches, {k} nonempty slices',
+        print(f'Open-report cover: {len(reports)} reports, {len(branches)} ranges, '
+              f'{k} nonempty slices',
               flush=True)
         for index, cases in selected.items():
             print(f'  slice {index}/{k}: {cases}', flush=True)

@@ -1254,6 +1254,14 @@ test_open_fill_order_tapes	0.01
 test_opening_fill_sized_equity	0.09
 test_opening_obligation	0.02
 test_open_money_before_priced_exit_l4b	1.52
+test_open_report_rows_flat_slice_1	171.0925
+test_open_report_rows_flat_slice_2	171.0425
+test_open_report_rows_flat_slice_3	172.4975
+test_open_report_rows_flat_slice_4	172.4175
+test_open_report_rows_flat_slice_5	171.0425
+test_open_report_rows_flat_slice_6	171.0425
+test_open_report_rows_flat_slice_7	172.4175
+test_open_report_rows_flat_slice_8	172.4175
 test_open_report_rows_flat_slices_cover	0.07
 test_optional_report_sequences	43.13
 test_oracle_coof_first_open	1.55

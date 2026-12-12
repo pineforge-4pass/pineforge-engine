@@ -8854,7 +8854,7 @@ if(TARGET pineforge_selected_admit_test_identity)
     set_tests_properties(test_selected_admit_stages
         test_selected_admit_imports test_selected_admit_calendar PROPERTIES LABELS "selected_admit_helper")
     set_tests_properties(test_selected_admit_manifest PROPERTIES
-        LABELS "selected_admit_helper;release-only;serial-slice" RUN_SERIAL TRUE)
+        LABELS "selected_admit_helper;release-only")
 endif()
 # --- lane selected-admit-helper end ---
 

@@ -657,7 +657,7 @@ EXCLUDED_REGISTERED_MIN = {
     # 904/895/1000 + 3 = 907/898/1003; release/kernel 923/365 + 3 = 926/368.
     'debug': 823, 'sanitizers': 814, 'native': 919,  # expectation corrected: 906/897/1002 -> 823/814/919, because 24 scripts and 59 dispatches leave.
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
-    # (selected + 29 then; the current slow pin covers 164): Debug 938 - 876 = 62 and
+    # (selected + 29 then; the current slow pin covers 168): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
     # ran full there: 957 and 371. Release: 957 - 62 = 895. Kernel: the offset
     # gives 309, 17 below its registry at that vintage (326), so the original bound
@@ -947,12 +947,12 @@ PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
     *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
 ))
 
-# Static slow-label policy: 105 loop + 59 distinct direct LABELS names = 164.
+# Static slow-label policy: 105 loop + 63 distinct direct LABELS names = 168.
 # The direct names span 48 assignment sites. Never derive pins from the run's registry.
 # Conditional registration may omit pins; every discovered slow name must
 # belong to this set. A new slow row requires an explicit policy change.
 # The 105 include both CI suites and eight command-after slices.
-# Four report slices replace one direct name (historical +3), already in the 59;
+# Eight report slices replace one direct name (historical +7), already in the 63;
 # report and command-after covers remain unlabelled.
 # expectation corrected: 43 -> 83 loop names, 94 -> 134 slow and 19 -> 59 ci-script,
 # because 48 verifier slices replace eight. The direct labels do not change.
@@ -1041,6 +1041,10 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_open_report_rows_flat_slice_2',
     'test_open_report_rows_flat_slice_3',
     'test_open_report_rows_flat_slice_4',
+    'test_open_report_rows_flat_slice_5',
+    'test_open_report_rows_flat_slice_6',
+    'test_open_report_rows_flat_slice_7',
+    'test_open_report_rows_flat_slice_8',
     'test_open_report_rows_retention_flat',
     'test_report_trades_summary_flat',
     # tests/lanes.d/ledger-history-scale.cmake:4,7.

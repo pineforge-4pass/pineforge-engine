@@ -62,6 +62,9 @@ class ManifestBinding(unittest.TestCase):
                 "cmake", "-S", str(source), "-B", str(build), *parent_options,
                 "-DCMAKE_BUILD_TYPE=Release", "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
                 "-DPINEFORGE_BUILD_TESTS=OFF", "-DPINEFORGE_BUILD_TUTORIAL=OFF",
+                # The fixture supplies both identity fields. Keep describe --dirty
+                # from refreshing the source checkout's index during parallel tests.
+                "-DCMAKE_DISABLE_FIND_PACKAGE_Git=ON",
                 "-DPINEFORGE_VERSION_SOURCE=FILE", "-DCMAKE_PROJECT_INCLUDE=" + str(identity_file),
                 "-DCMAKE_INSTALL_LIBDIR=lib", "-DCMAKE_INSTALL_PREFIX=" + str(configure_prefix),
                 *extra,

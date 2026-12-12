@@ -4163,6 +4163,10 @@ class DriverOrderingAndAggregation(unittest.TestCase):
             'test_open_report_rows_flat_slice_2',
             'test_open_report_rows_flat_slice_3',
             'test_open_report_rows_flat_slice_4',
+            'test_open_report_rows_flat_slice_5',
+            'test_open_report_rows_flat_slice_6',
+            'test_open_report_rows_flat_slice_7',
+            'test_open_report_rows_flat_slice_8',
         }, {name for name in ci_verify.PINNED_SLOW_TEST_ROWS
             if name.startswith('test_open_report_rows_flat')})
         for profile, registered in ci_verify.EXCLUDED_REGISTERED_MIN.items():
@@ -5402,7 +5406,8 @@ class PrivateFixtureFloors(unittest.TestCase):
         # the four population names and main's additional CLI name.
         # expectation corrected: 94 -> 134, because 48 verifier slices replace eight.
         # expectation corrected: 134 -> 164, because Release owns 30 more script rows.
-        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 164)
+        # expectation corrected: 164 -> 168, because four more report slices run.
+        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 168)
         self.assertEqual(LIVE_SANITIZERS_MIN_TESTS, 21)
         for name, (full, pinned) in ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS.items():
             with self.subTest(profile=name):
