@@ -10790,8 +10790,9 @@ bool PineExecutionAdapter::enqueue_pooc_fifo_close(
     if (token != 0) close_batch_admitted_total_ += target - replaced_target;
 
     auto& site = close_batch_callsites_[token];
-    // A replacement carries the place of its last effective call.
-    site.queue_sequence = command_ordinal;
+    // A repeated close with the same units keeps its place in the queue.
+    // With other units it goes behind the closes already waiting.
+    if (!site.active || site.target != target) site.queue_sequence = command_ordinal;
     if (!site.active) {
         site.active = true;
         site.token = token;
@@ -28680,8 +28681,15 @@ PineExecutionAdapter::fixture_close_callsites() const {
     result.reserve(close_batch_callsites_.size());
     for (const auto& row : close_batch_callsites_) {
         const auto& site = row.second;
+        // Its place among the batch's waiting closes; the first one is 1.
+        const auto place = std::count_if(
+            close_batch_callsites_.begin(), close_batch_callsites_.end(),
+            [&](const auto& other) {
+                return other.second.active
+                    && other.second.queue_sequence <= site.queue_sequence;
+            });
         result.push_back({site.token, site.active, site.target, site.calls,
-                          site.id, site.comment, site.queue_sequence});
+                          site.id, site.comment, static_cast<std::uint64_t>(place)});
     }
     return result;
 }
