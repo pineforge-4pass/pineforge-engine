@@ -2,6 +2,8 @@
 // respect pyramiding with the bar magnifier off or on. At pyramiding 1,
 // only the first opposite-side entry fills when placed with a named close
 // or close_all. The base exits via the first entry if close_all comes last.
+// A cancel sets the projected position back to the open lots, so an entry
+// called after it meets a full book again and places nothing.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -128,7 +130,8 @@ int run_case(const Case& c) {
         c.mode == Mode::OppositeSideAfterClose || close_all_mode;
     const bool open_is_long = opens_opposite ? !c.is_long : c.is_long;
     const double open_sign = open_is_long ? 1.0 : -1.0;
-    const int expected_lots = c.pyramiding >= 2 ? 2 : 1;
+    // Derived from the recorded rule for a cancel, not measured for this case.
+    const int expected_lots = c.cancel_first ? 0 : c.pyramiding >= 2 ? 2 : 1;
     const double expected_after = open_sign * static_cast<double>(expected_lots);
     const std::size_t base_trades = two_lot_base ? 2U : 1U;
     const std::size_t expected_trades = base_trades + static_cast<std::size_t>(expected_lots);
@@ -169,12 +172,14 @@ int run_case(const Case& c) {
             ok = ok && t0.entry_id == "base" && t0.exit_id == base_exit
                 && t0.is_long == c.is_long && t0.qty == 1.0
                 && t0.entry_bar_index == 1 && t0.exit_bar_index == 3;
-            const Trade t1 = host.get_trade(1);
-            const std::string first_open = c.mode == Mode::EntriesBeforeCloseAll
-                ? "a" : (c.cancel_first ? "a2" : "a1");
-            ok = ok && t1.entry_id == first_open && t1.exit_id == "__close__"
-                && t1.is_long == open_is_long && t1.qty == 1.0
-                && t1.entry_bar_index == 3 && t1.exit_bar_index == 4;
+            if (expected_lots >= 1) {
+                const Trade t1 = host.get_trade(1);
+                const std::string first_open =
+                    c.mode == Mode::EntriesBeforeCloseAll ? "a" : "a1";
+                ok = ok && t1.entry_id == first_open && t1.exit_id == "__close__"
+                    && t1.is_long == open_is_long && t1.qty == 1.0
+                    && t1.entry_bar_index == 3 && t1.exit_bar_index == 4;
+            }
             if (expected_lots == 2) {
                 const Trade t2 = host.get_trade(2);
                 const std::string second_open =
