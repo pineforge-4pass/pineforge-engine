@@ -14654,9 +14654,7 @@ void PineExecutionAdapter::release_delayed_orders(
     delayed_market_orders_.clear();
     for (auto& order : delayed) {
         const auto family = order.snapshot.family;
-        const bool explicit_bracket = (order.snapshot.defer_until_post_parent_calculation
-            || (std::isfinite(order.snapshot.requested_qty)
-                && order.snapshot.bracket_origin.incarnation != 0))
+        const bool explicit_bracket = order.snapshot.defer_until_post_parent_calculation
             && (family == PineOrderFamily::ExitLimit
                 || family == PineOrderFamily::ExitStop);
         const bool coof_delayed_price = order.snapshot.projection_created_during_coof
@@ -24429,124 +24427,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         const auto matches_opening = [&](const PlacementSnapshot& row) {
             return !row.bracket_origin.incarnation || row.bracket_origin == event.handle();
         };
-        const auto keep_fill_bar_leg = [&](const native_order::RequestHandle& handle) {
-            if (!ordinary_open || !flipped_position || position_open_bar_index_ != event.interval_index())
-                return false;
-            const auto* live = detail::run_consumer(require_host()).request_core().find_live(handle);
-            const auto* arm = live ? market_turn_arm(live->request()) : nullptr;
-            return arm && arm->parent == event.handle();
-        };
-        bool partial_prearmed_parent = false;
-        for (const auto& handle : live_handles_) {
-            const auto pending = placement_.find(handle.incarnation);
-            if (pending == placement_.end()) continue;
-            const auto& row = pending->second;
-            if ((row.family != PineOrderFamily::ExitStop && row.family != PineOrderFamily::ExitLimit)
-                || row.from_entry != placement_snapshot->source_id || !matches_opening(row)
-                || row.projection_created_bar != placement_snapshot->projection_created_bar
-                || !std::isfinite(row.requested_qty)
-                || !(row.requested_qty < std::abs(event.opened_units))) continue;
-            partial_prearmed_parent = true;
-            break;
-        }
-        const bool multiple_prearmed_parents = std::any_of(
-            live_handles_.begin(), live_handles_.end(), [&](const auto& handle) {
-                if (handle == event.handle()) return false;
-                const auto pending = placement_.find(handle.incarnation);
-                return pending != placement_.end() && pending->second.opening
-                    && pending->second.family == PineOrderFamily::Entry
-                    && pending->second.projection_created_bar
-                        == placement_snapshot->projection_created_bar;
-            });
-        // A same-bar leg whose level is already marketable at the parent's
-        // fill is a wrong-side scratch candidate; legacy scratches it at the
-        // open for a sole MARKET parent only (test_prearmed_market_parent_gap_exit).
-        const auto marketable_at_fill = [&](const PlacementSnapshot& row) {
-            const bool long_position = event.opened_units > 0.0;
-            const bool stop_marketable = finite_positive(row.exit_levels.stop)
-                && (long_position ? event.resolved_price <= row.exit_levels.stop
-                                  : event.resolved_price >= row.exit_levels.stop);
-            const bool limit_marketable = finite_positive(row.exit_levels.limit)
-                && (long_position ? event.resolved_price >= row.exit_levels.limit
-                                  : event.resolved_price <= row.exit_levels.limit);
-            return stop_marketable || limit_marketable;
-        };
-        // ab9714be pine_fills.cpp:7679-7700: TradingView evaluates a filled
-        // parent's priced exits on the entry bar itself. With sibling pre-armed
-        // parents on the same bar, only the wrong-side (marketable) legs wait
-        // for the next opening; the right-side legs join the entry bar
-        // (L9g; delta-3 P0-N4).
-        if (partial_prearmed_parent || multiple_prearmed_parents) {
-            detail::ExitScratchRows<native_order::RequestHandle> delayed_legs(*this);
-            for (const auto& handle : live_handles_) {
-                const auto pending = placement_.find(handle.incarnation);
-                if (pending == placement_.end()) continue;
-                const auto& row = pending->second;
-                const bool matches_parent = row.from_entry.empty()
-                    || row.from_entry == placement_snapshot->source_id;
-                if ((row.family == PineOrderFamily::ExitStop
-                     || row.family == PineOrderFamily::ExitLimit)
-                    && matches_parent && row.per_entry_origin == 0
-                    && row.projection_created_bar
-                        == placement_snapshot->projection_created_bar
-                    && matches_opening(row)
-                    && (partial_prearmed_parent || marketable_at_fill(row))) {
-                    // Each child belongs to the lot just opened. If its level
-                    // is still ahead, it keeps its place until that level is
-                    // reached, regardless of how many siblings share the lot.
-                    const bool limit = row.family == PineOrderFamily::ExitLimit;
-                    const double level = limit ? row.exit_levels.limit : row.exit_levels.stop;
-                    const bool rises_to_level = limit == (event.opened_units > 0.0);
-                    const bool resting = finite_positive(level)
-                        && (rises_to_level ? event.raw_price < level : event.raw_price > level);
-                    if (!row.void_issue && row.bracket_origin == event.handle() && resting) continue;
-                    // Stage the normal later order even if this leg can still
-                    // fill on the parent's bar. A fill consumes its parked sibling.
-                    delayed_legs.push_back(handle);
-                }
-            }
-            for (const auto& handle : delayed_legs) {
-                const auto pending = placement_.find(handle.incarnation);
-                if (pending == placement_.end()) continue;
-                const PlacementSnapshot row = pending->second;
-                native_order::Request request;
-                request.intent = native_order::HostSized{
-                    native_order::HostSizedKind::Close, std::nullopt};
-                request.label = row.source_id;
-                request.comment = row.comment;
-                request.owner = owner_for_close(row.from_entry, true);
-                const bool exit_is_buy = event.opened_units < 0.0;
-                if (row.family == PineOrderFamily::ExitStop) {
-                    request.trigger = native_order::Stop{source_trigger_threshold(
-                        row.exit_levels.stop, staged_.syminfo.mintick,
-                        exit_is_buy, false)};
-                } else {
-                    request.trigger = native_order::Limit{source_trigger_threshold(
-                        row.exit_levels.limit, staged_.syminfo.mintick,
-                        exit_is_buy, true)};
-                }
-                const bool explicit_origin = std::isfinite(row.requested_qty)
-                    && row.bracket_origin.incarnation != 0;
-                const std::string origin_suffix = explicit_origin
-                    ? "\x1f" + std::to_string(row.bracket_origin.incarnation) : "";
-                const std::string group_name = row.oca_name.empty()
-                    ? row.source_id + "\x1f" + row.from_entry + origin_suffix
-                    : row.oca_name;
-                request.group = group_for(group_name, 1, 0, true);
-                const std::string replacement_key = row.source_id + "\x1f"
-                    + row.from_entry + "\x1f"
-                    + std::to_string(static_cast<int>(row.family)) + origin_suffix;
-                if (!keep_fill_bar_leg(handle)) {
-                    const auto cancelled = require_host().cancel(handle);
-                    if (cancelled.status != native_order::CancelStatus::Cancelled) continue;
-                    retire(handle);
-                }
-                delayed_market_orders_.push_back({
-                    std::move(request), row, replacement_key,
-                    broker_open_epoch_ + 1U, false});
-            }
-        }
-        if (!partial_prearmed_parent) {
+        {
             std::optional<PlacementSnapshot> rearm;
             for (const auto& handle : live_handles_) {
                 const auto pending = placement_.find(handle.incarnation);
@@ -24594,24 +24475,13 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 // parent bracket that is not an immediate wrong-side scratch
                 // joins the remaining entry-bar path. Reissuing from the
                 // parent's Applied callback gives the generic requests that
-                // exact birth floor and the now-known close direction. With
-                // sibling parents the wrong-side leg was parked above, so
-                // only the right-side levels are reissued here (L9g).
+                // exact birth floor and the now-known close direction.
                 const bool long_position = event.opened_units > 0.0;
-                const bool stop_wrong_side = multiple_prearmed_parents
-                    && finite_positive(rearm->exit_levels.stop)
-                    && (long_position ? event.resolved_price <= rearm->exit_levels.stop
-                                      : event.resolved_price >= rearm->exit_levels.stop);
-                const bool limit_wrong_side = multiple_prearmed_parents
-                    && finite_positive(rearm->exit_levels.limit)
-                    && (long_position ? event.resolved_price >= rearm->exit_levels.limit
-                                      : event.resolved_price <= rearm->exit_levels.limit)
-                    && event.resolved_price != rearm->exit_levels.limit;
                 ExitCommentCall call(trade_scratch_run_, placement_comments(trade_scratch_run_, *rearm));
                 exit_with_reservation_sequence(
                     rearm->source_id, rearm->from_entry,
-                    limit_wrong_side ? kNaN : rearm->exit_levels.limit,
-                    stop_wrong_side ? kNaN : rearm->exit_levels.stop,
+                    rearm->exit_levels.limit,
+                    rearm->exit_levels.stop,
                     rearm->exit_levels.trail_points,
                     rearm->exit_levels.trail_offset,
                     rearm->exit_levels.trail_price,
@@ -24725,10 +24595,9 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             }
         }
         cancel_working_legs(reversed_global_exits, /*retire_ended=*/true);
-        // The same exit may already wait off the book: a leg this fill found
-        // marketable beside a second parent of the bar was parked for the next
-        // open, its request cancelled (lane W3-ENG-EXIT-ALLOC, tape
-        // w3f05-r1-two-parent-reversal-global-exit). It is void as well, and
+        // The same exit may wait off the book: a recalculation that re-issues
+        // it at a level the price has already passed holds it for the next
+        // open (exit_with_reservation_sequence). It is void as well, and
         // leaving the queue records no kernel event.
         delayed_market_orders_.erase(std::remove_if(
             delayed_market_orders_.begin(), delayed_market_orders_.end(),
