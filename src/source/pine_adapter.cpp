@@ -9219,6 +9219,13 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         })) {
         reroute_fixed_entries_before_request();
     }
+    // The batch compares a call with its own orders only. An order of this
+    // key that already works or waits somewhere else is replaced there.
+    const auto same_key = [&](const auto& queued) { return queued.replacement_key == id; };
+    const bool replaces_outside_batch =
+        live_by_source_key_.find(checked_live_key(id)) != live_by_source_key_.end()
+        || std::any_of(pending_entries_.begin(), pending_entries_.end(), same_key)
+        || std::any_of(delayed_market_orders_.begin(), delayed_market_orders_.end(), same_key);
     const bool fixed_market_batch_candidate = fixed_unmargined_market_batch_scope()
         && !source_batch_mutated_
         && std::none_of(live_handles_.begin(), live_handles_.end(), [&](const auto& handle) {
@@ -9234,7 +9241,7 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
             != source_point->decision.script_bar_open_ms);
     const bool same_bar_market_candidate = (same_bar_market_tx_scope()
         || p2_flat_market_candidate || fixed_market_batch_candidate)
-        && !priced && oca_name.empty()
+        && !replaces_outside_batch && !priced && oca_name.empty()
         && (qty_type < 0 || qty_type == static_cast<int>(QtyType::FIXED))
         && (default_sized || finite_positive(qty));
     if (!same_bar_market_candidate) reroute_fixed_entries_before_request();
