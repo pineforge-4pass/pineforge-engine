@@ -678,8 +678,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
         return {
             {first, tag + "-held", !c.stop_is_long, c.default_qty_value, 0, 1, base, base, false},
             {tag + "-held", tag + "-rev", c.stop_is_long, c.default_qty_value, 1, 2, base, base, false},
-            {tag + "-rev", tag + "-stop", !c.stop_is_long, c.default_qty_value, 2, 3, base, stop_px, false},
-            {tag + "-stop", "__close__", c.stop_is_long, c.default_qty_value, 3, 4, stop_px, close_px, false},
+            {tag + "-rev", "__close__", !c.stop_is_long, c.default_qty_value, 2, 4, base, close_px, false},
         };
     }
     if (c.shape == Shape::MarketReversalSameBarStop) {
@@ -886,12 +885,7 @@ int main() {
          true, true, true, true, 2, 100000.0, 1.0, 0.0, 100.0, 100.0,
          2046.0, 25.0, kNaN, kNaN, kNaN, kNaN, 0.0},
 
-        // Round 4 BOUNDARY rows (TradingView not read; kept as today / main).
-        // Main behaviour derived from 7a14dff~2 (rule3 absent at submit_or_replace:5109-5115)
-        // and pre-guard validate_precommit (7a14dff~4:18985-18990): prior_cycle_close_only
-        // (pine_adapter.cpp:19044-19055) -> CloseOpposite (19098) when created_side != live_side
-        // (g1-g5, r2b, r3b: stop closes opposite lot to flat), and ReverseTo (18864) when
-        // created_side == live_side (r1b, r4b: stop reverses opposite lot to stop side).
+        // Round 4 boundary rows.
         // G1: TradingView not read; kept as today (held stop in an OCA group).
         {"g1", "boundary-g1-held-stop-in-oca-group", Shape::MarketReversalNextBarStop,
          false, true, true, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
@@ -912,10 +906,12 @@ int main() {
         {"g5", "boundary-g5-guard-pyramiding-2", Shape::MarketReversalPyr2AtCap,
          false, true, true, false, 2, kCapital, 1.0, 0.0, 100.0, 100.0,
          2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0},
-        // R1: TradingView not read; kept as today (co-placed while already holding entry lots).
+        // Measured on TradingView (2026-12-12): the market entry called before the stop
+        // fills its side, so the stop's call is refused for good.
+        // expectation corrected: -1 -> +1, because the last long stays open until close_all.
         {"r1b", "boundary-r1-coplaced-while-holding-entry-lot", Shape::CoplacedWhileHoldingEntry,
-         false, true, true, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
-         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, -1.0},
+         false, true, false, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 1.0},
         // R2: TradingView not read; kept as today (co-placed with fixed qty other than read unit qty).
         {"r2b", "boundary-r2-coplaced-fixed-qty-other-than-one", Shape::MarketReversalSameBarStop,
          false, true, true, false, 1, kCapital, 2.0, 0.0, 100.0, 100.0,
@@ -924,10 +920,12 @@ int main() {
         {"r3b", "boundary-r3-coplaced-market-entry-in-oca", Shape::MarketReversalSameBarStop,
          false, true, true, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
          2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0, "", 0, "r3g", 2},
-        // R4: TradingView not read; kept as today (co-placed while holding a lot opened by strategy.order).
+        // Measured on TradingView (2026-12-12): the market entry called before the stop
+        // fills its side, so the stop's call is refused for good.
+        // expectation corrected: -1 -> +1, because the last long stays open until close_all.
         {"r4b", "boundary-r4-coplaced-while-holding-order-lot", Shape::CoplacedWhileHoldingOrder,
-         false, true, true, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
-         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, -1.0},
+         false, true, false, false, 1, kCapital, 1.0, 0.0, 100.0, 100.0,
+         2060.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 1.0},
 
         // Round 5 BOUNDARY rows (not read; kept as today / main).
         // G6: not read; kept as today (exit bound by from_entry to B pending when S triggers).
