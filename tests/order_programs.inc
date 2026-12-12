@@ -132,3 +132,7 @@
 {"2", "open", "B+0.0003", "-", "order:A:sell:0.00025", "S1>1:0.0002 S1>Z:0.0001"},
 {"2", "open", "B+0.0003", "-", "close:B:0.00005:line1", "S1>1:0.0003"},
 {"2", "open", "B-0.0003", "-", "close:B:0.00015:line1", "S1>1:0.0001 S1>Z:0.0002"},
+// Derived, not measured: two of the recorded programs with their sizes scaled. The sums of these
+// lots miss the quantity step by a few bits. The rest that the second close takes is still whole.
+{"3", "open", "C-776.1691", "-", "close:C:665.2878:lineQ close_all close_all", "S1>1:665.2878 S1>2:110.8813"},
+{"3", "open", "B+0.3217 C+2.5736", "-", "close:C:all:line1 close:B:0.3217:line2 close:B:1.6085:line3 close:C:2.5736:line4", "S1>1:0.3217 S2>1:2.2519 S2>2:0.3217"},

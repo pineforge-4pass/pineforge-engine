@@ -10468,7 +10468,11 @@ double projected_close_units(double claim, bool long_side, double projected) noe
 // entry cap's ledger records. A close bound to its own lots sizes as before.
 double PineExecutionAdapter::close_units_at_call(double held, std::size_t scope_lots) const {
     if (held == 0.0) return 0.0;
-    const double units = projected_close_units(std::abs(held), held > 0.0, position_at_call(held));
+    double units = projected_close_units(std::abs(held), held > 0.0, position_at_call(held));
+    // The book is a sum of lots and can miss the quantity step by a few bits.
+    // Its units are a whole number of steps.
+    if (const auto& step = staged_.quantity_grid; step && units < std::abs(held))
+        units = std::min(std::round(units / *step) * *step, std::abs(held));
     if (units > 0.0 && scope_lots != 0
         && lot_close_order(config_) == native_order::CloseOrder::OldestFirst
         && lots_at_call(std::nullopt) < scope_lots) return 0.0;
