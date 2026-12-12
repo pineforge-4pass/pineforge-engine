@@ -25261,23 +25261,18 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 placement_snapshot->source_id + "\x1f" + placement_snapshot->from_entry, consumed);
         }
     }
-    // The over-fill lot a frozen strategy.close(id) or close_all() opened as it
-    // crossed a carried short to a long (book_owed_close_follow_up) is a lot of
-    // its own in the close ledger and the pyramiding records, under the close
-    // order's label and ahead of the entry beside it: the nameless fills that
-    // take it first in first out -- the next open's margin calls -- book it,
-    // and a later strategy.close of that entry closes all of the entry's units
-    // (switch close_follow_up_after_script; synthetic OANDA:EURUSD 15m:
+    // Every lot of the position has its row in the close ledger and in the
+    // pyramiding records, whoever opened it. A close keeps the units of its
+    // call, so it opens a lot with what the position no longer holds. That lot
+    // stands under the close order's label, ahead of an entry filled beside it:
+    // the fills that name no entry, such as the next open's margin calls, take
+    // the oldest lot first and book it, and a later strategy.close of that
+    // entry closes all of the entry's units (synthetic OANDA:EURUSD 15m:
     // strategy.close("LONG") closes 40000.00 and the entry "SHORT" opens
     // 40100.00). No script id names it, so it has no cohort.
-    if (PF_RARE(placement_snapshot && placement_snapshot->crosses_zero
-                && !placement_snapshot->opening)
-        && (placement_snapshot->family == PineOrderFamily::Close
-            || placement_snapshot->family == PineOrderFamily::CloseAll)
-        && std::abs(event.opened_units) > 0.0 && live_position > 0.0
-        && config_.process_orders_on_close) {
-        const SourceId lot = placement_snapshot->family == PineOrderFamily::Close
-            ? "__close__" + placement_snapshot->source_id : placement_snapshot->source_id;
+    if (PF_RARE(placement_snapshot && !placement_snapshot->opening
+                && std::abs(event.opened_units) > 0.0)) {
+        const SourceId& lot = event.request().label;
         credit_close_ledger(lot, std::abs(event.opened_units));
         credit_pyramiding_record(lot, event.handle().incarnation, std::abs(event.opened_units));
     }
