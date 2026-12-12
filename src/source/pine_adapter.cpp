@@ -11617,6 +11617,13 @@ void PineExecutionAdapter::record_close_first(bool whole_position) {
     close_first_side_ = held > 0.0 ? 1 : -1;
 }
 
+namespace {
+// A pending add cannot enlarge a claim, and a turn spends the old side.
+double projected_close_units(double claim, bool long_side, double projected) noexcept {
+    return std::min(claim, std::max(0.0, long_side ? projected : -projected));
+}
+} // namespace
+
 void PineExecutionAdapter::close(const SourceId& id, const std::string& comment, double qty,
                                  double qty_percent, bool immediately, std::uint64_t callsite_token) {
     if (intraday_loss_orders_blocked()) return;
@@ -11638,6 +11645,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     require_cohort_ticket();
     const bool default_fifo_close = !config_.close_entries_rule_any
         && std::isnan(qty) && std::isnan(qty_percent);
+    std::optional<bool> reopened_long;
     // On the lower-timeframe path these orders are already working or waiting
     // for a close's fill. A spent close must not become a new reversal parent
     // or record a close-first fact for an entry the script calls later.
@@ -11654,12 +11662,12 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                     && row.placement_cycle() == require_host().position_cycle_seq()
                     && !row.signal_price_refused && !row.affordability_close_only;
             };
-            bool reopened = false, reversed = false;
+            bool reversed = false;
             for (const auto& entry : pending_entries_) {
                 const auto& row = entry.snapshot;
                 if (!market_entry(row) || !std::holds_alternative<native_order::Market>(entry.request.trigger))
                     continue;
-                if (row.source_id == id) reopened = true;
+                if (row.source_id == id) reopened_long = row.is_long;
                 else if (row.is_long != (held > 0.0) && row.paired_reversal_parent.incarnation != 0)
                     reversed = true;
             }
@@ -11678,7 +11686,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                 const auto& row = found->second;
                 if (!std::holds_alternative<native_order::Market>(live.request().trigger)) continue;
                 if (market_entry(row) && row.source_id == id && !row.projection_over_pyramiding)
-                    reopened = true;
+                    reopened_long = row.is_long;
                 // A call resizing its own working order replaces that claim.
                 if (row.family == PineOrderFamily::Close && !row.immediately && live.handle() != replacement
                     && (config_.calc_on_every_history_tick || row.placement_script_open_ms == bar)
@@ -11688,7 +11696,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                     && finite_positive(row.projection_remaining_qty))
                     claimed += row.projection_remaining_qty;
             }
-            if (!reopened && (reversed || claimed > 0.0)) {
+            if (!reopened_long.has_value() && (reversed || claimed > 0.0)) {
                 const double target = std::min(fixture_close_logical_units(id), std::abs(held));
                 if (target > 0.0 && (reversed || claimed + internal::kQtyEpsilon >= target)) {
                     record_dropped_close(id, comment, qty, qty_percent, immediately, callsite_token);
@@ -11697,31 +11705,14 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
             }
         }
     }
-    record_close_first(!immediately && !std::isfinite(qty)
-                       && (!std::isfinite(qty_percent) || qty_percent >= 100.0)
-                       && (id.empty() || open_lot_of(id)));
-    if (!config_.close_entries_rule_any && !immediately && !id.empty()
-        && finite_positive(qty)
-        && (!std::isfinite(qty_percent) || qty_percent >= 100.0)
-        && !(bar_magnifier_ && config_.calc_on_order_fills)
-        && !(config_.process_orders_on_close && config_.calc_on_order_fills)
-        && !open_lots_include_raw_order()) {
-        const double held = detail::callback_point(require_host())
-            ? detail::run_position(require_host()).signed_units
-            : 0.0;
-        double id_open = 0.0;
-        if (held != 0.0) {
-            for (const auto& lot : require_host().native_open_lots(kNaN)) {
-                if (lot.entry_label == id)
-                    id_open += std::abs(lot.signed_units);
-            }
-        }
-        if (id_open > 0.0
-            && std::abs(qty - id_open) <= internal::kQtyEpsilon
-            && id_open + internal::kQtyEpsilon < std::abs(held)) {
-            whole_lot_qty_close_side_ = held > 0.0 ? 1 : -1;
-        }
-    }
+    const bool whole_close = !immediately && !std::isfinite(qty)
+        && (!std::isfinite(qty_percent) || qty_percent >= 100.0);
+    const bool default_full_any = config_.close_entries_rule_any
+        && std::isnan(qty) && std::isnan(qty_percent) && !immediately;
+    // Immediate requests act on the live book even when their fill has
+    // to wait for the end of the current leg.
+    const double held_for_projection = immediately || default_full_any
+        ? kNaN : detail::run_position(require_host()).signed_units;
     reroute_fixed_entries_before_request();
     // The calc_on_order_fills recalculation of a fill inside a leg has no
     // current price to close at: TradingView fills its `immediately` close
@@ -11740,9 +11731,9 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         // ab9714be pine_strategy_commands.cpp:694-696: strategy_close returns immediately when physical position is flat
         const double held = detail::run_position(require_host()).signed_units;
         if (held == 0.0) return;
-        const double projected = position_at_call(held);
-        if (projected == 0.0 || (projected > 0.0) != (held > 0.0)) return;
-        const double close_units = std::min(std::abs(held), std::abs(projected));
+        const double close_units = projected_close_units(std::abs(held), held > 0.0, position_at_call(held));
+        if (close_units == 0.0) return;
+        record_close_first(whole_close);
         const std::uint64_t command_ordinal = ++command_ordinal_;
         if (const auto point = detail::callback_point(require_host())) {
             close_all_pending_script_bar_ = point->decision.script_bar_open_ms;
@@ -11922,7 +11913,6 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         record_dropped_close(id, comment, qty, qty_percent, immediately, callsite_token);
         return;
     }
-    const std::uint64_t command_ordinal = ++command_ordinal_;
     // A same-side fixed market add is tentatively held until a later
     // strategy.exit can contribute its priced legs to the source-priority
     // batch.  A named strategy.close terminates that command shape instead:
@@ -11982,8 +11972,8 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                 }), pending_entries_.end());
         }
     }
-    // P-DA2: an explicitly percentage-sized deferred ANY close retains
-    // HostSized and resolves from the live selected cohort at its candidate.
+    // P-DA2: a deferred ANY close retains HostSized and its public
+    // percentage. Its selected cohort limits the fill.
     // FIFO's logical id ledger retains its command-time claim; so does the
     // separately specified same-bar market transaction artifact.
     const bool frozen_same_bar_close = same_bar_market_tx_scope() && !immediately
@@ -12031,11 +12021,40 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         return prior && same_bar_close(*prior) && prior->source_id == id
             && (prior->close_first_id.empty() || prior->close_first_id == id);
     }();
+    // A replacement retains its own reservation. An id opened again
+    // names the new side; the original lot still supplies the claim.
+    const double projected_limit = std::isfinite(held_for_projection) && !reissue
+        ? projected_close_units(std::abs(current), reopened_long.value_or(current > 0.0),
+                                position_at_call(held_for_projection))
+        : std::numeric_limits<double>::infinity();
+    if (projected_limit == 0.0) return;
+    const std::uint64_t command_ordinal = ++command_ordinal_;
+    record_close_first(whole_close && projected_limit >= closable && open_lot_of(id));
+    if (!config_.close_entries_rule_any && !immediately
+        && finite_positive(qty)
+        && (!std::isfinite(qty_percent) || qty_percent >= 100.0)
+        && !(bar_magnifier_ && config_.calc_on_order_fills)
+        && !(config_.process_orders_on_close && config_.calc_on_order_fills)
+        && !open_lots_include_raw_order()) {
+        const double held = close_point ? current : 0.0;
+        double id_open = 0.0;
+        if (held != 0.0) {
+            for (const auto& lot : require_host().native_open_lots(kNaN)) {
+                if (lot.entry_label == id)
+                    id_open += std::abs(lot.signed_units);
+            }
+        }
+        if (id_open > 0.0
+            && std::abs(std::min(qty, projected_limit) - id_open) <= internal::kQtyEpsilon
+            && id_open + internal::kQtyEpsilon < std::abs(held)) {
+            whole_lot_qty_close_side_ = held > 0.0 ? 1 : -1;
+        }
+    }
     auto staged_reissue = pending_same_bar_commands_.rend();
     bool limited_reissue = false;
-    double frozen_qty = effective_qty;
-    if (std::isnan(effective_qty) && (!deferred_percentage || immediately || frozen_same_bar_close
-                            || pooc_close_basis)) {
+    const bool deferred = deferred_percentage && !frozen_same_bar_close && !pooc_close_basis;
+    double claim = effective_qty;
+    if (std::isnan(effective_qty) && (!deferred || std::isfinite(projected_limit))) {
         const double fallback_basis = std::abs(current);
         const bool ledger_basis = ledger_sized && !config_.process_orders_on_close;
         const double source_basis = ledger_basis
@@ -12057,7 +12076,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
                 staged_reissue = queued;
             }
         }
-        if (pooc_close_basis_count_ == 0 || bar_key != pooc_close_basis_last_bar_) {
+        if (!deferred && (pooc_close_basis_count_ == 0 || bar_key != pooc_close_basis_last_bar_)) {
             BrokerStateHashSink fold;
             fold.h = pooc_close_basis_digest_;
             fold.i(bar_key);
@@ -12066,15 +12085,19 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
             pooc_close_basis_last_bar_ = bar_key;
             ++pooc_close_basis_count_;
         }
-        frozen_qty = quantize_close_units(script_basis, requested_percent);
+        claim = quantize_close_units(script_basis, requested_percent);
     }
+    // Take the percentage of the id's units first. Earlier calls only
+    // reduce what is available to satisfy the resulting claim.
+    const double frozen_qty = std::min(claim, projected_limit);
     const double close_basis = ledger_sized && !config_.process_orders_on_close
         && ledger_units > 0.0
         ? std::min(ledger_units, std::abs(current))
         : cohort_exposure_for(id) > 0.0 ? cohort_exposure_for(id) : std::abs(current);
     const bool closes_full_position = close_basis > 0.0
         && ((std::isfinite(frozen_qty) && frozen_qty >= close_basis - 1e-10)
-            || (!limited_reissue && std::isnan(effective_qty) && requested_percent >= 100.0 - 1e-9));
+            || (!limited_reissue && projected_limit >= close_basis
+                && std::isnan(effective_qty) && requested_percent >= 100.0 - 1e-9));
     bool reversal_pair = false;
     if (closes_full_position && current != 0.0) {
         const auto opposite_entry = [&](const PlacementSnapshot& candidate) {
@@ -12100,6 +12123,14 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     if (batched_pooc_fifo) {
         const bool enqueued = enqueue_pooc_fifo_close(
             id, comment, callsite_token, command_ordinal);
+        if (enqueued) {
+            auto& target = close_batch_callsites_.at(callsite_token).target;
+            const double excess = target - std::min(target, projected_limit);
+            target -= excess;
+            pending_same_bar_close_qty_ -= excess;
+            close_batch_pending_debt_ -= excess;
+            if (callsite_token != 0) close_batch_admitted_total_ -= excess;
+        }
         if (enqueued && closes_full_position) {
             if (const auto site = close_batch_callsites_.find(callsite_token);
                 site != close_batch_callsites_.end()) {
@@ -12200,9 +12231,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         && source_fifo_close_needs_resolution(
             frozen_qty, close_pine_view->pyramid_entries_, preceding_fifo_closes);
     const bool host_sized = !immediately
-        && (fractional_fifo_book || (std::isnan(frozen_qty) && !default_fifo_close));
-    const bool default_full_any = config_.close_entries_rule_any
-        && std::isnan(qty) && std::isnan(qty_percent) && !immediately;
+        && (fractional_fifo_book || deferred || (std::isnan(frozen_qty) && !default_fifo_close));
     native_order::Request request;
     request.intent = host_sized
         ? native_order::OrderIntent{native_order::HostSized{native_order::HostSizedKind::Close, std::nullopt}}
@@ -12272,9 +12301,10 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     const bool exact_full_dynamic_close = host_sized && !limited_reissue && std::isnan(qty)
         && requested_percent >= 100.0;
     snapshot.comment = comment;
-    snapshot.requested_qty = exact_full_dynamic_close ? kNaN : frozen_qty;
+    snapshot.requested_qty = deferred || exact_full_dynamic_close ? kNaN : frozen_qty;
     snapshot.qty_percent = requested_percent;
     snapshot.projection_remaining_qty = frozen_qty;
+    snapshot.fixed_exit_reservation = deferred && std::isfinite(frozen_qty);
     snapshot.command_ordinal = command_ordinal;
     snapshot.is_long = false;
     if ((immediately || cohort_exposure_for(id) >= std::abs(current) - internal::kQtyEpsilon) && config_.slippage > 0 && coof_recalc_active_
@@ -12444,10 +12474,8 @@ void PineExecutionAdapter::close_all() {
     if (held == 0.0) return;
     const auto* const point = detail::callback_point(require_host());
     if (point && cap_placement_denied(point->decision)) return;
-    const double projected = position_at_call(held);
-    if (projected == 0.0 || (projected > 0.0) != (held > 0.0)) return;
-    // A pending add moves the projection but has no held units to close.
-    const double close_units = std::min(std::abs(held), std::abs(projected));
+    const double close_units = projected_close_units(std::abs(held), held > 0.0, position_at_call(held));
+    if (close_units == 0.0) return;
     // The close-first fact (record_close_first: a whole close of the open
     // position) and the bar of the pending close_all, from the point and the
     // position read above; nothing between them moves either.
