@@ -361,8 +361,7 @@ public:
         BacktestEngine& engine, const NativeCurrentExecution& command);
     // Attach the opening's terms to the physical position until it ends.
     void set_position_margin(BacktestEngine&, order_action::MaintenanceTerms,
-                             const native_order::ExecutionAppliedEvent&, std::optional<double> deferred_quote,
-                             std::function<double(double, bool)> call_price);
+                             const native_order::ExecutionAppliedEvent&);
     bool has_position_margin() const noexcept;
     void withdraw_waiting_margin(BacktestEngine& engine);
     // Retirement can still refer to the last opened cycle after its final

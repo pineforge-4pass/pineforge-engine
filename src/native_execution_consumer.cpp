@@ -4893,9 +4893,7 @@ bool NativeExecutionConsumer::has_position_margin() const noexcept {
 }
 
 void NativeExecutionConsumer::set_position_margin(BacktestEngine& engine, order_action::MaintenanceTerms terms,
-                                                  const native_order::ExecutionAppliedEvent& opening,
-                                                  std::optional<double> /*deferred_quote*/,
-                                                  std::function<double(double, bool)> /*call_price*/) {
+                                                  const native_order::ExecutionAppliedEvent& opening) {
     const auto& cursor = opening.cursor;
     withdraw_margin_liquidation(engine, cursor.point.effective_time_ms, cursor.point.interval_index);
     if (!host_state_ || host_state_->kind() != &PositionMarginState::tag) {
@@ -5205,7 +5203,9 @@ std::optional<std::size_t> NativeExecutionConsumer::record_margin_call(
     event.equity = std::holds_alternative<native_order::Transact>(definition->request.intent)
         ? engine.marked_equity_at(applied.resolved_price, fx)
         : margin_equity(engine, applied.resolved_price, fx);
-    const auto fraction = maintenance_fraction(position_before < 0.0);
+    auto fraction = maintenance_fraction(position_before < 0.0);
+    if (!fraction && has_position_margin())
+        fraction = static_cast<const PositionMarginState&>(*host_state_).terms.rate;
     event.required = fraction
         ? std::abs(position_after) * engine.accounting_price(applied.resolved_price) * engine.syminfo_.pointvalue
               * fx * *fraction

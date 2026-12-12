@@ -112,7 +112,7 @@ public:
                            const NativeDecisionContext&) override {
         auto& consumer = NativeExecutionConsumer::bound(*this);
         if (fill.opened_units != 0 && !consumer.has_position_margin())
-            consumer.set_position_margin(*this, {rate_, 4}, fill, std::nullopt, {});
+            consumer.set_position_margin(*this, {rate_, 4}, fill);
         log_.record(*this, fill);
     }
 

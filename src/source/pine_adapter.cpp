@@ -23812,25 +23812,25 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
         adopted.sizing = sizing_snapshot();
         placement_.try_emplace(event.handle().incarnation, adopted); invalidate_retirement();
         placement_snapshot = adopted;
-    }
-    if (placement_snapshot && event.cycle_before != event.cycle_after && event.cycle_after != 0
-        && event.opened_units != 0.0 && !position_has_margin_terms()
-        && (placement_snapshot->family == PineOrderFamily::Entry
-            || placement_snapshot->family == PineOrderFamily::Order)) {
-        auto& host = require_host();
-        auto& consumer = detail::run_consumer(host);
-        const auto* spec = consumer.state_spec();
-        if (spec && spec->margin) {
-            const auto rate = event.opened_units > 0.0
-                ? spec->margin->maintenance_long : spec->margin->maintenance_short;
-            if (rate) {
-                // A resting fill belongs to the path into its endpoint. Its
-                // slipped booking price is not a point to skip on that path.
-                const bool market = std::holds_alternative<native_order::Market>(event.request().trigger);
-                consumer.set_position_margin(host, {*rate, 4.0}, event,
-                    market ? std::optional<double>{event.raw_price} : std::nullopt,
-                    [this](double print, bool buy) { return kernel_margin_fill_price(print, buy); });
+        // The position can have terms without a run-wide ticket. Give its
+        // closed rows the same source labels as the adopted receipt.
+        if (auto* pine = pine_view_of(&require_host())) {
+            for (std::size_t i = 0; i < event.closed_trade_count; ++i) {
+                pine->trades_.modify(event.first_trade_index + i, [](Trade& row) {
+                    row.exit_id = kMarginCallLabel;
+                    row.exit_comment = "Margin call";
+                });
             }
+        }
+    }
+    // The lot that starts a position supplies its side. The other side
+    // need not declare maintenance, and the opening can be a surplus.
+    if (event.cycle_before != event.cycle_after && event.opened_units != 0.0
+        && source_margin_call_enabled_ && !position_has_margin_terms()) {
+        const double rate = (event.opened_units > 0.0 ? config_.margin_long : config_.margin_short) / 100.0;
+        if (finite_positive(rate)) {
+            auto& host = require_host();
+            detail::run_consumer(host).set_position_margin(host, {rate, 4.0}, event);
         }
     }
     if (placement_snapshot && event.opened_units != 0.0
@@ -25345,27 +25345,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 open_exit_first_origin_ = event.handle().incarnation;
                 open_exit_first_id_ = placement_snapshot->source_id;
                 open_exit_first_fill_ = event.resolved_price;
-            }
-            const bool terminal_pooc_open = config_.process_orders_on_close
-                && position_open_phase_ == NativePathPhase::Close;
-            if (!position_has_margin_terms() && !terminal_pooc_open && !flat_dual_stop_member
-                && !prearmed_entry_bar_margin) {
-                // Leave the remaining segment to the matcher. An exit between
-                // the fill and its endpoint changes the book due for margin.
-                if (inside_stop_turn && long_full_margin) {
-                    if (source_margin_call_enabled_)
-                        detail::run_consumer(require_host()).set_position_margin(
-                            require_host(), {opening_margin / 100.0, 4.0}, event, std::nullopt,
-                            [this](double print, bool buy) { return kernel_margin_fill_price(print, buy); });
-                } else if (priced_opening_waypoint) {
-                    (void)schedule_priced_opening_margin(
-                        policy_script_bar_, context, event.resolved_price);
-                } else if (long_full_margin) {
-                    (void)schedule_tv_money_long_margin_before_trail(
-                        policy_script_bar_, context);
-                } else {
-                    schedule_margin_call_path(policy_script_bar_, context);
-                }
             }
         } else if (!position_has_margin_terms() && !full_margin_opening && !placement_snapshot->has_full_entry_bracket
                    && stable_opening_fx
