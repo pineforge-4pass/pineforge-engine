@@ -146,9 +146,8 @@ public:
         syminfo_mintick_ = 0.01;
         commission_value_ = 0.0;
         slippage_ = 0;
-        // At the +1 fill gap, 100% margin declines the all-in reversal.
-        // Giving the first SHORT leg 50% margin admits only that leg, so the
-        // second LONG leg faces the intended decline independently.
+        // The short reversal fits at the close at either margin rate.
+        // Only 50% margin lets it fill one point higher.
         if (rejected_leg_ == RejectedLeg::SecondHeld) {
             margin_short_ = 50.0;
         }
@@ -305,18 +304,19 @@ void run_rejection_control(RejectedLeg rejected_leg) {
     };
     probe.run(bars, 4);
 
-    CHECK(probe.queued_count() == 3);
+    // Derived, not measured: the held long leaves no funds for the return
+    // buy. Only the short reversal is sent. No short has filled yet, and
+    // the projection has no long units to close.
+    CHECK(probe.queued_count() == 1);
     if (rejected_leg == RejectedLeg::FirstOpposite) {
-        // The first reversal decline leaves the seed LONG in place. The
-        // second same-side attempt cannot add an all-in lot, and the paired
-        // close is atomically suppressed by the existing decline rule.
+        // At 100% margin the open exceeds the affordable price of 110,
+        // so the whole reversal fails and the long stays open.
         CHECK(probe.final_side() == PositionSide::LONG);
         CHECK(std::fabs(probe.final_qty() - 100.0) < 1e-9);
         CHECK(probe.trade_count() == 0);
     } else {
-        // The 50%-margin SHORT reversal fills, but the second 100%-margin LONG
-        // reversal declines at the same +1 gap. Since the side never returns
-        // to the close's creation side, the exact-close bypass must stay off.
+        // At 50% margin the sell fills at 111, closing the 100 long
+        // units and opening 100 short.
         CHECK(probe.final_side() == PositionSide::SHORT);
         CHECK(std::fabs(probe.final_qty() + 100.0) < 1e-9);
         CHECK(probe.trade_count() == 1);
