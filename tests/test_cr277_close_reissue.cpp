@@ -6,8 +6,10 @@
 //
 // Row classes (measured on the lab, three trees: the fix, only the key capture
 // reverted, the fully unfixed adapter):
-//   reversal-close-all-capture   CAPTURE WITNESS: red with only the capture
-//                                reverted and on the fully unfixed adapter.
+//   reversal-close-all-capture   REFUSED CALL: the limit is refused and ends
+//                                the market S of its id, so close_all has no
+//                                queued key to capture. The row was the
+//                                capture's only witness; none replaces it.
 //   lookup-queued-replacement    LOOKUP WITNESS: red on the fully unfixed
 //                                adapter only; green with only the capture
 //                                reverted (it does not witness the capture).
@@ -28,8 +30,10 @@
 // NOT asserted here: the engine's outcome differs from the Pine statement
 // above and remains a separately tracked two-close_all divergence.
 //
-// Replacing a market entry with a limit removes the market movement.
-// The full close then sees the long again and fills ahead of the limit.
+// Recorded on TradingView, pyramiding 1, a long held: a market order that
+// turns it, then a limit of the same id. No order is left and the long stays.
+// The same with a stop in the limit's place and a close_all called last: the
+// close sends nothing either. The limit followed by close_all is derived.
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -548,8 +552,9 @@ void ScopeProbeHost::stage_reversal_close_all_capture() {
     CHECK(open_id_signed_units(*this, "L") == seed_units);
     CHECK(fill_id_count(*this, "S") == 0);
 
-    // The market order counts when the limit is sized, then leaves the
-    // projection before the full close is called.
+    // The market order counts as an open short until the calculation ends,
+    // so the limit finds no free place. It is refused, and the older order
+    // of its id ends with it.
     strategy_entry("S", false);
     const auto market = pending_rows(*this);
     CHECK(pending_id_count(market, "S") == 1);
@@ -567,47 +572,14 @@ void ScopeProbeHost::stage_reversal_close_all_capture() {
 
     strategy_entry("S", false, 101.75, missing, missing, {}, "g1", 2);
     const auto before_close = pending_rows(*this);
-    // Derived from the rule; the old value had no TradingView reading: the
-    // limit replaces the market order of the same id, so one order waits.
-    CHECK(pending_id_count(before_close, "S") == 1);
-    int priced_pending_s = 0;
-    int live_market_s = 0;
-    for (const auto& order : before_close) {
-        if (std::strcmp(order.id, "S") != 0) continue;
-        if (order.limit_price == 101.75) {
-            ++priced_pending_s;
-            CHECK(order.incarnation == 0); // The priced-reversal staging route.
-            CHECK(std::isnan(order.qty));
-            CHECK(std::isnan(order.stop_price));
-            CHECK(order.is_long == 0);
-            CHECK(std::strcmp(order.oca_name, "g1") == 0);
-            CHECK(order.oca_type == 2);
-        } else if (order.incarnation == market_incarnation) {
-            ++live_market_s;
-        }
-    }
-    CHECK(priced_pending_s == 1);
-    CHECK(live_market_s == 0);
+    CHECK(pending_id_count(before_close, "S") == 0);
 
+    // For the calculation the long is already gone. A full close finds
+    // nothing of it to close.
     strategy_close_all();
     const auto staged = pending_rows(*this);
-    CHECK(pending_id_count(staged, "__close__") == 1);
-    CHECK(pending_id_count(staged, "S") == 1);
-    int transferred_s = 0;
-    priced_pending_s = 0;
-    for (const auto& order : staged) {
-        if (std::strcmp(order.id, "S") != 0) continue;
-        CHECK(order.incarnation == 0);
-        CHECK(std::isnan(order.qty));
-        CHECK(std::isnan(order.stop_price));
-        CHECK(order.is_long == 0);
-        if (std::isnan(order.limit_price)) ++transferred_s;
-        if (order.limit_price == 101.75) ++priced_pending_s;
-    }
-    // Derived from the rule; the old value had no TradingView reading:
-    // there is no market order left for the close to transfer.
-    CHECK(transferred_s == 0);
-    CHECK(priced_pending_s == 1);
+    CHECK(pending_id_count(staged, "__close__") == 0);
+    CHECK(pending_id_count(staged, "S") == 0);
     int market_cancellations = 0;
     for (const auto& event : native_events(0)) {
         if (!event.command) continue;
@@ -630,21 +602,14 @@ void ScopeProbeHost::check_reversal_close_all_release() {
     std::fprintf(stderr, "[%s] released S fills=%d, open S=%d, position=%.17g, lots=%zu\n",
                  row_name, s_fills, s_lots, physical_position().signed_units,
                  physical_position().lot_count);
-    // The same-id modification rule leaves one one-unit short order; the
-    // full close consumes L first. Pyramiding=1 cannot grant another S lot.
-    CHECK(s_fills == 1);
-    CHECK(s_lots == 1);
+    // Nothing was sent, so nothing fills and the long stays.
+    CHECK(s_fills == 0);
+    CHECK(s_lots == 0);
     CHECK(physical_position().lot_count == 1);
-    CHECK(physical_position().signed_units == -seed_units);
-    CHECK(open_id_signed_units(*this, "S") == -seed_units);
-    CHECK(open_id_count(*this, "L") == 0);
-    CHECK(fill_id_count(*this, "__close__") == 1);
-    CHECK(trade_count() == 1);
-    if (trade_count() == 1) {
-        CHECK(get_trade(0).entry_id == "L");
-        CHECK(get_trade(0).exit_id == "__close__");
-        CHECK(get_trade(0).qty == seed_units);
-    }
+    CHECK(physical_position().signed_units == seed_units);
+    CHECK(open_id_signed_units(*this, "L") == seed_units);
+    CHECK(fill_id_count(*this, "__close__") == 0);
+    CHECK(trade_count() == 0);
     CHECK(pending_id_count(pending_rows(*this), "S") == 0);
     CHECK(strategy_pending_orders_len(this) == 0);
 }
@@ -781,8 +746,7 @@ void check_scope_row(const ScopeRow& row) {
     ScopeProbeHost host(row.scenario);
     if (row.scenario == ScopeCase::ReversalCloseAllCapture) {
         // The host's historical run supports the seed's magnifier mode.
-        // These inputs make the sell limit executable at the next open;
-        // no observed trade price, handle or trade count is an oracle.
+        // These inputs would make a sell limit executable at the next open.
         const Bar tape[] = {
             {100.25, 100.25, 100.25, 100.25, 1, start},
             {101.5, 103.0, 101.5, 102.25, 1, start + 60'000},

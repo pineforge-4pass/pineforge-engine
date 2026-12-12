@@ -24,6 +24,9 @@
 {"2", "open", "-", "entry:A:sell:1:limfar", "cancel:D entry:B:buy:3:mkt close:B:half:line3 entry:B:buy:1:mkt entry:D:sell:2:stp3", "4>5:1 5>Z:2"},
 {"2", "open", "-", "-", "order:C:sell:1:stp4 entry:A:buy:2:mkt entry:A:buy:3:mkt entry:B:sell:2:mkt cancel:C", "3>4:3 4>Z:2"},
 {"2", "open", "-", "entry:C:sell:1:limfar", "entry:A:buy:0:mkt entry:A:buy:3:mkt entry:B:sell:2:mkt entry:B:sell:3:mkt entry:D:buy:2:stp3", "2>4:3 5>Z:6"},
+// A market call, a priced call and a market call of one id: only the last one is left.
+{"1", "open", "C-1", "entry:A:buy:2:limfar", "entry:A:buy:3:mkt entry:B:sell:3:mkt entry:D:buy:2:mkt entry:B:sell:2:stpfar entry:B:sell:3:mkt", "1>5:3 3>5:2 3>Z:3 S1>1:1"},
+{"1", "open", "-", "entry:C:buy:3:limfar entry:C:buy:2:stpfar", "entry:C:buy:2:lim4 entry:B:buy:3:mkt entry:A:sell:3:mkt entry:B:buy:2:lim4 entry:B:buy:2:mkt", "1>Z:1 3>1:1 5>3:5"},
 // With orders on the close: a later call of the id takes the place of a market entry called behind a close.
 {"2", "close", "B+2 B+4", "entry:C:buy:3:limfar", "close:B:all:line1 entry:B:buy:2:mkt entry:B:buy:1:limfar", "S1>1:2 S2>1:4"},
 {"2", "close", "B+3 B+1", "-", "close:B:all:line1 entry:A:sell:3:stpfar entry:D:sell:3:mkt entry:D:sell:3:stpfar", "S1>1:3 S2>1:1"},
