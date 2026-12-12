@@ -490,8 +490,13 @@ bool BacktestEngine::feed_defines_sessions(const SessionDates& dates) const noex
 void BacktestEngine::apply_request_calendar(TimeframeAggregator& aggregator, const std::string& tf) const {
     // Periods within a day end on the last accepted input. For whole days,
     // also when given in minutes, and for longer periods a quote stream waits
-    // for the nominal close or next open.
-    const bool within_day = !tf_is_daily(tf) && !tf_is_daily_or_higher(tf);
+    // for the nominal close or next open. A request can be registered before
+    // its timeframe is checked, so an invalid one must not throw here.
+    const auto period = native_calendar::parse_timeframe(tf);
+    const bool day_in_minutes = period
+        && period->unit() == native_calendar::TimeframeUnit::Minute
+        && period->count() == kSecPerDay / 60;
+    const bool within_day = !day_in_minutes && !tf_is_daily_or_higher(tf);
     aggregator.set_early_close_completes(
         within_day || feed_defines_sessions(daily_stamp_calendar_));
 }
