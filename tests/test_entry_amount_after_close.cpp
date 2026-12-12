@@ -69,11 +69,12 @@ bool whole_close_leaves_the_pending_add(Amount a, bool all) {
                                    flat(2, 120), flat(3, 120)});
     // Floor to quarter lots at each call. A lot costs 100 * 2, then 120 * 2.
     // Cash: 825 / 200 gives 4 and 825 / 240 gives 3.25.
-    // Equity: 4.25% of 20,000 / 200 gives 4.25. At the add, 4.25% of
-    // (20,000 + 4.25 * 40) / 240 gives 3.5.
-    // Default equity reserves the fee: 850 / 200.05 gives 4, then 4.25%
-    // of (20,000 + 4 * 40 - 4 * 0.05) / 240.05 gives 3.5.
-    const double held = a == Amount::Equity ? 4.25 : 4;
+    // A percentage of the equity leaves room for the fee, whether it is the
+    // default or comes with the call: 850 / 200.05 gives 4, then 4.25% of
+    // (20,000 + 4 * 40 - 4 * 0.05) / 240.05 gives 3.5.
+    // Recorded on TradingView for the default percent size with a cash fee.
+    // Derived, not measured, for the size that comes with the call.
+    const double held = 4;
     const double added = a == Amount::Cash ? 3.25 : 3.5;
     const auto* close = p.only_fill(all ? "__close__" : "__pine_close_all");
     const Fill* seed = nullptr;
