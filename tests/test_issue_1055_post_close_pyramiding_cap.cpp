@@ -138,9 +138,9 @@ int run_case(const Case& c) {
         && (c.mode == Mode::OppositeSideAfterClose || close_all_mode);
     const bool open_is_long = opens_opposite ? !c.is_long : c.is_long;
     const double open_sign = open_is_long ? 1.0 : -1.0;
-    // With a cancel: derived, not measured. On TradingView an entry called after
-    // a close, an entry and a cancel of that entry places nothing. The recorded
-    // scripts close with close_all; this case closes one id with strategy.close.
+    // With a cancel: recorded on TradingView, on both sides. The cancel puts the
+    // closed units back into what the script plans with, so the next entry is
+    // refused, after a strategy.close as after a close_all. The close still fills.
     const int expected_lots = c.cancel_first ? 0 : c.pyramiding >= 2 ? 2 : 1;
     const double expected_after = open_sign * static_cast<double>(expected_lots);
     const std::size_t base_trades = two_lot_base ? 2U : 1U;
