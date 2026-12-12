@@ -12052,7 +12052,6 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     const bool frozen_same_bar_close = same_bar_market_tx_scope() && !immediately
         && current != 0.0;
     const bool deferred_percentage = config_.close_entries_rule_any
-        && (current == 0.0 || !(cohort_exposure_for(id) > 0.0))
         && std::isnan(effective_qty) && std::isfinite(requested_percent)
         && !immediately;
     const bool pooc_close_basis = config_.process_orders_on_close;
@@ -12131,11 +12130,6 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
             ++pooc_close_basis_count_;
         }
         frozen_qty = quantize_close_units(script_basis, requested_percent);
-    }
-    if (current != 0.0 && !immediately && std::isfinite(frozen_qty) && !reissue) {
-        const double projected = position_at_call(current);
-        if (projected == 0.0 || (current > 0.0) != (projected > 0.0)) return;
-        frozen_qty = std::min(frozen_qty, std::abs(projected));
     }
     const double close_basis = ledger_sized && !config_.process_orders_on_close
         && ledger_units > 0.0

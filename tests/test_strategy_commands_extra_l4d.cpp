@@ -332,8 +332,7 @@ static void test_immediate_close_purges_exit_orders() {
 // ─────────────────────────────────────────────────────────────────────
 // (5) A partial close reserves two of four units. A later exit can
 // request one unit explicitly or claim the two that remain.
-// expectation corrected: unset -> 2, because the named close is sized
-// against the open units at its call. Its share is still one half.
+// The deferred close keeps an unset qty; its share is one half.
 // ─────────────────────────────────────────────────────────────────────
 static void run_reservation_case(bool explicit_qty,
                                  double& exit_qty_out,
@@ -409,7 +408,7 @@ static void test_exit_qty_reservation_with_percent_sibling() {
     {
         double xq = -1, xqp = -1, cqp = -1, cq = -1;
         run_reservation_case(/*explicit_qty=*/true, xq, xqp, cqp, cq);
-        CHECK(cq == 2.0);
+        CHECK(std::isnan(cq));       // deferred close sibling has NaN qty
         CHECK(near(cqp, 50.0));      // qty_percent = (2/4)*100
         CHECK(near(xq, 1.0));        // explicit qty honoured literally
         CHECK(near(xqp, 25.0));      // effective fraction 1/4
@@ -421,7 +420,7 @@ static void test_exit_qty_reservation_with_percent_sibling() {
     {
         double xq = -1, xqp = -1, cqp = -1, cq = -1;
         run_reservation_case(/*explicit_qty=*/false, xq, xqp, cqp, cq);
-        CHECK(cq == 2.0);
+        CHECK(std::isnan(cq));       // deferred close sibling has NaN qty
         CHECK(near(cqp, 50.0));
         CHECK(near(xq, 2.0));        // clamped to leftover 2
         CHECK(near(xqp, 50.0));      // 2/4
