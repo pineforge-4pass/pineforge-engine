@@ -801,6 +801,24 @@ def test_argparse_errors_are_run_request_invalid_with_exit_2(monkeypatch, argv, 
     assert err.getvalue().endswith(doc["error"] + "\n")
 
 
+@pytest.mark.parametrize("edge,step", [(-(1 << 63), -1), ((1 << 63) - 1, 1)])
+def test_trade_start_ms_must_fit_the_c_setter(harness, edge, step):
+    setter = "strategy_set_trade_start_time"
+    lib = fake_lib(setter)
+    status, out = harness(lib, "--trade-start-ms", str(edge))
+    assert status == 0, out
+    assert (setter, ST, edge) in lib.calls
+
+    lib = fake_lib(setter)
+    status, out = harness(lib, "--trade-start-ms", str(edge + step))
+    assert setter not in lib.names(), lib.calls
+    assert status == 2, out
+    failure = line_of(out)
+    assert (failure["code"], failure["args"]) == (
+        "run_request_invalid", {"option": "trade_start_ms"})
+    assert "signed 64-bit" in failure["error"]
+
+
 def test_help_is_not_a_failure(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["run_json.py", "--help"])
     out = io.StringIO()

@@ -354,7 +354,7 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
                                const std::string& session, const std::vector<int64_t>* late_opens,
                                int64_t prefix_open_ms, bool civil = false) {
     if (bucket_sec <= 0) return {{0, 0}, ms, ms, ms, ms};
-    const int64_t bucket_ms = bucket_sec * 1000;
+    const int64_t bucket_ms = std::min(bucket_sec, std::numeric_limits<int64_t>::max() / 1000) * 1000;
     const int stamp_minutes = session_day_stamp_offset_minutes(session);
     const bool window_grid = bucket_sec <= kSecPerDay &&
         session_grid_policy::windows_anchor_own_grid(session);
@@ -371,7 +371,7 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
     const int close_minute = window_grid ? grid_window.close_minute : span;
     const int64_t grid_end = dated ? calendar_sum(day_start, close_minute * int64_t{60000})
                                    : session_wall_minute_ms(stamp + close_minute, tz);
-    int64_t origin = window_grid ? grid_start : day_start - session_grid_lead_ms(session);
+    int64_t origin = window_grid ? grid_start : calendar_sum(day_start, -session_grid_lead_ms(session));
     if (late_opens != nullptr) {
         // An earlier query includes the declared open: prefix and post-open members share key/end.
         const auto it = std::lower_bound(late_opens->begin(), late_opens->end(), grid_start);
@@ -381,14 +381,14 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
     const int64_t last_open = session_grid_policy::last_cell_open(origin, grid_end, bucket_ms);
     const int64_t grid_at = window_grid ? std::min(ms, last_open) : ms;
     const int64_t ordinal = grid_at < origin ? 0 : (grid_at - origin) / bucket_ms;
-    const int64_t grid_open = std::max(origin + ordinal * bucket_ms, grid_start);
+    const int64_t cell_open = origin + ordinal * bucket_ms;
+    const int64_t grid_open = std::max(cell_open, grid_start);
     // Validate the caller's prefix-open context; do not infer a first input. A query outside the
     // retained observation's day/bucket has only its own point context, like a stamp-only caller.
     const bool observed_prefix = ordinal == 0 && origin > grid_start
         && prefix_open_ms >= grid_start && prefix_open_ms < origin && prefix_open_ms <= ms;
     const int64_t actual_open = observed_prefix ? prefix_open_ms : std::min(ms, grid_open);
-    const int64_t capped_end = window_grid && bucket_ms >= grid_end - grid_open
-        ? grid_end : std::min(origin + (ordinal + 1) * bucket_ms, grid_end);
+    const int64_t capped_end = cell_open + std::min(bucket_ms, grid_end - cell_open);
     // The session-end cap applies to valid session members; an out-of-session point past it is
     // clamped to empty. The grid open orders cells across windows as the local ordinal restarts.
     const int64_t end = std::max(actual_open, capped_end);  // a joined final cell completes here

@@ -5773,6 +5773,9 @@ def _main(argv, binary_inputs) -> int:
     if not argv:
         ap.error("the following arguments are required: --so, --ohlcv")
     args = _parse_output_series_limit(ap, argv)
+    if args.trade_start_ms is not None and not -(1 << 63) <= args.trade_start_ms < (1 << 63):
+        raise _request_invalid("error: --trade-start-ms must be a signed 64-bit integer",
+                               "trade_start_ms", exit_status=2)
     if args.tv_compat:
         for name, limit in TV_COMPAT_LIMITS.items():
             if getattr(args, name) is None:
@@ -5900,7 +5903,7 @@ def _main(argv, binary_inputs) -> int:
             if symbol_feeds:
                 install_symbol_feeds(lib, st, symbol_feeds)
             if args.trade_start_ms is not None and hasattr(lib, "strategy_set_trade_start_time"):
-                lib.strategy_set_trade_start_time(st, int(args.trade_start_ms))
+                lib.strategy_set_trade_start_time(st, args.trade_start_ms)
             if args.chart_tz and hasattr(lib, "strategy_set_chart_timezone"):
                 lib.strategy_set_chart_timezone(st, args.chart_tz.encode())
             if vw_on and hasattr(lib, "strategy_set_magnifier_volume_weighted"):
