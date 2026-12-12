@@ -3618,8 +3618,8 @@ multiple such as `0.0392` on a `0.0001` grid comes out `0.0391` — both measure
 in `tests/test_adapter_sizing_relower.cpp` ("the source lot floors are not
 the kernel floor"). Paths whose
 sizing price is not the signal rule — a fill-time resize, a pure-stop entry
-sized at its trigger level, a typed percentage reversal sized from the
-hypothetical flatten's balance — keep `HostSized{Open}` and their own terms
+sized at its trigger level, a typed percentage whose money is the same sum as
+the default percentage's — keep `HostSized{Open}` and their own terms
 branch (same test, "pure-stop default entry keeps its own branch"), but that
 branch converts through the same query: the at-fill default resize is
 `default_sizing_units()` at the fill price, and a typed per-call quantity

@@ -3939,7 +3939,13 @@ double PineExecutionAdapter::default_sizing_cash(
                                      : config_.default_qty_value;
     }
     if (config_.default_qty_type != static_cast<int>(QtyType::PERCENT_OF_EQUITY)) return kNaN;
-    if (default_sizing_reserves_cash_fee()) {
+    return percent_sizing_cash(sizing, default_percent_of_equity());
+}
+
+// The default percentage and a typed one take their money from this one sum.
+double PineExecutionAdapter::percent_sizing_cash(
+        const PineSizingSnapshot& sizing, double percent) const {
+    if (charges_cash_fee()) {
         if (!finite_positive(sizing.strategy_equity)) {
             if (!std::isfinite(sizing.strategy_equity)) {
                 engine_command_value_invalid_or_count("sizing.basis", EngineValueStage::sizing,
@@ -3949,7 +3955,7 @@ double PineExecutionAdapter::default_sizing_cash(
         }
         const double equity = staged_.quantity_grid ? source_money_round(sizing.strategy_equity)
                                                     : sizing.strategy_equity;
-        const double money = default_percent_of_equity() / 100.0 * equity;
+        const double money = percent / 100.0 * equity;
         if (!std::isfinite(money)) {
             engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
                                                  EngineValueReason::nonfinite);
@@ -3991,7 +3997,7 @@ double PineExecutionAdapter::default_sizing_cash(
         }
         return kNaN;
     }
-    const double money = default_percent_of_equity() / 100.0 * sizing.equity;
+    const double money = percent / 100.0 * sizing.equity;
     const double cash = staged_.quantity_grid ? source_money_round(money) : money;
     if (!std::isfinite(money) || !std::isfinite(cash)) {
         engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
@@ -4010,11 +4016,15 @@ bool PineExecutionAdapter::default_sizing_reserves_percent_fee() const noexcept 
         && config_.commission_value > 0.0;
 }
 
-bool PineExecutionAdapter::default_sizing_reserves_cash_fee() const noexcept {
-    return config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
-        && (config_.commission_type == static_cast<int>(CommissionType::CASH_PER_ORDER)
+bool PineExecutionAdapter::charges_cash_fee() const noexcept {
+    return (config_.commission_type == static_cast<int>(CommissionType::CASH_PER_ORDER)
             || config_.commission_type == static_cast<int>(CommissionType::CASH_PER_CONTRACT))
         && config_.commission_value > 0.0;
+}
+
+bool PineExecutionAdapter::default_sizing_reserves_cash_fee() const noexcept {
+    return config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
+        && charges_cash_fee();
 }
 
 // Floor the raw quotient of the rounded budget and the executable price.
@@ -4069,13 +4079,13 @@ double PineExecutionAdapter::default_sizing_units(const PineSizingSnapshot& sizi
 }
 
 // A typed quantity's units at `price`: the core converts the money the source
-// chose, and reserves a percentage fee out of a percentage's money, exactly as
-// for a default quantity; the source floors the quotient onto its grid, as
-// ab9714be calc_qty_for_type (pine_orders.cpp:130-170) did for both types.
+// chose and rounded, and reserves a percentage fee out of a percentage's money,
+// exactly as for a default quantity; the source floors the quotient onto its
+// grid, as ab9714be calc_qty_for_type (pine_orders.cpp:130-170) did for both.
 double PineExecutionAdapter::typed_quantity_units(double money, bool percent, double price,
                                                   double fx) const {
     native_order::Sized sized;
-    sized.basis = native_order::CashValue{staged_.quantity_grid ? source_money_round(money) : money};
+    sized.basis = native_order::CashValue{money};
     sized.grid_policy = native_order::ExecutionGridPolicy::ExplicitUnits;
     sized.reserve_percent_fee = percent
         && config_.commission_type == static_cast<int>(CommissionType::PERCENT)
@@ -9719,8 +9729,11 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
                            NativeExecutionConsumer::last_opened_cycle(require_host()));
     if (typed_sized) {
         auto& basis = snapshot.sizing;
-        const double money = percent_sized ? std::abs(qty) / 100.0 * basis.equity : std::abs(qty);
-        basis.frozen_units = typed_quantity_units(money, percent_sized, basis.price, basis.fx);
+        const double money = percent_sized ? percent_sizing_cash(basis, std::abs(qty))
+            : staged_.quantity_grid ? source_money_round(std::abs(qty)) : std::abs(qty);
+        // A percentage of an equity that is used up buys nothing.
+        basis.frozen_units = percent_sized && !finite_positive(money) ? 0.0
+            : typed_quantity_units(money, percent_sized, basis.price, basis.fx);
     }
     bool pooc_fee_sized = false;
     if (default_sized && (pure_stop_entry || finite_positive(snapshot.sizing.price))) {

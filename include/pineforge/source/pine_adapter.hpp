@@ -2731,6 +2731,11 @@ private:
     // reserved out of it, and the lot floor applied to the core's quotient.
     double default_percent_of_equity() const noexcept;
     double default_sizing_cash(const PineSizingSnapshot&) const;
+    // The money behind a percentage of the equity, default or typed. Under a
+    // cash commission the equity counts every fee already paid, and the fee
+    // of the order itself is left out of the money.
+    double percent_sizing_cash(const PineSizingSnapshot&, double percent) const;
+    bool charges_cash_fee() const noexcept;
     bool default_sizing_reserves_percent_fee() const noexcept;
     // A percent-of-equity default quantity under a cash commission (per
     // order or per contract) takes its percentage of strategy.equity and
