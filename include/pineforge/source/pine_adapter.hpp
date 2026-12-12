@@ -3465,11 +3465,7 @@ private:
     bool bind_bracket_to_market_turn();
     void release_market_turn_brackets(const NativeDecisionContext&);
     void order_same_point_entries(); // Finish bracket binding.
-    void note_full_close_exit_cancel(const std::vector<std::pair<std::uint64_t, std::uint64_t>>&);
-    std::uint64_t reopen_after_full_close(native_order::RequestHandle, const SourceId&, bool) const;
     double pending_opposite_market_units(bool is_long, std::int64_t script_open_ms, const SourceId& id) const;
-    bool full_close_reopen_terms(const PlacementSnapshot&, const NativeExecutionTermsFacts&,
-                                 native_order::ExecutionTerms&) const;
     bool same_point_pair_scope() const;
     bool same_point_two_leg_book(const SourceId& id, std::int64_t script_open_ms) const;
     bool same_point_pair_fill_follows(const PlacementSnapshot& filled,
