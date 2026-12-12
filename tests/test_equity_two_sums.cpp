@@ -39,6 +39,12 @@ struct Case {
 };
 
 // Derived, not measured. The exact decimal balances all equal the buy cost.
+// C1 and C2 are refused at the call: ticks times the tick size comes out above
+// the budget for one unit, 22.400000000000002 over 22.399999999999999 and
+// 24.830000000000002 over 24.829999999999998. Related recordings, TradingView:
+// market orders for the whole equity are refused at such a tie, because the
+// price is ticks times the tick size. They used the default size at other
+// prices; the orders here name their units.
 const Case cases[] = {
     {"A1", 7909, {{-275, 21.74, 22.14}, {-432, 25.76, 25.96}, {184, 19.83, 19.77},
                   {111, 24.88, 25.45}, {363, 20.47, 19.91}, {541, 23.85, 23.50},
@@ -56,9 +62,9 @@ const Case cases[] = {
                    {-318, 24.34, 24.66}}, 442, 22.51, false},
     {"C1", 8207, {{468, 20.52, 20.20}, {-436, 22.87, 22.85}, {-81, 24.34, 24.04},
                   {273, 22.35, 21.82}, {-289, 22.69, 22.32}, {-355, 20.57, 20.79}},
-                  356, 22.40, true, 22.18},
+                  356, 22.40, false},
     {"C2", 11156, {{509, 20.75, 21.06}, {-478, 25.86, 26.02}, {181, 19.72, 20.14},
-                   {-361, 20.76, 20.59}, {503, 21.34, 20.94}}, 450, 24.83, true, 24.72},
+                   {-361, 20.76, 20.59}, {503, 21.34, 20.94}}, 450, 24.83, false},
     {"C3", 6340, {{477, 19.20, 19.36}, {250, 24.52, 24.80}, {370, 24.72, 24.59},
                   {-409, 24.71, 24.49}, {390, 25.38, 25.88}}, 320, 21.01, true, 20.91},
 };
