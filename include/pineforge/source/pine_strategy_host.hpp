@@ -1440,19 +1440,13 @@ private:
     // progressive feed and the historical lookahead projection builder must
     // agree on this predicate so projected child indexes line up with the
     // per-state feed cursor.
-    // On a chart that takes the chart-start rules, all split-feed inputs also obey the chart
-    // start; both paths share the measured first-bucket cut.
+    // On every chart, a split feed supplies no inputs before the first chart bar.
     // kernel_routing: same_symbol_sites_routable asks on the aggregator's clock.
     bool security_input_precedes_range_start(const SecurityEvalState& state, int64_t input_ts,
                                              bool kernel_routing = false) const;
-    // Whether this chart takes the two chart-start rules of request.security:
-    // no request input from before the first chart bar, and a fixed request's
-    // ta.ema warming up from na. False on a daily or coarser chart.
-    bool chart_takes_pre_chart_rules() const;
-    // The chart-start rule for a requested ta.ema's seed.
+    // A fixed request's EMA waits for its length in closes. A timeframe
+    // chosen per bar seeds from its first value.
     static bool security_ema_na_warmup(bool series_selected_timeframe) noexcept;
-    // Seeding of a requested ta.ema: the rule above on a chart that takes the
-    // chart-start rules, the earlier feed-layout rule on any other chart.
     bool security_ema_na_warmup(const SecurityEvalState& state) const;
     // The kernel's own step asks this for each completed bar of a site it
     // steps itself (a kernel-routed same-symbol site). The answer is the rule
@@ -1788,7 +1782,9 @@ protected:
     // using its actual trading open. Other single-feed series keep their feed-start
     // behavior; native feeds retain their own rules. Lower-TF evaluators are
     // untouched (their slices begin at the first chart bar anyway). The flag
-    // above keeps its explicit epoch; security_ema_na_warmup follows this cut.
+    // above keeps its explicit epoch. A fixed timeframe's requested EMA waits
+    // for its length in closes, then starts at their mean. A timeframe chosen
+    // per bar seeds from its first value.
     int64_t security_first_chart_bar_ms_ = 0;
 
     // Nominal close (TradingView's time_close) of the CALLING chart bar the

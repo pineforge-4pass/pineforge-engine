@@ -2933,13 +2933,7 @@ void source::PineRuntimeSecurityCursor::feed(
         const std::function<void()>& begin_chart) {
     PineStrategyHost* const owner = request_owner_
         && request_owner_->request_cursor_is_current(*this) ? request_owner_ : nullptr;
-    // A cursor with no host keeps the chart-start rules.
-    const bool chart_start = request_owner_ == nullptr
-        || request_owner_->chart_takes_pre_chart_rules();
-    if (owner && chart_start && event.bar.timestamp < owner->security_first_chart_bar_ms_) return;
-    const auto range_warmup = [&] {
-        return owner && owner->security_range_start_na_warmup_ && !series_selected_timeframe;
-    };
+    if (owner && event.bar.timestamp < owner->security_first_chart_bar_ms_) return;
     // The enclosing body may change while the cursor survives. In particular,
     // nested requested slots and COOF re-entry are not construction metadata.
     const auto parent = owner ? owner->request_runtime_parent(*this)
@@ -2958,10 +2952,6 @@ void source::PineRuntimeSecurityCursor::feed(
     };
     const auto deliver_one = [&](const Bar& bar, bool complete) {
         if (owner == nullptr) {
-            if (!chart_start) {
-                deliver(bar, complete);
-                return;
-            }
             internal::AmbientEmaSeedingScope warmup(nullptr,
                 PineStrategyHost::security_ema_na_warmup(series_selected_timeframe) || ta::ema_na_warmup_flag());
             deliver(bar, complete);
@@ -3006,8 +2996,7 @@ void source::PineRuntimeSecurityCursor::feed(
             PineRequestDeliveryScope delivery_scope(*owner, *this, facts, bar.timestamp);
             internal::AmbientEmaSeedingScope warmup(
                 NativeExecutionConsumer::bound(*owner).pump_ambient(),
-                chart_start ? PineStrategyHost::security_ema_na_warmup(series_selected_timeframe)
-                    : range_warmup());
+                PineStrategyHost::security_ema_na_warmup(series_selected_timeframe));
             deliver(bar, complete);
         } catch (...) {
             selected_request_available = previous_selected;
@@ -3024,7 +3013,7 @@ void source::PineRuntimeSecurityCursor::feed(
     }
     prior_input = event.bar.timestamp;
     if (no_loaded_bars) return;
-    if (range_warmup()) {
+    if (owner && owner->security_range_start_na_warmup_ && !series_selected_timeframe) {
         const int64_t start = requested_range_start_ms(owner->script_tf_, owner->script_tf_seconds_,
             timeframe, owner->security_first_chart_bar_ms_, owner->security_range_start_ms_);
         if (aggregator.bucket_open_ms(event.bar.timestamp) < start) return;
@@ -3187,8 +3176,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     reset_request_delivery_state();
     prepare_native_security_feeds(
         bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()),
-        chart_takes_pre_chart_rules() ? std::optional<int64_t>(security_first_chart_bar_ms_)
-                                      : std::nullopt);
+        security_first_chart_bar_ms_);
     // An N-day request's bars are TradingView's (make_multi_day_period_source),
     // its aggregator's period partition: the calendar aggregator split them
     // into single days. The partition is generated from the chart's and the
@@ -3297,7 +3285,7 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
     // An unset default projection does not veto runs with no eligible site
     // (lookahead_on sites are also kept on the adapter by the per-site check below).
     if (stream_warmup_mode_ || scheduler_.bar_magnifier_enabled()) return false;
-    // A declared chart-only range window seeds its requested ta.ema in the adapter's own step.
+    // A declared chart-only range without native daily bars uses the adapter's own step.
     if (security_range_start_na_warmup_
         || (historical_security_lookahead_projection_explicit_
             && historical_security_lookahead_projection_)
@@ -3307,8 +3295,7 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
     // A run with a chart day partition keeps its sites on this host's own
     // drive: the partition is in force while a site of the chart's own symbol
     // runs (dispatch_pine_request), and the kernel's step opens no such scope.
-    if (!chart_day_partition_.empty()
-        || (chart_takes_pre_chart_rules() && request_feed_precedes_chart())) return false;
+    if (!chart_day_partition_.empty() || request_feed_precedes_chart()) return false;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     if (aux_security_feed_enabled()) return false;
 #endif

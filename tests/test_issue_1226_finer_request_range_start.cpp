@@ -232,20 +232,12 @@ static void test_evening_intrabar_array() {
 }  // namespace
 
 int main() {
-    // Eighteen hourly closes of 16 precede the evening open. Eight closes of
-    // 32 finish the seed; the remaining sixteen move it toward 32.
-    const double seed = (18 * prior_close + 8 * chart_close) / 26;
-    const double at_close = chart_close - (chart_close - seed) * std::pow(25.0 / 27, 16);
-    // The EMA rows count requested closes as the requested ta.ema warm-up does: na
-    // until the length-th requested close, then their mean (see
-    // test_finer_request_ema_series_origin).
-    // No TradingView side: values no one measured. The chart is daily, and the request
-    // chart-start rules, that warm-up among them, were measured on 15-minute and
-    // 5-minute charts only (chart_takes_pre_chart_rules). No dated capture covers these
-    // EMA and entry rows, or the first requested hour of a 60-minute request on a
-    // daily chart.
-    test_hourly_date_start("evening session", evening, origin - hour, origin,
-                           at_close, evening + day);
+    // expectation corrected: midnight -> evening, because no earlier hour
+    // enters the request. Its 26th hour starts 25 hours after that open.
+    // expectation corrected: finite -> na, next-day entry -> none, because
+    // the first day only supplies 24 of the 26 closes the EMA needs.
+    test_hourly_date_start("evening session", evening, origin - hour, evening,
+                           na<double>(), -1);
     test_hourly_date_start("midnight session", origin, origin - hour, origin,
                            na<double>(), -1);
     test_hourly_date_start("no earlier hours", evening, evening, evening,

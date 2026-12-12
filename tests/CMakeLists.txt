@@ -115,6 +115,7 @@ set(TEST_SOURCES
     test_exit_without_from_entry_same_execution
     test_adapter_grid_relower
     test_adapter_htf_relower
+    test_requested_buckets_at_chart_start
     test_native_queued_reverse_to
     test_native_precommit_view
     test_native_fx_activation
