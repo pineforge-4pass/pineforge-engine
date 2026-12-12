@@ -1436,8 +1436,6 @@ private:
     // True if an installed request feed has prices before the chart start.
     // Used at the first requested bucket and when choosing the native route.
     bool request_feed_precedes_chart() const;
-    bool requested_bucket_precedes_chart(const std::string& timeframe, int64_t input_ts,
-                                         bool already_admitted = false) const;
     // Range-start gate for one evaluator: true when the input bar at
     // `input_ts` belongs to an HTF bucket that opened before the cut --
     // security_range_start_ms_ under the flag, else the run's first chart

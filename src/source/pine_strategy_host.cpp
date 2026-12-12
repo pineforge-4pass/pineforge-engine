@@ -3010,10 +3010,6 @@ void source::PineRuntimeSecurityCursor::feed(
             < requested_range_start_ms(owner->script_tf_, owner->script_tf_seconds_,
                   timeframe, owner->security_first_chart_bar_ms_, owner->security_range_start_ms_))
         return;
-    else if (owner && !series_selected_timeframe && !lower_array && requested_index < 0
-               && owner->requested_bucket_precedes_chart(timeframe, event.bar.timestamp)) {
-        return;
-    }
     if (subdivision) {
         for (const auto& sub_bar : runtime_subdivide(event.bar, *subdivision)) {
             slot_new = true;
