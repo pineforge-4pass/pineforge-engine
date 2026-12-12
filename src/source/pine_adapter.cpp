@@ -6621,8 +6621,7 @@ bool PineExecutionAdapter::compute_exit_reservation(
         // strategy.close reservation has none and always holds its units.
         std::uint64_t rank = std::numeric_limits<std::uint64_t>::max();
         bool queued_exit = false;
-        // Every row of the family is a strategy.exit leg that names its
-        // quantity in units.
+        // Every row of the family names its quantity in units.
         bool explicit_units = true;
     };
     std::vector<Reservation> reservations;
@@ -6671,10 +6670,10 @@ bool PineExecutionAdapter::compute_exit_reservation(
             else next.legacy_units = units;
             next.rank = rank;
             next.queued_exit = queued_exit;
-            next.explicit_units = queued_exit && std::isfinite(snapshot.requested_qty);
+            next.explicit_units = std::isfinite(snapshot.requested_qty);
             reservations.push_back(std::move(next));
         } else {
-            row->explicit_units = row->explicit_units && queued_exit
+            row->explicit_units = row->explicit_units
                 && std::isfinite(snapshot.requested_qty);
             if (origin_share) {
                 const auto share = std::find_if(row->origins.begin(), row->origins.end(),
@@ -6761,8 +6760,9 @@ bool PineExecutionAdapter::compute_exit_reservation(
         // only what they were of the entry when it was last sized, and reads
         // 100 while they are all the entry holds. An add-on of the same id
         // then brings units that exit never reserved, and each exit of the
-        // add-on takes its own quantity of them.
-        if (!reservation.explicit_units
+        // add-on takes its own quantity of them. A close takes its own units
+        // whichever call sent it; an exit behind it gets what is left.
+        if (reservation.queued_exit && !reservation.explicit_units
             && reservation.percent >= 100.0 - internal::kFullPercentEps) other_full_exit = true;
     }
     const double available = std::max(0.0, live_basis - already_reserved);
