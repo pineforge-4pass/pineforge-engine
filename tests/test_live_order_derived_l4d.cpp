@@ -181,14 +181,14 @@ public:
         if (bar_index_ == 0) strategy_entry("M", true);
     }
 };
-// strategy.order: apply_raw_order_fill opens the explicit qty VERBATIM (no
-// lot step, unlike strategy.entry's apply_qty_step) -- qty_step 1 with qty
-// 2.5 pins the difference.
+// strategy.order from flat with an explicit size of 3.5 on a lot step of 1:
+// rounding down gives 3, while the size taken as sent (3.5), rounding to
+// the nearest step (4) and the default size (1) all give other values.
 class RawOrderProbe final : public pineforge::source::PineStrategyHost {
 public:
     RawOrderProbe() { qty_step_ = 1.0; }
     void on_source_bar(const Bar&) override {
-        if (bar_index_ == 0) strategy_order("R", true, 2.5);
+        if (bar_index_ == 0) strategy_order("R", true, 3.5);
     }
 };
 
@@ -224,7 +224,10 @@ void test_default_market_partitions() {
         CHECK(s.pending_order_at(0).type == OrderType::RAW_ORDER);
         double qty = 0; int close_only = -1, partition = -1;
         CHECK(s.probe_fill_qty(0, 100.0, &qty, &close_only, &partition) == 0);
-        CHECK(near(qty, 2.5) && partition == kExplicit && close_only == 0);
+        // Recorded on TradingView 2026-12-11: an explicit size is rounded down
+        // to the lot step, for strategy.order from flat too, so 3.5 fills 3.
+        // The waiting order shows the size that will fill.
+        CHECK(near(qty, 3.0) && partition == kExplicit && close_only == 0);
     }
 }
 
