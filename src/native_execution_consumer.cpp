@@ -1298,12 +1298,19 @@ public:
         : NativeHostState(&tag), terms(agreed) {}
     std::unique_ptr<NativeHostState> host;
     order_action::MaintenanceTerms terms;
-    int opening_bar = -1;
-    double opening_quote = 0.0;
     std::optional<double> booked_mark;
-    double opening_print = 0.0;
-    std::uint64_t opening_point = 0;
+    double fill_shortfall = 0.0;
+    double fill_print = 0.0;
+    std::uint64_t fill_point = 0;
     std::function<double(double, bool)> call_price;
+
+    void note_fill(const native_order::ExecutionAppliedEvent& fill, double held,
+                   double unit_value, double equity) noexcept {
+        booked_mark = order_action::booked_fill_price(fill);
+        fill_shortfall = order_action::money_round(std::abs(held) * unit_value * terms.rate) - equity;
+        fill_print = fill.raw_price;
+        fill_point = fill.cursor.point.ordinal;
+    }
 };
 
 // The request origin distinguishes these default names from host orders.
@@ -2687,11 +2694,13 @@ uint64_t NativeExecutionConsumer::continuation_hash() const noexcept {
             const auto& position = *static_cast<const PositionMarginState*>(host_state_.get());
             f.s("position-margin/v1");
             f.d(position.terms.rate); f.d(position.terms.multiple);
-            f.i(position.opening_bar); f.d(position.opening_quote);
+            // The v1 slots for a deferred quote keep their empty encoding.
+            f.i(-1); f.d(0.0);
             if (position.booked_mark) {
                 f.s("margin-booked-mark"); f.d(*position.booked_mark);
-                f.d(position.opening_print);
-                f.u(position.opening_point);
+                f.d(position.fill_shortfall);
+                f.d(position.fill_print);
+                f.u(position.fill_point);
             }
         }
         f.b(margin_liquidation_.has_value());
@@ -4800,7 +4809,6 @@ bool NativeExecutionConsumer::has_position_margin() const noexcept {
 
 void NativeExecutionConsumer::set_position_margin(BacktestEngine& engine, order_action::MaintenanceTerms terms,
                                                   const native_order::ExecutionAppliedEvent& opening,
-                                                  std::optional<double> deferred_quote,
                                                   std::function<double(double, bool)> call_price) {
     const auto& cursor = opening.cursor;
     withdraw_margin_liquidation(engine, cursor.point.effective_time_ms, cursor.point.interval_index);
@@ -4811,12 +4819,11 @@ void NativeExecutionConsumer::set_position_margin(BacktestEngine& engine, order_
     }
     auto& state = static_cast<PositionMarginState&>(*host_state_);
     state.terms = terms;
-    state.booked_mark = order_action::booked_fill_price(opening);
-    state.opening_print = opening.raw_price;
-    state.opening_point = cursor.point.ordinal;
+    const double fx = margin_check_fx(engine, cursor);
+    const double mark = order_action::booked_fill_price(opening);
+    state.note_fill(opening, position(engine).signed_units, mark * engine.syminfo_.pointvalue * fx,
+                    engine.marked_equity_at(mark, fx));
     state.call_price = std::move(call_price);
-    state.opening_bar = deferred_quote ? cursor.point.interval_index : -1;
-    state.opening_quote = deferred_quote.value_or(0.0);
 }
 
 void NativeExecutionConsumer::end_position_margin() noexcept {
@@ -4825,26 +4832,25 @@ void NativeExecutionConsumer::end_position_margin() noexcept {
     host_state_ = std::move(host);
 }
 
-void NativeExecutionConsumer::include_current_margin_quote() noexcept {
-    if (!has_position_margin()) return;
-    auto& state = static_cast<PositionMarginState&>(*host_state_);
-    state.opening_bar = -1;
-    state.opening_quote = 0.0;
-}
-
 void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const NativeDriverPoint& point) {
     if (!has_position_margin() || failed() || in_callback_ || consuming_request_) return;
+    // The close was already visited. Orders matched after the calculation
+    // leave their booked mark for the next point of the path.
+    if (point.coordinate.provenance == NativePriceProvenance::AfterCalculationClose) return;
     auto& state = static_cast<PositionMarginState&>(*host_state_);
-    if (state.opening_bar == point.coordinate.interval_index && state.opening_quote == point.raw_price)
-        return;
-    include_current_margin_quote();
+    // A synchronous fill in the calculation is already past this point.
+    if (state.booked_mark && state.fill_point > point.coordinate.ordinal) return;
     const auto cursor = make_cursor(point, 1.0);
     const double fx = margin_check_fx(engine, cursor);
     const double held = position(engine).signed_units;
     const double basis = state.booked_mark.value_or(point.raw_price);
-    const bool at_fill = state.booked_mark && point.coordinate.ordinal == state.opening_point
-        && point.raw_price == state.opening_print;
-    const double check_price = at_fill ? basis : point.raw_price;
+    // A fill at this point is checked at its booking. Between points a
+    // fill (including a partial liquidation) can leave a deficit even if
+    // the next print covers the book. Only the last fill's book survives.
+    const bool at_fill = state.booked_mark && point.coordinate.ordinal == state.fill_point
+        && point.raw_price == state.fill_print;
+    const bool due = state.booked_mark && state.fill_shortfall > 0.0;
+    const double check_price = at_fill || due ? basis : point.raw_price;
     state.booked_mark.reset();
     const double booked_call = state.call_price(point.raw_price, held < 0.0);
     const double step = spec_ptr()->quantity_grid.value_or(0.0);
@@ -5896,6 +5902,7 @@ void NativeExecutionConsumer::observe_trails(
 
 void NativeExecutionConsumer::match_point(BacktestEngine& engine, const NativeDriverPoint& point) {
     match_discrete(engine, point);
+    settle_point_margin(engine, point);
 }
 
 void NativeExecutionConsumer::match_discrete(BacktestEngine& engine, const NativeDriverPoint& point) {
@@ -5913,7 +5920,6 @@ void NativeExecutionConsumer::match_discrete(BacktestEngine& engine, const Nativ
         activation_birth_time_ms_ = 0;
         activation_births_.clear();
     }
-    settle_point_margin(engine, point);
 }
 
 bool NativeExecutionConsumer::pre_open_birth_eligible(
@@ -6044,7 +6050,6 @@ void NativeExecutionConsumer::match_segment(
         BacktestEngine& engine, const NativeDriverPoint& dest, double from_price) {
     if (!match_quiet_point(engine, dest, true, dest.raw_price))
         match_path(engine, dest, true, from_price, dest.raw_price);
-    settle_point_margin(engine, dest);
 }
 
 std::vector<native_order::OpeningObservation> NativeExecutionConsumer::read_openings(
@@ -7259,12 +7264,6 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
             if (rate) static_cast<PositionMarginState&>(*host_state_).terms.rate = *rate;
             else end_position_margin();
         }
-        if (applied.opened_units != 0.0 && has_position_margin()) {
-            auto& state = static_cast<PositionMarginState&>(*host_state_);
-            state.booked_mark = order_action::booked_fill_price(applied);
-            state.opening_print = applied.raw_price;
-            state.opening_point = applied.cursor.point.ordinal;
-        }
         NativeAccountObservation observation;
         observation.ordinal = applied_id.ordinal;
         observation.effective_time_ms = ctx.effective_time_ms;
@@ -7272,6 +7271,12 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         observation.realized_balance = engine.initial_capital_ + engine.net_profit_sum_;
         for (const auto& lot : engine.pyramid_entries_) observation.signed_units += lot.qty;
         if (engine.position_side_ == PositionSide::SHORT) observation.signed_units = -observation.signed_units;
+        if (has_position_margin()) {
+            auto& state = static_cast<PositionMarginState&>(*host_state_);
+            state.note_fill(applied, observation.signed_units,
+                            resolved_price * engine.syminfo_.pointvalue * execution_fx,
+                            observation.marked_equity);
+        }
         // The account row is a readback (native_events) kept under Full and
         // Commands; its ordinal is the stream's high water under all three.
         last_account_ordinal_ = observation.ordinal;
@@ -9787,7 +9792,7 @@ void NativeExecutionConsumer::deliver_confirmed_script(BacktestEngine& engine, c
             deliver_bar_open_checks(engine, bar, point, price, false);
             if (failed()) return;
         }
-        match_discrete(engine, point);
+        match_point(engine, point);
         raise_floor(time);
         if (provenance != NativePriceProvenance::AfterCalculationClose)
             recalculate_at_point(engine, bar, point);
@@ -9805,11 +9810,13 @@ void NativeExecutionConsumer::deliver_confirmed_script(BacktestEngine& engine, c
         point.excursion = true;
         record_driver(point);
         match_segment(engine, point, from);
+        if (phase != NativePathPhase::Close) settle_point_margin(engine, point);
         // A segment's destination is only reached once the segment has been
         // consumed, so the bar so far never runs ahead of the cursor.
         note_partial_point(base.open_ms, to, 0.0);
         raise_floor(time);
         recalculate_at_point(engine, bar, point);
+        return point;
     };
     const int64_t open_time = script_.first_source_time_ms != 0
         ? script_.first_source_time_ms
@@ -9833,7 +9840,7 @@ void NativeExecutionConsumer::deliver_confirmed_script(BacktestEngine& engine, c
         prev = bar.high;
     }
     if (failed()) return;
-    emit_segment(prev, bar.close, close_time, NativePathPhase::Close);
+    const auto close_point = emit_segment(prev, bar.close, close_time, NativePathPhase::Close);
     if (failed()) return;
     // The modeled path is consumed: from the calculation on there is no
     // remaining waypoint for the margin model to measure a breach against.
@@ -9849,6 +9856,10 @@ void NativeExecutionConsumer::deliver_confirmed_script(BacktestEngine& engine, c
     engine.current_bar_.timestamp = close_time;
     clear_partial();
     invoke_callback(engine, bar, calc);
+    if (failed()) return;
+    // The calculation sees calls at earlier points. Its orders are already
+    // sized when the closing print settles, before the closing fills.
+    settle_point_margin(engine, close_point);
     if (failed()) return;
     if (spec && spec->close_execution == NativeCloseExecution::AfterCalculation) {
         emit_discrete(bar.close, close_time, NativePriceProvenance::AfterCalculationClose,
@@ -10129,14 +10140,14 @@ void NativeExecutionConsumer::deliver_intrabar_script(
                     NativeMarginCheckKind::IntrabarSample);
                 if (failed()) return;
             }
-            if (distribution_samples || sample_index == 0) {
-                match_discrete(engine, point);
-                if (!failed()) apply_excursion(engine, price);
-            } else {
-                match_segment(engine, point, previous);
-                if (!failed()) note_partial_point(base.open_ms, price, 0.0);
-            }
+            const bool discrete = distribution_samples || sample_index == 0;
+            if (discrete) match_discrete(engine, point);
+            else match_segment(engine, point, previous);
+            if (sub_index + 1 < sub_bars.size() || sample_index + 1 < samples.size())
+                settle_point_margin(engine, point);
             if (failed()) return;
+            if (discrete) apply_excursion(engine, price);
+            else note_partial_point(base.open_ms, price, 0.0);
             raise_floor(sub.timestamp);
             recalculate_at_point(engine, script_bar, point);
             if (failed()) return;
@@ -10169,6 +10180,8 @@ void NativeExecutionConsumer::deliver_intrabar_script(
     engine.current_bar_.timestamp = calculation.effective_time_ms;
     clear_partial();
     invoke_callback(engine, script_bar, calculation);
+    if (failed()) return;
+    settle_point_margin(engine, sub_last_point);
     if (failed()) return;
     if (spec->close_execution == NativeCloseExecution::AfterCalculation) {
         NativeDriverPoint point;

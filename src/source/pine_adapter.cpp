@@ -28421,12 +28421,7 @@ bool PineExecutionAdapter::priced_exit_precedes_opening(
 void PineExecutionAdapter::run_opening_checkpoint(
         double fill, bool market, bool sibling_book, bool adds_book_last,
         const NativeDecisionContext& context, std::optional<double> paid_order_equity) {
-    if (position_has_margin_terms()) {
-        // A market opening can owe a check at the opening print itself.
-        // A priced entry is checked at the first path point after the fill.
-        if (market) detail::run_consumer(require_host()).include_current_margin_quote();
-        return;
-    }
+    if (position_has_margin_terms()) return;
     const auto opened_position = detail::run_position(require_host());
     const double opening_exact_required = std::abs(opened_position.signed_units) * fill
         * staged_.syminfo.pointvalue * active_staged_fx(context.sub_bar_open_ms);
@@ -28789,11 +28784,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
             const auto rate = event.opened_units > 0.0
                 ? spec->margin->maintenance_long : spec->margin->maintenance_short;
             if (rate) {
-                // A resting fill belongs to the path into its endpoint. Its
-                // slipped booking price is not a point to skip on that path.
-                const bool market = std::holds_alternative<native_order::Market>(event.request().trigger);
                 consumer.set_position_margin(host, {*rate, 4.0}, event,
-                    market ? std::optional<double>{event.raw_price} : std::nullopt,
                     [this](double print, bool buy) { return kernel_margin_fill_price(print, buy); });
             }
         }
@@ -31069,7 +31060,7 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
                 if (inside_stop_turn && long_full_margin) {
                     if (source_margin_call_enabled_)
                         detail::run_consumer(require_host()).set_position_margin(
-                            require_host(), {opening_margin / 100.0, 4.0}, event, std::nullopt,
+                            require_host(), {opening_margin / 100.0, 4.0}, event,
                             [this](double print, bool buy) { return kernel_margin_fill_price(print, buy); });
                 } else if (priced_opening_waypoint) {
                     (void)schedule_priced_opening_margin(
