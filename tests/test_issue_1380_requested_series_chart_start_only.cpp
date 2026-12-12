@@ -393,14 +393,16 @@ void one_leg_grids() {
         first("one-leg nominal four-hour EMA", nominal, H, &Value::ema, 514, 129.5, 49);
     }
 }
-// The first chart read with a requested close also gives its slot.
-// Neither daily-chart row has seen fifty requested closes at this read.
+// The first requested close of a site seeds its ta.ema with that close: the
+// EMA reads the close itself, at requested slot 0. The value check compares the
+// EMA with the engine's own requested close: it tells a first-value seed from a
+// warm-up (na), and pins no price of its own.
+// A row that reads at a later requested slot passes it as `slot`.
 void seeded(const char* row, const Requests& h, Site id, double slot = 0) {
     for (std::size_t k = 0; k < h.reads.size(); ++k) {
         const Value& v = h.reads[k].sites[id];
         if (is_na(v.close)) continue;
-        // expectation corrected: first visible close -> na, because the fixed EMA needs fifty closes.
-        expect(row, k, v.ema, absent);
+        expect(row, k, v.ema, v.close);
         expect(row, k, v.index, slot);
         return;
     }
@@ -410,7 +412,9 @@ void seeded(const char* row, const Requests& h, Site id, double slot = 0) {
 }
 
 // A daily chart: one candle per trading day from day zero, stamped at its
-// night open, with day n's close 100 + n.
+// night open, with day n's close 100 + n. The chart-start rules were measured
+// on intraday charts only; a daily chart keeps the earlier rules.
+// Not measured on TradingView: a daily chart keeps the behaviour it had before them.
 void daily_chart() {
     const auto daily_chart_feeds = [](bool history) {
         Feeds f = make_feeds(night(0), history);
@@ -420,13 +424,17 @@ void daily_chart() {
         return f;
     };
     // The five-minute feed also holds day -400's prints, before the chart.
-    // The first chart read reaches the sixth four-hour close, still in warmup.
+    // A four-hour request is finer than the chart and takes the auxiliary
+    // route; its ta.ema seeds from its first requested close.
+    // No TradingView side: a daily chart keeps the earlier warm-up; engine-only.
+    // The first chart read lands at requested slot 5 here, as on main's engine.
     Requests finer;
     if (run("daily chart finer request", finer, daily_chart_feeds(true), true, false,
             session, "D"))
         seeded("daily chart four-hour EMA seed", finer, H, 5);
-    // The five-minute feed starts with the chart. The first completed week
-    // supplies one of the fifty closes needed for its EMA.
+    // The five-minute feed starts with the chart. A weekly request is the
+    // chart's daily bars aggregated (the native route); its ta.ema seeds from
+    // its first requested close.
     Requests weekly;
     if (run("daily chart weekly request", weekly, daily_chart_feeds(false), true, false,
             session, "D"))
