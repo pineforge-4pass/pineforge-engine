@@ -471,9 +471,12 @@ struct PlacementSnapshot {
 
 // A call corrects the order it replaces under the same key only when both
 // come from the same function; any other call is a new order in full.
+inline bool corrects_replaced_order(PineOrderFamily prior, PineOrderFamily call) noexcept {
+    return prior == call;
+}
 inline bool corrects_replaced_order(const PlacementSnapshot& prior,
                                     const PlacementSnapshot& row) noexcept {
-    return prior.family == row.family;
+    return corrects_replaced_order(prior.family, row.family);
 }
 
 class PlacementTable;
@@ -2678,7 +2681,6 @@ private:
     bool same_bar_market_tx_scope() const;
     bool fixed_unmargined_market_batch_scope() const;
     void reroute_fixed_entries_before_request(bool invalidate_batch = true);
-    std::size_t accepted_entries_in_cycle(bool is_long, const SourceId& id, double closed) const;
     bool opposite_entry_opening_pending(bool is_long) const;
     bool keeps_sequential_sizing(bool is_long, double position) const noexcept;
     bool contributes_to_position(const PlacementSnapshot&, const OrderBirth&, std::int64_t) const;
@@ -2699,7 +2701,11 @@ private:
                     const PlacementSnapshot& call, native_order::Request&) const;
     void take_live_place(const SourceId& key, const PlacementSnapshot& call,
                          native_order::Request&) const;
+    template<class Take>
+    void each_projected_order(const Take&) const;
     double working_position(double held) const;
+    std::size_t lots_at_call(double closed) const;
+    bool corrects_market_entry(const SourceId& id) const;
     double position_at_call(double held) const {
         return projection_.position(working_position(held));
     }

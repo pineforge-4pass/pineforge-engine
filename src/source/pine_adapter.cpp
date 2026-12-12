@@ -8610,62 +8610,6 @@ void PineExecutionAdapter::flush_coof_tail(
     }
 }
 
-// Count the entries in the projected side's current run. A turn leaves
-// the old slots behind. A working order being replaced needs no extra
-// slot, but its filled lots count even before their notifications arrive.
-std::size_t PineExecutionAdapter::accepted_entries_in_cycle(
-        bool is_long, const SourceId& id, double closed) const {
-    auto& host = require_host();
-    const auto physical = detail::run_position(host);
-    const auto birth = capture_order_birth();
-    const auto& core = detail::run_consumer(host).request_core();
-    const auto visit = [&](const auto& take) {
-        const auto consider = [&](const PlacementSnapshot& row) {
-            if (!row.opening || !source_market_entry(row) || !current_evaluation(row)
-                || row.signal_price_refused || row.affordability_close_only || row.direction_gate
-                || row.birth.cause() != birth.cause() || row.birth.bar() != birth.bar()
-                || row.birth.timestamp() != birth.timestamp()
-                || row.birth.evaluation_ordinal() != birth.evaluation_ordinal()) return;
-            take(row);
-        };
-        for (const auto& handle : live_handles_) {
-            const auto prior = placement_.find(handle.incarnation);
-            if (prior != placement_.end() && core.find_live(handle)) consider(prior->second);
-        }
-        for (const auto& prior : pending_entries_) consider(prior.snapshot);
-        for (const auto& prior : pending_same_bar_commands_) consider(prior.snapshot);
-        for (const auto& prior : pending_coof_requests_) consider(prior.snapshot);
-        for (const auto& prior : delayed_market_orders_) consider(prior.snapshot);
-    };
-    std::uint64_t last_opposite = 0;
-    visit([&](const PlacementSnapshot& row) {
-        if (row.is_long != is_long) last_opposite = std::max(last_opposite, row.command_ordinal);
-    });
-    std::size_t slots = 0;
-    visit([&](const PlacementSnapshot& row) {
-        if (row.command_ordinal > last_opposite && row.is_long == is_long && row.source_id != id)
-            ++slots;
-    });
-    if (last_opposite || physical.signed_units == 0.0 || (physical.signed_units > 0.0) != is_long
-        || closed >= std::abs(physical.signed_units)) return slots;
-
-    // A reduction releases only the lots it consumes in full.
-    const auto records = open_ledger_records();
-    if (closed > 0.0) {
-        const auto remaining = [&](double units) {
-            if (closed < units) ++slots;
-            closed = std::max(0.0, closed - units);
-        };
-        if (records) {
-            for (const auto& record : pyramiding_records_) remaining(record.units);
-        } else {
-            for (const auto& lot : host.native_open_lots(kNaN)) remaining(std::abs(lot.signed_units));
-        }
-        return slots;
-    }
-    return slots + records.value_or(physical.lot_count);
-}
-
 bool PineExecutionAdapter::opposite_entry_opening_pending(bool is_long) const {
     return std::any_of(live_handles_.begin(), live_handles_.end(),
         [&](const native_order::RequestHandle& handle) {
@@ -8815,18 +8759,15 @@ void PineExecutionAdapter::project_replacement(
     projection_ = projection_after_replacement(&prior, previous, row, request);
 }
 
-double PineExecutionAdapter::working_position(double held) const {
+// Visit the market orders and closes of this calculation, which the
+// projected book has already played.
+template<class Take>
+void PineExecutionAdapter::each_projected_order(const Take& take) const {
     const auto* point = detail::callback_point(require_host());
-    if (!point) return held;
+    if (!point) return;
     const auto birth = capture_order_birth();
-    std::vector<std::pair<std::uint64_t, native_order::Transact>> movements;
     const auto counted = [&](const PlacementSnapshot& row) {
         return contributes_to_position(row, birth, point->decision.script_bar_open_ms);
-    };
-    const auto take = [&](const PlacementSnapshot& row, const native_order::Request& request,
-                          const native_order::RemainingUnits* remaining = nullptr) {
-        if (auto move = working_movement(row, request, held, remaining))
-            movements.emplace_back(row.command_ordinal, *move);
     };
     const auto& core = detail::run_consumer(require_host()).request_core();
     for (const auto& handle : live_handles_) {
@@ -8836,12 +8777,25 @@ double PineExecutionAdapter::working_position(double held) const {
             take(row->second, live->request(), std::get_if<native_order::RemainingUnits>(&live->remaining));
     }
     const auto pending = [&](const auto& rows) {
-        for (const auto& row : rows) if (counted(row.snapshot)) take(row.snapshot, row.request);
+        for (const auto& row : rows)
+            if (counted(row.snapshot))
+                take(row.snapshot, row.request, static_cast<const native_order::RemainingUnits*>(nullptr));
     };
     pending(pending_entries_);
     pending(pending_same_bar_commands_);
     pending(pending_coof_requests_);
     pending(delayed_market_orders_);
+}
+
+double PineExecutionAdapter::working_position(double held) const {
+    const auto* point = detail::callback_point(require_host());
+    if (!point) return held;
+    std::vector<std::pair<std::uint64_t, native_order::Transact>> movements;
+    each_projected_order([&](const PlacementSnapshot& row, const native_order::Request& request,
+                             const native_order::RemainingUnits* remaining) {
+        if (auto move = working_movement(row, request, held, remaining))
+            movements.emplace_back(row.command_ordinal, *move);
+    });
     const double held_side = held;
     if (close_batch_bar_ == point->decision.coordinate.interval_index)
         for (const auto& site : close_batch_callsites_)
@@ -8852,6 +8806,67 @@ double PineExecutionAdapter::working_position(double held) const {
     for (const auto& move : movements)
         held = (held + move.second.signed_units) + move.second.roundoff;
     return held;
+}
+
+// Count the lots of the book at this call: the held lots less the units
+// that closes take, then each market entry and order of this calculation in
+// call order. Units close the oldest lots first, the rest opens a lot. So a
+// turn keeps none of the lots it closed, an order that only closes takes no
+// slot, and one that opens takes a slot like an entry.
+std::size_t PineExecutionAdapter::lots_at_call(double closed) const {
+    auto& host = require_host();
+    const auto physical = detail::run_position(host);
+    const double held = physical.signed_units;
+    std::vector<std::pair<std::uint64_t, double>> played;
+    if (closed > 0.0 && held != 0.0)
+        played.emplace_back(0, -std::copysign(std::min(closed, std::abs(held)), held));
+    each_projected_order([&](const PlacementSnapshot& row, const native_order::Request& request,
+                             const native_order::RemainingUnits* remaining) {
+        if (row.family != PineOrderFamily::Entry && row.family != PineOrderFamily::Order) return;
+        // An order sized at its fill opens a lot of units not known yet.
+        const double unknown = std::copysign(std::numeric_limits<double>::infinity(), row.is_long - 0.5);
+        const auto move = working_movement(row, request, held, remaining);
+        played.emplace_back(row.command_ordinal, move ? move->signed_units : unknown);
+    });
+    const auto records = open_ledger_records();
+    if (played.empty()) return records.value_or(physical.lot_count);
+
+    std::vector<double> lots;
+    if (records) {
+        for (const auto& record : pyramiding_records_)
+            lots.push_back(std::copysign(record.units, held));
+    } else {
+        for (const auto& lot : host.native_open_lots(kNaN)) lots.push_back(lot.signed_units);
+    }
+    std::stable_sort(played.begin(), played.end(),
+        [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& order : played) {
+        double units = order.second;
+        auto lot = lots.begin();
+        for (; lot != lots.end() && units != 0.0 && (units > 0.0) != (*lot > 0.0); ++lot) {
+            const double rest = *lot + units;
+            if (std::abs(rest) > internal::kQtyEpsilon && (rest > 0.0) == (*lot > 0.0)) {
+                *lot = rest;
+                units = 0.0;
+                break;
+            }
+            units = std::abs(rest) > internal::kQtyEpsilon ? rest : 0.0;
+        }
+        lots.erase(lots.begin(), lot);
+        if (units != 0.0) lots.push_back(units);
+    }
+    return lots.size();
+}
+
+// A market entry called again in its calculation corrects its order. That
+// order already has its slot.
+bool PineExecutionAdapter::corrects_market_entry(const SourceId& id) const {
+    bool corrects = false;
+    each_projected_order([&](const PlacementSnapshot& row, const native_order::Request&,
+                             const native_order::RemainingUnits*) {
+        corrects |= row.source_id == id && corrects_replaced_order(row.family, PineOrderFamily::Entry);
+    });
+    return corrects;
 }
 
 namespace {
@@ -9261,7 +9276,8 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
     const double closed = std::max(0.0, (close_all_pending_now ? std::abs(current)
         : preceding_close_qty + preceding_live_close_qty) - std::max(0.0, restored));
     const bool projected_on_side = projected != 0.0 && (projected > 0.0) == is_long;
-    if (projected_on_side && accepted_entries_in_cycle(is_long, id, closed) >= entry_cap) {
+    if (projected_on_side && lots_at_call(closed) >= entry_cap
+        && (priced || !corrects_market_entry(id))) {
         if (source_point) observe_intraday_cap_noop(is_long, source_point->decision);
         return withdraw_unfunded_replacement(id);
     }
