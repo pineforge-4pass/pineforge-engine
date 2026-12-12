@@ -27,22 +27,25 @@ struct Row {
     Closer closer = Closer::ProtectiveStop;
 
     int sign() const { return buy ? 1 : -1; }
-    double stop() const { return rounded_budget ? 25'000'000'000.0 : buy ? 30 : 18; }
-    double mark() const { return stop() - sign() * 6; }
+    // Money rounds to one currency unit at this size, so the rounded case needs
+    // a tick that is small against it. 1/128 keeps every price exact.
+    double tick() const { return rounded_budget ? 0.0078125 : 1; }
+    double stop() const { return rounded_budget ? 1'000'000'000.0 : buy ? 30 : 18; }
+    double mark() const { return stop() - sign() * 6 * tick(); }
     const char* close_label() const { return closer == Closer::MarketClose ? "__close__Base" : "Guard"; }
     double close_price() const {
         if (closer == Closer::MarketClose) return mark();
-        if (closer == Closer::LimitExit) return mark() - sign();
-        return stop() + sign() * (action == Action::Held ? 2 : -3);
+        if (closer == Closer::LimitExit) return mark() - sign() * tick();
+        return stop() + sign() * (action == Action::Held ? 2 : -3) * tick();
     }
-    double capital() const { return rounded_budget ? 6 * stop() - 40 : 360; }
+    double capital() const { return rounded_budget ? 6 * stop() - 0.375 : 360; }
     double placing_equity() const {
         return action == Action::Market ? capital() - held * std::abs(close_price() - mark()) : capital();
     }
 
     // Full margin, whole contracts, no fees. A resting buy above the close
-    // normally funds. In the rounded case 149999999960 rounds to 150000000000
-    // for sizing: six at the stop. At the close those six cost 149999999964.
+    // normally funds. In the rounded case 5999999999.625 rounds to 6000000000
+    // for sizing: six at the stop. At the close those six cost 5999999999.71875.
     double own() const {
         if (rounded_budget) return 6;
         if (action == Action::Explicit) return 20;
@@ -68,10 +71,12 @@ std::array<Bar, 7> prices(const Row& r) {
     for (int i = 0; i < 4; ++i) bars[i] = bar(i, m, m, m, m);
     const bool guard_only = r.action == Action::Cancel || r.action == Action::Market;
     const double c = guard_only ? r.close_price() : r.stop();
-    // The rounded buy declines at placement. One tick lower, its six units
-    // fit at the open, so the guard stays live for the rise to the buy stop.
-    const double o = r.rounded_budget && r.action == Action::AfterExit ? m - 1 : m;
-    bars[4] = r.buy ? bar(4, o, c + 1, o - 1, c) : bar(4, o, o + 1, c - 1, c);
+    const double t = r.tick();
+    // The rounded buy declines at placement. Five ticks lower, its six units
+    // cost 5999999999.484375, which rounds down and fits at the open, so the
+    // guard stays live for the rise to the buy stop.
+    const double o = r.rounded_budget && r.action == Action::AfterExit ? m - 5 * t : m;
+    bars[4] = r.buy ? bar(4, o, c + t, o - t, c) : bar(4, o, o + t, c - t, c);
     bars[5] = bar(5, c, c, c, c);
     bars[6] = r.action != Action::Cancel ? bar(6, c, c, c, c)
         : r.buy ? bar(6, c, r.stop() + 1, c, r.stop()) : bar(6, c, c, r.stop() - 1, r.stop());
@@ -111,7 +116,7 @@ public:
         configure_pine_strategy(c);
         set_syminfo_timezone("Etc/UTC");
         set_syminfo_session("24x7");
-        set_syminfo_mintick(1);
+        set_syminfo_mintick(r.tick());
         set_syminfo_pointvalue(1);
         set_syminfo_metadata("qty_step", 1);
         fixture_retain_all_events();
