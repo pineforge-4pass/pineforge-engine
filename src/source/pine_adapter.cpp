@@ -14347,22 +14347,19 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
     // of a share below the whole placed after a queued leg ranks ahead of it,
     // as before. A void call opens no place and a void leg takes none; a call
     // the reservation refuses never comes here; a leg already placed, or one
-    // that replaces another, keeps the place it has; and a leg that waits for
-    // an entry order still to fill is ranked where that fill submits it.
-    // Beside a close this calculation has already called, the exits are sized
-    // as they were and no place is issued either.
+    // that replaces another, keeps the place it has. A standing exit waiting
+    // for its first lot also has a place before the later exit. A close of
+    // the previous lot takes no part of that new lot's reservations.
     const auto rank_queued_explicit_legs = [&] {
         const bool full_exit = dynamic
             && (!std::isfinite(requested_qty_percent)
                 || requested_qty_percent >= 100.0 - internal::kFullPercentEps);
         if (!full_exit || void_issue || from_entry.empty() || only_opening != nullptr
             || materializing_relative_ || reserved_slot != 0
-            || pending_same_bar_close_qty_ > 0.0) {
+            || (!awaits_named_lot && pending_same_bar_close_qty_ > 0.0)) {
             return;
         }
         const auto held = cohorts_by_id_.find_resident(from_entry);
-        if (held == cohorts_by_id_.end()) return;
-        const auto& opened = held->second.opened;
         const auto exit_leg = [](const PlacementSnapshot& row) {
             return row.family == PineOrderFamily::ExitLimit
                 || row.family == PineOrderFamily::ExitStop
@@ -14375,8 +14372,10 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                 && std::isfinite(row.requested_qty) && row.source_sequence == 0
                 && row.projection_predecessor == 0 && row.chain_origin_sequence == 0
                 && row.placement_cycle() == require_host().position_cycle_seq()
-                && std::find(opened.begin(), opened.end(), row.bracket_origin)
-                    != opened.end()) {
+                && (row.reservation_deferred_to_pending_entry
+                    || (held != cohorts_by_id_.end()
+                        && std::find(held->second.opened.begin(), held->second.opened.end(),
+                                     row.bracket_origin) != held->second.opened.end()))) {
                 unranked.push_back(index);
             }
         }
