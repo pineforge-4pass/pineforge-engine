@@ -255,9 +255,6 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.d(value.projection_affordability_signal_price);
     f.d(value.projection_affordability_held_qty);
     f.d(value.sizing.equity); f.d(value.sizing.price);
-    if (value.has_distinct_send_price()) {
-        f.s("send-account-price"); f.d(value.send_account_price);
-    }
     f.d(value.sizing.fx); f.d(value.sizing.mark); f.d(value.sizing.frozen_units);
     f.b(value.sizing.at_fill);
     // Folded only under a cash commission with a percent-of-equity default
@@ -414,6 +411,15 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     if (projection_.adjustment() != 0.0) {
         f.s("order-projection/v1");
         f.d(projection_.adjustment());
+    }
+    if (trade_scratch_run_ && trade_scratch_run_->claims_released_through) {
+        f.s("released-claims/v1");
+        f.u(trade_scratch_run_->claims_released_through);
+    }
+    if (trade_scratch_run_ && !trade_scratch_run_->reserved_orders.empty()) {
+        f.s("reserved-orders/v1");
+        f.u(trade_scratch_run_->reserved_orders.size());
+        for (const auto& id : trade_scratch_run_->reserved_orders) f.s(id);
     }
     f.i(last_broker_open_ms_); f.u(source_command_sequence_); f.b(host_ != nullptr);
     if (config_.calc_on_every_history_tick) {
@@ -996,10 +1002,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     if (cancelled_close_exit_bar_ >= 0) {
         f.s("pineforge-cancelled-close-exit-bar/v1");
         f.i(cancelled_close_exit_bar_);
-    }
-    if (non_pooc_close_cancel_pending_) {
-        f.s("pineforge-non-pooc-close-cancel-pending/v1");
-        f.b(non_pooc_close_cancel_pending_);
     }
 }
 

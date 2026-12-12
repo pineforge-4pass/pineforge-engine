@@ -55,9 +55,8 @@ constexpr std::uint64_t closing_loss_flag = 4;   // closing_loss_reentry
 constexpr std::uint64_t requested_percent_flag = 8;
 constexpr std::uint64_t request_amount_flag = 16;
 constexpr std::uint64_t destination_flag = 32;
-constexpr std::uint64_t send_price_flag = 64;    // send price differs from the converted sizing mark
 constexpr std::uint64_t placement_flags = coplaced_stop_flag | closing_loss_flag
-    | requested_percent_flag | send_price_flag;
+    | requested_percent_flag;
 constexpr std::uint64_t later_flags = placement_flags | request_amount_flag | destination_flag;
 enum : std::uint64_t {
     sequence_kind = 2, placement_kind = 3, request_kind = 4, pending_kind = 5
@@ -108,7 +107,6 @@ template<class Archive, class T> void payload_fields(Archive&, T&);
 class PayloadOutput {
 public:
     static constexpr bool reading = false;
-    bool has_send_price = false;
     bool has_request_amount = false;
     bool has_closing_loss_field = false;
     bool has_requested_percent = false;
@@ -164,7 +162,6 @@ private:
 class PayloadInput {
 public:
     static constexpr bool reading = true;
-    bool has_send_price = false;
     bool has_request_amount = false;
     bool has_closing_loss_field = false;
     bool has_requested_percent = false;
@@ -505,8 +502,6 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
           v.signal_close_mc_remaining_qty, v.pooc_global_full_exit_dynamic_qty,
           v.pooc_global_full_exit_tracks_bound_adds, v.pooc_global_full_exit_bound_add,
           v.cancellation);
-        if (a.has_send_price) a(v.send_account_price);
-        else if constexpr (Archive::reading) v.send_account_price = v.sizing.mark * v.sizing.fx;
     } else if constexpr (std::is_same_v<V, PineExitLevels>) {
         a(v.limit, v.stop, v.trail_points, v.trail_offset, v.trail_price,
           v.profit_ticks, v.loss_ticks);
@@ -719,10 +714,7 @@ bool has_requested_percent(const PlacementSnapshot& v) noexcept {
 }
 // One bit per optional field the value carries; zero for every other value.
 template<class T> std::uint64_t optional_field_flags(const T& v) noexcept {
-    std::uint64_t price = 0;
-    if constexpr (std::is_same_v<T, PlacementSnapshot>)
-        price = v.has_distinct_send_price() ? send_price_flag : 0;
-    return price | (has_history_placement(v) ? history_flag : 0)
+    return (has_history_placement(v) ? history_flag : 0)
         | (has_coplaced_stop(v) ? coplaced_stop_flag : 0)
         | (has_closing_loss_reentry(v) ? closing_loss_flag : 0)
         | (has_requested_percent(v) ? requested_percent_flag : 0);
@@ -759,7 +751,6 @@ private:
             output.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
             output.has_closing_loss_field = (flags & closing_loss_flag) != 0;
             output.has_requested_percent = (flags & requested_percent_flag) != 0;
-            output.has_send_price = (flags & send_price_flag) != 0;
             output.has_request_amount = (flags & request_amount_flag) != 0;
             output.has_destination = (flags & destination_flag) != 0;
             // Schema 4 and 5 records keep their earlier bytes; only a later
@@ -806,7 +797,6 @@ template<class... T> void read_payload(const CommandScratchStore& store, Scratch
     input.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
     input.has_closing_loss_field = (flags & closing_loss_flag) != 0;
     input.has_requested_percent = (flags & requested_percent_flag) != 0;
-    input.has_send_price = (flags & send_price_flag) != 0;
     input.has_request_amount = (flags & request_amount_flag) != 0;
     input.has_destination = (flags & destination_flag) != 0;
     input(values...);

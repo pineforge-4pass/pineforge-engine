@@ -134,8 +134,8 @@ inline TickQuote nearest_tick(double value, double tick, double signed_slippage)
     return {ticks * tick, (ticks + signed_slippage) * tick};
 }
 
-// Units include the contract value and currency conversion. Divide out
-// the margin rate before rounding the amount available to buy them.
+// The rate includes contract value, currency conversion and margin.
+// Round the available money in price units before dividing by quantity.
 inline double price_budget(double equity, double units, double rate = 1.0) noexcept {
     return money_round(money_round(equity / rate) / units);
 }

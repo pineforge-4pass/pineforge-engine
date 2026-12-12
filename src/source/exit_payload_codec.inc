@@ -297,7 +297,6 @@ PAYLOAD_MEMBERS(PlacementSnapshot,
     M(projection_explicit_signal_close) M(projection_affordability_equity)
     M(projection_affordability_signal_price) M(projection_affordability_held_qty)
     M(sizing) M(exit_levels) M(trail_activation_level) M(retained_trail_best)
-    if (v.has_distinct_send_price()) { M(send_account_price) }
     M(market_admission) M(birth) M(birth_reach) M(leg_activation) M(exit_activation) M(legs)
     M(restored_after_margin) M(reservation_expansion) M(reservation_growth_source)
     M(reservation_growth_owner_incarnation) M(stop_limit_activated) M(coof_cascade_seg_i)

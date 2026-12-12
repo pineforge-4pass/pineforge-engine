@@ -191,10 +191,8 @@ struct PineSizingSnapshot {
     double mark = std::numeric_limits<double>::quiet_NaN();
     double frozen_units = std::numeric_limits<double>::quiet_NaN();
     bool at_fill = false;
-    // strategy.equity at `mark`: every open entry fee charged, the cash ones
-    // included, which `equity` restores for the money gates. Recorded at
-    // every mark; a percent-of-equity default quantity converts it under a
-    // cash commission (default_sizing_reserves_cash_fee), one set later too.
+    // Marked equity includes all paid fees. Opening orders use this
+    // balance at the calling close for both the budget and the size.
     double strategy_equity = std::numeric_limits<double>::quiet_NaN();
     // Captured with the signal, before any deferred submission. Zero is
     // the ordinary chart-close schedule.
@@ -329,25 +327,31 @@ struct PlacementSnapshot {
     std::uint64_t close_callsite_token = 0;
     std::uint32_t close_batch_calls = 0;
     SourceId close_first_id{};
-    // The two stored legs hold exposure per price point before margin.
-    // Keep the rate separate so the account budget can be rounded first.
+    // The two placement slots hold the opening units by side. Keep all
+    // three rate factors separate from quantity until the price check.
     double send_close = 0.0;
     double short_margin_per_price_unit = 0.0;
-    // NaN means this row never captured the sending bar; zero is a real budget.
+    // Equity available to this opening at the sending close, net of the
+    // lots already held on its side. Zero is a real budget.
     double send_close_equity = std::numeric_limits<double>::quiet_NaN();
     bool close_retire_ledger_whole = false;
     double long_margin_per_price_unit = 0.0;
-    void capture_fill_margin(double opening, double point_value, double rate_pct) noexcept {
-        short_margin_per_price_unit = std::max(0.0, -opening) * point_value * sizing.fx;
-        long_margin_per_price_unit = std::max(0.0, opening) * point_value * sizing.fx;
+    void capture_fill_margin(double opening, double point_value, double rate_pct,
+                             double available) noexcept {
+        short_margin_per_price_unit = std::max(0.0, -opening);
+        long_margin_per_price_unit = std::max(0.0, opening);
+        paired_flat_market_signal_pointvalue = point_value;
+        paired_flat_market_signal_fx = sizing.fx;
         paired_flat_market_signal_margin_pct = rate_pct;
+        send_close_equity = available;
     }
     double price_exposure() const noexcept {
         return long_margin_per_price_unit + short_margin_per_price_unit;
     }
-    bool price_fits(double equity, double price) const noexcept {
-        return order_action::price_fits(equity, price_exposure(),
-                                        paired_flat_market_signal_margin_pct / 100.0, price);
+    bool price_fits(double price) const noexcept {
+        const double rate = paired_flat_market_signal_pointvalue * paired_flat_market_signal_fx
+            * (paired_flat_market_signal_margin_pct / 100.0);
+        return order_action::price_fits(fill_budget(), price_exposure(), rate, price);
     }
     std::int64_t placement_script_open_ms = 0;
     std::int64_t placement_sub_open_ms = 0;
@@ -414,16 +418,8 @@ struct PlacementSnapshot {
     double projection_affordability_signal_price = std::numeric_limits<double>::quiet_NaN();
     double projection_affordability_held_qty = std::numeric_limits<double>::quiet_NaN();
     PineSizingSnapshot sizing{};
-    // The would-be fill at the sending close, converted at that bar's FX.
-    double send_account_price = std::numeric_limits<double>::quiet_NaN();
     double fill_budget() const noexcept {
         return std::isnan(send_close_equity) ? sizing.equity : send_close_equity;
-    }
-    double sending_price() const noexcept {
-        return std::isnan(send_account_price) ? sizing.mark * sizing.fx : send_account_price;
-    }
-    bool has_distinct_send_price() const noexcept {
-        return !std::isnan(send_account_price) && send_account_price != sizing.mark * sizing.fx;
     }
     PineExitLevels exit_levels{};
     // Resolved absolute trail activation used by the source fill policy when
@@ -1978,12 +1974,7 @@ public:
     }
     PineCancellationReceipt* fixture_mutable_cancellation(int index) noexcept;
     void fixture_remove_entry_without_named_cancel(const SourceId&);
-    void begin_source_evaluation() noexcept {
-        projection_ = {};
-        named_entry_cancel_tokens_.clear();
-        pending_same_bar_close_qty_ = 0.0;
-        source_batch_mutated_ = false;
-    }
+    void begin_source_evaluation() noexcept;
     const std::vector<HistoryTickCoverage>& history_tick_coverage() const noexcept {
         return history_coverage_;
     }
@@ -2555,6 +2546,7 @@ private:
                                                   const NativeDecisionContext&,
                                                   bool margin_scheduled);
     bool intraday_loss_breached(double mark_price) const;
+    std::size_t waiting_order_count() const noexcept;
     void cancel_all_except(std::uint64_t keep_incarnation);
     void close_intraday_loss_reentry();
     bool submit_intraday_loss_close(double mark_price, const NativeDecisionContext&,
@@ -2620,7 +2612,9 @@ private:
     void cancel_exit_orders_for_full_close(const SourceId& from_entry,
                                            bool preserve_resting_relative);
     void cancel_exit_orders_for_full_close(const detail::ScratchByteSource& from_entry,
-                                           bool preserve_resting_relative);
+                                           bool preserve_resting_relative,
+                                           detail::CommandScratchRun* calculation = nullptr);
+    void reserve_close_orders(const SourceId& id);
     void retire_in_position_exits_at_flat(bool preserve_pending_parents,
                                           bool dormant_rows_only,
                                           const PlacementSnapshot* paired_close);
@@ -2683,6 +2677,9 @@ private:
     void reroute_fixed_entries_before_request(bool invalidate_batch = true);
     bool opposite_entry_opening_pending(bool is_long) const;
     bool keeps_sequential_sizing(bool is_long, double position) const noexcept;
+    void reset_projection() noexcept;
+    bool claim_active(std::uint64_t command_ordinal) const noexcept;
+    bool claim_active(const PlacementSnapshot&) const;
     bool contributes_to_position(const PlacementSnapshot&, const OrderBirth&, std::int64_t) const;
     std::optional<native_order::Transact> working_movement(
         const PlacementSnapshot&, const native_order::Request&, double held,
@@ -2719,7 +2716,6 @@ private:
     // source.  The source's money band and affordability gates consume the
     // number before any request exists.
     double default_sizing_units(const PineSizingSnapshot&) const;
-    double resting_limit_sizing_units(const PineSizingSnapshot&) const;
     // The three pieces of the default quantity the source keeps as its own
     // policy: the money the percentage is taken of (with its equity mark and
     // its ten-significant-digit rounding), whether a percentage fee is
@@ -2735,13 +2731,8 @@ private:
     // A typed quantity (qty_type cash / percent_of_equity) names money, not
     // units: `money` converted at `price` by the core (native_sized_units:
     // CashValue, the percentage fee reserve) and floored onto the quantity
-    // grid. typed_entry_units picks the money a typed entry's fill books --
-    // the cash itself, or a percentage of the source's sizing equity at
-    // `price` (of the hypothetical Flatten's realized balance for a typed
-    // reversal); std::nullopt where that projection has no Pine host.
+    // grid at placement. Later fills read the resulting units.
     double typed_quantity_units(double money, bool percent, double price, double fx) const;
-    std::optional<double> typed_entry_units(const PlacementSnapshot&, double price, double fx,
-                                            native_order::RequestHandle target) const;
     // The core intent a default-quantity declaration spells -- the source
     // money as a CashValue basis, the core's fee reserve, the raw quotient --
     // and the sided intent a re-lowerable opening carries.  std::nullopt keeps
@@ -2873,7 +2864,7 @@ private:
         const detail::ExitScratchRows<native_order::RequestHandle>& legs, bool retire_ended = false);
     void record_market_review(admission::Checkpoint, int,
                               const std::vector<native_order::RequestHandle>&);
-    void refresh_pending_sizing_after_margin(
+    void preserve_close_claims_after_margin(
         const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&);
     void copy_margin_receipt(PlacementSnapshot&) const;
     void apply_reversal_gap_bracket_policy(
@@ -2935,7 +2926,7 @@ private:
     void place_entry(const SourceId& id, bool is_long, double limit_price, double stop_price,
                      double qty, const std::string& comment, const std::string& oca_name,
                      int oca_type, int qty_type);
-    order_action::SubmitFunds capture_order_funds(PlacementSnapshot&) const;
+    order_action::SubmitFunds capture_order_funds(PlacementSnapshot&, const char* stop_field) const;
     bool admit_submit_transaction(PlacementSnapshot&, native_order::Request&,
                                   const order_action::SubmitFunds&, double projected,
                                   double live, native_order::Transact amount);
@@ -2948,7 +2939,7 @@ private:
     // @source-state begin
     NativeStrategyHost* host_ = nullptr;
     mutable std::shared_ptr<detail::ExitScratchContext> exit_scratch_;
-    // trade_scratch_run_ owns the holder for pending exit-leg comments; its type is retained only for layout.
+    // Command data shared with live and deferred placements.
     mutable std::shared_ptr<detail::CommandScratchRun> trade_scratch_run_;
     // The opening print and its dependent fills use the old dependency scratch slot.
     std::shared_ptr<OpeningPrint> dependency_scratch_run_;
@@ -3115,7 +3106,7 @@ private:
     // own price. It sits in the padding before the
     // next 8-byte member, so the class layout does not move.
     bool coof_fill_forced_ = false;
-    bool non_pooc_close_cancel_pending_ = false;
+    std::uint8_t : 8; // Retired cancellation carry.
     OpenBracketFill coof_open_bracket_fill_ = OpenBracketFill::Other;
     std::uint8_t coof_market_fill_depth_ = 0;
     std::uint64_t coof_market_entry_recalc_incarnation_ = 0;
@@ -3621,8 +3612,7 @@ private:
     void finish_retirement_phases();
     bool open_lots_include_raw_order() const;
     bool closed_lot_exit_cancelled_this_bar(std::int64_t script_bar, int bar_index,
-                                            double held,
-                                            const SourceId* cancelled_id = nullptr) const;
+                                            double held) const;
     bool another_child_fills_on_leg(const PlacementSnapshot&, const native_order::ExecutionAppliedEvent&,
                                     const NativeDecisionContext&, bool closing_long) const;
 #ifndef NDEBUG
