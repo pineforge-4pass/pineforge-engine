@@ -770,14 +770,16 @@ void run_gate_control(GateControl control) {
     // also shows that a close is sized at its call and that buys fill
     // before sells, as at an open.
     // Without a short unit to close, or with a rule that closes by id, no
-    // order opens a lot. For the repeated id, true -> false, TradingView
-    // shows that too.
+    // order opens a lot.
+    // The repeated Long buys one unit and covers the held short, so the
+    // close buys from flat. Expectation corrected: false -> true. Recorded
+    // on TradingView in December 2026 with the same five calls: the close
+    // of Short opens a lot of its own, and the Short entry closes it.
     const bool artifact_expected =
         control != GateControl::AnyCloseRule
         && control != GateControl::CalcOnFills
         && control != GateControl::ExtraObject
-        && control != GateControl::PricedEntry
-        && control != GateControl::SameIdReplacement;
+        && control != GateControl::PricedEntry;
     if (probe.queued_count() != expected_queued
         || probe.has_materialized_close_lot() != artifact_expected) {
         std::fprintf(stderr,

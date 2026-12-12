@@ -59,8 +59,7 @@ no::RequestHandle waiting_parent(const source::PineExecutionAdapter& adapter, co
     return parent;
 }
 
-// The native flatten is first in the next open's queue. The Pine close
-// loses its position there, after the placing bar has finished its flush.
+// The host's flatten is first in the next open's queue.
 class PublishedBook final : public source::PineStrategyHost {
 public:
     explicit PublishedBook(bool suppress) {
@@ -88,7 +87,7 @@ public:
             strategy_entry("next", true);
             parent = waiting_parent(adapter_, "next");
         }
-        if (i == hours - 1) body_read = pending(pending_intent_view(), "next");
+        if (i == hours - 1) body_read = pending_intent_view().size();
     }
     int bodies = 0, body_read = -1;
     no::RequestHandle parent{}, flatten{};
@@ -99,41 +98,52 @@ bool publication(bool suppress, const char* name) {
     PublishedBook host(suppress);
     host.run(feed.data(), static_cast<int>(feed.size()), "10", "60", true);
     int close_ends = 0, close_fills = 0, flatten_fills = 0, child_fills = 0;
-    std::uint64_t flatten_ordinal = 0, end_ordinal = 0;
+    std::uint64_t flatten_ordinal = 0, close_ordinal = 0, entry_ordinal = 0;
     bool accepted = false;
     for (const auto& row : host.native_events(0)) {
         if (!row.command) continue;
         if (const auto* e = std::get_if<no::AcceptedEvent>(&*row.command))
             accepted |= e->handle() == host.parent && e->request().label == "__close__seed";
         if (const auto* e = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
-            close_fills += e->handle() == host.parent;
-            child_fills += e->request().label == "next";
+            if (e->handle() == host.parent) {
+                ++close_fills;
+                if (e->closed_units == 0 && e->opened_units == 1
+                    && e->interval_index() == hours - 1 && e->resolved_price == 104)
+                    close_ordinal = e->ordinal;
+            }
+            if (e->request().label == "next") {
+                ++child_fills;
+                if (e->closed_units == 0 && e->opened_units == 1
+                    && e->interval_index() == hours - 1 && e->resolved_price == 104)
+                    entry_ordinal = e->ordinal;
+            }
             if (e->handle() == host.flatten && e->closed_units == 1
                 && e->interval_index() == hours - 1 && e->resolved_price == 104) {
                 ++flatten_fills;
                 flatten_ordinal = e->ordinal;
             }
         }
-        if (const auto* e = std::get_if<no::NoEffectEvent>(&*row.command); e && e->handle() == host.parent) {
-            ++close_ends;
-            end_ordinal = e->ordinal;
-        }
-        if (const auto* e = std::get_if<no::CancelledEvent>(&*row.command); e && e->handle() == host.parent) {
-            ++close_ends;
-            end_ordinal = e->ordinal;
-        }
+        if (const auto* e = std::get_if<no::NoEffectEvent>(&*row.command))
+            close_ends += e->handle() == host.parent;
+        if (const auto* e = std::get_if<no::CancelledEvent>(&*row.command))
+            close_ends += e->handle() == host.parent;
     }
-    if (host.last_run_status() != 0 || !host.last_error().empty() || !accepted || close_ends != 1
-        || close_fills || flatten_fills != 1 || end_ordinal <= flatten_ordinal || host.bodies != hours - int(suppress)) {
-        std::cerr << "NOT COMPARED " << name << ": bodies=" << host.bodies << " close ends=" << close_ends
-                  << " close fills=" << close_fills << " flatten fills=" << flatten_fills
-                  << " error=" << host.last_error() << '\n';
+    if (host.last_run_status() != 0 || !host.last_error().empty() || !accepted
+        || flatten_fills != 1 || host.bodies != hours - int(suppress)) {
+        std::cerr << "NOT COMPARED " << name << ": bodies=" << host.bodies << '/' << hours - int(suppress)
+                  << " accepted=" << accepted << "/1 flatten fills=" << flatten_fills
+                  << "/1 status=" << host.last_run_status() << "/0 error=" << host.last_error() << '\n';
         return false;
     }
-    const int read = suppress ? pending(host.pending_intent_view(), "next") : host.body_read;
-    if (read != 0 || child_fills != 0) {
-        std::cerr << "FAIL " << name << ": expected pending=0 fills=0, got pending=" << read
-                  << " fills=" << child_fills << '\n';
+    // Derived, not measured: the close and entry each buy one after the host flattens.
+    // expectation corrected: 0 -> 1 fill each, because the close keeps its units.
+    const int read = suppress ? host.pending_intent_view().size() : host.body_read;
+    if (close_ends || close_fills != 1 || child_fills != 1 || read != 0
+        || close_ordinal <= flatten_ordinal || entry_ordinal <= close_ordinal) {
+        std::cerr << "FAIL " << name << ": pending=" << read << "/0 close ends=" << close_ends
+                  << "/0 close fills=" << close_fills << "/1 entry fills=" << child_fills
+                  << "/1 expected flatten then two buys of one at 104, ordinals="
+                  << flatten_ordinal << ',' << close_ordinal << ',' << entry_ordinal << '\n';
         return false;
     }
     std::cout << "PASS " << name << '\n';
@@ -216,8 +226,7 @@ public:
             }
             if ((end == End::Flat || end == End::CurrentFill) && parent.incarnation) {
                 const auto outcome = execute_current({parent});
-                newborn = end == End::Flat ? std::holds_alternative<no::NoEffectEvent>(outcome)
-                                           : std::holds_alternative<no::ExecutionAppliedEvent>(outcome);
+                newborn = std::holds_alternative<no::ExecutionAppliedEvent>(outcome);
             }
         }
         adapter.flush_pending_entries();
@@ -237,13 +246,11 @@ public:
         if (i == 2) {
             if (physical_position().signed_units != -1) throw std::runtime_error("missing seed short");
             const double na = std::numeric_limits<double>::quiet_NaN();
-            // The explicit quantity lets a script reissue its close at the
-            // same call site without the repeated default-close suppression.
             const double qty = change == Change::Script ? 1.0 : na;
-            adapter.close("seed", "", qty, na, false, 17);
+            adapter.close("seed", change == Change::Script ? "first" : "", qty, na, false, 17);
             adapter.entry("next", true);
             if (change == Change::Script) {
-                parent = working_handle(*this, "__close__seed");
+                parent = working_handle(*this, "__close__seed", "first");
                 adapter.close("seed", "resized", qty, na, false, 17);
                 successor = working_handle(*this, "__close__seed", "resized");
             } else {
@@ -262,10 +269,10 @@ public:
                 successor = *result.successor;
                 if (change == Change::CancelSuccessor && cancel(successor).status != no::CancelStatus::Cancelled)
                     throw std::runtime_error("successor cancellation was not accepted");
+                if (!successor.incarnation || (successor == parent) != (change == Change::KeepHandle))
+                    throw std::runtime_error("unexpected replacement identity");
+                if (change == Change::AfterFlush || change == Change::CancelSuccessor) return;
             }
-            if (!successor.incarnation || (successor == parent) != (change == Change::KeepHandle))
-                throw std::runtime_error("unexpected replacement identity");
-            if (change == Change::AfterFlush || change == Change::CancelSuccessor) return;
         }
         if (i == 3) {
             read_after = pending(adapter.pending_intent_view(), "next");
@@ -278,6 +285,63 @@ public:
     no::RequestHandle successor{};
     int read_at_flush = -1, read_after = -1, close_after = -1;
 };
+
+bool script_replacement() {
+    const auto feed = prices();
+    ReplacedClose host(Change::Script);
+    host.run(feed.data(), static_cast<int>(feed.size()), "10", "60", true);
+    if (!host.last_error().empty() || host.native_state().kind != NativeLifecycleKind::Completed
+        || !host.clock_ok || host.callbacks != hours || host.sub_bars != hours * per_hour
+        || !host.parent.incarnation) {
+        std::cerr << "NOT COMPARED script replacement: completed="
+                  << (host.native_state().kind == NativeLifecycleKind::Completed)
+                  << "/1 callbacks=" << host.callbacks << '/' << hours
+                  << " sub-bars=" << host.sub_bars << '/' << hours * per_hour << " clock=" << host.clock_ok
+                  << "/1 first close=" << host.parent.incarnation << " expected live, error=" << host.last_error() << '\n';
+        return false;
+    }
+    int accepted = 0, replacements = 0, cancellations = 0, closes = 0, entries = 0;
+    std::uint64_t close_ordinal = 0, entry_ordinal = 0;
+    for (const auto& row : host.native_events(0)) {
+        if (!row.command) continue;
+        if (const auto* e = std::get_if<no::AcceptedEvent>(&*row.command))
+            accepted += e->request().label == "__close__seed";
+        if (const auto* e = std::get_if<no::ReplacedEvent>(&*row.command))
+            replacements += e->predecessor() == host.parent;
+        if (const auto* e = std::get_if<no::CancelledEvent>(&*row.command))
+            cancellations += e->request().label == "__close__seed";
+        if (const auto* e = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
+            const bool at_open = e->interval_index() == 3 && e->resolved_price == 103;
+            if (e->request().label == "__close__seed") {
+                ++closes;
+                if (at_open && e->handle() == host.parent && e->request().comment == "first"
+                    && e->closed_units == 1 && e->opened_units == 0) close_ordinal = e->ordinal;
+            }
+            if (e->request().label == "next") {
+                ++entries;
+                if (at_open && e->closed_units == 0 && e->opened_units == 1) entry_ordinal = e->ordinal;
+            }
+        }
+    }
+    // Derived, not measured: the first close and the entry leave a long in the book.
+    // expectation corrected: 1 -> 0 replacements, because no short remains at the second call.
+    const int at_finish = pending(host.adapter.pending_intent_view(), "next");
+    if (host.successor.incarnation || accepted != 1 || replacements || cancellations
+        || closes != 1 || entries != 1 || !close_ordinal || entry_ordinal <= close_ordinal
+        || host.read_at_flush != 1 || host.read_after != 0 || host.close_after != 0
+        || at_finish || host.physical_position().signed_units != 1) {
+        std::cerr << "FAIL script replacement: accepted=" << accepted << "/1 replacements=" << replacements
+                  << "/0 successor=" << host.successor.incarnation << "/0 cancellations=" << cancellations
+                  << "/0 close fills=" << closes << "/1 entry fills="
+                  << entries << "/1 expected first close then entry at 103, ordinals=" << close_ordinal
+                  << ',' << entry_ordinal << " pending at flush=" << host.read_at_flush << "/1 at read="
+                  << host.read_after << "/0 closes=" << host.close_after << "/0 at finish=" << at_finish << "/0 position="
+                  << host.physical_position().signed_units << "/1\n";
+        return false;
+    }
+    std::cout << "PASS script replacement\n";
+    return true;
+}
 
 bool replacement(Change change, const char* name) {
     const auto feed = prices();
@@ -300,8 +364,7 @@ bool replacement(Change change, const char* name) {
             }
         }
     }
-    const bool script = change == Change::Script, kept = change == Change::KeepHandle,
-               cancelled = change == Change::CancelSuccessor;
+    const bool kept = change == Change::KeepHandle, cancelled = change == Change::CancelSuccessor;
     if (!host.last_error().empty() || host.native_state().kind != NativeLifecycleKind::Completed
         || !host.clock_ok || host.callbacks != hours || host.sub_bars != hours * per_hour
         || replacements != 1 || successor_cancels != int(cancelled)) {
@@ -309,9 +372,7 @@ bool replacement(Change change, const char* name) {
                   << successor_fills << " cancellations=" << successor_cancels << " error=" << host.last_error() << '\n';
         return false;
     }
-    // Derived, not measured: the entry is an order of its own. In the script row the second close call
-    // is the younger order, so the entry closes the short first and the close finds nothing left.
-    const int expected_closes = int(!script && !cancelled), expected_entries = int(script || kept);
+    const int expected_closes = int(!cancelled), expected_entries = int(kept);
     const bool read_at_flush = change != Change::AfterFlush && !cancelled;
     if ((read_at_flush && host.read_at_flush != expected_entries) || host.read_after != 0 || host.close_after != 0
         || pending(host.adapter.pending_intent_view(), "next") != 0 || children != expected_entries
@@ -340,15 +401,13 @@ public:
         if (i == 2) {
             if (physical_position().signed_units != -1) throw std::runtime_error("missing seed short");
             const double na = std::numeric_limits<double>::quiet_NaN();
-            // The close and both entries are orders of their own.
             adapter.close("seed", "first", 1, na, false, 1);
             adapter.entry("withdraw", true);
             parent = working_handle(*this, "__close__seed", "first");
-            // Derived from the rule; no TradingView recording.
-            // expectation corrected: 2 -> 1 working closes, because the first uses the only short.
             adapter.close("seed", "second", 1, na, false, 2);
             closes = pending(adapter.pending_intent_view(), "__close__seed");
             adapter.entry("keep", true);
+            kept_at_call = pending(adapter.pending_intent_view(), "keep");
             if (cancel(parent).status != no::CancelStatus::Cancelled)
                 throw std::runtime_error("first close was not cancelled");
             adapter.observe_terminal_receipts();
@@ -357,7 +416,7 @@ public:
         }
         adapter.flush_pending_entries();
     }
-    int closes = -1, left = -1, visible_kept = -1;
+    int closes = -1, left = -1, kept_at_call = -1, visible_kept = -1;
 };
 
 bool two_closes() {
@@ -382,19 +441,25 @@ bool two_closes() {
     }
     if (!host.last_error().empty() || host.native_state().kind != NativeLifecycleKind::Completed
         || !host.clock_ok || host.callbacks != hours || host.sub_bars != hours * per_hour
-        || !cancelled)
-        throw std::runtime_error("expected cancellation of the first close");
-    // Derived, not measured: a cancel through the engine's own interface; no script reaches it.
-    // expectation corrected: 1 -> 0 close fills, because the only close was cancelled. Both entries stay:
-    // the first takes the short, the second opens one long.
-    if (host.closes != 1 || accepted != 1 || fills || host.left != 1 || host.visible_kept != 1
-        || withdrawn != 1 || kept != 1
-        || host.physical_position().signed_units != 1 || pending(host.adapter.pending_intent_view(), "keep")
+        || !cancelled) {
+        std::cerr << "NOT COMPARED two waiting entries: first close cancelled=" << bool(cancelled)
+                  << "/1 completed=" << (host.native_state().kind == NativeLifecycleKind::Completed)
+                  << "/1 clock=" << host.clock_ok << "/1 callbacks=" << host.callbacks << '/' << hours
+                  << " sub-bars=" << host.sub_bars << '/' << hours * per_hour << " error=" << host.last_error() << '\n';
+        return false;
+    }
+    // Derived, not measured: the first close spends the short and withdraw takes the only slot.
+    // expectation corrected: 1 -> 0 for keep and the final position, because the cap
+    // refuses keep before the host cancels the close. Only withdraw buys the short.
+    if (host.closes != 1 || accepted != 1 || fills || host.left != 1 || host.kept_at_call || host.visible_kept
+        || withdrawn != 1 || kept != 0
+        || host.physical_position().signed_units != 0 || pending(host.adapter.pending_intent_view(), "keep")
         || pending(host.adapter.pending_intent_view(), "withdraw")) {
         std::cerr << "FAIL two waiting entries: closes pending=" << host.closes << "/1 accepted="
                   << accepted << "/1 filled=" << fills << "/0; entries pending=" << host.left
-                  << "/1," << host.visible_kept << "/1 filled=" << withdrawn << "/1," << kept
-                  << "/1 position=" << host.physical_position().signed_units << "/1\n";
+                  << "/1," << host.visible_kept << "/0 keep at call=" << host.kept_at_call
+                  << "/0 filled=" << withdrawn << "/1," << kept
+                  << "/0 position=" << host.physical_position().signed_units << "/0\n";
         return false;
     }
     std::cout << "PASS two waiting entries\n";
@@ -473,7 +538,7 @@ bool check(End end, const char* name) {
     const auto feed = prices();
     Host host(end);
     host.run(feed.data(), static_cast<int>(feed.size()), "10", "60", true);
-    bool accepted = false, terminal = false, flattened = false;
+    bool accepted = false, terminal = false, flattened = false, bought_flat = false, no_effect = false;
     int parent_fills = 0, entries = 0, entry_fills = 0;
     for (const auto& row : host.native_events(0)) {
         if (!row.command) continue;
@@ -481,7 +546,10 @@ bool check(End end, const char* name) {
         if (const auto* a = std::get_if<no::AcceptedEvent>(&e))
             accepted |= a->handle() == host.parent && a->request().label == "__close__seed";
         if (const auto* a = std::get_if<no::ExecutionAppliedEvent>(&e)) {
-            if (a->handle() == host.parent) ++parent_fills;
+            if (a->handle() == host.parent) {
+                ++parent_fills;
+                bought_flat = flattened && a->closed_units == 0 && a->opened_units == 1;
+            }
             if (a->request().label == "next") {
                 ++entry_fills;
                 if (a->opened_units == 1) ++entries;
@@ -495,18 +563,31 @@ bool check(End end, const char* name) {
             terminal |= end == End::Risk && host.loss_refused && a->handle() == host.parent
                 && a->reason == no::MatchRejectReason::HostPrecommit;
         if (const auto* a = std::get_if<no::NoEffectEvent>(&e))
-            terminal |= end == End::Flat && flattened && a->handle() == host.parent
-                && std::holds_alternative<no::UnboundBookClose>(a->authority);
+            no_effect |= a->handle() == host.parent;
     }
-    const bool fills = end == End::Fill || end == End::CurrentFill;
+    const bool fills = end == End::Fill || end == End::CurrentFill || end == End::Flat;
     if (!host.last_error().empty() || host.native_state().kind != NativeLifecycleKind::Completed
         || !host.clock_ok || host.callbacks != hours || host.sub_bars != hours * per_hour
         || !host.seed || host.held != 1 || !host.visible || !host.parent.incarnation || !accepted
-        || ((end == End::CurrentFill || end == End::Flat) && !host.newborn)
-        || (fills ? parent_fills != 1 : (!terminal || parent_fills != 0))) {
-        std::cerr << "NOT COMPARED " << name << ": seed=" << host.seed << " held=" << host.held
-                  << " visible=" << host.visible << " parent=" << host.parent.incarnation << " terminal=" << terminal
-                  << " fills=" << parent_fills << " error=" << host.last_error() << '\n';
+        || (end == End::Flat && !flattened) || (!fills && !terminal)) {
+        std::cerr << "NOT COMPARED " << name << ": completed="
+                  << (host.native_state().kind == NativeLifecycleKind::Completed)
+                  << "/1 clock=" << host.clock_ok << "/1 callbacks=" << host.callbacks << '/' << hours
+                  << " sub-bars=" << host.sub_bars << '/' << hours * per_hour
+                  << " seed=" << host.seed << "/1 held=" << host.held << "/1 visible=" << host.visible
+                  << "/1 parent=" << host.parent.incarnation << " expected live, accepted=" << accepted
+                  << "/1 flattened=" << flattened << '/' << int(end == End::Flat)
+                  << " terminal=" << terminal << '/' << int(!fills) << " error=" << host.last_error() << '\n';
+        return false;
+    }
+    // Derived, not measured: the host takes the short first, so both buys open a unit.
+    // expectation corrected: 0 -> 1 close fill at flat, because the close keeps its units.
+    if (parent_fills != int(fills) || no_effect || (end == End::Flat && !bought_flat)
+        || ((end == End::CurrentFill || end == End::Flat) && !host.newborn)) {
+        std::cerr << "FAIL " << name << ": close fills=" << parent_fills << '/' << int(fills)
+                  << " no effect=" << no_effect << "/0 bought at flat=" << bought_flat
+                  << '/' << int(end == End::Flat) << " current fill=" << host.newborn
+                  << '/' << int(end == End::CurrentFill || end == End::Flat) << '\n';
         return false;
     }
     const auto& view = host.adapter.pending_intent_view();
@@ -526,8 +607,10 @@ bool check(End end, const char* name) {
             return false;
         }
     }
-    if (fills && (entries != 1 || host.physical_position().signed_units != 1)) {
-        std::cerr << "FAIL " << name << ": filled close did not release its entry\n";
+    const int position = end == End::Flat ? 2 : 1;
+    if (fills && (entries != 1 || host.physical_position().signed_units != position)) {
+        std::cerr << "FAIL " << name << ": entry openings=" << entries << "/1 position="
+                  << host.physical_position().signed_units << '/' << position << '\n';
         return false;
     }
     std::cout << "PASS " << name << '\n';
@@ -547,8 +630,12 @@ int main() {
         std::cerr << "NOT COMPARED two waiting entries: " << e.what() << '\n';
         ok = false;
     }
-    for (const auto& [change, name] : {std::pair{Change::Script, "script replacement"},
-                                      std::pair{Change::BeforeFlush, "native replacement before flush"},
+    try { ok &= script_replacement(); }
+    catch (const std::exception& e) {
+        std::cerr << "NOT COMPARED script replacement: " << e.what() << '\n';
+        ok = false;
+    }
+    for (const auto& [change, name] : {std::pair{Change::BeforeFlush, "native replacement before flush"},
                                       std::pair{Change::AfterFlush, "native replacement after flush"},
                                       std::pair{Change::CancelSuccessor, "cancelled successor"},
                                       std::pair{Change::KeepHandle, "retained close handle"}}) {
