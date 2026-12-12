@@ -10033,20 +10033,20 @@ void PineExecutionAdapter::place_entry(const SourceId& id, bool is_long, double 
         return;
     }
     // Pyramiding slots an entry finds taken on its side at the call (#1222, #1055). At a
-    // zero setting a filled lot on the side takes the slot. With the opposite side held,
-    // each entry of this side already called this execution takes one of the cap's slots.
-    // Closes and opposite entries called before it free none. The per-call gate below and
-    // the same-bar market batch both read this one rule.
+    // zero setting a filled lot on the side takes the slot. Earlier calls on the
+    // other side occupy slots only while the projection still holds that side.
+    // A turn starts a new side in both the per-call gate and the market batch.
+    const bool projected_on_side = projected != 0.0 && ((projected > 0.0) == is_long);
     const auto side_slots_taken = [&](std::size_t called_on_side) {
         if (current == 0.0) return false;
         if ((current > 0.0) == is_long) return config_.pyramiding == 0;
-        return called_on_side >= post_close_entry_cap;
+        return projected_on_side && called_on_side >= post_close_entry_cap;
     };
     // From flat, a market call that took the side's slot holds it at a zero setting; a raw
     // order that turns the projected book reserves none. A priced entry waits for its
     // price, so the entries called before it take no slot from it.
     const bool flat_slot_taken = config_.pyramiding == 0 && !priced && current == 0.0
-        && projected != 0.0 && ((projected > 0.0) == is_long);
+        && projected_on_side;
     if (!same_bar_market_candidate
         && (flat_slot_taken || side_slots_taken(priced ? 0 : entries_called_on_side))
         && !(priced && config_.process_orders_on_close)

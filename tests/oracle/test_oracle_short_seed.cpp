@@ -750,19 +750,25 @@ void run_gate_control(GateControl control) {
         probe.run(bars, 4);
     }
 
-    const std::size_t expected_queued = control == GateControl::ExtraObject
-        ? 4U
-        : (control == GateControl::ProcessOnClose ? 2U : 3U);
+    // v7p P1 :110-:111 and P2 :127: expectation corrected: CalcOnFills
+    // 3 -> 2 and ExtraObject 4 -> 3, because close(Short) queues nothing
+    // when the projected position is long. Each count is
+    // derived from the rule; the old value had no TradingView reading.
+    const std::size_t expected_queued =
+        (control == GateControl::ProcessOnClose || control == GateControl::CalcOnFills)
+            ? 2U : 3U;
     // round 8 family S: the general same-bar market-transaction model
     // (PendingOrder::sbmt_member) does not need the kernel's exact-object
-    // provenance. A placement-rejected extra call leaves no order, a same-id
-    // re-issue replaces its predecessor, and a cancelled sibling is gone — the
+    // provenance. After a rejected call or a cancelled sibling, the
     // surviving book is Long / Short / close(Short), which must fill the
     // artifact lot. The kernel's other controls stay outside the model's scope
     // and keep the ordinary result.
+    // v7p P1 :110-:111 and P2 :127: expectation corrected: SameIdReplacement
+    // true -> false, because after the same-id re-issue close(Short) has
+    // no projected short units, so no order can open a lot. This is
+    // derived from the rule; the old value had no TradingView reading.
     const bool artifact_expected =
         control == GateControl::RejectedExtraCall
-        || control == GateControl::SameIdReplacement
         || control == GateControl::NonconsecutiveSequence;
     if (probe.queued_count() != expected_queued
         || probe.has_materialized_close_lot() != artifact_expected) {
