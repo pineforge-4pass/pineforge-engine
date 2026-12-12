@@ -101,12 +101,11 @@ The 1.15.0 loader refuses a library stamped 5 before calling strategy entry
 points. Rebuild strategy libraries against the matching headers and archive.
 The C report and trade layouts do not change in either release.
 
-In 1.16.0, `PF_ABI_VERSION` rises to 7 because the public source-adapter
-placement struct gains the exit's requested percentage. The 1.16.0 loader
-refuses a library stamped 6 before calling strategy entry points. Rebuild
-strategy libraries against the matching headers and archive.
-<!-- expectation corrected: 6 -> 7, because the public source-adapter placement
-struct gains the exit's requested percentage. -->
+The native C table's close-quantity and settlement-admission slots are
+reserved and ignored since ABI 8. Their offsets and all published table
+sizes are preserved. Rebuild modules against the matching headers and
+archive: the old host-sized intent value is rejected.
+<!-- expectation corrected: 7 -> 8, because the old host-sized intent is rejected. -->
 
 ## Versions
 
@@ -140,19 +139,18 @@ The C ABI is `<pineforge/pineforge.h>` and the native host API
 `<pineforge/native_c_api.h>` it includes: the `PF_API` functions, the `pf_*`
 structs and enumerations, and the `PF_*` constants.
 
-- **`PF_ABI_VERSION` is 7 from 1.16.0.** It was 6 from 1.15.0, 5 from 1.8.0 and 4 in
+- **`PF_ABI_VERSION` is 8.** It was 6 from 1.15.0, 5 from 1.8.0 and 4 in
   earlier 1.x releases.
   It versions module compatibility as well as the layouts a
   caller allocates or strides over (`pf_report_t`, `pf_trade_t`, the metrics
   structs), and a consumer checks `pf_abi_version() == PF_ABI_VERSION` before
   it runs a strategy. `test_c_abi` checks that equality, `test_live_run_status`
-  pins the value 7, and `test_run_strategy_range_end` pins the Python
+  pins the value 8, and `test_run_strategy_range_end` pins the Python
   harness's `EXPECTED_PF_ABI` to it. The public Unix
   `test_strategy_module_abi_epoch` row checks the Python loader against the
-  header, requires typed refusals of stamps 4, 5 and 6 before any strategy
+  header, requires typed refusals of stamps 4, 5, 6 and 7 before any strategy
   entry point runs, and accepts a module stamped with the current header value.
-  <!-- expectation corrected: 6 -> 7, because the public source-adapter
-  placement struct gains the exit's requested percentage. -->
+  <!-- expectation corrected: 7 -> 8, because the old host-sized intent is rejected. -->
 - **Functions are append-only.** No `PF_API` function is removed or renamed in
   1.x; new ones are added. `scripts/check_c_abi_runtime.py` (a source guard of
   every `ci_verify` profile and of `ci_preflight`) pins the exact name sets
@@ -275,7 +273,7 @@ is absent. `--tv-compat` selects 15,000 when neither is supplied. A value
 of `0` selects unlimited. Older strategy libraries keep their built-in
 lookback policy and must be rebuilt to accept a supplied limit.
 A caller embedding a strategy library can use
-`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2366`)
+`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2368`)
 before creating the strategy.
 
 Before relying on the CLI path, probe the library with

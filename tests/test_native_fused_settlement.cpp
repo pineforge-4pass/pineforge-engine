@@ -136,9 +136,7 @@ struct BookSpec {
     int wins = 0;
     int losses = 0;
     int evens = 0;
-    double net = 0.0;
-    double gross_profit = 0.0;
-    double gross_loss = 0.0;
+    internal::ProfitSums profits;
     double initial_capital = 10000.0;
     CommissionType fee = CommissionType::PERCENT;
     double fee_value = 0.1;
@@ -215,10 +213,7 @@ public:
         win_trades_count_ = spec.wins;
         loss_trades_count_ = spec.losses;
         eventrades_count_ = spec.evens;
-        net_profit_sum_ = spec.net;
-        net_profit_roundoff_value_ = spec.net;
-        gross_profit_sum_ = spec.gross_profit;
-        gross_loss_sum_ = spec.gross_loss;
+        set_closed_profit_sums(spec.profits);
         initial_capital_ = spec.initial_capital;
         commission_type_ = spec.fee;
         commission_value_ = spec.fee_value;
@@ -286,11 +281,11 @@ public:
         out.i(position_open_bar_);
         out.i(position_entry_time_);
         out.d(trail_best_price_);
-        out.d(net_profit_sum_);
-        out.d(net_profit_roundoff_bound_);
-        out.d(net_profit_roundoff_value_);
         out.d(gross_profit_sum_);
         out.d(gross_loss_sum_);
+        out.d(net_profit());
+        out.d(net_profit_roundoff_bound_);
+        out.d(net_profit_roundoff_value_);
         out.i(win_trades_count_);
         out.i(loss_trades_count_);
         out.i(eventrades_count_);
@@ -701,13 +696,13 @@ void admission_table() {
         Step rise = action(Flatten{});
         rise.price = 1e295;
         book = long_book(1e10);
-        book.net = 1.7976e308;
+        book.profits.gains = 1.7976e308;
         add("realized sum overflows: prepare refuses", book, rise, true);
         // A percent fee multiplies the same price * quantity product the row's
         // pnl does, so only a fee that ignores the price lets the pnl alone
         // overflow.
         rise.price = 1e300;
-        book.net = 0.0;
+        book.profits = {};
         book.fee = CommissionType::CASH_PER_ORDER;
         add("row pnl overflows", book, rise, true);
     }
@@ -895,9 +890,7 @@ BookSpec random_book(l2_fused::Rng& rng) {
         book.fx_rates = {pick(rng, {1.25, 0.5}), pick(rng, {3.0, 0.9})};
     }
     book.clock = 10000 + 50000 * static_cast<std::int64_t>(rng.below(3));
-    book.net = rng.percent(3) ? pick(rng, {1.7e308, -1.7e308}) : pick(rng, {0.0, 125.5, -40.0});
-    book.gross_profit = book.net > 0.0 ? book.net : 0.0;
-    book.gross_loss = book.net < 0.0 ? book.net : 0.0;
+    book.profits.add(rng.percent(3) ? pick(rng, {1.7e308, -1.7e308}) : pick(rng, {0.0, 125.5, -40.0}));
     if (rng.percent(4)) {
         const int max = std::numeric_limits<int>::max();
         book.wins = rng.percent(50) ? max : max - 1;

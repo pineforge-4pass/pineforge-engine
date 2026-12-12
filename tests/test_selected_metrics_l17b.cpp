@@ -1667,10 +1667,11 @@ struct TradeStorageHost final : NativeStrategyHost {
         if (edit_open) {
             // Like Pine's terminal-quote hook, continue the closed-row seed
             // one edited open row at a time. Never add a pre-summed suffix.
-            report->net_profit = report_closed_net_profit();
+            auto sums = report_closed_profit_sums();
             for (int i = 0; i < report->trades_len; ++i) {
-                if (report->trades[i].open_at_end) report->net_profit += report->trades[i].pnl;
+                if (report->trades[i].open_at_end) sums.add(report->trades[i].pnl);
             }
+            report->net_profit = sums.net();
             if (report->equity_curve_len > 0) {
                 auto& last = report->equity_curve[report->equity_curve_len - 1];
                 last.equity = kCapital + report->net_profit;
@@ -1779,8 +1780,7 @@ void check_trade_reference(const ReportC& array, const ReportC& summary) {
     CHECK(std::memcmp(&all, &summary.metrics.all, sizeof all) == 0);
     CHECK(std::memcmp(&longs, &summary.metrics.longs, sizeof longs) == 0);
     CHECK(std::memcmp(&shorts, &summary.metrics.shorts, sizeof shorts) == 0);
-    double pnl = 0.0;
-    for (int i = 0; i < array.trades_len; ++i) pnl += array.trades[i].pnl;
+    const double pnl = all.gross_profit - all.gross_loss;
     CHECK(std::memcmp(&pnl, &summary.net_profit, sizeof pnl) == 0);
 }
 

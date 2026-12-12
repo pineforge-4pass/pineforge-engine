@@ -31,7 +31,7 @@
 // same trees passed: 35db01c8's re-run at 3.97 (0.1178 s, 0.4672 s),
 // 4dc496de's pull-request head b045b96b at 3.64 (0.2375 s, 0.8642 s). The
 // small blocks matched; the large ones ran 39 and 50 % dearer. The shape is
-// linear: on idle spark cores 0411892c, 35db01c8 and 4dc496de read 3.85-3.97
+// linear: on idle cores 0411892c, 35db01c8 and 4dc496de read 3.85-3.97
 // (Cortex-A725, 6,000 / 24,000 bars, 12 runs each) and 4.03-4.07
 // (Cortex-X925, 24,000 / 96,000), and the reversal leg costs 104,315-104,512
 // user instructions a bar from 6,000 to 96,000 bars at all three. Timed in

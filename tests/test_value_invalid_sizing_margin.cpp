@@ -35,10 +35,8 @@ constexpr double largest = std::numeric_limits<double>::max();
 struct State {
     pf_strategy_t host = nullptr;
     int bars = 0;
-    int close_calls = 0;
     int margin_calls = 0;
     int size_calls = 0;
-    double close_units = 1.0;
     std::optional<NativeMarginDecision> margin_answer;
     std::optional<double> margin_units;
     std::function<void(State&, int)> script;
@@ -52,12 +50,6 @@ int on_bar(void* user, const pf_bar_t*, const pf_native_decision_v1*) {
     const int index = state.bars++;
     if (state.script) state.script(state, index);
     return 0;
-}
-int close_units(void* user, const pf_native_close_view_v1*, double* units) {
-    auto& state = *static_cast<State*>(user);
-    ++state.close_calls;
-    *units = state.close_units;
-    return PF_NATIVE_ANSWER_PROVIDED;
 }
 int margin_requirement(void* user, const pf_native_margin_view_v1*,
                        pf_native_margin_decision_v1* out) {
@@ -156,28 +148,6 @@ no::RequestHandle handle(State& state, std::uint64_t incarnation) {
     const auto& core = NativeExecutionConsumer::bound(state.native()).request_core();
     return {core.identity(), incarnation};
 }
-std::uint64_t host_close(State& state) {
-    std::uint64_t cohort = 0;
-    CHECK(strategy_native_cohort_open_v1(state.host, &cohort) == PF_NATIVE_OK);
-    const auto opened = submit(state, request(PF_NATIVE_INTENT_TRANSACT, 1.0));
-    CHECK(strategy_native_cohort_add_v1(state.host, cohort, opened) == PF_NATIVE_OK);
-    execute(state, opened);
-    auto close = request(PF_NATIVE_INTENT_HOST_SIZED);
-    close.owner = PF_NATIVE_OWNER_BIND_COHORT;
-    close.cohort = cohort;
-    return submit(state, close);
-}
-std::optional<no::RequestHandle> host_open(State& state) {
-    // Match A-T14's supported current-preview setup. BindCohort closes
-    // are queued-only and return UnsupportedRequest from current preview.
-    no::Request command;
-    command.intent = no::HostSized{no::HostSizedKind::Open, no::Side::Long};
-    command.label = "en132-preview-open";
-    const auto submitted = state.native().submit(command);
-    CHECK(submitted.status == no::SubmitStatus::Accepted);
-    CHECK(submitted.handle.has_value());
-    return submitted.handle;
-}
 void fixture_pending_total(State& state, std::uint64_t incarnation, double total) {
     // Test-local injection into existing state through existing read seams.
     // Commands cannot store this: pending_sum checks it first. The underlying
@@ -204,7 +174,6 @@ Result run(State& state, pf_native_run_spec_v1 setup = spec(),
     callbacks.version = PF_NATIVE_API_VERSION;
     callbacks.user = &state;
     callbacks.on_bar = on_bar;
-    callbacks.on_close_units = close_units;
     callbacks.on_margin_requirement = margin_requirement;
     callbacks.on_margin_call_units = margin_size;
     state.host = strategy_native_host_create_v1(&callbacks);
@@ -315,10 +284,10 @@ void row6_deduction_overflow() {
         State state;
         state.script = [preview](State& s, int index) {
             if (index) return;
-            const auto close = host_close(s);
-            fixture_pending_total(s, close, inf);
-            if (preview) (void)s.native().inspect_current_execution({handle(s, close)});
-            else execute(s, close);
+            const auto opening = submit(s, request(PF_NATIVE_INTENT_SIZED, 100.0));
+            fixture_pending_total(s, opening, inf);
+            if (preview) (void)s.native().inspect_current_execution({handle(s, opening)});
+            else execute(s, opening);
         };
         failed(run(state), "sizing.quantity", "sizing", "numeric_overflow");
     }
@@ -419,106 +388,6 @@ void keep_zero_sizing() {
     completed(result);
     CHECK(result.trades.empty());
 }
-void keep_host_sized_finite_refusal() {
-    for (const double units : {-1.0, 0.0}) {
-        for (const bool preview : {false, true}) {
-            row = units < 0 ? "row5_keep_negative_host_units" : "row5_keep_zero_host_units";
-            State state;
-            state.close_units = units;
-            std::uint64_t close = 0;
-            state.script = [preview, units, &close](State& s, int index) {
-                if (index) return;
-                if (preview) {
-                    const auto target = host_open(s);
-                    if (!target) return;
-                    const auto hash = s.native().native_continuation_hash();
-                    const auto history = s.native().native_events(0).size();
-                    const auto view = s.native().inspect_current_execution({*target});
-                    CHECK(!view.refusal);
-                    CHECK(s.native().native_continuation_hash() == hash);
-                    CHECK(s.native().native_events(0).size() == history);
-                    // A-T14's pinned outcomes in test_native_execution_terms:
-                    // :1558 (negative) and :1565 (zero), never measured output.
-                    if (units < 0) CHECK(view.terms_rejection == no::MatchRejectReason::InvalidTerms);
-                    else CHECK(view.settlement_readiness == execution::Status::NoEffect);
-                    (void)s.native().cancel(*target);
-                } else {
-                    close = host_close(s);
-                    execute(s, close);
-                }
-            };
-            const auto result = run(state);
-            completed(result);
-            CHECK(result.trades.empty());
-            CHECK(result.signed_units == (preview ? 0.0 : 1.0));
-            CHECK(state.close_calls == 1);
-            if (!preview) {
-                bool witnessed = false;
-                for (const auto& event : result.events) {
-                    if (event.incarnation != close) continue;
-                    if (units < 0) {
-                        if (event.kind == PF_NATIVE_EVENT_MATCH_REJECTED
-                            && event.reason == PF_NATIVE_MATCH_REJECT_INVALID_TERMS)
-                            witnessed = true;
-                    } else if (event.kind == PF_NATIVE_EVENT_NO_EFFECT) {
-                        witnessed = true;
-                    }
-                }
-                CHECK(witnessed);
-            }
-        }
-    }
-}
-void keep_host_sized_nan_rejection() {
-    // A-T5 (:710-712, :732, :743-755) pins this NaN payload on an independent
-    // HostSized open to a completed run with InvalidTerms. No output was used.
-    const std::uint64_t bits = 0x7ff8000000000002ULL;
-    double units = 0.0;
-    std::memcpy(&units, &bits, sizeof(units));
-    for (const bool preview : {false, true}) {
-        row = preview ? "row5_keep_nan_host_units_preview" : "row5_keep_nan_host_units_execution";
-        State state;
-        state.close_units = units;
-        std::uint64_t incarnation = 0;
-        state.script = [preview, &incarnation](State& s, int index) {
-            if (index) return;
-            const auto target = host_open(s);
-            if (!target) return;
-            incarnation = target->incarnation;
-            if (preview) {
-                // Use A-T14's supported preview and no-mutation observation.
-                const auto hash = s.native().native_continuation_hash();
-                const auto history = s.native().native_events(0).size();
-                const auto view = s.native().inspect_current_execution({*target});
-                CHECK(!view.refusal);
-                CHECK(view.terms_rejection == no::MatchRejectReason::InvalidTerms);
-                CHECK(!view.settlement_readiness);
-                CHECK(s.native().native_continuation_hash() == hash);
-                CHECK(s.native().native_events(0).size() == history);
-                (void)s.native().cancel(*target);
-            }
-            // The execution arm leaves the request to the queued matcher,
-            // just as A-T5 does; it never invokes preview.
-        };
-        const auto result = run(state);
-        completed(result);
-        CHECK(state.bars == 4);
-        CHECK(state.close_calls == 1);
-        CHECK(incarnation != 0);
-        CHECK(result.trades.empty());
-        CHECK(result.signed_units == 0.0);
-        int rejections = 0;
-        for (const auto& event : result.events) {
-            if (event.incarnation != incarnation) continue;
-            CHECK(event.kind != PF_NATIVE_EVENT_TERMS_RESOLVED);
-            if (event.kind == PF_NATIVE_EVENT_MATCH_REJECTED) {
-                ++rejections;
-                CHECK(event.reason == PF_NATIVE_MATCH_REJECT_INVALID_TERMS);
-            }
-        }
-        CHECK(rejections == (preview ? 0 : 1));
-    }
-}
 void keep_margin_finite_paths() {
     row = "row9_keep_finite_shortfall";
     State shortfall;
@@ -589,8 +458,6 @@ int main() {
     row10_maintenance_nonfinite();
     row10_restore_overflow();
     keep_zero_sizing();
-    keep_host_sized_finite_refusal();
-    keep_host_sized_nan_rejection();
     keep_margin_finite_paths();
     finite_boundary_is_bit_identical();
     std::printf("Sizing/margin native: %d checks, %d failures\n", checks, failures);

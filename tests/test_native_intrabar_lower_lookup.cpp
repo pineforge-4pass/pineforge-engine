@@ -4,7 +4,7 @@
 // deliver_intrabar_script chose a script bar's lower bars by testing EVERY
 // bar of IntrabarPath::lower_tf against the script bar's window, so each
 // script bar cost the length of the whole feed and a lower-timeframe run was
-// quadratic in its length: 47 us per bar at 20,000 bars on spark in lane
+// quadratic in its length: 47 us per bar at 20,000 bars on a test host in lane
 // PERF0-K, and the scan ran even where no window can hold a bar (a raw-label
 // partition is zero-width, so every script bar there falls back to its own
 // OHLC path after the scan). preflight_intrabar_path refuses a lower feed

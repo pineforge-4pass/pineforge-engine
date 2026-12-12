@@ -29,10 +29,8 @@
  * ticks, quantity, net profit at the report's precision and commission at
  * TradingView's ten significant digits.
  *
- * Each rule part has its own switch (ExitBindingRuleSwitches). With one
- * switch off the tapes that need its part must depart from TradingView
- * (parts()), so every part is live and pinned by its tapes; with every switch
- * off the engine books what it booked before these rules (kBeforeTheRules).
+ * For each remaining switch, only the tapes listed in parts() should
+ * depart from TradingView when that switch is disabled.
  * Every tape also runs as a forward stream (stream_begin() over the first
  * bar, stream_push_bar() for every later bar) and must close the same trades
  * as the backtest, bit for bit, with every switch on and with every switch
@@ -356,14 +354,12 @@ using source::detail::exit_binding_rule_switches;
 // Every part's switch set to `on`. A new ExitBindingRuleSwitches field must be
 // set here too: the static_assert stops the build until it is.
 ExitBindingRuleSwitches every_part(bool on) {
-    static_assert(sizeof(ExitBindingRuleSwitches) == 6,
+    // expectation corrected: 6 -> 3, because the three binding rules are permanent.
+    static_assert(sizeof(ExitBindingRuleSwitches) == 3,
                   "ExitBindingRuleSwitches gained a field: set it in every_part()");
     ExitBindingRuleSwitches switches;
-    switches.pending_bound_exit_survives_flat = on;
-    switches.global_exit_binds_working_entries = on;
     switches.resting_stop_entry_survives_close = on;
     switches.priced_add_at_cap_not_placed = on;
-    switches.global_exit_binds_held_position = on;
     switches.global_exit_per_entry_levels = on;
     return switches;
 }
@@ -378,25 +374,10 @@ struct Part {
 
 const std::vector<Part>& parts() {
     static const std::vector<Part> list = {
-        {"pending_bound_exit_survives_flat",
-         &ExitBindingRuleSwitches::pending_bound_exit_survives_flat,
-         {"base", "reissued", "close-sibling", "nonpooc", "close-pending-id",
-          "samebar-before-close", "member-replica", "nonpooc-reissued", "rebind",
-          "short-member-shape", "stop-entry-parent", "entry-recalled", "cancel-replace",
-          "cancel-flat-replace", "recall-after-cancel", "ignored-call-keeps-levels"}},
-        // Pinned by tests/fixtures/global_exit_children pending-89
-        // (test_global_exit_children_tapes).
-        {"global_exit_binds_working_entries",
-         &ExitBindingRuleSwitches::global_exit_binds_working_entries, {}},
         {"resting_stop_entry_survives_close",
          &ExitBindingRuleSwitches::resting_stop_entry_survives_close, {"stop-entry-parent"}},
         {"priced_add_at_cap_not_placed", &ExitBindingRuleSwitches::priced_add_at_cap_not_placed,
          {"pyr1", "pyr1-close-sibling"}},
-        // Pinned by tests/fixtures/cross_side_exit (test_cross_side_exit_tapes)
-        // and tests/fixtures/same_side_exit (test_same_side_exit_tapes); no
-        // tape here has a global exit called in position beside an entry order.
-        {"global_exit_binds_held_position",
-         &ExitBindingRuleSwitches::global_exit_binds_held_position, {}},
         // Pinned by tests/fixtures/per_entry_exit (test_per_entry_exit_tapes);
         // no tape here holds two entries under a global exit with a relative
         // leg.
@@ -405,14 +386,6 @@ const std::vector<Part>& parts() {
     };
     return list;
 }
-
-// With every switch off the engine books what it booked before these rules:
-// the tapes that departed from TradingView then.
-const std::vector<const char*> kBeforeTheRules = {
-    "base", "reissued", "close-sibling", "pyr1", "nonpooc", "close-pending-id",
-    "samebar-before-close", "member-replica", "pyr1-close-sibling", "nonpooc-reissued", "rebind",
-    "short-member-shape", "stop-entry-parent", "entry-recalled", "cancel-replace",
-    "cancel-flat-replace", "recall-after-cancel", "ignored-call-keeps-levels"};
 
 // The departing tapes under the switches set now.
 std::set<std::string> departing() {
@@ -566,7 +539,10 @@ int main() {
         expect_departing((std::string(part.name) + " off").c_str(), part.tapes);
     }
     switches = every_part(false);
-    expect_departing("every part off", kBeforeTheRules);
+    std::vector<const char*> departures;
+    for (const Part& part : parts())
+        departures.insert(departures.end(), part.tapes.begin(), part.tapes.end());
+    expect_departing("every part off", departures);
     backtest_equals_forward("every part off");
 
     // The cap part judges an add once: with it on, and with it off.

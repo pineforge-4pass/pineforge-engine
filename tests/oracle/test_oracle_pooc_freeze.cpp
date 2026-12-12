@@ -257,14 +257,10 @@ static void test_pooc_overcap_entry_before_closeall_drops(bool held_long) {
     CHECK(near(s.ssize(), 0.0));
 }
 
-// COOF control — the production oracle has calc_on_order_fills=false, so the
-// ordinary-POOC carve-out above must not leak into the COOF scheduler. Keep the
-// established COOF full-close cleanup: an under-cap same-direction MARKET add
-// created before close_all at the ordinary C execution is cancelled. Direction
-// symmetry guards both LONG and SHORT cleanup predicates.
-static void test_coof_pooc_undercap_entry_before_closeall_still_cancels(
+// Derived, not measured: recalculation does not add a waiting entry to the close.
+static void test_coof_pooc_undercap_entry_before_closeall_survives(
         bool held_long) {
-    std::printf("control: COOF+POOC under-cap %s entry before close_all cancels\n",
+    std::printf("control: COOF+POOC under-cap %s entry before close_all survives\n",
                 held_long ? "long" : "short");
     class Strat : public pineforge::source::PineStrategyHost {
     public:
@@ -302,7 +298,7 @@ static void test_coof_pooc_undercap_entry_before_closeall_still_cancels(
     s.run(bars4, 4);
     CHECK(s.close_cluster_placed());
     CHECK(s.trade_count() == 1);
-    CHECK(near(s.ssize(), 0.0));
+    CHECK(near(s.ssize(), held_long ? 1.0 : -1.0));  // Derived, not measured: ADD stays open.
 }
 
 // G3 — strategy.close(immediately=true) is DEFINED to reflect its fill at once,
@@ -421,9 +417,9 @@ int main() {
     test_pooc_undercap_entry_before_closeall_survives(/*held_long=*/false);
     test_pooc_overcap_entry_before_closeall_drops(/*held_long=*/true);
     test_pooc_overcap_entry_before_closeall_drops(/*held_long=*/false);
-    test_coof_pooc_undercap_entry_before_closeall_still_cancels(
+    test_coof_pooc_undercap_entry_before_closeall_survives(
         /*held_long=*/true);
-    test_coof_pooc_undercap_entry_before_closeall_still_cancels(
+    test_coof_pooc_undercap_entry_before_closeall_survives(
         /*held_long=*/false);
     test_G3_pooc_immediately_not_deferred();
     test_G5a_pooc_pure_reversal_flips();

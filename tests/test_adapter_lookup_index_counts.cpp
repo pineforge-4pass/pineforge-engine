@@ -58,8 +58,6 @@ struct ImmediateTag { friend auto access(ImmediateTag); };
 template struct Access<ImmediateTag, &source::PineExecutionAdapter::immediate_close_placed_on>;
 struct PlacementTag { friend auto access(PlacementTag); };
 template struct Access<PlacementTag, &source::PineExecutionAdapter::placement_>;
-struct CycleTag { friend auto access(CycleTag); };
-template struct Access<CycleTag, &source::PineExecutionAdapter::current_position_cycle_>;
 
 // Independent command ledger. No placement table, handle, probe result or
 // engine count enters this model. A leg is one issued single-kind exit call;
@@ -308,7 +306,7 @@ public:
                   "unbound filed on bind", __LINE__);
             lifecycle_.parent_filled = true;
             lifecycle_.parent_fill_cycle = ++lifecycle_.swept_cycle;
-            check((adapter_.*access(CycleTag{})) == lifecycle_.parent_fill_cycle,
+            check(position_cycle_seq() == lifecycle_.parent_fill_cycle,
                   "parent fill advanced the cycle once", "unbound filed on bind", __LINE__);
             model_.bind("waiting-parent");
             read_counts("unbound filed on bind");
@@ -321,7 +319,7 @@ public:
         }
         if (bar == 7) {
             check(live_position_size() == 0.0, "bound parent closed", "bound rows retired", __LINE__);
-            check((adapter_.*access(CycleTag{})) == lifecycle_.swept_cycle,
+            check(NativeExecutionConsumer::last_opened_cycle(*this) == lifecycle_.swept_cycle,
                   "flat did not advance the cycle", "bound rows retired", __LINE__);
             // The parent fill parks its priced children for the next open.
             // The K1 clause retains their new rows in the opened cycle at
@@ -338,7 +336,7 @@ public:
             ++lifecycle_.swept_cycle;
             check(live_position_size() == kParentUnits, "fresh parent filled from flat",
                   "binding rows released after cycle", __LINE__);
-            check((adapter_.*access(CycleTag{})) == lifecycle_.swept_cycle,
+            check(position_cycle_seq() == lifecycle_.swept_cycle,
                   "fresh opening advanced the cycle once",
                   "binding rows released after cycle", __LINE__);
             read_retained_binding_counts("binding rows released after cycle");
@@ -433,7 +431,7 @@ public:
             // opened origin. Changing an explicit level retains one row per
             // live leg rather than one per historical reissue.
             read_counts("legs populated");
-            cycle_ = adapter_.*access(CycleTag{});
+            cycle_ = position_cycle_seq();
             populated_ = true;
             // Close alternating named parents under close_entries_rule=ANY;
             // the other parents and their original legs remain live.
@@ -446,7 +444,7 @@ public:
             const int survivors = parents_ / 2;
             check(live_position_size() == survivors * kParentUnits,
                   "only the planned surviving parents hold units", "legs refolded", __LINE__);
-            check((adapter_.*access(CycleTag{})) == cycle_,
+            check(position_cycle_seq() == cycle_,
                   "partial close did not advance the position cycle", "legs refolded", __LINE__);
             const auto expected = model_.counts();
             for (std::size_t kind = 0; kind < expected.keys.size(); ++kind)
@@ -467,7 +465,7 @@ public:
         if (bar == parents_ + 9) {
             check(live_position_size() == 0.0, "remaining parents reached flat",
                   "legs flat before new cycle", __LINE__);
-            check((adapter_.*access(CycleTag{})) == cycle_,
+            check(NativeExecutionConsumer::last_opened_cycle(*this) == cycle_,
                   "flat alone did not advance the position cycle",
                   "legs flat before new cycle", __LINE__);
             // Current-cycle rows remain held at flat. retire_in_position_exits_at_flat
@@ -480,7 +478,7 @@ public:
         if (bar == parents_ + 11) {
             check(live_position_size() == kParentUnits, "fresh parent filled from flat",
                   "legs released after cycle", __LINE__);
-            check((adapter_.*access(CycleTag{})) == cycle_ + 1,
+            check(position_cycle_seq() == cycle_ + 1,
                   "fresh opening advanced the position cycle once",
                   "legs released after cycle", __LINE__);
             for (int i = 0; i < parents_; ++i) model_.retire(parent(i));
@@ -539,7 +537,7 @@ public:
         }
         if (bar == kFirstShapeBar) {
             origin_ = opening("retention-parent", phase.c_str());
-            cycle_ = adapter_.*access(CycleTag{});
+            cycle_ = position_cycle_seq();
             check(origin_ != 0 && cycle_ > 0, "parent opened before the first exit call",
                   phase.c_str(), __LINE__);
         }
@@ -548,7 +546,7 @@ public:
                   phase.c_str(), __LINE__);
             check(opening("retention-parent", phase.c_str()) == origin_,
                   "same origin throughout the exit stream", phase.c_str(), __LINE__);
-            check((adapter_.*access(CycleTag{})) == cycle_, "same position cycle",
+            check(position_cycle_seq() == cycle_, "same position cycle",
                   phase.c_str(), __LINE__);
             // Read after the previous command's next bar-open sweep, before
             // sending any new exit, close or entry command.
@@ -570,7 +568,7 @@ public:
         if (bar == measurement_bar() + 1) {
             check(live_position_size() == 0.0, "full close reached flat",
                   phase.c_str(), __LINE__);
-            check((adapter_.*access(CycleTag{})) == cycle_, "flat did not advance cycle",
+            check(NativeExecutionConsumer::last_opened_cycle(*this) == cycle_, "flat did not advance cycle",
                   phase.c_str(), __LINE__);
             check_old_origin_closed(phase.c_str());
             flat_ = true;
@@ -583,7 +581,7 @@ public:
         if (bar == measurement_bar() + 3) {
             check(live_position_size() == kParentUnits, "fresh entry filled",
                   phase.c_str(), __LINE__);
-            check((adapter_.*access(CycleTag{})) == cycle_ + 1,
+            check(position_cycle_seq() == cycle_ + 1,
                   "fresh opening advanced the cycle once", phase.c_str(), __LINE__);
             const auto next = opening("retention-next-parent", phase.c_str());
             check(next != 0 && next != origin_, "fresh opening has a distinct origin",

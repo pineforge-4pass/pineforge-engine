@@ -53,7 +53,6 @@ enum class QuietHook : std::uint8_t {
     DeclinedReversalAtOpen,  // declined_reversal_at_open: no reversal entry
     IntradayLossClose,       // submit_intraday_loss_close at the open: no loss rule
     IntradayLossPath,        // schedule_intraday_loss_path at the open: no loss rule
-    PreopenMarginSlice,      // schedule_preopen_margin_slice: no default-percent opening
     BracketLegs,             // flush_pending_bracket_legs at publication: nothing staged
     PendingCloses,           // flush_pending_closes at publication: no close batch
     PendingEntries,          // flush_pending_entries at publication: nothing queued

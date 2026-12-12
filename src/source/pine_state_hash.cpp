@@ -196,11 +196,10 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.b(value.direction_gate); f.b(value.affordability_policy_active);
     f.b(value.affordability_close_only);
     f.b(value.rounded_signal_cost_close_only);
-    f.b(value.affordability_keep_mc_close_surplus);
     f.b(value.reverse_to); f.b(value.replaced_opening); f.b(value.replacement_predecessor_market);
     f.b(value.terms_priced_reverse);
     f.d(value.frozen_reversal_transaction);
-    f.i(value.placement_cycle); f.u(value.sequential_group); f.u(value.sequential_rank);
+    f.i(value.opening_at_placement); f.u(value.sequential_group); f.u(value.sequential_rank);
     f.b(value.has_full_entry_bracket);
     hash_source_run_identity(f, value.paired_reversal_parent.run);
     f.u(value.paired_reversal_parent.incarnation);
@@ -215,10 +214,10 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.u(value.command_ordinal); f.u(value.placement_open_epoch);
     f.u(value.command_sequence);
     f.u(value.close_callsite_token); f.u(value.close_batch_calls);
-    f.s(value.close_first_id); f.d(value.close_first_target);
-    f.b(value.close_first_ledger_consumed); f.b(value.close_first_carry_valid);
-    f.d(value.close_first_carry_qty); f.b(value.close_retire_ledger_whole);
-    f.d(value.close_pending_later_qty);
+    f.s(value.close_first_id); f.d(value.send_close);
+    f.d(value.short_margin_per_price_unit);
+    f.d(value.send_close_equity); f.b(value.close_retire_ledger_whole);
+    f.d(value.long_margin_per_price_unit);
     f.i(value.placement_script_open_ms);
     f.i(value.placement_sub_open_ms); f.i(value.projection_created_bar);
     f.b(value.projection_created_bar_pinned);
@@ -336,19 +335,23 @@ void hash_short_seed_plan(BrokerStateHashSink& f, const source::ShortSeedPlan& v
     f.i(value.seed_cycle); f.b(value.active); f.b(value.report_swap_pending);
 }
 
-void hash_native_request(BrokerStateHashSink& f, const native_order::Request& request) {
-    f.u(request.intent.index());
-    if (const auto* reduce = std::get_if<native_order::Reduce>(&request.intent)) {
+void hash_native_intent(BrokerStateHashSink& f, const native_order::OrderIntent& intent) {
+    f.u(intent.index());
+    if (const auto* reduce = std::get_if<native_order::Reduce>(&intent)) {
         f.u(reduce->size.index());
         if (const auto* units = std::get_if<native_order::ExplicitUnits>(&reduce->size)) f.d(units->units);
-    } else if (const auto* transact = std::get_if<native_order::Transact>(&request.intent)) {
+    } else if (const auto* transact = std::get_if<native_order::Transact>(&intent)) {
         f.d(transact->signed_units);
-    } else if (const auto* reverse = std::get_if<native_order::ReverseTo>(&request.intent)) {
+        if (transact->roundoff != 0.0) {
+            f.s("quantity remainder");
+            f.d(transact->roundoff);
+        }
+    } else if (const auto* reverse = std::get_if<native_order::ReverseTo>(&intent)) {
         f.d(reverse->signed_units);
-    } else if (const auto* sized = std::get_if<native_order::HostSized>(&request.intent)) {
+    } else if (const auto* sized = std::get_if<native_order::HostSized>(&intent)) {
         f.i(static_cast<std::int64_t>(sized->kind)); f.b(sized->side.has_value());
         if (sized->side) f.i(static_cast<std::int64_t>(*sized->side));
-    } else if (const auto* core_sized = std::get_if<native_order::Sized>(&request.intent)) {
+    } else if (const auto* core_sized = std::get_if<native_order::Sized>(&intent)) {
         // A core-sized opening carries its whole quantity in the basis, so the
         // source fingerprint must separate two commands that differ only there.
         f.i(static_cast<std::int64_t>(core_sized->side));
@@ -363,7 +366,16 @@ void hash_native_request(BrokerStateHashSink& f, const native_order::Request& re
         f.i(static_cast<std::int64_t>(core_sized->grid_policy));
         f.b(core_sized->reserve_percent_fee);
     }
+}
+
+void hash_native_request(BrokerStateHashSink& f, const native_order::Request& request) {
+    hash_native_intent(f, request.intent);
     f.s(request.label); f.s(request.comment);
+    if (request.fill_priority.open || request.fill_priority.path) {
+        f.s("fill priority");
+        f.u(request.fill_priority.open);
+        f.u(request.fill_priority.path);
+    }
     f.u(request.trigger.index());
     if (const auto* limit = std::get_if<native_order::Limit>(&request.trigger)) f.d(limit->price);
     else if (const auto* stop = std::get_if<native_order::Stop>(&request.trigger)) f.d(stop->price);
@@ -396,6 +408,29 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.s(kSourceAdapterDomain);
     hash_exit_scratch(f, exit_scratch_.get());
     f.u(source_sequence_); f.u(command_ordinal_); f.u(broker_open_epoch_);
+    if (projection_.adjustment() != 0.0) {
+        f.s("order-projection/v1");
+        f.d(projection_.adjustment());
+    }
+    if (projection_.restored_at() != 0 || !projection_.plays().empty()) {
+        f.s("order-book/v1");
+        f.u(projection_.restored_at());
+        f.u(projection_.plays().size());
+        for (const auto& play : projection_.plays()) {
+            f.u(play.call);
+            f.d(play.units.signed_units); f.d(play.units.roundoff);
+            f.b(play.close); f.s(play.id);
+        }
+    }
+    if (trade_scratch_run_ && trade_scratch_run_->claims_released_through) {
+        f.s("released-claims/v1");
+        f.u(trade_scratch_run_->claims_released_through);
+    }
+    if (trade_scratch_run_ && !trade_scratch_run_->reserved_orders.empty()) {
+        f.s("reserved-orders/v1");
+        f.u(trade_scratch_run_->reserved_orders.size());
+        for (const auto& id : trade_scratch_run_->reserved_orders) f.s(id);
+    }
     f.i(last_broker_open_ms_); f.u(source_command_sequence_); f.b(host_ != nullptr);
     if (config_.calc_on_every_history_tick) {
         f.b(history_declared_pooc_); f.b(history_declared_coof_);
@@ -414,6 +449,7 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.s(staged_.syminfo.ticker); f.s(staged_.syminfo.tickerid); f.s(staged_.syminfo.currency);
     f.s(staged_.syminfo.basecurrency); f.s(staged_.syminfo.type); f.s(staged_.syminfo.timezone);
     f.s(staged_.syminfo.session); f.s(staged_.syminfo.volumetype); f.s(staged_.syminfo.description);
+    if (session_flags_per_leg_) f.b(true);
     f.d(staged_.syminfo.mintick); f.d(staged_.syminfo.pointvalue); f.d(staged_.syminfo.qty_step); staged_.syminfo.tick_table.hash_into(f);
     f.s(staged_.chart_timezone); f.d(staged_.account_fx);
     f.u(staged_.account_fx_effective_from_ms.size());
@@ -524,10 +560,14 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.u(deferred_open_marketable_sells_.size());
     for (const auto& sell : deferred_open_marketable_sells_) {
         hash_placement(f, sell.snapshot, comments, fee); f.s(sell.replacement_key);
+        hash_native_intent(f, sell.intent);
         f.d(sell.fill_price); f.d(sell.path_position); f.b(sell.open_marketable);
     }
     f.u(throttled_reopen_rearm_.size());
-    for (const auto& snapshot : throttled_reopen_rearm_) hash_placement(f, snapshot, comments, fee);
+    for (const auto& row : throttled_reopen_rearm_) {
+        hash_placement(f, row, comments, fee);
+        hash_native_intent(f, row.intent);
+    }
     f.i(entry_openings_interval_index_); f.i(entry_openings_this_interval_);
     f.u(pending_same_bar_commands_.size());
     for (const auto& command : pending_same_bar_commands_) {
@@ -543,10 +583,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
             f.b(context.opposite_opening_pending); f.b(context.pure_stop_entry);
             f.b(context.coof_market_next_open); f.b(context.coof_priced_next_open);
             f.b(context.coof_market_at_second_extreme); f.b(context.paired_all_in_reentry);
-        }
-        // Folded only when set, so a batch without an R1 reissue keeps its digest.
-        if (command.staged_reversal) {
-            f.b(command.staged_reversal); f.d(command.staged_reversal_held_units);
         }
     }
     f.u(source_shadow_pending_.size());
@@ -647,9 +683,16 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         f.d(fee.nonpercent_fee);
     }
     // v4: the final prefix folded once, the current bar's tail in full.
-    const auto trade_prefix = host_
-        ? NativeExecutionConsumer::bound(*host_).closed_trade_prefix()
-        : NativeExecutionConsumer::ClosedTradePrefix{};
+    NativeExecutionConsumer::ClosedTradePrefix trade_prefix{};
+    std::int64_t last_cycle = 0;
+    double held_units = 0.0;
+    if (host_) {
+        trade_prefix = NativeExecutionConsumer::bound(*host_).closed_trade_prefix();
+        // The existing hash slots encode the last opening (also while flat)
+        // and the physical side, independently of notification delivery.
+        last_cycle = NativeExecutionConsumer::last_opened_cycle(*host_);
+        held_units = host_->BacktestEngine::live_position_size();
+    }
     const std::size_t phase_end = trade_prefix.base + trade_exit_phase_.size();
     const auto* phase_consumer = host_ ? &NativeExecutionConsumer::bound(*host_) : nullptr;
     f.u(phase_end);
@@ -783,8 +826,8 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.u(terminal_receipt_cursor_);
     f.i(entry_attempt_bar_); f.u(entry_attempts_on_bar_);
     f.b(materializing_relative_);
-    f.i(current_position_cycle_);
-    f.i(current_position_sign_);
+    f.i(last_cycle);
+    f.i((held_units > 0.0) - (held_units < 0.0));
     f.u(next_sequential_group_);
     f.b(source_batch_mutated_);
     f.b(coof_recalc_active_); f.b(coof_first_open_);
@@ -838,14 +881,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     // W13-ENG-MARGIN-OPP), so every other run keeps its digest.
     if (close_margin_open_bar_ != std::numeric_limits<std::int64_t>::min())
         f.i(close_margin_open_bar_);
-    // A short's lagged follow-up owed at a path point (a process_orders_on_close
-    // close owes the next open) and a close's after-script call the orders
-    // placed there read at the next open (MarginScheduleSwitches); folded only
-    // while set, so every other run keeps its digest.
-    if (owed_follow_up_bar_ != std::numeric_limits<std::int64_t>::min()) {
-        f.s("pineforge-owed-follow-up/v1");
-        f.i(owed_follow_up_bar_); f.i(owed_follow_up_point_); f.d(owed_follow_up_units_);
-    }
     // Present for every armed long; absent on short and out-of-scope books.
     if (long_tick_margin_active_) {
         f.s("pineforge-long-tick-margin/v1");
@@ -876,36 +911,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.u(last_margin_call_entry_incarnation_); f.i(last_margin_call_position_cycle_);
     f.b(last_margin_call_at_script_close_);
     f.d(last_margin_call_closed_units_); f.d(last_margin_call_remaining_units_);
-    // The G + L money mirror (gain_loss_money), over every closed trade
-    // whenever this hash is taken (the stored sums plus the trades booked
-    // since their last fold), so the digest never depends on when they were
-    // folded. Its sum is the engine's netprofit, already in the engine's
-    // state, wherever the two agree bit for bit; the sums are folded where
-    // they part, so a run they never part on keeps its digest.
-    if (source::detail::margin_rule_switches().gain_loss_money) {
-        if (const auto* pine = pine_view_of(host_)) {
-            // A new run's ledger shorter than the stored fold starts over,
-            // as fold_source_money does.
-            const std::uint64_t count = pine->closed_trade_count();
-            const bool restart = count < source_money_folded_;
-            if (count < trade_prefix.base)
-                throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                               "hashed source-money rewind precedes the sealed prefix");
-            double gains = restart ? trade_prefix.source_gains : source_gains_;
-            double losses = restart ? trade_prefix.source_losses : source_losses_;
-            for (std::uint64_t index = restart ? trade_prefix.base : source_money_folded_;
-                 index < count; ++index) {
-                const double profit = pine->closed_trade(index).pnl;
-                if (profit > 0.0) gains += profit;
-                else losses += profit;
-            }
-            const double mirrored = gains + losses;
-            const double engine_net = pine->net_profit_sum_;
-            if (count != 0 && std::memcmp(&mirrored, &engine_net, sizeof(double)) != 0) {
-                f.d(gains); f.d(losses); f.u(count);
-            }
-        }
-    }
     f.i(signal_close_mc_event_bar_);
     f.i(signal_close_mc_position_cycle_); f.u(signal_close_mc_entry_incarnation_);
     f.u(signal_close_mc_fill_seq_); f.d(signal_close_mc_before_qty_);
@@ -945,9 +950,12 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         }
     }
     f.b(stream_mode_);
-    f.i(day_ledger_.current_day); f.i(day_ledger_.cons_loss_leg_key); f.i(day_ledger_.consecutive_loss_days);
-    f.i(day_ledger_.intraday_loss_day); f.d(day_ledger_.intraday_start_equity);
-    f.d(day_ledger_.intraday_realized); f.u(day_ledger_.observed_applied_ordinal);
+    // Keep the v4 slots: the extra loss key was unset by default, and the
+    // equity day and the settlement day now always hold the same key.
+    f.i(day_ledger_.current_day); f.i(std::numeric_limits<std::int64_t>::min());
+    f.i(day_ledger_.consecutive_loss_days);
+    f.i(day_ledger_.current_day); f.d(day_ledger_.intraday_start_equity);
+    f.d(day_ledger_.day_open_net);
     // Decision state only under an intraday loss rule (lane W8A-SIGSTATE-1
     // R4); folded only then, so every run without one keeps its digest.
     if (risk_.max_intraday_loss > 0.0) f.i(day_ledger_.intraday_start_script_bar);
@@ -957,7 +965,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.d(risk_.observed_peak_equity); f.d(risk_.observed_max_drawdown);
     f.i(risk_.intraday_block_day); f.b(risk_.intraday_cancel_pending);
     if (risk_.intraday_reentry_pending) f.b(true);
-    if (risk_.cons_loss_legs) f.b(true);  // folded only when set (#1382): every run without it keeps its digest
     // Decision state of the max-drawdown rule, folded only under a drawdown
     // limit, so every run without one keeps its digest.
     if (risk_.max_drawdown > 0.0) f.d(risk_.fill_peak_equity);
@@ -970,7 +977,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.i(static_cast<std::int64_t>(cap.attachment())); f.i(cap.configuration().limit);
     f.b(cap.configuration().skip_noop_market); f.b(cap.configuration().defer_pooc_close);
     f.b(cap.configuration().count_pooc_full_close);
-    if (cap.configuration().per_session_leg) f.b(true);
     // Which switches the host declared (rule CAP-ON) decides only an active
     // cap's count, so it folds only while one is active.
     if (cap.active()) f.u(cap.declared());
@@ -1006,10 +1012,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     if (cancelled_close_exit_bar_ >= 0) {
         f.s("pineforge-cancelled-close-exit-bar/v1");
         f.i(cancelled_close_exit_bar_);
-    }
-    if (non_pooc_close_cancel_pending_) {
-        f.s("pineforge-non-pooc-close-cancel-pending/v1");
-        f.b(non_pooc_close_cancel_pending_);
     }
 }
 
@@ -1210,7 +1212,6 @@ void hash_intent_risk(BrokerStateHashSink& f, const source::PineReplayRiskConfig
     f.i(static_cast<std::int64_t>(risk.cap_attachment)); f.i(risk.cap_configuration.limit);
     f.b(risk.cap_configuration.skip_noop_market); f.b(risk.cap_configuration.defer_pooc_close);
     f.b(risk.cap_configuration.count_pooc_full_close); f.u(risk.cap_declared);
-    if (risk.cap_configuration.per_session_leg) f.b(true);
 }
 
 void hash_intent_interval(BrokerStateHashSink& f, const native_calendar::NativeInterval& interval) {
@@ -1511,6 +1512,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             f.b(site.gaps);
             f.b(site.ignore_invalid);
             if (site.series_selected_timeframe) f.s("series-selected-timeframe/v1");
+            if (site.kind == ForeignSecuritySite::Kind::IntrabarArray) f.s("array-request/v1");
             f.s(site.tf);
             f.b(site.invalid);
             f.i(site.subscription);

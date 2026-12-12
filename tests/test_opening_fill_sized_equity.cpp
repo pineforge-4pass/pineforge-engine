@@ -1,8 +1,7 @@
 /*
- * A market turn or flat short opening sized at a default percent of equity under 100
- * gets only the float guard against its sizing equity at a later bar's fill. A flat
- * long opening keeps one lot of slack at admission and its previous margin rules at
- * the fill (#1465).
+ * A market turn or a flat opening, long or short, sized at a default percent of equity
+ * under 100 gets only the float guard against its sizing equity at a later bar's fill
+ * (#1465).
  *
  * Each row runs one book on synthetic bars of plain prices, with capital 100000,
  * margin 100 both ways, whole-unit lots, no commission and no slippage. Unless a row
@@ -10,12 +9,10 @@
  *
  * F1: a market entry placed while flat on a close of 100.00 sizes 990 units.
  *     The next open gaps to 101.05, where they cost 100039.50: over the equity
- *     of 100000 by less than one lot. The short is refused and stays flat at the next open.
- *     The long fills 990 at 101.05; one is called there, and the other 989 close on bar 4.
+ *     of 100000 by less than one lot. Both sides are refused and stay flat at the next open.
  * F2: the same entry at a point value of 50 sizes 19 units (99000 / 5000 =
  *     19.8). The next open gaps to 106.00, where they cost 100700.00: over the
- *     equity of 100000 by less than one lot (5300.00). The short is refused and stays flat.
- *     The long fills 19 at 106.00 and closes all 19 on bar 4 without a margin call.
+ *     equity of 100000 by less than one lot (5300.00). Both sides are refused and stay flat.
  * G1: the same entry with the next open at 101.00, where its units cost
  *     99990.00, within the equity. Both sides fill 990 and close on bar 4 without a margin call.
  * T1: a short of 990 filled at 100.00 places a market long, a turn, on a close
@@ -29,8 +26,8 @@
  *     101101.80, over the equity they were sized from: no turn, and the short
  *     is held.
  *
- * P1 to P5, not measured on TradingView: sizes other than a default percent under 100
- * keep the path they had before this rule.
+ * P1 to P5: sizes other than a default percent under 100. P2 and P5 are recorded on
+ * TradingView (2026-12-13). P1, P3 and P4 are derived, not measured.
  *
  * P1: F1's short uses a fixed default of 990 units. The cost at 101.05 is
  *     100039.50, over the equity by less than one lot. It is refused and stays flat.
@@ -43,11 +40,10 @@
  *     is refused. The short is 400 under margin, so 12 units are called at
  *     the open and the remaining 988 close on bar 4.
  * P5: the short explicitly requests 990 so the turn can default to a fixed
- *     1009 units with T2's prices and equity. At 100.20 the turn can close
- *     the short but cannot fund the long. One row closes 990 with no margin call.
+ *     1009 units with T2's prices and equity. At 100.20 the turn costs more
+ *     than that equity, so it fills nothing. The short is held and closes on bar 4.
  *
- * TradingView: measured on flat short openings (two readings) and a market turn (one reading);
- * flat long openings keep the previous allowance, not measured.
+ * TradingView: measured on flat openings of both sides and on a market turn.
  */
 
 #include <pineforge/bar.hpp>
@@ -156,45 +152,32 @@ std::vector<Bar> flat_bars(double gap_open) {
     return bars;
 }
 
-void check_long_close(const Trade& trade, double fill, double held) {
-    CHECK(trade.is_long && trade.entry_id == "Entry" && trade.qty == held);
-    CHECK(trade.entry_time == at(1) && near(trade.entry_price, fill));
-    CHECK(trade.exit_time == at(4) && near(trade.exit_price, kClose));
-    CHECK(trade.exit_comment != "Margin call");
-}
-
 void flat_opening_over_sized_equity() {
     for (bool is_long : {true, false}) {
-        // F1 long expectation corrected: 0 units, 0 rows -> 989 units, 2 rows, because
-        // the 39.50 excess is under one lot at 101.05. All 990 fill and one is called.
+        // Recorded on TradingView 2026-12-12. The open of 101.05 exceeds
+        // the price limit of 100000 / 990. The whole order is refused,
+        // with no one-unit allowance.
+        // Long expectation corrected: 989 units, 2 rows -> 0 units, 0 rows,
+        // because 990 x 101.05 exceeds 100000.
         FlatOpening book(is_long);
         book.feed(flat_bars(101.05));
-        const double held = is_long ? 989.0 : 0.0;
-        CHECK(book.position_at(1) == held);
-        CHECK(book.position_at(2) == held);
-        CHECK(book.trade_count() == (is_long ? 2 : 0));
-        if (!is_long || book.trade_count() != 2) continue;
-        const Trade called = book.get_trade(0);
-        CHECK(called.is_long && called.entry_id == "Entry" && called.qty == 1.0);
-        CHECK(called.entry_time == at(1) && near(called.entry_price, 101.05));
-        CHECK(called.exit_time == at(1) && near(called.exit_price, 101.05));
-        CHECK(called.exit_comment == "Margin call");
-        check_long_close(book.get_trade(1), 101.05, held);
+        CHECK(book.position_at(1) == 0.0);
+        CHECK(book.position_at(2) == 0.0);
+        CHECK(book.trade_count() == 0);
     }
 }
 
 void flat_opening_over_sized_equity_at_point_value() {
     for (bool is_long : {true, false}) {
-        // F2 long expectation corrected: 0 units, 0 rows -> 19 units, 1 row, because
-        // the 700 excess fits the 5300 allowance. The fill check at this point value
-        // does not call a flat long sized at 99 percent.
+        // Derived, not measured at 99 percent of equity. TradingView (2026-12-12)
+        // refuses the same opening at a point value of 50 and 99.9 percent.
+        // Long expectation corrected: 19 units, 1 row -> 0 units, 0 rows,
+        // because 19 x 106 x 50 exceeds 100000. The whole opening is refused.
         FlatOpening book(is_long, 50.0);
         book.feed(flat_bars(106.0));
-        const double held = is_long ? 19.0 : 0.0;
-        CHECK(book.position_at(1) == held);
-        CHECK(book.position_at(2) == held);
-        CHECK(book.trade_count() == (is_long ? 1 : 0));
-        if (is_long && book.trade_count() == 1) check_long_close(book.get_trade(0), 106.0, held);
+        CHECK(book.position_at(1) == 0.0);
+        CHECK(book.position_at(2) == 0.0);
+        CHECK(book.trade_count() == 0);
     }
 }
 
@@ -336,25 +319,29 @@ void turn_fixed_over_sized_equity() {
     Turn book({QtyType::FIXED, 1009.0}, 990.0);
     book.feed(turn_bars(100.2));
     CHECK(book.position_at(1) == -990.0);
-    CHECK(book.position_at(2) == 0.0);
-    CHECK(book.position_at(3) == 0.0);
+    // Recorded on TradingView (2026-12-13): a turn in a default fixed size that
+    // fits at its call and costs more at the open than the equity at the calling
+    // close trades nothing, and the whole short stays. A turn with an explicit
+    // size does the same (2026-12-12).
+    CHECK(book.position_at(2) == -990.0);
+    CHECK(book.position_at(3) == -990.0);
     CHECK(book.trade_count() == 1);
     if (book.trade_count() != 1) return;
-    const Trade closed_short = book.get_trade(0);
-    CHECK(!closed_short.is_long && closed_short.entry_id == "Short");
-    CHECK(closed_short.qty == 990.0 && near(closed_short.entry_price, kClose));
-    CHECK(closed_short.entry_time == at(1) && closed_short.exit_time == at(2));
-    CHECK(near(closed_short.exit_price, 100.2) && closed_short.exit_id == "Long");
-    CHECK(closed_short.exit_comment != "Margin call");
+    const Trade t = book.get_trade(0);
+    CHECK(!t.is_long && t.entry_id == "Short" && t.qty == 990.0);
+    CHECK(near(t.entry_price, kClose) && t.entry_time == at(1));
+    CHECK(near(t.exit_price, 100.2));
+    CHECK(t.exit_time == at(4) && t.exit_id != "Long");
+    CHECK(t.exit_comment != "Margin call");
 }
 
 }  // namespace
 
 int main() {
     std::printf("=== market entries at a later bar's opening price ===\n");
-    std::printf("F1: flat short refused; flat long fills 990 and one is called\n");
+    std::printf("F1: a flat market opening over that equity is refused, long and short\n");
     flat_opening_over_sized_equity();
-    std::printf("F2: flat short refused; flat long fills and holds all 19\n");
+    std::printf("F2: the same at a point value of 50\n");
     flat_opening_over_sized_equity_at_point_value();
     std::printf("G1: a flat market opening within that equity fills\n");
     flat_opening_within_sized_equity();
@@ -362,7 +349,7 @@ int main() {
     turn_within_sized_equity_over_marked();
     std::printf("T2: a turn over that equity does not turn\n");
     turn_over_sized_equity();
-    std::printf("P1-P5: other sizes keep the earlier path (not measured on TradingView)\n");
+    std::printf("P1-P5: other sizes over that equity are refused too\n");
     flat_short_fixed_over_sized_equity();
     flat_short_all_in_over_sized_equity();
     flat_short_explicit_over_sized_equity();

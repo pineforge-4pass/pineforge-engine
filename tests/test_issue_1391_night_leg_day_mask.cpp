@@ -143,8 +143,8 @@ bool single_overnight() {
         if (native_calendar::session_day_ordinal(*calendar, at) != ordinal ||
             native_calendar::period_key(*calendar, *weekly, at) != (ordinal + 3) / 7 ||
             // time_tradingday is 00:00 UTC of the trading day (#1384, measured on TradingView).
-            // The Friday-night and Saturday rows sit in a session day off the
-            // list; the date of such a bar was not measured on TradingView.
+            // No session trades these two instants. D1's Friday-night bars
+            // belong to an open leg; trading_periods below checks their date.
             (days_later == 3 && pine_time_tradingday(at, session, zone) != ordinal * day) ||
             !interval || interval->open_ms != open) {
             std::fprintf(stderr, "%s FAIL single-window day/week at %lld (want ordinal %lld, open %lld)\n",
@@ -179,6 +179,8 @@ bool trading_periods(const char* session, int night_minute, int last_night_minut
     // That D shares Monday's week. Without a mask the rows are printed, not
     // compared. No TradingView side: not yet measured (#1397); the engine
     // gives Saturday its own D and starts Monday's D on Sunday evening.
+    // TradingView D1: both sides of midnight in the listed Friday night leg
+    // belong to Monday, as does Monday's own day leg.
     const auto night_ord = fri_ord + (masked ? 3 : 1);
     const auto monday_open = (masked ? fri : mon - day) + evening;
     const auto night_close = (masked ? mon : fri + day) + close;

@@ -190,6 +190,13 @@
     ]
   },
   "observableRewrites": {
+    "test_bracket_lifecycle_declined_reversal": {
+      "baseAssertions": 42,
+      "reason": "a close_all called after a reversal declined at the fill has nothing to close, so the long is held and no trade row is written; the base's values had no TradingView reading; REVIVE-B follows the rule that exits come back by the next fill that changes their own trade: the margin call's fill brings the short's stop back, so the slice and the stop make two trades and the book ends flat",
+      "twin": "test_bracket_lifecycle_declined_reversal_l4c.cpp",
+      "twinAssertionSha256": "d174b78c88761e5a984f202d16e11614e85e376cc810d3f09be56fde67c37942",
+      "twinAssertions": 42
+    },
     "test_calc_on_order_fills": {
       "baseAssertions": 242,
       "reason": "the chart-path endpoint row follows the R5 PAR-ORDERS-3 TradingView tapes (pa3-f4-stop-w1-mkt-*): a market add placed by the recalculation on a stop entry's fill exactly at a bar's first extreme fills at that extreme, not at the next waypoint; the entry-bar through-stop rows follow the R5 W4-ENG-POOC-SAMEPASS TradingView tapes (w4-f19c-{long,short}-plain-coof cells LA and SA): a stop already through the open fill that recalculated executes at that fill, not on the next bar; the entry-bar through-limit rows follow the R5 TAIL-D TradingView tape (tests/fixtures/coof_open_limit td-fp17-coof-open cells LA and LE): a limit at or through the open print the recalculation of the open fill places fills at that print on the entry bar, ahead of a valid stop sibling, not on the next bar",
@@ -211,12 +218,26 @@
       "twinAssertionSha256": "690c6add3257508433d225bb4db5242df83e4a7e60cc60d86f0851bda1f89534",
       "twinAssertions": 73
     },
+    "test_coof_market_limit_recross": {
+      "baseAssertions": 29,
+      "reason": "the recorded panels keep their values; an exit sent by the calculation at the second extreme works on the way to the close, and beside a close of part of the position it takes the rest, as recorded on TradingView (2026-12-13), long and short, also for the same two calls in a script that calculates at the bar's close only; how the position was opened, an order far away and a close of all the units in that calculation are derived, not measured; the base's values for these rows had no TradingView reading",
+      "twin": "test_coof_market_limit_recross_l4c.cpp",
+      "twinAssertionSha256": "50071694ea8854a98874e0ee580d1b158120080f67a9a8522abd7659eed05653",
+      "twinAssertions": 38
+    },
     "test_declined_reversal_close_leg": {
       "baseAssertions": 39,
       "reason": "R6's all-in same-side add co-queued with a close of the held id follows the R5 lane W5-ENG-MARGIN-V6 TradingView tapes (tests/fixtures/margin_v6 w5-m1-addclose): TradingView drops the add at placement, its margin on top of the held side's exceeding the equity, so the close leaves the book flat instead of the add re-opening LONG 100; and lane INT28-FIX rule CA: R5's close_all placed after the all-in reversal entry belongs to that reversal (tests/fixtures/reversal_close_all int28fix-ca2-rev and -frosty), so the declined reversal holds the long where the row froze the close_all firing",
       "twin": "test_declined_reversal_close_leg_l4c.cpp",
-      "twinAssertionSha256": "18c9185d8d13599ca337b1f14eb54f386ebf5097d92b619f7b23531dc2bf7958",
+      "twinAssertionSha256": "be104a6f029bdb6f09c8efb9275dddb12409b64cd9e063fe667499727e648395",
       "twinAssertions": 39
+    },
+    "test_default_flat_market_gross_admission": {
+      "baseAssertions": 15,
+      "reason": "an opposite entry that would also close a waiting entry of the same calculation is judged at its call against the flat book, does not fit, and never waits; a refused order also withdraws the working order of its id, so the pending, candidate and replacement counts after the signal fall; derived from the rule, the old counts had no TradingView reading",
+      "twin": "test_default_flat_market_gross_admission_l4d.cpp",
+      "twinAssertionSha256": "bc49a9da3012c703a21a88089ce6aa3733b991e113753dbb8784869ffdb552db",
+      "twinAssertions": 15
     },
     "test_direct_short_reversal_affordability": {
       "baseAssertions": 48,
@@ -236,8 +257,8 @@
       "baseAssertions": 56,
       "reason": "protected risk-latch reads are rewritten to public trade and position outcomes",
       "twin": "test_engine_risk_l4a.cpp",
-      "twinAssertionSha256": "75e9aed0d1edf31b5de803385409f3ede00f877f133973de76da61529e7c06b0",
-      "twinAssertions": 353
+      "twinAssertionSha256": "fbc6fa3d7ae3e0388e517b5fc4256b0ad589c3dccd5717b2c6abe8e9dfe0ac9b",
+      "twinAssertions": 348
     },
     "test_entry_bar_margin_path": {
       "baseAssertions": 53,
@@ -285,6 +306,13 @@
       "twinAssertionSha256": "af185b3c1eedb194ddc4524e6cb47057ac263ff9eb12b9765374e1298d40cc95",
       "twinAssertions": 11
     },
+    "test_high_value_signal_cost": {
+      "baseAssertions": 25,
+      "reason": "measured on TradingView (2026-12-12): a turn whose opening part is over the equity at the call closes the held lot and opens nothing, with a resting exit beside it or without one; the prearmed-bracket control follows that recording (no signal cost, one row) where the base kept 9.36259 and two rows",
+      "twin": "test_high_value_signal_cost_l4d.cpp",
+      "twinAssertionSha256": "76074be013ea65dedd3877d35bfec6e7aa7acfdca98664fd77decb55f96e188e",
+      "twinAssertions": 25
+    },
     "test_integration": {
       "baseAssertions": 572,
       "reason": "legacy owner reads in the integration TU are rewritten to source-host projections; the close-reservation rows follow lane W3B-ENG-GRID's TradingView tapes (tests/fixtures/grid_close: w3f02-x1/-x2, w3bf02-a1/-a2/-f1 and the legacy scenarios w3bl-s6..-s10b): a call site's fill books its first id's close ledger and spills oldest first, every reducing fill books it, and no close holds a standing reservation, so the rows pin the ledger and the trades instead of the retired reservation and provenance maps; and test_strategy_close_pooc_keeps_same_bar_market_reentry follows TradingView's lab tv tape w8a-pooc-close-reentry-pyr2 (lane W8A-SIGSTATE-1 R2): under process_orders_on_close a same-bar strategy.close of L and a same-side entry L_add both fill, so the run ends holding L_add (position 1, not 0)",
@@ -292,12 +320,19 @@
       "twinAssertionSha256": "a5b8bf426c9ed27559ac9044299b2f4b15761c6297c8ca058dc8c25da886193d",
       "twinAssertions": 569
     },
+    "test_intraday_cap_auto_close": {
+      "baseAssertions": 168,
+      "reason": "a close co-queued with a reversal counts once, so the broker records three fills, not four; the twin pins the count the engine makes at the call, and the base's count had no TradingView reading",
+      "twin": "test_intraday_cap_auto_close_l4a.cpp",
+      "twinAssertionSha256": "1b856614831db2cb12e74505662da431ddb06d8a5a428455d94633d0e1785066",
+      "twinAssertions": 177
+    },
     "test_live_order_derived": {
       "baseAssertions": 125,
-      "reason": "the invented short-seed book and its fixture probe answers are removed (the final-short probe is checked against a real replay in the probe differential), the predecessor stub becomes a read of the exported row bit, and the default stop partition follows the shipped value 1",
+      "reason": "the invented short-seed book and its fixture probe answers are removed (the final-short probe is checked against a real replay in the probe differential), the predecessor stub becomes a read of the exported row bit, and the default stop partition follows the shipped value 1; a pending cash stop and a pending cash limit report the quantity frozen at their own levels in the placement partition (1000 / 101 and 1000 / 99), not at the quote, derived from the order rule that a money amount is sized at the call",
       "twin": "test_live_order_derived_l4d.cpp",
-      "twinAssertionSha256": "c21e78fdaa93fe5a92cfdff78e82ae98e4587d3d8acd41f7ed918578434d95c9",
-      "twinAssertions": 117
+      "twinAssertionSha256": "aa46849a992090cd6d56195deaa60e7a8980e9c99186509d6b2f8130d1704c61",
+      "twinAssertions": 118
     },
     "test_live_pending_order_mirror": {
       "baseAssertions": 73,
@@ -306,12 +341,26 @@
       "twinAssertionSha256": "0909fb2644ada9488ba7f7992e0cef1dbde091aa775aa28deed97f1db9ef87b7",
       "twinAssertions": 73
     },
+    "test_live_position_market_gross_admission": {
+      "baseAssertions": 29,
+      "reason": "a close called after the reversing entry places nothing and an entry over the pyramiding cap places no order, so the twin counts two orders in the live-short book, one candidate in the same-direction control and only the fillable short in the live-long book; the base's counts had no TradingView reading",
+      "twin": "test_live_position_market_gross_admission_l4d.cpp",
+      "twinAssertionSha256": "11fe17191c300b7c0117fb8863f0efc0529a7a685d10189a0c0ceb1597276e52",
+      "twinAssertions": 29
+    },
     "test_live_state_hash": {
       "baseAssertions": 2,
       "reason": "retired source-book mutations are rewritten to adapter-owned state transitions",
       "twin": "test_live_state_hash_l4d.cpp",
       "twinAssertionSha256": "ba6ddb65a08d774be7f9f51a8f5b5dc54f4d5e8cecb60dd9ebd9fbd9ea01256f",
       "twinAssertions": 2
+    },
+    "test_m_admission_36": {
+      "baseAssertions": 86,
+      "reason": "measured on TradingView (2026-12-12): a stop turn that gaps is judged on the equity at the last close, and what the held lot lost over the gap feeds the margin call at that open; control C1 follows that recording (the whole order fills, the margin call sells one unit at 108, long 1 with two closed trades) where the base declined it",
+      "twin": "test_m_admission_36_l4d.cpp",
+      "twinAssertionSha256": "7cc8dffc8687c321de67e79504ee828b0a5bb9323949d46b098f1b8e5f3960c0",
+      "twinAssertions": 87
     },
     "test_margin_admission_gate": {
       "baseAssertions": 77,
@@ -334,6 +383,13 @@
       "twinAssertionSha256": "56cc0a2af7a699ab0a047a1bb0bfa9c74c044f461e1cfc9b56764dc8ae7d4061",
       "twinAssertions": 67
     },
+    "test_market_entry_affordability": {
+      "baseAssertions": 67,
+      "reason": "TradingView measured that a reversal declined at the fill fills nothing, so the held long stays whole: the twin pins LONG with size 1 and no trade row where the base pinned a flat account with one exit row, and a close called after the declined reversal places nothing",
+      "twin": "test_market_entry_affordability_l4b.cpp",
+      "twinAssertionSha256": "b8121552bf2fd6df23926a21391ce55742857c8f13c75d31a30ddeeb7130bcc0",
+      "twinAssertions": 63
+    },
     "test_order_birth_provenance": {
       "baseAssertions": 60,
       "reason": "retired order objects are rewritten to adapter birth receipts",
@@ -348,6 +404,13 @@
       "twinAssertionSha256": "cb694da6f8211cab98bb19411d0a06a5ccd90c8ab87be9e7f5d7332d976f1ce0",
       "twinAssertions": 23
     },
+    "test_pine_cap_boundary": {
+      "baseAssertions": 142,
+      "reason": "the first entry spends the configured limit; the reversing entry closes the first lot, so the later close adds no fill",
+      "twin": "test_pine_cap_boundary_l4a.cpp",
+      "twinAssertionSha256": "23587c1d94740ee6a80ff39b71cdf922dd6cf204225c60def22b3c8c11c1eb50",
+      "twinAssertions": 142
+    },
     "test_pooc_coof_reversal_gross_admission": {
       "baseAssertions": 28,
       "reason": "the scratch-row side follows the W6-ENG-FILL-ORDER TradingView tapes (w6-f10d-pooc-pair, w6-f10e-pooc-coof-pair MM-SF): a flat sell-then-buy market pair on one close fills the buy first, so the scratch row is always the buy's long",
@@ -361,6 +424,13 @@
       "twin": "test_pooc_global_full_exit_l4c.cpp",
       "twinAssertionSha256": "6c90c8b2cddcc1c9b9f35af2e5d78f3fc46f3e8bf13e3a40685159aba3681e73",
       "twinAssertions": 66
+    },
+    "test_pooc_long_money_before_trail": {
+      "baseAssertions": 38,
+      "reason": "the entry-active control checks the entry bar's timestamp and close for the trail exit, matching the TradingView reading instead of the former next-open expectation",
+      "twin": "test_pooc_long_money_before_trail_l4b.cpp",
+      "twinAssertionSha256": "46c18c330e00accd1e526d8464760529347fca8988669474119b885ff9758ca7",
+      "twinAssertions": 38
     },
     "test_pooc_open_money_event": {
       "baseAssertions": 57,
@@ -414,6 +484,20 @@
     "test_small_money_margin_residual": {
       "baseAssertions": 31,
       "reason": "owner-seeded residual state is rewritten to a real opening tape"
+    },
+    "test_strategy_commands_extra": {
+      "baseAssertions": 26,
+      "reason": "both reservation cases check the deferred close's unset quantity directly with std::isnan; the raw market order row checks the queued order instead of NaN limit and stop prices",
+      "twin": "test_strategy_commands_extra_l4d.cpp",
+      "twinAssertionSha256": "81883de4c62080aa436de8a382a23513b4ef1a576623756082897cf44e36b50c",
+      "twinAssertions": 26
+    },
+    "test_strategy_oca": {
+      "baseAssertions": 28,
+      "reason": "an opposite order closes the held units and opens the excess, and its execution cancels the other members of its cancel group; the partial-fill gate control is replaced by the oversized fill that cancels its sibling, derived from the order rule",
+      "twin": "test_strategy_oca_l4c.cpp",
+      "twinAssertionSha256": "04e5e6236283cd1e5bfd6374e8bdd901c15e0d123c6d40e2db49bb6d1037f071",
+      "twinAssertions": 81
     },
     "test_trail_activation_tick_bar": {
       "baseAssertions": 49,

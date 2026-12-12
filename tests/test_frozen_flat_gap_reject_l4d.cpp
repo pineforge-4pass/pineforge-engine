@@ -282,10 +282,13 @@ void test_pct99_twin_fills() {
         mk_bar(2000, 120, 125,  80, 110),   // over budget, sub-lot restore
     };
     eng.run(bars.data(), (int)bars.size());
-    CHECK(eng.position_side_ == PositionSide::LONG);   // NOT gap-rejected
-    CHECK_NEAR(eng.position_size(), 8.0, 1e-9);
-    CHECK(eng.trade_count() == 1);
-    CHECK(eng.exit_comment(0) == std::string("Margin call"));
+    // Recorded on TradingView at 99% of equity. The open of 120 exceeds
+    // the price limit of 1000 / 9. Position and trade expectation corrected:
+    // long 8, one margin call -> flat, no trades, because 9 x 120 exceeds 1000.
+    // The whole opening is refused at the fill, leaving nothing to trim.
+    CHECK(eng.position_side_ == PositionSide::FLAT);
+    CHECK_NEAR(eng.position_size(), 0.0, 1e-9);
+    CHECK(eng.trade_count() == 0);
 }
 
 // GREEN-E. Gap-DOWN true-flat all-in: notional 100*98 = 9800 < equity 10000,

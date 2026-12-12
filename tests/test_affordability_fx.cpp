@@ -701,9 +701,11 @@ int main() {
 
     // G3. An FX point crossed while flat is still a consumed broker event. A
     // position filled later must not inherit and replay that historical event.
-    // The zero-fee frozen-all-in opening is exempt from a fill-time trim. A
-    // stale epoch would therefore be the only event capable of wrongly closing
-    // one contract from the new 100-contract position on bar 2.
+    // The order is sized at rate 1 and fills under 1.001, so the position
+    // needs 10 more than the equity holds. That is less than one unit's
+    // margin, and the margin call at the fill takes one unit. Derived, not
+    // measured: the call is recorded on TradingView without a currency rate.
+    // Nothing more may close on bar 2, where a replayed rate would show.
     {
         std::vector<Bar> bars = {
             mk_bar(1000, 100.0),
@@ -716,10 +718,10 @@ int main() {
         CHECK(eng.set_account_currency_fx_series(timestamps, rates, 2));
         eng.run(bars.data(), (int)bars.size());
         CHECK(eng.last_error().empty());
-        CHECK(eng.trades_after_fill() == 0);
-        CHECK(std::abs(eng.qty_after_fill() - 100.0) < 1e-12);
-        CHECK(eng.observed_trades() == 0);
-        CHECK(std::abs(eng.observed_qty() - 100.0) < 1e-12);
+        CHECK(eng.trades_after_fill() == 1);
+        CHECK(std::abs(eng.qty_after_fill() - 99.0) < 1e-12);
+        CHECK(eng.observed_trades() == 1);
+        CHECK(std::abs(eng.observed_qty() - 99.0) < 1e-12);
     }
 
     // G4. Broker-open affordability uses the rate-1 paid entry fee after the
@@ -910,9 +912,10 @@ int main() {
         CHECK(eng.set_account_currency_fx_series(timestamps, rates, 2));
         eng.run(bars.data(), (int)bars.size());
         CHECK(eng.last_error().empty());
-        // Flat epoch was consumed while flat: fill lands full size.
-        CHECK(eng.trades_after_fill() == 0);
-        CHECK(std::abs(eng.qty_after_fill() - 100.0) < 1e-12);
+        // As in G3: the order fills whole and the call at the fill takes one
+        // unit. Derived, not measured.
+        CHECK(eng.trades_after_fill() == 1);
+        CHECK(std::abs(eng.qty_after_fill() - 99.0) < 1e-12);
         // No stale FX broker-open liquidation on bar 2 (ts=3000). Any
         // post-fill affordability nibble is on the fill bar (ts=2000).
         bool stale_epoch_trim = false;

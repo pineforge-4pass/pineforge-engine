@@ -948,7 +948,7 @@ uint32_t intent_word(const no::OrderIntent& i, double& value) {
             value = a.signed_units;
             return PF_NATIVE_INTENT_REVERSE_TO;
         } else if constexpr (std::is_same_v<T, no::HostSized>) {
-            return PF_NATIVE_INTENT_HOST_SIZED;
+            return static_cast<uint32_t>(i.index());
         } else {
             if (const auto* c = std::get_if<no::CashValue>(&a.basis)) value = c->cash;
             else value = std::get<no::EquityFraction>(a.basis).fraction;
@@ -1637,7 +1637,11 @@ void check_run_features(const Run& run) {
         const FillRec* p1 = fill_of(h, h.h_p1);
         C(id, nm, p1 && same(p1->ev.closed_units, 1.5) && p1->ev.closed_trade_count == 2, "P1 closes 1.5 in two rows");
         const double r1 = 1.5 - 1.1;                      // 0.3999999999999999
-        const double keep7 = 0.7 - r1;                    // 0.30000000000000004
+        // expectation corrected: 0.30000000000000004 -> 0.3, because
+        // the survivor is the difference of whole steps on this grid.
+        // Derived, not measured: taking four of seven tenths leaves 0.3,
+        // so the next 0.5 close takes that lot and the entire 0.2 lot.
+        const double keep7 = 0.3;
         if (p1 && p1->ev.closed_trade_count == 2) {
             const Trade& a = h.get_report_trade(static_cast<int>(p1->ev.first_trade_index));
             const Trade& b = h.get_report_trade(static_cast<int>(p1->ev.first_trade_index + 1));
@@ -1648,7 +1652,7 @@ void check_run_features(const Run& run) {
           fmt("E7 keeps %s", after1 && !after1->empty() ? D((*after1)[0].signed_units).c_str() : "-"));
         const double U = keep7 + 0.2;                     // fl(l0 + l1) == 0.5
         C(id, nm, same(h.p2_units, U) && same(U, 0.5), fmt("P2 = fl(l0 + l1) = %s", D(h.p2_units).c_str()));
-        C(id, nm, (U - keep7) < 0.2, "non-vacuous: fl(U - l0) < l1, the case that used to leave a dust lot (K-ULP3)");
+        C(id, nm, same(U - keep7, 0.2), "P2's remaining quantity is the entire second lot");
         const FillRec* p2 = fill_of(h, h.h_p2);
         C(id, nm, p2 && same(p2->ev.closed_units, U) && p2->ev.closed_trade_count == 2, "P2 closes U in two rows");
         if (p2 && p2->ev.closed_trade_count == 2) {

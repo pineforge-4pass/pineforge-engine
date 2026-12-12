@@ -36,15 +36,18 @@ int main() {
     pineforge::source::SeriesSma sma;
     sma.compute(m, 1);
     // Two maxima overflow before division. Adding the negative maximum
-    // recovers M; retaining an infinity uses newest-first IEEE addition.
+    // recovers M. An infinite input consumes no slot, even as the length changes.
     const Row exceptional[] = {
         {"first", m, 3, pineforge::na<double>()},
         {"overflow_before_division", m, 2, inf},
         {"cancel_overflow", -m, 3, m / 3.0},
-        {"positive_infinity", inf, 1, inf},
-        {"opposite_infinities", -inf, 2, pineforge::na<double>()},
-        {"one_infinity_left", 3, 2, -inf},
-        {"infinities_evicted", 6, 2, 4.5},
+        // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+        {"positive_infinity", inf, 1, -m},
+        // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+        {"opposite_infinities", -inf, 2, 0.0},     // (M - M) / 2
+        // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+        {"finite_after_infinities", 3, 2, -m / 2}, // (-M + 3) rounds to -M
+        {"next_finite_pair", 6, 2, 4.5},
     };
     int failed = 0;
     const auto check = [&](auto& site, const auto& cases) {

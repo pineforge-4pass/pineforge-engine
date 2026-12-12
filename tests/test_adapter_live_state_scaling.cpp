@@ -61,7 +61,7 @@
 //     lifecycle target, so K1 held one row per bar for the whole cycle and
 //     the sweep walked them all at every bar open. K1 now releases a leg the
 //     revival's superseded test answers for.
-// Fail-before, this TU against the lane's base 6c081f5d (spark aarch64,
+// Fail-before, this TU against the lane's base 6c081f5d (aarch64,
 // GCC 13, Release; the whole row timed out at 580 s, so each leg was run
 // alone with --leg): the straddle with recording took 1.00 s at 4,000 bars
 // and 13.98 s at 16,000 (ratio 14.0); the re-cancel 0.087 s and 0.887 s
@@ -120,7 +120,7 @@
 // five of the large -- and engine CI run 36194784147 (hosted Ubuntu x86-64,
 // `ctest --parallel 4` on four SMT threads) measured the replay at 5.10: 2,000
 // bars 0.1724 s, 8,000 bars 0.8789 s, 86 against 110 us a bar. The shape is
-// linear: on idle spark cores the unchanged row measured the replay at
+// linear: on idle cores the unchanged row measured the replay at
 // 4.00-4.05 at those sizes (Cortex-A725, 20 runs) and 3.99-4.01 at 4,000 /
 // 16,000 bars (Cortex-X925, 20 runs), and the leg alone costs 31.4 us and
 // about 405,000 user instructions a bar from 1,000 to 32,000 bars (X925). In

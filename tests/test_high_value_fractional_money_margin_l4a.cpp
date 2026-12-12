@@ -106,30 +106,44 @@ void test_continuous_and_integer_excluded(){
     integer.fixed_default();integer.explicit_qty=10;
     run(integer,btc());check_margin(integer,0,0);
 }
-void test_other_money_paths_preserved(){
+// The margin call compares the position's value, to ten digits, with the
+// equity at every point of the bar, however the position was opened. The
+// capital of each case below leaves the shortfall of the recorded control,
+// so each gets the same call at the low. TradingView also made a call of one
+// unit with a fee per order, with slippage, with a larger entry cap and after
+// a stop, a limit and a plain order (recorded 2026-12-09, 2026-12-12 and
+// 2026-12-13, at other prices). The amounts here are derived, not measured.
+void test_call_at_the_low_however_opened(){
     Probe fee(1125876.4774211,0.00001,0.01);
     fee.fixed_default();fee.explicit_qty=10.68387;fee.small_fee();
-    run(fee,btc());check_margin(fee,0,0);
+    run(fee,btc());check_margin(fee,105355.26,1);
+    // The call sells one tick below the low.
     Probe slipped(1125876.5842588,0.00001,0.01);
     slipped.fixed_default();slipped.explicit_qty=10.68387;slipped.one_tick_slippage();
-    run(slipped,btc());check_margin(slipped,0,0);
+    run(slipped,btc());check_margin(slipped,105355.25,1);
+    // At twice the value the last of the ten digits rounds down at the low
+    // and up at the close, so the call comes at the close.
     for(bool fx : {false,true}){
         Probe converted(2251752.9542404,0.00001,0.01);
         converted.fixed_default();converted.explicit_qty=10.68387;
         if(fx)converted.constant_fx();else converted.double_point_value();
-        run(converted,btc());check_margin(converted,0,0);
+        run(converted,btc());check_margin(converted,105496.54,1);
     }
     Probe cap(1125876.4774201,0.00001,0.01);
     cap.fixed_default();cap.explicit_qty=10.68387;cap.larger_pyramid_cap();
-    run(cap,btc());check_margin(cap,0,0);
+    run(cap,btc());check_margin(cap,105355.26,1);
 }
-void test_priced_entries_do_not_enter_market_extension(){
+void test_call_after_priced_and_raw_entries(){
     for(bool stop : {false,true}){
         Probe p(1125876.4774201,0.00001,0.01);
         p.fixed_default();p.explicit_qty=10.68387;
         if(stop)p.entry_stop=105380.95;else p.entry_limit=105380.97;
-        run(p,btc());check_margin(p,0,0);
+        run(p,btc());check_margin(p,105355.26,1);
     }
+    // At the close of its call this order costs more than the equity, to ten
+    // digits, so it is never placed. TradingView drops such orders (recorded
+    // 2026-12-13, with a limit or a stop alone). With both levels in one
+    // order it is derived, not measured.
     Probe p(1129689.1229734,0.00001,0.01);
     p.fixed_default();p.explicit_qty=10.68387;
     p.entry_stop=105737.83;p.entry_limit=105737.82;
@@ -140,14 +154,14 @@ void test_priced_entries_do_not_enter_market_extension(){
     run(p,bars);check_margin(p,0,0);
     Probe raw(1125876.4774201,0.00001,0.01);
     raw.fixed_default();raw.explicit_qty=10.68387;raw.raw_order=true;
-    run(raw,btc());check_margin(raw,0,0);
+    run(raw,btc());check_margin(raw,105355.26,1);
 }
 }
 int main(){
     test_btc_cash_boundary();test_xau_opening_cash_boundary();
     test_btc_opening_valuation();
     test_continuous_and_integer_excluded();
-    test_other_money_paths_preserved();
-    test_priced_entries_do_not_enter_market_extension();
+    test_call_at_the_low_however_opened();
+    test_call_after_priced_and_raw_entries();
     std::printf("%d passed, %d failed\n",passed,failures);return failures?1:0;
 }

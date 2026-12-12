@@ -25,8 +25,8 @@
 //   exit-bracket   a two-sided strategy.exit(from_entry = id) is sized
 //                  min(position, credit) and closes the lot.
 //   pyramiding     same-side adds: the reversal's opening holds a slot of the
-//                  pyramiding cap, which entry() counts from the cohorts'
-//                  openings (accepted_entries_in_cycle).
+//                  pyramiding cap, which entry() counts from the lots of
+//                  the book (lots_at_call).
 //   close-basis    after a same-id add, strategy.close(id, qty_percent) takes
 //                  its share of both lots, not of the add alone.
 // The test checks the credit itself, read through the adapter's read-only

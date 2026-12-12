@@ -1,0 +1,6 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_issue_1357_stop_turn_after_break_call)
+    pineforge_add_unit_test(test_issue_1357_stop_turn_after_break_call)
+    list(APPEND TEST_SOURCES test_issue_1357_inactive_trail_turn_call)
+    pineforge_add_unit_test(test_issue_1357_inactive_trail_turn_call)
+endif()

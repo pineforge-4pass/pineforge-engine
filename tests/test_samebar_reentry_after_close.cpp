@@ -114,7 +114,7 @@ public:
         if (i == 5 && std::isnan(pos_after)) {
             pos_after = live_position_size();
             if (shape_ == Shape::WithdrawGroupMemberLater)
-                working_after_group_fill = pending_order_count();
+                working_after_levels = pending_order_count();
             if (uses_turn_signal(shape_) || shape_ == Shape::Reversal || shape_ == Shape::NamedReopen
                 || (is_limit_case(shape_) && pos_after < 0.0))
                 strategy_close_all();
@@ -254,7 +254,7 @@ public:
     int withdrawal_calls = 0;
     int working_before_withdrawal = -1;
     int working_after_withdrawal = -1;
-    int working_after_group_fill = -1;
+    int working_after_levels = -1;
     bool turn_requested = false;
 
 private:
@@ -371,8 +371,8 @@ int run_case(const Case& c) {
             trades_match = matches(strategy.get_trade(static_cast<int>(i)), c.trades[i]) && trades_match;
     }
     const bool gate_ok = !needs_gate || (near(strategy.gate_position, 1.0) && strategy.seed_calls == 1);
-    const bool group_ok = !later_withdrawal || (strategy.working_after_withdrawal == 2
-        && strategy.working_after_group_fill == 0);
+    const bool group_ok = !later_withdrawal || (strategy.working_after_withdrawal == 0
+        && strategy.working_after_levels == 0);
     const bool ok = trades_match && near(strategy.pos_after, c.expected_after)
         && near(strategy.pos_final, 0.0) && gate_ok && group_ok;
     std::printf("%s %s %s: pos_after=%g (expected %g) trades=%zu (expected %zu)\n",
@@ -381,8 +381,8 @@ int run_case(const Case& c) {
     if (!ok) {
         std::printf("  pos_final=%g (expected 0)\n", strategy.pos_final);
         if (later_withdrawal)
-            std::printf("  working after withdrawal=%d (expected 2), after fill=%d (expected 0)\n",
-                        strategy.working_after_withdrawal, strategy.working_after_group_fill);
+            std::printf("  working after withdrawal=%d (expected 0), after levels=%d (expected 0)\n",
+                        strategy.working_after_withdrawal, strategy.working_after_levels);
         if (needs_gate) {
             std::printf("  close-bar gate position=%g (expected 1) entry calls=%d (expected 1)\n",
                         strategy.gate_position, strategy.seed_calls);
@@ -452,12 +452,11 @@ int main() {
         {"OD", "ungrouped-limit", Shape::UngroupedLimit, 0.0, -1.0,
          {{"Near", "__close__", false, 1.0, 3, 103.5, 6, 106.0}}},
 
-        // BOUNDARY [TradingView not read; this change leaves it as it was]: a withdrawal in a later pass
-        // Bar 3's high is 107 < 108, so the withdrawal leaves 3 - 1 = 2 limits.
-        // Bar 4 reaches 109 before 110: the fill removes the other limit, 2 - 1 - 1 = 0.
-        // Short 1: 4@109 to 6@106; position 0 - 1 + 1 = 0.
-        {"OE", "later-withdrawal-keeps-group-peers", Shape::WithdrawGroupMemberLater, 0.0, -1.0,
-         {{"Middle", "__close__", false, 1.0, 4, 109.0, 6, 106.0}}},
+        // Derived, not measured for limits. Measured on TradingView (2026-12-13):
+        // withdrawing one of two stop entries a bar later withdraws both.
+        // expectation corrected: 2 working -> 0, 1 trade -> 0, position -1 -> 0,
+        // because the withdrawal ends the whole cancel group before prices reach the limits.
+        {"OE", "later-withdrawal-ends-group", Shape::WithdrawGroupMemberLater, 0.0, 0.0, {}},
 
         {"K1", "plain-reversal", Shape::Reversal, 1.0, -1.0,
          {{"L", "S", true, 1.0, 1, 101.0, 3, 103.0},

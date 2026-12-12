@@ -146,9 +146,8 @@ public:
         syminfo_mintick_ = 0.01;
         commission_value_ = 0.0;
         slippage_ = 0;
-        // At the +1 fill gap, 100% margin declines the all-in reversal.
-        // Giving the first SHORT leg 50% margin admits only that leg, so the
-        // second LONG leg faces the intended decline independently.
+        // The short reversal fits at the close at either margin rate.
+        // Only 50% margin lets it fill one point higher.
         if (rejected_leg_ == RejectedLeg::SecondHeld) {
             margin_short_ = 50.0;
         }
@@ -305,18 +304,19 @@ void run_rejection_control(RejectedLeg rejected_leg) {
     };
     probe.run(bars, 4);
 
-    CHECK(probe.queued_count() == 3);
+    // Derived, not measured: the held long leaves no funds for the return
+    // buy. Only the short reversal is sent. No short has filled yet, and
+    // the projection has no long units to close.
+    CHECK(probe.queued_count() == 1);
     if (rejected_leg == RejectedLeg::FirstOpposite) {
-        // The first reversal decline leaves the seed LONG in place. The
-        // second same-side attempt cannot add an all-in lot, and the paired
-        // close is atomically suppressed by the existing decline rule.
+        // At 100% margin the open exceeds the affordable price of 110,
+        // so the whole reversal fails and the long stays open.
         CHECK(probe.final_side() == PositionSide::LONG);
         CHECK(std::fabs(probe.final_qty() - 100.0) < 1e-9);
         CHECK(probe.trade_count() == 0);
     } else {
-        // The 50%-margin SHORT reversal fills, but the second 100%-margin LONG
-        // reversal declines at the same +1 gap. Since the side never returns
-        // to the close's creation side, the exact-close bypass must stay off.
+        // At 50% margin the sell fills at 111, closing the 100 long
+        // units and opening 100 short.
         CHECK(probe.final_side() == PositionSide::SHORT);
         CHECK(std::fabs(probe.final_qty() + 100.0) < 1e-9);
         CHECK(probe.trade_count() == 1);
@@ -750,20 +750,40 @@ void run_gate_control(GateControl control) {
         probe.run(bars, 4);
     }
 
-    const std::size_t expected_queued = control == GateControl::ExtraObject
-        ? 4U
-        : (control == GateControl::ProcessOnClose ? 2U : 3U);
-    // round 8 family S: the general same-bar market-transaction model
-    // (PendingOrder::sbmt_member) does not need the kernel's exact-object
-    // provenance. A placement-rejected extra call leaves no order, a same-id
-    // re-issue replaces its predecessor, and a cancelled sibling is gone — the
-    // surviving book is Long / Short / close(Short), which must fill the
-    // artifact lot. The kernel's other controls stay outside the model's scope
-    // and keep the ordinary result.
+    // Expectation corrected: CalcOnFills 3 -> 2 and ExtraObject 4 -> 3. A
+    // close queues only the units the projected position holds on its
+    // side, so close(Short) queues nothing when the projection is long.
+    // Each count is derived from the rule; the old value had no
+    // TradingView reading.
+    // Derived, not measured: a waiting stop does not move the projected
+    // position, so the held short keeps the one entry slot. PricedEntry
+    // expects the stop and the close: 3 -> 2.
+    const std::size_t expected_queued =
+        (control == GateControl::ProcessOnClose || control == GateControl::CalcOnFills
+         || control == GateControl::PricedEntry)
+            ? 2U : 3U;
+    // close(Short) is sized at its call for the short unit that the pending
+    // Short order will open. At the open it fills before that order, finds
+    // nothing short to cover, and buys its units as a new lot. Fills at the
+    // close, the magnifier, a half close, slippage and a commission change
+    // none of these steps.
+    // Expectation corrected: those five controls false -> true. The old
+    // values had no TradingView reading.
+    // Half close: TradingView shows its lot, half the size.
+    // The other four are derived, not measured. TradingView shows the lot
+    // for the same calls under default settings, and each of the four
+    // differs from that case by its one setting. For orders on close it
+    // also shows that a close is sized at its call and that buys fill
+    // before sells, as at an open.
+    // Without a short unit to close, or with a rule that closes by id, no
+    // order opens a lot. For the repeated id, true -> false, TradingView
+    // shows that too.
     const bool artifact_expected =
-        control == GateControl::RejectedExtraCall
-        || control == GateControl::SameIdReplacement
-        || control == GateControl::NonconsecutiveSequence;
+        control != GateControl::AnyCloseRule
+        && control != GateControl::CalcOnFills
+        && control != GateControl::ExtraObject
+        && control != GateControl::PricedEntry
+        && control != GateControl::SameIdReplacement;
     if (probe.queued_count() != expected_queued
         || probe.has_materialized_close_lot() != artifact_expected) {
         std::fprintf(stderr,

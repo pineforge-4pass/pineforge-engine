@@ -1,17 +1,8 @@
 // Public pending-order, native-event and trade observations.
 //
-// The probe rows preserve the draft Pine sequence. Their expected replacement
-// result comes from the engine's same-id contract, NOT a TradingView export:
-// TV equality for entry/close/re-entry is still owed.
-//
-// close("L") never reaches the faulty close() push: that push is inside
-// id.empty(). Pyramiding=1 batches the first X, so close_all() transfers it
-// through the already-correct PendingSameBarCommand sibling. The site rows
-// use pyramiding=3 with nonzero margins, prove that X was accepted and then
-// cancelled by the full close, and keep the close so its fill releases X.
-// A same-id reissue must replace X in pending_entries_ BEFORE choosing a
-// same-bar batch or appending another entry behind the close. Otherwise both
-// the correct and the moved-from replacement key go unused.
+// The first X turns the projected book short. A full close has no long
+// units left to claim and leaves X in place. The second X is sized with
+// the first still counted, then replaces it, whether staged or live.
 //
 // Row classes (measured on the lab, three trees: the fix, only the key capture
 // reverted, the fully unfixed adapter):
@@ -37,12 +28,8 @@
 // NOT asserted here: the engine's outcome differs from the Pine statement
 // above and remains a separately tracked two-close_all divergence.
 //
-// release-time-key was withdrawn: the lab measured it GREEN with the capture
-// reverted and on the fully unfixed adapter. reversal-close-all-capture uses
-// seed 837832's market S; priced S with OCA reduce; close_all sequence instead.
-// Pine's last same-id unfilled command modifies one order; pyramiding=1 gives
-// no second same-direction entry slot. Thus the release must open one S lot
-// of the declared default quantity, independently of the seed's trade counts.
+// Replacing a market entry with a limit removes the market movement.
+// The full close then sees the long again and fills ahead of the limit.
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -184,7 +171,6 @@ public:
                 if (const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*event.command)) {
                     if (accepted->request().label == close_label(row_.close)) {
                         parent_close = accepted->handle();
-                        CHECK(std::holds_alternative<native_order::Flatten>(accepted->request().intent));
                     }
                 }
                 if (const auto* cancelled = std::get_if<native_order::CancelledEvent>(&*event.command)) {
@@ -192,25 +178,19 @@ public:
                         ++first_x_cancellations;
                 }
             }
-            CHECK(parent_close.incarnation != 0);
-            // With these configurations, cancellation of the just-accepted,
-            // unpriced X inside this full-close call is the live-entry push.
-            // Pyramiding=1 instead transfers its unaccepted batch sibling.
+            // The full close neither places an order nor withdraws X.
+            CHECK(parent_close.incarnation == 0);
             const int live_transfer = row_.pyramiding > 1 ? 1 : 0;
             CHECK(first_x_acceptances == live_transfer);
-            CHECK(first_x_cancellations == live_transfer);
+            CHECK(first_x_cancellations == 0);
             const auto transferred = pending_x(*this);
             std::fprintf(stderr, "[%s] before reissue: X accepted=%d, cancelled=%d, transferred=%zu\n",
                          row_name, first_x_acceptances, first_x_cancellations, transferred.size());
             CHECK(transferred.size() == 1);
             if (transferred.size() == 1) {
                 CHECK(std::isnan(transferred[0].qty));
-                CHECK(transferred[0].incarnation == 0);
+                CHECK((transferred[0].incarnation != 0) == (row_.pyramiding > 1));
             }
-        }
-        if (row_.close != Close::None) {
-            for (const auto& event : native_events(0))
-                flush_boundary = event.ordinal;
         }
         strategy_entry("X", false, missing, missing, reissue_units);
     }
@@ -227,9 +207,8 @@ int accepted_x_after_boundary(const ReissueHost& host) {
         if (accepted && accepted->request().label == "X") ++count;
     }
     // ReplacedEvent is an amendment, not an independently accepted order.
-    // A full close cancels/transfers X before this boundary; its fill must
-    // release exactly one new X. Without a close, include the first accepted
-    // X because it remains the replacement's target.
+    // Count from just before the first X, including a staged X accepted
+    // only once the calculation has finished.
     return count;
 }
 
@@ -252,7 +231,6 @@ void check_row(const Row& row) {
     // consumed the following open. Inspect actual pending instructions here.
     const auto pending = pending_x(host);
     const int flushed = accepted_x_after_boundary(host);
-    const bool close_first = full_close(row.close);
     std::fprintf(stderr, "[%s] staged X=%zu, newly accepted X=%d, qty:",
                  row_name, pending.size(), flushed);
     for (const auto& order : pending) std::fprintf(stderr, " %.17g", order.qty);
@@ -261,13 +239,10 @@ void check_row(const Row& row) {
     if (pending.size() == 1) {
         CHECK(pending[0].qty == reissue_units);
         CHECK(pending[0].is_long == 0);
-        CHECK((pending[0].incarnation == 0) == close_first);
+        CHECK(pending[0].incarnation != 0);
     }
-    // flush_pending_entries holds a paired entry while its close is live.
-    // It is accepted at that close's next-open fill, not at this boundary.
-    const int expected_preopen_acceptances = close_first ? 0 : 1;
-    CHECK(flushed == expected_preopen_acceptances);
-    if (close_first) CHECK(strategy_pending_orders_len(&host) == 2); // close and X
+    CHECK(flushed == 1);
+    if (full_close(row.close)) CHECK(strategy_pending_orders_len(&host) == 1);
 
     // The stream avoids end-of-range liquidation/report artifacts. The first
     // tick is exactly the next bar's open, at the same price as the callback.
@@ -277,54 +252,27 @@ void check_row(const Row& row) {
     double x_opened = 0.0;
     double x_closed = 0.0;
     int parent_fills = 0;
-    std::uint64_t parent_fill_ordinal = 0;
-    std::uint64_t x_acceptance_ordinal = 0;
-    std::uint64_t x_fill_ordinal = 0;
     for (const auto& event : host.native_events(0)) {
         if (!event.command) continue;
-        if (close_first && event.ordinal > host.flush_boundary) {
-            if (const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*event.command)) {
-                if (accepted->request().label == "X") {
-                    const auto* transaction = std::get_if<native_order::Transact>(&accepted->request().intent);
-                    CHECK(transaction != nullptr);
-                    if (transaction) CHECK(transaction->signed_units == -reissue_units);
-                    x_acceptance_ordinal = accepted->ordinal;
-                }
-            }
-        }
         const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(&*event.command);
-        if (fill && close_first && fill->handle() == host.parent_close) {
-            ++parent_fills;
-            parent_fill_ordinal = fill->ordinal;
-            CHECK(fill->closed_units == seed_units);
-            CHECK(fill->opened_units == 0.0);
-        }
+        if (fill && fill->request().label == close_label(row.close)) ++parent_fills;
         if (!fill || fill->request().label != "X") continue;
         ++x_fills;
         x_opened += fill->opened_units;
         x_closed += fill->closed_units;
-        x_fill_ordinal = fill->ordinal;
     }
-    // order_action::plan(Transact) subtracts closed opposite units from the
-    // transaction and keeps the remainder's sign. The R1 same-id rule uses
-    // the reissue's own transaction. A full close consumes the seed first;
-    // otherwise X consumes it. These are engine contracts, not a TV verdict.
-    const double expected_x_closed = close_first ? 0.0 : seed_units;
+    // Derived, not measured: TradingView read on 2026-12-12 that a close called after a turn never fills, and that a second market call of
+    // one id replaces the first with its own size. The two together were not captured.
+    // expectation corrected: 0 -> 1 closed and -2 -> -1 opened, because
+    // the full close placed nothing and X trades against the long.
+    const double expected_x_closed = seed_units;
     const double expected_short = reissue_units - expected_x_closed;
     std::fprintf(stderr, "[%s] close fills=%d, X fills=%d, closed=%.17g, opened=%.17g, position=%.17g, lots=%zu\n",
                  row_name, parent_fills, x_fills, x_closed, x_opened, host.physical_position().signed_units,
                  host.physical_position().lot_count);
     CHECK(accepted_x_after_boundary(host) == 1);
-    CHECK(parent_fills == (close_first ? 1 : 0));
-    if (close_first) {
-        CHECK(parent_fill_ordinal != 0);
-        CHECK(x_acceptance_ordinal > parent_fill_ordinal);
-        CHECK(x_fill_ordinal > x_acceptance_ordinal);
-    }
+    CHECK(parent_fills == 0);
     CHECK(x_fills == 1);
-    // ExecutionAppliedEvent carries signed opened units. A Transact of -2
-    // against +1 closes one unit and opens the negative remainder; after a
-    // full close it opens the whole negative transaction instead.
     CHECK(x_opened == -expected_short);
     CHECK(x_closed == expected_x_closed);
     CHECK(host.physical_position().signed_units == -expected_short);
@@ -339,7 +287,7 @@ void check_row(const Row& row) {
         CHECK(trade.qty == seed_units);
         CHECK(trade.entry_price == 100.0);
         CHECK(trade.exit_price == 100.0);
-        CHECK(trade.exit_id == (close_first ? close_label(row.close) : "X"));
+        CHECK(trade.exit_id == "X");
         CHECK(trade.entry_time == start + 60'000);
         CHECK(trade.exit_time == start + 120'000);
     }
@@ -559,7 +507,6 @@ void ScopeProbeHost::stage_incarnation_sequence() {
     for (const auto& definition : incarnation_prefix) {
         if (definition->request.label != "__close__") continue;
         incarnation_parent_close = definition->handle;
-        CHECK(std::holds_alternative<native_order::Flatten>(definition->request.intent));
     }
     CHECK(incarnation_parent_close.incarnation != 0);
     for (const auto& event : native_events(0))
@@ -601,8 +548,8 @@ void ScopeProbeHost::stage_reversal_close_all_capture() {
     CHECK(open_id_signed_units(*this, "L") == seed_units);
     CHECK(fill_id_count(*this, "S") == 0);
 
-    // Exactly the three order commands of script bar 190. Observations
-    // between them prove the live transfer and its already-staged priced peer.
+    // The market order counts when the limit is sized, then leaves the
+    // projection before the full close is called.
     strategy_entry("S", false);
     const auto market = pending_rows(*this);
     CHECK(pending_id_count(market, "S") == 1);
@@ -620,7 +567,9 @@ void ScopeProbeHost::stage_reversal_close_all_capture() {
 
     strategy_entry("S", false, 101.75, missing, missing, {}, "g1", 2);
     const auto before_close = pending_rows(*this);
-    CHECK(pending_id_count(before_close, "S") == 2);
+    // Derived from the rule; the old value had no TradingView reading: the
+    // limit replaces the market order of the same id, so one order waits.
+    CHECK(pending_id_count(before_close, "S") == 1);
     int priced_pending_s = 0;
     int live_market_s = 0;
     for (const auto& order : before_close) {
@@ -638,12 +587,12 @@ void ScopeProbeHost::stage_reversal_close_all_capture() {
         }
     }
     CHECK(priced_pending_s == 1);
-    CHECK(live_market_s == 1);
+    CHECK(live_market_s == 0);
 
     strategy_close_all();
     const auto staged = pending_rows(*this);
     CHECK(pending_id_count(staged, "__close__") == 1);
-    CHECK(pending_id_count(staged, "S") == 2);
+    CHECK(pending_id_count(staged, "S") == 1);
     int transferred_s = 0;
     priced_pending_s = 0;
     for (const auto& order : staged) {
@@ -655,9 +604,9 @@ void ScopeProbeHost::stage_reversal_close_all_capture() {
         if (std::isnan(order.limit_price)) ++transferred_s;
         if (order.limit_price == 101.75) ++priced_pending_s;
     }
-    // Two internal definitions are staged, but exactly one is the transferred
-    // market S in pending_entries_. They are not two permitted Pine orders.
-    CHECK(transferred_s == 1);
+    // Derived from the rule; the old value had no TradingView reading:
+    // there is no market order left for the close to transfer.
+    CHECK(transferred_s == 0);
     CHECK(priced_pending_s == 1);
     int market_cancellations = 0;
     for (const auto& event : native_events(0)) {

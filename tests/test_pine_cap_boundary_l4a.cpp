@@ -321,7 +321,9 @@ void test_all_eight_policy_combinations_on_engine_paths() {
             first.limit(1);
             configure(first, mask);
             first.run(bars, 4);
-            CHECK(first.slots() == 1);
+            // expectation corrected: 1 -> the configured limit (1), derived from the one order model (r4).
+            // The entry spends the last slot. Its forced close settles the position after the quota latches.
+            CHECK(first.slots() == first.limit());
             CHECK(first.fills() == 2);
             CHECK(first.trade_count() == 1);
             CHECK(first.latched());
@@ -358,12 +360,14 @@ void test_all_eight_policy_combinations_on_engine_paths() {
             configure(reverse, mask);
             reverse.run(bars, 4);
             CHECK(reverse.slots() == 2);
-            CHECK(reverse.fills() == 4); // Entry, explicit close, entry, risk close.
+            CHECK(reverse.fills() == 3); // Entry, reversing entry that closes FIRST, risk close: a close called after an opposite entry places no order, so the close adds nothing.
             CHECK(reverse.trade_count() == 2);
             CHECK(reverse.position() == 0);
             CHECK(reverse.latched());
             if (reverse.trade_count() == 2) {
-                CHECK(reverse.get_trade(0).exit_id == "__close__FIRST");
+                // Derived, not measured: REVERSE takes the last slot and
+                // closes FIRST before the risk close flattens the new side.
+                CHECK(reverse.get_trade(0).exit_id == "REVERSE");
                 CHECK(reverse.get_trade(0).exit_price == (is_long ? 112 : 88));
                 check_risk_row(reverse.get_trade(1), "REVERSE", is_long ? 112 : 88,
                     b ? (is_long ? 113 : 87) : (is_long ? 112 : 88),

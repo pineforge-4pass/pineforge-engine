@@ -1,5 +1,7 @@
 #pragma once
 
+#include <pineforge/order_action.hpp>
+
 #include <cmath>
 #include <cstddef>
 #include <string>
@@ -7,11 +9,7 @@
 namespace pineforge::source {
 
 inline double tv_money_round(double value) {
-    if (!std::isfinite(value) || value == 0.0) return value;
-    const double magnitude = std::floor(std::log10(std::abs(value)));
-    const double scale = std::pow(10.0, 9.0 - magnitude);
-    const double rounded = std::floor(std::abs(value) * scale + 0.5) / scale;
-    return value < 0.0 ? -rounded : rounded;
+    return order_action::money_round(value);
 }
 
 inline double tv_money_floor_lot(double qty, double step) {

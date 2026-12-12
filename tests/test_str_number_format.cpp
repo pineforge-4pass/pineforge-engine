@@ -111,8 +111,13 @@ void c6b_battery() {
     row("c6b_volume_trillion", str_tostring(1e12, "volume"), "1T");
     row("c6b_format_grouped", fmt1("{0}", 1234.56789), "1,234.568");
     row("c6b_nan", str_tostring(nan, "#.##"), "NaN");
-    row("c6b_positive_inf", str_tostring(inf, "#.##"), "Infinity");
-    row("c6b_negative_inf", str_tostring(-inf, "#.##"), "-Infinity");
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    row("c6b_positive_inf", str_tostring(inf, "#.##"), "NaN");
+    // derived from the rule (TradingView reading I1, 2026-12-11); the old value had no TradingView reading
+    row("c6b_negative_inf", str_tostring(-inf, "#.##"), "NaN");
+    // O1: the negative division prints NaN in the default format.
+    const double close = 37.0;
+    row("negative_quotient_default", str_tostring(-1.0 / (close - close)), "NaN");
     row("c6b_nan_percent_pattern", str_tostring(nan, "#.##%"), "NaN");
 }
 

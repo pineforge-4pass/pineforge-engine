@@ -57,7 +57,7 @@ public:
     }
     void seed_flat_mark(double open_profit) {
         initial_capital_ = 1000000.0;
-        net_profit_sum_ = 4355.5400000000027;
+        set_closed_profit_sums({4355.5400000000027, 0.0});
         equity_curve_.back().equity = 1004355.5399999999;
         equity_curve_.back().open_profit = open_profit;
     }

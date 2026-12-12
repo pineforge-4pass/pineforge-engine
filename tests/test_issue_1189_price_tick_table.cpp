@@ -820,8 +820,8 @@ int row_host_refuses_a_table_off_its_finest_grid() {
                   refused && named ? 0 : 1);
 }
 
-// l1: the stream engine layout stamp is pinned at 20u across the header, runtime export
-// and measured pin table (expectation corrected: 13u -> 14u -> 15u -> 16u -> 17u -> 18u -> 19u -> 20u).
+// l1: the stream engine layout stamp is pinned at 21u across the header, runtime export
+// and measured pin table (expectation corrected: 13u -> 14u -> 15u -> 16u -> 17u -> 18u -> 19u -> 20u -> 21u).
 // expectation corrected: 14u -> 15u, because BacktestEngine gains the virtual
 // set_aux_security_finer_feed (#1339), and independently because NativeCoordinate
 // gains distribution_point (#1262).
@@ -834,8 +834,9 @@ int row_host_refuses_a_table_off_its_finest_grid() {
 // and drawdown (#900).
 // expectation corrected: 19u -> 20u, because native_calendar::FixedGridLeads keeps the stamp
 // lead the declared day roll removed (#1530).
+// expectation corrected: 20u -> 21u, because T1 changes the stream engine layout.
 int row_layout_stamp_matches_pinned_table() {
-    constexpr std::uint32_t kExpectedStamp = 20u;
+    constexpr std::uint32_t kExpectedStamp = 21u;
     const std::uint32_t header_stamp = PF_STREAM_ENGINE_LAYOUT_VERSION;
     const std::uint32_t runtime_stamp = strategy_stream_engine_layout_version();
     std::uint32_t pin_stamp = 0u;

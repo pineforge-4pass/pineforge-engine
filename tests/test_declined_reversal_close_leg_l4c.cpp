@@ -337,8 +337,8 @@ static void test_G_two_reversals_idempotent() {
     CHECK(tp.position_side_ == PositionSide::FLAT);  // follow-up close flattened
 }
 
-// G: a PARTIAL close (qty_percent < 100) is excluded from suppression — no
-// exemplar covers it, so current behavior freezes (the partial close fires).
+// G: derived from the rule: a partial close called after an opposite entry places nothing,
+// and a fill that cannot be funded keeps the held long. The old value had no TradingView reading.
 static void test_G_partial_close_not_suppressed() {
     std::printf("-- G: partial close excluded (not suppressed) --\n");
     class PartialProbe : public Probe {
@@ -354,10 +354,10 @@ static void test_G_partial_close_not_suppressed() {
     PartialProbe pp;
     auto bars = reversal_bars(111);
     pp.run(bars.data(), (int)bars.size());
-    // S declines; the partial close is NOT suppressed and trims half the LONG.
+    // S is refused at the fill and the partial close places nothing: the LONG stays whole.
     CHECK(pp.position_side_ == PositionSide::LONG);
-    CHECK_NEAR(pp.position_qty_, 50.0, 1e-9);        // half closed
-    CHECK(pp.trade_count() == 1);
+    CHECK_NEAR(pp.position_qty_, 100.0, 1e-9);       // nothing closed
+    CHECK(pp.trade_count() == 0);
 }
 
 // G: with extra unrelated pending orders in the book, only the matching full

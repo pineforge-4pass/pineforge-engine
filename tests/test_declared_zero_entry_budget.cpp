@@ -127,7 +127,8 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
     Probe p(a, s.route, b);
     const bool done = p.completed(tape(s.route));
     std::vector<std::uint64_t> handles;
-    int witness_accepts = 0, witness_cancels = 0, replacements = 0;
+    // Count cancellations of the prior budget order separately from the witness.
+    int witness_accepts = 0, witness_cancels = 0, prior_cancels = 0, replacements = 0;
     std::uint64_t replaced = 0, no_effect = 0;
     for (const auto& e : p.native_events(0)) {
         if (!e.command) continue;
@@ -143,6 +144,7 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
             }
         } else if (const auto* c = std::get_if<no::CancelledEvent>(&*e.command)) {
             if (c->handle().incarnation == p.witness.incarnation) ++witness_cancels;
+            if (c->handle().incarnation == p.prior.incarnation) ++prior_cancels;
         } else if (const auto* n = std::get_if<no::NoEffectEvent>(&*e.command)) {
             if (n->request().label == "budget" && n->cursor.point.interval_index == 3)
                 no_effect = n->handle().incarnation;
@@ -152,6 +154,7 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
     const bool replace = s.route == Route::Replacement, counted = s.route == Route::CountedClose;
     const bool sell = s.route == Route::DeferredSell, rearm = s.route == Route::RearmedBuy;
     const bool close = full_close(s.route);
+    const bool turn_closes = close && s.route != Route::CloseFirst;
     const int final_pending = p.pending_order_count();
     bool measured = control_ok && done && p.consecutive && p.calls == 1 && p.readable && p.started_flat
         && p.witness.count == 1 && p.witness.incarnation != 0 && p.witness.limit == 20
@@ -164,46 +167,54 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
         measured &= seed && seed->bar == (counted ? 1 : 2) && seed->price == (rearm ? 100 : 80)
             && seed->opened == 1 && seed->closed == 0;
     }
-    if (close || rearm) {
+    if ((close && !turn_closes) || rearm) {
         measured &= seed && closed && closed->ordinal > seed->ordinal
             && closed->bar == (counted || rearm ? 2 : 3) && closed->price == (rearm ? 96 : 80)
             && closed->closed == 1 && closed->opened == 0 && (!close || p.held == 1);
     }
-    if (counted) measured &= seed && seed->charged_slots == 1 && closed && closed->charged_slots == 2;
+    if (counted) measured &= seed && seed->charged_slots == 1;
     if (replace) measured &= p.prior.count == 1 && p.prior.limit == 96 && p.prior.incarnation != 0;
 
-    const bool keep_prior = replace && zero;
-    const int expected_handles = zero ? (replace ? 1 : 0) : s.funded_handles;
+    // Recorded on TradingView 2026-12-13: a repeat call whose size comes out
+    // as zero ends the resting order under its id and places nothing. No
+    // trade follows, for cash and for percent of equity.
+    const bool ends_prior = replace && !funded;
+    const int expected_handles = funded ? s.funded_handles : int(ends_prior || turn_closes);
     const double position = funded ? (a == Amount::Cash ? s.cash_position : s.equity_position)
-                                   : (keep_prior || sell ? 1 : 0);
+                                   : (sell ? 1 : 0);
     const auto* fill = p.only_fill("budget");
-    const std::size_t expected_fills = (close || rearm ? 2 : sell ? 1 : 0) + (funded || keep_prior);
+    const std::size_t expected_fills = (close || rearm || sell ? 1U : 0U)
+        + (s.route == Route::CloseFirst || rearm) + (funded || turn_closes);
     bool ok = handles.size() == static_cast<std::size_t>(expected_handles)
-        && p.at_call.count == (zero && !replace ? 0 : 1)
+        && p.at_call.count == int(funded || turn_closes)
         && replacements == (replace && funded ? 1 : 0)
         && final_pending == 0 && p.native_working_requests().empty()
         && p.fills.size() == expected_fills && p.live_position_size() == position;
     if (s.route == Route::Limit || s.route == Route::Stop)
         ok &= p.resting.count == p.at_call.count && p.resting.incarnation == p.at_call.incarnation
-            && (zero || (!handles.empty() && handles.front() == p.resting.incarnation));
+            && (!funded || (!handles.empty() && handles.front() == p.resting.incarnation));
     if (replace) {
         ok &= !handles.empty() && handles.front() == p.prior.incarnation
-            && p.at_call.incarnation == handles.back() && p.at_call.limit == (zero ? 96 : 90)
-            && (zero || (replaced == p.prior.incarnation && handles.back() != replaced));
+            && (ends_prior ? prior_cancels == 1
+                           : p.at_call.incarnation == handles.back() && p.at_call.limit == 90
+                               && replaced == p.prior.incarnation && handles.back() != replaced);
     }
     if (funded && s.funded_handles == 2 && !replace)
         ok &= handles.size() == 2 && handles.front() == p.at_call.incarnation
             && handles.front() != handles.back();
-    if (funded || keep_prior) {
+    if (funded || turn_closes) {
+        // Derived, not measured: a turn sent first closes the seed itself,
+        // even if its budget buys no new units, so no separate close fills.
         ok &= fill && !handles.empty() && fill->incarnation == handles.back()
-            && fill->bar == (keep_prior ? 3 : s.fill_bar) && fill->price == (keep_prior ? 94 : s.price)
-            && fill->opened == position && fill->closed == (sell ? 1 : 0)
+            && fill->bar == s.fill_bar && fill->price == s.price
+            && fill->opened == position && fill->closed == (sell || turn_closes ? 1 : 0)
             && (!seed || fill->ordinal > seed->ordinal) && (!closed || fill->ordinal > closed->ordinal)
-            && (!counted || (fill->charged_slots == 2 && fill->at_close(ClosePoint::Calculation)))
+            && (!turn_closes || (!closed && p.held == 1))
+            && (!counted || (fill->charged_slots == 2 && fill->at_close(ClosePoint::AfterCalculation)))
             && (s.route != Route::AtClose || fill->at_close(ClosePoint::AfterCalculation));
     } else {
         ok &= !fill;
-        if (!zero) ok &= !handles.empty() && no_effect == handles.front();
+        ok &= no_effect == 0;
     }
     std::printf("%s %s / %s / %s: handles=%zu pending=%d/%d fills=%zu position=%g\n",
                 !measured ? "NOT COMPARED" : ok ? "PASS" : "FAIL", s.name, name(a),
@@ -214,11 +225,11 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
 } // namespace
 
 int main() {
-    // 800 cash = 4% of 20,000. One contract costs twice the price; floor to
-    // quarters. A percent stop freezes at its stop (at the signal if already
-    // marketable); a cash stop spends its budget at the fill. The deferred
-    // sell must spend one of its contracts closing the intervening long.
-    // A cash limit spends its budget at the gapped fill, 800 / (80 * 2) = 5.
+    // 800 cash = 4% of 20,000. One contract costs twice the price; floor to quarters.
+    // Measured on TradingView (2026-12-10 and 2026-12-12): a gap through a resting buy stop leaves its size fixed at the stop level.
+    // Recorded for cash limits too (2026-12-12): a resting limit is sized at its own level, and a gap doesn't resize it.
+    // Derived, not measured: the cash sizes of the three resting rows, which apply these two readings in steps of a quarter.
+    // Both limit budgets use 90, even when the fill gaps to 80.
     // A percent limit is sized at placement on its limit,
     // 800 / (90 * 2) = 4.444 floored to 4.25:
     // measured on TradingView with owned scripts (2026-12-05).
@@ -226,15 +237,16 @@ int main() {
     // placement on its limit price, not on the fill bar's open.
     const Scenario cases[] = {
         {Route::Market, "market", 1, 2, 100, 4, 4},
-        {Route::Limit, "resting limit", 1, 3, 80, 5, 4.25},
-        {Route::Stop, "resting stop", 1, 3, 120, 3.25, 3.5},
+        {Route::Limit, "resting limit", 1, 3, 80, 4.25, 4.25},
+        {Route::Stop, "resting stop", 1, 3, 120, 3.5, 3.5},
         {Route::AtClose, "bar close", 1, 1, 100, 4, 4},
         {Route::CloseFirst, "close first", 1, 3, 80, -5, -5},
-        {Route::EmptyClose, "rebuilt after close", 2, 3, 80, -5, -5},
-        {Route::CloseAll, "rebuilt after close_all", 2, 3, 80, -5, -5},
-        {Route::CountedClose, "counted close", 2, 2, 80, -5, -5},
-        {Route::DeferredSell, "deferred sell stop", 2, 2, 80, -4, -2.25},
-        {Route::RearmedBuy, "rearmed buy stop", 2, 3, 140, 2.75, 3.25},
+        {Route::EmptyClose, "turn before empty close", 1, 3, 80, -5, -5},
+        {Route::CloseAll, "turn before close_all", 1, 3, 80, -5, -5},
+        {Route::CountedClose, "counted close", 1, 2, 80, -5, -5},
+        // Derived, not measured: the marketable sell fixes 3.25 units at the signal close and spends one closing the long.
+        {Route::DeferredSell, "deferred sell stop", 2, 2, 80, -2.25, -2.25},
+        {Route::RearmedBuy, "rearmed buy stop", 2, 3, 140, 3.25, 3.25},
         {Route::Replacement, "same-ID limit", 2, 4, 90, 4.25, 4.25},
     };
     bool ok = true;

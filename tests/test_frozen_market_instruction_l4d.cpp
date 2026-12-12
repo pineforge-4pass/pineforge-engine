@@ -29,10 +29,10 @@ public:
     }
 };
 
-// Ported from the retired test_frozen_market_instruction.cpp
-// (cancellation_recreation_and_noop): a cancelled market entry stops counting
-// toward a later opposite entry, a close with no position stages nothing, and
-// a priced entry carries no frozen market facts.
+// Ported cancellation_recreation_and_noop. TradingView, recorded 2026-12-13
+// with a script that makes the same calls with the same sizes, on both sides:
+// expectation corrected: 6 -> 4, because cancellation resets the projection to
+// the open position, so the new order transacts only its own units.
 class CancelProbe final : public source::L4dPineHost {
 public:
     CancelProbe() {
@@ -72,9 +72,9 @@ const IntentRow* row_named(const std::vector<IntentRow>& rows, const char* id) {
 
 // Ported from the retired test_frozen_market_instruction.cpp
 // (capture_amounts_and_immutable_placement): on a held 3, an opposite market
-// entry transacts its own units and the held side, a same-side entry over the
-// cap transacts its own units and the opposite pending own units and is kept
-// over the cap, and a same-id reissue carries its own units.
+// entry transacts its own units and the held side. A same-side entry behind it
+// meets a turned position, so it has room under the cap and transacts its own
+// units and the opposite pending own units. A same-id reissue carries its own.
 class HeldCaptureProbe final : public source::L4dPineHost {
 public:
     explicit HeldCaptureProbe(bool seed_buy) : seed_buy_(seed_buy) {
@@ -136,7 +136,7 @@ int main() {
     const IntentRow* fresh = row_named(cancel.recreated, "B");
     CHECK(fresh != nullptr);
     CHECK(fresh && fresh->frozen_market_own_units == 4.0);
-    CHECK(fresh && fresh->frozen_market_transaction_units == 6.0);
+    CHECK(fresh && fresh->frozen_market_transaction_units == 4.0);
     const auto* fresh_row = find(cancel.recreated_rows, "B");
     CHECK(fresh_row && fresh_row->recreated_after_named_cancelled_entry_incarnation == 0);
     CHECK(cancel.cancelled.empty());
@@ -157,7 +157,7 @@ int main() {
         CHECK(first && first->sbmt_kept_over_cap == 0);
         const auto* kept = find(held.same, "same");
         CHECK(kept && kept->sbmt_own_qty == 4.0 && kept->sbmt_tx_qty == 6.0);
-        CHECK(kept && kept->sbmt_kept_over_cap == 1);
+        CHECK(kept && kept->sbmt_kept_over_cap == 0); // derived from the cap rule, not measured
         const auto* again = find(held.reissued, "opposite");
         CHECK(again && again->sbmt_own_qty == 5.0);
     }

@@ -205,6 +205,7 @@ public:
     struct InputWaypoint {
         double price;
         bool next_open;
+        native_order::PathPoint point{};
     };
     std::optional<InputWaypoint> next_input_waypoint(
         const PineStrategyHost&, const NativeDecisionContext&) const noexcept;

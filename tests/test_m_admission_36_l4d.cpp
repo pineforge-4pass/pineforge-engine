@@ -541,14 +541,14 @@ void test_jaysharma_tape() {
 // C. Controls.
 // ---------------------------------------------------------------------------
 
-// C1. A stop reversal whose cost exceeds realized + the open position's PnL
-//     at the fill is DECLINED, although realized alone would admit it:
-//     capital 220, short 1 @100; buy stop 105 x 2 placed at the 100 close
-//     (placement 2 x 100 = 200 <= 220) gaps through to 108: cost 216 <=
-//     220 realized, but 220 + (100 - 108) = 212 < 216 -> declined, the
-//     short is held.
-void test_control_reversal_exceeding_marked_equity_declines() {
-    std::printf("C1. stop reversal over realized + open PnL at the fill declines\n");
+// C1. Measured on TradingView (2026-12-12): a stop turn that gaps is judged
+//     on the equity at the last close. What the held lot lost over the gap
+//     feeds the margin call at that open instead. Capital 220, short 1 @100;
+//     buy stop 105 x 2 placed at the 100 close gaps through to 108: the whole
+//     order fills, and the margin call sells one unit at 108, leaving long 1
+//     with two closed trades.
+void test_control_reversal_funded_at_the_send_close_fills() {
+    std::printf("C1. stop reversal funded at the send close fills at a gapped open\n");
     const std::vector<Bar> bars = synth_bars({
         {100.0, 101.0, 99.0, 100.0},
         {100.0, 101.0, 99.0, 100.0},
@@ -563,10 +563,10 @@ void test_control_reversal_exceeding_marked_equity_declines() {
         }
     };
     p.run(bars.data(), (int)bars.size());
-    CHECK(p.closed_count() == 0);
-    CHECK(p.is_short());
+    CHECK(p.closed_count() == 2);
+    CHECK(p.is_long_pos());
     CHECK_NEAR(p.pos_qty(), 1.0, 1e-9);
-    CHECK_NEAR(p.pos_entry(), 100.0, 1e-9);
+    CHECK_NEAR(p.pos_entry(), 108.0, 1e-9);
     CHECK(p.open_at_end_count() == 1);
 }
 
@@ -691,7 +691,7 @@ void test_control_true_flat_default_short_unchanged() {
 int main() {
     test_market_logic_tape();
     test_jaysharma_tape();
-    test_control_reversal_exceeding_marked_equity_declines();
+    test_control_reversal_funded_at_the_send_close_fills();
     test_control_reversal_admitted_on_marked_equity();
     test_control_flat_stop_unchanged();
     test_control_true_flat_default_short_unchanged();

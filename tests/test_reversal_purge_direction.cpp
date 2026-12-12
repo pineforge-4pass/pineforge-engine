@@ -281,6 +281,9 @@ public:
         config.calc_on_order_fills = false;
         config.margin_long = config.margin_short = 0.0;
         config.default_qty_value = kUnit;
+        // P is called on the side B has just turned to. With room for one
+        // entry that call would be over the cap and place nothing.
+        config.pyramiding = 2;
         configure_pine_strategy(config);
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");

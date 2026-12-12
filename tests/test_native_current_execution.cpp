@@ -294,7 +294,9 @@ void preview_boundaries(int which) {
         if(which==1){CHECK(preview.settlement_readiness==ex::Status::Applied);
             CHECK(preview.account.status==ex::Status::InvalidAccounting);CHECK(preview.closed_row_pnl.empty());preflight=true;throw std::runtime_error("source-preflight-first");}
         if(which==2){CHECK(preview.settlement_readiness==ex::Status::InvalidAccounting);
-            CHECK(preview.account.status==ex::Status::Applied);CHECK(preview.closed_row_pnl.empty());b.cancel(target);}
+            // expectation corrected: Applied -> InvalidAccounting, because
+            // both projection and commit add to the overflowing gains total.
+            CHECK(preview.account.status==ex::Status::InvalidAccounting);CHECK(preview.closed_row_pnl.empty());b.cancel(target);}
         if(which==3){CHECK(preview.settlement_readiness==ex::Status::Applied);
             CHECK(preview.account.status==ex::Status::Applied);REQUIRE(preview.closed_row_pnl.size()==1);
             near(preview.closed_row_pnl[0],100);preflight=true;throw std::runtime_error("source-preflight-first");}

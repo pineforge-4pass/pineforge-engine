@@ -309,9 +309,10 @@ static void test_trail_exit_keeps_slippage() {
 //    of the limit-fill dispatch into the next fill of the same bar.
 //
 // Long entry at bar1 open 100.00 -> 100.02. TP limit 100.515; also a
-// pending SHORT stop entry @ 99.755 (off-tick). Bar2 (down bar, path
-// O->H->L->C): high 101.00 fills the TP first at ceil(100.515) = 100.52
-// (no slip), then low 99.50 fills the short stop entry:
+// pending SHORT stop entry @ 99.755 (off-tick). Bar2's high is nearer
+// the open than its low (0.50 up vs 0.60 down), so the path goes open,
+// high, low, close: high 100.60 fills the TP first at ceil(100.515) =
+// 100.52 (no slip), then low 99.50 fills the short stop entry:
 //   correct = floor(99.755 - 0.02) = 99.73 (sell stop, slipped + snap)
 //   stale   = ceil(99.755) = 99.76 (limit-or-better path leaked)
 // ─────────────────────────────────────────────────────────────────────
@@ -336,8 +337,15 @@ static void test_market_path_fill_after_limit_fill_same_bar_is_slipped() {
     Bar bars[5] = {
         {100.00, 100.10, 99.90, 100.00, 1000, kT0 + 0 * k15m},
         {100.00, 100.20, 99.90, 100.10, 1000, kT0 + 1 * k15m},  // entry @ open
-        // Down bar: TP touched on the way up, short stop on the way down.
-        {100.10, 101.00, 99.50, 99.60, 1000, kT0 + 2 * k15m},
+        // High nearer the open than the low: TP touched on the way up,
+        // short stop on the way down. Recorded on TradingView, 2026-12-13:
+        // when the open is nearer the high, the limit fills first at its
+        // level, then the stop entry fills at its level less 2 ticks, still
+        // trading the held unit plus its own size after the limit closed
+        // the long, so the short it opens is two units; this test checks
+        // that size too. One difference from that recording: the exit here
+        // also carries a stop leg at 99.00 that this bar never reaches.
+        {100.10, 100.60, 99.50, 99.60, 1000, kT0 + 2 * k15m},
         {99.60, 99.70, 99.50, 99.60, 1000, kT0 + 3 * k15m},
         {99.60, 99.70, 99.50, 99.60, 1000, kT0 + 4 * k15m},  // market close @ open
     };
@@ -351,8 +359,43 @@ static void test_market_path_fill_after_limit_fill_same_bar_is_slipped() {
         // same bar — MUST be slipped (99.755 - 0.02 -> floor = 99.73), not
         // routed onto the stale limit path (ceil(99.755) = 99.76).
         CHECK(near(p.get_trade(1).entry_price, 99.73));
+        CHECK(near(p.get_trade(1).qty, 2.0));
         // Market close on bar4 open 99.60: closing a short = buy, slipped
         // 2 ticks up.
+        CHECK(near(p.get_trade(1).exit_price, 99.62));
+    }
+}
+
+// Same strategy on a bar whose low is nearer the open than its high
+// (0.60 down vs 0.90 up), so the path goes open, low, high, close. The
+// short stop entry at 99.755 is reached first and reverses the long at
+// 99.73 (slipped 2 ticks, snapped down) before the take-profit at 100.515
+// can fill. An earlier version made the stop wait for the limit by
+// reading the next bar in advance. Recorded on TradingView, 2026-12-13:
+// when the open is nearer the low, the stop entry fills first at its level
+// less 2 ticks, with the held unit and its own size, and the limit never
+// fills. One difference from that recording: the exit here also carries a
+// stop leg at 99.00 that this bar never reaches.
+static void test_stop_entry_on_nearer_low_reverses_before_limit() {
+    std::printf("test_stop_entry_on_nearer_low_reverses_before_limit\n");
+    LimitThenStopSameBar p;
+    Bar bars[5] = {
+        {100.00, 100.10, 99.90, 100.00, 1000, kT0 + 0 * k15m},
+        {100.00, 100.20, 99.90, 100.10, 1000, kT0 + 1 * k15m},  // entry @ open
+        // Low nearer the open: short stop first, take-profit never reached.
+        {100.10, 101.00, 99.50, 99.60, 1000, kT0 + 2 * k15m},
+        {99.60, 99.70, 99.50, 99.60, 1000, kT0 + 3 * k15m},
+        {99.60, 99.70, 99.50, 99.60, 1000, kT0 + 4 * k15m},  // market close @ open
+    };
+    p.run(bars, 5);
+    CHECK(p.trade_count() == 2);
+    if (p.trade_count() == 2) {
+        // Trade 0: long leg closed by the reversing short stop entry.
+        CHECK(near(p.get_trade(0).entry_price, 100.02));
+        CHECK(near(p.get_trade(0).exit_price, 99.73));
+        // Trade 1: the short opened by that stop, closed at bar4 open
+        // 99.60 slipped 2 ticks up.
+        CHECK(near(p.get_trade(1).entry_price, 99.73));
         CHECK(near(p.get_trade(1).exit_price, 99.62));
     }
 }
@@ -365,6 +408,7 @@ int main() {
     test_limit_entry_gap_fills_at_open_no_slip();
     test_trail_exit_keeps_slippage();
     test_market_path_fill_after_limit_fill_same_bar_is_slipped();
+    test_stop_entry_on_nearer_low_reverses_before_limit();
 
     std::printf("pass=%d fail=%d\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

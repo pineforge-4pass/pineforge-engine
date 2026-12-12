@@ -1072,15 +1072,14 @@ int reissue_binding_main() {
 //     4: neither run restores it, and the margin call's is the one trade
 //     (expectation corrected: restored, 2 trades -> not restored, 1 trade,
 //     because TradingView never revives an exit strategy.cancel withdrew --
-//     lab tv tapes badapter-v19dp1-control / -cancel, R5 lane B-ADAPTER's
-//     V19D-P1, tests/test_adapter_margin_revival_cancel.cpp);
+//     recorded, see tests/test_adapter_margin_revival_cancel.cpp);
 //   5 and 6 are 2 and 4 with the exit left standing: both runs restore it,
 //     and it closes the rest of the short at the margin-call price;
-//   3 the gap INT21 named: the erasing run holds the dormant leg (K1: its
+//   3 a gap in an earlier version: the erasing run holds the dormant leg (K1: its
 //     origin is opened) and its first re-placement (K3) while the second
 //     and third are erased, and the revival skips the leg as the reference
 //     does.
-// R5 lane V19-FIX: a leg the script withdrew (strategy.cancel, live or
+// A leg the script withdrew (strategy.cancel, live or
 // dormant: every leg retired) is no revival candidate, and K1 holds it only
 // while its origin is live or opened. So variant 2's erasing run no longer
 // holds the cancelled dynamic leg (it has no origin; expectation corrected:
@@ -1093,12 +1092,11 @@ int reissue_binding_main() {
 // them margin calls land, revivals restore legs, and dormant candidates the
 // reference still holds are gone from the erasing run.
 //
-// Fail-before, this mode against the lane's base 6c081f5d (spark aarch64,
-// GCC 13, Release; the TU's V19-D carry switch shimmed to a no-op): 2 of 115
+// Before the change (GCC 13, Release, with the carry switch off), 2 of 115
 // checks fail, variant 1's leg_erased == nullptr and find(at_erased, 4,
-// 129.0) == nullptr -- V19-E's K1 held the superseded leg and K3 its first
+// 129.0) == nullptr: K1 held the superseded leg and K3 its first
 // re-placement. Every run matched its retaining twin there too: the K3 part
-// of the evidence holds on the base, as INT21 argued, and is now witnessed.
+// of the evidence held before the change too, and is now tested.
 int margin_revival_main() {
     const auto find = [](const std::vector<ScriptHost::Leg>& legs, std::int32_t bar,
                          double stop) -> const ScriptHost::Leg* {
@@ -1165,7 +1163,7 @@ int margin_revival_main() {
         }
         if (variant == 3) {
             // K1 keeps the leg (its origin is opened); the cancel withdrew it,
-            // so K3 keeps no re-placement for it (R5 lane V19-FIX: the
+            // so K3 keeps no re-placement for it (the
             // first re-placement was held before).
             CHECK(leg_erased && leg_erased->dormant && !leg_erased->restored);
             CHECK(find(at_erased, 4, 129.0) == nullptr);
@@ -1178,8 +1176,8 @@ int margin_revival_main() {
             CHECK(erased.trades == 1);
         }
         if (variant == 2) {
-            // Withdrawn and bound to no origin: K1 released it (R5 lane
-            // V19-FIX; it was held dormant before).
+            // Withdrawn and bound to no origin: K1 released it (it
+            // was held dormant before).
             CHECK(leg_erased == nullptr);
         }
         if (variant == 4) {

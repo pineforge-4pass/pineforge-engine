@@ -16,7 +16,7 @@ constexpr double na = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t start = 1736121600000LL;
 constexpr std::int64_t minute = 60000;
 constexpr int entry_bar = 1;
-constexpr int release_bar = 2;
+constexpr int next_bar = 2;
 constexpr int target_cross = 3;
 constexpr int control_cross = 4;
 constexpr int bar_count = 6;
@@ -37,6 +37,8 @@ constexpr char control[] = "control";
 struct Book {
     int target = 0;
     int control = 0;
+    orders::RequestHandle target_handle{};
+    orders::RequestHandle control_handle{};
 };
 
 class Host final : public source::PineStrategyHost {
@@ -62,14 +64,19 @@ public:
                           100, {}, input_.target_qty, input_.target);
             strategy_exit(control, parent, na, input_.open - 10, na, na, na,
                           100, {}, input_.control_qty, control);
-            // Prearm both partial stops on the signal bar. These real adapter
-            // flushes submit orders; they do not inject a delayed row or fill it.
+            // Submit both partial stops while their entry is still waiting.
             adapter_.flush_pending_entries();
             adapter_.flush_pending_bracket_legs();
         }
         for (const auto& row : native_working_requests()) {
-            book[bar].target += row.definition->request.label == input_.target;
-            book[bar].control += row.definition->request.label == control;
+            if (row.definition->request.label == input_.target) {
+                ++book[bar].target;
+                book[bar].target_handle = row.definition->handle;
+            }
+            if (row.definition->request.label == control) {
+                ++book[bar].control;
+                book[bar].control_handle = row.definition->handle;
+            }
         }
         seen[bar] = true;
         if (bar == entry_bar) {
@@ -128,7 +135,7 @@ bool exercise(const Input& input, Cancel cancel) {
     }
     host.run(bars.data(), bar_count, "1", "1");
     if (!host.last_error().empty() || host.native_state().kind != NativeLifecycleKind::Completed
-        || !host.seen[entry_bar] || !host.seen[release_bar] || !host.seen[target_cross]
+        || !host.seen[entry_bar] || !host.seen[next_bar] || !host.seen[target_cross]
         || !host.seen[control_cross] || !host.seen[bar_count - 1]) {
         std::fprintf(stderr, "FAIL setup %s %s: run did not reach every read point: %s\n",
                      mode, input.target.c_str(), host.last_error().c_str());
@@ -142,19 +149,20 @@ bool exercise(const Input& input, Cancel cancel) {
         target.read(*row.command, input.target);
         survivor.read(*row.command, control);
     }
-    // Both stops start accepted then end when the parent fills. At the
-    // cancellation bar neither original request is working. The control must
-    // then return on a new acceptance, work through the target's crossing,
-    // and fill on its own later bar. This witnesses a real queue drain.
-    if (host.position_at_cancel != input.parent_qty || target.ends_of_first != 1
-        || survivor.ends_of_first != 1 || host.book[entry_bar].target != 0
-        || host.book[entry_bar].control != 0) {
+    // The entry fill lets both waiting stops work. Just before the cancel,
+    // the full position and both original requests must be there.
+    // Derived, not measured: the fill activates each stop without
+    // withdrawing it, so one stop per id works here.
+    const auto& at_cancel = host.book[entry_bar];
+    const bool original_target = at_cancel.target_handle == target.first;
+    const bool original_control = at_cancel.control_handle == survivor.first;
+    if (host.position_at_cancel != input.parent_qty || at_cancel.target != 1
+        || at_cancel.control != 1 || !original_target || !original_control) {
         std::fprintf(stderr,
-                     "FAIL setup %s %s: parent=%.17g (expected %.17g), original ends=%d/%d, "
-                     "working at cancellation=%d/%d\n",
+                     "FAIL setup %s %s: parent=%.17g (expected %.17g), "
+                     "working at cancellation=%d/%d, original handles=%d/%d (expected 1/1 each)\n",
                      mode, input.target.c_str(), host.position_at_cancel, input.parent_qty,
-                     target.ends_of_first, survivor.ends_of_first,
-                     host.book[entry_bar].target, host.book[entry_bar].control);
+                     at_cancel.target, at_cancel.control, original_target, original_control);
         return false;
     }
     const bool cancelled = cancel != Cancel::None;
@@ -165,15 +173,24 @@ bool exercise(const Input& input, Cancel cancel) {
         std::fprintf(stderr, "FAIL delayed exit %s %s: %s: observed %.17g, expected %.17g\n",
                      mode, input.target.c_str(), what, observed, expected);
     };
-    equal("target working after delayed release", host.book[release_bar].target, cancelled ? 0 : 1);
-    equal("target acceptances", target.accepts, cancelled ? 1 : 2);
-    equal("target submissions after original request ended", target.late_submissions, cancelled ? 0 : 1);
+    // Derived, not measured: the entry fill cancels neither stop, so only
+    // the script's own cancel ends the target.
+    equal("original target cancellations", target.ends_of_first, cancelled ? 1 : 0);
+    equal("original control cancellations", survivor.ends_of_first, 0);
+    // Derived, not measured: the entry fill activates the original stop, so
+    // it is accepted once and never sent again.
+    const auto& next = host.book[next_bar];
+    equal("target working on next bar", next.target, cancelled ? 0 : 1);
+    equal("original target on next bar", next.target_handle == target.first, !cancelled);
+    equal("target acceptances", target.accepts, 1);
+    equal("target resubmissions", target.late_submissions, 0);
     equal("target fills after cancellation point", target.fills, cancelled ? 0 : 1);
     equal("target fill bar", target.fill_bar, cancelled ? -1 : target_cross);
     equal("target closed units", target.fill_qty, cancelled ? 0.0 : input.target_qty);
-    equal("control working after delayed release", host.book[release_bar].control, 1);
+    equal("control working on next bar", next.control, 1);
+    equal("original control on next bar", next.control_handle == survivor.first, true);
     equal("control still working after target crossing", host.book[target_cross].control, 1);
-    equal("control acceptances", survivor.accepts, 2);
+    equal("control acceptances", survivor.accepts, 1);
     equal("control fills", survivor.fills, 1);
     equal("control fill bar", survivor.fill_bar, control_cross);
     equal("control closed units", survivor.fill_qty, input.control_qty);

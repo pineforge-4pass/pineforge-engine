@@ -243,7 +243,7 @@ foreach(_pf_library ${PINEFORGE_LIBRARY_TARGETS})
         # IEEE-754 double independently, matching the Pine reference.
         -ffp-contract=off
         # Start every function on a 64-byte (cache-line) boundary. The per-bar
-        # Pine path is front-end bound (spark's Cortex-A725: 24-28 L1i refills
+        # Pine path is front-end bound (Cortex-A725: 24-28 L1i refills
         # per 1,000 instructions, 31-32 % of cycles stalled on fetch), so its
         # speed hangs on where hot functions fall against cache lines and
         # fetch blocks, which any edit before them moves: never-executed
@@ -280,9 +280,9 @@ foreach(_pf_library ${PINEFORGE_LIBRARY_TARGETS})
     # nested calls, long `+` / `and` chains and nested blocks fail past about
     # 250 levels, `not` chains past about 125. Every clang-compiled consumer
     # TU gets 1024. Measured on the 312 corpus strategy TUs: byte-identical
-    # objects with and without it (clang 18 on spark, Apple clang 17) and the
+    # objects with and without it (clang 18, Apple clang 17) and the
     # same compile time (summed CPU-time ratio 1.0002 and 0.9998 in the two
-    # orders on spark's idle cores). GCC has no such limit and no such flag.
+    # orders on idle cores with clang 18). GCC has no such limit and no such flag.
     target_compile_options(${_pf_library} INTERFACE
         $<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang>:-fbracket-depth=1024>)
 
