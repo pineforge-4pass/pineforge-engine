@@ -95,8 +95,8 @@ ABSENT_FLOOR = {name: entry[0] - entry[1]
 # Removing public rows lowers both floors equally. The gap is the number
 # of pinned placeholders that skip without the overlay.
 # Do not derive these from stage/floor helpers: mutations must turn them red.
-# expectation corrected: 563/872 -> 567/876, because four public history ranges run in both Release registries.
-LAB_SHARD_FLOORS = {'release': {False: 567, True: 876}, 'kernel': {False: 283, True: 314}}
+# expectation corrected: 567/876 -> 572/881, because the map split adds five public rows in both Release registries.
+LAB_SHARD_FLOORS = {'release': {False: 572, True: 881}, 'kernel': {False: 283, True: 314}}
 # Transcribed ctestExcludeLabel(CI_VERIFY_PROFILES[profile]) results from
 # pineforge-workflow campaign/src/remote/recipes.mjs:38-53, consumed by
 # campaign/src/remote/shards.mjs, merged in b53dba5e44 (PR #211).
@@ -4214,10 +4214,10 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         self.assertEqual(ctest_argv[ctest_argv.index('-LE') + 1], 'l4-pending')
 
     def test_pr_exclusion_proves_registered_minus_labelled_equals_ran(self):
-        # expectation corrected: 823/814/919/842 -> 827/818/923/846, because four history ranges register with the source layer.
+        # expectation corrected: 827/818/923/846 -> 832/823/928/851, because five map parts and a cover replace one row.
         self.assertEqual(ci_verify.EXCLUDED_REGISTERED_MIN,
-                         {'debug': 827, 'sanitizers': 818, 'native': 923,
-                          'release': 846, 'kernel': 313})
+                         {'debug': 832, 'sanitizers': 823, 'native': 928,
+                          'release': 851, 'kernel': 313})
         self.assertNotIn('test_open_report_rows_flat', ci_verify.PINNED_SLOW_TEST_ROWS)
         self.assertNotIn('test_open_report_rows_flat_slices_cover',
                          ci_verify.PINNED_SLOW_TEST_ROWS)
@@ -5450,11 +5450,11 @@ class PrivateFixtureFloors(unittest.TestCase):
         # overlay flag picks between the table's two readings and nothing else
         # feeds them. A profile outside the table keeps its declared value, and
         # PRIVATE_FIXTURE_ROW_COUNT bounds the pinned half by construction.
-        # expectation corrected: 872/563 -> 876/567, because four public history ranges run with or without fixtures.
+        # expectation corrected: 876/567 -> 881/572, because the map split adds five public rows with or without fixtures.
         self.assertEqual(ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS,
-                         {'release': (876, 309), 'kernel': (314, 31)})
-        self.assertEqual(FULL_FLOOR, {'release': 876, 'kernel': 314})
-        self.assertEqual(ABSENT_FLOOR, {'release': 567, 'kernel': 283})
+                         {'release': (881, 309), 'kernel': (314, 31)})
+        self.assertEqual(FULL_FLOOR, {'release': 881, 'kernel': 314})
+        self.assertEqual(ABSENT_FLOOR, {'release': 572, 'kernel': 283})
         self.assertEqual(
             {name for name in ci_verify.PINNED_SLOW_TEST_ROWS
              if name.startswith('test_native_command_after')},
@@ -5497,10 +5497,10 @@ class PrivateFixtureFloors(unittest.TestCase):
                              FULL_FLOOR['release'])
             self.assertEqual(validate_config(parse_args(['kernel'])).min_tests,
                              FULL_FLOOR['kernel'])
-        # expectation corrected: 823/814/919/842 -> 827/818/923/846, because four history ranges register with the source layer.
+        # expectation corrected: 827/818/923/846 -> 832/823/928/851, because five map parts and a cover replace one row.
         self.assertEqual(ci_verify.EXCLUDED_REGISTERED_MIN,
-                         {'debug': 827, 'sanitizers': 818, 'native': 923,
-                          'release': 846, 'kernel': 313})
+                         {'debug': 832, 'sanitizers': 823, 'native': 928,
+                          'release': 851, 'kernel': 313})
 
     def test_overlay_flag_moves_the_floor_and_is_the_only_input(self):
         # F9: the flag must MOVE the value. A test that only reads the
@@ -5766,8 +5766,8 @@ class PrivateFixtureFloors(unittest.TestCase):
 
         # Drop one public row and one pinned placeholder from Release. Fewer
         # skips must not hide the missing public row from the fixed floor.
-        # expectation corrected: 870 - 308 = 562 -> 874 - 308 = 566, because
-        # four history ranges raise the Release absent floor from 563 to 567.
+        # expectation corrected: 874 - 308 = 566 -> 879 - 308 = 571, because
+        # the map split raises the Release absent floor from 567 to 572.
         full = FULL_FLOOR['release']
         pinned = full - ABSENT_FLOOR['release']
         code, summary, _, _ = self.absent_run('release', full - 2, self.pinned_probe(pinned - 1))
@@ -6006,8 +6006,8 @@ class PrExclusionWithFixturesAbsent(unittest.TestCase):
         # D1 floors are independent policy literals, not read back from the
         # implementation being tested. Exercise the real enforcement branch
         # without repeating an engine configure/build or scripted source guard.
-        # expectation corrected: 842 -> 846, because four history ranges register outside kernel.
-        for profile, floor in (('release', 846), ('kernel', 313)):
+        # expectation corrected: 846 -> 851, because the map split adds five rows outside kernel.
+        for profile, floor in (('release', 851), ('kernel', 313)):
             pinned = self.pinned_probe(1)
             cases = (
                 (floor, floor - 5, floor - 5, pinned, 'passed', ''),
@@ -6494,8 +6494,8 @@ class FloorDocsPointAtTheTable(unittest.TestCase):
                 self.assertIsInstance(value, ast.Constant)
                 self.assertIsInstance(value.value, int)
                 self.assertEqual(value.value, {
-                    # expectation corrected: 872 -> 876, because four public history ranges register in Release.
-                    'RELEASE_MIN_TESTS': 876, 'KERNEL_MIN_TESTS': 314,
+                    # expectation corrected: 876 -> 881, because the map split adds five public rows in Release.
+                    'RELEASE_MIN_TESTS': 881, 'KERNEL_MIN_TESTS': 314,
                 }[name])
         self.assertIsInstance(table, ast.Dict)
         entries = {}

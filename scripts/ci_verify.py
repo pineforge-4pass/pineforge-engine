@@ -655,7 +655,7 @@ EXCLUDED_REGISTERED_MIN = {
     # Each is slices + cover - parent; native adds equivalence: 964 + 28 + 8 = 1000.
     # Three public Linux scratch-attribution cases in both fixture worlds.
     # 904/895/1000 + 3 = 907/898/1003; release/kernel 923/365 + 3 = 926/368.
-    'debug': 827, 'sanitizers': 818, 'native': 923,  # expectation corrected: 823/814/919 -> 827/818/923, because four history ranges register with the source layer.
+    'debug': 832, 'sanitizers': 823, 'native': 928,  # expectation corrected: 827/818/923 -> 832/823/928, because five map parts and a cover replace one public row.
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
     # (selected + 29 then; the current slow pin covers 168): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
@@ -666,7 +666,7 @@ EXCLUDED_REGISTERED_MIN = {
     # Basis of the offset: the existing keys count rows registered BEFORE -LE,
     # so a selected count (909, 900) is never compared with a key (876, 867).
     # See docs/ci.md, "PR tier versus MAIN/RELEASE", and COVERAGE-FLOORS.
-    'release': 846, 'kernel': 313,  # expectation corrected: 842 -> 846, because only Release registers the four history ranges here.
+    'release': 851, 'kernel': 313,  # expectation corrected: 846 -> 851, because the map split adds five registrations outside kernel.
 }
 # test_native_live_websocket exits 77 wherever the linked libcurl has no
 # WebSocket support (a system libcurl); main's kernel floor counted that skip
@@ -814,7 +814,7 @@ PRIVATE_FIXTURE_SKIP_LITERAL = 'SKIP private fixtures not present: '
 # expectation corrected: Release 943/307 -> 945/309 for test_entry_runner_explicit and test_entry_runner_all_equity.
 # expectation corrected: Release 945 -> 950 -> 952 -> 949 and Kernel 368 -> 365, because five history tick rows and two fallback rows are public, then the documentation revert check's three rows are removed.
 # expectation corrected: Release 949 -> 954, because five same-bar history rows are public; Release 954 -> 955 and Kernel 365 -> 366, because one public map row registers in both profiles.
-RELEASE_MIN_TESTS = 876
+RELEASE_MIN_TESTS = 881
 KERNEL_MIN_TESTS = 314
 PRIVATE_FIXTURE_PROFILE_FLOORS = {
     'release': (RELEASE_MIN_TESTS, 309),
@@ -823,7 +823,7 @@ PRIVATE_FIXTURE_PROFILE_FLOORS = {
 
 # The earlier manifest-controls split replaced one public row with four shards (+3
 # registered/run rows in every engine profile, in either fixture world).
-# expectation corrected: 872/563 -> 876/567, because four public history ranges give 876 - 309 = 567 absent; kernel stays 314 - 31 = 283.
+# expectation corrected: 876/567 -> 881/572, because five more public map rows give 881 - 309 = 572 absent; kernel stays 314 - 31 = 283.
 # The PR registration minima and runner-only floors remain lower bounds.
 
 

@@ -405,7 +405,12 @@ test_cr257_scratch_file_io	0.09
 test_cr257_source_exit_scratch_io	0.98
 test_cr257_source_exit_scratch_io_100k	9.59
 test_cr277_close_reissue	0.03
-test_cr559_map_capacity_calc_on_fill	655.87
+test_cr559_map_capacity_calc_on_fill_slice_1	229.5545
+test_cr559_map_capacity_calc_on_fill_slice_2	229.5545
+test_cr559_map_capacity_calc_on_fill_slice_3	229.5545
+test_cr559_map_capacity_calc_on_fill_slice_4	229.5545
+test_cr559_map_capacity_calc_on_fill_slice_5	229.5545
+test_cr559_map_capacity_calc_on_fill_slices_cover	0.07
 test_cr559_map_capacity_cli	82.14
 test_cr559_map_capacity_default	121.53
 test_cr559_map_capacity_error_context	0.01

@@ -3757,6 +3757,7 @@ function(pineforge_add_unit_test test_name)
     elseif(NOT test_name STREQUAL "test_l4g_runtime_budget"
             AND NOT test_name STREQUAL "test_l8a_adapter_policy_delta"
             AND NOT test_name STREQUAL "test_feed_projection_security"
+            AND NOT test_name STREQUAL "test_cr559_map_capacity_calc_on_fill"
             AND NOT test_name STREQUAL "test_open_report_rows_flat")
         add_test(NAME ${test_name} COMMAND ${test_name})
     endif()
