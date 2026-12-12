@@ -109,6 +109,8 @@ enum class BookVariant {
     ChildOca,
     SharedOca,
     MultipleChildren,
+    RepeatedCancel,
+    CancelledReissue,
 };
 
 class FreshParentProbe final : public pineforge::source::PineStrategyHost {
@@ -183,6 +185,11 @@ public:
                 l4c_remove_entry_without_named_cancel("E");
             } else {
                 strategy_cancel("E");
+                if (variant_ == BookVariant::CancelledReissue)
+                    strategy_entry("E", is_long, kNaN, is_long ? 130.0 : 70.0);
+                if (variant_ == BookVariant::RepeatedCancel
+                    || variant_ == BookVariant::CancelledReissue)
+                    strategy_cancel("E");
             }
             if (variant_ == BookVariant::PostCancelDoubleReissue) {
                 strategy_exit("X", "E", child_limit, child_stop,
@@ -593,8 +600,9 @@ static void check_cell(Cell cell, bool is_long, bool pre_entry_touch) {
 
 static void check_fresh_parent_cell(Cell cell, bool is_long,
                                     bool pre_entry_touch,
-                                    int parent_first_factor) {
-    FreshParentProbe probe(cell, parent_first_factor);
+                                    int parent_first_factor,
+                                    BookVariant variant = BookVariant::ExactPair) {
+    FreshParentProbe probe(cell, parent_first_factor, variant);
     Bar bars[4] = {
         bar(100.0, 101.0, 99.0, 100.0, 900'000),
         bar(100.0, 105.0, 95.0, 100.0, 1'800'000),
@@ -894,6 +902,34 @@ int main() {
                             /*production default=*/-1);
     check_fresh_parent_cell(Cell::ShortPost, false, false,
                             /*production default=*/-1);
+
+    // Recorded on TradingView 2026-12-13, on both sides: with an exit waiting for the entry,
+    // cancelling that entry twice in one calculation gives what one cancel gives, also when
+    // the entry is sent again in between. The bar reaches the entry's stop and then the exit's
+    // stop. Both fill there, and the calculation at the bar's close finds no position.
+    std::printf("a second cancel changes nothing\n");
+    check_fresh_parent_cell(Cell::LongPost, true, false, -1, BookVariant::RepeatedCancel);
+    check_fresh_parent_cell(Cell::ShortPost, false, false, -1, BookVariant::RepeatedCancel);
+    for (bool is_long : {true, false}) {
+        FreshParentProbe probe(is_long ? Cell::LongPost : Cell::ShortPost, -1,
+                               BookVariant::CancelledReissue);
+        const Bar bars[4] = {
+            bar(100.0, 101.0, 99.0, 100.0, 900'000),
+            bar(100.0, 105.0, 95.0, 100.0, 1'800'000),
+            is_long ? bar(100.0, 115.0, 80.0, 105.0, 2'700'000)
+                    : bar(100.0, 120.0, 85.0, 95.0, 2'700'000),
+            is_long ? bar(105.0, 108.0, 85.0, 95.0, 3'600'000)
+                    : bar(95.0, 115.0, 90.0, 100.0, 3'600'000),
+        };
+        probe.run(bars, 4);
+        CHECK(near(probe.position_seen_on_trigger_bar, 0.0));
+        CHECK(probe.trade_count() == 1);
+        if (probe.trade_count() == 1) {
+            CHECK(near(probe.get_trade(0).entry_price, is_long ? 110.0 : 90.0));
+            CHECK(near(probe.get_trade(0).exit_price, is_long ? 90.0 : 110.0));
+            CHECK(probe.get_trade(0).exit_bar_index == 2);
+        }
+    }
 
     std::printf("ambiguous retained-child books stay inert\n");
     for (bool is_long : {true, false}) {

@@ -16284,8 +16284,8 @@ void PineExecutionAdapter::cancel(const SourceId& id) {
                      && !token.surviving_exit_incarnation)
                 token.surviving_exit_incarnation = handle.incarnation;
         }
+        // Finding no entry leaves what an earlier cancel of this calculation recorded.
         if (token.entry_incarnation) named_entry_cancel_tokens_[key] = token;
-        else named_entry_cancel_tokens_.erase(key);
     };
     withdraw_entry(id);
     for (const auto& peer : peers) withdraw_entry(peer);
