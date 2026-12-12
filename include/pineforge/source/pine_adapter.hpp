@@ -303,6 +303,7 @@ struct PlacementSnapshot {
     std::uint64_t sequential_group = 0;
     std::uint8_t sequential_rank = 0;
     bool has_full_entry_bracket = false;
+    // A close can name the opening that supersedes it. An entry has no close parent.
     native_order::RequestHandle paired_reversal_parent{};
     native_order::RequestHandle preserved_by_close_all{};
     std::int32_t preserved_close_all_bar = -1;
@@ -3489,10 +3490,9 @@ private:
     void refresh_configuration_scopes(const PineStrategyConfig& config) noexcept;
     bool bind_bracket_to_market_turn();
     void release_market_turn_brackets(const NativeDecisionContext&);
-    void order_same_point_entries(); // Finish bracket binding and entry sizing.
+    void order_same_point_entries(); // Finish bracket binding.
     void note_full_close_exit_cancel(const std::vector<std::pair<std::uint64_t, std::uint64_t>>&);
     std::uint64_t reopen_after_full_close(native_order::RequestHandle, const SourceId&, bool) const;
-    void order_same_cycle_opposite_market_entries();
     double pending_opposite_market_units(bool is_long, std::int64_t script_open_ms, const SourceId& id) const;
     bool full_close_reopen_terms(const PlacementSnapshot&, const NativeExecutionTermsFacts&,
                                  native_order::ExecutionTerms&) const;
