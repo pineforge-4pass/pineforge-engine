@@ -5778,7 +5778,8 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
     copy_margin_receipt(snapshot);
     snapshot.placement_open_epoch = broker_open_epoch_;
     if (snapshot.command_ordinal == 0) snapshot.command_ordinal = ++command_ordinal_;
-    request.call_ordinal = snapshot.command_ordinal;
+    take_live_place(replacement_key, snapshot, request);
+    if (request.call_ordinal == 0) request.call_ordinal = snapshot.command_ordinal;
     if (snapshot.command_sequence == 0) {
         if (source_command_sequence_ == std::numeric_limits<std::uint64_t>::max()) {
             throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
@@ -8811,6 +8812,49 @@ std::optional<native_order::Transact> PineExecutionAdapter::working_movement(
     return native_order::Transact{held > 0.0 ? -units : units};
 }
 
+// Does this call ask for exactly the order that stands under its key: the
+// same function, the same price, the same units on the same side? The bar
+// of the standing order doesn't matter. An exit's units come from its
+// trade; they are not compared.
+bool PineExecutionAdapter::same_order(
+        const PlacementSnapshot& standing, const native_order::Request& order,
+        const PlacementSnapshot& call, const native_order::Request& request) const {
+    const auto same_level = [](double left, double right) {
+        return left == right || (std::isnan(left) && std::isnan(right));
+    };
+    const bool exit = call.family == PineOrderFamily::ExitLimit
+        || call.family == PineOrderFamily::ExitStop || call.family == PineOrderFamily::ExitTrail;
+    if (exit || !corrects_replaced_order(standing, call)
+        || !same_level(standing.exit_levels.limit, call.exit_levels.limit)
+        || !same_level(standing.exit_levels.stop, call.exit_levels.stop)) return false;
+    const double held = detail::run_position(require_host()).signed_units;
+    const auto before = working_movement(standing, order, held);
+    const auto now = working_movement(call, request, held);
+    return before && now && before->signed_units == now->signed_units
+        && before->roundoff == now->roundoff;
+}
+
+// A call that repeats its order exactly keeps that order's place in the
+// queue. Every other call goes to the back, behind the orders sent so far.
+void PineExecutionAdapter::take_place(
+        const PlacementSnapshot& standing, const native_order::Request& order,
+        const PlacementSnapshot& call, native_order::Request& request) const {
+    request.call_ordinal = !same_order(standing, order, call, request) ? call.command_ordinal
+        : order.call_ordinal ? order.call_ordinal : standing.command_ordinal;
+}
+
+void PineExecutionAdapter::take_live_place(
+        const SourceId& key, const PlacementSnapshot& call, native_order::Request& request) const {
+    // A call that replaced a waiting order already has its place.
+    if (key.empty() || request.call_ordinal != 0) return;
+    const auto standing = live_by_source_key_.find(checked_live_key(key));
+    if (standing == live_by_source_key_.end()) return;
+    const auto row = placement_.find(standing->second.incarnation);
+    if (row == placement_.end()) return;
+    if (const auto working = require_host().native_working_request(standing->second))
+        take_place(row->second, working->definition->request, call, request);
+}
+
 std::optional<native_order::Transact> PineExecutionAdapter::working_movement(
         const PlacementSnapshot& row, native_order::RequestHandle handle, double held) const {
     const auto& core = detail::run_consumer(require_host()).request_core();
@@ -8851,7 +8895,8 @@ order_action::PositionProjection PineExecutionAdapter::projection_after_replacem
 
 void PineExecutionAdapter::project_replacement(
         const PlacementSnapshot& prior, const native_order::Request& previous,
-        const PlacementSnapshot& row, const native_order::Request& request) {
+        const PlacementSnapshot& row, native_order::Request& request) {
+    take_place(prior, previous, row, request);
     projection_ = projection_after_replacement(&prior, previous, row, request);
 }
 
@@ -10550,6 +10595,7 @@ void PineExecutionAdapter::submit_entry_with_policy(
     // Sizing has already counted the predecessor. Once the new order
     // waits here, the old one must leave the book before the next call.
     const auto stage_entry = [&] {
+        take_live_place(id, snapshot, request);
         withdraw_live_predecessor(snapshot, request);
         auto queued = std::find_if(pending_entries_.begin(), pending_entries_.end(),
             [&](const PendingEntry& value) { return value.replacement_key == id; });
@@ -11703,6 +11749,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
         }
         PendingSameBarCommand call{std::move(request), std::move(snapshot), close_site_key(), false};
         if (staged_reissue != pending_same_bar_commands_.rend()) {
+            take_place(staged_reissue->snapshot, staged_reissue->request, call.snapshot, call.request);
             pending_same_bar_close_qty_ -= staged_reissue->snapshot.requested_qty;
             pending_write(*staged_reissue) = std::move(call);
         } else {
@@ -15689,6 +15736,7 @@ void PineExecutionAdapter::reroute_fixed_entries_before_request(bool invalidate_
             && current_evaluation(command.snapshot)
             && command.snapshot.placement_script_open_ms == script_open;
         if (restore_command) {
+            command.unbatched_request->call_ordinal = command.request.call_ordinal;
             command.request = std::move(*command.unbatched_request);
             command.snapshot = std::move(*command.unbatched_snapshot);
             auto context = command.unbatched_context;

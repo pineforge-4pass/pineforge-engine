@@ -2699,7 +2699,13 @@ private:
         const PlacementSnapshot*, const Previous&,
         const PlacementSnapshot&, const native_order::Request&) const;
     void project_replacement(const PlacementSnapshot&, const native_order::Request&,
-                             const PlacementSnapshot&, const native_order::Request&);
+                             const PlacementSnapshot&, native_order::Request&);
+    bool same_order(const PlacementSnapshot& standing, const native_order::Request&,
+                    const PlacementSnapshot& call, const native_order::Request&) const;
+    void take_place(const PlacementSnapshot& standing, const native_order::Request&,
+                    const PlacementSnapshot& call, native_order::Request&) const;
+    void take_live_place(const SourceId& key, const PlacementSnapshot& call,
+                         native_order::Request&) const;
     double working_position(double held) const;
     double position_at_call(double held) const {
         return projection_.position(working_position(held));
