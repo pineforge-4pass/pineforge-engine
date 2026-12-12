@@ -141,6 +141,8 @@ bool funds() {
     ok &= check("F4", pair, 120, 1, {{"first", 1000, 100}, {"next", 0, 9300}}, 9400);
 
     // F5. Derived from the rule, not measured. Neither waiting close releases margin.
+    // The buy fills before the close's sell: recorded on TradingView (2026-12-12)
+    // with a third order. With these two alone the list of trades is the same.
     for (bool protect : {false, true}) {
         for (bool fits : {false, true}) {
             Book add(6000, protect ? Waiting::Exit : Waiting::None, [=](Book& b) {
@@ -152,7 +154,7 @@ bool funds() {
                 else ok &= check("F5b refused", add, 100, 0, {}, 6000);
             } else {
                 if (fits) ok &= check("F5a fits", add, 100, 1,
-                                      {{close_id, 6000, 0}, {"next", 0, 3500}}, 3500);
+                                      {{"next", 0, 3500}, {close_id, 6000, 0}}, 3500);
                 else ok &= check("F5a refused", add, 100, 0, {{close_id, 6000, 0}}, 0);
             }
         }
@@ -332,6 +334,7 @@ bool reset() {
 
 // Measured on TradingView (2026-12-12), our own script: first call, cancel and opposite entry in one calculation.
 // E4 observes the same reset through the slots available for additions.
+// Derived, not measured: at the open the buys fill before the close's sell.
 bool slots(bool close, bool cancel) {
     Book book(3, cancel ? Waiting::Exit : Waiting::None, [=](Book& b) {
         if (close) b.close_held();
@@ -341,9 +344,9 @@ bool slots(bool close, bool cancel) {
         b.enter("next", 1);
     });
     if (close && cancel)
-        return check("E4 close cancel", book, 100, 0, {{close_id, 3, 0}, {"first", 0, 2}}, 2);
+        return check("E4 close cancel", book, 100, 0, {{"first", 0, 2}, {close_id, 3, 0}}, 2);
     if (close)
-        return check("E4 close", book, 100, 1, {{close_id, 3, 0}, {"first", 0, 2}, {"next", 0, 1}}, 3);
+        return check("E4 close", book, 100, 1, {{"first", 0, 2}, {"next", 0, 1}, {close_id, 3, 0}}, 3);
     if (cancel)
         return check("E4 cancel", book, 100, 1, {{"first", 0, 2}, {"next", 0, 1}}, 6);
     return check("E4 held", book, 100, 0, {{"first", 0, 2}}, 5);
