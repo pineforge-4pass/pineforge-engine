@@ -1464,7 +1464,7 @@ class RowFloorConfig(unittest.TestCase):
             for index, part in enumerate(before):
                 self.assertTrue(set(part) <= set(after[index]), (count, index))
 
-    def test_shard_durations_pack_by_time_and_isolate_serial_rows(self):
+    def test_wall_estimate_balance_keeps_serial_off_longest_parallel_row(self):
         names = tuple('gfedcba')
         with tempfile.TemporaryDirectory() as temporary:
             table = Path(temporary) / 'durations.tsv'
@@ -1473,11 +1473,14 @@ class RowFloorConfig(unittest.TestCase):
                 timed = self.shard_summaries(
                     4, profile='native', inventory=names, labelled=('a',),
                     extra=('--shard-durations', str(table)))
-        # a is alone, b wins the tie with c, and g gets (3 + 4) / 2.
+        # b wins the tie with c. Serial a joins g (median 3.5), while
+        # e and f fit alongside d on two slots without extending its wall.
+        # expectation corrected: 3 rows -> 2, 9.50 -> 6.50 and 3.167 -> 1.231,
+        # because the shard totals now come from packing by estimated wall time.
         self.assertEqual([s['ctestRan'] for s in timed],
-                         [['a'], ['b', 'f'], ['c'], ['d', 'e', 'g']])
-        output.assert_any_call('ci_verify: shard 4/4: tests=3 seconds=9.50')
-        output.assert_any_call('ci_verify: shard max/min=3.167', flush=True)
+                         [['b'], ['c'], ['d', 'e', 'f'], ['a', 'g']])
+        output.assert_any_call('ci_verify: shard 4/4: tests=2 seconds=6.50')
+        output.assert_any_call('ci_verify: shard max/min=1.231', flush=True)
         self.assertIsNone(ci_verify.validate_ctest_shard_union(timed))
 
         plain = self.shard_summaries(4, profile='native', inventory=names, labelled=('a',))
@@ -1485,6 +1488,60 @@ class RowFloorConfig(unittest.TestCase):
             self.assertEqual(summary['ctestRan'], sorted(
                 name for name in names if int(hashlib.sha256(name.encode()).hexdigest(), 16) % 4 == index))
         self.assertIsNone(ci_verify.validate_ctest_shard_union(plain))
+
+    def test_timed_shards_cover_every_row_once(self):
+        durations = {f'row_{i}': ci_verify.Decimal(i) for i in range(12)}
+        names = (*durations, 'missing_parallel', 'missing_serial')
+        serial = {'row_8', 'row_6', 'missing_serial'}
+        with mock.patch('builtins.print'):
+            for count in range(1, 9):
+                parts = ci_verify.timed_ctest_partitions(names, count, durations, serial, jobs=4)
+                self.assertEqual(len(parts), count)
+                self.assertTrue(all(parts), parts)
+                self.assertCountEqual([name for part in parts for name in part], names)
+
+    def test_timed_shards_keep_serial_off_longest_parallel_row(self):
+        seconds = {'P1': 100, 'P2': 1, 'P3': 1, 'S1': 50, 'S2': 40}
+        serial = ('S1', 'S2')
+        with tempfile.TemporaryDirectory() as temporary:
+            table = Path(temporary) / 'durations.tsv'
+            table.write_text('test\tseconds\n' + ''.join(
+                f'{name}\t{value}\n' for name, value in seconds.items()))
+            with mock.patch('builtins.print'):
+                summaries = self.shard_summaries(
+                    2, profile='native', inventory=tuple(seconds), labelled=serial,
+                    extra=('--jobs', '32', '--shard-durations', str(table)))
+        parts = [summary['ctestRan'] for summary in summaries]
+        self.assertEqual(next(part for part in parts if 'P1' in part), ['P1'])
+        # All three parallel rows fit on 32 slots. The old plan ran S2 after P1.
+        walls = []
+        for part in parts:
+            longest = max((seconds[name] for name in part if name not in serial), default=0)
+            walls.append(longest + sum(seconds[name] for name in part if name in serial))
+        self.assertLessEqual(max(walls), seconds['P1'] + seconds['S2'])
+
+    def test_timed_shards_are_repeatable_across_discovery_orders(self):
+        names = tuple('abcdest')
+        durations = dict(zip('abcst', map(ci_verify.Decimal, (10, 6, 6, 5, 4))))
+        serial = {'s', 't'}
+        # Three six-second rows fit below ten seconds on two slots, but four
+        # do not. Even when a's shard becomes cheaper, t must stay off it.
+        with mock.patch('builtins.print'):
+            parts = ci_verify.timed_ctest_partitions(names, 2, durations, serial, jobs=2)
+            self.assertEqual(parts, (('a', 'e'), ('b', 'c', 'd', 's', 't')))
+            for order in (names[::-1], names):
+                self.assertEqual(
+                    ci_verify.timed_ctest_partitions(order, 2, durations, serial, jobs=2), parts)
+
+    def test_timed_shards_require_serial_slice_for_all_run_serial_rows(self):
+        # Driver.discover_ctest_shard lists -L '^serial-slice$' before packing.
+        missing = set()
+        for directory in ('tests', 'runner'):
+            walk = _SerialLabelWalk()
+            walk.walk_file(ROOT / directory / 'CMakeLists.txt')
+            missing.update(walk.serial - walk.labelled)
+        if missing:
+            self.fail('RUN_SERIAL without serial-slice: ' + ', '.join(sorted(missing)))
 
     def test_ctest_partition_refuses_duplicate_names_empty_rows_and_empty_shards(self):
         for names, count in ((('a', 'a'), 1), ((), 1), (('a',), 2)):
@@ -3051,7 +3108,7 @@ class CTestTargetMapping(unittest.TestCase):
         check = 'test_abi_receipt_commands'
         names = ('row [reader]', check, 'other', 'test_l4g_runtime_budget', 'test_abi_receipt_skips')
         weights = {name: ci_verify.Decimal(len(names) - i) for i, name in enumerate(names)}
-        selected = ci_verify.timed_ctest_partitions(names, 4, weights, set())[1]
+        selected = ci_verify.timed_ctest_partitions(names, 4, weights, set(), jobs=4)[1]
         self.assertEqual(selected, (check,))
         plan = ci_verify.ctest_build_inventory(
             self.inventory(build), build, names, selected, archive_targets=())
@@ -5070,7 +5127,7 @@ def _substitute(token: str, bindings: dict, environment: dict, *, path, line: in
 
 
 class _LabelWalk:
-    """Expands the row names of LABELS private_fixtures calls, or raises.
+    """Expand CMake row names for the test properties of interest.
 
     The walk models set(), list(APPEND), foreach (literal / IN ITEMS /
     IN LISTS over a bound list) and if(<bound variable> STREQUAL "<literal>"),
@@ -5083,6 +5140,8 @@ class _LabelWalk:
     reading there, while a STREQUAL on a bound loop variable must pick one
     branch because the branch bodies bind different clock values.
     """
+
+    marker = ci_verify.PRIVATE_FIXTURE_LABEL
 
     def __init__(self):
         self.names = set()
@@ -5110,12 +5169,23 @@ class _LabelWalk:
         self.path, self.statements = previous
 
     def _body_carries_labels(self, start: int, end: int) -> bool:
-        return any(ci_verify.PRIVATE_FIXTURE_LABEL in self.statements[index][1]
+        return any(self.marker in self.statements[index][1]
                    for index in range(start, end))
 
     def _statement_carries_labels(self, statement: str) -> bool:
         return (statement.lstrip().startswith('set_tests_properties')
                 and ci_verify.PRIVATE_FIXTURE_LABEL in statement)
+
+    def _record_properties(self, statement, bindings, environment, line):
+        if self._statement_carries_labels(statement):
+            match = PRIVATE_FIXTURE_LABEL_CALL.search(statement)
+            if not match:
+                raise ValueError(
+                    f'{self.path}:{line}: a {ci_verify.PRIVATE_FIXTURE_LABEL} '
+                    'call in a shape this walk cannot read')
+            for token in _split_values(match.group('rows')):
+                self.names.add(_substitute(token, bindings, environment,
+                                           path=self.path, line=line))
 
     def _block_bounds(self, index: int):
         """(body_end, else_index, block_end) for the if/foreach at `index`."""
@@ -5161,7 +5231,7 @@ class _LabelWalk:
                             raise ValueError(
                                 f'{self.path}:{line}: cannot resolve the foreach list '
                                 f'{error.args[0]!r} in a block carrying a '
-                                f'{ci_verify.PRIVATE_FIXTURE_LABEL} label') from error
+                                f'{self.marker} property') from error
                         index = block_end + 1
                         continue
                 elif len(header) >= 2 and header[1] == 'IN' and header[2] == 'ITEMS':
@@ -5194,16 +5264,8 @@ class _LabelWalk:
                     if else_index is not None:
                         self._run(else_index + 1, block_end, bindings, environment)
                 index = block_end + 1
-            elif head == 'set_tests_properties':
-                if ci_verify.PRIVATE_FIXTURE_LABEL in statement:
-                    match = PRIVATE_FIXTURE_LABEL_CALL.search(statement)
-                    if not match:
-                        raise ValueError(
-                            f'{self.path}:{line}: a {ci_verify.PRIVATE_FIXTURE_LABEL} '
-                            'call in a shape this walk cannot read')
-                    for token in _split_values(match.group('rows')):
-                        self.names.add(_substitute(token, bindings, environment,
-                                                   path=self.path, line=line))
+            elif head in ('set_tests_properties', 'set_property'):
+                self._record_properties(statement, bindings, environment, line)
                 index += 1
             elif head == 'include':
                 arguments = _split_values(_statement_arguments(statement))
@@ -5225,6 +5287,51 @@ class _LabelWalk:
                 index += 1
             else:
                 index += 1
+
+
+class _SerialLabelWalk(_LabelWalk):
+    """Collect RUN_SERIAL and the exact label independently, across property calls."""
+
+    marker = 'RUN_SERIAL'
+
+    def __init__(self):
+        super().__init__()
+        self.serial = set()
+        self.labelled = set()
+
+    def _record_properties(self, statement, bindings, environment, line):
+        if 'RUN_SERIAL' not in statement and 'LABELS' not in statement:
+            return
+        args = ci_verify._cmake_arguments(_statement_arguments(statement))
+        append = False
+        if statement.startswith('set_property('):
+            if args[0] != 'TEST':
+                return
+            at = args.index('PROPERTY')
+            rows = args[1:at]
+            if rows[-1] in ('APPEND', 'APPEND_STRING'):
+                append = True
+                rows.pop()
+            properties = {args[at + 1]: ';'.join(args[at + 2:])}
+        else:
+            at = args.index('PROPERTIES')
+            rows = args[:at]
+            properties = dict(zip(args[at + 1::2], args[at + 2::2]))
+
+        for key, members in (('RUN_SERIAL', self.serial), ('LABELS', self.labelled)):
+            if key not in properties:
+                continue
+            value = _substitute(properties[key], bindings, environment, path=self.path, line=line)
+            matches = (ci_verify.cmake_on(value) if key == 'RUN_SERIAL'
+                       else 'serial-slice' in value.split(';'))
+            if append and not matches:
+                continue
+            for token in rows:
+                names = _substitute(token, bindings, environment, path=self.path, line=line)
+                if matches:
+                    members.update(names.split(';'))
+                else:
+                    members.difference_update(names.split(';'))
 
 
 def _condition_value(argument: str, bindings: dict, environment: dict):
