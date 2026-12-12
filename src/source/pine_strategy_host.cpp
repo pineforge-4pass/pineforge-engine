@@ -3235,11 +3235,10 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
         bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()),
         chart_takes_pre_chart_rules() ? std::optional<int64_t>(security_first_chart_bar_ms_)
                                       : std::nullopt);
-    // An N-day request's bars are TradingView's (make_multi_day_period_source),
-    // its aggregator's period partition: the calendar aggregator split them
-    // into single days. The partition is generated from the chart's and the
-    // auxiliary feed's bars as the run asks for it, never stored: it reads
-    // them until the next prepare rebuilds this aggregator.
+    // An N-day request counts the calendar's trading dates. Without dates,
+    // a listed feed gives the sessions and a quote stream counts weekdays.
+    // The generator borrows the chart and auxiliary bars until the next
+    // prepare rebuilds this aggregator.
     for (auto& state : security_eval_states_) {
         const int days = multi_day_count(state.tf);
         if (days == 0 || state.aggregator.calendar_period() != CalendarPeriod::DAY
@@ -3259,6 +3258,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
 #endif
         feeds.tz = syminfo_.timezone;
         feeds.session = syminfo_.session;
+        feeds.exchange_calendar = feed_defines_sessions(symbol_calendar_);
         if (auto partition = counted_date_source(feeds, state.tf))
             state.aggregator.set_native_period_source(std::move(partition));
     }
@@ -5407,8 +5407,7 @@ double source::PineStrategyHost::request_currency_rate(
 // bars of the run that planned it. Planning walks the run's feeds, so no call
 // repeats it: the slot has no switch, unlike the consumer's host cache, and
 // keeps a row for every N-day timeframe the script names. Outside a running
-// run there is no run to keep a partition for, none is planned, and the
-// answer is the namespace-level one.
+// run the namespace-level answer applies without planning a partition.
 bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr_ms,
                                          const std::string& tf, const std::string& tz,
                                          const std::string& session) const {
@@ -5433,6 +5432,7 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
 #endif
         feeds.tz = syminfo_.timezone;
         feeds.session = syminfo_.session;
+        feeds.exchange_calendar = feed_defines_sessions(symbol_calendar_);
         return counted_date_source(feeds, tf);
     };
     detail::TimeframeChangeState* const change_state = detail::timeframe_change_state(*this);

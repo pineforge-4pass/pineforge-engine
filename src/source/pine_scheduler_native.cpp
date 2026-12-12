@@ -226,13 +226,13 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
 #endif
         feeds.tz = host.syminfo_.timezone;
         feeds.session = host.syminfo_.session;
+        feeds.exchange_calendar = host.feed_defines_sessions(host.symbol_calendar());
         chart_periods = host.counted_date_source(feeds, state.spec->script_tf);
         if (!chart_periods)
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                            "N-day chart partition could not be prepared");
-        // The selected consumer's nominal bucket walk cannot count or seal
-        // this generated grid. Refuse the admitted combination before any
-        // input is consumed, rather than publishing a full-range tail index.
+        // The selected consumer's nominal walk cannot count or seal this
+        // generated grid. Reject the combination before consuming input.
         pf_selected_window_config_v1 window{};
         if (NativeExecutionConsumer::selected_window_admitted(host, &window))
             throw coded<std::invalid_argument>(

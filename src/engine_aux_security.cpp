@@ -145,7 +145,7 @@ bool BacktestEngine::set_native_security_feed(const std::string& timeframe,
     return true;
 }
 
-static bool listed_session(std::string_view kind);
+
 void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars,
                                                    int n_input) {
     prepare_native_security_feeds(input_bars, n_input, std::nullopt);
@@ -190,7 +190,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         }
     } implicit_chart_feed_guard{native_security_feeds_, pushed_chart_feed};
     // A listed feed supplies session ends only in the absence of dates.
-    const bool feed_gives_close = daily_stamp_calendar_.empty() && listed_session(syminfo_.type);
+    const bool feed_gives_close = feed_defines_sessions(daily_stamp_calendar_);
     for (auto& request : security_eval_states_) {
         request.native_feed_index = -1;
         request.native_bars_by_label.clear();
@@ -473,13 +473,14 @@ bool BacktestEngine::substitute_native_security_bar(SecurityEvalState& state,
 
 // The native instrument vocabulary distinguishes continuous quotes from
 // listed sessions. Compare it as ASCII without copying the run's string.
-static bool listed_session(std::string_view kind) {
+bool BacktestEngine::feed_defines_sessions(const SessionDates& dates) const noexcept {
+    const std::string_view kind = syminfo_.type;
     const auto matches = [kind](std::string_view name) {
         return std::equal(kind.begin(), kind.end(), name.begin(), name.end(), [](char c, char lower) {
             return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
         });
     };
-    return !matches("forex") && !matches("cfd") && !matches("crypto");
+    return dates.empty() && !matches("forex") && !matches("cfd") && !matches("crypto");
 }
 
 }  // namespace pineforge

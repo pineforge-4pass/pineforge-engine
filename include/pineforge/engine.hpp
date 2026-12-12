@@ -2180,10 +2180,10 @@ protected:
     // mark, restore the 1.0 fallback and return false.
     bool install_account_currency_fx_scalar(double rate) noexcept;
 
-    // Native HTF feed routing (engine_aux_security.cpp): per-state label maps
-    // built after the evaluators' aggregators exist for this run, and the
-    // substitution a completed bucket applies. Returns whether `bar` was
-    // replaced by its native sibling.
+    // Without a dated calendar, a listed feed supplies the trading sessions.
+    bool feed_defines_sessions(const SessionDates& dates) const noexcept;
+    // Build native label maps after the run's aggregators exist. A completed
+    // bucket reports whether its native sibling replaced the aggregate.
     void prepare_native_security_feeds(const Bar* input_bars, int n_input);
     void prepare_native_security_feeds(const Bar*, int, std::optional<int64_t> first_price_ms);
     void prepare_chart_day_partition(const Bar* input_bars, int n_input);
