@@ -1302,9 +1302,9 @@ public:
     struct Call {
         std::uint64_t sent = 0;
         double units = 0.0;
+        double price_limit = 0.0;
     };
     Call waiting;
-    double checked_equity = 0.0;
 
     // A lot's open profit is the price change times its units, in plain
     // doubles. Only the requirement is rounded.
@@ -1325,14 +1325,18 @@ public:
         return balance;
     }
 
-    // A covered fill changes neither the order nor the latest equity.
+    // Each look prices the waiting order. Only a shortage sends a new
+    // amount. Once the round takes the order, later looks cannot price it.
     void check(const NativeRunSpec& spec, std::uint64_t sent, double held, double price,
                double fx, double funds) {
         const double units = terms.slice(held, price, spec.point_value, fx, funds, spec.quantity_grid);
-        if (units > 0.0) {
-            waiting = {sent, std::copysign(units, -held)};
-            checked_equity = funds;
-        }
+        if (units > 0.0) waiting = {sent, std::copysign(units, -held)};
+        if (waiting.units == 0.0) return;
+        const double left = std::abs(held) - std::abs(waiting.units);
+        waiting.price_limit = left > 0.0
+            ? order_action::price_budget(terms.comparable_equity(funds, spec.quantity_grid),
+                                         left, spec.point_value * fx * terms.rate)
+            : std::numeric_limits<double>::infinity();
     }
 
     void at_fill(const NativeRunSpec& spec, const std::vector<PyramidEntry>& lots,
@@ -2770,7 +2774,7 @@ uint64_t NativeExecutionConsumer::continuation_hash() const noexcept {
             f.s("position-margin/v1");
             f.d(position.terms.rate); f.d(position.terms.multiple);
             f.u(position.waiting.sent); f.d(position.waiting.units);
-            f.d(position.checked_equity);
+            f.d(position.waiting.price_limit);
         }
         f.b(margin_liquidation_.has_value());
         if (margin_liquidation_) {
@@ -4929,11 +4933,10 @@ void NativeExecutionConsumer::withdraw_waiting_margin(BacktestEngine& engine) {
 void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const NativeDriverPoint& point) {
     if (!has_position_margin() || failed() || in_callback_ || consuming_request_) return;
     const auto& at = point.coordinate;
-    // Only an order sent before this batch is eligible in it. The
-    // opening batch has already taken its market orders in rank order.
-    const bool closing_batch = at.provenance == NativePriceProvenance::Calculation
-        || at.provenance == NativePriceProvenance::AfterCalculationClose;
-    if (closing_batch && static_cast<const PositionMarginState&>(*host_state_).waiting.sent < at.ordinal) {
+    // The calculation trades its older call directly. A matching round
+    // has already taken its call into the book before its first fill.
+    if (at.provenance == NativePriceProvenance::Calculation
+        && static_cast<const PositionMarginState&>(*host_state_).waiting.sent < at.ordinal) {
         trade_waiting_margin(engine, point);
         if (failed() || !has_position_margin()) return;
     }
@@ -4942,15 +4945,15 @@ void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const 
     const double fx = margin_check_fx(engine, make_cursor(point, 1.0));
     auto& state = static_cast<PositionMarginState&>(*host_state_);
     const double held = position(engine).signed_units;
-    const double balance = engine.initial_capital_ + (engine.gross_profit() + engine.gross_loss());
-    state.checked_equity = state.equity(spec, engine.pyramid_entries_, held, balance, mark, fx);
     if (held == 0.0) {
         end_position_margin();
         return;
     }
+    const double balance = engine.initial_capital_ + (engine.gross_profit() + engine.gross_loss());
     // The calculation or the fills at this point may already have sent
     // orders after the driver took its ordinal. The look follows them.
-    state.check(spec, next_timeline_ordinal_ - 1, held, mark, fx, state.checked_equity);
+    state.check(spec, next_timeline_ordinal_ - 1, held, mark, fx,
+                state.equity(spec, engine.pyramid_entries_, held, balance, mark, fx));
 }
 
 // The waiting order enters the book as one of its market orders. The
@@ -4958,11 +4961,16 @@ void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const 
 std::optional<native_order::RequestHandle> NativeExecutionConsumer::queue_waiting_margin(
         BacktestEngine& engine, const NativeCoordinate& at) {
     if (!has_position_margin() || failed()) return std::nullopt;
-    const auto call = std::exchange(static_cast<PositionMarginState&>(*host_state_).waiting, {});
+    auto& waiting = static_cast<PositionMarginState&>(*host_state_).waiting;
+    if (waiting.units == 0.0) return std::nullopt;
+    const auto call = std::exchange(waiting, {});
     native_order::RequestHandle target;
-    if (call.units == 0.0 || !kernel_submit_liquidation(engine, 0.0, std::abs(call.units), at.effective_time_ms,
+    if (!kernel_submit_liquidation(engine, 0.0, std::abs(call.units), at.effective_time_ms,
             at.interval_index, &target, native_order::RequestOrigin::KernelLiquidation,
             nullptr, nullptr, order_action::Transact{call.units}, call.sent)) return std::nullopt;
+    // A market liquidation has no trigger level. Its level is the price
+    // limit from the last look before it joined this round.
+    margin_liquidation_->level = call.price_limit;
     return target;
 }
 
@@ -7161,14 +7169,14 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         if (inspect.would_open && resolved_price <= 0.0)
             return terminal(native_order::MatchRejectReason::NonpositivePrice, nonidentity_attempt);
 
-        // Consume the waiting order even if the price of its remainder
-        // does not fit. Inspection includes every earlier fill here.
+        // Read the grant while the request still owns its turn.
+        const bool open_grant = open_activation_granted(handle, evaluation.cursor.point);
+        // Inspection settles the live position. The price test belongs
+        // to the order taken into the round, even if it now opens a lot.
         if (has_position_margin() && margin_liquidation_ && margin_liquidation_->handle == handle) {
+            const double limit = margin_liquidation_->level;
             margin_liquidation_.reset();
-            const auto& state = static_cast<const PositionMarginState&>(*host_state_);
-            const auto& spec = *spec_ptr();
-            if (!state.terms.fits(state.checked_equity, inspect.resulting_abs_units,
-                                  spec.point_value, execution_fx, resolved_price, spec.quantity_grid))
+            if (limit < resolved_price)
                 return terminal(native_order::MatchRejectReason::InitialMargin, nonidentity_attempt);
         }
 
@@ -7180,7 +7188,6 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         // each make the birth test, and each is handed this same bool (the
         // token holds none: install_execution never reads the birth gate). A
         // current execution's cursor is a point of its own, so it reads false.
-        const bool open_grant = open_activation_granted(handle, evaluation.cursor.point);
         proposal.raw_price = raw_price;
         proposal.resolved_price = resolved_price;
         proposal.physical_action = candidate.physical;
@@ -7473,9 +7480,6 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         }
         drain_after_applied(engine, applied_id, handle);
         if (failed()) return std::nullopt;
-        if (has_position_margin() && margin_liquidation_
-            && static_cast<const PositionMarginState&>(*host_state_).waiting.units != 0.0)
-            withdraw_margin_liquidation(engine, ctx.effective_time_ms, ctx.interval_index);
         enqueue_applied_notification(std::move(notification));
         return outcome;
     } catch (const std::bad_alloc& e) {
@@ -10091,6 +10095,8 @@ void NativeExecutionConsumer::deliver_confirmed_script(BacktestEngine& engine, c
     invoke_callback(engine, bar, calc);
     if (failed()) return;
     if (spec && spec->close_execution == NativeCloseExecution::AfterCalculation) {
+        queue_waiting_margin(engine, calc);
+        if (failed()) return;
         emit_discrete(bar.close, close_time, NativePriceProvenance::AfterCalculationClose,
                       NativePathPhase::Close, true);
         if (failed()) return;
@@ -10413,6 +10419,8 @@ void NativeExecutionConsumer::deliver_intrabar_script(
     invoke_callback(engine, script_bar, calculation);
     if (failed()) return;
     if (spec->close_execution == NativeCloseExecution::AfterCalculation) {
+        queue_waiting_margin(engine, calculation);
+        if (failed()) return;
         NativeDriverPoint point;
         point.coordinate = calculation;
         point.coordinate.ordinal = take_ordinal(engine);
@@ -10617,6 +10625,8 @@ void NativeExecutionConsumer::deliver_aggregate_calculation(
     if (failed()) return;
     const auto* spec = spec_ptr();
     if (spec && spec->close_execution == NativeCloseExecution::AfterCalculation) {
+        queue_waiting_margin(engine, calc);
+        if (failed()) return;
         NativeDriverPoint point;
         point.coordinate = calc;
         point.coordinate.ordinal = take_ordinal(engine);
@@ -12896,6 +12906,8 @@ bool NativeExecutionConsumer::finalize_observed_tick_slot(
             if (failed()) return false;
             const auto* spec = spec_ptr();
             if (spec && spec->close_execution == NativeCloseExecution::AfterCalculation) {
+                queue_waiting_margin(engine, calc);
+                if (failed()) return false;
                 NativeDriverPoint point;
                 point.coordinate = calc;
                 point.coordinate.ordinal = take_ordinal(engine);
