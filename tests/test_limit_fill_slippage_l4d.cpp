@@ -338,8 +338,14 @@ static void test_market_path_fill_after_limit_fill_same_bar_is_slipped() {
         {100.00, 100.10, 99.90, 100.00, 1000, kT0 + 0 * k15m},
         {100.00, 100.20, 99.90, 100.10, 1000, kT0 + 1 * k15m},  // entry @ open
         // High nearer the open than the low: TP touched on the way up,
-        // short stop on the way down. These prices are derived, not
-        // measured: no TradingView recording covers this bar.
+        // short stop on the way down. Recorded on TradingView, 2026-12-13:
+        // when the open is nearer the high, the limit fills first at its
+        // level, then the stop entry fills at its level less 2 ticks.
+        // Two differences from that recording: there the stop still trades
+        // the held unit plus its own size after the limit closed the long,
+        // so the short it opens is two units (this test checks prices and
+        // the trade count only); and the exit here also carries a stop leg
+        // at 99.00 that this bar never reaches.
         {100.10, 100.60, 99.50, 99.60, 1000, kT0 + 2 * k15m},
         {99.60, 99.70, 99.50, 99.60, 1000, kT0 + 3 * k15m},
         {99.60, 99.70, 99.50, 99.60, 1000, kT0 + 4 * k15m},  // market close @ open
@@ -365,8 +371,11 @@ static void test_market_path_fill_after_limit_fill_same_bar_is_slipped() {
 // short stop entry at 99.755 is reached first and reverses the long at
 // 99.73 (slipped 2 ticks, snapped down) before the take-profit at 100.515
 // can fill. An earlier version made the stop wait for the limit by
-// reading the next bar in advance. These prices are derived, not
-// measured: no TradingView recording covers this bar.
+// reading the next bar in advance. Recorded on TradingView, 2026-12-13:
+// when the open is nearer the low, the stop entry fills first at its level
+// less 2 ticks, with the held unit and its own size, and the limit never
+// fills. One difference from that recording: the exit here also carries a
+// stop leg at 99.00 that this bar never reaches.
 static void test_stop_entry_on_nearer_low_reverses_before_limit() {
     std::printf("test_stop_entry_on_nearer_low_reverses_before_limit\n");
     LimitThenStopSameBar p;
