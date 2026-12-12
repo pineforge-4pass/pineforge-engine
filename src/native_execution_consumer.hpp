@@ -1762,7 +1762,7 @@ private:
                                  bool continuous, double from_price);
     // One kernel-originated reduction: the margin model's liquidation, and
     // (L9) the risk block's own flatten. `origin`, `label` and `comment` name
-    // which, and only a resting liquidation is retained as margin state.
+    // which. A signed order carries the timeline position of its look.
     bool kernel_submit_liquidation(BacktestEngine& engine, double level, double units,
                                    std::int64_t decision_time_ms,
                                    int decision_bar_index,
@@ -1771,7 +1771,8 @@ private:
                                        native_order::RequestOrigin::KernelLiquidation,
                                    const char* label = nullptr,
                                    const char* comment = nullptr,
-                                   std::optional<order_action::Transact> transaction = {});
+                                   std::optional<order_action::Transact> transaction = {},
+                                   std::uint64_t sent = 0);
     std::optional<std::size_t> record_margin_call(
         BacktestEngine& engine, const native_order::ExecutionAppliedEvent& applied,
         const native_order::DefinitionRef& definition, double position_before,

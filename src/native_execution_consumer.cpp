@@ -1339,7 +1339,7 @@ public:
                  double held, double balance, const native_order::ExecutionAppliedEvent& fill,
                  double fx) {
         const double price = order_action::booked_fill_price(fill);
-        check(spec, fill.cursor.point.ordinal, held, price, fx,
+        check(spec, fill.ordinal, held, price, fx,
               equity(spec, lots, held, balance, price, fx, fill.opened_lot_incarnation));
     }
 };
@@ -4749,14 +4749,14 @@ void NativeExecutionConsumer::withdraw_margin_liquidation(
 // current point. A slice that would take the whole book becomes a Flatten, so
 // a quantity grid can never refuse the broker's own liquidation. `origin`
 // names which kernel authority issued it — the margin model's liquidation or
-// (L9) the risk block's flatten — and only a resting liquidation is retained
-// as the run's live margin request.
+// (L9) the risk block's flatten. A resting liquidation or a signed order
+// keeps its handle while it stands in the book.
 bool NativeExecutionConsumer::kernel_submit_liquidation(
         BacktestEngine& engine, double level, double units,
         std::int64_t decision_time_ms, int decision_bar_index,
         native_order::RequestHandle* out_handle,
         native_order::RequestOrigin origin, const char* label, const char* comment,
-        std::optional<order_action::Transact> transaction) {
+        std::optional<order_action::Transact> transaction, std::uint64_t sent) {
     const auto* spec = spec_ptr();
     if (!spec) return false;
     const bool resting = std::isfinite(level) && level > 0.0;
@@ -4769,6 +4769,13 @@ bool NativeExecutionConsumer::kernel_submit_liquidation(
     if (transaction) {
         request.intent = *transaction;
         request.fill_priority = native_order::fill_point_priority(request.trigger, transaction->signed_units > 0.0);
+        // Host call numbers and timeline ordinals are different clocks.
+        // Tie the last call already in the book at the look: queue order
+        // puts this request just behind it, ahead of later calls.
+        for (const auto& live : requests_.live()) {
+            if (live.birth().acceptance_ordinal <= sent)
+                request.call_ordinal = std::max(request.call_ordinal, live.request().call_ordinal);
+        }
     } else if (units >= held - slack) {
         request.intent = native_order::Flatten{};
     } else {
@@ -4900,6 +4907,10 @@ void NativeExecutionConsumer::set_position_margin(BacktestEngine& engine, order_
 
 void NativeExecutionConsumer::end_position_margin() noexcept {
     if (!has_position_margin()) return;
+    // A signed order can outlive the last lot, both before and after
+    // it enters the book. Its terms still govern the funds check.
+    if (margin_liquidation_ || static_cast<const PositionMarginState&>(*host_state_).waiting.units != 0.0)
+        return;
     auto host = std::move(static_cast<PositionMarginState&>(*host_state_).host);
     host_state_ = std::move(host);
 }
@@ -4930,13 +4941,15 @@ void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const 
     const double fx = margin_check_fx(engine, make_cursor(point, 1.0));
     auto& state = static_cast<PositionMarginState&>(*host_state_);
     const double held = position(engine).signed_units;
+    const double balance = engine.initial_capital_ + (engine.gross_profit() + engine.gross_loss());
+    state.checked_equity = state.equity(spec, engine.pyramid_entries_, held, balance, mark, fx);
     if (held == 0.0) {
         end_position_margin();
         return;
     }
-    const double balance = engine.initial_capital_ + (engine.gross_profit() + engine.gross_loss());
-    state.checked_equity = state.equity(spec, engine.pyramid_entries_, held, balance, mark, fx);
-    state.check(spec, at.ordinal, held, mark, fx, state.checked_equity);
+    // The calculation or the fills at this point may already have sent
+    // orders after the driver took its ordinal. The look follows them.
+    state.check(spec, next_timeline_ordinal_ - 1, held, mark, fx, state.checked_equity);
 }
 
 // The waiting order enters the book as one of its market orders. The
@@ -4944,11 +4957,11 @@ void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const 
 std::optional<native_order::RequestHandle> NativeExecutionConsumer::queue_waiting_margin(
         BacktestEngine& engine, const NativeCoordinate& at) {
     if (!has_position_margin() || failed()) return std::nullopt;
-    const double flow = std::exchange(static_cast<PositionMarginState&>(*host_state_).waiting, {}).units;
+    const auto call = std::exchange(static_cast<PositionMarginState&>(*host_state_).waiting, {});
     native_order::RequestHandle target;
-    if (flow == 0.0 || !kernel_submit_liquidation(engine, 0.0, std::abs(flow), at.effective_time_ms,
+    if (call.units == 0.0 || !kernel_submit_liquidation(engine, 0.0, std::abs(call.units), at.effective_time_ms,
             at.interval_index, &target, native_order::RequestOrigin::KernelLiquidation,
-            nullptr, nullptr, order_action::Transact{flow})) return std::nullopt;
+            nullptr, nullptr, order_action::Transact{call.units}, call.sent)) return std::nullopt;
     return target;
 }
 
@@ -7393,7 +7406,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
             const auto rate = applied.opened_units != 0.0
                 ? maintenance_fraction(applied.opened_units < 0.0) : std::nullopt;
             if (rate) state.terms.rate = *rate;
-            else if (state.waiting.units == 0.0 && !margin_liquidation_) end_position_margin();
+            else end_position_margin();
         }
         if (has_position_margin()) {
             auto& state = static_cast<PositionMarginState&>(*host_state_);
@@ -7417,7 +7430,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
                         : std::abs(signed_units_before) - closed;
                     const double profit = state.gain(spec, std::copysign(row.qty, signed_units_before),
                                                      row.entry_price, resolved_price, execution_fx);
-                    state.check(spec, applied.cursor.point.ordinal, std::copysign(left, held),
+                    state.check(spec, applied.ordinal, std::copysign(left, held),
                                 resolved_price, execution_fx, before - paid - profit);
                     paid += applied.current_ticket * (row.qty / applied.closed_units);
                 }
@@ -7557,6 +7570,15 @@ void NativeExecutionConsumer::match_path(
     const uint64_t P = point.coordinate.ordinal;
     const bool exact_endpoint = continuous && point.matching && spec->exact_waypoint_execution;
     const auto here = path_point(point.coordinate, callback_context_.sub_index, margin_path_high_first_);
+    // A queued call is due at the origin. It grants no other request a
+    // matching point, and does not inherit the driver's next destination.
+    const auto due_at_origin = [&](const native_order::RequestHandle& handle) {
+        return margin_liquidation_ && margin_liquidation_->handle == handle && has_position_margin();
+    };
+    const auto matches_here = [&](const native_order::LiveRequest& live) {
+        const auto& target = live.request().destination;
+        return point.matching || (target && here == *target) || due_at_origin(live.handle());
+    };
     // A market close must evaluate against the book at the destination. On
     // these legs let each request refresh its allowance at its candidate.
     if (!exact_endpoint) requests_.refresh_point_allowances(P, read_position(engine));
@@ -8032,7 +8054,8 @@ void NativeExecutionConsumer::match_path(
                 && !armed_after_print_here(*live));
             // A destination makes just this request eligible at that point,
             // after any earlier crossings on the approach leg.
-            const bool endpoint_market = (exact_endpoint || (at_destination && continuous))
+            const bool endpoint_market = ((exact_endpoint && !due_at_origin(handle))
+                                          || (at_destination && continuous))
                 && std::holds_alternative<native_order::MarketReady>(live->trigger_state);
             if (endpoint_market && first_ordinal_at_endpoint
                 && live->birth().acceptance_ordinal >= *first_ordinal_at_endpoint) {
@@ -8071,7 +8094,7 @@ void NativeExecutionConsumer::match_path(
                 }
             }
             native_order::EvaluationContext candidate_eval = eval;
-            candidate_eval.existing_matching_bit = point.matching || at_destination;
+            candidate_eval.existing_matching_bit = matches_here(*live);
             candidate_eval.pre_open_birth_eligible = pre_open_birth_eligible(handle, point)
                 || born_on_remaining_path(*live);
             candidate_eval.cohort_side = cohort_side;
@@ -8289,8 +8312,7 @@ void NativeExecutionConsumer::match_path(
         }
         const auto* live = winner_row.get();
         if (!live) continue;
-        eval.existing_matching_bit = point.matching ||
-            (live->request().destination && here == *live->request().destination);
+        eval.existing_matching_bit = matches_here(*live);
         eval.pre_open_birth_eligible = pre_open_birth_eligible(winner->handle, point)
             || born_on_remaining_path(*live);
         // The winner's open activation grant, read once for every core call
@@ -10015,8 +10037,7 @@ void NativeExecutionConsumer::deliver_confirmed_script(BacktestEngine& engine, c
         point.coordinate.provenance = NativePriceProvenance::Confirmed;
         point.coordinate.path_phase = phase;
         point.raw_price = to;
-        point.matching = stretches || (has_position_margin() && margin_liquidation_)
-            || (spec && spec->exact_waypoint_execution);
+        point.matching = stretches || (spec && spec->exact_waypoint_execution);
         point.excursion = true;
         record_driver(point);
         match_segment(engine, point, from);
@@ -13522,6 +13543,9 @@ std::size_t NativeExecutionConsumer::cancel_all(BacktestEngine& engine) {
     // the answer is how many requests left the working book: exactly one
     // CancelledEvent each.
     const std::size_t before = requests_.live().size();
+    // At the close the call still waits outside the working book. Between
+    // stretches its handle is already counted in `before`.
+    if (has_position_margin() && commands_allowed()) withdraw_waiting_margin(engine);
     if (before == 0) return 0;
     std::vector<native_order::RequestHandle> handles;
     handles.reserve(before);
