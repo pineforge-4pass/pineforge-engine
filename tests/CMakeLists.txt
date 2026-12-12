@@ -9294,6 +9294,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
             COMMAND test_reversal_rules_c reversal_rules_c_default_turn_exceeds_paid_equity)
         add_test(NAME reversal_rules_c_explicit_turn_exceeds_marked_equity
             COMMAND test_reversal_rules_c reversal_rules_c_explicit_turn_exceeds_marked_equity)
+        add_test(NAME reversal_rules_c_percent_add_works_at_call
+            COMMAND test_reversal_rules_c reversal_rules_c_percent_add_works_at_call)
     endif()
 endif()
 # --- lane reversal-rules-c end ---

@@ -872,6 +872,48 @@ Result explicit_stop_turn_fails_only_at_fill(std::string_view row) {
     }, 8);
 }
 
+Result percent_add_works_at_call(std::string_view row) {
+    constexpr double capital = 300, entry = 20, send = 25, next = 32, held = 4;
+    constexpr double equity = capital + held * (send - entry), margin = 25;
+    // Derived, not measured: size at the call; the margin rate lets the held and added lots fit together.
+    constexpr int added = static_cast<int>(equity / send);
+    static_assert((held + added) * send * margin / 100 < equity);
+    static_assert(added * next > equity + held * (next - send));
+    auto config = equity_size(capital);
+    config.pyramiding = 2;
+    config.margin_long = config.margin_short = margin;
+    Book b(config, [](Book& book, int i) {
+        if (i == 0) book.market("held", true, held);
+        if (i == 1) {
+            book.at_signal();
+            book.market("add", true);
+            book.working_at_submit = working_units(book, "add");
+        }
+    }, 1, 1);
+    const Bar bars[] = {{entry, entry, entry, entry, 1, 900000},
+                        {entry, send, entry, send, 1, 1800000},
+                        {next, next, next, next, 1, 2700000}};
+    b.run(bars, 3, "15", "15");
+    if (b.last_run_status() != 0 || !b.last_error().empty() || b.script_bars_processed() != 3
+        || b.signals != 1 || b.before != held) {
+        std::fprintf(stderr, "%.*s NOT COMPARED: status %d/0, error '%s'/'', bars %lld/3, "
+                     "signals %d/1, held %g/%g\n", static_cast<int>(row.size()), row.data(),
+                     b.last_run_status(), b.last_error().c_str(),
+                     static_cast<long long>(b.script_bars_processed()), b.signals, b.before, held);
+        return Result::NotCompared;
+    }
+    if (b.working_at_submit != added || b.trade_count() != 0 || b.lots() != 2
+        || b.live_position_size() != held + added) {
+        std::fprintf(stderr, "%.*s: working %g/%d, closed %d/0, lots %zu/2, position %g/%g\n",
+                     static_cast<int>(row.size()), row.data(), b.working_at_submit, added,
+                     b.trade_count(), b.lots(), b.live_position_size(), held + added);
+        return Result::Difference;
+    }
+    return b.open_trade_entry_id(1) == "add" && b.open_trade_size(1) == added
+        && b.open_trade_entry_bar_index(1) == 2 && b.open_trade_entry_price(1) == next
+        ? Result::Match : Result::Difference;
+}
+
 Result add_needs_held_margin(std::string_view row) {
     // expectation corrected: 4 -> 0, because the five held units and the
     // four requested units need 180 against 170. Inspect before cancellation.
@@ -944,6 +986,7 @@ Result larger_deficit_refuses_fill(std::string_view row) {
 constexpr Row rows[] = {
     {"reversal_rules_c_market_turn_fails_only_at_fill", market_turn_fails_only_at_fill, off},
     {"reversal_rules_c_explicit_stop_turn_fails_only_at_fill", explicit_stop_turn_fails_only_at_fill, off},
+    {"reversal_rules_c_percent_add_works_at_call", percent_add_works_at_call, off},
     {"reversal_rules_c_add_needs_only_opening_funds", add_needs_held_margin, off},
     {"reversal_rules_c_limit_fits_only_at_its_fill", limit_fits_only_at_its_fill, off},
     {"reversal_rules_c_market_slippage_exceeds_send_funds", market_slippage_exceeds_send_funds, off},

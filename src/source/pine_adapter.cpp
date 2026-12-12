@@ -10957,14 +10957,7 @@ void PineExecutionAdapter::submit_entry_with_policy(
         && current != 0.0
         && ((current > 0.0) == is_long)
         && std::holds_alternative<native_order::Market>(request.trigger);
-    const bool close_first_percent_add = default_sized
-        && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
-        && std::abs(config_.default_qty_value - 100.0) < 1e-12
-        && !config_.calc_on_order_fills && !config_.process_orders_on_close
-        && config_.pyramiding > 1 && current != 0.0
-        && ((current > 0.0) == is_long)
-        && std::holds_alternative<native_order::Market>(request.trigger);
-    if (source_same_side_market_add || close_first_percent_add || snapshot.close_callsite_token) {
+    if (source_same_side_market_add || snapshot.close_callsite_token) {
         auto queued = std::find_if(pending_entries_.begin(), pending_entries_.end(),
             [&](const PendingEntry& value) { return value.replacement_key == id; });
         PendingEntry pending{std::move(request), std::move(snapshot), id};
@@ -11911,17 +11904,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
             pending_entries_.begin(), pending_entries_.end(), [&](const PendingEntry& entry) {
                 return live != 0.0 && entry.snapshot.is_long != (live > 0.0);
             });
-        const bool close_first_percent_add =
-            config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
-            && std::abs(config_.default_qty_value - 100.0) < 1e-12
-            && std::all_of(pending_entries_.begin(), pending_entries_.end(),
-                [](const PendingEntry& entry) {
-                    return entry.snapshot.family == PineOrderFamily::Entry
-                        && !std::isfinite(entry.snapshot.requested_qty)
-                        && !finite_positive(entry.snapshot.exit_levels.limit)
-                        && !finite_positive(entry.snapshot.exit_levels.stop);
-                });
-        if (!has_opposite && !close_first_percent_add) flush_pending_entries();
+        if (!has_opposite) flush_pending_entries();
     }
     // Explicit closes use the entry quantity floor before an ANY close is
     // converted to a percentage or a FIFO close becomes a native request.
