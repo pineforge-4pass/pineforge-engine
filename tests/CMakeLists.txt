@@ -1140,6 +1140,8 @@ list(APPEND TEST_SOURCES test_margin_residual_tapes)
 # Margin-call, admission and sizing rules on 172 TradingView tapes of synthetic
 # probes (tests/fixtures/margin_call_rules, README.md there).
 list(APPEND TEST_SOURCES test_margin_call_rules_tapes)
+# A fee can leave the position short at successive points with the same quote.
+list(APPEND TEST_SOURCES test_margin_settlement_before_calculation)
 # A close after a liquidation, an add or a refused turn on invented bars.
 list(APPEND TEST_SOURCES test_margin_sizing_outcome)
 # The same shortfall with a fractional restore, a sub-step restore and no grid.
