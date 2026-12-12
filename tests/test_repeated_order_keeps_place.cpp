@@ -28,6 +28,9 @@ struct Row {
     int cap;
     std::vector<std::pair<const char*, double>> lots;  // held on the first side
     std::vector<Want> fills;
+    // A corrected entry plays the change of its size, a smaller order as a
+    // sell on either side. So the same calls from a long can fill differently.
+    std::vector<Want> from_long{};
 };
 
 class Book final : public Host {
@@ -134,11 +137,16 @@ private:
 
 const Row rows[] = {
     // Recorded on TradingView with scripts that make exactly these calls,
-    // starting short. Starting long is the mirror image, derived.
+    // starting short. Starting long is the mirror image, derived, except for
+    // the turn: that one is recorded from a long too, with the names F and L
+    // the other way round. The second call makes the order one unit smaller,
+    // a sell. From a short it closes the first call's lot, from a long it
+    // opens a second one and L finds no free slot.
     {"stops", Calls::Stops, 2, {}, {{"C", 0, 1}, {"B", 0, 2}, {"A", 1, 0}}},
     {"closes of one script line", Calls::Closes, 3, {{"C", 2}, {"B", 9}, {"A", 1}},
      {{"__close__C", 2, 0}, {"__close__A", 1, 0}}},
-    {"market entries of a turn", Calls::Turn, 1, {{"S", 1}}, {{"F", 1, 0}, {"L", 0, -1}}},
+    {"market entries of a turn", Calls::Turn, 1, {{"S", 1}}, {{"F", 1, 0}, {"L", 0, -1}},
+     {{"F", 1, 0}}},
     // Recorded on TradingView from one side each; the other side is derived.
     // The second call comes on every later bar until the price is reached.
     {"orders, again on later bars", Calls::LaterOrders, 2, {{"H", 3}}, {{"B", 2, 0}, {"A", 1, -1}}},
@@ -170,7 +178,8 @@ bool check(const Row& row, double side) {
     std::string got, want;
     for (const auto& fill : book.fills)
         if (fill.bar >= 5) got += line(fill.id, fill.closed, side * fill.opened);
-    for (const auto& fill : row.fills) want += line(fill.id, fill.closed, fill.opened);
+    const auto& fills = side > 0 && !row.from_long.empty() ? row.from_long : row.fills;
+    for (const auto& fill : fills) want += line(fill.id, fill.closed, fill.opened);
     const bool compared = done && book.position == held;
     if (compared && got == want) return true;
     std::cerr << (compared ? "FAIL " : "NOT COMPARED ") << row.name
