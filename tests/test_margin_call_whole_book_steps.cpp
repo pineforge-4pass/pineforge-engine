@@ -204,21 +204,23 @@ bool enter_again() {
     return false;
 }
 
-// Recorded on TradingView: a quantity cut to zero takes the whole lot.
-// An explicit quantity takes precedence over a percentage on the same exit.
+// Recorded on TradingView, 2026-12-13: a quantity cut to zero steps counts
+// as not given. A percentage on the same call then sizes it; with none, the
+// call takes the whole lot. A quantity of at least one step takes precedence
+// over the percentage.
 template<class Place>
-bool reduce_three(const char* name, Place place, double closed) {
+bool reduce_held(const char* name, double held, Place place, double closed) {
     Book book([&](Book& b, int bar) {
-        if (bar == 0) b.strategy_entry("held", true, market, market, 3);
+        if (bar == 0) b.strategy_entry("held", true, market, market, held);
         if (bar == 1) place(b);
-    }, 1000, 0, 0, 1);
+    }, 1000 * held, 0, 0, 1);
     if (!book.play(name, 3)) return false;
-    if (book.positions[1].signed_units != 3 || book.positions[1].lot_count != 1) {
-        std::fprintf(stderr, "%s NOT COMPARED: held %.17g/3, lots %zu/1\n",
-                     name, book.positions[1].signed_units, book.positions[1].lot_count);
+    if (book.positions[1].signed_units != held || book.positions[1].lot_count != 1) {
+        std::fprintf(stderr, "%s NOT COMPARED: held %.17g/%.17g, lots %zu/1\n",
+                     name, book.positions[1].signed_units, held, book.positions[1].lot_count);
         return false;
     }
-    if (!book.result(name, 1, 2, 3 - closed)) return false;
+    if (!book.result(name, 1, 2, held - closed)) return false;
     const auto trade = book.get_trade(0);
     const auto& fill = book.fills.back();
     if (trade.entry_id == "held" && trade.exit_bar_index == 2 && trade.qty == closed
@@ -229,9 +231,15 @@ bool reduce_three(const char* name, Place place, double closed) {
     return false;
 }
 
-bool unit_exit(const char* name, double qty, double limit, double stop, double closed) {
-    return reduce_three(name, [=](Book& b) {
-        b.strategy_exit("exit", "held", limit, stop, market, market, market, 50, "", qty);
+template<class Place>
+bool reduce_three(const char* name, Place place, double closed) {
+    return reduce_held(name, 3, place, closed);
+}
+
+bool unit_exit(const char* name, double qty, double limit, double stop, double closed,
+               double percent = 50, double held = 3) {
+    return reduce_held(name, held, [=](Book& b) {
+        b.strategy_exit("exit", "held", limit, stop, market, market, market, percent, "", qty);
     }, closed);
 }
 
@@ -258,10 +266,19 @@ int main() {
     ok &= turn_and_add();
     ok &= one_lot();
     ok &= enter_again();
-    ok &= unit_exit("half unit", .5, 100, market, 3);
+    ok &= unit_exit("half unit, half percent", .5, 100, market, 1);
+    ok &= unit_exit("half unit, whole percent", .5, 100, market, 3, 100);
     ok &= unit_exit("one and a half", 1.5, 100, market, 1);
     ok &= unit_exit("two and a half", 2.5, market, 100, 2);
+    ok &= unit_exit("half unit of ten, half percent", .5, 100, market, 5, 50, 10);
+    ok &= unit_exit("half unit of ten, four percent", .5, 100, market, 1, 4, 10);
+    ok &= unit_exit("two of ten, half percent", 2, 100, market, 2, 50, 10);
+    ok &= unit_exit("seven of ten, half percent", 7, 100, market, 7, 50, 10);
     ok &= reduce_three("zero close", [](Book& b) { b.strategy_close("held", "", 0); }, 3);
+    ok &= reduce_three("half close, half percent",
+                       [](Book& b) { b.strategy_close("held", "", .5, 50); }, 1);
+    ok &= reduce_held("zero close of ten, half percent", 10,
+                      [](Book& b) { b.strategy_close("held", "", 0, 50); }, 5);
     ok &= shares(1.0);
     return ok ? 0 : 1;
 }
