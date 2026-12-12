@@ -382,6 +382,7 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     case Shape::PoocAndCoof:
     case Shape::NextOpenCancelGoneExit:
     case Shape::SecondLotByOrder:
+    case Shape::PoocCancelAfterTurn:
         return {
             {first, "__close__" + first, c.lot_is_long, lot_qty},
             {second, turn, c.lot_is_long, lot_qty},
@@ -390,7 +391,6 @@ std::vector<ExpectedTrade> expected_trades_for(const Case& c) {
     case Shape::OppositeOnly:
     case Shape::SecondLotByOrderDefaultQty:
     case Shape::SecondLotByOrderDefaultQtyAlt:
-    case Shape::PoocCancelAfterTurn:
         return {
             {first, turn, c.lot_is_long, lot_qty},
             {second, turn, c.lot_is_long, lot_qty},
@@ -722,10 +722,12 @@ int main() {
          Schedule::PoocStaggered, Shape::PoocCancelFlagPyr2, true, 0.0},
         {"nr-pooc-cancel-pyr2-m", "pooc-cancel-flag-pyr2-short-to-long-not-read-keeps-main",
          Schedule::PoocStaggered, Shape::PoocCancelFlagPyr2, false, 0.0},
-        // not verified on TradingView; kept as today
-        {"nr-pooc-cancel-after-turn", "pooc-cancel-after-turn-not-read-keeps-main",
+        // Derived, not measured as one case, from two TradingView readings (2026-12-12, 2026-12-13):
+        // a cancel sent after the turn leaves the turn's size, and a close is withdrawn only by a
+        // cancel of its own id or by cancel_all. The close takes base, then the turn trades two.
+        {"nr-pooc-cancel-after-turn", "pooc-cancel-after-turn-keeps-the-close",
          Schedule::PoocStaggered, Shape::PoocCancelAfterTurn, true, -1.0},
-        {"nr-pooc-cancel-after-turn-m", "pooc-cancel-after-turn-short-to-long-not-read-keeps-main",
+        {"nr-pooc-cancel-after-turn-m", "pooc-cancel-after-turn-short-to-long-keeps-the-close",
          Schedule::PoocStaggered, Shape::PoocCancelAfterTurn, false, 1.0},
         {"nr-cancel-before-close", "next-open-cancel-before-close-not-read-keeps-main",
          Schedule::NextOpenStaggered, Shape::NextOpenCancelBeforeClose, true, 0.0},
