@@ -4946,6 +4946,8 @@ void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const 
     auto& state = static_cast<PositionMarginState&>(*host_state_);
     const double held = position(engine).signed_units;
     if (held == 0.0) {
+        // A flat point ends the wait. A fill within a round does not.
+        state.waiting = {};
         end_position_margin();
         return;
     }
@@ -7444,6 +7446,13 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
                     state.check(spec, applied.ordinal, std::copysign(left, held),
                                 resolved_price, execution_fx, before - paid - profit);
                     paid += applied.current_ticket * (row.qty / applied.closed_units);
+                }
+                // Cap a call from an earlier lot of this fill at the final
+                // holding. A call from a different fill keeps its quantity.
+                if (state.waiting.sent == applied.ordinal
+                    && std::abs(state.waiting.units) > std::abs(held)) {
+                    const order_action::StepBalance cap(held, spec.quantity_grid.value_or(0.0));
+                    state.waiting.units = cap.counted() ? std::copysign(cap.remaining(), -held) : -held;
                 }
             }
         }
