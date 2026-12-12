@@ -240,7 +240,9 @@ struct MaintenanceTerms {
         if (!(shortfall > 0.0)) return 0.0;
         // No step means there is no cut and the amount stays undivided.
         if (!quantity_step) return std::min(std::abs(held), multiple * (shortfall / (unit_value * rate)));
-        const double restore = money_round(shortfall / (unit_value * rate));
+        // Only the requirement and the shortfall are rounded. Their
+        // quotient is cut into steps as it is.
+        const double restore = shortfall / (unit_value * rate);
         const double step = *quantity_step;
         const double steps = std::floor(restore / step);
         // Convert the minimum to whole steps too. A capped sale takes

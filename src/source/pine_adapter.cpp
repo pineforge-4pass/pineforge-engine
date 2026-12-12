@@ -20071,8 +20071,7 @@ double PineExecutionAdapter::lagged_margin_follow_up_units(
     }
     if (!(last_short > 0.0) || !std::isfinite(last_short)) return 0.0;
     const double grid = *staged_.quantity_grid;
-    const double restore = order_action::money_round(source_money_round_unit_capped(last_short)
-                                                     / money.unit_margin);
+    const double restore = source_money_round_unit_capped(last_short) / money.unit_margin;
     double units = 4.0 * std::floor(restore / grid) * grid;
     units = std::min(units, money.held - called);
     if (!(units > internal::kQtyEpsilon) || !std::isfinite(units)) return 0.0;
@@ -20531,7 +20530,7 @@ double PineExecutionAdapter::slipped_long_margin_units(double quote) const {
     // Only the one-unit call is pinned for a long: a shortfall whose
     // lot-floored quotient is a lot or more (four times it called) stays
     // with the engine's existing checkpoints.
-    const double restore = order_action::money_round(source_money_round_unit_capped(deficit) / quote);
+    const double restore = source_money_round_unit_capped(deficit) / quote;
     if (std::floor(restore / step) > 0.0 || !(restore < 1.0))
         return 0.0;
     return std::min(1.0, held);
@@ -20551,7 +20550,7 @@ bool PineExecutionAdapter::slipped_long_unit_shortfall(double quote) const {
     if (!pine || !finite_positive(quote) || !(held > 0.0)) return false;
     const double deficit = source_money_round_unit_capped(held * quote)
         - pine->native_marked_equity(quote);
-    const double restore = order_action::money_round(source_money_round_unit_capped(deficit) / quote);
+    const double restore = source_money_round_unit_capped(deficit) / quote;
     return deficit > 0.0 && restore < 1.0 && std::floor(restore / *staged_.quantity_grid) == 0.0;
 }
 

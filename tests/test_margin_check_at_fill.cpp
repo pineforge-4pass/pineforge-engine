@@ -472,15 +472,6 @@ bool batches() {
 
 int main() {
     bool ok = true;
-    // Derived from the rule: round the restore before dividing by the
-    // step, or the quotient loses one step before the multiplier.
-    const order_action::MaintenanceTerms terms{1, 4};
-    const double slice = terms.slice(-4360.8009, 2587.52, 1, 1, 10889015.6472, .0001);
-    const auto called_steps = std::llround(slice / .0001);
-    if (called_steps != 6100728) {
-        std::fprintf(stderr, "restore quotient FAIL: steps %lld/6100728\n", called_steps);
-        ok = false;
-    }
     // Derived from the rule: round requirement and then shortage to
     // ten significant digits. The final division is ordinary binary64.
     ok &= tie("long first step", 1061913.4800000002, 503, 105558, 105559, 4);
