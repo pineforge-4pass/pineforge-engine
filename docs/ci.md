@@ -1369,7 +1369,9 @@ Doxygen.
 ## Failure evidence
 
 Each build directory contains `ci-summary.json` and full command logs under
-`ci-logs/`, plus CTest JUnit when the installed CTest supports it. A version
+`ci-logs/`, plus CTest JUnit when the installed CTest supports it. The last
+line `scripts/ci_verify.py` prints counts the tests that ran, failed and were
+skipped; a test CTest could not start counts as failed, not as run. A version
 failure records both actual and expected values. GitHub Actions retains compact
 diagnostics, CTest logs and ABI receipts and publishes the stage results in its
 job summary. Native curl configure/build/install logs and dependency environment

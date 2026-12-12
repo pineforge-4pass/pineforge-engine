@@ -2286,6 +2286,8 @@ class CTestRows:
     not_run: tuple[str, ...] = ()
     # DISABLED rows; CTest leaves them out of total.
     disabled: tuple[str, ...] = ()
+    # CTest's failed count, the rows it could not start included.
+    failed: int = 0
 
     @property
     def ran(self) -> int:
@@ -2329,7 +2331,18 @@ def ctest_rows(output: bytes) -> CTestRows | None:
                          f'names {len(skipped)} skipped rows')
     if len(skipped) + len(not_run) > total:
         raise ValueError(f'{len(skipped) + len(not_run)} rows did not run out of {total}')
-    return CTestRows(total, skipped, not_run, disabled)
+    return CTestRows(total, skipped, not_run, disabled, failed_count)
+
+
+def ctest_report(output: bytes) -> str:
+    """Ran, failed and skipped tests, for the closing line of the report."""
+    try:
+        rows = ctest_rows(output)
+    except ValueError:
+        rows = None
+    if rows is None:
+        return 'tests: not counted'
+    return f'tests: ran {rows.ran}, failed {rows.failed}, skipped {len(rows.skipped)}'
 
 
 def private_skip_output(log: Path, skipped: list[str]) -> dict[str, str]:
@@ -2896,6 +2909,7 @@ class Driver:
         self.summary_path = cfg.build_dir / 'ci-summary.json'
         self.failures: list[dict] = []
         self.stages: list[dict] = []
+        self.test_report = 'tests: not run'
         self.expected_version = expected_version(cfg.source)
         self.actual_version: str | None = None
         self.abi_action = 'not-started'
@@ -3211,6 +3225,7 @@ class Driver:
                                 junit=ctest_supports_junit(self.cfg.runner),
                                 index_file=discovery.index_file)
         ran = self.invoke('ctest', command, extra_env=self.sanitizer_env())
+        self.test_report = ctest_report(ran.stdout + ran.stderr)
         try:
             evidence = ctest_shard_evidence(ran.stdout + ran.stderr, selected)
         except ValueError as error:
@@ -4038,6 +4053,7 @@ class Driver:
                 })
                 ctest += ['-R', '^(' + '|'.join(re.escape(name) for name in private) + ')$']
             ran = self.invoke('ctest', ctest, extra_env=self.sanitizer_env())
+            self.test_report = ctest_report(ran.stdout + ran.stderr)
             registered_names = (ctest_list_names(all_rows.stdout + all_rows.stderr)
                                 if all_rows.returncode == 0 else None)
             self.enforce_test_floor(ran, registered=registered, selected=selected,
@@ -4429,7 +4445,7 @@ class Driver:
             print(f"{'stage':<{width}}  {'rc':>3}  {'seconds':>9}")
             for stage in self.stages:
                 print(f"{stage['name']:<{width}}  {stage_rc(stage):>3}  {stage['seconds']:9.3f}")
-            print(f"{'total':<{width}}       {elapsed:9.3f}", flush=True)
+            print(f"{'total':<{width}}       {elapsed:9.3f}  {self.test_report}", flush=True)
         return code
 
 
