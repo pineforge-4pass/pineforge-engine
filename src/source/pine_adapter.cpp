@@ -19417,51 +19417,6 @@ bool PineExecutionAdapter::run_close_sized_open_calls(
     return submit_margin_call_units(opening_mark, context, units);
 }
 
-// A carried process_orders_on_close short checked over its bar's path before
-// the script (on_bar_close_before_script): a commissioned or slipped one with
-// nothing resting beside it, which schedule_margin_call_path leaves to the
-// adapter (switch short_path_points).
-bool PineExecutionAdapter::short_path_points_scope(const NativeDecisionContext& context) const {
-    if (!config_.process_orders_on_close
-        || config_.calc_on_order_fills || !source_margin_call_enabled_
-        || (config_.commission_value == 0.0 && config_.slippage == 0)
-        || !staged_.account_fx_effective_from_ms.empty()) {
-        return false;
-    }
-    if (!(detail::run_position(require_host()).signed_units < 0.0)
-        || position_open_script_bar_ == std::numeric_limits<std::int64_t>::min()
-        || position_open_script_bar_ == context.script_bar_open_ms
-        || !pending_bracket_legs_.empty() || !pending_coof_requests_.empty()
-        || !delayed_market_orders_.empty() || !pending_entries_.empty()) {
-        return false;
-    }
-    // A void call's request rests for no one (void_issue).
-    return !std::any_of(live_handles_.begin(), live_handles_.end(), [&](const auto& handle) {
-        const auto found = placement_.find(handle.incarnation);
-        return found == placement_.end()
-            || (found->second.family != PineOrderFamily::Margin && !found->second.void_issue);
-    });
-}
-
-void PineExecutionAdapter::walk_short_path_points(
-        const Bar& bar, const NativeDecisionContext& context) {
-    const bool high_first = source_path_uses_high_first(bar);
-    const double path[] = {high_first ? bar.high : bar.low, high_first ? bar.low : bar.high,
-                           bar.close};
-    for (int index = 0; index < 3; ++index) {
-        const double price = path[index];
-        if (!finite_positive(price)) continue;
-        const auto position = detail::run_position(require_host());
-        if (!(position.signed_units < 0.0)) return;
-        const auto money = source_margin_money(price, context.sub_bar_open_ms);
-        if (!money.valid || source_margin_rounded_tie_veto()) continue;
-        const double units = std::min(source_margin_units(money, false),
-                                      std::abs(position.signed_units));
-        if (!(units > 0.0)) continue;
-        (void)submit_margin_call_units(money.mark, context, units, true);
-    }
-}
-
 // A deficit that could not be covered at the opening quote stays pending.
 // TradingView checks margin at the first path point whose segment touches a
 // resting exit, before that exit (switch pending_veto_first). A call there
@@ -22970,39 +22925,9 @@ void PineExecutionAdapter::restore_carried_trail_retunes() {
 }
 
 void PineExecutionAdapter::on_bar_close_before_script(
-        const Bar& bar, const NativeDecisionContext& context) {
+        const Bar&, const NativeDecisionContext& context) {
     release_market_turn_brackets(context);
     restore_carried_trail_retunes();
-    if (position_has_margin_terms()) return;
-    if (long_tick_margin_active_ && long_tick_margin_scope())
-        (void)submit_tv_money_long_margin_call(bar, context, nullptr, false);
-    // TradingView calls a short carried under process_orders_on_close at the
-    // bar's high before the script runs at its close: the script reads the
-    // called book, and its own close fills meet what the call left (lab tv
-    // tapes tests/fixtures/margin_v6 w5-c1-seen-size: a reversal by the size
-    // the script reads is 53.645, not the 55.1762 held before the call;
-    // w5-m2-pooc-carried-close / -reverse / -none: 1.5312 @1802.01, then the
-    // close's own fill; lane W5-ENG-MARGIN-V6). A slice at this bar's open
-    // leaves the high still to be checked, on the book that slice left
-    // (w5-m2-pooc-short-comm: a call at the open and one at the high of the
-    // same bar, three times). This is the commissioned or slipped short that
-    // schedule_margin_call_path takes no path check for; a fee-free one keeps
-    // the kernel's path check and the checkpoint after the script.
-    if (host_ == nullptr || !modeled_input() || !config_.process_orders_on_close
-        || config_.calc_on_order_fills
-        || (config_.commission_value == 0.0 && config_.slippage == 0)
-        || !finite_positive(bar.high)) {
-        return;
-    }
-    if (PF_RARE(short_path_points_scope(context))) {
-        walk_short_path_points(bar, context);
-        return;
-    }
-    if (detail::run_position(require_host()).signed_units < 0.0
-        && position_open_script_bar_ != std::numeric_limits<std::int64_t>::min()
-        && position_open_script_bar_ != context.script_bar_open_ms) {
-        (void)submit_margin_call_slice(bar.high, context);
-    }
 }
 
 void PineExecutionAdapter::on_bar_close(

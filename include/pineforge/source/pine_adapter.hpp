@@ -2483,11 +2483,9 @@ private:
     double whole_share_lag_units(const std::vector<std::pair<double, double>>& taken,
                                  double equity_before, double held_before, double fill,
                                  std::int64_t sub_bar_open_ms) const;
-    bool short_path_points_scope(const NativeDecisionContext&) const;
     void execute_owed_short_follow_up(int point, double price, const NativeDecisionContext&);
     void hold_owed_close_follow_up(double close, const NativeDecisionContext&);
     void book_owed_close_follow_up(const Bar&, const NativeDecisionContext&);
-    void walk_short_path_points(const Bar&, const NativeDecisionContext&);
     void schedule_lagged_short_follow_up(const native_order::ExecutionAppliedEvent&,
                                          const NativeDecisionContext&);
     bool pending_veto_point_first(const Bar&, const NativeDecisionContext&, double opening_mark);
