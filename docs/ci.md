@@ -375,16 +375,17 @@ at fixed N preserves every existing name's owner. Hash assignment does not
 guarantee equal work or nonempty slices; an empty slice fails and requires
 fewer shards. No wall-time or balance improvement is established here.
 
-For a duration-based split, give every shard the same profile table, for
-example `--ctest-shard 1/4 --shard-durations scripts/ctest-durations/debug.tsv`.
-The verifier packs the selected names longest first, using the file's median
-for missing names. Equal durations sort by test name. A `serial-slice` test
-gets a separate shard when there is room for each one and the remaining
-tests. Otherwise the verifier spreads serial tests across all shards first;
-CTest still enforces `RUN_SERIAL` within each shard. Each placement picks
-the lightest eligible shard, then the fewest tests, then the lowest index.
-The printed test counts, summed seconds and max/min ratio describe the plan;
-the ratio is informational and does not measure parallel wall time.
+For a duration-based split, give every shard the same `--jobs` value and
+profile table, for example `--jobs 32 --ctest-shard 1/4 --shard-durations scripts/ctest-durations/debug.tsv`.
+The verifier places the longest tests first, using the table median for
+missing names and breaking ties by name. It chooses the shard with the
+lowest estimated wall time after adding the test, then the fewest tests,
+then the lowest index. The estimate takes the longer of the longest
+parallel test and the total parallel seconds divided by `--jobs`, then
+adds the sum of `serial-slice` seconds. With multiple shards, once the
+longest parallel test lands, its shard takes no further `serial-slice`
+tests. CTest still enforces `RUN_SERIAL` within each shard. The printed
+counts, summed seconds and max/min ratio describe total work, not wall time.
 
 Refresh `scripts/ctest-durations/{release,debug,sanitizers,kernel}.tsv`
 only from a completed **main** run, never on a pull request or as a gate.

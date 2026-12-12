@@ -1280,24 +1280,36 @@ def ctest_partitions(names: tuple[str, ...] | list[str],
 
 def timed_ctest_partitions(names: tuple[str, ...], count: int,
                            durations: dict[str, Decimal],
-                           serial: set[str]) -> tuple[tuple[str, ...], ...]:
-    """Pack the selected registry, never the (possibly older) timing table."""
+                           serial: set[str], jobs: int) -> tuple[tuple[str, ...], ...]:
+    """Pack the selected registry by estimated wall time after each placement."""
     fallback = median(durations.values())
     weights = {name: durations.get(name, fallback) for name in names}
     partitions: list[list[str]] = [[] for _ in range(count)]
-    totals = [Decimal(0)] * count
-    # Give each serial row a separate shard while leaving room for ordinary
-    # rows. If serial rows fill all shards, seed all of them before filling
-    # by load; CTest still runs each RUN_SERIAL row alone within its shard.
-    reserved = len(serial) if len(serial) < count else 0
-    for name in sorted(names, key=lambda n: (n not in serial, -weights[n], n)):
-        first = 0 if name in serial else reserved
-        # Prefer fewer rows on a tie so even zero-second tests fill empty shards.
-        index = min(range(first, count), key=lambda i: (totals[i], len(partitions[i])))
+    # Each load holds the longest parallel row, total parallel work and serial tail.
+    loads = [(Decimal(0), Decimal(0), Decimal(0))] * count
+    longest_shard = None
+    for name in sorted(names, key=lambda n: (-weights[n], n)):
+        seconds = weights[name]
+        candidates = []
+        for i, (longest, parallel, tail) in enumerate(loads):
+            if name in serial:
+                if i == longest_shard:
+                    continue
+                tail += seconds
+            else:
+                longest = max(longest, seconds)
+                parallel += seconds
+            wall = max(longest, parallel / jobs) + tail
+            candidates.append((wall, len(partitions[i]), i, (longest, parallel, tail)))
+        _, _, index, load = min(candidates)
+        loads[index] = load
         partitions[index].append(name)
-        totals[index] += weights[name]
+        # The first parallel row in weight order wins any tie for longest.
+        if count > 1 and longest_shard is None and name not in serial:
+            longest_shard = index
     if any(not part for part in partitions):
         raise ValueError('CTest shard would select zero rows; use fewer shards')
+    totals = [parallel + tail for _, parallel, tail in loads]
     for index, (part, seconds) in enumerate(zip(partitions, totals), 1):
         print(f'ci_verify: shard {index}/{count}: tests={len(part)} seconds={seconds:.2f}')
     low, high = min(totals), max(totals)
@@ -3121,8 +3133,11 @@ class Driver:
                     raise ValueError('CTest serial-slice discovery command failed')
                 output = labelled.stdout + labelled.stderr
                 serial = () if ctest_list_count(output) == 0 else ctest_registry(output)
+                # All shards must use the same --jobs, including discovery before
+                # the build. A local CTest concurrency limit cannot change ownership.
                 partitions = timed_ctest_partitions(
-                    selection, shard.count, self.cfg.shard_durations, set(serial).intersection(selection))
+                    selection, shard.count, self.cfg.shard_durations,
+                    set(serial).intersection(selection), jobs=self.cfg.jobs)
             selected = partitions[shard.index - 1]
             self.summary.update({
                 'ctestRegistered': len(registry),
