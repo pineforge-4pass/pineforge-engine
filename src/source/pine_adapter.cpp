@@ -16476,6 +16476,9 @@ void PineExecutionAdapter::anchor_relative_exits() {
                 }
                 leg.request.anchor = native_order::FromOwnerFill{shape.signed_ticks
                     * staged_.syminfo.tick_scale(), true, native_order::NativeAnchorRounding::Directional};
+                leg.request.fill_priority
+                    = native_order::fill_point_priority(leg.request.trigger, !parent_long);
+                leg.request.call_ordinal = command_ordinal_;
                 const auto result = require_host().submit(leg.request);
                 if (result.status != native_order::SubmitStatus::Accepted || !result.handle)
                     continue;
