@@ -1265,16 +1265,16 @@ std::uint64_t PlacementTable::command_sequence_for(const std::string& source_id,
 
 namespace detail {
 namespace {
-// The tombstone audit's state: every erased row, per table, and every read
-// that reached one, per source line. One process-wide instance; the Pine
-// adapter is single-threaded per host.
+// One process-wide audit: erased rows by table and hits by source line.
+// Initialize the environment mutex before this static so it outlives the exit report.
 struct PlacementAudit {
+    PlacementAudit() { tz_util::EnvironmentLock lock; }
     std::map<const PlacementTable*,
              std::map<std::uint64_t, std::unique_ptr<PlacementSnapshot>>> tombstones;
     std::map<std::pair<int, unsigned>, std::uint64_t> hits;
     std::vector<std::pair<std::uint64_t, const PlacementSnapshot*>> view;
     ~PlacementAudit() { // Audit builds report to stderr if no log is available.
-        const char* path = std::getenv("PINEFORGE_PLACEMENT_AUDIT_LOG");
+        const char* path = tz_util::environment_value("PINEFORGE_PLACEMENT_AUDIT_LOG");
         std::FILE* out = path ? std::fopen(path, "a") : nullptr;
         std::uint64_t rows = 0;
         for (const auto& table : tombstones) rows += table.second.size();
