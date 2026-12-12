@@ -169,9 +169,11 @@ void test_flat_signal_cost_across_price_scales() {
             CHECK(near(engine.rows()[0].exit_price, 3439.505));
         }
     }
-    // These financial contexts retain their existing fill/trim behavior; the
-    // new fee-free, same-currency, ordinary single-market scope must not turn
-    // their admitted position into a signal-cost rejection.
+    // Derived, not measured: the cost test at the call is the same in every
+    // context. Recorded on TradingView for a plain order: one whose rounded
+    // cost is above the equity opens nothing. A currency rate, a point value
+    // or a parked entry beside it leaves the cost a ten-thousandth above the
+    // equity. The fee makes the size smaller, and the last capital pays it.
     for (Context mode : {Context::FEE, Context::FX, Context::MULTIPLIER,
                          Context::CLOSE_FILL, Context::RESTING_ENTRY}) {
         double capital = 1033087.4999;
@@ -179,8 +181,9 @@ void test_flat_signal_cost_across_price_scales() {
         if (mode == Context::CLOSE_FILL) capital = 1033156.3729;
         Flat engine(capital, 0.01, 0.001, mode);
         engine.run(xau.data(), static_cast<int>(xau.size()));
-        CHECK(engine.observed > 0.0);
-        CHECK(!engine.rows().empty());
+        const bool fits = mode == Context::FEE || mode == Context::CLOSE_FILL;
+        CHECK(fits ? engine.observed > 0.0 : near(engine.observed, 0.0));
+        CHECK(engine.rows().empty() != fits);
     }
     // Whole lots: 300 lots at the 3443.625 signal close cost 1033087.5, a
     // rounding tie over the 1033087.4999 equity, which TradingView drops

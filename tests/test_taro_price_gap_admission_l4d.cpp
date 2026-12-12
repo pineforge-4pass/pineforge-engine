@@ -210,7 +210,6 @@ void opposite_reversal() {
     }
 }
 void scope_controls() {
-    // These all miss the newly pinned scope and retain exact-cost decline.
     // An explicit quantity takes the same fill check as the default order
     // (no money check at the fill for explicit orders; the factorial cell
     // "explicit long, E one ulp under sig10(Q x fill), exact fill" of
@@ -236,10 +235,13 @@ void scope_controls() {
         CHECK(near(explicit_filled.rows()[0].exit_price,109533.96));
         CHECK(near(explicit_filled.rows()[1].qty,7.31589));
     }
+    // Derived, not measured: an equal currency rate, a fee below the rounding
+    // and the magnifier do not change the money test, so these open and lose
+    // one unit like the recorded plain order.
     Config provider;provider.provider=true;
-    Probe converted(provider);run(converted,btc());CHECK(converted.rows().empty());
+    opening_trim(provider,btc(),109533.96,8.31589);
     Config commissioned;commissioned.fee=.000001;
-    Probe fee(commissioned);run(fee,btc());CHECK(fee.rows().empty());
+    opening_trim(commissioned,btc(),109533.96,8.31589);
     Config continuous;continuous.step=0;
     Probe no_lot(continuous);run(no_lot,btc());CHECK(no_lot.rows().empty());
     Config raw;raw.flat=false;raw.capital=909707.5558409;raw.raw=true;
@@ -250,7 +252,7 @@ void scope_controls() {
     Probe recalc(coof);run(recalc,btc());CHECK(recalc.rows().empty());
     Config mag;
     mag.magnifier=true;
-    Probe magnifier(mag);run(magnifier,btc());CHECK(magnifier.rows().empty());
+    opening_trim(mag,btc(),109533.96,8.31589);
     Config pooc;
     pooc.pooc=true;pooc.is_long=true;
     Probe at_close(pooc);run(at_close,btc());CHECK(at_close.rows().size()==1);
