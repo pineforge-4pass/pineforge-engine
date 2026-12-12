@@ -70,10 +70,11 @@ bool check(Amount a, bool buy) {
 
     // Recorded on TradingView, read 2026-12-13: both limits fill at the
     // open, buy first, with no margin call. Cash leaves +9 when the buy
-    // is for 10 and -9 when the sell is for 10.
-    // Equity size expectation corrected: 10 -> 9.75, because the size
-    // allows for the fee. At a step of 0.25, 1000 / (100 + 2.5) gives
-    // 39 steps, leaving +8.75 or -8.75 after the one-unit trade.
+    // is for 10 and -9 when the sell is for 10. With 100 percent of the
+    // equity the fills are the same, and the size leaves room for the fee.
+    // Derived, not measured: the equity size 9.75. At a step of 0.25,
+    // 1000 / (100 + 2.5) rounded down gives 39 steps, leaving +8.75 or
+    // -8.75 after the one-unit trade (expectation corrected: 10 -> 9.75).
     const double units = a == Amount::Equity ? 9.75 : 10.0;
     const auto* first = buy ? opening : peer;
     const auto* second = buy ? peer : opening;
