@@ -1174,6 +1174,17 @@ void every_gate_is_taken_both_ways() {
             }
         });
     (void)observe(trail, false, false, true);
+    // On a chart bar nothing waits for the next open any more. With the
+    // magnifier an order sent after a fill at the second extreme still does.
+    // Every calculation of bars 1 and 2 sends one entry, each with its own id.
+    Setup chain_setup{base_config()};
+    chain_setup.config.calc_on_order_fills = true;
+    chain_setup.config.pyramiding = 8;
+    const auto chain = scenario("EntryAfterEachFill", chain_setup, wave(8),
+        [](QuietHost& h, int i, const Bar&) {
+            if (i == 1 || i == 2) h.strategy_entry("add" + std::to_string(10 * i + h.repeat()), true);
+        });
+    (void)observe(chain, true, false, true);
     const auto& counts = quiet::quiet_bar_counts();
     for (std::size_t hook = 0; hook < quiet::kQuietHookCount; ++hook) {
         const std::uint64_t live = counts.asked[hook] - counts.quiet[hook];
