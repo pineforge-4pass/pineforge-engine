@@ -94,8 +94,8 @@ class PreflightSlicesCover(unittest.TestCase):
             block = re.search(rf'set\(PINEFORGE_PR_{label}_TESTS\s+(.*?)\)',
                               cmake, re.DOTALL)
             self.assertIsNotNone(block)
-            self.assertTrue(set(SLICE_NAMES).isdisjoint(block[1].split()))
-            self.assertNotIn(COVER_NAME, block[1].split())
+            for name in (*SLICE_NAMES, COVER_NAME):
+                self.assertEqual(name in block[1].split(), label == 'SLOW', name)
 
         # Mutate the same source/collections used by the real cover.
         row = re.search(r'add_test\(NAME test_ci_preflight_slice_8\s+'

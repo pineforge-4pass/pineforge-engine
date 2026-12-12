@@ -585,29 +585,62 @@ void tape_capacity_admission(const Inputs& input) {
         exercise(2 * line, {2 * line, normal, 2 * line, 0});
     }
 }
+// Keep a mode's four comparisons with their single reference run.
+template<bool sink, int mode>
+void compare_feeds(const Inputs& input) {
+    const bool lookahead = mode == 1, gaps = mode == 2, coof = mode == 2;
+    const auto normal = pineforge::detail::kFeedProjectionCacheBytes;
+    const auto reference = run(input, normal, normal, lookahead, gaps, coof, false, sink);
+    CHECK(run(input, CalendarColumn::page_bytes(), normal,
+              lookahead, gaps, coof, false, sink) == reference);
+    CHECK(run(input, normal, Tape::page_bytes(),
+              lookahead, gaps, coof, true, sink) == reference);
+    CHECK(run(input, CalendarColumn::page_bytes(), Tape::page_bytes(),
+              lookahead, gaps, coof, false, sink) == reference);
+    CHECK(run(input, 0, 0, lookahead, gaps, coof, true, sink) == reference);
+}
+
+struct Case {
+    void (*run)(const Inputs&);
+    int slice;
+};
+
+constexpr int kSliceCount = 7;
+constexpr Case kCases[] = {
+    {doors_and_failure_atomicity, 7},
+    {tape_capacity_admission, 7},
+    {compare_feeds<false, 0>, 1},
+    {compare_feeds<false, 1>, 2},
+    {compare_feeds<false, 2>, 3},
+    {compare_feeds<true, 0>, 4},
+    {compare_feeds<true, 1>, 5},
+    {compare_feeds<true, 2>, 6},
+};
 } // namespace feed_security_test
 
-int main() {
+using feed_security_test::kSliceCount;
+
+int main(int argc, char** argv) {
+    int slice = 0;
+    if (argc != 1) {
+        if (argc != 3 || std::strcmp(argv[1], "--slice") != 0
+                || std::strlen(argv[2]) != 3
+                || argv[2][0] < '1' || argv[2][0] > '0' + kSliceCount
+                || argv[2][1] != '/' || argv[2][2] != '0' + kSliceCount) {
+            std::fprintf(stderr, "usage: %s [--slice I/%d]\n", argv[0], kSliceCount);
+            return 2;
+        }
+        slice = argv[2][0] - '0';
+    }
+
     using namespace feed_security_test;
     const Inputs input;
-    doors_and_failure_atomicity(input);
-    tape_capacity_admission(input);
-    // One axis at a time, then all tiny/bypassed. Each row compares complete
-    // report scalars/arrays, per-callback reads, hashes and (when enabled)
-    // the complete E/T/O/V/K/X/H stream including its trailer.
-    for (bool sink : {false, true}) {
-        for (int mode = 0; mode < 3; ++mode) {
-            const bool lookahead = mode == 1, gaps = mode == 2, coof = mode == 2;
-            const auto normal = pineforge::detail::kFeedProjectionCacheBytes;
-            const auto reference = run(input, normal, normal, lookahead, gaps, coof, false, sink);
-            CHECK(run(input, CalendarColumn::page_bytes(), normal,
-                      lookahead, gaps, coof, false, sink) == reference);
-            CHECK(run(input, normal, Tape::page_bytes(),
-                      lookahead, gaps, coof, true, sink) == reference);
-            CHECK(run(input, CalendarColumn::page_bytes(), Tape::page_bytes(),
-                      lookahead, gaps, coof, false, sink) == reference);
-            CHECK(run(input, 0, 0, lookahead, gaps, coof, true, sink) == reference);
-        }
+    int selected = 0;
+    for (const auto& entry : kCases) {
+        if (slice != 0 && entry.slice != slice) continue;
+        ++selected;
+        entry.run(input);
     }
+    if (selected == 0) return 2;
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

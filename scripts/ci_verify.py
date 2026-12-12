@@ -648,22 +648,22 @@ EXCLUDED_REGISTERED_MIN = {
     # One ordinary repeated-exit unit adds a source-enabled registration;
     # the kernel-only filter excludes it, so the kernel floor is unchanged.
     # The exit reservation unit adds one more the same way: +1 outside kernel.
-    # +28 rows in every engine profile: verifier 8 + preflight 8 + command-after 8 + report 4.
+    # Original +28 floor increment: verifier 8 + preflight 8 + command-after 8 + report 4.
     # Each is slices + cover - parent; native adds equivalence: 964 + 28 + 8 = 1000.
     # Three public Linux scratch-attribution cases in both fixture worlds.
     # 904/895/1000 + 3 = 907/898/1003; release/kernel 923/365 + 3 = 926/368.
-    'debug': 906, 'sanitizers': 897, 'native': 1002,  # expectation corrected: 909/900/1005 -> 906/897/1002, because the documentation revert check's three rows are removed.
+    'debug': 823, 'sanitizers': 814, 'native': 919,  # expectation corrected: 906/897/1002 -> 823/814/919, because 24 scripts and 59 dispatches leave.
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
-    # (selected + 29 then; the current slow pin covers 60): Debug 938 - 876 = 62 and
+    # (selected + 29 then; the current slow pin covers 164): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
     # ran full there: 957 and 371. Release: 957 - 62 = 895. Kernel: the offset
     # gives 309, 17 below its registry at that vintage (326), so the original bound
-    # used 337 (34 below 371); the four public splits now add 28 rows. The lab's
+    # used 337 (34 below 371); the four public splits then added 28 rows. The lab's
     # ctest -N confirms both; registration floors, not reduced run floors.
     # Basis of the offset: the existing keys count rows registered BEFORE -LE,
     # so a selected count (909, 900) is never compared with a key (876, 867).
     # See docs/ci.md, "PR tier versus MAIN/RELEASE", and COVERAGE-FLOORS.
-    'release': 925, 'kernel': 365,  # expectation corrected: 928/368 -> 925/365, because the documentation revert check's three rows are removed.
+    'release': 842, 'kernel': 313,  # expectation corrected: 925/365 -> 842/313, because 24 scripts and 59/28 dispatches leave.
 }
 # test_native_live_websocket exits 77 wherever the linked libcurl has no
 # WebSocket support (a system libcurl); main's kernel floor counted that skip
@@ -805,14 +805,14 @@ PRIVATE_FIXTURE_SKIP_LITERAL = 'SKIP private fixtures not present: '
 # The two overlay full floors are plain module-level integer literals; the proof kit
 # reads each from one line, and the table references the names. Re-measuring a row
 # means editing these literals and the `pinned` counts in the table.
-# +28 public rows: verifier 8 + preflight 8 + command-after 8 + report 4; 910 + 28 = 938, 337 + 28 = 365.
+# Original +28 floor increment: verifier 8 + preflight 8 + command-after 8 + report 4; 910 + 28 = 938, 337 + 28 = 365.
 # Scratch attribution: aggregate stays one row; nine individual cases become twelve (+3).
-# Both fixture worlds gain three public Linux rows; pinned populations stay fixed.
+# expectation corrected: 955/366 -> 872/314, because 24 scripts and 59/28 repeated dispatches leave both fixture worlds.
 # expectation corrected: Release 943/307 -> 945/309 for test_entry_runner_explicit and test_entry_runner_all_equity.
 # expectation corrected: Release 945 -> 950 -> 952 -> 949 and Kernel 368 -> 365, because five history tick rows and two fallback rows are public, then the documentation revert check's three rows are removed.
 # expectation corrected: Release 949 -> 954, because five same-bar history rows are public; Release 954 -> 955 and Kernel 365 -> 366, because one public map row registers in both profiles.
-RELEASE_MIN_TESTS = 955
-KERNEL_MIN_TESTS = 366
+RELEASE_MIN_TESTS = 872
+KERNEL_MIN_TESTS = 314
 PRIVATE_FIXTURE_PROFILE_FLOORS = {
     'release': (RELEASE_MIN_TESTS, 309),
     'kernel': (KERNEL_MIN_TESTS, 31),
@@ -820,7 +820,7 @@ PRIVATE_FIXTURE_PROFILE_FLOORS = {
 
 # The earlier manifest-controls split replaced one public row with four shards (+3
 # registered/run rows in every engine profile, in either fixture world).
-# The absent minimums are 955 - 309 = 646 and 366 - 31 = 335.
+# The absent minimums are 872 - 309 = 563 and 314 - 31 = 283.
 # The PR registration minima and runner-only floors remain lower bounds.
 
 
@@ -936,36 +936,56 @@ def permitted_exclusion_skips(pinned: frozenset[str], host_platform: str) -> fro
         if may_skip(host_platform))
 
 
-# Only these architecture-independent orchestration self-tests may carry the
-# arm workflow's exclusion label. Engine feature rows must never join it.
+# The existing explicit exclusion is for a companion full preflight.
+# expectation corrected: 59 -> 56, because both covers and the fetch lock must still run.
 CI_SCRIPT_LABEL = 'ci-script'
 PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
-    *(f'test_ci_verify_slice_{index}' for index in range(1, 9)),
-    'test_ci_verify_slices_cover',
-    'test_ci_verify_fetch_lock',
+    *(f'test_ci_verify_slice_{index}' for index in range(1, 49)),
     *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
-    'test_ci_preflight_slices_cover',
 ))
 
-# Static slow-label policy: 43 loop + 51 distinct direct LABELS names = 94.
-# The direct names span 40 assignment sites. Never derive pins from the run's registry.
+# Static slow-label policy: 105 loop + 59 distinct direct LABELS names = 164.
+# The direct names span 48 assignment sites. Never derive pins from the run's registry.
 # Conditional registration may omit pins; every discovered slow name must
 # belong to this set. A new slow row requires an explicit policy change.
-# Both eight-slice verifier and command-after families are already in the 43.
-# Four report slices replace one direct name (historical +3), already in the 51;
+# The 105 include both CI suites and eight command-after slices.
+# Four report slices replace one direct name (historical +3), already in the 59;
 # report and command-after covers remain unlabelled.
-# expectation corrected: 43 + 18 = 61 was a stale comment; current source has
-# 46 existing direct names + 4 new population names, plus the 43 loop names.
-# expectation corrected: 93 -> 94, because main adds the CLI slow name at one new site.
+# expectation corrected: 43 -> 83 loop names, 94 -> 134 slow and 19 -> 59 ci-script,
+# because 48 verifier slices replace eight. The direct labels do not change.
+# Engine feature rows must never join the ci-script set.
+# expectation corrected: 134 -> 164, because 22 loop and eight direct scripts run in Release.
 PINNED_SLOW_TEST_ROWS = frozenset((
     # tests/CMakeLists.txt: the timing list, labelled by its slow loop.
     'test_adapter_live_state_equivalence',
     'test_adapter_live_state_scaling',
     'test_adapter_reissue_binding',
+    'test_adapter_spec_shadowing_mutations',
     'test_aggregate_cpp_versions',
     'test_broker_state_hash_coverage_mutations',
     'test_chart_day_memo',
-    *(f'test_ci_verify_slice_{index}' for index in range(1, 9)),
+    *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
+    'test_ci_preflight_slices_cover',
+    'test_ci_verify_fetch_lock',
+    *(f'test_ci_verify_slice_{index}' for index in range(1, 49)),
+    'test_ci_verify_slices_cover',
+    'test_cmake_version_source',
+    'test_compile_inventory_pipeline',
+    'test_docs_doxygen_retry',
+    'test_kernel_profile_rows_controls',
+    'test_market_admission_schema_mutations',
+    'test_native_include_independence_tooling',
+    *(f'test_selected_window_ownership_manifest_controls_shard_{index}of4'
+      for index in range(1, 5)),
+    # Platform-dependent and separately registered script rows.
+    'test_report_channel_contract',
+    'test_report_channel_mutation_control',
+    'test_report_channel_deadlines',
+    'test_parity_jailed_adapter',
+    'test_sink_to_json',
+    'test_sink_finalize',
+    'test_corpus_subset_sink_cr150',
+    'test_lanes_cmake_d_controls',
     'test_standing_orders_wall',
     'test_l10recon1_merge_fill_liveness',
     'test_local_time_fields',
@@ -1052,7 +1072,7 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_o1_live_limit_default_unset',
     'test_o1_live_limit_default_zero',
     # expectation corrected: 92 -> 93 pins, because the finite raised-boundary
-    # row joins the existing slow property group (43 loop + 50 direct names).
+    # row joined the then-current group of 50 direct names.
     'test_o1_live_limit_raised_boundary',
     # tests/lanes.d/map-capacity.cmake:25 (its library target is in the
     # tests/CMakeLists.txt fence); measured 5615.44 s in the ended pair proof.
@@ -1111,7 +1131,7 @@ SOURCE_GUARD_SCRIPTS = (
     # the newest release tag, so every checkout that runs them fetches history.
     ('source-guard-run-failure-codes', ['scripts/check_run_failure_codes.py']),
     ('source-guard-run-failure-diff', ['scripts/gen_run_failure_catalog_diff.py', '--check']),
-    ('source-guard-selected-window-ownership', ['scripts/check_selected_window_ownership.py']),
+    ('source-guard-selected-window-ownership', ['-I', '-B', 'scripts/check_selected_window_ownership.py']),
 )
 NATIVE_INCLUDE_INDEPENDENCE_PROFILES = frozenset(('release', 'native', 'kernel'))
 # The kernel-only archive must name no TradingView vocabulary outside ADR-0001's
@@ -2012,6 +2032,43 @@ def runner_e2e_test_names(source: Path) -> set[str]:
         {path.stem for path in (source / 'tests').glob('native_live*_e2e.py')}, source))
 
 
+def runner_corpus_inputs(cfg: VerifyConfig) -> set[str]:
+    """Read the required runner rows' wrapper prerequisites before configure."""
+    import ast
+    from cmake_test_includes import registration_statements
+
+    # The runner registers its prerequisite wrappers under conjunctions of
+    # build options. Their literal sources are needed before CTest exists.
+    definitions = cmake_cache_definitions(cfg)
+    if not cmake_on(definitions['PINEFORGE_BUILD_LIVE_RUNNER']):
+        return set()
+    wrappers = set()
+    enabled = [True]
+    for _, command in registration_statements(cfg.source / 'runner' / 'CMakeLists.txt'):
+        kind = command.name.lower()
+        if kind == 'if':
+            options = re.split(r'\s+AND\s+', command.body.strip())
+            enabled.append(enabled[-1] and all(cmake_on(definitions.get(key)) for key in options))
+        elif kind == 'endif':
+            enabled.pop()
+        elif kind == 'add_test' and enabled[-1]:
+            wrappers.update(cfg.source / arg.removeprefix('${PROJECT_SOURCE_DIR}/')
+                            for arg in _cmake_arguments(command.body) if arg.endswith('_ctest.py'))
+
+    files = set()
+    for wrapper in wrappers:
+        for node in ast.parse(wrapper.read_text()).body:
+            if not isinstance(node, ast.FunctionDef) or node.name != 'missing_prerequisites':
+                continue
+            for assignment in node.body:
+                if (isinstance(assignment, ast.Assign)
+                        and any(isinstance(target, ast.Name) and target.id == 'sources'
+                                for target in assignment.targets)):
+                    files.update(path.removeprefix('corpus/') for path in ast.literal_eval(assignment.value)
+                                 if path.startswith('corpus/data/'))
+    return files
+
+
 @dataclass
 class Completed:
     returncode: int
@@ -2216,7 +2273,8 @@ def ctest_supports_junit(runner: Runner) -> bool:
 
 def source_guard_commands(source: Path) -> list[tuple[str, list[str]]]:
     python = sys.executable
-    return [(name, [python, str(source / rel[0]), *rel[1:]]) for name, rel in SOURCE_GUARD_SCRIPTS]
+    return [(name, [python, *(str(source / arg) if arg.startswith('scripts/') else arg
+                             for arg in args)]) for name, args in SOURCE_GUARD_SCRIPTS]
 
 
 def native_include_independence_command(cfg: VerifyConfig, prefix: Path) -> list[str]:
@@ -2715,6 +2773,7 @@ class Driver:
         self.cfg = cfg
         # The private leg (narrowed_private_release): decided once, at start.
         self.narrowed = narrowed_private_release(cfg.profile.name, cfg.exclude_label)
+        self.corpus_inputs: set[str] = set()
         self.logs = cfg.build_dir / 'ci-logs'
         self.install_prefix = cfg.build_dir / 'ci-install'
         self.smoke_dir = cfg.build_dir / 'ci-smoke'
@@ -3283,13 +3342,38 @@ class Driver:
             return False
         self.pass_stage('corpus-submodule-pin', value,
                         argv=['git', 'submodule', 'status', '--', 'corpus'])
-        if self.cfg.profile.live_runner and self.cfg.profile.source_layer:
-            feed = self.invoke('corpus-live-feed', [
-                'git', '-C', str(self.cfg.source / 'corpus'), 'lfs', 'pull',
-                '--include=data/ohlcv_ETH-USDT-USDT_1m.csv', '--exclude='])
-            if feed.returncode != 0:
-                return False
+        return self.pull_corpus_inputs(runner_corpus_inputs(self.cfg))
+
+    def pull_corpus_inputs(self, files: set[str]) -> bool:
+        """A runner and a configured test may require the same LFS object."""
+        missing = files - self.corpus_inputs
+        if not missing:
+            return True
+        stage = 'corpus-registered-feed' if self.corpus_inputs else 'corpus-live-feed'
+        feed = self.invoke(stage, [
+            'git', '-C', str(self.cfg.source / 'corpus'), 'lfs', 'pull',
+            '--include=' + ','.join(sorted(missing)), '--exclude='])
+        if feed.returncode:
+            return False
+        self.corpus_inputs.update(missing)
         return True
+
+    def ensure_corpus_inputs(self, test_dir: Path, build_inventory: dict | None) -> bool:
+        """Pull the union of the registered rows' corpus-relative LFS inputs."""
+        if build_inventory is not None:
+            properties = (row['properties'] for row in build_inventory['rowInputs'].values())
+        else:
+            inventory = self.invoke(
+                'corpus-test-inventory', ['ctest', '--test-dir', str(test_dir), '--show-only=json-v1'],
+                combine_stderr=False, stream_output=False)
+            if inventory.returncode:
+                return False
+            properties = ({prop['name']: prop['value'] for prop in row.get('properties', ())}
+                          for row in json.loads(inventory.stdout)['tests'])
+        prefix = 'corpus-lfs:'
+        files = {label[len(prefix):] for props in properties
+                 for label in _ctest_json_strings(props.get('LABELS', [])) if label.startswith(prefix)}
+        return self.pull_corpus_inputs(files)
 
     def verify_configured_profile(self, cache: dict[str, str]) -> str | None:
         profile = self.cfg.profile
@@ -3656,6 +3740,8 @@ class Driver:
                 f'{len(registry)} configured rows; {len(build_selected)} selected rows; '
                 f'{len(build_inventory["buildTargets"])} explicit build targets; '
                 'row inputs, fixtures, install inputs and output owners recorded')
+        if not self.narrowed and not self.ensure_corpus_inputs(test_dir, build_inventory):
+            return self.finish('failed', 1)
         build_argv = ['cmake', '--build', str(self.cfg.build_dir), '--parallel', str(self.cfg.jobs)]
         if build_inventory is not None:
             build_argv += ['--target', *build_inventory['buildTargets']]
