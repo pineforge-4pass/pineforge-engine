@@ -1314,17 +1314,29 @@ bool placed_on_fill(CloseTiming timing) {
     return timing == CloseTiming::Fill || timing == CloseTiming::FillOnFinerInput;
 }
 
+// Derived, not measured: fills share one calculation at the end of each
+// stretch. Its orders may fill from the start of the next stretch. The
+// last stretch has only the closing calculation. Trigger buys at 97 on
+// the way to 93. Waypoint sells at 93, so the calculation at 108 sends
+// the market close and Target. The close buys at 108 before either limit.
+// expectation corrected: close on bar 3 -> bar 2, because the low comes first.
+// Target at 90 on bar 4 -> 95 on bar 2 on the way down, or 88 on bar 3
+// -> 108 on bar 2 when the 110 limit is already through.
+constexpr int fill_bar_index = 2;
+const Bar fill_bar = mk_bar(12, 100, 108, 93, 94, 60'000);
+
 struct CloseSchedule {
     ReportCase order;
     CloseTiming timing;
     double next_open = 100, second = kNaN;
+    double target_limit = 95;
 };
 
 class CloseTimingReplay final : public PendingFillReplay {
 public:
     explicit CloseTimingReplay(const CloseSchedule& s)
         : PendingFillReplay(s.order, true, 1, placed_on_fill(s.timing),
-                            placed_on_fill(s.timing) ? 10 : 5), timing(s.timing), second(s.second) {}
+                            100 - s.target_limit), timing(s.timing), second(s.second) {}
 
     void on_source_bar(const Bar&) override {
         if (placed_on_fill(timing)) {
@@ -1369,10 +1381,13 @@ private:
         PendingFillReplay::on_native_applied_event(e, context);
         const auto& id = e.request().label;
         if (id == "Trigger") {
-            path_fills &= !trigger_fill && e.interval_index() == 2 && e.closed_units == 0.25;
+            path_fills &= !trigger_fill && e.interval_index() == fill_bar_index && e.closed_units == 0.25
+                && e.cursor.point.path_phase == NativePathPhase::Low && e.resolved_price == 97;
             trigger_fill = e.ordinal;
         } else if (id == "Waypoint") {
-            path_fills &= !waypoint_fill && e.interval_index() == 2 && e.opened_units == -0.25;
+            path_fills &= !waypoint_fill && e.interval_index() == fill_bar_index && e.opened_units == -0.25
+                && e.cursor.point.path_phase == NativePathPhase::High && e.cursor.t == 0.0
+                && e.resolved_price == fill_bar.low;
             waypoint_fill = e.ordinal;
             if (timing == CloseTiming::FillOnFinerInput) {
                 // The scheduler keeps 30-second inputs. The next input can still
@@ -1384,8 +1399,8 @@ private:
             }
         } else if (id == "__close__Named" && targets.empty()
                    && closes.size() == (std::isfinite(second) ? 2U : 1U)) {
-            if (timing == CloseTiming::FillOnFinerInput)
-                path_fills &= e.cursor.point.path_phase == NativePathPhase::Open;
+            if (placed_on_fill(timing))
+                path_fills &= e.cursor.point.path_phase == NativePathPhase::Close && e.cursor.t == 0.0;
             capture(resting);
         }
     }
@@ -1397,17 +1412,20 @@ void compare_close_timing(const CloseSchedule& s) {
     const bool later = s.timing == CloseTiming::AfterOrder;
     const bool two = std::isfinite(s.second);
     CloseTimingReplay host(s);
-    const bool at_open = s.next_open <= host.limit;
     Bar bars[] = {
         mk_bar(10, 100, 100, 100, 100, 60'000), mk_bar(11, 100, 100, 100, 100, 60'000),
         mk_bar(12, 100, 100, 100, 100, 60'000), mk_bar(13, 100, 100, 94, 95, 60'000),
         mk_bar(14, 100, 100, 89, 90, 60'000), mk_bar(15, 90, 90, 90, 90, 60'000),
     };
     const bool same_bar = s.timing == CloseTiming::Pending && !two;
-    if (from_fill) bars[2] = mk_bar(12, 100, 101, 94, 100, 60'000);
-    const int next = from_fill ? 3 : 2;
+    if (from_fill) bars[fill_bar_index] = fill_bar;
+    const int next = from_fill ? fill_bar_index + 1 : 2;
     bars[next] = mk_bar(10 + next, s.next_open, s.next_open, same_bar ? 94 : s.next_open,
                         same_bar ? 95 : s.next_open, 60'000);
+    const int first_bar = from_fill ? fill_bar_index : next;
+    const double first_price = from_fill ? fill_bar.high : s.next_open;
+    const bool at_start = first_price <= host.limit;
+    const int target_bar = from_fill || at_start || same_bar ? first_bar : next + 1;
     if (s.timing == CloseTiming::FillOnFinerInput) {
         std::vector<Bar> input;
         for (const Bar& b : bars) {
@@ -1435,7 +1453,7 @@ void compare_close_timing(const CloseSchedule& s) {
     for (std::size_t i = 0; i < pre.pending_closes.size(); ++i) {
         const auto& key = pre.pending_closes[i];
         reached &= key.command == (later ? "later" : i == 0 ? "first" : "second")
-            && (key.incarnation == 0) == (later || from_fill);
+            && (key.incarnation == 0) == later;
     }
     double position = -row.named;
     auto ordinal = pre.last_fill;
@@ -1446,9 +1464,9 @@ void compare_close_timing(const CloseSchedule& s) {
         reached &= c.incarnation != 0 && c.incarnation != pre.incarnation && c.ordinal > ordinal
             && c.command == (later ? "later" : i == 0 ? "first" : "second")
             && c.closed == std::min(units, -position)
-            && c.opened == 0 && c.before == position && c.bar == (immediate ? 1 : next)
-            && c.price == (immediate ? 100 : s.next_open);
-        if (!immediate && !from_fill && !later)
+            && c.opened == 0 && c.before == position && c.bar == (immediate ? 1 : first_bar)
+            && c.price == (immediate ? 100 : first_price);
+        if (!immediate && !later)
             reached &= i < pre.pending_closes.size() && pre.pending_closes[i].incarnation == c.incarnation;
         position = c.after;
         ordinal = c.ordinal;
@@ -1456,8 +1474,7 @@ void compare_close_timing(const CloseSchedule& s) {
     if (host.targets.size() == 1) {
         const auto& f = host.targets.front();
         reached &= f.incarnation == pre.incarnation && f.ordinal > pre.last_fill
-            && f.bar == (at_open || same_bar ? next : next + 1)
-            && f.price == (at_open ? s.next_open : host.limit)
+            && f.bar == target_bar && f.price == (at_start ? first_price : host.limit)
             && f.closed == row.closed && f.opened == row.opened
             && f.closed + f.opened > 0 && f.after - f.before == f.closed + f.opened;
         // Recorded on TradingView 2026-12-12: even at the open, Target is still
@@ -1465,7 +1482,7 @@ void compare_close_timing(const CloseSchedule& s) {
         reached &= post.matches == 1 && post.rc == 0 && post.group_matches && post.incarnation == f.incarnation
             && post.pending_closes.empty() && post.last_fill == ordinal && f.ordinal > ordinal
             && post.position == position && f.before == position;
-        if (at_open) reached &= f.before == -row.closed;
+        if (at_start) reached &= f.before == -row.closed;
     }
     if (!reached) {
         std::printf("NOT COMPARED %s buy: replay did not reach its expected events; "
@@ -1490,14 +1507,13 @@ void pending_reports_at_the_close_boundary() {
         return ReportCase{name, Command::CancelGroup, 1, 0, NamedClose::Units, close, own, 1, closed, opened};
     };
     const CloseSchedule rows[] = {
-        // Derived, not measured: the queued close leaves 0.5 short,
-        // so the 0.75 buy closes 0.5 and opens 0.25 on either input.
-        {order("fill-queued-close", 0.5, 0.75, 0.5, 0.25), T::Fill},
-        {order("fill-queued-close-finer-input", 0.5, 0.75, 0.5, 0.25), T::FillOnFinerInput, 102},
+        // A close sent at a calculation after fills works at once; it fills in the next stretch.
+        {order("close-sent-after-fill", 0.5, 0.75, 0.5, 0.25), T::Fill, 100, kNaN, 95},
+        {order("close-sent-after-fill-finer-input", 0.5, 0.75, 0.5, 0.25), T::FillOnFinerInput, 102, kNaN, 95},
         // Recorded on TradingView 2026-12-12 without recalculation on fills: market before limit.
         // With recalculation: derived from the rule; the old value had no TradingView reading.
         // expectation corrected: (0.75, 0) -> (0.5, 0.25), because the market close takes 0.5 first.
-        {order("open-before-fill-queued-close", 0.5, 0.75, 0.5, 0.25), T::Fill, 88},
+        {order("open-before-close-sent-after-fill", 0.5, 0.75, 0.5, 0.25), T::Fill, 88, kNaN, 110},
         // Recorded on TradingView 2026-12-12: market before limit at the open.
         // expectation corrected: (1, 1) -> (0, 2), because the market close flattens the short first.
         {order("order-before-staged-close", kNaN, 2, 0, 2), T::AfterOrder, 94},
