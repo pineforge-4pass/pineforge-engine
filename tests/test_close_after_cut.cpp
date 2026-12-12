@@ -141,7 +141,9 @@ bool brackets(const char* name, int side, double step, double units, double cut)
         if (bar == 4) b.strategy_close("held");
         if (bar == 5) b.strategy_entry("next", side < 0, omitted, omitted, 1);
     });
-    const double rest = units - cut - cut;
+    // The book holds whole steps: the rest is counted in steps, not the
+    // binary difference of the sizes. TradingView shows the same step.
+    const double rest = std::round((units - cut - cut) / step) * step;
     const std::vector<Bar> bars{flat(100), flat(100), flat(100 + 2 * side), flat(100 + 4 * side),
                                 flat(100), flat(100), flat(100)};
     return book.check(name, bars, side * rest, 0, {{"next", -1.0 * side}}, { // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
@@ -164,7 +166,8 @@ bool margin(const char* name, int side) {
         if (bar == 4) b.strategy_close("held");
         if (bar == 5) b.strategy_entry("next", side < 0, omitted, omitted, .5);
     });
-    constexpr double rest = 1.001 - 1;
+    // The book holds whole steps: the rest after the call is one step.
+    constexpr double rest = .001;
     const std::vector<Bar> bars{flat(100), flat(100), flat(100 - side * .25), flat(100),
                                 flat(100), flat(100), flat(100)};
     return book.check(name, bars, side * rest, 0, {{"next", -.5 * side}}, { // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
@@ -210,7 +213,8 @@ bool separated_lots() {
         if (bar == 3) b.strategy_entry("held", true, omitted, omitted, .062);
         if (bar == 4) b.strategy_close("held");
     });
-    constexpr double rest = 1.001 - 1;
+    // The book holds whole steps: the rest after the cut is one step.
+    constexpr double rest = .001;
     const std::vector<Bar> bars(6, flat(100));
     return book.check("separated lots", bars, rest + .5 + .062, .5,
                       {{"other", .5 - .062}, {"held", .062}}, {
@@ -231,7 +235,8 @@ bool turn(int side) {
         if (bar == 2) b.strategy_order("cut", side < 0, 1);
         if (bar == 4) b.strategy_entry("turn", side < 0, omitted, omitted, .001);
     });
-    constexpr double rest = 1.001 - 1;
+    // The book holds whole steps: the rest after the cut is one step.
+    constexpr double rest = .001;
     return book.check(side > 0 ? "turn from long" : "turn from short",
                       std::vector<Bar>(6, flat(100)), side * rest, -side * .001, {{"turn", -side * .001}}, {
         {"held", 1, Phase::Open, 0, side * 1.001},
