@@ -8174,11 +8174,25 @@ void NativeExecutionConsumer::match_path(
                     const auto& trigger = live->request().trigger;
                     row.call_ordinal = live->request().call_ordinal;
                     const auto* coupled = std::get_if<native_order::StopLimit>(&trigger);
-                    const double level = (buy ? 1.0 : -1.0)
+                    const double side = buy ? 1.0 : -1.0;
+                    const double level = side
                         * (coupled ? coupled->limit : row.trigger_level.value_or(row.price));
                     const double levels[] = {0.0, level, -level, level, -level};
                     static_assert(std::size(levels) == std::variant_size_v<native_order::Trigger>);
                     row.level_priority = levels[trigger.index()];
+                    // A trail that starts at this point is reached from the
+                    // profit side: its turn is among the limits there.
+                    const auto* tracking =
+                        std::get_if<native_order::TrailTrack>(&live->trigger_state);
+                    const auto* active =
+                        std::get_if<native_order::TrailActive>(&live->trigger_state);
+                    if ((tracking && tracking->activation_ordinal > P)
+                        || (active && active->activation_ordinal > P)) {
+                        const auto& trail = std::get<native_order::Trail>(trigger);
+                        row.point_priority
+                            = native_order::fill_point_priority(native_order::Limit{}, buy).open;
+                        row.level_priority = side * trail.arm_price.value_or(row.price);
+                    }
                 }
                 if (!row.at_level) {
                     if (const auto* retained = retained_origin(
