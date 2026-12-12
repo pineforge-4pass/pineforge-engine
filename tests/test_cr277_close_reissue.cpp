@@ -567,7 +567,8 @@ void ScopeProbeHost::stage_reversal_close_all_capture() {
 
     strategy_entry("S", false, 101.75, missing, missing, {}, "g1", 2);
     const auto before_close = pending_rows(*this);
-    // expectation corrected: 2 -> 1, because the limit replaces the market order.
+    // Derived from the rule; the old value had no TradingView reading: the
+    // limit replaces the market order of the same id, so one order waits.
     CHECK(pending_id_count(before_close, "S") == 1);
     int priced_pending_s = 0;
     int live_market_s = 0;
@@ -603,7 +604,8 @@ void ScopeProbeHost::stage_reversal_close_all_capture() {
         if (std::isnan(order.limit_price)) ++transferred_s;
         if (order.limit_price == 101.75) ++priced_pending_s;
     }
-    // There is no market order left for the close to transfer.
+    // Derived from the rule; the old value had no TradingView reading:
+    // there is no market order left for the close to transfer.
     CHECK(transferred_s == 0);
     CHECK(priced_pending_s == 1);
     int market_cancellations = 0;

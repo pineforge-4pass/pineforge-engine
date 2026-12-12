@@ -292,7 +292,11 @@ static std::vector<Bar> short_mc_bars(const Bar& post_event_bar) {
 
 }  // namespace
 
-// recorded: a margin call's fill brings the held side's exits back
+// Derived, not measured: by the rule that a margin call's fill brings the
+// held side's exits back. No TradingView recording of this case exists;
+// its probe row reads whether the stop of a bracket put to sleep by a
+// partial margin call comes back at its own price and fills on the next
+// bar's touch.
 // REVIVE-B: the margin-call PARTIAL revives the dormant bracket at its
 // original price. Stop 180 is NOT marketable at the 170 event price (no
 // cascade); the revived stop then fills normally on bar4's 180 touch.
