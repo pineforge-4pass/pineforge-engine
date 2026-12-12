@@ -34453,7 +34453,7 @@ void PineExecutionAdapter::cancel_reversal_exit_owners(
     }
     if (count == 0) return;
 
-    // Snapshot only current queues: cancellation erases from these stores.
+    // Snapshot current owners before cancellation erases from these stores.
     // Non-exit shadows, pending-bound rows and COOF-reachable legs are safe
     // supersets; the original canceler retains their exact policy decisions.
     std::vector<SourceId> owners;
@@ -34462,6 +34462,17 @@ void PineExecutionAdapter::cancel_reversal_exit_owners(
     for (const auto& row : source_shadow_pending_) owners.push_back(row.snapshot.from_entry);
     for (const auto& row : pending_relative_exits_) owners.push_back(row.from_entry);
     for (const auto& row : anchored_relative_legs_) owners.push_back(row.from_entry);
+    // The call can end the working children before the fill ends their
+    // standing order. Each family has one owner, even with no live handle.
+    for (const auto& family : bracket_families_) {
+        const auto& members = family.second.working_tail();
+        if (members.empty()) continue;
+        const auto& leg = std::as_const(placement_).at(members.back().incarnation);
+        const auto held = cohorts_by_id_.find_resident(leg.from_entry);
+        if (held != cohorts_by_id_.end() && held->second.held()
+            && !leg.pending_bound_exit && !withdrawn(leg.legs))
+            owners.push_back(leg.from_entry);
+    }
     for (const auto& handle : live_handles_) {
         const auto row = placement_.find(handle.incarnation);
         if (row == placement_.end()) continue;
