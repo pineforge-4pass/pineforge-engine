@@ -309,9 +309,10 @@ static void test_trail_exit_keeps_slippage() {
 //    of the limit-fill dispatch into the next fill of the same bar.
 //
 // Long entry at bar1 open 100.00 -> 100.02. TP limit 100.515; also a
-// pending SHORT stop entry @ 99.755 (off-tick). Bar2 (down bar, path
-// O->H->L->C): high 101.00 fills the TP first at ceil(100.515) = 100.52
-// (no slip), then low 99.50 fills the short stop entry:
+// pending SHORT stop entry @ 99.755 (off-tick). Bar2's high is nearer
+// the open than its low (0.50 up vs 0.60 down), so the path goes open,
+// high, low, close: high 100.60 fills the TP first at ceil(100.515) =
+// 100.52 (no slip), then low 99.50 fills the short stop entry:
 //   correct = floor(99.755 - 0.02) = 99.73 (sell stop, slipped + snap)
 //   stale   = ceil(99.755) = 99.76 (limit-or-better path leaked)
 // ─────────────────────────────────────────────────────────────────────
@@ -336,8 +337,10 @@ static void test_market_path_fill_after_limit_fill_same_bar_is_slipped() {
     Bar bars[5] = {
         {100.00, 100.10, 99.90, 100.00, 1000, kT0 + 0 * k15m},
         {100.00, 100.20, 99.90, 100.10, 1000, kT0 + 1 * k15m},  // entry @ open
-        // Down bar: TP touched on the way up, short stop on the way down.
-        {100.10, 101.00, 99.50, 99.60, 1000, kT0 + 2 * k15m},
+        // High nearer the open than the low: TP touched on the way up,
+        // short stop on the way down. These prices are derived, not
+        // measured: no TradingView recording covers this bar.
+        {100.10, 100.60, 99.50, 99.60, 1000, kT0 + 2 * k15m},
         {99.60, 99.70, 99.50, 99.60, 1000, kT0 + 3 * k15m},
         {99.60, 99.70, 99.50, 99.60, 1000, kT0 + 4 * k15m},  // market close @ open
     };
