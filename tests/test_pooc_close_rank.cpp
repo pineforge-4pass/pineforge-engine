@@ -310,6 +310,23 @@ bool adds_after_flatten(Settings settings, int count, bool raw_second) {
     }, fills, trades);
 }
 
+// Derived, not measured: the close_all called first leaves nothing held, so
+// the one slot is free for the entry. Both are market orders at this print:
+// the buy fills first, and two orders of one side keep their call order.
+bool entry_after_flatten(Settings settings, int held, int side) {
+    const Expected close{"__close__", -static_cast<double>(held)};
+    const Expected entry{"again", static_cast<double>(side)};
+    const bool entry_first = side > 0 && held > 0;
+    return check({1, settings.slip, settings.fee},
+        side == held ? "same side after close_all" : "other side after close_all", held, [&](Host& s) {
+            s.strategy_close_all();
+            s.strategy_entry("again", side > 0, missing, missing, 1);
+        }, {entry_first ? entry : close, entry_first ? close : entry,
+            {"__close__", -static_cast<double>(side), false, later}},
+        {{"held", "__close__", 0, placing, static_cast<double>(held)},
+         {"again", "__close__", placing, later, static_cast<double>(side)}});
+}
+
 // Derived, not measured: a named close fills before the sell stop or limit.
 // Only a close called first reduces the size of the reversing entry.
 bool reversal(Settings settings, Kind kind, bool close_first, bool recalculate) {
@@ -349,6 +366,8 @@ int main() {
         failures += !adds_after_flatten(settings, 1, false);
         failures += !adds_after_flatten(settings, 2, false);
         failures += !adds_after_flatten(settings, 2, true);
+        for (int held : {1, -1})
+            for (int side : {1, -1}) failures += !entry_after_flatten(settings, held, side);
         for (Kind kind : {Kind::Stop, Kind::Limit})
             for (bool close_first : {false, true})
                 for (bool recalculate : {false, true})
