@@ -756,20 +756,23 @@ void run_gate_control(GateControl control) {
         (control == GateControl::ProcessOnClose || control == GateControl::CalcOnFills
          || control == GateControl::PricedEntry)
             ? 2U : 3U;
-    // round 8 family S: the general same-bar market-transaction model
-    // (PendingOrder::sbmt_member) does not need the kernel's exact-object
-    // provenance. After a rejected call or a cancelled sibling, the
-    // surviving book is Long / Short / close(Short), which must fill the
-    // artifact lot. The kernel's other controls stay outside the model's scope
-    // and keep the ordinary result.
-    // Expectation corrected: SameIdReplacement true -> false. A close
-    // queues only the units the projected position holds on its side;
-    // after the same-id re-issue close(Short) has no projected short
-    // units, so no order can open a lot. This is derived from the rule;
-    // the old value had no TradingView reading.
+    // close(Short) is sized at its call for the short unit that the pending
+    // Short order will open. At the open it fills before that order, finds
+    // nothing short to cover, and buys one unit as a new lot. Fills at the
+    // close, the magnifier, a half close, slippage and a commission change
+    // none of these steps.
+    // Expectation corrected: those five controls false -> true. Derived,
+    // not measured: TradingView shows the lot for the same calls under
+    // default settings, and the old values had no TradingView reading.
+    // Without a short unit to close, or with a rule that closes by id, no
+    // order opens a lot. For the repeated id, true -> false, TradingView
+    // shows that too.
     const bool artifact_expected =
-        control == GateControl::RejectedExtraCall
-        || control == GateControl::NonconsecutiveSequence;
+        control != GateControl::AnyCloseRule
+        && control != GateControl::CalcOnFills
+        && control != GateControl::ExtraObject
+        && control != GateControl::PricedEntry
+        && control != GateControl::SameIdReplacement;
     if (probe.queued_count() != expected_queued
         || probe.has_materialized_close_lot() != artifact_expected) {
         std::fprintf(stderr,
