@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- Correction to the notes collected through 1.14.0: `ta.sma` does not guarantee that a window of equal values returns that value exactly. It rounds the running sum plus its correction to a `double` before dividing by the window length. That rounding can change the last bit of the average.
 - A map whose values are object handles that declare `map_reference_value` can be checkpointed: a restore puts back which object each key refers to, and the objects' owner restores their fields.
 - A stop or limit entry that opens a full-margin book from flat at the bar's opening print now runs its margin check at the entry before an exit leg the bar reaches only later, as a market entry does; a leg already marketable at the opening print still fills first.
 - A full-margin long charged a fixed fee per order is checked again after each margin call on the bar it opened, on the equity with every paid fee charged, and is called again while a deficit remains.
