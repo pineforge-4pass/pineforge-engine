@@ -19056,12 +19056,6 @@ bool add_entry_row(const PlacementSnapshot& row) noexcept {
             == static_cast<std::int32_t>(row.is_long ? PositionSide::LONG : PositionSide::SHORT);
 }
 
-// Two adds one script bar placed on the same side.
-bool add_siblings(const PlacementSnapshot& a, const PlacementSnapshot& b) noexcept {
-    return add_entry_row(a) && add_entry_row(b) && a.is_long == b.is_long
-        && a.placement_script_open_ms == b.placement_script_open_ms;
-}
-
 }  // namespace
 
 // The script bar every live lot of the book was placed on, when each is an
@@ -19091,26 +19085,6 @@ std::optional<std::int64_t> PineExecutionAdapter::flat_sibling_placement(
         }
     }
     return placed;
-}
-
-// Whether another add of `filled`'s bar -- a MARKET entry placed, as `filled`
-// was, while the book held their side -- still waits to fill at the point
-// `filled` just filled at: TradingView margins the grown book once they have
-// all filled (lab tv tapes tests/fixtures/add_sibling_margin; lane TAIL-B).
-bool PineExecutionAdapter::add_sibling_fill_follows(
-        const PlacementSnapshot& filled, const native_order::RequestHandle& filled_handle) const {
-    if (!add_entry_row(filled)) return false;
-    const auto position = detail::run_position(require_host());
-    if (config_.pyramiding > 0
-        && position.lot_count >= static_cast<std::size_t>(config_.pyramiding)) {
-        return false;
-    }
-    return std::any_of(live_handles_.begin(), live_handles_.end(),
-        [&](const native_order::RequestHandle& handle) {
-            if (handle == filled_handle) return false;
-            const auto found = placement_.find(handle.incarnation);
-            return found != placement_.end() && add_siblings(filled, found->second);
-        });
 }
 
 // The book's live lots that the adds the script bar `placed` placed on the
