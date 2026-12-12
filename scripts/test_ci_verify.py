@@ -3947,6 +3947,28 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         self.assertEqual(fields[-1][0], 'total')
         self.assertGreater(float(fields[-1][1]), sum(stage['seconds'] for stage in stages))
 
+    def test_report_closes_with_ran_failed_and_skipped_tests(self):
+        from io import StringIO
+
+        failing = (b'  1/5 Test  #1: a ........***Skipped   0.01 sec\n\n'
+                   b'60% tests passed, 2 tests failed out of 5\n\n'
+                   b'The following tests did not run:\n\t  1 - a (Skipped)\n\n'
+                   b'The following tests FAILED:\n\t  2 - b (Failed)\n\t  3 - c (Not Run)\n')
+        for name, commands, expected in (
+                ('failed and skipped', {'ctest': 8, 'ctest_raw': failing},
+                 'tests: ran 3, failed 2, skipped 1'),
+                ('no closing summary', {'ctest': 8, 'ctest_raw': b'stopped early\n'},
+                 'tests: not counted'),
+                ('build failed first', {'configure': 23}, 'tests: not run')):
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temporary:
+                build = Path(temporary) / 'build'
+                with mock.patch('sys.stdout', new_callable=StringIO) as output:
+                    main(['kernel', '--build-dir', str(build)],
+                         runner=Scripted(build, ROOT, 'kernel', **commands))
+                last = output.getvalue().splitlines()[-1]
+                self.assertEqual(last.split()[0], 'total')
+                self.assertTrue(last.endswith('  ' + expected), last)
+
     def test_profile_summaries_match_lab_exclusion_declarations(self):
         commands = {name: 0 for name in LAB_SHARD_GUARDS | {'source-guard-twin-parity'}}
         for profile, excluded in LAB_SHARD_EXCLUDE.items():
