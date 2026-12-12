@@ -11,6 +11,7 @@
 // the tick, and the limit is tested against the rounded bar. The prices below are
 // invented.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -107,12 +108,15 @@ void check(const Row& row) {
     }
     if (!row.fills) return;
     const Trade trade = host.get_trade(0);
+    // An open past the stop fills the entry there, rounded to the tick.
+    const double open = std::round(row.entry_bar.open * 100.0) / 100.0;
+    const double entry = row.is_long ? std::max(row.stop, open) : std::min(row.stop, open);
     if (trade.entry_bar_index != 1 || trade.exit_bar_index != 1
-        || !near(trade.entry_price, row.stop) || !near(trade.exit_price, row.limit)) {
+        || !near(trade.entry_price, entry) || !near(trade.exit_price, row.limit)) {
         ++failures;
         std::printf("%s FAIL: entry bar %d price %.17g expected 1, %.17g; "
                     "exit bar %d price %.17g expected 1, %.17g\n",
-                    row.name, trade.entry_bar_index, trade.entry_price, row.stop,
+                    row.name, trade.entry_bar_index, trade.entry_price, entry,
                     trade.exit_bar_index, trade.exit_price, row.limit);
     }
 }
@@ -134,6 +138,12 @@ int main() {
            minute_bar(1, 10.00, 10.068, 9.90, 9.95), 0.0, 10.07, true});
     check({"short, same price", false, 9.93,
            minute_bar(1, 10.00, 10.10, 9.932, 10.05), 0.0, 9.93, true});
+    // Derived, not measured: the bar opens at its high (a short: its low), so
+    // the entry fills at the price the limit then names.
+    check({"long, opens at its high", true, 10.03,
+           minute_bar(1, 10.068, 10.068, 9.90, 9.95), 0.0, 10.07, true});
+    check({"short, opens at its low", false, 9.97,
+           minute_bar(1, 9.932, 10.10, 9.932, 10.05), 0.0, 9.93, true});
     // Control: the raw extreme is beyond its tick.
     check({"long, past the tick", true, 10.03,
            minute_bar(1, 10.00, 10.063, 9.90, 9.95), 0.0, 10.06, true});
