@@ -195,31 +195,27 @@ void cap_stream_phase() {
 
 class DirectionGateProbe final : public source::PineNativeHost {
 public:
-    enum class Change { SetBeforeFill, ClearBeforeFill };
-
-    explicit DirectionGateProbe(Change change) : change_(change) {
+    // allowed: 1 = long only, -1 = short only, set once for the whole run.
+    DirectionGateProbe(int allowed, bool held) : allowed_(allowed), held_(held) {
         source::PineStrategyConfig config;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.default_qty_value = 1.0;
         config.pyramiding = 2;
         configure_pine_strategy(config);
+        set_pine_risk_direction(allowed);
     }
 
     void on_source_bar(const Bar&) override {
-        if (pine_bar_index() == 0)
-            strategy_entry("L", true, kNaN, kNaN, 1.0);
-        if (pine_bar_index() == 1) {
-            if (change_ == Change::ClearBeforeFill) set_pine_risk_direction(1);
-            strategy_entry("S", false, 150.0, kNaN, 1.0);
-        }
-        if (pine_bar_index() == 2) {
-            set_pine_risk_direction(
-                change_ == Change::SetBeforeFill ? 1 : 0);
-        }
+        const bool is_long = allowed_ > 0;
+        if (pine_bar_index() == 0 && held_)
+            strategy_entry("H", is_long, kNaN, kNaN, 1.0);
+        if (pine_bar_index() == 1)
+            strategy_entry("O", !is_long, is_long ? 150.0 : 50.0, kNaN, 1.0);
     }
 
 private:
-    Change change_;
+    int allowed_;
+    bool held_;
 };
 
 void direction_gate() {
@@ -227,16 +223,21 @@ void direction_gate() {
         flat(1'000), flat(2'000), flat(3'000),
         flat(4'000, 200), flat(5'000, 200), flat(6'000, 200),
     };
-    DirectionGateProbe set(DirectionGateProbe::Change::SetBeforeFill);
-    run_rich(set, spike);
-    // Derived from the engine at the call; the old value had no TradingView reading
-    CHECK(near(set.live_position_size(), -1.0));
-    CHECK(set.trade_count() == 1);
-
-    DirectionGateProbe cleared(DirectionGateProbe::Change::ClearBeforeFill);
-    run_rich(cleared, spike);
-    CHECK(near(cleared.live_position_size(), -1.0));
-    CHECK(cleared.trade_count() == 1);
+    const std::vector<Bar> dip = {
+        flat(1'000), flat(2'000), flat(3'000),
+        flat(4'000, 40), flat(5'000, 40), flat(6'000, 40),
+    };
+    // Recorded on TradingView 2026-12-12: with only the held side allowed
+    // from the first bar, an opposite limit of one unit closes the held lot
+    // and opens nothing; from flat it does nothing. The same on both sides.
+    for (const int allowed : {1, -1}) {
+        for (const bool held : {true, false}) {
+            DirectionGateProbe probe(allowed, held);
+            run_rich(probe, allowed > 0 ? spike : dip);
+            CHECK(near(probe.live_position_size(), 0.0));
+            CHECK(probe.trade_count() == (held ? 1 : 0));
+        }
+    }
 }
 
 class ExplicitPercentSizing final : public source::PineNativeHost {
