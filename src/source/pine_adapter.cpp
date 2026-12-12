@@ -24692,19 +24692,6 @@ void PineExecutionAdapter::on_applied(const native_order::ExecutionAppliedEvent&
     }
     if (placement_snapshot) {
         observe_intraday_cap(event, *placement_snapshot, context);
-        if (placement_snapshot->family == PineOrderFamily::Margin && !position_has_margin_terms()
-            && event.closed_units > 0.0) {
-            last_margin_call_script_bar_ = context.script_bar_open_ms;
-            const auto after_margin = detail::run_position(require_host());
-            const bool one_x_long = after_margin.signed_units > 0.0
-                && std::abs(config_.margin_long - 100.0) < 1e-12;
-            if (context.coordinate.path_phase == NativePathPhase::Open
-                && policy_script_bar_valid_
-                && policy_script_bar_.timestamp == context.script_bar_open_ms
-                && after_margin.signed_units != 0.0 && !one_x_long) {
-                (void)schedule_margin_call_path(policy_script_bar_, context);
-            }
-        }
         if (placement_snapshot->family == PineOrderFamily::Risk
             && event.closed_units > 0.0 && !settles_prior_intraday_loss) {
             risk_.intraday_block_day = compat::pine::IntradayCap::risk_day(cap_clock(context)).key;
