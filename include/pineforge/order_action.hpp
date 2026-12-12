@@ -121,15 +121,16 @@ inline TickQuote nearest_tick(double value, double tick, double signed_slippage)
     return {ticks * tick, (ticks + signed_slippage) * tick};
 }
 
-inline double price_budget(double equity, double margin_units) noexcept {
-    return money_round(money_round(equity) / margin_units);
+// Units include the contract value and currency conversion. Divide out
+// the margin rate before rounding the amount available to buy them.
+inline double price_budget(double equity, double units, double rate = 1.0) noexcept {
+    return money_round(money_round(equity / rate) / units);
 }
 
-// The account cost of one price point includes contract value, FX and margin.
-inline bool price_fits(double equity, double units, double margin_per_point, double price) noexcept {
-    if (!(margin_per_point > 0.0) || !finite(units) || !(units > 0.0)
+inline bool price_fits(double equity, double units, double rate, double price) noexcept {
+    if (!(rate > 0.0) || !finite(units) || !(units > 0.0)
         || !finite(price) || !(price > 0.0)) return true;
-    return !(price_budget(equity, units * margin_per_point) < price);
+    return !(price_budget(equity, units, rate) < price);
 }
 
 template<class Money>
@@ -145,7 +146,7 @@ inline bool opening_fits(double units, double price, double point_value, double 
                         [](double amount) { return amount; });
 }
 
-// The projected book splits the transaction. Only live lots need margin.
+// The projection splits the transaction. The margin covers the opening part and the units already held on its side.
 struct SubmitFunds {
     double mark, long_scale, short_scale, equity, slipped;
 
