@@ -187,30 +187,21 @@ struct MaintenanceTerms {
 
     double slice(double held, double mark, double point_value, double fx,
                  double equity, double equity_mark, double call_price) const noexcept {
-        return slice(held, mark, point_value, fx, equity, equity_mark, call_price,
-                     [](double units) { return std::trunc(units); });
-    }
-
-    template<class FloorUnits>
-    double slice(double held, double mark, double point_value, double fx,
-                 double equity, double equity_mark, double call_price, FloorUnits floor_units) const noexcept {
         const double unit_value = mark * point_value * fx;
         const double call_value = call_price * point_value * fx;
         if (!finite(unit_value) || !(unit_value > 0.0) || !finite(call_value)
             || !(call_value > 0.0) || !finite(held) || !finite(equity))
             return 0.0;
         const double basis = equity_mark * point_value * fx;
-        const auto shortfall = [&](double value) {
-            const double marked_equity = equity + (value - basis) * held;
-            return money_round(std::abs(held) * value * rate) - marked_equity;
-        };
-        const double deficit = shortfall(unit_value);
-        if (!(deficit > 0.0)) return 0.0;
-        // At the call's own price, floor the restore before multiplying.
-        // One unit replaces a zero restore; it isn't a minimum on the call.
-        const double call_deficit = call_value == unit_value ? deficit : shortfall(call_value);
-        const double restore = floor_units(call_deficit / (call_value * rate));
-        return std::min(std::abs(held), restore > 0.0 ? multiple * restore : floor_units(1.0));
+        const double marked_equity = equity + (unit_value - basis) * held;
+        if (!(money_round(std::abs(held) * unit_value * rate) > marked_equity)) return 0.0;
+        // The checkpoint decides whether a call is due. Size that call at
+        // its own booking: both the deficit and one unit's release move there.
+        const double slope = std::abs(held) * rate - held;
+        const double basis_deficit = std::abs(held) * basis * rate - equity;
+        const double call_deficit = basis_deficit + (call_value - basis) * slope;
+        const double whole_units = std::trunc(call_deficit / (call_value * rate));
+        return std::min(std::abs(held), std::max(1.0, multiple * whole_units));
     }
 };
 

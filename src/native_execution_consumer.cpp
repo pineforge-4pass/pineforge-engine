@@ -4847,10 +4847,8 @@ void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const 
     const double check_price = at_fill ? basis : point.raw_price;
     state.booked_mark.reset();
     const double booked_call = state.call_price(point.raw_price, held < 0.0);
-    const double step = spec_ptr()->quantity_grid.value_or(0.0);
-    const double units = state.terms.slice(
-        held, check_price, engine.syminfo_.pointvalue, fx, engine.marked_equity_at(basis, fx),
-        basis, booked_call, [step](double amount) { return floor_to_quantity_grid(amount, step); });
+    const double units = state.terms.slice(held, check_price, engine.syminfo_.pointvalue,
+                                           fx, engine.marked_equity_at(basis, fx), basis, booked_call);
     if (!(units > 0.0)) return;
     const auto old_context = callback_context_;
     const auto old_time = engine.current_bar_.timestamp;
