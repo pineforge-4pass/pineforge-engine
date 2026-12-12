@@ -205,9 +205,9 @@ void check_fill_born_stop(double low) {
     std::printf("  forced W2 entry on bar %d at %.17g; S entry on bar %d at %.17g\n",
                 host.forcing_entry_bar, host.forcing_entry_price,
                 host.short_entry_bar, host.short_entry_price);
-    // Derived from the rule, not measured; the old value had no TradingView reading.
-    // As recorded on TradingView with owned scripts, a resting stop
-    // tests the low's tick, so the half-tick low also reaches the stop.
+    // Derived, not measured: a resting stop tests the low's tick, so
+    // the half-tick low also reaches the stop.
+    // The rule itself was recorded on 2026-12-12.
     CHECK(host.short_entry_bar == 3);
     CHECK(close_to(host.short_entry_price, 68.44));
 }

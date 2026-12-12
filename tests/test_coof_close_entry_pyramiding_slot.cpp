@@ -270,8 +270,8 @@ public:
                 strategy_close("", "", kNaN, kNaN, false);
         } else if (!submitted_second && i == (on_close_ ? 20 : 21)
                    && signed_position_size() == -2.0) {
-            // The opening calculation sees the close and short together,
-            // after both applied notifications.
+            // Derived, not measured: both opening fills are reported
+            // before the calculation sees the short.
             // Terminal close processing schedules no such source callback.
             submitted_second = true;
             submission_bar = i;
@@ -448,10 +448,9 @@ void check_unfilled_replacement(bool pending_limit, int cap, double admitted_qty
     CHECK(p.final_size() == 0.0);
 }
 
-// The buy stop fills at O11. The opening calculation sends the close
-// and short together. Both trade from O11 on the way to the low, where
-// the next calculation sees the settled short and sends the sell limit.
-// A buy limit first reached on the fall shifts both decisions one leg
+// Derived, not measured: the buy stop at O11 prompts the close and short.
+// Both trade from O11 toward the low, where the script sends the sell
+// limit. A buy limit reached on the fall shifts both decisions one stretch
 // later: the pair is sent at the low and the sell limit at the high.
 // At cap 1 only the short of 2 may survive; cap 2 must also admit short 3.
 // Sell limit O[k]+2 first touches at k: H[k-1]=O[k]+1 < O[k]+2 < H[k].
@@ -535,7 +534,7 @@ public:
 protected:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext&) override {
-        // Each fill is reported before the calculation for its stretch.
+        // Derived, not measured: each fill precedes its stretch's calculation.
         if (event.definition && event.opened_units != 0.0
             && event.definition->request.label == "short")
             ++short_open_notifications;
@@ -563,15 +562,15 @@ void check_pooc_intrabar_slot(bool same_id, int cap, int limit_bar = 24) {
         std::printf("  run error: %s\n", p.last_error().c_str());
         return;
     }
-    // The stop fills at the open. The close and the short share the fall.
+    // Derived, not measured: the stop at the open sends the pair on the fall.
     CHECK(p.requested_pair);
     CHECK(p.pair_request_callback == 1);
     CHECK(p.pair_request_size == 1.0);
     CHECK(p.pair_request_price == bars[11].open);
     CHECK(p.pair_request_lots == 1U);
-    // Derived from the rule, not measured; the old values had no TradingView reading.
-    // As recorded on TradingView with owned scripts, the two fills on
-    // the fall get one calculation at the low after both notifications.
+    // Derived, not measured: the two fills on the fall share one
+    // calculation at the low after both notifications.
+    // The rule itself was recorded on 2026-12-12.
     CHECK(p.fill_callbacks == 2);
     CHECK(p.ordinary_callbacks == 1);
     CHECK(p.submitted_second);
@@ -627,13 +626,13 @@ void check_pooc_midleg_control() {
     p.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
     CHECK(p.last_error().empty());
     if (!p.last_error().empty()) return;
-    // The buy limit fills on the fall. The close and the short trade
-    // from the low on the rise, with no calculation between them.
+    // Derived, not measured: the limit fills on the fall, so the low's
+    // calculation sends the close and the short together on the rise.
     CHECK(p.requested_pair);
     CHECK(p.pair_request_callback == 1);
-    // Derived from the rule, not measured; the old values had no TradingView reading.
-    // As recorded on TradingView with owned scripts, each stretch with
-    // fills gets one calculation at its end, here at the low then the high.
+    // Derived, not measured: each traded stretch gets one calculation
+    // at its end, here at the low and then at the high.
+    // The rule itself was recorded on 2026-12-12.
     CHECK(p.pair_request_price == bars[11].low);
     CHECK(p.fill_callbacks == 2);
     CHECK(p.ordinary_callbacks == 1);

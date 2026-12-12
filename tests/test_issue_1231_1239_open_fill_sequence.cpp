@@ -92,13 +92,13 @@ int main() {
     // the low, so both phases start at the opening price.
     const bool s1 = script.check("s1", 1, "sell", bars[2].open, Phase::Open, bars[2].open);
     const bool s2 = script.check("s2", 2, "buy", bars[2].open, Phase::Low, bars[2].open);
-    // derived from the rule, not measured; the old value cites no TradingView reading
+    // Derived, not measured: the low's calculation sends the sale at the raw low.
     // expectation corrected: open -> low, because the rise starts at the raw low.
     const double third_print = bars[2].low;
-    // derived from the rule, not measured; the old value cites no TradingView reading
+    // Derived, not measured: the sale belongs to the stretch toward the high.
     // expectation corrected: opening phase -> High, because the sale starts the rise.
     const bool s3 = script.check("s3", 3, "sell", bars[2].open, Phase::High, third_print);
-    // derived from the rule, not measured; the old value cites no TradingView reading
+    // Derived, not measured: the high's calculation sends the buy toward the close.
     // expectation corrected: High -> Close, because the buy starts the last leg.
     const bool s4 = script.check("s4", 4, "buy", bars[2].high, Phase::Close, bars[2].high);
     if (!script.last_error().empty() || script.fills.size() != 4) {

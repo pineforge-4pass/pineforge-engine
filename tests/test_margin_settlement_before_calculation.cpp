@@ -47,6 +47,8 @@ public:
 
 int main() {
     // Derived, not measured: no TradingView reading has two calls at one price.
+    // The call found at the open trades as the path leaves it for the low, and
+    // the one found at the low as the path leaves it for the high.
     // The entry pays 30, leaving 472 against 500. The first sale leaves
     // 442 against 450. The next point has the same price but the second
     // sale leaves 412 against 400, so the script should see eight units.
@@ -70,12 +72,12 @@ int main() {
         return 1;
     }
     const auto first = book.get_trade(0), second = book.get_trade(1), rest = book.get_trade(2);
-    if (book.calls.size() != 2 || book.calls[0] != pineforge::NativePathPhase::Open
-        || book.calls[1] != pineforge::NativePathPhase::Low
+    if (book.calls.size() != 2 || book.calls[0] != pineforge::NativePathPhase::Low
+        || book.calls[1] != pineforge::NativePathPhase::High
         || first.exit_comment != "Margin call" || second.exit_comment != "Margin call"
         || first.qty != 1 || second.qty != 1 || rest.qty != 8 || rest.exit_bar_index != 2
         || book.live_position_size() != 0) {
-        std::fprintf(stderr, "FAIL: expected one unit at the open and one at the next point, "
+        std::fprintf(stderr, "FAIL: expected one unit toward the low and one toward the high, "
                      "then eight on bar 2; got '%s' %g, '%s' %g, %g on bar %d; position %g\n",
                      first.exit_comment.c_str(), first.qty, second.exit_comment.c_str(),
                      second.qty, rest.qty, rest.exit_bar_index, book.live_position_size());
