@@ -1306,11 +1306,10 @@ public:
     Call waiting;
     double checked_equity = 0.0;
 
-    // Compare the change of the two contract values in the same money
-    // precision as the requirement. Do not round the account balance.
+    // A lot's open profit is the price change times its units, in plain
+    // doubles. Only the requirement is rounded.
     static double gain(const NativeRunSpec& spec, double qty, double entry, double mark, double fx) {
-        return order_action::money_round(qty * mark * spec.point_value * fx)
-             - order_action::money_round(qty * entry * spec.point_value * fx);
+        return (mark - entry) * qty * spec.point_value * fx;
     }
 
     // The balance includes the results of all completed trades. A fill
