@@ -32503,8 +32503,7 @@ double PendingIntentView::position_before_order(const PlacementSnapshot& target,
     const auto prior_close = [&](const native_order::LiveRequest& live) -> const PlacementSnapshot* {
         const auto& request = live.request();
         if (!std::holds_alternative<native_order::Market>(request.trigger)
-            || std::holds_alternative<native_order::WaitForApplied>(request.owner)
-            || std::holds_alternative<native_order::Transact>(request.intent)) return nullptr;
+            || std::holds_alternative<native_order::WaitForApplied>(request.owner)) return nullptr;
         const auto it = owner_->placement_.find(live.handle().incarnation);
         if (it == owner_->placement_.end()) return nullptr;
         const auto& close = it->second;
