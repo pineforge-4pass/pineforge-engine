@@ -8855,13 +8855,15 @@ void PineExecutionAdapter::project_replacement(
     projection_ = projection_after_replacement(&prior, previous, row, request);
 }
 
-double PineExecutionAdapter::working_position(double held) const {
+// A call does not count the order it replaces.
+double PineExecutionAdapter::working_position(double held, std::uint64_t replaced) const {
     const auto* point = detail::callback_point(require_host());
     if (!point) return held;
     const auto birth = capture_order_birth();
     std::vector<std::pair<std::uint64_t, native_order::Transact>> movements;
     const auto counted = [&](const PlacementSnapshot& row) {
-        return contributes_to_position(row, birth, point->decision.script_bar_open_ms);
+        return (replaced == 0 || row.command_ordinal != replaced)
+            && contributes_to_position(row, birth, point->decision.script_bar_open_ms);
     };
     const auto take = [&](const PlacementSnapshot& row, const native_order::Request& request,
                           const native_order::RemainingUnits* remaining = nullptr) {
@@ -11506,6 +11508,7 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     const auto& placements = std::as_const(placement_);
     auto queued = pending_same_bar_commands_.rend();
     // Replacing the same site's order keeps its existing claim calculation.
+    std::uint64_t replaced = 0;
     const auto reissue = [&] {
         if (!close_point || !callsite_token) return false;
         const auto batch = close_batch_callsites_.find(callsite_token);
@@ -11523,14 +11526,18 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
             const auto row = placements.find(site->second.incarnation);
             if (row != placements.end()) prior = &row->second;
         }
-        return prior && same_bar_close(*prior) && prior->source_id == id
+        const bool same_order = prior && same_bar_close(*prior) && prior->source_id == id
             && (prior->close_first_id.empty() || prior->close_first_id == id);
+        if (same_order) replaced = prior->command_ordinal;
+        return same_order;
     }();
-    // A replacement retains its own reservation. Any other claim is for
-    // the side held now, also when a pending entry uses the id again.
-    const double projected_limit = std::isfinite(held_for_projection) && !reissue
+    // A close claims units of the side held now, also when a pending entry
+    // uses the id again. A replacement gives its own claim back first. With
+    // nothing left to claim it places nothing and the earlier order stays.
+    // The closing batch settles the claims of its own sites.
+    const double projected_limit = std::isfinite(held_for_projection) && (!reissue || replaced != 0)
         ? projected_close_units(std::abs(current), current > 0.0,
-                                position_at_call(held_for_projection))
+                                position_at_call(held_for_projection, replaced))
         : std::numeric_limits<double>::infinity();
     if (projected_limit == 0.0) return;
     const std::uint64_t command_ordinal = ++command_ordinal_;

@@ -2700,9 +2700,9 @@ private:
         const PlacementSnapshot&, const native_order::Request&) const;
     void project_replacement(const PlacementSnapshot&, const native_order::Request&,
                              const PlacementSnapshot&, const native_order::Request&);
-    double working_position(double held) const;
-    double position_at_call(double held) const {
-        return projection_.position(working_position(held));
+    double working_position(double held, std::uint64_t replaced = 0) const;
+    double position_at_call(double held, std::uint64_t replaced = 0) const {
+        return projection_.position(working_position(held, replaced));
     }
     void submit_entry_with_policy(native_order::Request request, PlacementSnapshot snapshot,
                                  const SourceId& id, const EntrySubmissionContext& context);
