@@ -1460,7 +1460,7 @@ void repeat_leg(Side side) {
         {whole, stop, 3, reduce, 7},
         {whole, farther, 0, reduce, 7},
         {QuantityIntent::units(6), stop, 0, reduce, 6},
-        {QuantityIntent::units(10), stop, 0, reduce, 7},
+        {QuantityIntent::units(10), stop, 0, reduce, 4},
         {QuantityIntent::units(4), stop, 0, reduce, 4},
         {QuantityIntent::units(4), farther, 0, reduce, 4},
         {QuantityIntent::units(7), stop, 0, reduce, 4},
@@ -1493,6 +1493,29 @@ void repeat_leg(Side side) {
     auto winning = m;
     expect_fills(m.jump(stop), {{"Y", other, 4, stop}});
     expect_fills(winning.jump(limit), {{"Y", other, 7, limit}});
+}
+
+// Recorded on TradingView with other numbers: changing one of two
+// reduced prices gives only that leg its full units and a new place.
+void move_one_leg(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    auto m = holding(side, 10);
+    const auto bracket = [&](double limit) {
+        m.exit(member("Y", reduce, 4), {}, QuantityIntent::all(),
+               {{Price::Limit, price(limit)}, {Price::Stop, price(-4)}});
+    };
+    m.exit(member("X", reduce, 4), {}, QuantityIntent::units(3), {{Price::Limit, price(2)}});
+    bracket(5);
+    expect_fills(m.point(price(2)), {{"X", opposite(side), 3, price(2)}});
+    const auto& work = m.lots().at(0).exits.at(0).work;
+    expect(work.at(0).steps == 4 && work.at(1).steps == 4, "group missed a leg");
+    const auto stop = work[1].place;
+    const auto tail = m.state().tail;
+    m.start();
+    bracket(6);
+    expect(work.at(0).steps == 7 && work[0].place > tail
+           && work.at(1).steps == 4 && work[1].place == stop, "changed both legs");
+    expect_fills(m.point(price(6)), {{"Y", opposite(side), 7, price(6)}});
 }
 
 // Derived, not measured: an ordinary order uses the same comparison.
@@ -1740,8 +1763,8 @@ void separate_exits(Side side) {
     }
 }
 
-// Recorded: a reduction to zero ends the exit on that lot.
-// Repeating either call cannot recover the four units.
+// Recorded on TradingView with other numbers: a fill ends its exit.
+// Repeating the other exit leaves it at zero after a reduction.
 void finished_exit(Side side) {
     const auto other = opposite(side);
     const double far = side == Side::Buy ? 110 : 90;
@@ -1757,9 +1780,83 @@ void finished_exit(Side side) {
         send();
         if (group == reduce) {
             expect_fills(m.jump(far), {});
-            expect(m.lots()[0].exits.empty() && std::abs(m.lots()[0].steps) == 4,
-                   "finished exit returned");
+            const auto& lot = m.lots().at(0);
+            expect(lot.done == Words{"X"} && std::abs(lot.steps) == 4
+                   && lot.exits.size() == 1 && lot.exits[0].call.key == "Y"
+                   && lot.exits[0].work.at(0).steps == 0, "reduction finished the other exit");
         } else expect_fills(m.jump(far), {{"Y", other, 4, far}});
+    }
+}
+
+// Recorded on TradingView with other numbers: zero working units still
+// reserve the plan. Only the terms and the units available count.
+void zero_claim(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    const auto y = [&](Machine& m, Steps units, double level, Group group, std::size_t text) {
+        m.exit(member("Y", group, 4), {}, QuantityIntent::units(units),
+               {{Price::Stop, price(level), false, 0, text}});
+    };
+    auto m = holding(side, 10);
+    auto capped = m;
+    capped.exit({"older", "older", 4}, {}, QuantityIntent::units(4), {{Price::Limit, price(9)}});
+    for (auto* run : {&m, &capped}) {
+        run->exit(member("X", reduce, 4), {}, QuantityIntent::units(3), {{Price::Limit, price(2)}});
+        y(*run, 3, -4, reduce, 0);
+        expect_fills(run->point(price(2)), {{"X", opposite(side), 3, price(2)}});
+        const auto& lot = run->lots().at(0);
+        expect(lot.done == Words{"X"} && !lot.exits.empty() && lot.exits.back().plan == 3
+               && lot.exits.back().work.at(0).steps == 0, "lost the claim at zero");
+        run->start();
+    }
+    y(capped, 5, -4, reduce, 0);
+    const auto& limited = capped.lots().at(0).exits.at(1);
+    expect(limited.plan == 5 && limited.work.at(0).made == 3 && limited.work[0].steps == 0,
+           "requested size undid a reduction");
+    m.exit({"Z", "Z", 4}, {}, QuantityIntent::all(), {{Price::Limit, price(8)}});
+    expect(m.lots().at(0).exits.at(1).work.at(0).steps == 4, "later exit spent the claim");
+    const struct { double level; Group group; std::size_t text; Steps steps; } rows[] = {
+        {-4, reduce, 0, 0}, {-5, reduce, 0, 3}, {-4, separate, 0, 3}, {-4, reduce, 1, 3}
+    };
+    for (const auto& row : rows) {
+        auto copy = m;
+        y(copy, 3, row.level, row.group, row.text);
+        expect(copy.lots().at(0).exits.at(0).work.at(0).steps == row.steps,
+               "wrong units after repeating a claim");
+        if (row.steps)
+            expect_fills(copy.point(price(row.level)), {{"Y", opposite(side), 3, price(row.level)}});
+        else expect_fills(copy.point(price(row.level)), {});
+    }
+    expect_fills(m.point(price(8)), {{"Z", opposite(side), 4, price(8)}});
+}
+
+// Recorded on TradingView with other numbers: the cut that takes an
+// exit to zero cannot also renew it. A later cut or waking can.
+void cut_after_zero(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    const auto other = opposite(side);
+    for (bool own : {false, true}) {
+        auto m = holding(side, 10);
+        if (own)
+            m.exit(member("X", reduce, 4), {}, QuantityIntent::units(3), {{Price::Limit, price(2)}});
+        else
+            m.order(member("X", reduce), other, 8, {Price::Limit, price(2)});
+        m.exit(member("Y", reduce, 4), {}, QuantityIntent::units(3), {{Price::Stop, price(-4)}});
+        expect_fills(m.point(price(2)), {{"X", other, own ? 3 : 8, price(2)}});
+        const auto& y = m.lots().at(0).exits.at(0);
+        expect(y.work.at(0).steps == 0 && y.work[0].made == 3, "same cut renewed the exit");
+        m.start();
+        if (own) {
+            auto wake = m;
+            wake.order({"M", "M", 2}, other, 1);
+            expect_fills(wake.jump(price(2)), {{"M", other, 1, price(2)}});
+            expect_fills(wake.point(price(-4)), {{"Y", other, 3, price(-4)}});
+        }
+        const Steps cut = own ? 5 : 1;
+        const Steps left = own ? 2 : 1;
+        m.order({"O", "O", 2}, other, cut, {Price::Limit, price(3)});
+        expect_fills(m.point(price(3)), {{"O", other, cut, price(3)}});
+        expect(y.work.at(0).made == left && y.work[0].steps == left, "later cut missed the exit");
+        expect_fills(m.point(price(-4)), {{"Y", other, left, price(-4)}});
     }
 }
 
@@ -2530,6 +2627,7 @@ bool calls_and_points() {
         {"text at one level", text_at_one_level},
         {"group at one level", group_at_one_level},
         {"repeat leg", repeat_leg},
+        {"move one leg", move_one_leg},
         {"repeat order", repeat_order},
         {"distinct groups", distinct_groups},
         {"outside group", outside_group},
@@ -2545,6 +2643,8 @@ bool calls_and_points() {
         {"shared exit", shared_exit},
         {"separate exits", separate_exits},
         {"finished exit", finished_exit},
+        {"zero claim", zero_claim},
+        {"cut after zero", cut_after_zero},
         {"same lot", same_lot},
         {"grouped trail", grouped_trail},
         {"grouped stop-limit", grouped_stop_limit},

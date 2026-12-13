@@ -142,12 +142,12 @@ Terms terms(const Call& call, const Leg& leg, const TrailState& trail) {
 
 // Only an identical request keeps a reduction. A stop-limit keeps its
 // place and arming by the size called; other places follow the live size.
-Working renew(Ticket& last, Working old, Terms before, Terms next, Steps asked, Steps made) {
+Working renew(Ticket& last, Working old, Terms before, Terms next, Steps made) {
     const bool same = old.place && before.call.function == next.call.function
         && before.call.group == next.call.group && before.price.kind == next.price.kind
         && before.price.level == next.price.level && before.price.limit == next.price.limit
         && before.from_opening == next.from_opening;
-    const bool size = old.made == asked && old.made == made;
+    const bool size = old.made == made;
     const bool repeat = same && size && before.text == next.text;
     const Steps steps = repeat ? old.steps : made;
     const bool keep = next.price.kind == Price::StopLimit ? size : old.steps == steps;
@@ -344,7 +344,7 @@ void Machine::place(Order next, std::vector<Order>::iterator old) {
     next.asked = next.steps;
     if (found) {
         const auto work = renew(state_.tail, {old->place, old->asked, old->steps},
-                                terms(*old), terms(next), next.asked, next.steps);
+                                terms(*old), terms(next), next.steps);
         next.place = work.place;
         next.steps = work.steps;
         if (old->place == next.place) {
@@ -359,8 +359,9 @@ void Machine::place(Order next, std::vector<Order>::iterator old) {
 
 // The filling order has already left the queue. Only working members
 // participate; a call that covers future lots is not itself an order.
-bool Machine::act(const Group& group, const Order* filled, Round* round) {
-    if (group.kind == Group::None || (!filled && group.kind == Group::Reduce)) return false;
+Machine::GroupEffect Machine::act(const Group& group, const Order* filled, Round* round) {
+    GroupEffect effect;
+    if (group.kind == Group::None || (!filled && group.kind == Group::Reduce)) return effect;
     const auto withdraw = [&](Side side) {
         return group.kind == Group::Cancel || side != filled->side;
     };
@@ -381,27 +382,24 @@ bool Machine::act(const Group& group, const Order* filled, Round* round) {
         if (order.call.group == group && !withdraw(order.side))
             lower(order.steps, order.place);
     }
-    const bool removed = erase_if(state_.orders, [&](const Order& order) {
+    effect.removed = erase_if(state_.orders, [&](const Order& order) {
         return order.call.group == group && (withdraw(order.side) || !order.steps);
     });
     for (auto& lot : state_.lots) {
-        const bool remove = withdraw(exit_side(lot));
-        for (auto it = lot.exits.begin(); it != lot.exits.end();) {
-            if (!(it->call.group == group) || !working(*it)) {
-                ++it;
-                continue;
+        if (group.kind == Group::Cancel) {
+            erase_if(lot.exits, [&](const Exit& x) { return x.call.group == group && working(x); });
+            continue;
+        }
+        for (auto& x : lot.exits) {
+            if (!(x.call.group == group) || !working(x)) continue;
+            for (auto& work : x.work) {
+                if (withdraw(exit_side(lot))) work.steps = 0;
+                else lower(work.steps, work.place);
             }
-            if (!remove)
-                for (auto& work : it->work) lower(work.steps, work.place);
-            if (!remove && working(*it)) {
-                ++it;
-                continue;
-            }
-            if (group.kind == Group::Reduce) lot.done.push_back(it->call.key);
-            it = lot.exits.erase(it);
+            if (!working(x)) effect.zeroed.push_back(x.number);
         }
     }
-    return removed;
+    return effect;
 }
 
 void Machine::cancel(const std::string& id) {
@@ -420,7 +418,7 @@ void Machine::cancel(const std::string& id) {
             return working(x) ? matches(x) : x.call.key == id;
         });
     }
-    for (const auto& group : groups) removed |= act(group);
+    for (const auto& group : groups) removed |= act(group).removed;
     for (auto* lot : ranked({})) review(*lot);
     if (removed) reset_book();
 }
@@ -454,8 +452,6 @@ Exit Machine::make_exit(const Lot& lot, const Cover& call) {
 void Machine::set_work(Lot& lot, Exit& x, Steps wanted, const Cover* called) {
     const auto side = exit_side(lot);
     const Steps made = std::min(wanted, std::max<Steps>(0, -sign(side) * projected()));
-    const Steps asked = called && called->wish.kind() == QuantityIntent::Kind::Units
-        ? x.plan : made;
     const bool first = x.work.empty();
     const Steps previous = !x.asleep && !first ? x.work.front().steps : 0;
     if (x.asleep) x.order = ++state_.tail;
@@ -470,7 +466,7 @@ void Machine::set_work(Lot& lot, Exit& x, Steps wanted, const Cover* called) {
         const bool live = !x.asleep && !first && old != x.legs.end();
         const auto prior = live ? x.work[old - x.legs.begin()] : Working{};
         work.push_back(renew(state_.tail, prior, terms(x.call, live ? *old : leg, prior_trail),
-                             terms(next, leg, x.trail), asked, made));
+                             terms(next, leg, x.trail), made));
     }
     x.work = std::move(work);
     if (called) {
@@ -493,12 +489,14 @@ void Machine::set_work(Lot& lot, Exit& x, Steps wanted, const Cover* called) {
     }
 }
 
-void Machine::review(Lot& lot, const Cover* called) {
+void Machine::review(Lot& lot, const Cover* called, const std::vector<Ticket>& zeroed) {
     Steps left = std::abs(lot.steps);
     for (auto& x : lot.exits) {
         const bool update = called && x.call.key == called->call.key;
         if (update) x.plan = amount(called->wish, lot.size);
         const Steps wanted = reserve(left, x.plan);
+        // A fill cannot both take an exit to zero and renew it by cutting the lot.
+        if (std::find(zeroed.begin(), zeroed.end(), x.number) != zeroed.end()) continue;
         if (!update && !x.asleep && !x.work.empty() && x.work.front().made == wanted) continue;
         set_work(lot, x, wanted, update ? called : nullptr);
         if (update) called = nullptr;
@@ -583,7 +581,7 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
         result.refused = true;
         return result;
     }
-    act(order.call.group, &order, &round);
+    const auto effect = act(order.call.group, &order, &round);
     const Steps rest = spend(state_.lots, sign(order.side) * order.steps, [&](const Lot& lot) {
         if (due.owner) return lot.number == due.owner;
         return !order.close || order.close->includes(lot.id);
@@ -606,7 +604,7 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
         for (auto& x : lot.exits) x.asleep |= order.margin;
         // A still live exit spent its own reservation. Its neighbours
         // keep theirs. A collected order can also outlive that reservation.
-        if (lot.number != due.owner || !stands) review(lot);
+        if (lot.number != due.owner || !stands) review(lot, nullptr, effect.zeroed);
     });
     erase_if(state_.lots, [](const Lot& lot) { return !lot.steps; });
     if (lots().empty() && !result.taken.empty())

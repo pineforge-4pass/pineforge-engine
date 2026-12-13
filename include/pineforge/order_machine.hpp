@@ -294,6 +294,11 @@ private:
         double price;
     };
 
+    struct GroupEffect {
+        bool removed = false;
+        std::vector<Ticket> zeroed;
+    };
+
     Market market_;
     Rank rank_;
     Money* money_;
@@ -310,11 +315,11 @@ private:
     std::vector<Order>::iterator previous(const std::string& key);
     bool ask(Order& next, bool entry, std::vector<Order>::iterator old);
     void place(Order order, std::vector<Order>::iterator old);
-    bool act(const Group& group, const Order* filled = nullptr, Round* round = nullptr);
+    GroupEffect act(const Group& group, const Order* filled = nullptr, Round* round = nullptr);
     std::vector<Lot*> ranked(const Scope& scope);
     Exit make_exit(const Lot& lot, const Cover& call);
     void set_work(Lot& lot, Exit& exit, Steps wanted, const Cover* called);
-    void review(Lot& lot, const Cover* called = nullptr);
+    void review(Lot& lot, const Cover* called = nullptr, const std::vector<Ticket>& zeroed = {});
     void open(const Fill& fill);
     Fill fill(const Turn& due, std::optional<double> through, Round& round);
     std::vector<Fill> trade(From from, std::optional<double> through, bool on_the_way,
