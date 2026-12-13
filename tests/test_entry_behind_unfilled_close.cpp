@@ -5,11 +5,8 @@
 #include <cstdint>
 #include <exception>
 #include <iostream>
-#include <limits>
 #include <stdexcept>
 #include <string>
-#include <utility>
-#include <variant>
 #include <vector>
 
 namespace {
@@ -27,33 +24,10 @@ std::vector<Bar> prices() {
     return feed;
 }
 
-int pending(const source::PendingIntentView& view, const char* id) {
-    int count = 0;
-    for (int i = 0; i < view.size(); ++i) {
-        pf_pending_order_v1_t row{};
-        if (view.copy_v1(i, &row) != 0) throw std::runtime_error("unreadable pending order");
-        count += std::string(row.id) == id;
-    }
-    return count;
-}
-
-no::RequestHandle working_handle(const NativeStrategyHost& host, const char* label, const char* comment = "") {
-    for (const auto& row : host.native_working_requests()) {
-        const auto& request = row.definition->request;
-        if (request.label == label && request.comment == comment) return row.definition->handle;
-    }
-    return {};
-}
-
-no::RequestHandle working_entry(const NativeStrategyHost& host, const source::PendingIntentView& view) {
-    // Derived from the rule; no TradingView recording.
-    // The entry has its own handle as soon as it is called.
-    const auto entry = working_handle(host, "next");
-    const int count = pending(view, "next");
-    if (!entry.incarnation || count != 1)
-        throw std::runtime_error("next live=" + std::to_string(bool(entry.incarnation))
-                                 + "/1 pending=" + std::to_string(count) + "/1");
-    return entry;
+bool waiting_buy(const source::PendingIntentView& view, int index, const char* id) {
+    pf_pending_order_v1_t row{};
+    return view.copy_v1(index, &row) == 0 && std::string(row.id) == id
+        && row.is_long && row.qty == 1;
 }
 
 // The host's flatten is first in the next open's queue.
@@ -65,7 +39,6 @@ public:
         set_syminfo_mintick(1);
         set_syminfo_metadata("qty_step", 0.25);
         set_probe_suppress_tail_logic(suppress);
-        fixture_retain_all_events();
     }
     void on_source_bar(const Bar& b) override {
         const int i = pine_bar_index();
@@ -77,71 +50,52 @@ public:
             if (lots.size() != 1 || lots[0].entry_label != "seed" || lots[0].signed_units != -1
                 || lots[0].entry_price != 101 || lots[0].entry_bar_index != 1)
                 throw std::runtime_error("missing one-unit short");
-            const auto placed = submit({no::Flatten{}, "flatten", ""});
-            if (!placed.handle) throw std::runtime_error("flatten was not accepted");
-            flatten = *placed.handle;
+            // Cancelling a resting order restores the actual short to the
+            // projection. The earlier flatten stays first in the queue.
+            strategy_order("rest", true, 1, 10);
+            strategy_close_all("flatten");
+            strategy_cancel("rest");
             strategy_close("seed");
             strategy_entry("next", true);
-            parent = working_handle(*this, "__close__seed");
-            working_entry(*this, pending_intent_view());
+            const auto& orders = pending_intent_view();
+            queued = orders.size() == 3 && waiting_buy(orders, 0, "__close__")
+                && waiting_buy(orders, 1, "__close__seed") && waiting_buy(orders, 2, "next");
         }
         if (i == hours - 1) body_read = pending_intent_view().size();
     }
+    void on_native_applied_event(const no::ExecutionAppliedEvent& event,
+                                 const NativeDecisionContext&) override {
+        if (event.interval_index() == hours - 1) fills.push_back(event);
+    }
     int bodies = 0, body_read = -1;
-    no::RequestHandle parent{}, flatten{};
+    bool queued = false;
+    std::vector<no::ExecutionAppliedEvent> fills;
 };
 
 bool publication(bool suppress, const char* name) {
     const auto feed = prices();
     PublishedBook host(suppress);
     host.run(feed.data(), static_cast<int>(feed.size()), "10", "60", true);
-    int close_ends = 0, close_fills = 0, flatten_fills = 0, child_fills = 0;
-    std::uint64_t flatten_ordinal = 0, close_ordinal = 0, entry_ordinal = 0;
-    bool accepted = false;
-    for (const auto& row : host.native_events(0)) {
-        if (!row.command) continue;
-        if (const auto* e = std::get_if<no::AcceptedEvent>(&*row.command))
-            accepted |= e->handle() == host.parent && e->request().label == "__close__seed";
-        if (const auto* e = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
-            if (e->handle() == host.parent) {
-                ++close_fills;
-                if (e->closed_units == 0 && e->opened_units == 1
-                    && e->interval_index() == hours - 1 && e->resolved_price == 104)
-                    close_ordinal = e->ordinal;
-            }
-            if (e->request().label == "next") {
-                ++child_fills;
-                if (e->closed_units == 0 && e->opened_units == 1
-                    && e->interval_index() == hours - 1 && e->resolved_price == 104)
-                    entry_ordinal = e->ordinal;
-            }
-            if (e->handle() == host.flatten && e->closed_units == 1
-                && e->interval_index() == hours - 1 && e->resolved_price == 104) {
-                ++flatten_fills;
-                flatten_ordinal = e->ordinal;
-            }
-        }
-        if (const auto* e = std::get_if<no::NoEffectEvent>(&*row.command))
-            close_ends += e->handle() == host.parent;
-        if (const auto* e = std::get_if<no::CancelledEvent>(&*row.command))
-            close_ends += e->handle() == host.parent;
-    }
-    if (host.last_run_status() != 0 || !host.last_error().empty() || !accepted
-        || flatten_fills != 1 || host.bodies != hours - int(suppress)) {
+    if (host.last_run_status() != 0 || !host.last_error().empty() || !host.queued
+        || host.fills.size() != 3 || host.bodies != hours - int(suppress)) {
         std::cerr << "NOT COMPARED " << name << ": bodies=" << host.bodies << '/' << hours - int(suppress)
-                  << " accepted=" << accepted << "/1 flatten fills=" << flatten_fills
-                  << "/1 status=" << host.last_run_status() << "/0 error=" << host.last_error() << '\n';
+                  << " queued=" << host.queued << "/1 fills=" << host.fills.size()
+                  << "/3 status=" << host.last_run_status() << "/0 error=" << host.last_error() << '\n';
         return false;
     }
-    // Derived, not measured: the close and entry each buy one after the host flattens.
-    // expectation corrected: 0 -> 1 fill each, because the close keeps its units.
+    const auto matches = [&](int i, const char* id, double closed, double opened) {
+        const auto& fill = host.fills[i];
+        return fill.request().label == id && fill.cursor.point.path_phase == NativePathPhase::Open
+            && fill.resolved_price == 104 && fill.closed_units == closed && fill.opened_units == opened;
+    };
     const int read = suppress ? host.pending_intent_view().size() : host.body_read;
-    if (close_ends || close_fills != 1 || child_fills != 1 || read != 0
-        || close_ordinal <= flatten_ordinal || entry_ordinal <= close_ordinal) {
-        std::cerr << "FAIL " << name << ": pending=" << read << "/0 close ends=" << close_ends
-                  << "/0 close fills=" << close_fills << "/1 entry fills=" << child_fills
-                  << "/1 expected flatten then two buys of one at 104, ordinals="
-                  << flatten_ordinal << ',' << close_ordinal << ',' << entry_ordinal << '\n';
+    if (!matches(0, "__close__", 1, 0) || !matches(1, "__close__seed", 0, 1)
+        || !matches(2, "next", 0, 1) || read != 0
+        || host.fills[0].ordinal >= host.fills[1].ordinal || host.fills[1].ordinal >= host.fills[2].ordinal
+        || host.live_position_size() != 2 || host.closed_trade_count() != 1
+        || host.closed_trade(0).exit_comment != "flatten") {
+        std::cerr << "FAIL " << name << ": pending=" << read << "/0 position="
+                  << host.live_position_size() << "/2; expected flatten then two buys of one at 104\n";
         return false;
     }
     std::cout << "PASS " << name << '\n';
