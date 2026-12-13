@@ -183,11 +183,27 @@ void Machine::refuse(const std::string& key) {
     if (old != state_.orders.end()) state_.orders.erase(old);
 }
 
+bool Machine::ask(Order& next, bool entry, std::vector<Order>::iterator old) {
+    next.price = on_tick(next.price, next.side, market_.tick);
+    if (!money_) return true;
+    const auto answer = money_->asked({entry, next.side, next.asked, next.steps, next.price, held()});
+    if (answer.refused) {
+        if (old != state_.orders.end() && old->price.kind != next.price.kind)
+            state_.orders.erase(old);
+        return false;
+    }
+    next.steps = answer.units;
+    next.call.highest = answer.highest;
+    return true;
+}
+
 void Machine::entry(Call call, Side side, double units, std::size_t cap, Price price) {
     const auto old = previous(call.key);
-    Order next{std::move(call), side, 0, cut(units), price, {}, 0, true};
+    const Steps own = cut(units);
+    Order next{std::move(call), side, own, own, price, {}, 0, true};
     const Steps on_side = projected() * sign(side);
     if (on_side < 0) next.steps -= on_side;
+    if (!ask(next, true, old)) return;
     if (on_side > 0 && book().size() >= cap && !(old != state_.orders.end() && corrects(*old, next)))
         next.steps = 0;
     place(std::move(next), old);
@@ -195,7 +211,9 @@ void Machine::entry(Call call, Side side, double units, std::size_t cap, Price p
 
 void Machine::order(Call call, Side side, double units, Price price) {
     const auto old = previous(call.key);
-    place({std::move(call), side, 0, cut(units), price, {}, 0, true}, old);
+    const Steps own = cut(units);
+    Order next{std::move(call), side, own, own, price, {}, 0, true};
+    if (ask(next, false, old)) place(std::move(next), old);
 }
 
 void Machine::close(Call call, Scope scope, QuantityIntent wish) {
@@ -240,7 +258,6 @@ void Machine::place(Order next, std::vector<Order>::iterator old) {
         if (found) orders.erase(old);
         return;
     }
-    next.price = on_tick(next.price, next.side, market_.tick);
     if (next.price.kind == Price::Market) {
         next.call.group = {};
         // A correction changes the magnitude already played, irrespective

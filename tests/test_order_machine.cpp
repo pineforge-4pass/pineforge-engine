@@ -1764,21 +1764,59 @@ void resume_group(Side side) {
 }
 
 struct Account : Money {
+    Market market;
+    double equity;
+    double close = 0;
+    double rate;
+    std::vector<Asked> questions;
     std::vector<Booked> postings;
 
-    Allowed asked(const Asked& call) override { return {call.units}; }
+    Account(Market market, double capital, double rate = 1)
+        : market(market), equity(capital), rate(rate) {}
+
+    // Ten significant digits, with a half rounded up, down to whole money.
+    static double r(double value) {
+        if (!value) return 0;
+        const double places = 9 - std::floor(std::log10(std::abs(value)));
+        const double scale = std::pow(10.0, std::max(0.0, places));
+        return std::floor(value * scale + 0.5) / scale;
+    }
+
+    Allowed asked(const Asked& call) override {
+        questions.push_back(call);
+        const Steps direction = call.side == Side::Buy ? 1 : -1;
+        const Steps along = direction * call.held;
+        const Steps same = std::max<Steps>(0, along);
+        const Steps against = std::max<Steps>(0, -along);
+        const auto cost = [&](Steps steps) { return steps * market.step * close * rate; };
+        Steps units = call.units;
+        if (call.entry && r(cost(call.own + same)) > equity) units -= call.own;
+        if (r(cost(std::abs(along + units))) > equity) return {0, true};
+        const Steps opening = units - against;
+        if (opening <= 0) return {units};
+        const double highest = r(r((equity - cost(same)) / rate) / (opening * market.step));
+        const double price = call.price.kind == Price::Market
+            ? close + direction * market.slippage : call.price.level;
+        if (price > highest) return {0, true};
+        return {units, false, highest};
+    }
+
     Due booked(const Booked& lot, Steps) override {
         postings.push_back(lot);
         return {};
     }
-    Due look(double, Steps) override { return {}; }
+    Due look(double price, Steps) override {
+        close = price;
+        return {};
+    }
 };
 
 // Derived, not measured: one fill spends two lots and opens a third.
 void booked_lots(Side side) {
     const Steps direction = side == Side::Buy ? 1 : -1;
-    Account money;
-    Machine m({1, 1, 1}, lot_rank, &money);
+    Account money({1, 1, 1}, 2000);
+    money.look(100, 0);
+    Machine m(money.market, lot_rank, &money);
     m.start();
     m.order({"A", "A", 2, 11}, side, 2);
     m.order({"B", "B", 2, 12}, side, 3);
@@ -1807,9 +1845,74 @@ void booked_lots(Side side) {
     }
 }
 
+// Derived, not measured: a new request can replace, end or leave the old one.
+void ask_again(Side side) {
+    for (const Price old : {Price{}, Price{Price::Limit, 100}}) {
+        for (Steps own : {4, 10, 11}) {
+            Account money({1, 1, 1}, 1000);
+            money.look(100, 0);
+            Machine m(money.market, lot_rank, &money);
+            m.start();
+            m.entry({"A", "A", 1, 1}, side, 2, 1, old);
+            const auto before = m.orders().at(0);
+            const auto book = m.projected();
+            m.entry({"A", "A", 1, 2}, side, own + 0.5, 1);
+            const auto& asked = money.questions.at(1);
+            expect(asked.entry && asked.side == side && asked.own == own
+                   && asked.units == own && !asked.held, "wrong entry question");
+            if (own == 11) {
+                expect(m.orders().empty() && m.projected() == book, "empty entry kept an order");
+            } else if (own == 10 && side == Side::Buy) {
+                // Ten fit at 100 but not at 101. Only an older market order stays.
+                expect(m.projected() == book, "refusal played into the book");
+                if (old.kind == Price::Market) {
+                    const auto& kept = m.orders().at(0);
+                    expect(kept.place == before.place && kept.call.ref == 1 && kept.steps == 2
+                           && kept.call.highest == 500, "refusal changed the older order");
+                } else expect(m.orders().empty(), "refusal kept a different kind of price");
+            } else {
+                const auto& placed = m.orders().at(0);
+                expect(placed.steps == own && placed.call.ref == 2
+                       && placed.call.highest == 1000.0 / own, "wrong accepted entry");
+            }
+        }
+    }
+
+    Account money({1, 1}, 1000);
+    money.look(100, 0);
+    Machine m(money.market, lot_rank, &money);
+    m.start();
+    m.entry({"A", "A", 1, 1}, side, 6, 1);
+    m.entry({"B", "B", 1, 2}, side, 5, 1, {Price::Limit, 100.5});
+    expect(money.questions.at(1).price.level == (side == Side::Buy ? 100 : 101)
+           && m.orders().size() == 1, "lot limit ran before the question or level rounding");
+    m.order({"B", "B", 2, 3}, side, 6);
+    expect_fills(m.jump(100), {{"A", side, 6, 100}, {"B", side, 6, 100}});
+    m.start();
+    m.cancel_all();
+    const auto other = opposite(side);
+    m.entry({"C", "C", 1, 4}, other, 11, 1);
+    const auto& turn = money.questions.back();
+    expect(turn.own == 11 && turn.units == 23 && turn.held == m.held()
+           && m.orders().at(0).steps == 12, "entry lost the part that closes");
+    m.cancel_all();
+    m.order({"D", "D", 2, 5}, other, 12);
+    m.order({"D", "D", 2, 6}, other, 1);
+    const auto& plain = money.questions.back();
+    expect(!plain.entry && plain.own == 1 && plain.units == 1 && plain.held == m.held()
+           && m.orders().at(0).call.ref == 5 && std::isinf(*m.orders()[0].call.highest),
+           "plain order left too much or lost the whole close");
+    const auto count = money.questions.size();
+    m.close({"C", "C", 3, 7}, {}, QuantityIntent::all());
+    m.exit({"X", "X", 4, 8}, {}, QuantityIntent::all(), {{Price::Stop, 100}});
+    expect(money.questions.size() == count, "asked about a close or an exit");
+    expect_fills(m.jump(100), {{"D", other, 12, 100}});
+}
+
 bool calls_and_points() {
     const struct { const char* name; void (*run)(Side); } rows[] = {
         {"booked lots", booked_lots},
+        {"ask again", ask_again},
         {"first scope", first_scope},
         {"cancel leftover", cancel_leftover},
         {"cancel and wake", cancel_and_wake},

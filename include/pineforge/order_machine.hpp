@@ -288,6 +288,7 @@ private:
     void reset_book();
     void play(const Order& order, Steps change, Ticket owner = 0);
     std::vector<Order>::iterator previous(const std::string& key);
+    bool ask(Order& next, bool entry, std::vector<Order>::iterator old);
     void place(Order order, std::vector<Order>::iterator old);
     bool act(const Group& group, const Order* filled = nullptr, Round* round = nullptr);
     std::vector<Lot*> ranked(const Scope& scope);
