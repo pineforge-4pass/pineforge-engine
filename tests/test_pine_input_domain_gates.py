@@ -11,8 +11,10 @@ PINS = GATES['adapter'] + GATES['former_order_gates']
 class PineInputDomainGates(unittest.TestCase):
     def test_every_adapter_gate_keeps_its_non_mode_qualifications(self):
         source = (ROOT / 'src/source/pine_adapter.cpp').read_text()
-        # Only the pair and cap gates still belong to the adapter.
-        self.assertCountEqual([pin['line'] for pin in GATES['adapter']], [2778, 15397, 15398])
+        # expectation corrected: [2778, 15397, 15398] -> [15397, 15398], because
+        # the pair sampler left the adapter. Only the two cap gates remain.
+        self.assertCountEqual([pin['line'] for pin in GATES['adapter']], [15397, 15398])
+        self.assertEqual([pin['line'] for pin in GATES['former_order_gates']].count(2778), 1)
         for pin in GATES['adapter']:
             with self.subTest(rule=pin['rule'], baseline_line=pin['line']):
                 self.assertTrue(pin['window'] in source, pin['rule'])

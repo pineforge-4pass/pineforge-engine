@@ -549,9 +549,7 @@
     "old": "            && !stream_mode_) {",
     "new": "            && modeled_input()) {",
     "window": "        if (source.family == PineOrderFamily::Entry\n            && view.account.would_open\n            && physical.signed_units == 0.0\n            && leftover_flat_stop\n            && policy_script_bar_valid_\n            && !config_.calc_on_order_fills\n            && modeled_input()) {"
-  }
-  ],
-  "adapter": [
+  },
   {
     "file": "src/source/pine_adapter.cpp",
     "line": 2778,
@@ -562,7 +560,9 @@
     "old": "    return state.phase == NativeRunPhase::Batch && state.spec != nullptr",
     "new": "    return state.spec != nullptr",
     "window": "        && !inert->volume_weighted && inert->volume_weighted_min_samples == 2\n        && inert->volume_weighted_max_samples == 64\n        && inert->sample_eligibility == IntrabarPath::SampleEligibility::ContinuousSegments;\n    return state.spec != nullptr\n        && (state.spec->intrabar.is_none() || inactive_sampler_path);\n}\n"
-  },
+  }
+  ],
+  "adapter": [
   {
     "file": "src/source/pine_adapter.cpp",
     "line": 15397,
