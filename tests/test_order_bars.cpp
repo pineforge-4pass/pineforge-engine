@@ -114,9 +114,9 @@ class Player : public Host {
         const auto word = token.substr(equal + 1);
         const auto w = split(word, ':');
         if (std::find(w.begin(), w.end(), "") != w.end()) invalid("call", token);
-        if (word == "cancel_all") return machine_.cancel_all();
-        if (w[0] == "cancel" && w.size() == 2) return machine_.cancel(w[1]);
-        if (w[0] == "cancel_close" && w.size() == 2) return machine_.cancel(close_key(w[1]));
+        if (word == "cancel_all") return void(machine_.cancel_all());
+        if (w[0] == "cancel" && w.size() == 2) return void(machine_.cancel(w[1]));
+        if (w[0] == "cancel_close" && w.size() == 2) return void(machine_.cancel(close_key(w[1])));
 
         const auto ref = sent_.size();
         const auto text = texts_.emplace(name, ref + 1).first->second;
@@ -129,11 +129,11 @@ class Player : public Host {
             const auto size = all ? QuantityIntent::all() : wish(w[2], step);
             const Call call{key, key, 3, ref, From::NextPoint, {}, text};
             kinds.push_back("mkt");
-            if (!any_) return machine_.close(call, scope, size);
+            if (!any_) return void(machine_.close(call, scope, size));
             const auto& lots = machine_.lots();
             if (std::none_of(lots.begin(), lots.end(),
                              [&](const Lot& lot) { return scope.includes(lot.id); })) return;
-            return machine_.exit(call, scope, size, {{Price::Market, 0, false, 0, text}});
+            return void(machine_.exit(call, scope, size, {{Price::Market, 0, false, 0, text}}));
         }
 
         const bool entry = w[0] == "entry";
@@ -148,7 +148,7 @@ class Player : public Host {
         auto legs = prices(w[fields - 1], exit, text);
         if (exit) {
             for (const auto& leg : legs) kinds.push_back(kind(leg.kind));
-            return machine_.exit(call, {w[2] == "*" ? "" : w[2]}, wish(w[3], step), std::move(legs));
+            return void(machine_.exit(call, {w[2] == "*" ? "" : w[2]}, wish(w[3], step), std::move(legs)));
         }
         const auto price = order_price(legs);
         kinds.push_back(kind(price.kind));

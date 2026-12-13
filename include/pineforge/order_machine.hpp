@@ -198,6 +198,17 @@ struct Fill {
     Price price_order = {}; // working price before execution
 };
 
+struct Outcome {
+    enum class What { Placed, Replaced, Corrected, Kept, Cancelled, Refused, Nothing };
+    enum class Why { None, NoUnits, EntryLimit, Money, NothingToCover, Withdrawn };
+    What what = What::Nothing;
+    std::string key;     // the id of the order (or exit) the outcome is about
+    Ticket place = 0;    // the order's place after the call; 0 if none stands (exit: 0)
+    Ticket before = 0;   // the place of the order this call replaced, corrected or kept; 0 if none
+    Why why = Why::None; // set for Refused and Cancelled
+    double here = 0;     // the chart price the call came at (State::here)
+};
+
 struct Market {
     double step = 0; // quantity step
     double tick = 0; // caller supplies minmove / pricescale
@@ -266,16 +277,16 @@ public:
     Machine(Market market, Rank rank, Money* money = nullptr);
 
     void start();
-    void entry(Call call, Side side, double units, std::size_t cap, Price price = {});
-    void order(Call call, Side side, double units, Price price = {});
-    void close(Call call, Scope scope, QuantityIntent wish);
+    std::vector<Outcome> entry(Call call, Side side, double units, std::size_t cap, Price price = {});
+    std::vector<Outcome> order(Call call, Side side, double units, Price price = {});
+    std::vector<Outcome> close(Call call, Scope scope, QuantityIntent wish);
     // Two legs of one kind give one thing twice, as a price and as a
     // distance: the one reached first counts. Without legs the call
     // withdraws the exit of its key and scope.
-    void exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg> legs);
-    void refuse(const std::string& key);
-    void cancel(const std::string& id);
-    void cancel_all();
+    std::vector<Outcome> exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg> legs);
+    std::vector<Outcome> refuse(const std::string& key);
+    std::vector<Outcome> cancel(const std::string& id);
+    std::vector<Outcome> cancel_all();
     double mark(double price) const; // the nearest tick
     std::optional<double> next(double from, double to) const; // exclude from, include to
     std::vector<Fill> jump(double price);  // first price after a gap
@@ -301,6 +312,7 @@ private:
     enum class Visit { Point, OnTheWay, Extreme };
     struct Turn;
     struct Round;
+    struct Withdrawals;
 
     Market market_;
     Rank rank_;
@@ -317,14 +329,15 @@ private:
     std::optional<Order> take_call();
     void play(const Order& order, Steps change, Ticket owner = 0);
     std::vector<Order>::iterator previous(const std::string& key);
-    void place(Order next, std::optional<std::size_t> cap = {});
-    bool act(const Group& group, const Turn* filled = nullptr, Round* round = nullptr);
+    std::vector<Outcome> place(Order next, std::optional<std::size_t> cap = {});
+    bool act(const Group& group, const Turn* filled, Round* round,
+             Withdrawals* withdrawals = nullptr);
     std::vector<Lot*> ranked(const Scope& scope);
-    void attach(Lot& lot, const Cover& call, Round& round, bool birth);
-    void review(Lot& lot, Round& round, Exit* called = nullptr, const Cover* terms = nullptr,
-                bool birth = false);
-    void make(Lot& lot, Exit& exit, Round& round, Steps wanted, Steps units,
-              bool repeated, const Cover* terms);
+    Outcome::What attach(Lot& lot, const Cover& call, Round& round, bool birth);
+    Outcome::What review(Lot& lot, Round& round, Exit* called = nullptr,
+                         const Cover* terms = nullptr, bool birth = false);
+    Outcome::What make(Lot& lot, Exit& exit, Round& round, Steps wanted, Steps units,
+                       bool repeated, const Cover* terms);
     bool advance(Lot& lot, Exit& exit, Round& round, bool again);
     bool trails(Round& round);
     void open(const Fill& fill, Round& round);

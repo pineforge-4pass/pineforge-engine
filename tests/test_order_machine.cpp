@@ -166,7 +166,8 @@ class Player {
             ? QuantityIntent::all() : QuantityIntent::units(units);
     }
 
-    void send(const std::string& word, const std::string& name, int cap, int calculation) {
+    std::vector<Outcome> send(const std::string& word, const std::string& name,
+                              int cap, int calculation) {
         const auto w = split(word, ':');
         if (std::find(w.begin(), w.end(), "") != w.end()) invalid("call", word);
         if (word == "cancel_all") return machine_.cancel_all();
@@ -204,7 +205,7 @@ class Player {
             // A close cannot wait for a pending opening.
             const auto& held = machine_.lots();
             if (std::none_of(held.begin(), held.end(),
-                             [&](const Lot& lot) { return scope.includes(lot.id); })) return;
+                             [&](const Lot& lot) { return scope.includes(lot.id); })) return {};
             return machine_.exit({key, key, 3, ref}, scope, size, {{Price::Market}});
         }
         const bool entry = w[0] == "entry";
@@ -214,8 +215,8 @@ class Player {
         const auto units = number<double>(w[3]);
         if (w.size() == 5) calls_.back().quote = w[4];
         const auto price = price_of(calls_.back().quote, side, calculation);
-        if (entry) machine_.entry({w[1], w[1], 1, ref}, side, units, cap, price);
-        else machine_.order({w[1], w[1], 2, ref}, side, units, price);
+        if (entry) return machine_.entry({w[1], w[1], 1, ref}, side, units, cap, price);
+        return machine_.order({w[1], w[1], 2, ref}, side, units, price);
     }
 
     // A lot can open and close in one round. Remember its opener by
@@ -3384,6 +3385,191 @@ void margin_fill_place(Side side) {
     check(m.jump(100), 16, 100);
 }
 
+using What = Outcome::What;
+using Why = Outcome::Why;
+
+void expect_outcomes(const std::vector<Outcome>& actual, std::initializer_list<Outcome> expected) {
+    if (actual.size() != expected.size())
+        invalid(std::to_string(expected.size()) + " outcomes", std::to_string(actual.size()));
+    auto got = actual.begin();
+    for (const auto& want : expected) {
+        if (got->key != want.key) invalid(want.key, got->key);
+        expect(got->what == want.what, "wrong outcome for " + want.key);
+        expect(got->place == want.place, "wrong standing place for " + want.key);
+        expect(got->before == want.before, "wrong earlier place for " + want.key);
+        expect(got->why == want.why, "wrong reason for " + want.key);
+        expect(got->here == want.here, "wrong chart price for " + want.key);
+        ++got;
+    }
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void placed_call(Side side) {
+    auto m = empty_machine();
+    m.point(42.25);
+    m.start();
+    const auto result = m.entry({"A", "A"}, side, 2, 1);
+    expect_outcomes(result, {{What::Placed, "A", m.orders().at(0).place, 0, Why::None, 42.25}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void replaced_call(Side side) {
+    auto m = holding(side, 2);
+    m.order({"A", "A"}, side, 3, {Price::Stop, 105});
+    const auto before = m.orders().at(0).place;
+    const auto result = m.order({"A", "A"}, side, 3, {Price::Stop, 106});
+    const auto place = m.orders().at(0).place;
+    expect(place > before, "replacement kept its place");
+    expect_outcomes(result, {{What::Replaced, "A", place, before, Why::None, 100}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void corrected_in_place(Side side) {
+    auto m = holding(side, 5);
+    m.close({"C", "C"}, {}, QuantityIntent::units(2));
+    const auto place = m.orders().at(0).place;
+    expect_outcomes(m.close({"C", "C"}, {}, QuantityIntent::units(2)),
+                    {{What::Corrected, "C", place, place, Why::None, 100}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void corrected_units(Side side) {
+    auto m = empty_machine();
+    m.order({"A", "A"}, side, 2);
+    const auto before = m.orders().at(0).place;
+    const auto result = m.order({"A", "A"}, side, 3);
+    const auto place = m.orders().at(0).place;
+    expect(place > before, "new units did not move the order");
+    expect_outcomes(result, {{What::Corrected, "A", place, before}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void kept_call(Side side) {
+    auto m = empty_machine();
+    const Price limit{Price::Limit, 12};
+    m.order({"A", "A"}, side, 2, limit);
+    const auto place = m.orders().at(0).place;
+    m.start();
+    expect_outcomes(m.order({"A", "A"}, side, 2, limit), {{What::Kept, "A", place, place}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void cancelled_call(Side side) {
+    auto m = holding(side, 3);
+    m.order(member("A", cancel), side, 2, {Price::Stop, 107});
+    m.order(member("B", cancel), side, 1, {Price::Limit, 93});
+    m.exit(member("X", cancel, 4), {}, QuantityIntent::all(), passed_limit(side));
+    expect_outcomes(m.cancel("A"), {{What::Cancelled, "A", 0, 0, Why::Withdrawn, 100},
+                                    {What::Cancelled, "B", 0, 0, Why::Withdrawn, 100},
+                                    {What::Cancelled, "X", 0, 0, Why::Withdrawn, 100}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void cancelled_all(Side side) {
+    auto m = holding(side, 3);
+    add_lot(m, side, "J", 1);
+    m.exit({"X", "X"}, {}, QuantityIntent::all(), passed_limit(side));
+    m.order({"B", "B"}, side, 2);
+    m.order({"A", "A"}, side, 3);
+    expect_outcomes(m.cancel_all(), {{What::Cancelled, "B", 0, 0, Why::Withdrawn, 100},
+                                     {What::Cancelled, "A", 0, 0, Why::Withdrawn, 100},
+                                     {What::Cancelled, "X", 0, 0, Why::Withdrawn, 100}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void working_exit(Side side) {
+    auto m = holding(side, 3);
+    add_lot(m, side, "J", 2);
+    const auto call = [&](double level) {
+        return m.exit({"X", "X"}, {}, QuantityIntent::all(),
+                      {{Price::Limit, level}, {Price::Stop, 97}});
+    };
+    expect_outcomes(call(104), {{What::Placed, "X", 0, 0, Why::None, 100}});
+    expect_outcomes(call(104), {{What::Kept, "X", 0, 0, Why::None, 100}});
+    expect_outcomes(call(106), {{What::Replaced, "X", 0, 0, Why::None, 100}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void withdrawn_exit(Side side) {
+    auto m = holding(side, 3);
+    const auto all = QuantityIntent::all();
+    m.exit({"X", "X"}, {"H"}, all, passed_limit(side));
+    expect_outcomes(m.exit({"X", "X"}, {"H"}, all, {}),
+                    {{What::Cancelled, "X", 0, 0, Why::Withdrawn, 100}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void limited_call(Side side) {
+    auto m = holding(side, 3);
+    expect_outcomes(m.entry({"A", "A"}, side, 1, 1),
+                    {{What::Refused, "A", 0, 0, Why::EntryLimit, 100}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void account_refusal(Side side) {
+    Account money({1, 1}, 50);
+    Machine m(money.market, lot_rank, &money);
+    m.look(10);
+    m.point(10.25);
+    m.start();
+    const Price stop{Price::Stop, 11};
+    expect_outcomes(m.order({"A", "A"}, side, 5, stop),
+                    {{What::Refused, "A", 0, 0, Why::Money, 10.25}});
+    m.order({"A", "A"}, side, 2, stop);
+    const auto place = m.orders().at(0).place;
+    const auto result = m.order({"A", "A"}, side, 5, stop);
+    expect(m.orders().at(0).place == place, "refusal removed the standing order");
+    expect_outcomes(result, {{What::Refused, "A", place, place, Why::Money, 10.25}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void explicit_refusal(Side side) {
+    auto m = holding(side, 2);
+    m.order({"A", "A"}, side, 1);
+    expect_outcomes(m.refuse("A"), {{What::Refused, "A", 0, 0, Why::None, 100}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void waiting_exit(Side side) {
+    auto m = empty_machine();
+    m.point(17);
+    m.order({"A", "A"}, side, 2);
+    const auto result = m.exit({"X", "X"}, {"A"}, QuantityIntent::all(), passed_limit(side));
+    expect(m.cover().at(0).waiting, "exit did not wait for the lot");
+    expect_outcomes(result, {{What::Nothing, "X", 0, 0, Why::None, 17}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void call_without_units(Side side) {
+    auto m = empty_machine();
+    expect_outcomes(m.order({"A", "A"}, side, 0), {{What::Refused, "A", 0, 0, Why::NoUnits}});
+    m.order({"A", "A"}, side, 2);
+    expect_outcomes(m.order({"A", "A"}, side, 0), {{What::Cancelled, "A", 0, 0, Why::NoUnits}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void close_without_units(Side side) {
+    auto m = holding(side, 3);
+    expect_outcomes(m.close({"C", "C"}, {"J"}, QuantityIntent::all()),
+                    {{What::Refused, "C", 0, 0, Why::NothingToCover, 100}});
+    expect_outcomes(m.close({"C", "C"}, {"H"}, QuantityIntent::units(0)),
+                    {{What::Nothing, "C", 0, 0, Why::None, 100}});
+    m.close({"C", "C"}, {"H"}, QuantityIntent::all());
+    const auto place = m.orders().at(0).place;
+    expect_outcomes(m.close({"C", "C"}, {"H"}, QuantityIntent::all()),
+                    {{What::Refused, "C", place, place, Why::NothingToCover, 100}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void cancelled_scopes(Side side) {
+    auto m = holding(side, 3);
+    add_lot(m, side, "J", 2);
+    for (const auto* id : {"H", "J"})
+        m.exit({"X", "X"}, {id}, QuantityIntent::all(), passed_limit(side));
+    expect_outcomes(m.cancel("X"), {{What::Cancelled, "X", 0, 0, Why::Withdrawn, 100},
+                                    {What::Cancelled, "X", 0, 0, Why::Withdrawn, 100}});
+}
+
 bool calls_and_points() {
     const struct { const char* name; void (*run)(Side); } rows[] = {
         {"booked lots", booked_lots},
@@ -3519,6 +3705,22 @@ bool calls_and_points() {
     run_row("armed fill", armed_fill);
     run_row("exit fill places", exit_fill_places);
     run_row("margin fill place", margin_fill_place);
+    run_row("placed call", placed_call);
+    run_row("replaced call", replaced_call);
+    run_row("corrected in place", corrected_in_place);
+    run_row("corrected units", corrected_units);
+    run_row("kept call", kept_call);
+    run_row("cancelled call", cancelled_call);
+    run_row("cancelled all", cancelled_all);
+    run_row("working exit", working_exit);
+    run_row("withdrawn exit", withdrawn_exit);
+    run_row("limited call", limited_call);
+    run_row("account refusal", account_refusal);
+    run_row("explicit refusal", explicit_refusal);
+    run_row("waiting exit", waiting_exit);
+    run_row("call without units", call_without_units);
+    run_row("close without units", close_without_units);
+    run_row("cancelled scopes", cancelled_scopes);
     return good;
 }
 
