@@ -523,10 +523,29 @@ void Machine::set_work(Lot& lot, Exit& x, Steps wanted, const Cover* called) {
 }
 
 void Machine::review(Lot& lot, const Cover* called, const std::vector<Ticket>& zeroed) {
+    Exit* renewed = nullptr;
+    if (called) {
+        // A named call and a call for all lots can leave the same key
+        // here twice. With or without prices, only the first is replaced.
+        auto& exits = lot.exits;
+        auto old = std::find_if(exits.begin(), exits.end(),
+            [&](const Exit& x) { return x.call.key == called->call.key; });
+        if (called->legs.empty()) {
+            if (old == exits.end()) return;
+            exits.erase(old);
+        } else {
+            if (old == exits.end()) {
+                if (at_market(called->legs))
+                    old = std::find_if(exits.begin(), exits.end(),
+                        [](const Exit& x) { return !at_market(x.legs); });
+                old = exits.insert(old, make_exit(lot, *called));
+            }
+            renewed = &*old;
+            renewed->plan = amount(called->wish, lot.size);
+        }
+    }
     Steps left = std::abs(lot.steps);
     for (auto& x : lot.exits) {
-        const bool update = called && x.call.key == called->call.key;
-        if (update) x.plan = amount(called->wish, lot.size);
         const Steps wanted = reserve(left, x.plan);
         // A fill cannot both take an exit to zero and renew it by cutting
         // the lot. The exit has seen this cut; another one or a
@@ -535,9 +554,8 @@ void Machine::review(Lot& lot, const Cover* called, const std::vector<Ticket>& z
             for (auto& work : x.work) work = {0, wanted, 0};
             continue;
         }
-        if (!update && !x.asleep && !x.work.empty() && x.work.front().made == wanted) continue;
-        set_work(lot, x, wanted, update ? called : nullptr);
-        if (update) called = nullptr;
+        if (&x != renewed && !x.asleep && !x.work.empty() && x.work.front().made == wanted) continue;
+        set_work(lot, x, wanted, &x == renewed ? called : nullptr);
     }
 }
 
@@ -548,26 +566,24 @@ void Machine::exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg>
         call.group = {};
         for (auto* lot : mine) sleep_exits(*lot);
     }
-    if (mine.empty() && std::none_of(orders().begin(), orders().end(),
+    if (!legs.empty() && mine.empty() && std::none_of(orders().begin(), orders().end(),
         [&](const Order& o) { return !o.margin && !o.close && scope.includes(o.call.lot_id); })) return;
 
-    auto old = std::find_if(state_.cover.begin(), state_.cover.end(), [&](const Cover& c) {
+    const auto old = std::find_if(state_.cover.begin(), state_.cover.end(), [&](const Cover& c) {
         return c.call.key == call.key && c.scope.id == scope.id;
     });
     Cover next{std::move(call), std::move(scope), wish, std::move(legs), mine.empty()};
-    if (old == state_.cover.end()) old = state_.cover.insert(old, std::move(next));
-    else *old = std::move(next);
-
-    const auto& id = old->call.key;
+    const auto& id = next.call.key;
     for (auto* lot : mine) {
         if (std::find(lot->done.begin(), lot->done.end(), id) != lot->done.end()) continue;
-        auto& exits = lot->exits;
-        if (std::none_of(exits.begin(), exits.end(), [&](const Exit& x) { return x.call.key == id; })) {
-            const auto where = market ? std::find_if(exits.begin(), exits.end(),
-                [](const Exit& x) { return !at_market(x.legs); }) : exits.end();
-            exits.insert(where, make_exit(*lot, *old));
-        }
-        review(*lot, &*old);
+        review(*lot, &next);
+    }
+    if (next.legs.empty()) {
+        if (old != state_.cover.end()) state_.cover.erase(old);
+    } else if (old == state_.cover.end()) {
+        state_.cover.push_back(std::move(next));
+    } else {
+        *old = std::move(next);
     }
 }
 

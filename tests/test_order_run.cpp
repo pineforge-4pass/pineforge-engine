@@ -172,6 +172,154 @@ void numbered_exit(Side side, bool on_close) {
     b.expect(__LINE__, {{"lot", 3, 1}, closing(1, 1, 1), {"1", -2, -1}, calc(-2, 0, 0)});
 }
 
+// Recorded on TradingView with other numbers. Drop the only stop,
+// then drop just the limit of a bracket. A later stop at the same
+// price still comes after the stop that stayed.
+void omit_exit_prices(Side side, bool other_stop) {
+    Bar b(side, {});
+    b.hold("lot", 6);
+    const Leg stop{Price::Stop, b.price(-4)};
+    const Leg limit{Price::Limit, b.price(5)};
+    const auto half = QuantityIntent::units(3);
+    const auto wait_two_bars = [&] {
+        for (int i = 0; i < 2; ++i) {
+            b.open(0);
+            b.close(0);
+        }
+    };
+    b.cover("lot", stop);
+    wait_two_bars();
+    b.machine.exit(call("exit"), {"lot"}, QuantityIntent::all(), {});
+    b.open(0);
+    b.move(-6);
+    b.close(0);
+    b.expect(__LINE__, {closing(0, 6, 1), closing(0, 6, 1), closing(0, 6, 1)});
+    require(b.machine.cover().empty() && b.machine.lots().at(0).exits.empty(),
+            "the missing stop kept a claim on the lot");
+
+    b.events.clear();
+    b.machine.exit(call("exit"), {"lot"}, half, {limit, stop});
+    const auto place = b.machine.lots().at(0).exits.at(0).work.at(1).place;
+    if (other_stop) b.machine.order(call("other"), b.opposite, 3, {Price::Stop, stop.level});
+    wait_two_bars();
+    b.machine.exit(call("exit"), {"lot"}, half, {stop});
+    const auto& kept = b.machine.lots().at(0).exits.at(0).work;
+    require(kept.size() == 1 && kept.front().place == place && kept.front().steps == 3,
+            "dropping the limit disturbed the stop");
+    b.open(0);
+    b.move(7);
+    b.move(-6);
+    std::vector<Event> expected{closing(0, 6, 1), closing(0, 6, 1), {"exit", -4, -3}};
+    if (other_stop) expected.push_back({"other", -4, -3});
+    b.expect(__LINE__, expected);
+}
+
+// Derived, not measured. Both halves are based on the original size.
+// The older exit comes back behind the one that took its units.
+void release_half(Side side) {
+    Bar b(side, {});
+    b.hold("lot", 12);
+    const auto half = QuantityIntent::fraction(1, 2);
+    const Leg limit{Price::Limit, b.price(4)};
+    b.machine.exit(call("first"), {"lot"}, half, {limit});
+    b.machine.exit(call("second"), {"lot"}, half, {limit});
+    b.machine.order(call("cut"), b.opposite, 4);
+    b.open(0);
+    const auto& exits = b.machine.lots().at(0).exits;
+    require(exits.at(1).work.at(0).steps == 2, "the second half did not shrink");
+    b.machine.exit(call("first"), {"lot"}, half, {});
+    require(exits.size() == 1 && exits.front().work.at(0).steps == 6,
+            "the second half did not regain its units");
+    b.machine.exit(call("first"), {"lot"}, half, {limit});
+    b.move(6);
+    b.expect(__LINE__, {{"cut", 0, -4}, {"second", 4, -6}, {"first", 4, -2}});
+}
+
+// Derived, not measured. An opening gets the remaining call for all
+// lots, even when the ended call for its name had the same key.
+void end_waiting_exit(Side side) {
+    Bar b(side, {});
+    b.machine.start();
+    b.machine.entry(call("lot"), side, 7, 1, {Price::Stop, b.price(2)});
+    b.cover("lot", {Price::Stop, b.price(-3)});
+    b.cover("", {Price::Limit, b.price(5)});
+    b.machine.exit(call("exit"), {"lot"}, QuantityIntent::all(), {});
+    b.open(0);
+    b.move(7);
+    b.expect(__LINE__, {{"lot", 2, 7}, {"exit", 5, -7}});
+}
+
+// Derived, not measured. A waiting call can outlive the order that
+// let it wait. End it before another order opens the lot.
+void end_after_withdrawal(Side side) {
+    Bar b(side, {});
+    b.machine.start();
+    b.machine.entry(call("lot"), side, 5, 1, {Price::Stop, b.price(3)});
+    b.cover("lot", {Price::Limit, b.price(6)});
+    b.machine.cancel("lot");
+    b.machine.exit(call("exit"), {"lot"}, QuantityIntent::all(), {});
+    b.machine.entry(call("lot"), side, 5, 1);
+    b.open(0);
+    b.move(8);
+    b.expect(__LINE__, {{"lot", 0, 5}});
+}
+
+// Derived, not measured. Where two calls gave a lot the same key,
+// only the first exit is renewed. Ending it leaves the other lots
+// and the rest of its group alone.
+void end_one_claim(Side side) {
+    Bar b(side, {});
+    b.machine.start();
+    b.machine.order(call("lot"), side, 8);
+    b.machine.order(call("next"), side, 4);
+    auto named = call("exit");
+    auto other = call("other");
+    named.group = other.group = {Group::Cancel, "pair"};
+    b.machine.exit(named, {"lot"}, QuantityIntent::all(), {{Price::Stop, b.price(-4)}});
+    b.cover("", {Price::Limit, b.price(5)});
+    b.machine.order(other, b.opposite, 2, {Price::Limit, b.price(3)});
+    b.open(0);
+    b.machine.exit(named, {"lot"}, QuantityIntent::all(), {});
+    b.move(7);
+    b.expect(__LINE__, {{"lot", 0, 8}, {"next", 0, 4}, {"other", 3, -2},
+                        {"exit", 5, -4}, {"exit", 5, -6}});
+}
+
+// Derived, not measured. An empty call with no older exit cannot
+// reserve units ahead of the first priced call.
+void no_older_exit(Side side) {
+    Bar b(side, {});
+    b.hold("lot", 5);
+    b.machine.exit(call("exit"), {"lot"}, QuantityIntent::all(), {});
+    require(b.machine.cover().empty() && b.machine.lots().at(0).exits.empty(),
+            "an empty call created an exit");
+    b.machine.exit(call("take"), {"lot"}, QuantityIntent::all(), {{Price::Limit, b.price(3)}});
+    b.move(5);
+    b.expect(__LINE__, {{"take", 3, -5}});
+}
+
+// Derived, not measured. Ending a sleeping exit neither undoes the
+// pending cut nor withdraws another order in its cancel group.
+void end_sleeping_exit(Side side) {
+    Bar b(side, {});
+    b.hold("lot", 9);
+    auto stop = call("stop");
+    auto other = call("other");
+    stop.group = other.group = {Group::Cancel, "pair"};
+    b.machine.exit(stop, {"lot"}, QuantityIntent::all(), {{Price::Stop, b.price(-3)}});
+    b.machine.order(other, b.opposite, 2, {Price::Limit, b.price(4)});
+    b.machine.order(call("cut"), b.opposite, 3);
+    require(b.machine.lots().at(0).exits.at(0).asleep, "cut did not put the stop to sleep");
+    b.machine.exit(stop, {"lot"}, QuantityIntent::all(), {});
+    require(b.direction * b.machine.projected() == 6 && b.machine.lots().at(0).exits.empty(),
+            "ending the sleeping stop lost the cut or kept the exit");
+    b.cover("lot", {Price::Stop, b.price(-5)});
+    b.open(0);
+    b.move(6);
+    b.move(-7);
+    b.expect(__LINE__, {{"cut", 0, -3}, {"other", 4, -2}, {"exit", -5, -4}});
+}
+
 // Recorded on TradingView. The quiet second extreme sets the best
 // price for the trail. Its fill has only the closing calculation.
 void trailing_exit(Side side, bool on_close) {
@@ -928,6 +1076,13 @@ int main() {
     try {
         for (auto side : {Side::Buy, Side::Sell}) {
             closing_only(side);
+            for (bool other : {false, true}) omit_exit_prices(side, other);
+            release_half(side);
+            end_waiting_exit(side);
+            end_after_withdrawal(side);
+            end_one_claim(side);
+            no_older_exit(side);
+            end_sleeping_exit(side);
             trail_past_limit(side);
             second_extreme(side);
             short_at_open(side);
