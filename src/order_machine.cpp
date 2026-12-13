@@ -275,7 +275,8 @@ std::vector<Order>::iterator Machine::replace(Order& next) {
 bool Machine::ask(Order& next, bool entry, Steps own, std::vector<Order>::iterator old) {
     next.price = on_tick(next.price, next.side, market_.tick);
     if (!money_) return true;
-    const auto answer = money_->asked({entry, next.side, own, next.steps, next.price, held()});
+    const auto answer = money_->asked({entry, next.side, own, next.steps, next.price, held(),
+                                       state_.here});
     if (answer.refused) {
         if (old != state_.orders.end() && old->price.kind != next.price.kind)
             state_.orders.erase(old);
@@ -624,7 +625,8 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
         return !order.close || order.close->includes(lot.id);
     }, [&](Lot& lot, Steps steps) {
         result.taken.push_back({lot.number, steps});
-        if (money_) booked({lot.number, -sign(order.side) * steps, price, false, order.call.ref});
+        if (money_) booked({lot.number, -sign(order.side) * steps, price, false,
+                            order.call.ref, order.steps});
         if (!lot.steps) {
             erase_if(state_.cover, [&](const Cover& c) {
                 return !c.scope.id.empty() && c.scope.id == lot.id;
@@ -650,7 +652,7 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
         result.opened = std::abs(rest);
         result.lot = order.place;
         open(result);
-        if (money_) booked({result.lot, rest, price, true, order.call.ref});
+        if (money_) booked({result.lot, rest, price, true, order.call.ref, order.steps});
     }
     return result;
 }

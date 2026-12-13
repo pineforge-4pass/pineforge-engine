@@ -210,6 +210,7 @@ struct Booked {
     double price;
     bool opened;
     std::size_t ref; // the call that filled
+    Steps whole = 0; // units of the whole fill, over all its lots
 };
 
 struct Asked {
@@ -219,6 +220,7 @@ struct Asked {
     Steps units = 0; // includes what an entry would close in the book
     Price price;     // on the tick
     Steps held = 0;  // signed sum of the open lots
+    double here = 0; // the price the script stands at
 };
 
 struct Allowed {
