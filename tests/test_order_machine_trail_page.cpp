@@ -97,14 +97,16 @@ void opening_start() {
     require(w.looks == std::vector<double>{12, 12}, "missing opening stop");
 }
 
-// Point 3. A start made at the closing print is spent there.
+// Derived from the rule; the old value had no TradingView reading.
+// RULES-v5.md:49,62-63,173 (2b, 3b-c, 21a). The closing call spends the
+// start's halt. Only the two closing looks follow the look on arrival.
 void closing_start() {
     Walk w({false, false, true});
     w.hold(10);
     w.script = [&] { w.trail(12, 3); };
     w.run.open(11);
     w.run.close(12);
-    require(w.looks == std::vector<double>{11, 12, 12, 12, 12}, "missing start after close");
+    require(w.looks == std::vector<double>{11, 12, 12, 12}, "wrong account looks at the close");
     require(!w.machine.next(13, 11), "closing start stopped twice");
 }
 
@@ -143,8 +145,9 @@ void shared_call() {
     }
 }
 
-// Point 6. An older trail on the second lot keeps its halt even if
-// the calculation changes the offset of both trails.
+// Derived from the rule; the old value had no TradingView reading.
+// RULES-v5.md:48 (2b). When the first trail fills, the second takes its
+// place, where the halt at 12 has already been spent.
 void closing_claim() {
     Walk w({false, false, true});
     w.hold(10);
@@ -157,7 +160,7 @@ void closing_claim() {
     w.run.close(11);
     require(w.fills.size() == 2 && w.fills[1].owner && w.fills[1].price == 11,
             "older stop did not trade on close");
-    require(w.machine.next(11, 13) == 12, "earlier round lost its start");
+    require(!w.machine.next(11, 13), "second trail repeated the first place's halt");
 }
 
 // Point 6. Releasing a claim during the closing calculation makes
@@ -254,7 +257,9 @@ void called_past_start() {
     require(w.exit().trail.best == 12.25, "no look after the calculation");
 }
 
-// Point 9. A trail attached at birth sees the booking and waits a round.
+// Derived from the rule; the old value had no TradingView reading.
+// RULES-v5.md:46-50,113-117 (2a-c, 12b-c). No start halted the move at
+// the low, so the new trail sees the low after its booking.
 void booked_first() {
     Walk w;
     w.machine.start();
@@ -262,13 +267,15 @@ void booked_first() {
     w.trail(9, 2);
     w.run.open(11);
     w.run.move(10.25);
-    require(w.fills.size() == 1 && w.fills[0].price == 10 && w.exit().trail.best == 10,
-            "the low replaced the booking in the same round");
+    require(w.fills.size() == 1 && w.fills[0].price == 10 && w.exit().trail.best == 10.25,
+            "expected a fill at 10 and a trail best at the low");
     w.run.move(11.375);
     require(w.exit().trail.best == 11.375, "the next print missed the new lot");
 }
 
-// Point 9. The closing look still belongs to the print that opened the lot.
+// Derived from the rule; the old value had no TradingView reading.
+// RULES-v5.md:50,62-63,113-117 (2c, 3b-c, 12b-c). The new trail sees the
+// close before the calculation. The later looks see the same price.
 void closing_booking() {
     Walk w({false, false, true});
     w.machine.start();
@@ -276,10 +283,10 @@ void closing_booking() {
     w.trail(9, 2);
     w.run.open(8);
     w.run.close(10.25);
-    require(w.fills.size() == 1 && w.fills[0].price == 10 && w.exit().trail.best == 10,
-            "the closing look replaced the booking");
+    require(w.fills.size() == 1 && w.fills[0].price == 10 && w.exit().trail.best == 10.25,
+            "expected a fill at 10 and a trail best at the close");
     w.run.open(10.25);
-    require(w.exit().trail.best == 10.25, "the next opening was not a new print");
+    require(w.exit().trail.best == 10.25, "the equal opening changed the closing best");
 }
 
 // Rule 12d. The last bit improves the booking without moving the stop.
