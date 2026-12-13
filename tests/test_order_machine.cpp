@@ -11,6 +11,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -31,7 +32,7 @@ const Example examples[] = {
 
 struct Program {
     std::string cap, when, lots, resting, calls, book, orders, trades;
-    std::string exits, cover, before = "-";
+    std::string exits, cover, before = "-", close_rule = "FIFO";
 };
 
 const Program with_exits[] = {
@@ -107,10 +108,22 @@ struct Results {
     std::string book, orders, trades, exits, cover;
 };
 
+// The table abbreviates close ids and counts lines from one. Only the
+// hash uses the full spelling; the book and the history use the short id.
+std::string ranked_id(const std::string& id) {
+    if (id == "close_all") return "Close position order";
+    const std::string prefix = "close_line";
+    if (id.compare(0, prefix.size(), prefix) != 0) return id;
+    auto line = id.substr(prefix.size());
+    if (!line.empty() && line.find_first_not_of("0123456789") == std::string::npos)
+        line = std::to_string(number<int>(line) - 1);
+    return "Close entry(s) order strategy.close_" + line;
+}
+
 // In one slot the youngest id comes first, but lots of one id keep their order.
 std::size_t lot_rank(const std::string& id, const Words& seen) {
     std::uint32_t hash = 0;
-    for (unsigned char c : id) hash = 31U * hash + c;
+    for (unsigned char c : ranked_id(id)) hash = 31U * hash + c;
     const auto slot = (hash ^ (hash >> 16)) & (seen.size() <= 12 ? 15U : 31U);
     const auto younger = std::find(seen.rbegin(), seen.rend(), id) - seen.rbegin();
     return slot * seen.size() + younger;
@@ -126,9 +139,11 @@ class Player {
     };
 
     int scale_;
+    bool any_;
     Machine machine_;
     std::vector<Call> calls_;
     std::vector<Holding> fifo_;
+    std::map<Ticket, std::string> openers_;
     Words trades_;
 
     std::string amount(Steps steps) const {
@@ -154,6 +169,13 @@ class Player {
         if (std::find(w.begin(), w.end(), "") != w.end()) invalid("call", word);
         if (word == "cancel_all") return machine_.cancel_all();
         if (w[0] == "cancel" && w.size() == 2) return machine_.cancel(w[1]);
+        if (w[0] == "cancel_close" && w.size() == 2) {
+            const auto& line = w[1];
+            if (line != "all" && (line.compare(0, 4, "line") != 0 || line.size() == 4
+                || line.find_first_not_of("0123456789", 4) != std::string::npos))
+                invalid("close line or all", word);
+            return machine_.cancel("close_" + w[1]);
+        }
 
         const auto ref = calls_.size();
         calls_.push_back({name, "mkt"});
@@ -174,8 +196,14 @@ class Player {
         if (word == "close_all" || (w[0] == "close" && w.size() == 4)) {
             const bool all = word == "close_all";
             const std::string key = all ? "close_all" : "close_" + w[3];
-            return machine_.close({key, key, 3, ref}, {all ? "" : w[1]},
-                                  all ? QuantityIntent::all() : wish(w[2]));
+            const Scope scope{all ? "" : w[1]};
+            const auto size = all ? QuantityIntent::all() : wish(w[2]);
+            if (!any_) return machine_.close({key, key, 3, ref}, scope, size);
+            // A close cannot wait for a pending opening.
+            const auto& held = machine_.lots();
+            if (std::none_of(held.begin(), held.end(),
+                             [&](const Lot& lot) { return scope.includes(lot.id); })) return;
+            return machine_.exit({key, key, 3, ref}, scope, size, {{Price::Market}});
         }
         const bool entry = w[0] == "entry";
         if (!(entry && w.size() == 5) &&
@@ -188,12 +216,25 @@ class Player {
         else machine_.order({w[1], w[1], 2, ref}, side, units, price);
     }
 
-    // The displayed trade list spends the oldest holding first, even
-    // when a fill took units from a different lot of the same side.
+    // A lot can open and close in one round. Remember its opener by
+    // ticket for ANY, even if the lot is gone when point returns.
     void point() {
         for (const auto& fill : machine_.jump(point_price)) {
             if (fill.price != point_price) invalid("point price", std::to_string(fill.price));
             const auto& name = calls_.at(fill.call.ref).name;
+            Steps accounted = fill.opened;
+            for (const auto& cut : fill.taken) {
+                accounted += cut.steps;
+                if (any_)
+                    trades_.push_back(openers_.at(cut.lot) + ">" + name + ":" + amount(cut.steps));
+            }
+            if (accounted != fill.steps) invalid("cuts and opening to balance", name);
+            if (any_) {
+                if (fill.opened) openers_.emplace(fill.lot, name);
+                continue;
+            }
+
+            // FIFO displays the oldest holding even if a different lot was cut.
             Steps left = fill.steps;
             for (auto& lot : fifo_) {
                 if (!left) break;
@@ -203,18 +244,17 @@ class Player {
                 left -= used;
                 trades_.push_back(lot.name + ">" + name + ":" + amount(used));
             }
-            Steps accounted = fill.opened;
-            for (const auto& cut : fill.taken) accounted += cut.steps;
-            if (accounted != fill.steps || left != fill.opened)
-                invalid("cuts and opening to balance", name);
+            if (left != fill.opened) invalid("cuts and opening to balance", name);
             if (left) fifo_.push_back({name, fill.side == Side::Buy ? left : -left});
         }
     }
 
     std::string book() const {
         Words result;
-        for (const auto& lot : machine_.book())
-            result.push_back(lot.id + (lot.steps > 0 ? "+" : "") + amount(lot.steps));
+        for (const auto& lot : machine_.book()) {
+            const std::string id = lot.id.empty() ? "None" : lot.id;
+            result.push_back(id + (lot.steps > 0 ? "+" : "") + amount(lot.steps));
+        }
         return result.empty() ? "0" : join(result, "/");
     }
 
@@ -260,8 +300,9 @@ class Player {
     }
 
 public:
-    Player(int scale, const std::string& before)
-        : scale_(scale), machine_({1.0 / scale, 0.001}, lot_rank) {
+    Player(int scale, const std::string& before, const std::string& close_rule)
+        : scale_(scale), any_(close_rule == "ANY"), machine_({1.0 / scale, 0.001}, lot_rank) {
+        if (!any_ && close_rule != "FIFO") invalid("close rule FIFO or ANY", close_rule);
         // These lots lived and closed before the displayed trade list began.
         if (before == "-") return;
         for (const auto& id : split(before, ',')) {
@@ -275,7 +316,7 @@ public:
 
     Results play(const Program& p) {
         const int cap = number<int>(p.cap);
-        const bool five = p.when == "open, five bars";
+        const bool five = p.when == "open, five bars" || p.when == "close, five bars";
         const bool level = p.when == "level" || p.when.compare(0, 6, "level ") == 0;
         if (!five && !level && p.when != "open" && p.when != "close" &&
             p.when != "a later bar" && p.when != "a later bar, every bar")
@@ -291,7 +332,7 @@ public:
             machine_.start();
             machine_.order({id, id, 2, ref}, lot[sign] == '+' ? Side::Buy : Side::Sell, units);
             point();
-            if (fifo_.size() != ref + 1 || !trades_.empty()) invalid("opening holding", lot);
+            if (machine_.lots().size() != ref + 1 || !trades_.empty()) invalid("opening holding", lot);
         }
         if (!five) calculate(p.resting, "R", cap, -1);
         auto rounds = split(p.calls, '|');
@@ -312,8 +353,13 @@ public:
             point();
         }
         result.book = join(books, " | ");
-        for (const auto& lot : fifo_)
-            if (lot.left) trades_.push_back(lot.name + ">Z:" + amount(std::abs(lot.left)));
+        if (any_) {
+            for (const auto& lot : machine_.lots())
+                trades_.push_back(calls_.at(lot.ref).name + ">Z:" + amount(std::abs(lot.steps)));
+        } else {
+            for (const auto& lot : fifo_)
+                if (lot.left) trades_.push_back(lot.name + ">Z:" + amount(std::abs(lot.left)));
+        }
         std::sort(trades_.begin(), trades_.end());
         result.trades = join(trades_);
         return result;
@@ -1804,7 +1850,7 @@ struct Counts {
     void compare(const Program& p, int scale, const std::string& label, bool unresolved) {
         Results result;
         try {
-            result = Player(scale, p.before).play(p);
+            result = Player(scale, p.before, p.close_rule).play(p);
         } catch (const std::exception& error) {
             return unreadable(label, error.what());
         }
@@ -1848,13 +1894,16 @@ bool table(const std::string& path) {
         "set\ttest\tn\tcap\tfills at\topen lots\tresting since an earlier bar\tcalls\t"
         "book after each call\torders at the end\ttrades";
     const auto extended = header + "\texits at the end\tcover at the end\tids before\tbars";
-    if (!read_line(input, line) || (line != header && line != extended)) {
+    const std::string rule = "\tclose rule";
+    read_line(input, line);
+    const bool has_rule = line == header + rule || line == extended + rule;
+    if (!has_rule && line != header && line != extended) {
         std::cout << "NOT COMPARED " << path << ": expected header '" << header << "' or '"
-                  << extended << "', got '" << line << "'\n";
+                  << extended << "' with optional 'close rule', got '" << line << "'\n";
         return false;
     }
-    const bool exits = line == extended;
-    const std::size_t columns = exits ? 15 : 11;
+    const bool exits = line == extended || line == extended + rule;
+    const std::size_t columns = (exits ? 15 : 11) + has_rule;
     Counts counts;
     while (read_line(input, line)) {
         const auto row = split(line, '\t');
@@ -1866,7 +1915,8 @@ bool table(const std::string& path) {
             continue;
         }
         counts.compare({row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10],
-                        exits ? row[11] : "", exits ? row[12] : "", exits ? row[13] : "-"},
+                        exits ? row[11] : "", exits ? row[12] : "", exits ? row[13] : "-",
+                        has_rule ? row.back() : "FIFO"},
                        100, row[0] + " n=" + row[2], row[1] == "open");
     }
     if (input.bad() || !input.eof() || !counts.programs) {
