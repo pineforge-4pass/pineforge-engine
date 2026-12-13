@@ -738,6 +738,15 @@ void stop_limit(Side side) {
     m.order({"B", "B", 2, 1}, side, 1, {Price::StopLimit, stop, 100 + direction * 7});
     m.order({"L", "L", 2, 2}, side, 1, {Price::Limit, 100 + direction * 6});
     expect_fills(m.point(stop), {{"L", side, 1, stop}, {"B", side, 1, stop}});
+
+    // It goes to the back of the queue when its stop is reached: a limit
+    // called after it at the same level trades first.
+    auto queue = empty_machine();
+    queue.start();
+    queue.order({"A", "A", 2, 0}, side, 1, {Price::StopLimit, stop, limit});
+    queue.order({"L", "L", 2, 1}, side, 1, {Price::Limit, limit});
+    expect_fills(queue.point(stop), {});
+    expect_fills(queue.point(limit), {{"L", side, 1, limit}, {"A", side, 1, limit}});
 }
 
 // Recorded on TradingView: a repeat keeps the armed order by both ticks and size.

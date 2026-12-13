@@ -152,7 +152,10 @@ struct Order {
     std::optional<Scope> close;
     Ticket place = 0;
     bool current = false; // called in the running calculation
-    bool armed = false;   // StopLimit: the stop has been reached
+    // StopLimit: the stop has been reached. Recorded: the limit works on
+    // after the price has left the stop again, on later bars too, so the
+    // price alone can't tell it.
+    bool armed = false;
     bool margin = false;  // a waiting call takes its side at its turn
 
     Price working_price() const {

@@ -693,10 +693,13 @@ std::vector<Fill> Machine::rounds(Round round, From from, std::optional<double> 
             batch.push_back(std::move(*reached));
         }
     };
-    // Reaching the stop gives the limit its first turn at this same point.
+    // Reaching the stop makes it a limit order behind all others. It can
+    // trade at this same point.
     for (auto& o : state_.orders) {
-        if (o.price.kind == Price::StopLimit && !o.armed && ready(o))
-            o.armed = reached_at_point(o.price, o.side);
+        if (o.price.kind != Price::StopLimit || o.armed || !ready(o)
+            || !reached_at_point(o.price, o.side)) continue;
+        o.armed = true;
+        o.place = ++state_.tail;
     }
     // No new plain order can be submitted during a point. Move the
     // reached markets and stops out of the working queue just once.
