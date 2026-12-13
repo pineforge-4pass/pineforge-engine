@@ -10,6 +10,11 @@
 
 namespace pine::orders {
 
+// Clamp before scaling: even a very large negative count means no distance.
+inline double trail_offset_ticks(double offset) {
+    return offset < 0 ? 0 : std::floor(offset);
+}
+
 inline void exit(om::Machine& machine, const Settings& settings, const ExitCall& call) {
     om::Call event;
     event.key = call.id;
@@ -32,7 +37,7 @@ inline void exit(om::Machine& machine, const Settings& settings, const ExitCall&
         legs.push_back({om::Price::Stop, call.loss * tick, true, 0, call.stop_text});
 
     // The machine compares both raw starts to decide whether a trail continues.
-    const double offset = std::isnan(call.trail_offset) ? 0 : std::floor(call.trail_offset) * tick;
+    const double offset = std::isnan(call.trail_offset) ? 0 : trail_offset_ticks(call.trail_offset) * tick;
     if (!std::isnan(call.trail_points))
         legs.push_back({om::Price::Trail, call.trail_points * tick, true, offset, call.trail_text});
     if (!std::isnan(call.trail_price))

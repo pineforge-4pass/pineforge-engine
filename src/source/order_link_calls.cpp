@@ -106,7 +106,7 @@ void check_distances(const OrderLink::Exit& call, const pine::orders::Settings& 
     }
     admit_strategy_order_levels(settings, {}, {}, call.trail_points);
     if (!std::isnan(call.trail_points) || !std::isnan(call.trail_price))
-        admit_scaled(std::floor(call.trail_offset), RelativePrice{}, distance);
+        admit_scaled(pine::orders::trail_offset_ticks(call.trail_offset), RelativePrice{}, distance);
 }
 
 } // namespace

@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <pineforge/source/order_link.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <algorithm>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+
+namespace {
+using namespace pineforge;
+using source::OrderLink;
+
+constexpr double none = std::numeric_limits<double>::quiet_NaN();
+// The rule is recorded on TradingView; the prices here are our own.
+constexpr double price = 84;
+int failures = 0;
+
+struct Strategy final : source::PineStrategyHost {
+    Strategy() {
+        syminfo_.tickerid = "XEX:ABC1!";
+        syminfo_.mintick = syminfo_mintick_ = 2;
+        syminfo_.qty_step = qty_step_ = 1;
+        initial_capital_ = config_.initial_capital = 10'000;
+        commission_value_ = config_.commission_value = 0;
+        slippage_ = config_.slippage = 0;
+        reset_run_state();
+        link_.begin();
+    }
+
+    void on_source_bar(const Bar&) override {
+        throw std::logic_error("unexpected second script callback");
+    }
+
+    void play(int index, double open, double end, const OrderLink::Calculate& script) {
+        const OrderLink::ChartBar bar{open, std::max(open, end), std::min(open, end), end,
+                                     86'400'000LL + index * 60'000LL, index, 0};
+        current_bar_.timestamp = bar.time_ms;
+        link_.bar(bar, script);
+    }
+
+    void run_exit(int d, const OrderLink::Exit& call, double open, double end) {
+        const double entry = price - d * 8;
+        play(0, entry, entry, [&](const auto&, bool) {
+            strategy_entry("lot", d > 0, none, none, 1);
+        });
+        play(1, entry, price, [&](const auto&, bool) { link_.exit(call); });
+        play(2, open, end, [](const auto&, bool) {});
+        link_.end();
+    }
+};
+
+OrderLink::Exit whole_exit() {
+    OrderLink::Exit call{};
+    call.id = "out";
+    call.from_entry = "lot";
+    call.percent = 100;
+    call.qty = call.limit = call.stop = call.profit = call.loss = none;
+    call.trail_points = call.trail_price = call.trail_offset = none;
+    call.comment_trailing = "trail";
+    return call;
+}
+
+void expect_fill(const char* name, int d, const OrderLink::Exit& call, double open,
+                 double end, double expected, const char* leg) {
+    Strategy s;
+    s.run_exit(d, call, open, end);
+    if (s.closed_trade_count() != 1) {
+        ++failures;
+        std::cerr << name << " side " << d << ": expected one close, got "
+                  << s.closed_trade_count() << '\n';
+        return;
+    }
+    const auto trade = s.closed_trade(0);
+    if (trade.exit_bar_index != 2 || trade.exit_price != expected || trade.exit_comment != leg) {
+        ++failures;
+        std::cerr << name << " side " << d << ": expected " << leg << " at " << expected
+                  << " on bar 2, got " << trade.exit_comment << " at " << trade.exit_price
+                  << " on bar " << trade.exit_bar_index << '\n';
+    }
+}
+
+void negative_offset(int d) {
+    auto crossing = whole_exit();
+    crossing.trail_price = price + d * 6;
+    crossing.trail_offset = -0.25;
+    expect_fill("cross start", d, crossing, price, price + d * 10, crossing.trail_price, "trail");
+
+    auto past = whole_exit();
+    past.trail_points = 2;
+    past.trail_offset = std::numeric_limits<double>::lowest();
+    const double open = price - d * 2;
+    expect_fill("past start", d, past, open, open, open, "trail");
+}
+} // namespace
+
+int main() {
+    negative_offset(1);
+    negative_offset(-1);
+    return failures ? 1 : 0;
+}
