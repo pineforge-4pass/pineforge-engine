@@ -12,7 +12,7 @@
 #define coof_cursor_is_bar_close_ l4d_coof_cursor_is_bar_close()
 
 // Literal native C-ABI contract: copying a resting-order POD never allocates.
-// There is no strategy run, feed, reference output, or grading in this test.
+// Place both orders at the last close so they are still waiting for a price.
 #include <pineforge/pineforge.h>
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -39,15 +39,16 @@ public:
         slippage_ = 0;
         pyramiding_ = 2;
         qty_step_ = 1;
-        current_bar_ = {100, 100, 100, 100, 1, 0};
         default_qty_type_ = pineforge::QtyType::PERCENT_OF_EQUITY;
-        default_qty_value_ = 100;
+        default_qty_value_ = 75;
+    }
+
+    void on_source_bar(const pineforge::Bar&) override {
         const double missing = std::numeric_limits<double>::quiet_NaN();
         const std::string id(128, 'I'), oca(128, 'O'), comment(128, 'C');
-        strategy_entry(id, true, missing, missing, missing, comment, oca, 0);
-        strategy_entry("priced", false, missing, 150, 1);
+        strategy_entry(id, true, missing, missing, missing, comment, oca, 1);
+        strategy_entry("priced", false, missing, 64, 1);
     }
-    void on_source_bar(const pineforge::Bar&) override {}
 };
 
 int failures = 0;
@@ -85,17 +86,21 @@ void verify_copy(LiteralBook& book, int index, std::size_t bytes) {
 
 int main() {
     LiteralBook book;
-    require(book.pending_order_count() == 2, "both literal orders are admitted");
+    const pineforge::Bar bar{80, 82, 74, 80, 1, 0};
+    book.run(&bar, 1);
+    if (!book.last_error().empty() || book.pending_order_count() != 2) {
+        std::fprintf(stderr, "NOT COMPARED: expected two orders and no error, got %d and '%s'\n",
+                     book.pending_order_count(), book.last_error().c_str());
+        return 1;
+    }
     pf_pending_order_v1_t snapshot{};
     require(strategy_pending_order_get(&book, 0, &snapshot, sizeof(snapshot)) == 0,
             "long-string snapshot succeeds");
-    require(snapshot.market_admission_observation_present == 1,
-            "real command observation is present");
-    require(snapshot.market_admission_observation_original_sizing_present == 1,
-            "real original default sizing is present");
-    require(snapshot.market_admission_observation_id_truncated == 1 &&
-            snapshot.market_admission_observation_oca_name_truncated == 1,
-            "long canonical strings exercise allocation-free views");
+    require(snapshot.is_long && snapshot.qty == 9, "the share buys nine whole units");
+    require(snapshot.id_truncated && snapshot.oca_name_truncated && snapshot.comment_truncated,
+            "the public strings exceed the mirror fields");
+    require(snapshot.id[0] == 'I' && snapshot.oca_name[0] == 'O' && snapshot.comment[0] == 'C',
+            "the mirror retains each prefix");
     for (int i = 0; i < book.pending_order_count(); ++i) {
         verify_copy(book, i, sizeof(pf_pending_order_v1_t));
         verify_copy(book, i, 1272); // complete shipped cc0 public prefix

@@ -399,9 +399,9 @@
     },
     "test_margin_call": {
       "baseAssertions": 416,
-      "reason": "owner-seeded margin scenarios are rewritten to public trade and liquidation rows; the switched-off run's liquidation-price row follows lane H-THIN (X15 a), where the value is the kernel's native_liquidation_price() and a run that declares no margin model has none",
+      "reason": "The public trades show four times the deficit in whole steps. A run with margin disabled has no liquidation price. The live print still has its own timing check.",
       "twin": "test_margin_call_l4a.cpp",
-      "twinAssertionSha256": "dd31d9f9ea93f7eb5bbddcb0af9e53f1b6880718cd4ac6fef4dd3e60c614cf88",
+      "twinAssertionSha256": "82f648e19ad61d34ca7b5a7b83d35c8bfd49d6b24334ea3f9a8659b76d85a8b0",
       "twinAssertions": 56
     },
     "test_margin_call_1x_long_entry_fill": {

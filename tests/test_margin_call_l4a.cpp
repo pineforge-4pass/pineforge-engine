@@ -117,9 +117,9 @@ int margin_rows(const MarginHost& host) {
 }
 
 void test_short_adverse_path() {
-    // The unchanged principal tape: a 100%-equity short fills at 100, then
-    // the next source bar reaches high 105.  The source policy must issue the
-    // 4x deficit slice at that adverse extreme through execute_current.
+    // A short fills at 100. At the high the account lacks 100.
+    // The rule is recorded on TradingView.
+    // Cut the deficit to whole steps before multiplying by four.
     const std::vector<Bar> tape = {
         bar(1000, 100.0, 100.0, 99.0, 100.0),
         bar(2000, 100.0, 105.0, 99.5, 104.0),
@@ -131,12 +131,17 @@ void test_short_adverse_path() {
 
     CHECK(host.last_error().empty());
     CHECK(host.trade_count() >= 1);
+    if (host.trade_count() < 1) {
+        std::fprintf(stderr, "NOT COMPARED short: expected at least one trade, got %d\n",
+                     host.trade_count());
+        return;
+    }
     CHECK(margin_rows(host) >= 1);
     CHECK(host.row(0).exit_id == "__margin_call__");
     CHECK(host.row(0).exit_comment == "Margin call");
     CHECK(near(host.row(0).entry_price, 100.0));
     CHECK(near(host.row(0).exit_price, 105.0));
-    CHECK(near(host.trade_size(0), 3.80952381, 1e-4));
+    CHECK(host.trade_size(0) == 4 * 9523 * 0.0001);
     CHECK(host.row(0).entry_time == 1000);
     CHECK(host.row(0).exit_time == 2000);
     CHECK(host.position() < 0.0);
@@ -194,6 +199,11 @@ void test_grid_floor_before_four_x() {
 
     CHECK(host.last_error().empty());
     CHECK(host.trade_count() >= 2);
+    if (host.trade_count() < 2) {
+        std::fprintf(stderr, "NOT COMPARED grid: expected at least two trades, got %d\n",
+                     host.trade_count());
+        return;
+    }
     CHECK(host.row(0).exit_comment == "Margin call");
     CHECK(near(host.trade_size(0), 2.0));
     CHECK(near(host.row(0).exit_price, 105.0));
@@ -213,20 +223,24 @@ void test_leveraged_long_adverse_low() {
 
     CHECK(host.last_error().empty());
     CHECK(host.trade_count() == 1);
+    if (host.trade_count() != 1) {
+        std::fprintf(stderr, "NOT COMPARED long: expected one trade, got %d\n", host.trade_count());
+        return;
+    }
     CHECK(host.row(0).exit_id == "__margin_call__");
     CHECK(host.row(0).exit_comment == "Margin call");
     CHECK(near(host.row(0).entry_price, 100.0));
     CHECK(near(host.row(0).exit_price, 95.0));
-    CHECK(near(host.trade_size(0), 4.2105263157894735, 1e-6));
-    CHECK(near(host.position(), 15.789473684210526, 1e-6));
+    // The rule is recorded on TradingView.
+    // 50 / 47.5 covers 10526 steps before the fourfold cut.
+    CHECK(host.trade_size(0) == 4 * 10526 * 0.0001);
+    CHECK(host.position() == (200000 - 4 * 10526) * 0.0001);
     CHECK(host.liquidation_price() < 100.0);
 }
 
 void test_stream_tick_margin_checkpoint() {
-    // A28(3): the native tick callback precedes matching.  After a public
-    // source-command short has filled from the warmup tape, the adverse print
-    // itself must be sufficient to produce the margin slice; no synthetic
-    // source bar or retired pending-loop drive is used.
+    // Read the account immediately after the adverse print. The timing of
+    // this live read is a separate expectation from the historical rule.
     const Bar warmup[] = {
         bar(0, 100.0, 100.0, 100.0, 100.0),
         bar(60000, 100.0, 100.0, 100.0, 100.0),
@@ -237,10 +251,15 @@ void test_stream_tick_margin_checkpoint() {
     const TradeTick adverse{120000, 1, 105.0, 1.0};
     CHECK(host.stream_push_tick(adverse));
     CHECK(host.trade_count() == 1);
-    CHECK(host.row(0).exit_id == "__margin_call__");
-    CHECK(host.row(0).exit_comment == "Margin call");
-    CHECK(near(host.row(0).exit_price, 105.0));
-    CHECK(near(host.trade_size(0), 3.80952381, 1e-4));
+    if (host.trade_count() == 1) {
+        CHECK(host.row(0).exit_id == "__margin_call__");
+        CHECK(host.row(0).exit_comment == "Margin call");
+        CHECK(near(host.row(0).exit_price, 105.0));
+        CHECK(near(host.trade_size(0), 3.80952381, 1e-4));
+    } else {
+        std::fprintf(stderr, "NOT COMPARED adverse print: expected one trade, got %d\n",
+                     host.trade_count());
+    }
     CHECK(host.position() < 0.0);
     CHECK(host.stream_end(false));
 }

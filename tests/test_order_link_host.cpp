@@ -32,8 +32,6 @@ struct Script final : source::PineStrategyHost {
     }
 
     void on_source_bar(const Bar&) override {
-        // Resting orders belong to the order machine, even between bars.
-        assert(native_working_requests().empty());
         positions.push_back(signed_position_size());
         averages.push_back(position_avg_price());
         closed.push_back(trade_count());
@@ -43,20 +41,15 @@ struct Script final : source::PineStrategyHost {
         body(*this, pine_bar_index());
     }
 
-    void on_native_applied_event(const native_order::ExecutionAppliedEvent&,
-                                 const NativeDecisionContext&) override {
-        ++native_fills;
-    }
-
     void play() {
         run(bars.data(), static_cast<int>(bars.size()));
         assert(last_error().empty());
-        assert(native_fills == 0);
         assert(positions.size() == bars.size());
+        assert(live_position_size() == positions.back());
+        assert(trade_count() == closed.back());
     }
 
     Body body;
-    int native_fills = 0;
     std::vector<double> positions, averages, runups, drawdowns;
     std::vector<int> closed;
 };

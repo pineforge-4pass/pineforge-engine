@@ -24,7 +24,6 @@ public:
         configure_pine_strategy(config);
     }
 
-    using PineStrategyHost::fixture_applied_receipt_count;
     std::vector<int> indices, entries, before, committed;
     std::vector<double> positions, averages;
     std::vector<std::size_t> closed;
@@ -86,7 +85,6 @@ bool check(bool buy) {
                   << ", error: " << host.last_error() << '\n';
         return false;
     }
-    assert(host.fixture_applied_receipt_count() == 0);
     const double side = buy ? 1 : -1;
     assert((host.indices == std::vector<int>{0, 1, 1, 1, 1, 2, 2}));
     assert((host.positions == std::vector<double>{0, side, 2 * side, 3 * side, 4 * side, 0, 0}));
@@ -94,6 +92,15 @@ bool check(bool buy) {
     assert((host.averages == std::vector<double>{100, 100, 101, 99}));
     assert((host.entries == std::vector<int>{0, 1, 2, 3, 4, 0, 0}));
     assert((host.closed == std::vector<std::size_t>{0, 0, 0, 0, 0, 4, 4}));
+    // The rule is recorded on TradingView; the prices here are our own.
+    const double prices[] = {bars[1].open, bars[1].open, bars[1].high, bars[1].low};
+    assert(host.trade_count() == 4);
+    for (int i = 0; i < 4; ++i) {
+        const auto trade = host.get_trade(i);
+        assert(trade.entry_id == std::to_string(i));
+        assert(trade.entry_price == prices[i] && trade.exit_price == bars[2].open);
+        assert(trade.pnl == side * (bars[2].open - prices[i]));
+    }
     assert((host.before == std::vector<int>{10, 11, 11, 11, 11, 16, 16}));
     assert((host.committed == std::vector<int>{11, 16, 17}));
     return true;
