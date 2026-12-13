@@ -90,12 +90,10 @@ inline double own_units(const Settings& settings, const Moment& moment, om::Side
 
     using pineforge::order_action::money_round;
     double unit = size_price(settings, moment, side, price) * settings.point_value * moment.rate;
-    double money;
-    if (settings.size_kind == SizeKind::Cash) {
-        money = money_round(settings.size);
-    } else {
+    double money = settings.size;
+    if (settings.size_kind == SizeKind::PercentOfEquity) {
         const double share = settings.margins_off ? std::min(100.0, settings.size) : settings.size;
-        money = money_round(share / 100 * moment.equity);
+        money = moment.equity * share / 100;
         switch (settings.fee_kind) {
         case FeeKind::Percent:
             // TradingView adds a percent fee to the price and rounds the sum; without a fee the price stays ticks x tick.
@@ -105,6 +103,7 @@ inline double own_units(const Settings& settings, const Moment& moment, om::Side
         case FeeKind::PerOrder: money -= settings.fee; break;
         }
     }
+    money = money_round(money);
     return money > 0 ? detail::whole_step_units(money / unit, settings.step) : 0;
 }
 

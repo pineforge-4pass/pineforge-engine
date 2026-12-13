@@ -24,7 +24,7 @@ double highest(double free, double rate, Steps steps, const Market& market) {
 }
 
 double result(double entry, double price, double units, const Terms& terms, double rate) {
-    return (price - entry) * units * terms.point_value * rate;
+    return (price - entry) * units * terms.point_value * rate; // Derived, not measured: the grouping of the tick count, the tick and the point value has no TradingView reading.
 }
 
 // The fee is that of the whole fill. Each trade bears its share of it.
@@ -38,12 +38,17 @@ double commission(const Terms& terms, const Market& market, double rate, double 
 }
 
 // The opening fee of a cut has left the lot but is still paid.
-Due assess(const Account& account, const Market& market, const Terms& terms, double fx,
-           double price, Steps waiting, double paid) {
+Due assess(const std::vector<Account::Lot>& lots, const Market& market, const Terms& terms,
+           double fx, double price, Steps waiting, double closed, double paid) {
     Steps position = 0;
-    for (const auto& lot : account.state().lots) position += lot.steps;
+    double entries = 0, fees = 0;
+    for (const auto& lot : lots) {
+        position += lot.steps;
+        entries += std::abs(lot.steps) * market.step * lot.price;
+        fees += lot.fee;
+    }
     const Steps held = std::abs(position);
-    const double rate = margin(terms, fx, position);
+    const double rate = margin(terms, fx, position); // Derived, not measured: other margin rates.
     // Even the cut of the last lot can leave a call waiting. A lot's
     // exit carries no ceiling; only a single FIFO order gets one.
     const auto ceiling = [&](double equity) -> std::optional<double> {
@@ -52,23 +57,32 @@ Due assess(const Account& account, const Market& market, const Terms& terms, dou
     };
     if (!held || !rate) return {waiting, ceiling(0)};
 
-    const double equity = account.equity(price) - paid;
-    const double need = money_round(held * market.step * price * rate);
-    const double missing = money_round(need - equity);
-    if (missing > 0) {
-        const double steps = std::floor(missing / (price * rate) / market.step);
+    // The booked prices and the mark are tick products. Average in fill
+    // order before taking the move: adding lot profits can break a tie.
+    const double units = held * market.step;
+    const double average = entries / units;
+    const double open = result(average, price, position * market.step, terms, fx); // Derived, not measured: other point values and currency rates.
+    const double equity = closed + (open - fees) - paid;
+    // At a cent per tick the requirement divides the total tick count
+    // by 100, even though the mark above multiplies by 0.01.
+    const double ticks = std::floor(price / market.tick + 0.5);
+    const double ticks_per_point = 1 / market.tick; // Derived, not measured: other tick sizes.
+    const double need = money_round(units * ticks / ticks_per_point * rate); // Derived, not measured: the grouping of the tick count, the tick and the point value has no TradingView reading.
+    if (equity < need) {
+        const double missing = money_round(need - equity);
+        const double steps = std::floor(missing / (price * rate) / market.step); // Derived, not measured: the grouping of the tick count, the tick and the point value has no TradingView reading.
         const double cut = steps ? 4 * steps : std::round(1 / market.step);
         waiting = cut >= held ? held : static_cast<Steps>(cut);
+        return {waiting, ceiling(equity), true};
     }
-    return {waiting, ceiling(equity), missing > 0};
+    return {waiting, ceiling(equity)};
 }
 
 } // namespace
 
 double Account::equity(double price) const {
     price = mark(price, market_);
-    // First the booked money, then the open lots: the last bit decides
-    // whether a margin call is due.
+    // At the call each lot contributes its own result and paid fee.
     double open = 0;
     for (const auto& lot : state_.lots)
         open += result(lot.price, price, lot.steps * market_.step, terms_, rate_) - lot.fee;
@@ -156,7 +170,7 @@ Due Account::booked(const Booked& lot, Steps waiting) {
     auto& lots = state_.lots;
     if (lot.opened) {
         lots.push_back({lot.lot, lot.steps, price, 0});
-        const Due due = assess(*this, market_, terms_, rate_, price, waiting, 0);
+        const Due due = assess(lots, market_, terms_, rate_, price, waiting, closed_equity(), 0);
         lots.back().fee = share(std::abs(lot.steps));
         return due;
     }
@@ -165,7 +179,8 @@ Due Account::booked(const Booked& lot, Steps waiting) {
     const auto close = [&](auto held, Steps units) {
         const Steps steps = lot.steps > 0 ? units : -units;
         const double paid = held->fee * (static_cast<double>(steps) / held->steps);
-        const double profit = result(held->price, price, steps * market_.step, terms_, rate_);
+        const double profit = steps * market_.step * terms_.point_value
+            * (price - held->price) * rate_;
         const double exit_fee = share(units);
         const double net = profit - paid - exit_fee;
         const double size = units * market_.step;
@@ -180,7 +195,7 @@ Due Account::booked(const Booked& lot, Steps waiting) {
         if (!held->steps) lots.erase(held);
 
         // Each look sees earlier trades, but not this trade's own result or closing fee.
-        auto next = assess(*this, market_, terms_, rate_, price, due.steps, paid);
+        auto next = assess(lots, market_, terms_, rate_, price, due.steps, closed_equity(), paid);
         next.sent |= due.sent;
         due = next;
         if (net > 0) state_.gain += net;
@@ -207,7 +222,7 @@ Due Account::look(double price, Steps waiting) {
     price = mark(price, market_);
     count(price);
     if (state_.lots.empty()) return {};
-    return assess(*this, market_, terms_, rate_, price, waiting, 0);
+    return assess(state_.lots, market_, terms_, rate_, price, waiting, closed_equity(), 0);
 }
 
 } // namespace pineforge::order_machine
