@@ -6,11 +6,11 @@
     "test_oracle_deferred_any_witnesses.cpp": "c7fc11a952d45971eb42a602bf5a37328b6527aabb1c1948e197383ff7727ab3",
     "test_oracle_deferred_birth.cpp": "1532354df0ffafacb892072d2721f29fb185bce3a53f52ed975f6e0cd5173774",
     "test_oracle_frozen_size.cpp": "4e14cdfbb210d868aca72ac5d2405f820755a98e10c17b3f1251756149031d87",
-    "test_oracle_fx.cpp": "8a26d767fb86c00ac365d861882bcac85ff2e5178142b360e17fce678a2213e1",
+    "test_oracle_fx.cpp": "ffa4b7d217a9a7da4c3ee0a5f098aea749077f79aa0f918baeb21c542521f225",
     "test_oracle_magnifier_barstate.cpp": "fbcee8e3395d361745ca5585900af7fdc45f30257b29ba43b7f90e4858af1f61",
     "test_oracle_magnifier_distribution.cpp": "3ee60f78f8f15085e1cfb19e483f63cc43bafa047db9a55d49aaa6660c88af8e",
     "test_oracle_more_than_64_fills.cpp": "ff19519d679b794423ac32a0da4f4d93537bc6b183f397f626025ba98c12e24c",
-    "test_oracle_pooc_freeze.cpp": "431d6fa8b7496ad798044958fe14caf8e7719600bcb982a38f8b301360135e24",
+    "test_oracle_pooc_freeze.cpp": "65f4fb11be801715fc6b45ee340cf69611dac100f0252029a3ab54ab82a9f685",
     "test_oracle_pooc_immediate.cpp": "abdf7d6f6693653d29bb36c92cb69bb6acb78a10c4e8754d85bce90a166932a8",
     "test_oracle_relative_exit.cpp": "67c28772bfd2b422bef440689b26b08df08a39d1d9a54bfd45f5331f8cbef3a6",
     "test_oracle_reversal_close_only.cpp": "2a051039a81b6a382f5a326518b85d82c2c02fb4e34e59ac0303892a57785dc5",
@@ -22,11 +22,11 @@
     "test_oracle_stop_snapshot.cpp": "d3a14a771538873144c8f03a9d8cf391256e9967ad31a03e29e1ed46359daf1d"
   },
   "schema": "pineforge-r4-d-oracle-tree/v2",
-  "treeSha256": "839cdba6d8eeb8f249788e6ac0dbcc662946ef5297a9de878867f3d8d3c7347e",
+  "treeSha256": "a32e88c4e3fd9f70fb95d7bbbe2c8da8b21f462351d17fc49618674b52ab8976",
   "privateFixtureAbsent": [
     "test_oracle_day_key.cpp",
     "test_oracle_reversal_same_bar_tx.cpp",
     "test_oracle_stop_snapshot.cpp"
   ],
-  "treeSha256WithoutPrivate": "ed55821a116ea7fc2b3eda4a47fde244f3b8c56796d31c5a428c78095f43f594"
+  "treeSha256WithoutPrivate": "2fabde842feb7b6fa49cf67b2d42c9fe7108c0f7e19700983762d9c5b2eb10a7"
 }
