@@ -244,17 +244,10 @@ struct Trade {
     std::string entry_comment;
     std::string exit_comment;
     std::string exit_id;
-    // True when this trade's exit fill came from a REAL strategy.exit
-    // bracket leg (stop/limit/trail/profit/loss), as opposed to a
-    // strategy.close/close_all market close, a reversal-driven close, a
-    // margin-call slice, or an intraday-cap close. The kernel never sets it:
-    // its one writer is the Pine adapter, which labels the rows an exit-leg
-    // fill closed (source::PineStrategyHost::adapter_label_bracket_trades). A
-    // bare host's bracket leg reads BRACKET through close_cause below instead,
-    // which the kernel records when the leg's owner armed it.
-    // ABI v4 task 9: closed_trade_close_cause() reads this to distinguish
-    // BRACKET (2) from SCRIPT (1), after the row's recorded close_cause, which
-    // a margin-call or intraday-cap row carries instead.
+    // The order link marks each trade closed by a bracket leg as it settles
+    // the fill. For a native bracket the fill carries its own close_cause.
+    // closed_trade_close_cause() uses this mark only when the row has no
+    // recorded cause and is not a range-end mark.
     bool exit_from_bracket = false;
     double max_runup = 0.0;
     double max_drawdown = 0.0;

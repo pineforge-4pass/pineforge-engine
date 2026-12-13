@@ -30,12 +30,9 @@ void value_contract() {
     const auto close = BirthCursor::point(BirthCursorDomain::HistoricalPath, 3, 4);
     const auto segment = BirthCursor::segment(BirthCursorDomain::HistoricalPath, 1, 4);
     const auto first = OrderBirth::fill_evaluation(2, 120000, open, 100, 7, 7, 1);
-    const auto later = OrderBirth::fill_evaluation(2, 120000, open, 100, 8, 8, 2);
     const auto terminal = OrderBirth::fill_evaluation(2, 120000, close, 100, 9, 9, 3);
     CHECK(first.from_fill());
     CHECK(!first.at_terminal_fill());
-    CHECK(compat::pine::first_open_fill_evaluation(first));
-    CHECK(!compat::pine::first_open_fill_evaluation(later));
     CHECK(terminal.at_terminal_fill());
     CHECK(!terminal.cursor().first_point());
     CHECK(terminal.cursor().following_segment() == -1);
@@ -197,25 +194,12 @@ void fill_and_chart_births() {
     CHECK(chart && chart->birth.first_fill() == 0);
 }
 
-// Ported from the retired test_order_birth_provenance.cpp (the reach half of
-// LaterOpenPolicy): an exit born in a later evaluation at the bar's opening
-// point keeps the standard reach when it is a trailing exit, and a priced exit
-// born there reaches the bar's extremes.
-void later_open_reach_policy() {
-    const auto open = BirthCursor::point(BirthCursorDomain::HistoricalPath, 0, 4);
-    const auto later_open = OrderBirth::fill_evaluation(1, 60000, open, 100, 2, 2, 2);
-    CHECK(!compat::pine::historical_cascade_reach(
-        compat::pine::select_historical_birth_reach(later_open, true)));
-    CHECK(compat::pine::historical_cascade_reach(
-        compat::pine::select_historical_birth_reach(later_open, false)));
-}
 } // namespace
 
 int main() {
     value_contract();
     public_projection_contract();
     fill_and_chart_births();
-    later_open_reach_policy();
     std::printf("order birth provenance: %d failure(s)\n", failed);
     return failed ? 1 : 0;
 }

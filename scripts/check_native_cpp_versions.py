@@ -247,7 +247,6 @@ BAR_VIEW_READS = {
         'path.bars = tradingview_magnifier_bars(',
         'args.bars, args.n, spec.input_tf, spec.script_tf, spec.session,',
         'const bool inactive_sampler_path = inert != nullptr && inert->bars.empty()',
-        'return borrowed ? borrowed->count() != 0 : !lower->bars.empty();',
     ),
     'src/source/pine_scheduler_native.cpp': (
         'if (args.bars && args.n > 0) {',
@@ -273,7 +272,6 @@ BAR_VIEW_READS = {
         'host.scheduler_prepare_security_sequence(retained_.bars);',
         'lower->bars.begin(), lower->bars.end(), context.sub_bar_open_ms,',
         'if (found == lower->bars.end() || found->timestamp != context.sub_bar_open_ms)',
-        'const auto& path = spec->intrabar.lower()->bars;',
         '(void)cursor.next(retained_.bars[cursor.position()]);',
         '&& context.input_index + 1 < static_cast<int>(retained_.bars.size())) {',
         'next_input_ms = retained_.bars[static_cast<std::size_t>(context.input_index + 1)].timestamp;',
@@ -628,8 +626,7 @@ def check_native_bar_views(files):
             'native_instrument_feed_view(feed, slot)', 'stage_instrument_feed_views(nullptr, 0)'),
         'src/source/pine_adapter.cpp': ('normalize_projected_spec(spec)',
             'stage_lower_path_source(', 'make_magnifier_path_source(args.bars, args.n, spec.input_tf,'),
-        'src/source/pine_scheduler_native.cpp': ('views.lower_segment',
-            'views.lower_path->next_after_segment()'),
+        'src/source/pine_scheduler_native.cpp': ('views.lower_segment',),
     }
     for path, tokens in routes.items():
         for token in tokens:

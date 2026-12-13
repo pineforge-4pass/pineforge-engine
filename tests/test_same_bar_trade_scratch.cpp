@@ -126,10 +126,10 @@ struct PrivateAccess {
     friend typename Tag::type access(Tag) { return Member; }
 };
 struct PublishTag {
-    using type = void (SourceHost::*)(const Bar&, bool, bool);
+    using type = std::optional<std::size_t> (SourceHost::*)(TradeLedger&, Adapter&);
     friend type access(PublishTag);
 };
-template struct PrivateAccess<PublishTag, &SourceHost::scheduler_publish_source_bar>;
+template struct PrivateAccess<PublishTag, &SourceHost::sort_same_bar_exit_trades>;
 struct PlacementTag {
     using type = source::PlacementTable Adapter::*;
     friend type access(PlacementTag);
@@ -161,8 +161,7 @@ struct Host final : SourceHost {
         return std::vector<std::uint8_t>(phases.begin(), phases.end());
     }
     void publish() {
-        const Bar bar{100.0, 101.0, 99.0, 100.0, 1.0, 1704067200000LL};
-        (this->*access(PublishTag{}))(bar, false, false);
+        (this->*access(PublishTag{}))(trades_, adapter_);
     }
     std::uint64_t adapter_hash() {
         BrokerStateHashSink sink;

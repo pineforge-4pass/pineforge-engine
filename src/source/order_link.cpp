@@ -317,6 +317,96 @@ ClosedLotExcursion OrderLink::excursion(std::uint64_t opening, double units, dou
     return {};
 }
 
+void OrderLink::hash_state(BrokerStateHashSink& f) const {
+    if (!run_) return;
+    const auto& run = *run_;
+    const auto& state = run.machine.state();
+    f.s("pine-order-link/v1");
+
+    // A call's ref and text, and each leg's text, index these vectors.
+    // Fold the strings once in number order, never the reverse lookups.
+    f.u(run.notes.size());
+    for (const auto& note : run.notes) {
+        f.i(note.kind); f.s(note.id); f.s(note.comment);
+    }
+    f.u(run.texts.size());
+    for (const auto& text : run.texts) f.s(text);
+    f.u(run.close_numbers.size());
+    for (const auto& [site, number] : run.close_numbers) {
+        f.u(site.first); f.s(site.second); f.u(number);
+    }
+
+    const auto optional_price = [&](const std::optional<double>& price) {
+        f.b(price.has_value());
+        if (price) f.d(*price);
+    };
+    const auto hash_call = [&](const order_machine::Call& call) {
+        f.s(call.key); f.s(call.lot_id); f.u(call.function); f.u(call.ref);
+        f.i(static_cast<int>(call.from)); f.i(call.group.kind); f.s(call.group.name);
+        f.u(call.text); optional_price(call.highest);
+    };
+    const auto hash_legs = [&](const std::vector<order_machine::Leg>& legs) {
+        f.u(legs.size());
+        for (const auto& leg : legs) {
+            f.i(leg.kind); f.d(leg.level); f.b(leg.from_opening); f.d(leg.offset); f.u(leg.text);
+        }
+    };
+
+    f.u(state.orders.size());
+    for (const auto& order : state.orders) {
+        hash_call(order.call);
+        f.i(static_cast<int>(order.side)); f.i(order.steps);
+        f.i(order.price.kind); f.d(order.price.level); f.d(order.price.limit);
+        f.b(order.close.has_value());
+        if (order.close) f.s(order.close->id);
+        f.u(order.place); f.b(order.armed); f.b(order.margin);
+    }
+
+    // A call can wait for a future lot. On an existing lot each price
+    // has its own place and remaining quantity.
+    f.u(state.cover.size());
+    for (const auto& cover : state.cover) {
+        hash_call(cover.call);
+        f.s(cover.scope.id);
+        const auto& wish = cover.wish;
+        f.i(static_cast<int>(wish.kind()));
+        if (wish.kind() == QuantityIntent::Kind::Units) f.d(wish.units());
+        if (wish.kind() == QuantityIntent::Kind::Fraction) {
+            f.d(wish.numerator()); f.d(wish.denominator());
+        }
+        hash_legs(cover.legs);
+        f.b(cover.waiting);
+    }
+    f.u(state.lots.size());
+    for (const auto& lot : state.lots) {
+        f.u(lot.number); f.s(lot.id); f.u(lot.ref);
+        f.i(lot.steps); f.i(lot.size); f.d(lot.opened_at);
+        f.u(lot.done.size());
+        for (const auto& id : lot.done) f.s(id);
+        f.u(lot.exits.size());
+        for (const auto& exit : lot.exits) {
+            f.u(exit.number); hash_call(exit.call); f.i(exit.plan); f.i(exit.made);
+            hash_legs(exit.legs);
+            f.u(exit.work.size());
+            for (const auto& work : exit.work) {
+                f.i(work.kind); optional_price(work.level);
+                f.u(work.leg); f.u(work.place); f.i(work.steps);
+            }
+            const auto& trail = exit.trail;
+            optional_price(trail.price); optional_price(trail.distance);
+            f.d(trail.start); f.d(trail.offset); optional_price(trail.best); f.u(trail.place);
+            f.b(exit.asleep);
+        }
+    }
+    f.u(state.book.size());
+    for (const auto& lot : state.book) {
+        f.s(lot.id); f.i(lot.steps); f.u(lot.lot);
+    }
+    f.u(state.seen.size());
+    for (const auto& id : state.seen) f.s(id);
+    f.u(state.tail); f.d(state.here);
+}
+
 void OrderLink::end() {
     const auto& run = *run_;
     const auto closed = host_.closed_trade_count();

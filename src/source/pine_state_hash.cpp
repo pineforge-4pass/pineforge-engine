@@ -1515,6 +1515,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     if (const source::detail::PineIntentState* const intents = detail::selected_intents(*this))
         hash_selected_intents(f, *intents);
     adapter_.hash_state(f); scheduler_.hash_state(f);
+    link_.hash_state(f);
 }
 
 namespace {

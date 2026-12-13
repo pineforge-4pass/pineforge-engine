@@ -144,11 +144,9 @@ double BacktestEngine::open_trade_max_runup_percent(int idx) const {
 //      position happens to also carry a stale exit_id from an earlier
 //      partial close of the same physical lot.
 //   2. a recorded cause -- the closer's own statement.
-//   3. exit_from_bracket -- set by the Pine adapter alone
-//      (source::PineStrategyHost::adapter_label_bracket_trades) on the rows a
-//      real strategy.exit leg closed; no kernel path sets it.
-//   4. Otherwise: a strategy.close/close_all market close or a
-//      reversal-driven close -- SCRIPT.
+//   3. exit_from_bracket -- the order link marks each row closed by a
+//      bracket leg when it settles the fill.
+//   4. Other closes, including reversals, count as SCRIPT.
 int BacktestEngine::classify_report_close_cause(const Trade& t) {
     if (t.open_at_end) return static_cast<int>(execution::CloseCause::RangeEnd);
     if (t.close_cause != execution::CloseCause::Unspecified)

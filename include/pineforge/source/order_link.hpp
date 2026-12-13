@@ -14,6 +14,7 @@
 namespace pineforge {
 struct ClosedLotExcursion; // engine.hpp
 class QuantityIntent;
+inline namespace engine_script_run_v20 { class BrokerStateHashSink; }
 }
 
 namespace pineforge::source {
@@ -144,6 +145,8 @@ public:
         double percent = absent, plan = absent, basis = absent;
     };
     int standing_orders(const std::function<bool(const StandingOrder&)>& visit) const;
+
+    void hash_state(BrokerStateHashSink&) const;
 
 private:
     friend struct OrderLinkTest; // tests hand fills to the run directly

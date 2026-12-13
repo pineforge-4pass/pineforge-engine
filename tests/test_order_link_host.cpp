@@ -61,20 +61,6 @@ struct Script final : source::PineStrategyHost {
     std::vector<int> closed;
 };
 
-void old_adapter_submit_stops_run() {
-    Script script([](Script& host, int bar) {
-        if (bar == 0) {
-            source::PineExecutionAdapter adapter(host);
-            adapter.order("old", true, 1);
-        }
-    });
-    script.run(bars.data(), static_cast<int>(bars.size()));
-    assert(script.native_state().kind == NativeLifecycleKind::Failed);
-    assert(script.last_error() == "an order came from the old path");
-    assert(script.positions.size() == 1 && script.native_fills == 0);
-    assert(script.native_working_requests().empty());
-}
-
 void replay_then_finish_partly_open(bool buy) {
     Script script([buy](Script& host, int bar) {
         if (bar == 0) host.strategy_order("earlier", !buy, 1);
@@ -200,7 +186,6 @@ void open_in_the_last_bar(bool buy) {
 } // namespace
 
 int main() {
-    old_adapter_submit_stops_run();
     for (bool buy : {true, false}) {
         replay_then_finish_partly_open(buy);
         hold_then_close(buy);
