@@ -761,6 +761,10 @@ std::vector<Outcome> Machine::place(Order next, std::optional<std::size_t> cap) 
     const auto old = previous(next.call.key);
     const bool found = old != orders.end();
     const Ticket before = found ? old->place : 0;
+    // A working order owns its side until it leaves the queue. A close
+    // derives its side from the lots instead of requesting a direction.
+    if (found && !old->close && !next.close && old->side != next.side)
+        return {{What::Refused, next.call.key, before, before, Why::DirectionChange, state_.here}};
     const bool same = found && same_member(terms(*old), terms(next));
     Why why = Why::NoUnits;
     if (money_ && !next.close) {

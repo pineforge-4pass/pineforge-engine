@@ -253,7 +253,7 @@ struct Fill {
 
 struct Outcome {
     enum class What { Placed, Replaced, Corrected, Kept, Cancelled, Refused, Nothing };
-    enum class Why { None, NoUnits, EntryLimit, Money, NothingToCover, Withdrawn };
+    enum class Why { None, NoUnits, EntryLimit, Money, NothingToCover, Withdrawn, DirectionChange };
     What what = What::Nothing;
     std::string key;     // the id of the order (or exit) the outcome is about
     Ticket place = 0;    // the order's place after the call; 0 if none stands (exit: 0)

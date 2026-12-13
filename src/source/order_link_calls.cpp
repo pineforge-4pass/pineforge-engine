@@ -11,10 +11,12 @@
 #include <pineforge/compat/pine/trail_ticks.hpp>
 #include <pineforge/detail/scratch_errors.hpp>
 #include <pineforge/detail/scratch_slab.hpp>
+#include <pineforge/run_failure.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 #include <string_view>
 #include <unordered_set>
 #include <utility>
@@ -33,6 +35,23 @@ namespace {
 
 order_machine::Side order_side(bool is_long) {
     return is_long ? order_machine::Side::Buy : order_machine::Side::Sell;
+}
+
+void check_direction(order_machine::Outcome::Why why, const pine::orders::OrderCall& call,
+                     const char* function) {
+    if (why != order_machine::Outcome::Why::DirectionChange) return;
+    // Only two directions exist. The refusal means the standing side was
+    // the opposite of the one requested, even for an already armed limit.
+    const bool buy = call.side == order_machine::Side::Buy;
+    const auto old_side = buy ? "short" : "long";
+    const auto new_side = buy ? "long" : "short";
+    throw coded<std::runtime_error>(
+        RunFailureCode::pine_invalid_argument,
+        {{"function", function}, {"argument", "RE10028"}, {"rule", "unsupported_combination"}},
+        run_error_bar_prefix() + "The '" + function + "' call already generated an order with the '"
+            + call.id + "' ID in the '" + old_side + "' direction, which cannot be changed to '"
+            + new_side + "'. Cancel the existing '" + call.id + "' order and create a new order in "
+              "the desired direction, or specify a different 'id' for the '" + new_side + "' order.");
 }
 
 order_machine::Group order_group(const std::string& name, int kind) {
@@ -178,7 +197,8 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
     const pine::orders::OrderCall call{
         id, side, qty, limit, stop, order_group(group, group_kind),
         run.text(comment), run.note(Run::Note::Entry, id, comment)};
-    pine::orders::entry(run.machine, settings, run.moment(), call);
+    check_direction(pine::orders::entry(run.machine, settings, run.moment(), call),
+                    call, "strategy.entry");
 }
 
 void OrderLink::order(const std::string& id, bool is_long, double limit, double stop, double qty,
@@ -197,7 +217,8 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
     const pine::orders::OrderCall call{
         id, side, qty, limit, stop, order_group(group, group_kind),
         run.text(comment), run.note(Run::Note::Order, id, comment)};
-    pine::orders::order(run.machine, run.settings, run.moment(), call);
+    check_direction(pine::orders::order(run.machine, run.settings, run.moment(), call),
+                    call, "strategy.order");
 }
 
 void OrderLink::close(const std::string& entry_id, const std::string& comment, double qty,
