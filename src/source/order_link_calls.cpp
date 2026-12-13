@@ -156,8 +156,10 @@ void OrderLink::Run::require_live_id(const std::string& id) const {
         }
     }
     if (live.size() >= limit && !live.count(id))
-        throw ::pineforge::detail::ScratchCapacityError(
-            ::pineforge::detail::ScratchResource::cohort_orders_live,
+        throw ::pineforge::coded<std::runtime_error>(
+            RunFailureCode::scratch_capacity_exceeded,
+            {{"resource", ::pineforge::detail::scratch_resource_name(
+                              ::pineforge::detail::ScratchResource::cohort_orders_live)}},
             ::pineforge::detail::scratch_resident_cohort_limit_message(limit));
 }
 
