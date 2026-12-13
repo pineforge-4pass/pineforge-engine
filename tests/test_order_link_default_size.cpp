@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+// Market entries from the money recordings, with the quantity left to the host.
+#include "order_link_replay.hpp"
+
+namespace {
+using namespace order_link_replay;
+using pineforge::CommissionType;
+using pineforge::QtyType;
+
+struct Account {
+    QtyType type;
+    double size;
+    int pyramiding, long_margin, short_margin, slippage;
+    CommissionType commission;
+    double fee, tick, step, point;
+};
+
+// The table expands defaults into units. Recover the common cash budget
+// independently of the tested fills: order_link_margin.inc:423 has 93750
+// at 1600 ticks and :427 has 100000 at 1500 ticks, both with tick 0.01.
+constexpr double cash = 100'000 * (1500 * 0.01);
+constexpr Account bnr1{QtyType::CASH, cash, 2, 60, 100, 0,
+                       CommissionType::CASH_PER_CONTRACT, 0.5, 0.01, 0.0001, 1};
+constexpr Account bnr3{QtyType::CASH, cash, 2, 60, 100, 0,
+                       CommissionType::CASH_PER_CONTRACT, 0.62, 0.25, 1, 5};
+constexpr Account bor4{QtyType::CASH, cash, 2, 60, 100, 0,
+                       CommissionType::CASH_PER_CONTRACT, 0.005, 0.01, 1, 1};
+
+// Other calls pin the whole percentages to the recorded step:
+// order_link_margin.inc:6 (298.0811 at 3356.89), :719 (295.7086 at
+// 3347.39 plus 0.5 per unit), :246 (9610 at 38.07 plus 2.5 per order).
+constexpr Account bmc1{QtyType::PERCENT_OF_EQUITY, 100, 3, 100, 100, 0,
+                       CommissionType::PERCENT, 0, 0.01, 0.0001, 1};
+constexpr Account bnp1{QtyType::PERCENT_OF_EQUITY, 99, 1, 100, 100, 1,
+                       CommissionType::CASH_PER_CONTRACT, 0.5, 0.01, 0.0001, 1};
+constexpr Account bnq2{QtyType::PERCENT_OF_EQUITY, 100, 4, 40, 70, 2,
+                       CommissionType::CASH_PER_ORDER, 2.5, 0.01, 1, 1};
+
+struct Ticks { int open, high, low, close; };
+
+struct Recording {
+    const char* name;
+    Account account;
+    double capital;
+    std::vector<Ticks> bars; // through the fill bar; the preceding close sends the entry
+    const char* id;
+    bool buy;
+    double equity, units, fill_ticks;
+    Calls setup{}; // first close, only when there was an earlier fill
+    double before = 0, after = 0;
+};
+
+const Recording recordings[] = {
+    // order_link_margin.inc:258, bnr1 n=0, 0.0
+    {"bnr1 0", bnr1, 1000000,
+     {{333658,334847,333476,334740}, {334741,335300,334599,334862}},
+     "B", true, 1000000, 448.1089, 334741},
+    // order_link_margin.inc:292, bnr3 n=15, 0.0
+    {"bnr3 15", bnr3, 991969.45,
+     {{23745,23754,23744,23745}, {23745,23747,23721,23722}},
+     "C", true, 991969.45, 50, 23745},
+    // order_link_margin.inc:429, bor4 n=13, 6.13. Flat through close 6.
+    {"bor4 13", bor4, 1010732.2400000007,
+     {{1524,1525,1521,1523}, {1522,1522,1519,1522}},
+     "C", true, 1010732.2400000007, 98489, 1522},
+    // order_link_margin.inc:18, bmc1 n=194, 0.0
+    {"bmc1 194", bmc1, 909133.5591349994,
+     {{324636,325389,323640,324767}, {324766,324966,323600,323954}},
+     "B", true, 909133.5591349994, 279.934, 324766},
+    // order_link_margin.inc:178, bnp1 n=1, 5.10. The sale also closes P.
+    {"bnp1 1", bnp1, 999043.199288,
+     {{334961,335949,334917,335689}, {335689,336802,335456,336181},
+      {336181,336300,335758,335905}, {335905,335905,335086,335395},
+      {335396,335641,335124,335506}, {335506,335607,335023,335434},
+      {335435,335577,334720,334816}},
+     "D", false, 998141.7575600002, -589.1373, 335434,
+     {{Kind::Order, "0.0", "P", {}, true, 294.5888}}, 294.5888, -294.5485},
+    // order_link_margin.inc:245, bnq2 n=88, 1.1. B loses one tick plus its fee.
+    {"bnq2 88", bnq2, 812607.7599999984,
+     {{3224,3236,3220,3220}, {3220,3225,3218,3221}, {3221,3231,3221,3228}},
+     "C", true, 812353.0599999984, 25204, 3223,
+     {{Kind::Entry, "0.0", "B", {}, true}}, 25220, 50424},
+};
+
+Program program_for(const Recording& r) {
+    Program p;
+    const auto& a = r.account;
+    p.config.initial_capital = r.capital;
+    p.config.default_qty_type = static_cast<int>(a.type);
+    p.config.default_qty_value = a.size;
+    p.config.pyramiding = a.pyramiding;
+    p.config.margin_long = a.long_margin;
+    p.config.margin_short = a.short_margin;
+    p.config.slippage = a.slippage;
+    p.config.commission_type = static_cast<int>(a.commission);
+    p.config.commission_value = a.fee;
+    p.config.process_orders_on_close = false;
+    p.price_tick = a.tick;
+    p.quantity_step = a.step;
+    p.point_value = a.point;
+    std::int64_t time = 1'735'689'600'000LL;
+    for (const auto& b : r.bars) {
+        p.bars.push_back({b.open * a.tick, b.high * a.tick, b.low * a.tick, b.close * a.tick, 1, time});
+        time += interval;
+    }
+    p.script.resize(p.bars.size());
+    p.script.front() = r.setup;
+    return p;
+}
+
+class Host final : public FillPlayer {
+    const Recording& row_;
+
+    void calculation(std::size_t i, const Bar& bar) override {
+        FillPlayer::calculation(i, bar);
+        if (i + 2 != program().bars.size()) return;
+        before = signed_position_size();
+        equity = current_equity() + open_profit(bar.close);
+        strategy_entry(row_.id, row_.buy);
+    }
+
+public:
+    Host(const Program& p, const Recording& r) : FillPlayer(p), row_(r) {}
+    double before = omitted, equity = omitted;
+};
+
+bool check(const Recording& r) {
+    try {
+        const auto p = program_for(r);
+        Host host(p, r);
+        host.play();
+        const auto fills = host.fills();
+        if (!(std::abs(host.before - r.before) < 1e-9 && std::abs(host.equity - r.equity) < 1e-7)) {
+            std::cerr << "NOT COMPARED " << r.name << ": position/equity at call expected "
+                      << r.before << '/' << r.equity << ", got " << host.before << '/' << host.equity << '\n';
+            return false;
+        }
+        if (fills.size() != r.setup.size() + 1) {
+            std::cerr << "NOT COMPARED " << r.name << ": expected " << r.setup.size() + 1
+                      << " fills, got " << fills.size() << '\n';
+            return false;
+        }
+        const auto& fill = fills.back();
+        const int bar = static_cast<int>(p.bars.size()) - 1;
+        const double position = r.setup.empty() ? r.units : r.after;
+        if (fill.bar == bar && std::abs(fill.ticks - r.fill_ticks) < 1e-7 &&
+            std::abs(fill.units - r.units) < 1e-9 &&
+            std::abs(host.live_position_size() - position) < 1e-9) return true;
+        std::cerr << "FAIL " << r.name << ": expected bar " << bar << ", " << r.units
+                  << '@' << r.fill_ticks << ", position " << position << "; got "
+                  << describe(fill) << ", position " << host.live_position_size() << '\n';
+    } catch (const std::exception& error) {
+        std::cerr << "NOT COMPARED " << r.name << ": " << error.what() << '\n';
+    }
+    return false;
+}
+} // namespace
+
+int main() {
+    std::cerr << std::setprecision(17);
+    bool ok = true;
+    for (const auto& r : recordings) ok &= check(r);
+    return ok ? 0 : 1;
+}
