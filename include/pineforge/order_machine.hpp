@@ -153,7 +153,6 @@ struct Order {
     // shows the oldest lot closed first.
     std::optional<Scope> close;
     Ticket place = 0;
-    bool current = false; // called in the running calculation
     // StopLimit: the stop has been reached. Recorded: the limit works on
     // after the price has left the stop again, on later bars too, so the
     // price alone can't tell it.

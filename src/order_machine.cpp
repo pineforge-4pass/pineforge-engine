@@ -89,8 +89,9 @@ Steps spend(Lots& lots, Steps change, First first, Record record) {
     return change;
 }
 
+// Market orders trade or are gone before the next calculation, so one under this key was called in this calculation.
 bool corrects(const Order& old, const Order& next) {
-    return old.current && old.call.function == next.call.function
+    return old.call.function == next.call.function
         && old.call.group.name == next.call.group.name
         && old.price.kind == Price::Market && next.price.kind == Price::Market;
 }
@@ -329,7 +330,6 @@ std::optional<Order> Machine::take_call() {
 }
 
 void Machine::start() {
-    for (auto& order : state_.orders) order.current = false;
     reset_book();
 }
 
@@ -345,12 +345,12 @@ void Machine::refuse(const std::string& key) {
 
 void Machine::entry(Call call, Side side, double units, std::size_t cap, Price price) {
     check_order(call, units, price);
-    place({std::move(call), side, cut(units), price, {}, 0, true}, cap);
+    place({std::move(call), side, cut(units), price, {}, 0}, cap);
 }
 
 void Machine::order(Call call, Side side, double units, Price price) {
     check_order(call, units, price);
-    place({std::move(call), side, cut(units), price, {}, 0, true});
+    place({std::move(call), side, cut(units), price, {}, 0});
 }
 
 void Machine::close(Call call, Scope scope, QuantityIntent wish) {
@@ -368,7 +368,7 @@ void Machine::close(Call call, Scope scope, QuantityIntent wish) {
     const Steps have = std::abs(held);
     const Steps steps = std::min({amount(wish, have), have, -sign(side) * projected()});
     if (steps <= 0) return;
-    place({std::move(call), side, steps, {}, std::move(scope), 0, true});
+    place({std::move(call), side, steps, {}, std::move(scope), 0});
 }
 
 void Machine::play(const Order& order, Steps change, Ticket owner) {
