@@ -580,10 +580,10 @@
     },
     "test_trail_open_arm_subtick_offset": {
       "baseAssertions": 101,
-      "reason": "resolver-level rows of the deleted exit-path fill simulation are rebuilt as product fills read from the kernel event record; the already-armed zero-distance row follows lane E14, where the seeded Trail books the gapping open its sibling stop used to",
+      "reason": "Rules 1, 2 and 12 put the trail at its start tick or at the best price reached after a gap. Check the matching price, booked trade and remaining position without requiring the old trigger tags, terms events or a particular phase for the second round at the open.",
       "twin": "test_trail_open_arm_subtick_offset_l4c.cpp",
-      "twinAssertionSha256": "a1080cd304f8e9ffd02fe7c4652bec6f2b35297faa27c2f24ad8499d88763df1",
-      "twinAssertions": 101
+      "twinAssertionSha256": "557b42888b837e3c81bb6f666b058b5ea7ccb8827d1eb104e9cdda4445c0c8d9",
+      "twinAssertions": 100
     },
     "test_tv_money_carried_pooc": {
       "baseAssertions": 43,

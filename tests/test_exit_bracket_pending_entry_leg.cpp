@@ -55,6 +55,7 @@
 #include <vector>
 
 #include <pineforge/engine.hpp>
+#include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "oracle_fixture_config_shim.hpp"
@@ -557,8 +558,16 @@ public:
         if (bar_index_ == 3) strategy_entry("L", true, kNaN, kNaN, 6.0);
         if (bar_index_ >= 1 && bar_index_ <= 6)
             strategy_exit("TP", "L", 110.0, kNaN, kNaN, kNaN, kNaN, 50.0);
-        if (bar_index_ == 5) working = adapter_.fixture_pending_snapshots();
-        if (bar_index_ == 7) strategy_close("L");
+        if (bar_index_ == 5) {
+            position_before_touch = position();
+            const auto& pending = pending_intent_view();
+            CHECK(pending.size() == 1);
+            CHECK(pending.copy_v1(0, &working) == 0);
+        }
+        if (bar_index_ == 7) {
+            position_after_retouch = position();
+            strategy_close("L");
+        }
     }
 
     struct Fill {
@@ -568,7 +577,9 @@ public:
         std::size_t first_row, rows;
     };
     std::vector<Fill> tp;
-    std::vector<source::PineExecutionAdapter::FixturePendingSnapshot> working;
+    pf_pending_order_v1_t working{};
+    double position_before_touch = kNaN;
+    double position_after_retouch = kNaN;
 
 private:
     static source::PineStrategyConfig configuration() {
@@ -620,17 +631,17 @@ static void test_percentage_reissue_after_fill_covers_only_the_add() {
     const auto& fill = probe.tp[1];
     CHECK(fill.handle != probe.tp[0].handle && fill.bar == 6 && near(fill.units, 3.0));
     CHECK(fill.first_row == 1 && fill.rows == 2);
-    const auto leg = std::find_if(probe.working.begin(), probe.working.end(),
-        [&](const auto& row) { return !row.staged && row.incarnation == fill.handle; });
-    CHECK(leg != probe.working.end());
-    if (leg != probe.working.end()) {
-        CHECK(leg->snapshot.source_id == "TP" && leg->snapshot.from_entry == "L");
-        CHECK(leg->snapshot.bracket_origin.incarnation == add.origin);
-        CHECK(leg->snapshot.per_entry_origin == add.origin && near(leg->snapshot.per_entry_units, 3.0));
-        CHECK(std::isnan(leg->snapshot.requested_qty));
-        CHECK(near(leg->snapshot.qty_percent, 50.0));
-        CHECK(near(leg->snapshot.projection_remaining_qty, 3.0));
-    }
+    // Derived from rule 10; the old value had no TradingView reading.
+    // Only the add grants TP another half. Check the standing order before
+    // it fills and the position after the next touch (rule 9).
+    const auto& leg = probe.working;
+    CHECK(std::string(leg.id) == "TP" && std::string(leg.from_entry) == "L");
+    CHECK(leg.quantity_intent_kind == 3); // A fraction, no explicit quantity.
+    CHECK(near(leg.qty_percent, 50.0));
+    CHECK(near(leg.qty, 3.0));
+    CHECK(near(leg.qty, add.units * leg.qty_percent / 100.0));
+    CHECK(near(probe.position_before_touch, 8.0));
+    CHECK(near(probe.position_after_retouch, 5.0));
     CHECK(probe.trade_count() == 4);
     if (probe.trade_count() != 4) return;
     for (int i = 0; i < 4; ++i) {

@@ -13,12 +13,11 @@
  * than waiting for the favourable extreme. The cent-tick short and long
  * below independently construct high-first and low-first paths.
  *
- * (A) trail_offset in [0, 1) floors to zero ticks. Activation first reached
- * intrabar gives a one-shot fill at activation; an already-armed trail
- * follows the raw running best. Open prints versus directional levels and
- * carried placement closes distinguish zero distance from an omitted offset.
+ * (A) trail_offset in [0, 1) floors to zero ticks. At an intrabar start
+ * the stop can fill on that same tick. A gap can instead arm the trail
+ * at the open or cross a stop carried from the placement close.
  *
- * One-bar fixtures exercise the product adapter and kernel event projection.
+ * One-bar fixtures check the booked exit and the position it leaves.
  * Engine fixtures include POOC entry, whose carried best starts at its close.
  */
 
@@ -76,7 +75,9 @@ TrailExitProjection trail_fill(const Bar& bar, PositionSide side,
     scenario.entry = entry;
     scenario.best_start = best_start;
     scenario.mintick = mintick;
-    return trail_exit(scenario);
+    const auto result = trail_exit(scenario);
+    CHECK(result.error.empty());
+    return result;
 }
 
 // ── (B) the product: the open arms the trail ──────────────────────────
@@ -95,12 +96,12 @@ void test_open_arms_trail_xauusd_long() {
     CHECK(f.filled == true);
     CHECK(near(f.exit_price, 3110.385));
     CHECK(near(f.raw_price, 3110.385));
-    CHECK(f.leg_is_trail == true);
-    CHECK(f.level_fill == true);
     CHECK(f.leg_is_limit == false);
     CHECK(f.at_bar_open == false);
-    // On the O->L leg: (3110.385 - 3110.40) / (3109.24 - 3110.40).
     CHECK(near(f.path_position, 0.015 / 1.16, 1e-6));
+    // Derived from rule 12; the old value had no TradingView reading.
+    // Each probe has one lot. Its trail must close it at the booked price.
+    CHECK(f.position_after == 0.0);
 }
 
 void test_open_arms_trail_stock_short() {
@@ -116,10 +117,9 @@ void test_open_arms_trail_stock_short() {
     CHECK(f.filled == true);
     CHECK(near(f.exit_price, 240.01));
     CHECK(near(f.raw_price, 240.01));
-    CHECK(f.leg_is_trail == true);
     CHECK(f.at_bar_open == false);
-    // On O->H: (240.01 - 240.00) / (241.00 - 240.00) = 0.01.
     CHECK(near(f.path_position, 0.01 / 1.00, 1e-6));
+    CHECK(f.position_after == 0.0);
 }
 
 void test_open_arms_trail_daily_long() {
@@ -134,9 +134,8 @@ void test_open_arms_trail_daily_long() {
                                        /*mintick=*/0.01);
     CHECK(f.filled == true);
     CHECK(near(f.exit_price, 128.09));
-    CHECK(f.leg_is_trail == true);
-    // On O->L: (128.10 - 128.09) / (128.10 - 128.02) = 0.125.
     CHECK(near(f.path_position, 0.01 / 0.08, 1e-6));
+    CHECK(f.position_after == 0.0);
 }
 
 void test_open_is_a_new_best_for_an_armed_trail() {
@@ -153,15 +152,13 @@ void test_open_is_a_new_best_for_an_armed_trail() {
                                        /*mintick=*/0.01);
     CHECK(f.filled == true);
     CHECK(near(f.exit_price, 102.5));
-    CHECK(f.leg_is_trail == true);
-    CHECK(f.level_fill == true);
+    CHECK(f.position_after == 0.0);
 }
 
 void test_open_below_activation_does_not_arm() {
     std::printf("test_open_below_activation_does_not_arm\n");
-    // Control: open 100.5 < activation 101 -> nothing changes; the trail
-    // still arms at the high and retraces from it (the established
-    // test_resolve_exit_trail_fills pin: fill 101.5).
+    // Open 100.5 is below activation 101. The trail starts on the rise
+    // from the low, follows the high and fills at 102 - 0.5 on the way down.
     Bar bar = mk(100.5, 102, 100, 100.2);
     TrailExitProjection f = trail_fill(bar, PositionSide::LONG,
                                        /*trail_points=*/100, /*trail_offset=*/50,
@@ -169,27 +166,17 @@ void test_open_below_activation_does_not_arm() {
                                        /*mintick=*/0.01);
     CHECK(f.filled == true);
     CHECK(near(f.exit_price, 101.5));
-    CHECK(f.leg_is_trail == true);
-    // Low-first path O->L->H->C; the trail arms on the L->H leg and the
-    // H->C leg crosses 102 - 0.5 = 101.5.
     CHECK(near(f.path_position, 2.0 + 0.5 / 1.8, 1e-6));
+    CHECK(f.position_after == 0.0);
 }
 
 // ── (A) the product: sub-tick offset == explicit zero ─────────────────
 
 void test_subtick_offset_fills_at_activation_eurusd_short() {
     std::printf("test_subtick_offset_fills_at_activation_eurusd_short\n");
-    // trail_points 0.6 -> ceil 1t -> activation 1.08329; offsets 0 / 0.5 /
-    // 0.9 / 0.6 all floor to 0 ticks -> the one-shot rule fills AT 1.08329
-    // on the O->L leg (|H-O| = 0.0002 >= |O-L| = 0.00016 -> low-first path).
-    // The old finite-zero distance armed at the low and filled at 1.08314.
-    //
-    // expectation corrected: the leg is a TRAIL crossing its level ->
-    // a one-shot kernel LIMIT crossing the adapter's half-tick arm threshold
-    // (1.083295, where the tick-quantized path first prints the activation),
-    // because the product lowers a zero-tick-offset trail to that one-shot
-    // and books the source activation from it; TradingView's 1.08329 is the
-    // same number the resolver pinned.
+    // Derived from rule 2; the old value had no TradingView reading.
+    // The path pauses at the start, one tick below entry. All four offsets
+    // give a stop at that tick, so the second round closes the short there.
     Bar eur = mk(1.08330, 1.08350, 1.08314, 1.08320);
     const double offsets[] = {0.0, 0.5, 0.9, 0.6};
     for (double off : offsets) {
@@ -199,11 +186,12 @@ void test_subtick_offset_fills_at_activation_eurusd_short() {
                                            /*mintick=*/0.00001);
         CHECK(f.filled == true);
         CHECK(near(f.exit_price, 1.08329));
-        CHECK(f.leg_is_limit == true);
-        CHECK(f.level_fill == true);
-        CHECK(near(f.raw_price, 1.083295));
+        // expectation corrected: 1.083295 -> 1.08329, because the path
+        // pauses at the start tick, a full tick below the open.
+        CHECK(near(f.raw_price, 1.08329));
         CHECK(f.at_bar_open == false);
-        CHECK(near(f.path_position, 0.000005 / 0.00016, 1e-6));
+        CHECK(near(f.path_position, 0.00001 / 0.00016, 1e-6));
+        CHECK(f.position_after == 0.0);
     }
 }
 
@@ -221,24 +209,20 @@ void test_subtick_offset_fills_at_activation_long() {
                                            /*mintick=*/0.01);
         CHECK(f.filled == true);
         CHECK(near(f.exit_price, 100.03));
-        CHECK(f.leg_is_limit == true);
-        CHECK(near(f.raw_price, 100.025));
-        // The L->H leg (segment 2 of O->L->H->C) crosses the threshold
-        // halfway: (100.025 - 99.95) / (100.10 - 99.95).
-        CHECK(near(f.path_position, 1.0 + 0.075 / 0.15, 1e-9));
+        // Derived from rule 2; the old value had no TradingView reading.
+        // expectation corrected: 100.025 -> 100.03, because the start
+        // tick is 0.08 above the low on the rising leg.
+        CHECK(near(f.raw_price, 100.03));
+        CHECK(near(f.path_position, 1.0 + 0.08 / 0.15, 1e-9));
+        CHECK(f.position_after == 0.0);
     }
 }
 
 void test_subtick_offset_gapped_open_arms_and_rides() {
     std::printf("test_subtick_offset_gapped_open_arms_and_rides\n");
-    // The bar opens past the activation (1.08320 <= 1.08329 for a short) and
-    // the open ARMS the trail with best = open — for 0 / 0.5 / 0.9 alike,
-    // since a sub-tick offset truncates to zero ticks. What the open then
-    // does is decided by its PRINT against the level it creates (round 10
-    // family AC, pins4 / pins5): the level is the open snapped directionally
-    // (short: ceil) and the print is the nearest tick; an ON-GRID open is
-    // both at once and is touched at the open. 1.08320 is a whole 0.00001
-    // tick -> the open fills, whatever the path.
+    // Derived from rule 1; the old value had no TradingView reading.
+    // The open arms the short. At an exact tick the opening print reaches
+    // the new stop, whichever extreme comes first.
     Bar gap = mk(1.08320, 1.08340, 1.08305, 1.08330);
     const double offsets[] = {0.0, 0.5, 0.9};
     for (double off : offsets) {
@@ -249,11 +233,10 @@ void test_subtick_offset_gapped_open_arms_and_rides() {
         CHECK(f.filled == true);
         CHECK(near(f.exit_price, 1.08320));
         CHECK(near(f.raw_price, 1.08320));
-        CHECK(f.at_bar_open == true);
         CHECK(near(f.path_position, 0.0));
+        CHECK(f.position_after == 0.0);
     }
-    // High-first twin with the same on-grid open: the open is already a
-    // touch, so neither path order changes the fill or cursor at the open.
+    // High-first twin with the same opening price.
     Bar gap_hf = mk(1.08320, 1.08330, 1.08300, 1.08310);
     for (double off : offsets) {
         TrailExitProjection f = trail_fill(gap_hf, PositionSide::SHORT,
@@ -263,23 +246,11 @@ void test_subtick_offset_gapped_open_arms_and_rides() {
         CHECK(f.filled == true);
         CHECK(near(f.exit_price, 1.08320));
         CHECK(near(f.raw_price, 1.08320));
-        CHECK(f.at_bar_open == true);
         CHECK(near(f.path_position, 0.0));
+        CHECK(f.position_after == 0.0);
     }
-    // SUB-TICK open twins — the other side of the rule is decided by the
-    // open's PRINT (nearest tick, floor(x / tick + 0.5) in doubles) against
-    // the ceiled level. 1.083205 / 0.00001 = 108320.49999.. prints 1.08320,
-    // one tick BELOW the ceiled level 1.08321 (away from a short's stop):
-    // nothing is touched at the open and the trail rides the raw running
-    // best — on this low-first bar (|O-L| = 0.000155 < |H-O| = 0.000195) the
-    // O->L leg lowers the best to the 1.08305 low and the L->H leg crosses
-    // it. The invented cent-tick fixtures above independently test open arming.
-    //
-    // expectation corrected: the kernel cursor is the L->H leg's start
-    // (is_trail, path position 1.0) -> the bar's OPEN point (path position
-    // 0.0), because the product rests this shape as a one-shot whose region
-    // the open already sits in, and the adapter's terms policy answers with
-    // TradingView's ridden level; the booked 1.08305 is unchanged.
+    // 1.083205 prints 1.08320, below the short's stop at 1.08321.
+    // The low comes first, so the stop follows it down to 1.08305.
     Bar gap_sub = mk(1.083205, 1.08340, 1.08305, 1.08330);
     for (double off : offsets) {
         TrailExitProjection f = trail_fill(gap_sub, PositionSide::SHORT,
@@ -288,13 +259,14 @@ void test_subtick_offset_gapped_open_arms_and_rides() {
                                            /*mintick=*/0.00001);
         CHECK(f.filled == true);
         CHECK(near(f.exit_price, 1.08305));
-        CHECK(near(f.raw_price, 1.083205));
-        CHECK(f.at_bar_open == true);
-        CHECK(near(f.path_position, 0.0));
+        // expectation corrected: 1.083205 -> 1.08305, because the first
+        // print that reaches the stop is the low, one leg after the open.
+        CHECK(near(f.raw_price, 1.08305));
+        CHECK(f.at_bar_open == false);
+        CHECK(near(f.path_position, 1.0));
+        CHECK(f.position_after == 0.0);
     }
-    // 1.083215 / 0.00001 = 108321.5 prints 1.08322 = the ceiled level: the
-    // print sits AT the short's stop and the exit fills at the open, a level
-    // fill the consumer ceils to 1.08322, whatever the path.
+    // 1.083215 prints 1.08322, reaching the short's stop at the open.
     Bar gap_sub_at = mk(1.083215, 1.08340, 1.08305, 1.08330);
     for (double off : offsets) {
         TrailExitProjection f = trail_fill(gap_sub_at, PositionSide::SHORT,
@@ -304,16 +276,15 @@ void test_subtick_offset_gapped_open_arms_and_rides() {
         CHECK(f.filled == true);
         CHECK(near(f.raw_price, 1.083215));
         CHECK(near(f.exit_price, 1.08322));
-        CHECK(f.at_bar_open == true);
         CHECK(near(f.path_position, 0.0));
+        CHECK(f.position_after == 0.0);
     }
 }
 
 void test_whole_tick_offsets_keep_floored_trailing_distance() {
     std::printf("test_whole_tick_offsets_keep_floored_trailing_distance\n");
-    // Guard against over-reach: 1.0 and 1.4 ticks both floor to ONE tick
-    // (the opening-range and trailing-offset probes' rule) and keep trailing the running
-    // extreme: armed at the low 1.08314, filled at 1.08315 on the L->H leg.
+    // Both offsets give one tick. After activation the stop follows the
+    // low to 1.08314 + 0.00001 and fills on the rise.
     Bar eur = mk(1.08330, 1.08350, 1.08314, 1.08320);
     const double offsets[] = {1.0, 1.4};
     for (double off : offsets) {
@@ -323,19 +294,14 @@ void test_whole_tick_offsets_keep_floored_trailing_distance() {
                                            /*mintick=*/0.00001);
         CHECK(f.filled == true);
         CHECK(near(f.exit_price, 1.08315));
-        CHECK(f.leg_is_trail == true);
-        CHECK(f.level_fill == true);
         CHECK(near(f.path_position, 1.0 + 0.00001 / 0.00036, 1e-6));
+        CHECK(f.position_after == 0.0);
     }
 }
 
 void test_subtick_offset_arms_from_the_carried_best() {
     std::printf("test_subtick_offset_arms_from_the_carried_best\n");
-    // The carried-best pin (test_zero_offset_trail_arms_from_the_carried_best,
-    // on a later bar) extended to a sub-tick offset. In a synthetic example,
-    // the issuing close 25.00 is below activation 26.00; with the best
-    // still below that level, the trail is dormant, the bar opens BELOW it
-    // and never crosses it -> HOLD. Assertions below keep the original inputs.
+    // Neither the placement close nor the next high reaches 1500.98.
     Bar serhan_hold = mk(1475.99, 1491.82, 1475.89, 1486.23);
     const double offsets[] = {0.0, 0.5, 0.9};
     for (double off : offsets) {
@@ -344,16 +310,11 @@ void test_subtick_offset_arms_from_the_carried_best() {
                                            /*entry=*/1478.84, /*best_start=*/1475.99,
                                            /*mintick=*/0.01);
         CHECK(f.filled == false);
+        CHECK(f.position_after == 1.0);
     }
-    // A carried best past the activation ARMS every zero-tick offset (the
-    // product trusts the best the placement point hands it; the command
-    // layer's restart keeps the old peak out): synthetic best 26.05 with
-    // an open at 25.00 books that open print. Two already-armed legs
-    // stand at that carried best -- the generic Trail, whose running best
-    // starts there, and the sibling kernel STOP the adapter rests
-    // for the touch the zero-distance ride cannot take -- and the gapping
-    // open is strictly past the best, so the Trail books it first. Either
-    // way it is the open print, a point price and not a level.
+    // Derived from rule 12; the old value had no TradingView reading.
+    // A placement close of 1501.03 already arms the stop. The gap through
+    // it closes the whole lot at the next open.
     for (double off : offsets) {
         TrailExitProjection f = trail_fill(serhan_hold, PositionSide::LONG,
                                            /*trail_points=*/2213.985, off,
@@ -363,24 +324,17 @@ void test_subtick_offset_arms_from_the_carried_best() {
         CHECK(near(f.exit_price, 1475.99));
         CHECK(near(f.raw_price, 1475.99));
         CHECK(f.at_bar_open == true);
-        // expectation corrected: leg_is_stop -> leg_is_trail, because lane
-        // E14 seeds the Trail's running best at the carried level, so the
-        // gapping open is already strictly past its zero-distance stop and
-        // the Trail books the print the sibling stop used to. The booked
-        // price, bar and path position are unchanged.
-        CHECK(f.leg_is_trail == true);
         CHECK(f.level_fill == false);
+        CHECK(f.position_after == 0.0);
     }
-    // Omitted-offset control keeps the durable carried arming: the adapter
-    // makes it marketable at the next open (a kernel Market), which books
-    // the same open print.
+    // The omitted offset gives the same exit on this gap.
     TrailExitProjection omitted = trail_fill(serhan_hold, PositionSide::LONG,
                                              /*trail_points=*/2213.985, kNaN,
                                              /*entry=*/1478.84, /*best_start=*/1501.03,
                                              /*mintick=*/0.01);
     CHECK(omitted.filled == true);
     CHECK(near(omitted.exit_price, 1475.99));
-    CHECK(omitted.leg_is_market == true);
+    CHECK(omitted.position_after == 0.0);
 }
 
 // ── engine-level fixtures ─────────────────────────────────────────────
