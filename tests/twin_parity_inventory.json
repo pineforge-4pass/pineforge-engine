@@ -218,6 +218,9 @@
       "twinAssertionSha256": "a6b89d1413da9c5eaa58cd7a8b09f15994a942b77e914d2502cca11ddd1247d8",
       "twinAssertions": 74
     },
+    "test_close_all_coqueued_entry": {
+      "reason": "the switched twin follows the recorded fill order (7de247af, rules 5 and 7, derived, not measured): a close leaves admitted entries working, even one placed on an earlier bar or under another id, and a standing exit covers later matching lots, so its trade counts and end positions for the carry, no-physical-lot and incarnation probes differ from the base literals"
+    },
     "test_coof_market_limit_recross": {
       "baseAssertions": 29,
       "reason": "the recorded panels keep their values; an exit sent by the calculation at the second extreme works on the way to the close, and beside a close of part of the position it takes the rest, as recorded on TradingView (2026-12-13), long and short, also for the same two calls in a script that calculates at the bar's close only; how the position was opened, an order far away and a close of all the units in that calculation are derived, not measured; the base's values for these rows had no TradingView reading",
