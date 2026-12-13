@@ -99,31 +99,15 @@ Side exit_side(const Lot& lot) {
     return lot.steps > 0 ? Side::Sell : Side::Buy;
 }
 
-// The lookup after the table passes three quarters splits every place,
-// even when the lookup finds a name already there.
-void grow_names(State& state, std::size_t count) {
-    if (count > state.name_places - state.name_places / 4) state.name_places *= 2;
-}
+constexpr std::size_t load_divisor = 4;  // Rule 9 :93: leave one quarter free
+constexpr std::size_t tree_size = 8;     // Rule 9 :94
+constexpr std::size_t tree_places = 64;  // Rule 9 :94
+constexpr std::size_t list_size = 6;     // Rule 9 :94, nametable.py:9
 
-void remember(State& state, const std::string& id) {
-    grow_names(state, state.seen.size());
-    const auto [at, added] = state.seen_at.try_emplace(id, state.seen.size());
-    if (!added) return;
-    try {
-        state.seen.push_back(id);
-    } catch (...) {
-        state.seen_at.erase(at);
-        throw;
-    }
-}
-
-// A caller can supply earlier ids when building a starting position.
-// A snapshot from the machine already has every position.
-void remember(State& state) {
-    for (auto i = state.seen_at.size(); i < state.seen.size(); ++i) {
-        grow_names(state, i);
-        state.seen_at.insert_or_assign(state.seen[i], i);
-    }
+std::uint32_t name_hash(const std::string& id) {
+    std::uint32_t hash = 0;
+    for (unsigned char c : id) hash = 31U * hash + c;
+    return hash ^ (hash >> 16); // Rule 9 :91
 }
 
 bool at_market(const std::vector<Leg>& legs) {
@@ -250,6 +234,162 @@ auto priority(const Order& order) {
 
 } // namespace
 
+// Child zero is left, child one is right. A left turn raises the right
+// child. Rotations only change search links, never the visit chain.
+void Machine::Names::turn(Place& place, std::size_t pivot, bool left) {
+    const auto up = nodes[pivot].child[left];
+    const auto inner = nodes[up].child[!left];
+    const auto parent = nodes[pivot].parent;
+    nodes[pivot].child[left] = inner;
+    if (inner != none) nodes[inner].parent = pivot;
+    nodes[up].parent = parent;
+    if (parent == none) place.root = up;
+    else nodes[parent].child[nodes[parent].child[1] == pivot] = up;
+    nodes[up].child[!left] = pivot;
+    nodes[pivot].parent = up;
+}
+
+void Machine::Names::balance(Place& place, std::size_t id) {
+    nodes[id].red = true;
+    while (nodes[id].parent != none && nodes[nodes[id].parent].red) {
+        auto parent = nodes[id].parent;
+        const auto grand = nodes[parent].parent;
+        const bool left = nodes[grand].child[0] == parent;
+        const auto other = nodes[grand].child[left];
+        if (other != none && nodes[other].red) {
+            nodes[parent].red = nodes[other].red = false;
+            nodes[grand].red = true;
+            id = grand;
+            continue;
+        }
+        if (nodes[parent].child[left] == id) {
+            turn(place, parent, left);
+            std::swap(id, parent);
+        }
+        nodes[parent].red = false;
+        nodes[grand].red = true;
+        turn(place, grand, !left);
+    }
+    nodes[place.root].red = false;
+}
+
+// Compare the folded bits as signed, breaking a tie by the id itself.
+// Return the parent from before balancing: that is where the new id visits.
+std::size_t Machine::Names::hang(Place& place, std::size_t id, const State& state) {
+    const auto key = [&](std::size_t i) {
+        constexpr auto sign_bit = std::numeric_limits<std::int32_t>::max() + 1U;
+        return std::pair<std::uint32_t, const std::string&>{nodes[i].hash ^ sign_bit, state.seen[i]};
+    };
+    auto parent = place.root;
+    const auto value = key(id);
+    for (;;) {
+        auto& child = nodes[parent].child[key(parent) < value];
+        if (child == none) {
+            child = id;
+            nodes[id].parent = parent;
+            balance(place, id);
+            return parent;
+        }
+        parent = child;
+    }
+}
+
+void Machine::Names::lift(Place& place) {
+    auto* link = &place.first;
+    while (*link != place.root) link = &nodes[*link].next;
+    *link = nodes[place.root].next;
+    nodes[place.root].next = place.first;
+    place.first = place.root;
+
+    // Number from newest down. If a split returns a half to a list, these
+    // positions keep their relative order and later ids still precede them.
+    auto position = nodes.size();
+    for (auto i = place.first; i != none; i = nodes[i].next)
+        nodes[i].order = --position;
+}
+
+void Machine::Names::tree(Place& place, const State& state) {
+    place.root = place.first;
+    for (auto i = place.first; i != none; i = nodes[i].next) {
+        auto& node = nodes[i];
+        node.parent = node.child[0] = node.child[1] = none;
+        node.red = false;
+        if (i != place.root) hang(place, i, state);
+    }
+    lift(place);
+}
+
+void Machine::Names::grow(State& state) {
+    const auto bit = places.size();
+    places.resize(2 * bit);
+    state.name_places = places.size();
+    for (std::size_t i = 0; i < bit; ++i) {
+        const auto old = places[i];
+        if (!old.size) continue;
+        auto& low = places[i];
+        auto& high = places[i + bit];
+        low = {};
+        auto* lower = &low.first;
+        auto* upper = &high.first;
+        for (auto j = old.first; j != none; j = nodes[j].next) {
+            const bool up = (nodes[j].hash & bit) != 0;
+            auto& tail = up ? upper : lower;
+            *tail = j;
+            tail = &nodes[j].next;
+            ++(up ? high : low).size;
+        }
+        *lower = *upper = none;
+        if (old.root == none) continue;
+        // A tree that moved as a whole keeps its shape. Only a real
+        // split rebuilds the large halves, in the order just copied.
+        for (auto* half : {&low, &high}) {
+            if (half->size <= list_size) continue;
+            if (half->size == old.size) half->root = old.root;
+            else tree(*half, state);
+        }
+    }
+}
+
+void Machine::Names::lookup(State& state) {
+    if (nodes.size() > places.size() - places.size() / load_divisor) grow(state);
+}
+
+void Machine::Names::add(State& state) {
+    const auto id = nodes.size();
+    const auto hash = name_hash(state.seen[id]);
+    const auto slot = hash & (places.size() - 1);
+    const bool full = places[slot].size + 1 >= tree_size;
+    // Allocate before linking the new id, including room for an immediate split.
+    if (full && places.size() < tree_places) places.reserve(2 * places.size());
+    nodes.push_back({hash, id});
+    auto& place = places[slot];
+    ++place.size;
+    if (place.root != none) {
+        const auto parent = hang(place, id, state);
+        nodes[id].next = std::exchange(nodes[parent].next, id);
+        lift(place);
+        return;
+    }
+    nodes[id].next = std::exchange(place.first, id);
+    if (!full) return;
+    if (places.size() < tree_places) grow(state);
+    else tree(place, state);
+}
+
+void Machine::remember(const std::string& id) {
+    names_.lookup(state_); // even an existing id can trigger a pending split
+    const auto [at, added] = state_.seen_at.try_emplace(id, state_.seen.size());
+    if (!added) return;
+    try {
+        state_.seen.push_back(id);
+        names_.add(state_);
+    } catch (...) {
+        if (state_.seen.size() > at->second) state_.seen.pop_back();
+        state_.seen_at.erase(at);
+        throw;
+    }
+}
+
 struct Machine::Turn {
     Order order;
     Ticket owner, exit;
@@ -339,7 +479,18 @@ Machine::Machine(Market market, Rank rank, Money* money)
 }
 
 void Machine::restore(State state) {
-    remember(state);
+    // Replaying first appearances puts each split before the same new id.
+    // Only a repeat after the last insertion can have split the table again.
+    const auto saved = state.name_places;
+    Names names;
+    names.nodes.reserve(state.seen.size());
+    for (std::size_t i = 0; i < state.seen.size(); ++i) {
+        names.lookup(state);
+        names.add(state);
+        if (i >= state.seen_at.size()) state.seen_at.insert_or_assign(state.seen[i], i);
+    }
+    while (names.places.size() < saved) names.grow(state);
+    names_ = std::move(names);
     state_ = std::move(state);
 }
 
@@ -545,7 +696,7 @@ std::vector<Outcome> Machine::close(Call call, Scope scope, QuantityIntent wish)
         held += lot.steps;
         ++count;
     }
-    if (count && !scope.id.empty()) remember(state_, scope.id);
+    if (count && !scope.id.empty()) remember(scope.id);
     if (!held || book().size() < count)
         return unplaced(What::Refused, Why::NothingToCover);
     const auto side = held > 0 ? Side::Sell : Side::Buy;
@@ -803,13 +954,13 @@ std::vector<Lot*> Machine::ranked(const Scope& scope) {
         ranks.reserve(selected.size());
         for (auto* lot : selected) {
             const auto at = state_.seen_at.find(lot->id);
-            const auto younger = at == state_.seen_at.end() ? count : count - 1 - at->second;
-            // Each doubling adds the next hash bit above the initial
-            // places. Neither the order within a place nor lot age flips.
-            std::uint32_t hash = 0;
-            for (unsigned char c : lot->id) hash = 31U * hash + c;
-            const auto split = (hash ^ (hash >> 16)) & (state_.name_places - State::first_places);
-            const auto base = rank_(lot->id, count, younger) % span;
+            const auto* node = at == state_.seen_at.end() ? nullptr : &names_.nodes[at->second];
+            const auto younger = node ? count - 1 - at->second : count;
+            const auto hash = node ? node->hash : name_hash(lot->id);
+            const auto split = hash & (state_.name_places - State::first_places);
+            auto base = rank_(lot->id, count, younger) % span;
+            if (node && node->order != at->second)
+                base = base - base % count + (count - 1 - node->order);
             ranks.emplace_back(Position{split, base}, lot);
         }
         std::stable_sort(ranks.begin(), ranks.end(), [](const auto& a, const auto& b) {
@@ -985,7 +1136,7 @@ std::vector<Outcome> Machine::exit(Call call, Scope scope, QuantityIntent wish,
         call.group = {};
         for (auto* lot : mine) sleep_exits(*lot);
     }
-    if (!scope.id.empty()) remember(state_, scope.id);
+    if (!scope.id.empty()) remember(scope.id);
     const auto old = std::find_if(state_.cover.begin(), state_.cover.end(), [&](const Cover& c) {
         return c.call.key == call.key && c.scope.id == scope.id;
     });
@@ -1010,7 +1161,7 @@ void Machine::open(const Fill& fill, Round& round) {
             fill.opened, fill.price, {}, {}};
     reset_book();
     state_.book.push_back({lot.id, lot.steps, lot.number});
-    remember(state_, lot.id);
+    remember(lot.id);
     // At birth a play can spend the lot without putting its neighbours to sleep.
     for (bool general : {false, true}) {
         for (bool market : {true, false}) {

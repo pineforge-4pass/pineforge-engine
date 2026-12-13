@@ -225,7 +225,7 @@ struct State {
     std::map<std::pair<Group::Kind, std::string>, Ticket> groups;
     Ticket margin_calls = 0; // calls made, including those that never trade
     // The same names can still be waiting for the lookup that splits their places.
-    static constexpr std::size_t first_places = 16;
+    static constexpr std::size_t first_places = 16; // Rule 9 :93
     std::size_t name_places = first_places;
 };
 
@@ -276,7 +276,8 @@ struct Market {
 // count is the number of distinct ids seen. younger is how many came
 // after this id, or count if the id has not been seen.
 // The initial place times count plus the rank within that place.
-// The machine splits these places as more names arrive.
+// The machine splits these places as more names arrive. A tree supplies
+// its own order within the place, without changing the ages sent to Rank.
 using Rank = std::function<std::size_t(const std::string& id, std::size_t count,
                                        std::size_t younger)>;
 
@@ -376,11 +377,43 @@ private:
     struct Round;
     struct Withdrawals;
 
+    // Derived from State::seen and name_places. Links are indexes into
+    // seen, so copying a machine never leaves links to the old one.
+    struct Names {
+        static constexpr auto none = std::string::npos;
+        struct Node {
+            std::uint32_t hash;
+            std::size_t order; // first appearance until a tree reorders the place
+            std::size_t next = none;
+            std::size_t parent = none;
+            std::size_t child[2] = {none, none};
+            bool red = false;
+        };
+        struct Place {
+            std::size_t first = none;
+            std::size_t size = 0;
+            std::size_t root = none; // no root means a list
+        };
+        std::vector<Node> nodes;
+        std::vector<Place> places = std::vector<Place>(State::first_places);
+
+        void turn(Place& place, std::size_t pivot, bool left);
+        void balance(Place& place, std::size_t id);
+        std::size_t hang(Place& place, std::size_t id, const State& state);
+        void lift(Place& place);
+        void tree(Place& place, const State& state);
+        void grow(State& state);
+        void lookup(State& state);
+        void add(State& state);
+    };
+
     Market market_;
     Rank rank_;
     Money* money_;
     State state_;
+    Names names_;
 
+    void remember(const std::string& id);
     Price trigger(Price price, Side side, double through) const;
     Steps cut(double units) const;
     Steps amount(const QuantityIntent& wish, Steps basis) const;
