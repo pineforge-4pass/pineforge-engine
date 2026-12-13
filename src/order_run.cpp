@@ -1,7 +1,5 @@
 #include <pineforge/order_run.hpp>
 
-#include <utility>
-
 namespace pineforge::order_machine {
 
 Run::Run(Machine& machine, When when, Host& host)
@@ -18,8 +16,7 @@ void Run::deliver(const std::vector<Fill>& fills) {
     }
 }
 
-void Run::point(double price, bool closing, Ticket since) {
-    kept_.since = since;
+void Run::point(double price, bool closing) {
     kept_.called = host_.passed(price);
     if (closing || when_.every_point || (when_.after_fills && kept_.traded)) {
         machine_.start();
@@ -30,14 +27,13 @@ void Run::point(double price, bool closing, Ticket since) {
 }
 
 void Run::open(double price) {
-    Machine::Print print;
-    deliver(machine_.halt(price, Machine::Visit::Point, machine_.state().here, {}, print));
-    point(price, false, print.since);
+    deliver(machine_.halt(price, Machine::Visit::Point, machine_.state().here, {}));
+    point(price, false);
 }
 
-Machine::Print Run::advance(double price, bool high_or_low) {
+void Run::advance(double price, bool high_or_low) {
     const double here = machine_.state().here;
-    deliver(machine_.reply(kept_.since));
+    deliver(machine_.reply());
 
     // A start at the very end of a move precedes the chart print.
     const double end = machine_.mark(price);
@@ -46,32 +42,30 @@ Machine::Print Run::advance(double price, bool high_or_low) {
         deliver(machine_.between(*level));
     }
     const auto visit = high_or_low ? Machine::Visit::Extreme : Machine::Visit::Point;
-    Machine::Print print;
-    deliver(machine_.halt(price, visit, here, machine_.market_.through, print));
-    return print;
+    deliver(machine_.halt(price, visit, here, machine_.market_.through));
 }
 
 void Run::move(double price) {
-    const auto print = advance(price, true);
-    point(price, false, print.since);
+    advance(price, true);
+    point(price, false);
 }
 
 void Run::close(double price) {
-    closing_print(price, advance(price, false));
+    advance(price, false);
+    closing_print(price);
 }
 
 void Run::jump_to_close(double price) {
-    Machine::Print print;
-    deliver(machine_.halt(price, Machine::Visit::Point, machine_.state().here, {}, print));
-    closing_print(price, std::move(print));
+    deliver(machine_.halt(price, Machine::Visit::Point, machine_.state().here, {}));
+    closing_print(price);
 }
 
-void Run::closing_print(double price, Machine::Print print) {
-    point(price, true, print.since);
-    deliver(machine_.immediate(print.since));
-    machine_.closing_look(print);
-    if (when_.on_close) deliver(machine_.on_close(print));
-    machine_.stands(machine_.mark(price), print);
+void Run::closing_print(double price) {
+    point(price, true);
+    machine_.stands(machine_.mark(price));
+    deliver(machine_.immediate());
+    machine_.closing_look();
+    if (when_.on_close) deliver(machine_.on_close());
     // The last orders wait for the next opening. Only trades at that
     // opening can earn a calculation there.
     host_.passed(price);

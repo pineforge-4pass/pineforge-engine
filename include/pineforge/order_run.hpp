@@ -65,7 +65,6 @@ public:
     struct Kept {
         bool traded = false;  // something traded since the last calculation's point
         bool called = false;  // the last point's orders still await their round
-        Ticket since = 0; // end of the round before the last calculation
     };
     Kept kept() const;
     void restore(Kept kept);
@@ -77,9 +76,9 @@ private:
     Kept kept_;
 
     void deliver(const std::vector<Fill>& fills);
-    Machine::Print advance(double price, bool high_or_low);
-    void point(double price, bool closing, Ticket since);
-    void closing_print(double price, Machine::Print print);
+    void advance(double price, bool high_or_low);
+    void point(double price, bool closing);
+    void closing_print(double price);
 };
 
 } // namespace pineforge::order_machine

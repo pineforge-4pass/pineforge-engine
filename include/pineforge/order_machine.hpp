@@ -120,8 +120,8 @@ struct TrailState {
     double start = 0, offset = 0;
     std::optional<double> best;
     Ticket place = 0; // no place without a claim
-    // A fill can spend the halt without the price ever visiting it.
-    enum class Halt { Pending, Visited, Spent };
+    // This mark belongs to a place among like starts of the same call.
+    enum class Halt { Pending, Visited };
     Halt halt = Halt::Pending;
 
     bool pending() const { return place && halt == Halt::Pending; }
@@ -372,12 +372,6 @@ public:
 private:
     friend class Run;
     enum class Visit { Point, OnTheWay, Extreme, Calculation };
-    // The calculation and both closing looks share one chart print.
-    struct Print {
-        std::optional<double> at; // start visited here, if any
-        std::vector<Ticket> born; // exits attached to lots at this print
-        Ticket since = 0; // end of the previous round at this price
-    };
     struct Turn;
     struct Round;
     struct Withdrawals;
@@ -406,26 +400,26 @@ private:
              Withdrawals* withdrawals = nullptr);
     std::vector<Lot*> ranked(const Scope& scope);
     Outcome::What attach(Lot& lot, const Cover& call, Round& round, bool birth);
-    Outcome::What review(Lot& lot, Round& round, Exit* called = nullptr,
+    Outcome::What review(Lot& lot, Round& round, double at, Exit* called = nullptr,
                          const Cover* terms = nullptr, bool birth = false);
-    Outcome::What make(Lot& lot, Exit& exit, Round& round, Steps wanted, Steps units,
+    Outcome::What make(Lot& lot, Exit& exit, Round& round, double at, Steps wanted, Steps units,
                        bool repeated, const Cover* terms);
-    bool advance(Lot& lot, Exit& exit, Round& round, bool again);
-    bool trails(Round& round);
+    void release_start(Ticket cover, const TrailState& old, Ticket kept = 0);
+    bool advance(Lot& lot, Exit& exit, Round& round, double print, bool again);
+    bool trails(Round& round, std::optional<double> start = {});
     std::vector<Fill> move_to(double price, Visit visit);
     bool start_at(double tick) const;
-    bool stands(double tick, Print& print);
+    std::optional<double> stands(double tick);
     void made_here(Round& round, std::vector<Fill>& fills);
     void drain(Round& round, std::vector<Fill>& fills);
     void second(Round& round, std::vector<Fill>& fills);
     bool steps(Round& round, std::vector<Fill>& fills);
-    std::vector<Fill> halt(double price, Visit visit, double previous,
-                           std::optional<double> shift, Print& print);
-    std::vector<Fill> reply(Ticket since);
+    std::vector<Fill> halt(double price, Visit visit, double previous, std::optional<double> shift);
+    std::vector<Fill> reply();
     std::vector<Fill> between(double price);
-    void closing_look(const Print& print);
-    std::vector<Fill> on_close(Print print);
-    std::vector<Fill> immediate(Ticket since);
+    void closing_look();
+    std::vector<Fill> on_close();
+    std::vector<Fill> immediate();
     void open(const Fill& fill, Round& round);
     Fill fill(const Turn& due, Round& round);
     void collect(const Lot& lot, const Exit& exit, Round& round, bool limits, double through = 0);
