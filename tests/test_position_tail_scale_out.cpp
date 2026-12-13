@@ -127,13 +127,18 @@ public:
             strategy_entry(entry_id(), side, missing, missing, bar_index_ == 0 ? 8.0 : 4.0);
         if (bar_index_ % 4 == 2 && signed_position_size() != 0.0) {
             ++scaled_while_open;
-            // One exit id per cycle: an id that already exited (partly) is
-            // consumed for this entry, so a repeated "half" never fires again.
-            strategy_exit("half" + std::to_string(bar_index_), entry_id(),
+            // Each lot needs a fresh id for its second half.
+            strategy_exit(half_id(bar_index_), entry_id(),
                           bar.close + (side ? 0.25 : -0.25), missing,
                           missing, missing, missing, 50.0);
+        } else if (bar_index_ % 4 == 3) {
+            // Rules 9 and 10: a standing exit also takes half of later
+            // matching lots. End its cover after the fill, before the add.
+            strategy_cancel(half_id(bar_index_ - 1));
         }
     }
+
+    static std::string half_id(int bar) { return "half" + std::to_string(bar); }
 
     static const std::string& entry_id() {
         static const std::string id = "scale-out-" + std::string(86, 'L');
