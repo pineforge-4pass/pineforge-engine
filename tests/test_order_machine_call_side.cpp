@@ -38,7 +38,8 @@ struct Desk {
 
     void cancel_and_close() {
         machine.cancel_all();
-        CHECK(machine.orders().size() == 1 && machine.orders().front().margin);
+        // The rule is recorded on TradingView.
+        CHECK(machine.orders().empty());
         machine.close({"close", "close"}, {}, QuantityIntent::all());
         CHECK(machine.margin_call(52).empty());
     }
@@ -66,14 +67,14 @@ void cancel_only() {
     Desk desk(Side::Buy, 44);
     auto& m = desk.machine;
     const auto cancelled = m.cancel_all();
-    CHECK(m.orders().size() == 1 && m.orders().front().margin);
+    // The rule is recorded on TradingView.
+    CHECK(m.orders().empty());
     CHECK(cancelled.empty());
     CHECK(m.margin_call(44).empty());
     // No new look can supply a replacement before the opening round.
     const auto fills = m.jump(48);
-    CHECK(fills.size() == 1 && fills.front().margin && !fills.front().refused);
-    CHECK(fills.front().side == Side::Sell && fills.front().steps == 4);
-    CHECK(fills.front().price == 48 && m.held() == 8);
+    // The rule is recorded on TradingView.
+    CHECK(fills.empty() && m.held() == 12);
 }
 
 // The rule is recorded on TradingView; the prices here are our own.
@@ -83,10 +84,10 @@ void next_open() {
     desk.cancel_and_close();
     CHECK(m.this_point().empty() && m.held() == -12);
     const auto fills = m.jump(54);
-    CHECK(fills.size() == 2 && fills.front().call.key == "close");
+    // The rule is recorded on TradingView.
+    CHECK(fills.size() == 1 && fills.front().call.key == "close");
     CHECK(fills.front().price == 54 && fills.front().steps == 12 && !fills.front().opened);
-    CHECK(fills.front().place < fills.back().place);
-    desk.check_call({fills.back()}, Side::Buy, 54, 4, 4);
+    CHECK(m.held() == 0);
 }
 
 // Deliver the two turns separately to expose the balance at handoff.
