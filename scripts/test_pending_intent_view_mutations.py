@@ -11,6 +11,8 @@ import test_pending_intent_view as checker
 
 
 ROOT = Path(__file__).resolve().parents[1]
+CREATED_BAR = "out->created_bar = out->birth_bar = out->birth_cursor_index = -1;"
+BIRTH = "out->birth_bar = out->birth_cursor_index = -1;"
 
 
 class ProjectionCoverage(unittest.TestCase):
@@ -36,14 +38,17 @@ class ProjectionCoverage(unittest.TestCase):
         result, diagnostic = self.check()
         self.assertIsNotNone(result, diagnostic)
         self.assertEqual(result["mirror"], 406)
-        self.assertEqual(result["dynamic"], 404)
-        self.assertEqual(result["debt"], 2)
+        # expectation corrected: 404 -> 85 and 2 -> 321, because the link
+        # no longer projects placement and lifecycle receipts. The checker
+        # counts the leading writes of chained assignments as dynamic.
+        # Derived from the rule; the old value had no TradingView reading.
+        self.assertEqual(result["dynamic"], 85)
+        self.assertEqual(result["debt"], 321)
 
     def test_arbitrary_field_cannot_be_folded_to_zero(self):
         result, diagnostic = self.check(((
             "src/source/pine_adapter.cpp",
-            "out->created_bar = snapshot.projection_created_bar;",
-            "out->created_bar = 0U;"),))
+            CREATED_BAR, BIRTH + "\n    out->created_bar = 0U;"),))
         self.assertIsNone(result)
         self.assertIn("created_bar", diagnostic)
 
@@ -54,42 +59,44 @@ class ProjectionCoverage(unittest.TestCase):
             "constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();\n"
             "constexpr std::uint32_t kZero = 0U;"),
             ("src/source/pine_adapter.cpp",
-             "out->created_bar = snapshot.projection_created_bar;",
-             "out->created_bar = kZero;"),))
+             CREATED_BAR, BIRTH + "\n    out->created_bar = kZero;"),))
         self.assertIsNone(result)
         self.assertIn("created_bar", diagnostic)
 
     def test_dead_branch_does_not_count_as_a_projection(self):
         result, diagnostic = self.check(((
             "src/source/pine_adapter.cpp",
-            "out->created_bar = snapshot.projection_created_bar;",
-            "if (false) { out->created_bar = snapshot.projection_created_bar; }"),))
+            CREATED_BAR, BIRTH + "\n    if (false) { out->created_bar = out->birth_bar; }"),))
         self.assertIsNone(result)
         self.assertIn("created_bar", diagnostic)
 
     def test_memset_only_debt_cannot_grow(self):
+        # The zero fill already supplies created_seq. Leave it unlisted.
         result, diagnostic = self.check(((
-            "src/source/pine_adapter.cpp",
-            "out->created_seq = static_cast<std::int64_t>(snapshot.source_sequence);",
-            ""),))
+            "scripts/pending_intent_constant_debt.txt",
+            "\ncreated_seq\n", "\n"),))
         self.assertIsNone(result)
         self.assertIn("created_seq", diagnostic)
 
     def test_stale_debt_row_is_rejected_after_live_projection_lands(self):
-        # A row for a field that reports a live fact must be rejected as
-        # stale.
+        # Give the listed field a live write without removing its record.
         result, diagnostic = self.check(((
-            "scripts/pending_intent_constant_debt.txt",
-            "over_pyramiding_cap_at_placement",
-            "legs_last_bind_owner\nover_pyramiding_cap_at_placement"),))
+            "src/source/pine_adapter.cpp",
+            "out->is_long = row.buy;",
+            "out->is_long = row.buy;\n    out->legs_last_bind_owner = row.buy;"),))
         self.assertIsNone(result)
         self.assertIn("legs_last_bind_owner", diagnostic)
 
     def test_nonexistent_schema_provenance_is_rejected(self):
+        position_side = (
+            '"member": "created_position_side",\n'
+            '      "cpp_type": "PositionSide",\n'
+            '      "kind": "derived",\n'
+            '      "source": "source::PendingIntentView::')
         result, diagnostic = self.check(((
             "scripts/pending_intent_view.json",
-            "PlacementSnapshot::projection_position_side",
-            "PlacementSnapshot::NonexistentProjectionFact"),))
+            position_side + "copy_v1",
+            position_side + "NonexistentProjectionFact"),))
         self.assertIsNone(result)
         self.assertIn("NonexistentProjectionFact", diagnostic)
 
