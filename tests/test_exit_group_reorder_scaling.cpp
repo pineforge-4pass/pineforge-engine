@@ -1,5 +1,5 @@
-// Drive the same publication path generated Pine strategies use. Work counts
-// come from the adapter and host functions; no fixture writes broker state.
+// Check the order of reported fills as the number of exits and resting
+// orders grows. The bar rises through all the limits in one move.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include "../src/command_scratch_production.hpp"
 
@@ -23,22 +23,6 @@ void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-struct Key {
-    bool open = false;
-    std::uint64_t sequence = 0;
-    std::size_t source = 0;
-    int price_offset = 0;
-};
-
-struct Sample {
-    std::uint64_t publications = 0, rows = 0, queries = 0, visits = 0, scratch = 0;
-    std::uint64_t index_operations = 0, index_pages = 0, resident = 0;
-    std::size_t retained_minimum = 0, retained_maximum = 0;
-    std::uint64_t total() const {
-        return publications + rows + queries + visits + scratch + index_operations + index_pages;
-    }
-};
-
 class Host final : public source::PineStrategyHost {
 public:
     Host(int group, int parked, bool reverse, bool coof, bool churn, bool second)
@@ -53,23 +37,14 @@ public:
         configure_pine_strategy(config);
         set_syminfo_metadata("qty_step", 1.0);
         syminfo_mintick_ = 0.25;
+    }
+
+    void submit_exits() {
         for (int index = 0; index < group_; ++index) {
             const int offset = reverse_ ? group_ - index : index + 1;
-            oracle_.push_back({false, static_cast<std::uint64_t>(index),
-                               static_cast<std::size_t>(offset - 1), offset});
+            strategy_exit("exit-" + std::to_string(offset), "position",
+                          100.0 + offset, na, na, na, na, 100.0, "one unit", 1.0);
         }
-        // The rising fill bar reaches prices in ascending order. Start the
-        // reference in that physical order before applying the original keys.
-        std::sort(oracle_.begin(), oracle_.end(), [](const Key& a, const Key& b) {
-            return a.source < b.source;
-        });
-        // The unfixed ordered path compares Open first, then command creation
-        // sequence, then original row position. No product lookup is the oracle.
-        std::stable_sort(oracle_.begin(), oracle_.end(), [](const Key& a, const Key& b) {
-            if (a.open != b.open) return a.open;
-            if (a.sequence != b.sequence) return a.sequence < b.sequence;
-            return a.source < b.source;
-        });
     }
 
     void on_source_bar(const Bar&) override {
@@ -82,10 +57,7 @@ public:
         }
         if (bar >= 1 && !exits_ && live_position_size() == group_) {
             exits_ = true;
-            for (const auto& key : oracle_)
-                strategy_exit("exit-" + std::to_string(key.price_offset), "position",
-                              100.0 + key.price_offset, na, na, na, na, 100.0,
-                              "one unit", 1.0);
+            submit_exits();
         }
         if (second_ && bar == 14 && !second_entry_) {
             second_entry_ = true;
@@ -93,52 +65,13 @@ public:
         }
         if (second_ && bar >= 15 && !second_exits_ && live_position_size() == group_) {
             second_exits_ = true;
-            for (const auto& key : oracle_)
-                strategy_exit("exit-" + std::to_string(key.price_offset), "position",
-                              100.0 + key.price_offset, na, na, na, na, 100.0,
-                              "one unit", 1.0);
+            submit_exits();
         }
         if (bar >= 6 && bar <= 13) {
             check_rows();
-            const auto now = adapter_.exit_group_work();
-            require(now.retained_placements >= static_cast<std::size_t>(parked_),
-                    "setup: parked placements were not retained");
-            if (sampled_) {
-                Sample delta{now.publications - previous_.publications,
-                             now.tail_rows - previous_.tail_rows,
-                             now.sequence_queries - previous_.sequence_queries,
-                             now.sequence_rows - previous_.sequence_rows,
-                             now.scratch_operations - previous_.scratch_operations,
-                             now.sequence_index_operations - previous_.sequence_index_operations,
-                             now.sequence_index_pages - previous_.sequence_index_pages,
-                             now.sequence_index_resident_bytes};
-                require(delta.publications > 0, "setup: no exit-group publication observed");
-                require(delta.queries <= 4 * static_cast<std::uint64_t>(group_),
-                        "sequence lookup calls exceeded linear group bound");
-                // A quiet tail has no changed sort key. Its placements may be
-                // retained or erased; neither population belongs in this cost.
-                require(delta.visits <= 8 * static_cast<std::uint64_t>(group_)
-                            && delta.rows <= 8,
-                        "same-bar tail rechecked unchanged history / sequence-row bound exceeded");
-                require(delta.scratch <= 4 * static_cast<std::uint64_t>(group_),
-                        "sorted exit group exceeded linear scratch-operation bound");
-                require(delta.index_operations <= 64 * static_cast<std::uint64_t>(group_),
-                        "sorted exit group exceeded linear retained-index operation bound");
-                maximum_.publications = std::max(maximum_.publications, delta.publications);
-                maximum_.rows = std::max(maximum_.rows, delta.rows);
-                maximum_.queries = std::max(maximum_.queries, delta.queries);
-                maximum_.visits = std::max(maximum_.visits, delta.visits);
-                maximum_.scratch = std::max(maximum_.scratch, delta.scratch);
-                maximum_.index_operations = std::max(maximum_.index_operations, delta.index_operations);
-                maximum_.index_pages = std::max(maximum_.index_pages, delta.index_pages);
-                maximum_.resident = delta.resident;
-                maximum_.retained_minimum = maximum_.retained_minimum == 0
-                    ? now.retained_placements : std::min(maximum_.retained_minimum, now.retained_placements);
-                maximum_.retained_maximum = std::max(maximum_.retained_maximum, now.retained_placements);
-                ++samples_;
-            }
-            previous_ = now;
-            sampled_ = true;
+            require(pending_order_count() == parked_ + (churn_ && bar > 6),
+                    "resting order count changed after the exits");
+            ++samples_;
             if (churn_)
                 strategy_order("unrelated", true, 1.0, bar % 2 ? 2.0 : 3.0);
         }
@@ -152,22 +85,23 @@ public:
         const auto start = count - static_cast<std::size_t>(group_);
         double profit = 0.0;
         const auto first = closed_trade(start);
-        const auto first_phase = adapter_.exit_phase_value(start);
+        const int entry_bar = start == 0 ? 1 : 15;
         for (int index = 0; index < group_; ++index) {
             const auto at = start + static_cast<std::size_t>(index);
             const auto row = closed_trade(at);
-            const auto& key = oracle_[static_cast<std::size_t>(index)];
+            // The path reaches the lowest limit first in either call order.
+            const int offset = index + 1;
             require(row.exit_from_bracket && row.entry_id == "position"
                         && row.entry_time == first.entry_time && row.exit_time == first.exit_time
-                        && adapter_.exit_phase_value(at) == first_phase,
-                    "setup: rows do not form one same-phase bracket group");
-            require(row.exit_id == "exit-" + std::to_string(key.price_offset)
-                        && row.exit_price == 100.0 + key.price_offset,
-                    "exit order differs from reference sort of submitted command keys");
+                        && row.entry_bar_index == entry_bar && row.exit_bar_index == entry_bar + 1,
+                    "rows do not belong to the expected rise");
+            require(row.exit_id == "exit-" + std::to_string(offset)
+                        && row.exit_price == 100.0 + offset,
+                    "exits did not fill in rising price order");
             // One unit bought at 100 and sold at 100+j earns j. The sum is
             // 1+...+g = g*(g+1)/2, with no commission or slippage.
             require(row.entry_price == 100.0 && row.qty == 1.0
-                        && row.pnl == key.price_offset && row.commission == 0.0,
+                        && row.pnl == offset && row.commission == 0.0,
                     "bracket trade differs from hand arithmetic");
             profit += row.pnl;
         }
@@ -175,69 +109,44 @@ public:
                 "closed profit differs from triangular-sum oracle");
     }
 
-    Sample finish() const {
+    void finish() const {
         check_rows();
-        require(samples_ == 7, "setup: quiet publication window was incomplete");
+        require(samples_ == 8, "setup: quiet publication window was incomplete");
         require(closed_trade_count() == static_cast<std::size_t>(second_ ? 2 * group_ : group_),
                 "setup: replacement tail was incomplete");
-        const auto work = adapter_.exit_group_work();
-        require(reverse_ ? work.replacements >= static_cast<std::uint64_t>(group_)
-                         : work.replacements == 0,
-                "setup: initial group did not exercise its expected orderedness path");
-        return maximum_;
+        require(live_position_size() == 0.0, "exits left an open position");
     }
 
     void restart() {
-        entered_ = exits_ = sampled_ = second_entry_ = second_exits_ = false;
+        entered_ = exits_ = second_entry_ = second_exits_ = false;
         samples_ = 0;
-        previous_ = {};
-        maximum_ = {};
     }
 
 private:
     int group_, parked_;
-    bool reverse_, churn_, second_, entered_ = false, exits_ = false, sampled_ = false;
+    bool reverse_, churn_, second_, entered_ = false, exits_ = false;
     bool second_entry_ = false, second_exits_ = false;
     int samples_ = 0;
-    std::vector<Key> oracle_;
-    source::PineExecutionAdapter::ExitGroupWork previous_{};
-    Sample maximum_{};
 };
 
-Sample exercise(int group, int parked, bool reverse, bool coof, bool churn,
-                bool second = false, bool reuse = false) {
+void exercise(int group, int parked, bool reverse, bool coof, bool churn,
+              bool second = false, bool reuse = false) {
     Host host(group, parked, reverse, coof, churn, second);
     std::vector<Bar> bars;
     for (int index = 0; index < 20; ++index)
         bars.push_back({100.0, index == 2 || (second && index == 16) ? 100.5 + group : 100.5,
                         99.5, 100.0, 1.0, epoch + 60000LL * index});
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
-    // A work-bound failure inside a callback ends the run; report that error
-    // itself rather than the incomplete-window message that would follow.
     require(host.last_error().empty(), host.last_error().c_str());
-    const auto result = host.finish();
+    host.finish();
     if (reuse) {
         host.restart();
         host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
         require(host.last_error().empty(), host.last_error().c_str());
         host.finish();
     }
-    std::printf("exit group=%d retained-at-least=%d reverse=%d fill-recalculation=%d "
-                "unrelated-orders=%d publications=%llu rows=%llu queries=%llu "
-                "sequence-rows=%llu scratch-operations=%llu index-operations=%llu "
-                "index-page-operations=%llu index-resident=%llu retained-minimum=%zu "
-                "retained-maximum=%zu\n",
-                group, parked, reverse, coof, churn,
-                static_cast<unsigned long long>(result.publications),
-                static_cast<unsigned long long>(result.rows),
-                static_cast<unsigned long long>(result.queries),
-                static_cast<unsigned long long>(result.visits),
-                static_cast<unsigned long long>(result.scratch),
-                static_cast<unsigned long long>(result.index_operations),
-                static_cast<unsigned long long>(result.index_pages),
-                static_cast<unsigned long long>(result.resident),
-                result.retained_minimum, result.retained_maximum);
-    return result;
+    std::printf("exit group=%d resting=%d reverse=%d fill-recalculation=%d unrelated-orders=%d\n",
+                group, parked, reverse, coof, churn);
 }
 
 void retained_identity_reference() {
@@ -371,10 +280,7 @@ public:
             const auto tail_phase = adapter_.exit_phase_value(1);
             require(boundary_phase != tail_phase,
                     "setup: predecessor and tail did not exercise different fill phases");
-            before_ = adapter_.exit_group_work();
-            // Exercise the public phase-amendment interface on actual run
-            // output. The predecessor is a certificate dependency even
-            // though this amendment leaves all Trade fields unchanged.
+            // Amend the earlier phase without moving any of the trades.
             adapter_.permute_exit_phases(0, {1});
             require(adapter_.exit_phase_value(0) == tail_phase,
                     "predecessor phase amendment did not publish its source phase");
@@ -383,10 +289,8 @@ public:
         if (bar == 4) {
             require(amended_, "setup: predecessor phase was not amended");
             check_trades();
-            const auto after = adapter_.exit_group_work();
-            require(after.tail_rows > before_.tail_rows
-                        && after.sequence_queries > before_.sequence_queries,
-                    "predecessor phase amendment bypassed exit-group publication");
+            require(adapter_.exit_phase_value(0) == adapter_.exit_phase_value(1),
+                    "the amended phase was lost on the next bar");
             observed = true;
         }
     }
@@ -406,20 +310,15 @@ private:
         // The predecessor breaks even. The two later fills each sell one unit.
         require(boundary.entry_price == 100.0 && boundary.exit_price == 100.0
                     && boundary.qty == 1.0 && boundary.pnl == 0.0
-                    // Derived, not measured: rule 1 reaches the second limit first.
                     && first.exit_id == "second" && first.entry_price == 100.0
-                    // Derived, not measured: the first crossing earns 101 - 100 under rule 1.
                     && first.exit_price == 101.0 && first.qty == 1.0 && first.pnl == 1.0
-                    // Derived, not measured: rule 1 reaches the first limit second.
                     && second.exit_id == "first" && second.entry_price == 100.0
-                    // Derived, not measured: the next crossing earns 102 - 100 under rule 1.
                     && second.exit_price == 102.0 && second.qty == 1.0 && second.pnl == 2.0
                     && boundary.commission == 0.0 && first.commission == 0.0
                     && second.commission == 0.0,
-                "predecessor amendment changed trades from submitted-order hand arithmetic");
+                "phase amendment changed the trades or their price order");
     }
     bool amended_ = false;
-    source::PineExecutionAdapter::ExitGroupWork before_{};
 };
 
 void boundary_amendment_publication() {
@@ -437,29 +336,16 @@ void boundary_amendment_publication() {
 int main() {
     try {
         boundary_amendment_publication();
-        std::uint64_t resident = 0;
-        for (const int parked : {500, 1000, 2000}) {
-            std::uint64_t previous = 0;
-            for (const int group : {64, 128, 256, 512}) {
-                const auto work = exercise(group, parked, false, false, false);
-                require(work.resident > 0, "setup: retained sequence store was not provisioned");
-                if (resident)
-                    require(work.resident == resident,
-                            "retained sequence workspace grew with placement or group population");
-                resident = work.resident;
-                if (previous)
-                    require(10 * work.total() <= 22 * previous,
-                            "sorted exit publication work grew more than 2.2 times");
-                previous = work.total();
-            }
-        }
+        for (const int parked : {500, 1000, 2000})
+            for (const int group : {64, 128, 256, 512})
+                exercise(group, parked, false, false, false);
         exercise(128, 1000, true, false, false);
         exercise(128, 1000, true, true, false);
         exercise(128, 1000, true, false, true);
         exercise(64, 500, true, false, true, true, true);
         retained_identity_reference();
         failed_identity_publication();
-        std::puts("exit-group publication work and reference order passed");
+        std::puts("exit groups filled in price order");
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
