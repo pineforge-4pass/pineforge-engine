@@ -363,6 +363,9 @@ public:
     void set_position_margin(BacktestEngine&, order_action::MaintenanceTerms,
                              const native_order::ExecutionAppliedEvent&);
     bool has_position_margin() const noexcept;
+    // Price a new order against the units left by an earlier call in its batch.
+    double position_for_price_check(double held, double price, std::uint64_t rank,
+                                    std::uint64_t call, order_action::BookSteps book) const;
     void withdraw_waiting_margin(BacktestEngine& engine);
     // Retirement can still refer to the last opened cycle after its final
     // lot closes. The allocator already carries that history across flat.
@@ -894,6 +897,10 @@ private:
         native_order::RequestHandle handle;
         double level;
         double units;
+
+        bool price_fits(double price, std::optional<double> grid) const noexcept {
+            return !(order_action::money_short(level, price, grid) > 0.0);
+        }
     };
     // L9 generic risk ledger. Durable decision state, but only for a run that
     // declares NativeRunSpec::risk: it is folded into the continuation digest

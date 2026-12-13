@@ -8774,18 +8774,19 @@ PineExecutionAdapter::CallResult PineExecutionAdapter::admit_submit_transaction(
                                              EngineValueReason::nonfinite);
     }
     const auto admitted = funds.admit(*plan, amount, required, staged_.quantity_grid);
-    // Split the accepted transaction before a prior fill or a deferred
-    // submission can move the physical book. Do not change settlement q.
-    const auto at_send = order_action::plan(live, admitted, book);
+    // Freeze the price exposure in queue order without booking either fill.
+    const auto rank = native_order::fill_point_priority(request.trigger, row.is_long).path;
+    const double before = detail::run_consumer(require_host()).position_for_price_check(
+        live, funds.slipped, rank, row.command_ordinal, book);
+    const auto at_send = order_action::plan(before, admitted, book.projected(live, before));
     if (!at_send || admitted.signed_units == 0.0) return CallResult::Refused;
-    // Price the transaction net of filled units on the opposite side.
-    // For a buy, min(q, live + q) = q + min(0, live); a sell mirrors it.
+    // Price the transaction net of the units on the opposite side.
     // The plan's signed result already includes the transaction's roundoff.
     const double price_units = row.is_long ? std::min(admitted.signed_units, at_send->after())
                                           : std::max(admitted.signed_units, at_send->after());
     row.capture_fill_margin(price_units, staged_.syminfo.pointvalue,
                             row.is_long ? config_.margin_long : config_.margin_short,
-                            funds.opening_equity(live, admitted));
+                            funds.opening_equity(before, admitted));
     if (admitted.signed_units != amount.signed_units || admitted.roundoff != amount.roundoff) {
         request.intent = staged_.quantity_grid ? native_order::Transact{std::copysign(*staged_.quantity_grid * order_action::held_step_count(admitted.signed_units, *staged_.quantity_grid), admitted.signed_units)} : admitted;
         row.affordability_close_only = true;

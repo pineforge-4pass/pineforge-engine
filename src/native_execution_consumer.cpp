@@ -4896,6 +4896,21 @@ bool NativeExecutionConsumer::has_position_margin() const noexcept {
     return host_state_ && host_state_->kind() == &PositionMarginState::tag;
 }
 
+double NativeExecutionConsumer::position_for_price_check(
+        double held, double price, std::uint64_t rank, std::uint64_t call,
+        order_action::BookSteps book) const {
+    if (!margin_liquidation_ || !has_position_margin()) return held;
+    const auto* live = requests_.find_live(margin_liquidation_->handle);
+    if (!live) return held;
+    const auto& prior = live->request();
+    // Within a rank the older call goes first. Equal call numbers keep
+    // queue order, so a working order precedes the one being submitted.
+    if (prior.fill_priority.path != rank || prior.call_ordinal > call) return held;
+    if (!margin_liquidation_->price_fits(price, spec_ptr()->quantity_grid)) return held;
+    const auto move = order_action::plan(held, std::get<order_action::Transact>(prior.intent), book);
+    return move ? move->after() : held;
+}
+
 void NativeExecutionConsumer::set_position_margin(BacktestEngine& engine, order_action::MaintenanceTerms terms,
                                                   const native_order::ExecutionAppliedEvent& opening) {
     const auto& cursor = opening.cursor;
@@ -7192,9 +7207,9 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         // Inspection settles the live position. The price test belongs
         // to the order taken into the round, even if it now opens a lot.
         if (has_position_margin() && margin_liquidation_ && margin_liquidation_->handle == handle) {
-            const double limit = margin_liquidation_->level;
+            const bool fits = margin_liquidation_->price_fits(resolved_price, spec_ptr()->quantity_grid);
             margin_liquidation_.reset();
-            if (order_action::money_short(limit, resolved_price, spec_ptr()->quantity_grid) > 0.0)
+            if (!fits)
                 return terminal(native_order::MatchRejectReason::InitialMargin, nonidentity_attempt);
         }
 
