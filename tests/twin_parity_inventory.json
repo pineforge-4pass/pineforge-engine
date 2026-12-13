@@ -246,6 +246,10 @@
       "twinAssertionSha256": "1d763fa1a378d0a2a493f3e9d9955db532c51038c51652230cab8b1117292928",
       "twinAssertions": 15
     },
+    "test_default_pct_stop_sizing": {
+      "baseAssertions": 78,
+      "reason": "four checks pinned one short's ending under an engine-only margin-call-off switch that TradingView does not have (retired); the family's TradingView trade list has the margin call on, and that ending (a margin-call slice on the fill bar, then the stop) is pinned in the same family's margin-call case, which is the cover; the entry's side, bar, price and comment and the placement sizes stay checked"
+    },
     "test_direct_short_reversal_affordability": {
       "baseAssertions": 48,
       "reason": "owner-seeded margin fixtures are rebuilt as public command tapes",
@@ -259,6 +263,10 @@
       "twin": "test_dual_entry_placement_sizing_l4b.cpp",
       "twinAssertionSha256": "a029ce16c5e2b538601f82b8e09d0dd311c383c3d9ac4bd18fc00caa647e28a1",
       "twinAssertions": 181
+    },
+    "test_dual_stop_transactions": {
+      "baseAssertions": 18,
+      "reason": "six checks read insides of the deleted pending-order owner (the fill-quantity probe, the ABI snapshot quantities and a test-only snapshot mutation canary) that the order machine does not have and TradingView cannot show; every dual-stop trade's side, size, entry and exit price, times and bars stays checked against the TradingView transactions, and the two Appendix 5 rows cite that size check"
     },
     "test_engine_risk": {
       "baseAssertions": 56,
@@ -319,6 +327,10 @@
       "twin": "test_explicit_qty_fill_admission_l4b.cpp",
       "twinAssertionSha256": "7175340831d18499e0a3941f02358631d6897cc6889177fb01f942fbdc710ad6",
       "twinAssertions": 32
+    },
+    "test_famae_declined_reversal_trail_gap": {
+      "baseAssertions": 21,
+      "reason": "the declined-reversal trail probe was recorded again on TradingView (three captures of the probe's own script, window, signals, size, stop and trail start): the trail leg is not dead after the refused bar, it trades at the first new best after that bar and the position ends flat; the probe's no-trade check is replaced by that recorded fill's bar and price and a flat position, each cited to the recording in the twin"
     },
     "test_famag_opening_money": {
       "baseAssertions": 34,
