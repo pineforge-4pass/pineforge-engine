@@ -620,6 +620,47 @@ void closing_fill_peak_counts_open_profit() {
                      s.b_close_order, "", kDrawdownText, execution::CloseCause::RiskLimit)});
 }
 
+void refused_entry_withdraws_only_its_waiting_order() {
+    // Rule recorded on TradingView 2026-12-13 (readoff-halts-1213.md, inp22, inp23, inp25, inp26); this tape is synthetic.
+    struct RepeatAfterHalt final : Probe {
+        RepeatAfterHalt() { process_orders_on_close_ = false; }
+        void on_source_bar(const Bar&) override {
+            const int i = step();
+            if (i == 0) buy("A", 30.0);
+            if (i == 1) {
+                strategy_entry("X", true, 90.0, kNaN, 1.0);
+                strategy_order("Y", true, 2.0, 95.0);
+            }
+            if (i == 2) strategy_close("A");
+            if (i == 4) {
+                strategy_entry("X", true, 92.0, kNaN, 1.0);
+                strategy_order("Y", true, 2.0, 96.0);
+            }
+        }
+    } host;
+
+    Tape tape(6, 100.0);
+    tape.from(3, 98.0); // A loses 60 at the open, past the drawdown limit of 50.
+    tape.bars[5].low = 88.0; // Cross both old and both new limits without a gap.
+    host.run(tape.bars.data(), static_cast<int>(tape.bars.size()), "60", "60", false);
+
+    const auto closed = host.trade_count() ? host.get_trade(0) : Trade{};
+    if (host.last_run_status() != 0 || !host.last_error().empty() || closed.entry_id != "A"
+        || closed.exit_time != 3 * kHour || !near(closed.pnl, -60.0)) {
+        ++failures;
+        std::printf("NOT COMPARED R12 expected A to lose 60 on bar 3, observed %s, status %d error %s\n",
+                    host.outcome().c_str(), host.last_run_status(), host.last_error().c_str());
+        return;
+    }
+    const auto open = host.report_trade_count() > 1 ? host.get_report_trade(1) : Trade{};
+    if (host.report_trade_count() != 2 || !open.open_at_end || open.entry_id != "Y"
+        || !near(open.entry_price, 95.0) || !near(host.position(), 2.0)) {
+        ++failures;
+        std::printf("FAIL R12 expected only Y to fill after the halt, 2 at 95, observed %s\n",
+                    host.outcome().c_str());
+    }
+}
+
 } // namespace
 
 int main() {
@@ -634,6 +675,7 @@ int main() {
     later_same_side_entry_fills();
     closing_fill_raises_peak();
     closing_fill_peak_counts_open_profit();
+    refused_entry_withdraws_only_its_waiting_order();
     std::printf("drawdown fill scenarios: failures=%d\n", failures);
     return failures == 0 ? 0 : 1;
 }
