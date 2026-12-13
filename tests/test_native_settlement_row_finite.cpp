@@ -591,8 +591,9 @@ public:
         set_broker_state_hash_recording(true);
     }
     void on_source_bar(const pineforge::Bar&) override {
-        if (bar_index_ == 0) strategy_entry("quote-entry", true);
-        if (bar_index_ == 1) CHECK(signed_position_size() == 1.0);
+        const int index = pine_bar_index();
+        if (index == 0) strategy_entry("quote-entry", true);
+        if (index == 1) CHECK(live_position_size() == 1.0);
     }
 };
 
@@ -600,9 +601,19 @@ void run_terminal_quote_row(const char* name, QuoteCase which, bool emit_snapsho
     current_row = name;
     const bool fault = which != QuoteCase::Finite;
     const double entry = fault ? std::ldexp(1.0, -512) : 100.0;
-    const double quote = fault ? std::ldexp(1.0, 512) : 112.0;
     pineforge::SymInfo instrument;
-    instrument.mintick = which == QuoteCase::PriceOverflow ? std::ldexp(1.0, -600) : 0.0;
+    instrument.mintick = 1.0;
+    double quote = 112.0;
+    if (which == QuoteCase::PercentageOverflow) {
+        // expectation corrected: quote 2^512 -> 2^511, because with one
+        // tick at entry the old quote would overflow tick division.
+        // The return now fits until it is converted to a percentage.
+        instrument.mintick = entry;
+        quote = std::ldexp(1.0, 511);
+    } else if (which == QuoteCase::PriceOverflow) {
+        instrument.mintick = std::ldexp(1.0, -600);
+        quote = std::ldexp(1.0, 512);
+    }
     instrument.pointvalue = 1.0;
     std::vector<pineforge::Bar> bars;
     for (int index = 0; index <= 60; ++index)
@@ -612,7 +623,9 @@ void run_terminal_quote_row(const char* name, QuoteCase which, bool emit_snapsho
     CHECK(host.set_report_terminal_quote(quote_time, quote));
     select_source_window(host, kStart + 75 * 60000LL);
     if (which == QuoteCase::PercentageOverflow) {
+        CHECK(quote / instrument.mintick == std::ldexp(1.0, 1023));
         CHECK(std::isfinite(quote - entry));
+        CHECK(std::isfinite((quote - entry) / entry));
         CHECK(!std::isfinite(((quote - entry) / entry) * 100.0));
     } else if (which == QuoteCase::PriceOverflow) {
         CHECK(std::isfinite(entry / instrument.mintick));

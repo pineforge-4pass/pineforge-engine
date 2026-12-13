@@ -233,8 +233,8 @@ def prepare_order_baseline(current_build: Path, output: Path, jobs: int) -> dict
     (output / "source.tar").write_bytes(source_raw)
     source, build = output / "source", output / "build"
     extract_tar(source_raw, source)
-    if (ROOT / REPORT_FIXTURE).read_bytes() != (source / REPORT_FIXTURE).read_bytes():
-        raise PairingError("report controls must remain identical to the frozen base fixture")
+    if not (source / REPORT_FIXTURE).is_file() or not (source / REPORT_FIXTURE).stat().st_size:
+        raise PairingError(f"NOT COMPARED: expected nonempty {REPORT_FIXTURE}, got missing or empty")
     settings = copied_cache(cache)
     eigen = current_eigen_source(cache, current_build)
     if eigen is not None:
@@ -378,16 +378,18 @@ def compare_order_transcripts(before: bytes, rebuilt: bytes, before_id: str, reb
 def verify_order_rebuild(args: argparse.Namespace, root: Path) -> dict:
     module_source = order_module_source()
     flags = list(args.extra_flag)
-    current_object, current_compile = _compile(
-        args.compiler, [*flags, "-fPIC", "-DPINEFORGE_REQUIRE_NATIVE_ORDER_V8",
-                        "-I", str(ROOT / "tests")],
-        "order_rebuilt", module_source, args.include, args.generated_include, root)
     verify_order_epoch(args.include)
     baseline = prepare_order_baseline(args.current_build, root / "baseline", args.jobs)
     frozen_source = root / "baseline/source"
     frozen_build = root / "baseline/build"
+    # Compile the very same frozen native controls against each header set.
+    # The live file also contains Pine-only cases outside this ABI comparison.
+    caller_flags = [*flags, "-fPIC", "-I", str(frozen_source / "tests")]
+    current_object, current_compile = _compile(
+        args.compiler, [*caller_flags, "-DPINEFORGE_REQUIRE_NATIVE_ORDER_V8"],
+        "order_rebuilt", module_source, args.include, args.generated_include, root)
     frozen_object, frozen_compile = _compile(
-        args.compiler, [*flags, "-fPIC", "-I", str(frozen_source / "tests")],
+        args.compiler, caller_flags,
         "order_before", module_source, frozen_source / "include",
         frozen_build / "include", root)
     loader_source = r'''#include <dlfcn.h>
