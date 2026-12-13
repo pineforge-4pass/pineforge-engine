@@ -82,10 +82,7 @@ public:
 private:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext& context) override {
-        const bool keep = book_.mode == Mode::Stream
-            ? event.effective_time_ms() == next_leg + 123
-            : context.script_bar_open_ms == next_leg;
-        if (keep) fills.push_back(event);
+        if (context.script_bar_open_ms == next_leg) fills.push_back(event);
     }
 
     Book book_;
@@ -154,7 +151,11 @@ bool check(const char* name, Book setup, double open, double final_position,
     std::size_t i = 0;
     for (const auto& want : fills) {
         const auto& got = book.fills[i];
-        const bool at_open = setup.mode == Mode::Stream ? got.effective_time_ms() == next_leg + 123
+        // The account uses the chart label. The observed print has its
+        // own source time and no modeled phase.
+        const bool at_open = setup.mode == Mode::Stream
+            ? got.effective_time_ms() == next_leg && got.cursor.point.source_price_time_ms == next_leg + 123
+                && got.cursor.point.provenance == NativePriceProvenance::ObservedPrint
             : got.cursor.point.path_phase == NativePathPhase::Open;
         const double ticket = (want.closed + std::abs(want.opened)) * setup.fee;
         if (!at_open || got.request().label != want.id || got.closed_units != want.closed
@@ -214,12 +215,13 @@ int main() {
     b = {}; b.long_seed = true; b.return_order = false; b.limit = false;
     failures += !check("downward gap", b, 80, -3, {{"turn",3,-3,80}},
                {{"seed","turn",true,3,100,80}});
-    // Allow the long return to be queued while the seed still occupies a long slot.
-    // Derived, not measured: the return adds six before the two sales.
+    // The return opens six under the covered name. Its stop joins the
+    // round behind the sales already collected for the original lot.
+    // expectation corrected: 0 -> -6, because both stops trade their
+    // collected units: 3 + 6 - 6 - 3 - 6.
     b.return_order = true; b.pyramiding = 2;
-    failures += !check("downward gap with return", b, 80, 0,
-               // Derived, not measured: 3 + 6 - 6 - 3 = 0.
-               {{"seed",0,6,80},{"turn",6,0,80},{"cover",3,0,80}},
+    failures += !check("downward gap with return", b, 80, -6,
+               {{"seed",0,6,80},{"turn",6,0,80},{"cover",3,0,80},{"cover",0,-6,80}},
                // Derived, not measured: the turn takes the oldest three and half the new six.
                {{"seed","turn",true,3,100,80},{"seed","turn",true,3,80,80},{"seed","cover",true,3,80,80}});
     // expectation corrected: TradingView fills only the reversal when no opposite entry is queued.

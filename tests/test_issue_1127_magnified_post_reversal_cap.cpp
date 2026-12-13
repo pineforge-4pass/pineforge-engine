@@ -1,9 +1,8 @@
 // Issue #1127 (follow-up to #1058): with the bar magnifier on and pyramiding=2,
 // after a reversal closes the old side's lots (whether 1 lot or a full 2-lot
 // base) the new side opens up to 2 lots in the same calculation and refuses a
-// third entry, while a same-id reissue ends flat and an opposite-side reissue
-// back onto the held side still sees the paired close (S7), all mirrored long
-// and short. TradingView's reading of the two-lot open is recorded in #1127.
+// third entry. A smaller correction can end flat. An unaffordable
+// correction leaves the original turn working, in either direction.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -123,9 +122,12 @@ int run_case(const Case& c) {
         return 2;
     }
 
-    const double expected_after = s7_case ? (600.0 * sign)
+    // expectation corrected: 600 -> -600 for a long seed and the reverse
+    // for a short seed. The correction needs another 600 alongside the
+    // 600 held. Refusing it leaves the first turn and its later close.
+    const double expected_after = s7_case ? (-600.0 * sign)
         : (flat_reissue ? 0.0 : -2.0 * sign);
-    const std::size_t expected_trades = (s7_case || flat_reissue) ? 1U
+    const std::size_t expected_trades = s7_case ? 2U : flat_reissue ? 1U
         : (full_two_lot ? 4U : 3U);
     bool ok = host.after_pos == expected_after && host.pending_after == 0
         && host.closed_trade_count() == expected_trades
@@ -134,10 +136,16 @@ int run_case(const Case& c) {
     if (host.closed_trade_count() == expected_trades) {
         if (s7_case) {
             const Trade t0 = host.get_trade(0);
+            const Trade t1 = host.get_trade(1);
             base_exit_id = t0.exit_id;
-            ok = ok && t0.entry_id == "base" && t0.exit_id == "__close__"
+            ok = ok && t0.entry_id == "base" && t0.exit_id == "turn"
                 && t0.is_long == c.seed_long && t0.qty == 600.0
-                && t0.entry_bar_index == 1 && t0.exit_bar_index == 4;
+                && t0.entry_bar_index == 1 && t0.exit_bar_index == 3
+                && t1.entry_id == "turn" && t1.exit_id == "__close__"
+                && t1.is_long != c.seed_long && t1.qty == 600.0
+                && t1.entry_bar_index == 3 && t1.exit_bar_index == 4
+                && t0.entry_price == 100 && t0.exit_price == 100
+                && t1.entry_price == 100 && t1.exit_price == 100;
         } else if (full_two_lot) {
             const Trade t0 = host.get_trade(0);
             const Trade t1 = host.get_trade(1);
