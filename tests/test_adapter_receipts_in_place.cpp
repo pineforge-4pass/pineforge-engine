@@ -1,18 +1,11 @@
 // R5 lane PERF-P4: the Pine adapter reads its receipts in place, and every
 // value the reads feed is the one the materialised reads fed.
 //
-// The adapter reads the kernel's command events above its receipt cursor at
-// three places: observe_terminal_receipts (three times a bar -- the bar open,
-// the bar's calculation and the source publication), the exit precommit's
-// same-bar declined-reversal test, and the margin call's bracket revival. Each
-// used to materialise native_events(receipt_cursor_): an owning vector of every
-// row above the cursor, driver points and account observations included. They
-// now visit the command events in place (NativeExecutionConsumer::
-// visit_commands_after) and advance the cursor row by row, then to the high
-// water the materialised rows reached; observe_terminal_receipts also takes
-// its no-new-event early return with the bar magnifier on, which it used not
-// to. receipt_cursor_ and terminal_receipt_cursor_ are both folded into the
-// broker-state hash (pine_state_hash.cpp), so the witness is data:
+// The recording predates the order machine. The adapter read command events
+// in place and advanced its cursor to the high water of native_events().
+// The machine publishes settled executions to that same journal. Read its
+// commandless tail in place and check the adapter's own cursors separately:
+// both still enter the broker-state hash (pine_state_hash.cpp).
 //
 //   * receipt-heavy scenarios, each with the magnifier off and on -- a
 //     declined in-position reversal that kills its bracket while the bracket's
@@ -54,6 +47,7 @@
 // and the same harvest against main reproduces every old value.
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include "../src/native_execution_consumer.hpp"
 
 // Counts the heap allocations of the commandless read: every replaceable
 // form, one allocator.
@@ -211,10 +205,6 @@ public:
 
     std::uint64_t receipt_cursor() const { return adapter_.*access(ReceiptCursorTag{}); }
     std::uint64_t terminal_cursor() const { return adapter_.*access(TerminalCursorTag{}); }
-    void rewind_receipt_cursor(std::uint64_t value) {
-        adapter_.*access(ReceiptCursorTag{}) = value;
-    }
-    void observe_receipts() { adapter_.observe_terminal_receipts(); }
 
     mutable std::vector<std::uint64_t> folded;
     std::vector<std::uint64_t> at_bar;
@@ -3325,15 +3315,22 @@ void a_commandless_read_allocates_nothing(bool magnifier) {
     CHECK(high_water > last_command);
     CHECK(host.receipt_cursor() > last_command);
     const std::uint64_t terminal = host.terminal_cursor();
-    host.rewind_receipt_cursor(last_command);
+    // Start the read at the last command without writing either hash input.
+    const auto& journal = NativeExecutionConsumer::bound(host);
+    const auto terminal_high_water = journal.terminal_receipt_high_water();
     std::size_t allocations = global_allocation::allocations;
-    host.observe_receipts();
+    const bool saw_command = journal.visit_commands_after(
+        last_command, [](const native_order::CommandEvent&) { return true; });
+    const auto end = journal.event_high_water();
     allocations = global_allocation::allocations - allocations;
     if (allocations != 0) {
         std::fprintf(stderr, "  commandless receipt read (magnifier %s): %zu allocations\n",
                      magnifier ? "on" : "off", allocations);
     }
     CHECK(allocations == 0);
+    CHECK(!saw_command);
+    CHECK(end == high_water);
+    CHECK(journal.terminal_receipt_high_water() == terminal_high_water);
     CHECK(host.receipt_cursor() == high_water);
     CHECK(host.terminal_cursor() == terminal);
 }
