@@ -611,10 +611,7 @@ struct LookupIndexLayout final : source::detail::PineRunCache {
         bool opened_short = false;
     };
     std::uint64_t answers = 0;
-    std::unordered_map<const void*, CohortSides> cohort_sides;
-    std::uint64_t erased_seen = 0;
-    std::uint64_t folded_high = 0;
-    std::size_t rows_folded = 0;
+    std::unordered_map<std::uint64_t, CohortSides> cohort_sides;
     std::vector<std::uint64_t> unbound;
     std::array<std::unordered_map<std::uint64_t, std::vector<std::uint64_t>>, 3> legs_by_origin;
     std::unordered_map<std::int32_t, std::vector<std::uint64_t>> immediate_closes_by_bar;
