@@ -27,6 +27,9 @@ struct Price {
 // ref is the caller's handle for the call, carried through to the fill.
 struct Call {
     std::string key, lot_id;
+    // Recorded: an entry of 3 then a plain order of 4 under the same key
+    // make an opposite entry of 2 trade 9, not 6 as a correction would.
+    // We compare these numbers for equality without interpreting them.
     std::uint8_t function;
     std::size_t ref;
 };
@@ -82,6 +85,9 @@ struct Order {
     Side side;
     Steps steps;
     Price price;
+    // Recorded: a close takes its own id's lots first. Taking the oldest
+    // first would miss 57 programs, even though the displayed trade list
+    // shows the oldest lot closed first.
     std::optional<Scope> close;
     Ticket place;
     bool current;
@@ -119,6 +125,7 @@ public:
     void order(Call call, Side side, double units, Price price = {});
     void close(Call call, Scope scope, QuantityIntent wish);
     void exit(Call call, Scope scope, QuantityIntent wish, Levels levels);
+    void refuse(const std::string& key);
     void cancel(const std::string& id);
     void cancel_all();
     std::vector<Fill> point(double price);
@@ -151,7 +158,7 @@ private:
     Steps position() const;
     void reset_book();
     void play(const Order& order, Steps change);
-    std::vector<Order>::iterator previous(const Call& call);
+    std::vector<Order>::iterator previous(const std::string& key);
     void place(Order order, std::vector<Order>::iterator old);
     std::vector<Lot*> ranked(const Scope& scope);
     void attach(Lot& lot, const Cover& call);

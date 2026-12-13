@@ -71,8 +71,8 @@ Steps Machine::cut(double units) const {
 Steps Machine::amount(const QuantityIntent& wish, Steps basis) const {
     if (wish.kind() == QuantityIntent::Kind::Units) return cut(wish.units());
     if (wish.kind() == QuantityIntent::Kind::All) return basis;
-    return static_cast<Steps>(static_cast<long double>(basis) * wish.numerator()
-                              / wish.denominator());
+    const auto share = static_cast<long double>(basis) * wish.numerator() / wish.denominator();
+    return std::max<Steps>(1, static_cast<Steps>(share));
 }
 
 Steps Machine::position() const {
@@ -91,13 +91,18 @@ void Machine::start() {
     reset_book();
 }
 
-std::vector<Order>::iterator Machine::previous(const Call& call) {
+std::vector<Order>::iterator Machine::previous(const std::string& key) {
     return std::find_if(queue_.orders.begin(), queue_.orders.end(),
-                        [&](const Order& old) { return old.call.key == call.key; });
+                        [&](const Order& old) { return old.call.key == key; });
+}
+
+void Machine::refuse(const std::string& key) {
+    const auto old = previous(key);
+    if (old != queue_.orders.end()) queue_.orders.erase(old);
 }
 
 void Machine::entry(Call call, Side side, double units, std::size_t cap, Price price) {
-    const auto old = previous(call);
+    const auto old = previous(call.key);
     Order next{std::move(call), side, cut(units), price, {}, 0, true};
     const Steps held = position() * sign(side);
     if (held < 0) next.steps -= held;
@@ -107,7 +112,7 @@ void Machine::entry(Call call, Side side, double units, std::size_t cap, Price p
 }
 
 void Machine::order(Call call, Side side, double units, Price price) {
-    const auto old = previous(call);
+    const auto old = previous(call.key);
     place({std::move(call), side, cut(units), price, {}, 0, true}, old);
 }
 
@@ -125,7 +130,7 @@ void Machine::close(Call call, Scope scope, QuantityIntent wish) {
     const Steps have = std::abs(held);
     const Steps steps = std::min({amount(wish, have), have, -sign(side) * position()});
     if (steps <= 0) return;
-    const auto old = previous(call);
+    const auto old = previous(call.key);
     place({std::move(call), side, steps, {}, std::move(scope), 0, true}, old);
 }
 
@@ -173,10 +178,8 @@ void Machine::place(Order next, std::vector<Order>::iterator old) {
 
 void Machine::cancel(const std::string& id) {
     const Steps before = position();
-    bool removed = erase_if(queue_.orders, [&](const Order& o) {
-        return !o.close && o.call.key == id;
-    });
     const auto matches = [&](const auto& item) { return item.call.key == id; };
+    bool removed = erase_if(queue_.orders, matches);
     removed |= erase_if(cover_, matches);
     for (auto* lot : ranked({})) {
         removed |= erase_if(lot->exits, matches);

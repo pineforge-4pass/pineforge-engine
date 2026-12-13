@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -326,6 +327,148 @@ public:
     }
 };
 
+// Calls and points. Run each row with both sides of the holding.
+Side opposite(Side side) {
+    return side == Side::Buy ? Side::Sell : Side::Buy;
+}
+
+void expect(bool ok, const std::string& reason) {
+    if (!ok) throw std::runtime_error(reason);
+}
+
+struct Trade {
+    std::string key;
+    Side side;
+    Steps steps;
+    double price;
+};
+
+void expect_fills(const std::vector<Fill>& fills, std::initializer_list<Trade> expected) {
+    if (fills.size() != expected.size())
+        invalid(std::to_string(expected.size()) + " fills", std::to_string(fills.size()));
+    auto at = fills.begin();
+    for (const auto& trade : expected) {
+        if (at->call.key != trade.key) invalid(trade.key, at->call.key);
+        expect(at->side == trade.side, "wrong side for " + trade.key);
+        if (at->steps != trade.steps)
+            invalid(std::to_string(trade.steps) + " steps", std::to_string(at->steps));
+        if (at->price != trade.price)
+            invalid("price " + std::to_string(trade.price), std::to_string(at->price));
+        ++at;
+    }
+}
+
+Machine holding(Side side, Steps steps) {
+    Machine machine(1, [](const std::string&) { return 0; });
+    machine.start();
+    machine.order({"H", "H", 2, 0}, side, steps);
+    expect_fills(machine.point(100), {{"H", side, steps, 100}});
+    machine.start();
+    return machine;
+}
+
+Levels passed_limit(Side held) {
+    return {{}, held == Side::Buy ? 99.0 : 101.0};
+}
+
+// Recorded on TradingView: refusal ends the order but leaves its play.
+// Derived, not measured: the exit stays at work.
+void refused_call(Side side) {
+    auto m = holding(side, 5);
+    m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(), passed_limit(side));
+    m.order({"A", "A", 2, 2}, side, 2);
+    m.refuse("A");
+    expect(m.orders().empty(), "refused order still working");
+    expect(m.book().size() == 2 && m.book()[0].id == "H" && m.book()[1].id == "A"
+           && m.book()[0].steps == (side == Side::Buy ? 5 : -5)
+           && m.book()[1].steps == (side == Side::Buy ? 2 : -2), "refusal changed the book");
+    expect_fills(m.point(100), {{"X", opposite(side), 5, 100}});
+}
+
+// Recorded on TradingView: add the holding before deciding there are no units.
+void zero_own_units(Side side) {
+    auto m = holding(side, 5);
+    m.entry({"A", "A", 1, 1}, opposite(side), 0, 2);
+    expect_fills(m.point(100), {{"A", opposite(side), 5, 100}});
+    expect(m.lots().empty(), "zero own units opened a lot");
+    m.start();
+    m.entry({"A", "A", 1, 2}, side, 3, 2, {Price::Stop, 100});
+    m.entry({"A", "A", 1, 3}, side, 0, 2);
+    expect(m.orders().empty(), "older order survived zero units from flat");
+    expect_fills(m.point(100), {});
+}
+
+// Recorded on TradingView: a close has its own key, distinct from its scope.
+void withdraw_close(Side side) {
+    auto m = holding(side, 5);
+    m.close({"C", "C", 3, 1}, {}, QuantityIntent::all());
+    m.cancel("C");
+    expect(m.orders().empty() && m.book().size() == 1, "whole close not withdrawn");
+    m.close({"D", "D", 3, 2}, {"H"}, QuantityIntent::all());
+    m.cancel("H");
+    expect_fills(m.point(100), {{"D", opposite(side), 5, 100}});
+}
+
+// Recorded on TradingView: exits see what the close left before the book resets.
+void exit_after_withdrawal(Side side) {
+    for (Steps closed : {5, 2}) {
+        auto m = holding(side, 5);
+        m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(), passed_limit(side));
+        m.close({"C", "C", 3, 2}, {"H"}, QuantityIntent::units(closed));
+        m.cancel("C");
+        if (closed == 5) expect_fills(m.point(100), {});
+        else expect_fills(m.point(100), {{"X", opposite(side), 3, 100}});
+    }
+}
+
+void shares(Side side) {
+    struct Share { Steps held; int percent; Steps taken; };
+    // Recorded on TradingView: all exits, and closes at 10% of 3 and
+    // 12%, 25% and 99% of 10. Derived, not measured: the other closes.
+    const Share rows[] = {
+        {3, 10, 1}, {3, 34, 1}, {3, 60, 1}, {3, 67, 2},
+        {10, 4, 1}, {10, 12, 1}, {10, 25, 2}, {10, 30, 3}, {10, 99, 9}
+    };
+    for (const auto& row : rows) {
+        const auto wish = QuantityIntent::fraction(row.percent, 100);
+        auto exit = holding(side, row.held);
+        exit.exit({"X", "X", 4, 1}, {"H"}, wish, passed_limit(side));
+        expect_fills(exit.point(100), {{"X", opposite(side), row.taken, 100}});
+        auto close = holding(side, row.held);
+        close.close({"C", "C", 3, 1}, {"H"}, wish);
+        expect_fills(close.point(100), {{"C", opposite(side), row.taken, 100}});
+    }
+    // Derived, not measured: the minimum cannot take a reserved step.
+    auto m = holding(side, 3);
+    m.exit({"X", "X", 4, 1}, {}, QuantityIntent::all(), passed_limit(side));
+    m.exit({"Y", "Y", 4, 2}, {}, QuantityIntent::fraction(10, 100), passed_limit(side));
+    expect(m.lots().at(0).exits.at(1).steps == 0, "share took a reserved step");
+    expect_fills(m.point(100), {{"X", opposite(side), 3, 100}});
+}
+
+bool calls_and_points() {
+    const struct { const char* name; void (*run)(Side); } rows[] = {
+        {"refused call", refused_call},
+        {"zero own units", zero_own_units},
+        {"withdraw a close", withdraw_close},
+        {"exit after withdrawal", exit_after_withdrawal},
+        {"shares", shares},
+    };
+    bool good = true;
+    for (const auto& row : rows) {
+        for (auto side : {Side::Buy, Side::Sell}) {
+            try {
+                row.run(side);
+            } catch (const std::exception& error) {
+                std::cout << "FAIL " << row.name << (side == Side::Buy ? " long: " : " short: ")
+                          << error.what() << '\n';
+                good = false;
+            }
+        }
+    }
+    return good;
+}
+
 struct Counts {
     std::size_t programs = 0, equal = 0, different = 0, open = 0;
     Words details;
@@ -423,7 +566,8 @@ int main(int argc, char** argv) {
         for (const auto& p : with_exits)
             exits.compare(p, 100, "program " + std::to_string(exits.programs + 1), false);
         const bool good = counts.print("orders");
-        return exits.print("exits") && good ? 0 : 1;
+        const bool good_exits = exits.print("exits");
+        return calls_and_points() && good && good_exits ? 0 : 1;
     }
     bool good = true;
     for (int i = 1; i < argc; ++i)
