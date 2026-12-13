@@ -98,9 +98,7 @@ Allowed Account::asked(const Asked& call) {
 
 void Account::count(double price) {
     for (auto& lot : state_.lots) {
-        const double units = std::abs(lot.steps) * market_.step;
-        const double value = result(lot.price, price, lot.steps > 0 ? 1 : -1, terms_, rate_)
-                           - lot.fee / units;
+        const double value = result(lot.price, price, lot.steps > 0 ? 1 : -1, terms_, rate_);
         lot.best = std::max(lot.best, value);
         lot.worst = std::min(lot.worst, value);
     }
@@ -130,8 +128,10 @@ Due Account::booked(const Booked& lot, Steps waiting) {
         const double exit_fee = share(units);
         const double net = profit - paid - exit_fee;
         const double size = units * market_.step;
+        // Of the fees only the one paid at the opening counts in these two.
         closed_.push_back({held->number, steps, held->price, price, paid, exit_fee, net,
-                           held->best * size, held->worst * size});
+                           std::max(0.0, held->best * size - paid),
+                           std::min(0.0, held->worst * size - paid)});
         held->steps -= steps;
         held->fee -= paid;
         if (!held->steps) lots.erase(held);

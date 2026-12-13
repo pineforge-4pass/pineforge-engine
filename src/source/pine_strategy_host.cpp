@@ -1129,8 +1129,9 @@ void source::PineStrategyHost::on_native_tick(
 void source::PineStrategyHost::on_native_bar_open(
         const Bar& bar, const NativeDecisionContext& context) {
     if (source_prepare_failed_) return;
-    // Before anything fills or samples at this open.
-    carry_lot_excursions_to_bar_factor(context);
+    // Before anything fills or samples at this open. The order machine's
+    // account converts each price at its own bar's rate anyway.
+    if constexpr (!order_machine_decides) carry_lot_excursions_to_bar_factor(context);
     // A price-banded tick table stages this bar's tick before anything reads
     // it; with no table this is one branch.
     stage_tick_band(bar);
@@ -1462,7 +1463,13 @@ void source::PineStrategyHost::on_native_applied(
 }
 
 void source::PineStrategyHost::on_native_print_end(const NativeDecisionContext& context) {
-    if (!source_prepare_failed_) adapter_.on_print_end(context);
+    if constexpr (!order_machine_decides)
+        if (!source_prepare_failed_) adapter_.on_print_end(context);
+}
+
+ClosedLotExcursion source::PineStrategyHost::closed_lot_excursion(
+        const ClosedLotExcursionFacts& facts) const {
+    return link_.excursion(facts.entry_incarnation, facts.closed_qty, facts.entry_commission);
 }
 
 void source::PineStrategyHost::record_applied_range_end() {

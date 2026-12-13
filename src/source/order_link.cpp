@@ -150,6 +150,16 @@ pine::orders::Moment OrderLink::Run::moment() const {
 void OrderLink::Run::calculate(double price, bool at_close) {
     here = price;
     closing = at_close;
+
+    // A script reads an open trade's run-up and drawdown from the host's
+    // lots: in points times units, without any fee.
+    const auto& lots = account.state().lots;
+    for (std::size_t i = 0; i < std::min(lots.size(), host.pyramid_entries_.size()); ++i) {
+        auto& entry = host.pyramid_entries_[i];
+        const double units = entry.qty / (settings.point_value * rate);
+        entry.max_runup = lots[i].best * units;
+        entry.max_drawdown = std::max(0.0, -lots[i].worst * units);
+    }
     (*script)(closing);
     closing = false;
     at_point = at_close;
@@ -189,6 +199,17 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
         rows.pop_front();
     }
     risk.filled(fill, account.equity(fill.price));
+}
+
+ClosedLotExcursion OrderLink::excursion(std::uint64_t opening, double units, double fee) const {
+    if (!run_) return {};
+    for (const auto& lot : run_->account.state().lots) {
+        // The account books a whole round before the host's first fill of it.
+        const auto known = run_->openings.find(lot.number);
+        if (known == run_->openings.end() || known->second != opening) continue;
+        return {std::max(0.0, lot.best * units - fee), std::max(0.0, fee - lot.worst * units)};
+    }
+    return {};
 }
 
 void OrderLink::end() {

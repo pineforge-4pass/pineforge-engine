@@ -24,8 +24,9 @@ constexpr std::array<Bar, 6> bars{{
 struct Script final : source::PineStrategyHost {
     using Body = std::function<void(Script&, int)>;
 
-    explicit Script(Body body) : body(std::move(body)) {
-        configure_pine_strategy(source::PineStrategyConfig{});
+    explicit Script(Body body, const source::PineStrategyConfig& config = {})
+        : body(std::move(body)) {
+        configure_pine_strategy(config);
         set_syminfo_mintick(1.0);
         set_syminfo_metadata("qty_step", 1.0);
     }
@@ -36,6 +37,9 @@ struct Script final : source::PineStrategyHost {
         positions.push_back(signed_position_size());
         averages.push_back(position_avg_price());
         closed.push_back(trade_count());
+        const bool flat = signed_position_size() == 0;
+        runups.push_back(flat ? 0 : open_trade_max_runup(0));
+        drawdowns.push_back(flat ? 0 : open_trade_max_drawdown(0));
         body(*this, pine_bar_index());
     }
 
@@ -53,7 +57,7 @@ struct Script final : source::PineStrategyHost {
 
     Body body;
     int native_fills = 0;
-    std::vector<double> positions, averages;
+    std::vector<double> positions, averages, runups, drawdowns;
     std::vector<int> closed;
 };
 
@@ -96,6 +100,13 @@ void replay_then_finish_partly_open(bool buy) {
     assert(open.entry_incarnation == closed.entry_incarnation && open.open_at_end);
     assert(open.qty == 2 && open.exit_price == bars.back().close);
     assert(script.live_position_size() == 2 * side);
+
+    // From 102 the bars went up to 107 and down to 93. The closed unit and
+    // the two open ones saw the same of it.
+    const double best = buy ? 5 : 9;
+    const double worst = buy ? 9 : 5;
+    assert(closed.max_runup == best && closed.max_drawdown == worst);
+    assert(open.max_runup == 2 * best && open.max_drawdown == 2 * worst);
 }
 
 void hold_then_close(bool buy) {
@@ -156,6 +167,35 @@ void turn_and_stay_open(bool buy) {
     assert(open.exit_price == bars.back().close && open.exit_time == bars.back().timestamp);
     assert(open.pnl == second * (bars.back().close - 103));
     assert(script.live_position_size() == second);
+
+    // Its three units turned at 103, before a bar up to 107 and down to 93.
+    // The script read the same figures at each close, first those of the two
+    // units from 101.
+    const double best = buy ? 30 : 12;
+    const double worst = buy ? 12 : 30;
+    assert(open.max_runup == best && open.max_drawdown == worst);
+    assert((script.runups ==
+            std::vector<double>{0, buy ? 4.0 : 2.0, 6, buy ? 21.0 : 3.0, best, best}));
+    assert((script.drawdowns ==
+            std::vector<double>{0, buy ? 2.0 : 4.0, 6, buy ? 3.0 : 21.0, worst, worst}));
+}
+
+void open_in_the_last_bar(bool buy) {
+    source::PineStrategyConfig config;
+    config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+    config.commission_value = 0.5;
+    Script script([buy](Script& host, int bar) {
+        if (bar == 4) host.strategy_entry("late", buy, none, none, 1);
+    }, config);
+    script.play();
+    assert(script.trade_count() == 0 && script.report_trade_count() == 1);
+    const auto open = script.get_report_trade(0);
+    assert(open.open_at_end && open.entry_price == 102);
+
+    // The rest of that bar goes two up and two down. The opening's fee comes
+    // off both figures, the script reads them without it.
+    assert(open.max_runup == 1.5 && open.max_drawdown == 2.5);
+    assert(script.runups.back() == 2 && script.drawdowns.back() == 2);
 }
 } // namespace
 
@@ -166,5 +206,6 @@ int main() {
         hold_then_close(buy);
         limit_waits_three_bars(buy);
         turn_and_stay_open(buy);
+        open_in_the_last_bar(buy);
     }
 }

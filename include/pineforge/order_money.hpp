@@ -54,7 +54,9 @@ public:
         Steps steps = 0; // signed
         double price = 0;
         double fee = 0;  // what is left of the fee paid at its opening
-        double best = 0, worst = 0; // per unit, after the opening fee
+        // Its best and worst result per unit at a price seen since then,
+        // before any fee. Without such a price there is no worst one.
+        double best = 0, worst = std::numeric_limits<double>::infinity();
     };
 
     // Lots: the machine's own know neither their price nor their fee left.

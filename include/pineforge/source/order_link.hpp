@@ -6,6 +6,10 @@
 #include <optional>
 #include <string>
 
+namespace pineforge {
+struct ClosedLotExcursion; // engine.hpp
+}
+
 namespace pineforge::source {
 
 class PineStrategyHost;
@@ -85,6 +89,12 @@ public:
     // Plays one bar. calculate(closing) runs the whole script once; closing
     // is true for the calculation at the close, the last one of the bar.
     void bar(const ChartBar& bar, const std::function<void(bool closing)>& calculate);
+
+    // How far an open trade has run up and drawn down by now: for so many
+    // of its units, less their fee. opening is the entry_incarnation of the
+    // host's lot. Both are zero for a trade the machine has already closed;
+    // its row gets its own figures together with the fill.
+    ClosedLotExcursion excursion(std::uint64_t opening, double units, double fee) const;
 
 private:
     friend struct OrderLinkTest; // tests hand fills to the run directly

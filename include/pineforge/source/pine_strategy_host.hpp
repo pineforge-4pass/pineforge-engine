@@ -457,6 +457,10 @@ public:
     void on_native_applied(const native_order::ExecutionAppliedEvent&,
                            const NativeDecisionContext&) final;
     void on_native_print_end(const NativeDecisionContext&) final;
+    // The order machine's account keeps every open trade's run-up and
+    // drawdown. The kernel doesn't sample them a second time.
+    bool owns_lot_excursions() const noexcept override { return order_machine_decides; }
+    ClosedLotExcursion closed_lot_excursion(const ClosedLotExcursionFacts&) const override;
     // Lane XSYM-D: a bar of another symbol's feed, handed to a foreign site's
     // series; the site's payload runs on it in the requested context. A
     // same-symbol series the kernel steps needs nothing here.
