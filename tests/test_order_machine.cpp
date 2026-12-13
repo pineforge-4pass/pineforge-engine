@@ -1166,24 +1166,555 @@ void text_at_one_level(Side side) {
     }
 }
 
-// Recorded: changing the group alone loses the place even when
-// the same seven units are still working.
+const Group reduce{Group::Reduce, "O"};
+const Group cancel{Group::Cancel, "O"};
+const Group separate{Group::Reduce, "Q"};
+
+Call member(const std::string& key, Group group, std::uint8_t function = 2) {
+    return {key, key, function, 0, From::NextPoint, std::move(group)};
+}
+
+// Recorded: a change of group or working units sends the stop behind
+// an order at the same level. Asking for the four still working leaves
+// it where the reduction put it.
 void group_at_one_level(Side side) {
     const auto other = opposite(side);
     const double stop = side == Side::Buy ? 90 : 110;
-    for (bool change : {false, true}) {
+    enum Change { Leave, Repeat, Join, Four, Text, Message, Move };
+    const struct { Group group; bool late; Change change; Steps size; bool y_first; } rows[] = {
+        {{}, false, Repeat, 7, true},
+        {{}, false, Join, 7, false},
+        {reduce, false, Leave, 4, false},
+        {reduce, false, Repeat, 4, false},
+        {reduce, true, Leave, 4, true},
+        {reduce, true, Repeat, 4, true},
+        {reduce, true, Four, 4, true},
+        {reduce, true, Text, 7, false},
+        {reduce, true, Message, 7, false},
+        {reduce, true, Move, 7, false},
+    };
+    for (const auto& row : rows) {
         auto m = holding(side, 10);
-        m.exit({"X", "X", 4, 1}, {}, QuantityIntent::units(3), passed_limit(side));
-        Call y{"Y", "Y", 4, 2};
+        m.exit(member("X", row.group, 4), {}, QuantityIntent::units(3), passed_limit(side));
+        auto y = member("Y", row.group, 4);
         m.exit(y, {}, QuantityIntent::all(), {{Price::Stop, stop}});
-        m.order({"S", "S", 2, 3}, other, 2, {Price::Stop, stop});
+        const auto order = [&] { m.order({"S", "S", 2, 3}, other, 2, {Price::Stop, stop}); };
+        if (!row.late) order();
         expect_fills(m.jump(100), {{"X", other, 3, 100}});
         m.start();
-        if (change) y.group = {Group::Reduce, "O"};
-        m.exit(y, {}, QuantityIntent::all(), {{Price::Stop, stop}});
-        if (change) expect_fills(m.jump(stop), {{"S", other, 2, stop}, {"Y", other, 7, stop}});
-        else expect_fills(m.jump(stop), {{"Y", other, 7, stop}, {"S", other, 2, stop}});
+        if (row.late) order();
+        if (row.change == Join) y.group = reduce;
+        if (row.change == Move) y.group = separate;
+        const std::size_t text = row.change == Text ? 1 : row.change == Message ? 2 : 0;
+        if (row.change != Leave)
+            m.exit(y, {}, row.change == Four ? QuantityIntent::units(4) : QuantityIntent::all(),
+                   {{Price::Stop, stop, false, 0, text}});
+        const Trade s{"S", other, 2, stop}, exit{"Y", other, row.size, stop};
+        const auto fills = m.jump(stop);
+        if (row.y_first) expect_fills(fills, {exit, s});
+        else expect_fills(fills, {s, exit});
+        if (!row.y_first && row.size == 7)
+            expect(fills[1].opened == 2, "collected stop lost its last two units");
     }
+}
+
+// Recorded: a limit takes 3 of 10. The stop made for 7 now works
+// for 4. Text numbers stand for the text of that leg only.
+void repeat_leg(Side side) {
+    const auto other = opposite(side);
+    const double stop = side == Side::Buy ? 90 : 110;
+    const double farther = side == Side::Buy ? 80 : 120;
+    const double limit = side == Side::Buy ? 105 : 95;
+    const auto whole = QuantityIntent::all();
+    auto m = holding(side, 10);
+    m.exit(member("X", reduce, 4), {"H"}, QuantityIntent::units(3), passed_limit(side));
+    m.exit(member("Y", reduce, 4), {"H"}, whole, {{Price::Stop, stop}});
+    expect_fills(m.jump(100), {{"X", other, 3, 100}});
+    const auto work = m.lots()[0].exits.at(0).work.at(0);
+    expect(work.made == 7 && work.steps == 4, "reduction lost the original units");
+    const struct {
+        QuantityIntent wish;
+        double level;
+        std::size_t text;
+        Group group;
+        Steps expected;
+    } rows[] = {
+        {whole, stop, 0, reduce, 4},
+        {whole, stop, 1, reduce, 7},
+        {whole, stop, 2, reduce, 7},
+        {whole, stop, 3, reduce, 7},
+        {whole, farther, 0, reduce, 7},
+        {QuantityIntent::units(6), stop, 0, reduce, 6},
+        {QuantityIntent::units(10), stop, 0, reduce, 7},
+        {QuantityIntent::units(4), stop, 0, reduce, 4},
+        {QuantityIntent::units(4), farther, 0, reduce, 4},
+        {QuantityIntent::units(7), stop, 0, reduce, 4},
+        {QuantityIntent::fraction(100, 100), stop, 0, reduce, 4},
+        {whole, stop, 0, {}, 7},
+        {whole, stop, 0, separate, 7},
+    };
+    for (const auto& row : rows) {
+        auto copy = m;
+        copy.start();
+        copy.exit(member("Y", row.group, 4), {"H"}, row.wish,
+                  {{Price::Stop, row.level, false, 0, row.text}});
+        if (row.level != stop) expect_fills(copy.jump(stop), {});
+        expect_fills(copy.jump(row.level), {{"Y", other, row.expected, row.level}});
+    }
+    // A change outside the stop's text leaves that number alone. A new
+    // limit gets all seven even as the stop still works for four.
+    for (int i = 0; i < 3; ++i) {
+        m.start();
+        auto y = member("Y", reduce, 4);
+        y.ref = i + 1;
+        m.exit(y, {"H"}, whole, {{Price::Stop, stop}});
+        expect_fills(m.jump(100), {});
+    }
+    auto unchanged = m;
+    expect_fills(unchanged.jump(stop), {{"Y", other, 4, stop}});
+    m.start();
+    m.exit(member("Y", reduce, 4), {"H"}, whole,
+           {{Price::Limit, limit, false, 0, 4}, {Price::Stop, stop}});
+    auto winning = m;
+    expect_fills(m.jump(stop), {{"Y", other, 4, stop}});
+    expect_fills(winning.jump(limit), {{"Y", other, 7, limit}});
+}
+
+// Derived, not measured: an ordinary order uses the same comparison.
+void repeat_order(Side side) {
+    const double level = side == Side::Buy ? 110 : 90;
+    auto m = empty_machine();
+    m.start();
+    m.order(member("A", reduce), side, 3, {Price::Stop, 100});
+    m.order(member("B", reduce), side, 7, {Price::Stop, level});
+    expect_fills(m.jump(100), {{"A", side, 3, 100}});
+    expect(m.orders().at(0).asked == 7 && m.orders()[0].steps == 4, "order lost request");
+    for (bool change : {false, true}) {
+        auto copy = m;
+        copy.start();
+        auto b = member("B", reduce);
+        b.text = change ? 1 : 0;
+        copy.order(b, side, 7, {Price::Stop, level});
+        expect_fills(copy.jump(level), {{"B", side, change ? 7 : 4, level}});
+    }
+}
+
+// Derived, not measured: synthetic sizes and levels for the rules on
+// group membership, withdrawal, replacement and the two collections.
+void distinct_groups(Side side) {
+    auto m = empty_machine();
+    m.start();
+    m.order(member("A", cancel), side, 2, {Price::Limit, 100});
+    m.order(member("B", reduce), side, 5, {Price::Limit, 100});
+    expect_fills(m.jump(100), {{"A", side, 2, 100}, {"B", side, 5, 100}});
+}
+
+void outside_group(Side side) {
+    for (const auto& group : {cancel, reduce}) {
+        auto m = empty_machine();
+        m.start();
+        m.order(member("A", group), side, 2);
+        m.order(member("B", group), side, 5, {Price::Limit, 100});
+        auto withdrawn = m;
+        withdrawn.cancel("A");
+        expect_fills(withdrawn.jump(100), {{"B", side, 5, 100}});
+        expect_fills(m.jump(100), {{"A", side, 2, 100}, {"B", side, 5, 100}});
+    }
+}
+
+void withdraw_collected(Side side) {
+    const double easier = side == Side::Buy ? 99 : 101;
+    auto m = empty_machine();
+    m.start();
+    m.order(member("A", cancel), side, 2, {Price::Stop, easier});
+    m.order(member("B", cancel), side, 5, {Price::Stop, 100});
+    m.order(member("C", cancel), side, 3, {Price::Stop, 100});
+    m.order(member("D", cancel), side, 4, {Price::Limit, 100});
+    expect_fills(m.jump(100), {{"B", side, 5, 100}});
+    expect_fills(m.jump(100), {});
+}
+
+void lower_own_side(Side side) {
+    const double later = side == Side::Buy ? 110 : 90;
+    auto m = empty_machine();
+    m.start();
+    m.order(member("A", reduce), side, 2, {Price::Stop, 100});
+    m.order(member("B", reduce), side, 5, {Price::Stop, later});
+    m.order(member("C", reduce), opposite(side), 7, {Price::Limit, later});
+    expect_fills(m.jump(100), {{"A", side, 2, 100}});
+    expect_fills(m.jump(later), {{"B", side, 3, later}});
+}
+
+void stop_or_limit(Side side) {
+    for (auto kind : {Price::Stop, Price::Limit}) {
+        auto m = empty_machine();
+        m.start();
+        m.order(member("A", reduce), side, 3, {kind, 100});
+        m.order(member("B", reduce), side, 5, {kind, 100});
+        expect_fills(m.jump(100), {{"A", side, 3, 100},
+                                   {"B", side, kind == Price::Stop ? 5 : 2, 100}});
+    }
+}
+
+void withdraw_member(Side side) {
+    for (const auto& group : {cancel, reduce}) {
+        for (bool next : {false, true}) {
+            auto m = empty_machine();
+            m.start();
+            m.order(member("A", group), side, 2, {Price::Stop, 100});
+            m.order(member("B", group), side, 5, {Price::Stop, 100});
+            if (next) m.start();
+            m.order({"M", "M", 2, 0}, side, 1);
+            m.cancel("A");
+            expect(m.book().empty(), "member withdrawal did not clear the play");
+            if (group == cancel) expect_fills(m.jump(100), {{"M", side, 1, 100}});
+            else expect_fills(m.jump(100), {{"M", side, 1, 100}, {"B", side, 5, 100}});
+        }
+    }
+}
+
+void replace_member(Side side) {
+    const double later = side == Side::Buy ? 110 : 90;
+    for (const auto& group : {cancel, reduce}) {
+        auto m = empty_machine();
+        m.start();
+        m.order(member("A", group), side, 4, {Price::Stop, 100});
+        m.order(member("B", group), side, 2, {Price::Stop, 100});
+        m.start();
+        m.order(member("A", group), side, 5, {Price::Stop, later});
+        expect_fills(m.jump(100), {{"B", side, 2, 100}});
+        if (group == cancel) expect_fills(m.jump(later), {});
+        else expect_fills(m.jump(later), {{"A", side, 3, later}});
+    }
+}
+
+void rejoin_group(Side side) {
+    const double later = side == Side::Buy ? 110 : 90;
+    for (const auto& group : {cancel, reduce}) {
+        auto m = empty_machine();
+        m.start();
+        m.order(member("A", group), side, 5, {Price::Stop, 100});
+        m.order(member("B", group), side, 4, {Price::Stop, later});
+        expect_fills(m.jump(100), {{"A", side, 5, 100}});
+        expect(m.orders().empty(), "withdrawn member still present");
+        m.start();
+        m.order(member("B", group), side, 4, {Price::Stop, later});
+        expect_fills(m.jump(later), {{"B", side, 4, later}});
+    }
+}
+
+// Derived, not measured: losing a lot is not a group event.
+void lost_lot(Side side) {
+    const double later = side == Side::Buy ? 110 : 90;
+    auto m = holding(side, 5);
+    m.exit(member("X", reduce, 4), {"H"}, QuantityIntent::all(), {{Price::Limit, later}});
+    m.order(member("B", reduce), opposite(side), 3, {Price::Limit, later});
+    m.order({"A", "A", 2, 0}, opposite(side), 5, {Price::Stop, 100});
+    expect_fills(m.jump(100), {{"A", opposite(side), 5, 100}});
+    expect_fills(m.jump(later), {{"B", opposite(side), 3, later}});
+}
+
+// Recorded: cutting the owner leaves 8 - 5. Cutting an older lot
+// instead leaves the exit with 6 - 3.
+void cut_or_reduce(Side side) {
+    const auto other = opposite(side);
+    const double later = side == Side::Buy ? 110 : 90;
+    for (bool older : {false, true}) {
+        auto m = empty_machine();
+        if (older) add_lot(m, side, "A", 3);
+        const auto h = add_lot(m, side, "H", 8);
+        m.exit(member("X", reduce, 4), {"H"}, QuantityIntent::units(6), {{Price::Limit, later}});
+        const Steps size = older ? 3 : 5;
+        m.order(member("O", reduce), other, size, {Price::Stop, 100});
+        expect_fills(m.jump(100), {{"O", other, size, 100}});
+        const auto fills = m.jump(later);
+        expect_fills(fills, {{"X", other, 3, later}});
+        expect_cut(fills[0], h, 3);
+    }
+}
+
+// Derived, not measured: synthetic sizes for withdrawing an entry
+// now, withdrawing it later, and moving it beyond the other entry.
+void grouped_entries(Side side) {
+    const double far = side == Side::Buy ? 110 : 90;
+    enum Action { Now, Later, Replace };
+    for (auto action : {Now, Later, Replace}) {
+        const auto& group = action == Later ? reduce : cancel;
+        const auto a = member("A", group, 1);
+        auto m = empty_machine();
+        m.start();
+        m.entry(a, side, 2, 3, {Price::Stop, action == Replace ? 100 : far});
+        m.entry(member("B", group, 1), side, 5, 3, {Price::Stop, 100});
+        if (action != Now) m.start();
+        if (action == Replace) m.entry(a, side, 2, 3, {Price::Stop, far});
+        else m.cancel("A");
+        if (action == Now) expect_fills(m.jump(100), {});
+        else expect_fills(m.jump(100), {{"B", side, 5, 100}});
+        expect_fills(m.jump(far), {});
+    }
+}
+
+// Recorded: limits trade 3 and 2, stops 3 and 5.
+// When either leg trades, the other leg has no further claim.
+void shared_exit(Side side) {
+    const auto other = opposite(side);
+    const double limit = side == Side::Buy ? 110 : 90;
+    const double stop = side == Side::Buy ? 90 : 110;
+    const auto x = member("X", reduce, 4);
+    const auto all = QuantityIntent::all();
+    for (bool stopped : {false, true}) {
+        for (bool both : {false, true}) {
+            auto m = empty_machine();
+            const auto a = add_lot(m, side, "A", 3);
+            const auto b = add_lot(m, side, "B", 5);
+            std::vector<Leg> legs;
+            if (!stopped || both) legs.push_back({Price::Limit, limit});
+            if (stopped || both) legs.push_back({Price::Stop, stop});
+            m.exit(x, {}, all, legs);
+            const double price = stopped ? stop : limit;
+            const Steps second = stopped ? 5 : 2;
+            const auto fills = m.jump(price);
+            expect_fills(fills, {{"X", other, 3, price}, {"X", other, second, price}});
+            expect_cut(fills[0], a, 3);
+            expect_cut(fills[1], b, second);
+            expect_fills(m.jump(stopped ? limit : stop), {});
+            m.start();
+            m.exit(x, {}, all, legs);
+            expect_fills(m.jump(price), {});
+        }
+    }
+}
+
+// Recorded: an earlier limit lowers both of the other lot's legs.
+// Two stops collected together keep their full sizes.
+void separate_exits(Side side) {
+    const auto other = opposite(side);
+    const double near = side == Side::Buy ? 105 : 95;
+    const double far = side == Side::Buy ? 110 : 90;
+    const double stop = side == Side::Buy ? 90 : 110;
+    for (const auto& group : {reduce, Group{}}) {
+        for (bool both : {false, true}) {
+            auto m = empty_machine();
+            add_lot(m, side, "A", 3);
+            add_lot(m, side, "B", 5);
+            const auto send = [&] {
+                std::vector<Leg> legs{{Price::Limit, near}};
+                if (both) legs.push_back({Price::Stop, stop});
+                m.exit(member("X", group, 4), {"A"}, QuantityIntent::all(), legs);
+                legs[0].level = far;
+                m.exit(member("Y", group, 4), {"B"}, QuantityIntent::all(), legs);
+            };
+            send();
+            if (both) {
+                auto first = m;
+                expect_fills(first.jump(stop), {{"X", other, 3, stop}, {"Y", other, 5, stop}});
+            }
+            expect_fills(m.jump(near), {{"X", other, 3, near}});
+            const Steps size = group == reduce ? 2 : 5;
+            if (both) {
+                auto second = m;
+                expect_fills(second.jump(stop), {{"Y", other, size, stop}});
+            }
+            m.start();
+            send();
+            expect_fills(m.jump(far), {{"Y", other, size, far}});
+            m.start();
+            send();
+            expect_fills(m.jump(far), {});
+        }
+    }
+}
+
+// Recorded: a reduction to zero ends the exit on that lot.
+// Repeating either call cannot recover the four units.
+void finished_exit(Side side) {
+    const auto other = opposite(side);
+    const double far = side == Side::Buy ? 110 : 90;
+    for (const auto& group : {reduce, Group{}}) {
+        auto m = holding(side, 8);
+        const auto send = [&] {
+            m.exit(member("X", group, 4), {"H"}, QuantityIntent::units(4), passed_limit(side));
+            m.exit(member("Y", group, 4), {"H"}, QuantityIntent::units(4), {{Price::Limit, far}});
+        };
+        send();
+        expect_fills(m.jump(100), {{"X", other, 4, 100}});
+        m.start();
+        send();
+        if (group == reduce) {
+            expect_fills(m.jump(far), {});
+            expect(m.lots()[0].exits.empty() && std::abs(m.lots()[0].steps) == 4,
+                   "finished exit returned");
+        } else expect_fills(m.jump(far), {{"Y", other, 4, far}});
+    }
+}
+
+// Recorded: a working exit spends its own reservation.
+// The other exit keeps the units the group left, even after a miss.
+void same_lot(Side side) {
+    const auto other = opposite(side);
+    const double stop = side == Side::Buy ? 90 : 110;
+    enum Action { Hold, Repeat, Miss, Reverse };
+    const struct { Group x, y; Steps units; Action action; Steps expected; } rows[] = {
+        {reduce, reduce, 0, Hold, 4},
+        {{}, {}, 0, Hold, 7},
+        {reduce, separate, 0, Hold, 7},
+        {reduce, reduce, 7, Hold, 4},
+        {reduce, reduce, 5, Hold, 2},
+        {reduce, reduce, 0, Repeat, 4},
+        {reduce, reduce, 0, Miss, 4},
+        {reduce, reduce, 0, Reverse, 10},
+    };
+    for (const auto& row : rows) {
+        auto m = holding(side, 10);
+        const auto y = [&] {
+            const auto wish = row.units ? QuantityIntent::units(row.units) : QuantityIntent::all();
+            m.exit(member("Y", row.y, 4), {"H"}, wish, {{Price::Stop, stop}});
+        };
+        if (row.action == Reverse) y();
+        m.exit(member("X", row.x, 4), {"H"}, QuantityIntent::units(3), passed_limit(side));
+        if (row.action != Reverse) y();
+        if (row.action == Reverse) expect_fills(m.jump(100), {});
+        else expect_fills(m.jump(100), {{"X", other, 3, 100}});
+        m.start();
+        if (row.action == Repeat) y();
+        if (row.action == Miss) m.cancel("missing");
+        expect_fills(m.jump(stop), {{"Y", other, row.expected, stop}});
+    }
+}
+
+// Derived, not measured: a new stop and a reduced trail share an exit.
+// A jump past both gives the harder stop the first turn.
+void grouped_trail(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    const auto other = opposite(side);
+    auto m = holding(side, 10);
+    const auto y = member("Y", reduce, 4);
+    m.exit(member("X", reduce, 4), {"H"}, QuantityIntent::units(3), {{Price::Limit, price(6)}});
+    m.exit(y, {"H"}, QuantityIntent::all(), {{Price::Trail, price(5), false, 5, 32}});
+    expect_fills(m.point(price(6)), {{"X", other, 3, price(6)}});
+    expect_fills(m.point(price(12)), {});
+    const auto place = m.lots().at(0).exits.at(0).work.at(0).place;
+    m.start();
+    const auto update = [&](Machine& machine, double activation) {
+        machine.exit(y, {"H"}, QuantityIntent::all(),
+                     {{Price::Trail, price(activation), false, 3, 32},
+                      {Price::Stop, price(4), false, 0, 31}});
+    };
+    update(m, 5);
+    const auto& work = m.lots().at(0).exits.at(0).work;
+    expect(work.at(1).steps == 7 && work.at(0).made == 7 && work[0].steps == 4
+           && work[0].place == place, "new stop or offset changed the reduced trail");
+    auto gap = m;
+    auto changed = m;
+    const auto trail = m.point(price(9));
+    expect_fills(trail, {{"Y", other, 4, price(9)}});
+    expect(trail[0].leg == 0 && trail[0].call.text == 32, "wrong trail leg or text");
+    const auto stop = gap.jump(price(3));
+    expect_fills(stop, {{"Y", other, 7, price(3)}});
+    expect(stop[0].leg == 1 && stop[0].call.text == 31, "wrong stop leg or text");
+
+    // A different activation on the same tick starts a fresh trail.
+    update(changed, 4.75);
+    expect(changed.lots().at(0).exits.at(0).work.at(0).place != place,
+           "rounded activation kept the old place");
+    expect_fills(changed.point(price(9)), {{"Y", other, 7, price(9)}});
+}
+
+// Derived, not measured: the group can lower the order before or after
+// it arms. A repeat keeps the limit; text alone restores its full size.
+void grouped_stop_limit(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    const Price quote{Price::StopLimit, price(5), price(3)};
+    for (bool armed_first : {false, true}) {
+        auto m = empty_machine();
+        m.start();
+        const auto b = member("B", reduce);
+        m.order(b, side, 7, quote);
+        const double level = price(armed_first ? 6 : 4);
+        m.order(member("A", reduce), side, 3, {Price::Stop, level});
+        if (armed_first) expect_fills(m.point(price(5)), {});
+        expect_fills(m.point(level), {{"A", side, 3, level}});
+        expect(m.orders().at(0).armed == armed_first && m.orders()[0].steps == 4,
+               "reduction missed the stop-limit or changed its arming");
+        if (!armed_first) expect_fills(m.point(price(5)), {});
+        const auto place = m.orders()[0].place;
+        m.start();
+        for (bool change : {false, true}) {
+            auto copy = m;
+            auto next = b;
+            next.text = change ? 1 : 0;
+            copy.order(next, side, 7, quote);
+            const auto& order = copy.orders().at(0);
+            expect(order.armed && order.place == place && order.asked == 7,
+                   "repeat lost the armed limit, its place or its request");
+            const auto fills = copy.point(price(3));
+            expect_fills(fills, {{"B", side, change ? 7 : 4, price(3)}});
+            expect(fills[0].call.text == next.text, "stop-limit lost its latest text");
+        }
+    }
+}
+
+// Derived, not measured: a refusal ends the order without a group fill.
+void refused_member(Side side) {
+    auto m = empty_machine();
+    m.start();
+    auto a = member("A", cancel);
+    a.highest = 99;
+    const double later = side == Side::Buy ? 105 : 95;
+    m.order(a, side, 3, {Price::Stop, 100});
+    m.order(member("B", cancel), side, 5, {Price::Stop, later});
+    expect_fills(m.jump(100), {{"A", side, 0, 100, true}});
+    expect(m.orders().size() == 1 && m.orders()[0].call.key == "B",
+           "refusal left the wrong member working");
+    expect_fills(m.point(later), {{"B", side, 5, later}});
+}
+
+// Derived, not measured: resume with a market leg due now and an
+// armed trail that has already lost units to its group.
+void resume_group(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    const auto other = opposite(side);
+    auto m = holding(side, 8);
+    const auto h = m.lots().front().number;
+    const auto j = add_lot(m, side, "J", 3);
+    m.exit(member("X", reduce, 4), {"H"}, QuantityIntent::units(3), {{Price::Limit, price(6)}});
+    m.exit(member("Y", reduce, 4), {"H"}, QuantityIntent::all(),
+           {{Price::Trail, price(6), false, 4, 11}});
+    expect_fills(m.point(price(6)), {{"X", other, 3, price(6)}});
+    expect_fills(m.point(price(12)), {});
+    expect_fills(m.point(price(11)), {});
+    m.start();
+    m.order(member("Z", reduce), other, 5, {Price::Stop, price(4)});
+    m.exit({"C", "C", 4, 1, From::ThisPoint}, {"J"}, QuantityIntent::units(1),
+           {{Price::Market, 0, false, 0, 12}});
+
+    auto restored = empty_machine();
+    restored.restore(m.state());
+    const auto resume = [&](Machine& machine) {
+        const auto& y = machine.lots().at(0).exits.at(0);
+        expect(y.call.group == reduce && y.trail.armed && y.trail.best == price(12)
+               && y.work.at(0).made == 5 && y.work[0].steps == 2
+               && std::abs(machine.held()) == 8 && std::abs(machine.projected()) == 7,
+               "lost the reduced trail or the pending market leg");
+        const auto now = machine.this_point();
+        expect_fills(now, {{"C", other, 1, price(11)}});
+        expect_cut(now[0], j, 1);
+        expect(now[0].call.text == 12 && machine.next(price(11), 100) == price(8),
+               "lost the market text or the best price");
+        const auto trail = machine.point(price(8));
+        expect_fills(trail, {{"Y", other, 2, price(8)}});
+        expect_cut(trail[0], h, 2);
+        expect(trail[0].call.text == 11, "lost the trail text");
+        const auto stop = machine.point(price(4));
+        expect_fills(stop, {{"Z", other, 3, price(4)}});
+        expect_cut(stop[0], h, 3);
+        expect(machine.lots().size() == 1 && machine.lots()[0].number == j
+               && std::abs(machine.held()) == 2, "wrong lot after the reduced stop");
+    };
+    resume(m);
+    resume(restored);
+    expect(restored.state().tail == m.state().tail && restored.projected() == m.projected(),
+           "resumed with different places or book");
 }
 
 bool calls_and_points() {
@@ -1223,6 +1754,27 @@ bool calls_and_points() {
         {"exit ticks", exit_ticks},
         {"text at one level", text_at_one_level},
         {"group at one level", group_at_one_level},
+        {"repeat leg", repeat_leg},
+        {"repeat order", repeat_order},
+        {"distinct groups", distinct_groups},
+        {"outside group", outside_group},
+        {"withdraw collected", withdraw_collected},
+        {"lower own side", lower_own_side},
+        {"stop or limit", stop_or_limit},
+        {"withdraw member", withdraw_member},
+        {"replace member", replace_member},
+        {"rejoin group", rejoin_group},
+        {"lost lot", lost_lot},
+        {"cut or reduce", cut_or_reduce},
+        {"grouped entries", grouped_entries},
+        {"shared exit", shared_exit},
+        {"separate exits", separate_exits},
+        {"finished exit", finished_exit},
+        {"same lot", same_lot},
+        {"grouped trail", grouped_trail},
+        {"grouped stop-limit", grouped_stop_limit},
+        {"refused member", refused_member},
+        {"resume group", resume_group},
     };
     bool good = true;
     for (const auto& row : rows) {

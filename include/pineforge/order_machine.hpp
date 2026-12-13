@@ -232,6 +232,10 @@ private:
         std::size_t leg = 0;
     };
 
+    struct Round {
+        std::vector<Due> turn, later;
+    };
+
     Market market_;
     Rank rank_;
     State state_;
@@ -242,11 +246,12 @@ private:
     void play(const Order& order, Steps change, Ticket owner = 0);
     std::vector<Order>::iterator previous(const std::string& key);
     void place(Order order, std::vector<Order>::iterator old);
+    bool act(const Group& group, const Order* filled = nullptr, Round* round = nullptr);
     std::vector<Lot*> ranked(const Scope& scope);
     Exit make_exit(const Lot& lot, const Cover& call);
     void review(Lot& lot, const Cover* called = nullptr);
     void open(const Fill& fill);
-    Fill fill(const Due& due, std::optional<double> through);
+    Fill fill(const Due& due, std::optional<double> through, Round& round);
     std::vector<Fill> trade(From from, std::optional<double> through);
 };
 
