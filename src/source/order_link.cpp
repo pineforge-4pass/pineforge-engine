@@ -124,6 +124,8 @@ void OrderLink::start(double open, Stamp stamp) {
     const bool new_day = run.first_bar || run.bar.day != stamp.day;
     run.first_bar = false;
     run.bar = stamp;
+    run.source_time_ms = stamp.time_ms;
+    run.source_index = 0;
     run.so_far = {open, open, open, open};
     run.rate = host_.account_currency_fx_at(stamp.time_ms);
     run.account.rate(run.rate);
@@ -168,35 +170,50 @@ void OrderLink::jump_to_close(double price, const Calculate& calculate) {
 }
 
 void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
-    start(bar.open, {bar.time_ms, bar.index, bar.day, bar.pieces.size()});
+    // At the chart callback the driver names the last smaller bar.
+    // Its span includes the boundary prints omitted from chart pieces.
+    const auto& driver = detail::run_consumer(host_);
+    const auto* point = driver.current_point();
+    const Bar* last = point ? host_.scheduler_.lower_path_bar_at(host_, point->decision) : nullptr;
+    const Bar* first = last ? last - point->decision.sub_index : nullptr;
+    const auto count = first ? static_cast<std::size_t>(last - first + 1) : bar.pieces.size();
+    const auto prices_at = [&](std::size_t i) {
+        if (first) return first[i];
+        const auto& p = bar.pieces[i];
+        return Bar{p.open, p.high, p.low, p.close, 0.0, bar.time_ms};
+    };
+    // A smaller bar can straddle two charts. The running range ends
+    // with the chart's own prices, not the union of the smaller bars.
+    const auto at_close = [&](const Piece&, bool closing) {
+        calculate({bar.open, bar.high, bar.low, bar.close}, closing);
+    };
+
+    start(bar.open, {bar.time_ms, bar.index, bar.day, count});
     // Compare the prints before rounding. A separate chart open takes
     // waiting orders, then the first piece opens with what the look
     // and the calculation at the chart open sent.
-    if (bar.open != bar.pieces.front().open) {
+    if (bar.open != prices_at(0).open) {
         open(bar.open, calculate);
     }
-    const auto& last = bar.pieces.back();
-    for (const auto& piece : bar.pieces) {
+    for (std::size_t i = 0; i < count; ++i) {
+        const Bar piece = prices_at(i);
+        run_->source_time_ms = piece.timestamp;
+        run_->source_index = static_cast<int>(i);
         open(piece.open, calculate);
-        const Bar prices{piece.open, piece.high, piece.low, piece.close, 0.0, bar.time_ms};
-        const bool high_first = detail::run_consumer(host_).path_high_first(prices);
+        const bool high_first = driver.path_high_first(piece);
         // Equal prices still have distinct destinations on the walk.
         run_->phase = high_first ? NativePathPhase::High : NativePathPhase::Low;
         move(high_first ? piece.high : piece.low, calculate);
         run_->phase = high_first ? NativePathPhase::Low : NativePathPhase::High;
         move(high_first ? piece.low : piece.high, calculate);
+        // The chart print owns the last stretch's fill calculation.
+        // A distinct last smaller close still has its own history tick.
+        const bool terminal = i + 1 == count;
+        if (terminal && piece.close == bar.close) return close_bar(bar.close, at_close);
         run_->phase = NativePathPhase::Close;
-        // The next step is an opening jump. Orders from this calculation
-        // wait for that opening's first round.
-        if (&piece != &last) move(piece.close, calculate);
+        move(piece.close, calculate, !terminal);
     }
-    // The chart print owns the last stretch's calculation in either case.
-    if (last.close == bar.close) {
-        close_bar(bar.close, calculate);
-    } else {
-        move(last.close, calculate, false);
-        jump_to_close(bar.close, calculate);
-    }
+    jump_to_close(bar.close, at_close);
 }
 
 void OrderLink::finish_bar() {
@@ -239,6 +256,10 @@ void OrderLink::Run::update_open_excursions() {
         }
         ++lot;
     }
+}
+
+int OrderLink::source_index() const {
+    return run_->source_index;
 }
 
 NativePathPhase OrderLink::calculation_phase() const {

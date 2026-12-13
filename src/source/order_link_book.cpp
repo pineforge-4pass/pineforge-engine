@@ -134,7 +134,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     event.resolved_price = fill.price;
     // A live print keeps its source time and has no modeled waypoint.
     if (point.provenance != NativePriceProvenance::ObservedPrint) {
-        point.source_price_time_ms = bar.time_ms;
+        point.source_price_time_ms = source_time_ms;
         point.path_phase = phase;
         if (phase == NativePathPhase::Open) {
             point.provenance = NativePriceProvenance::ModeledOHLCOpen;

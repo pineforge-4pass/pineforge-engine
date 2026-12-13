@@ -96,8 +96,11 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     // they first come up. Without a place every entry id is one of its own.
     std::map<std::pair<std::uint64_t, std::string>, std::size_t> close_numbers;
 
-    // Fills need the chart's stamp and the number of pieces it contains.
+    // Trades keep the chart's stamp. A modeled quote belongs to the
+    // smaller bar being walked, including its opening jump.
     Stamp bar{};
+    std::int64_t source_time_ms = 0;
+    int source_index = 0;
     // The point where the script stands: the prices reached so far.
     Piece so_far{};
     const Calculate* script = nullptr;
