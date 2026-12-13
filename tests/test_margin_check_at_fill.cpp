@@ -202,6 +202,12 @@ public:
         std::fprintf(stderr, "%s FAIL: opens %zu/%zu closes %zu/%zu position %.17g/%.17g\n",
                      name, opened.size(), entries.size(), closed.size(), exits.size(),
                      live_position_size(), final_position);
+        for (std::size_t i = 0; i < opened.size() || i < entries.size(); ++i)
+            std::fprintf(stderr, "  open %zu: %.17g/%.17g\n", i,
+                         i < opened.size() ? opened[i] : 0.0, i < entries.size() ? entries[i] : 0.0);
+        for (std::size_t i = 0; i < closed.size() || i < exits.size(); ++i)
+            std::fprintf(stderr, "  close %zu: %.17g/%.17g\n", i,
+                         i < closed.size() ? closed[i] : 0.0, i < exits.size() ? exits[i] : 0.0);
         return false;
     }
 private:
