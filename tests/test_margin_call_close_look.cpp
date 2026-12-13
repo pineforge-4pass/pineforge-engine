@@ -64,7 +64,7 @@ public:
                            const NativeDecisionContext&) override {
         auto& consumer = NativeExecutionConsumer::bound(*this);
         if (e.opened_units != 0 && !consumer.has_position_margin())
-            consumer.set_position_margin(*this, {.5, 4}, e, std::nullopt, {});
+            consumer.set_position_margin(*this, {.5, 4}, e);
         Fill fill{e.interval_index(), e.cursor.point.path_phase, e.opened_units,
                   e.resolved_price, e.request().comment};
         for (std::size_t i = 0; i < e.closed_trade_count; ++i) {
