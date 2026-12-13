@@ -49,6 +49,8 @@ public:
         double entry, exit;
         double entry_fee, exit_fee, profit;
         double run_up, drawdown;
+        // Signed price moves per unit through this slice's closing fill.
+        double best_move, worst_move;
     };
 
     // The caller takes the closed trades after each fill. They aren't part of the state.
@@ -62,6 +64,9 @@ public:
         // Its best and worst result per unit at a price seen since then,
         // before any fee. Without such a price there is no worst one.
         double best = 0, worst = std::numeric_limits<double>::infinity();
+        // The same observations before conversion. A different price can
+        // give the largest result in money when the rate changes.
+        double best_move = 0, worst_move = std::numeric_limits<double>::infinity();
     };
 
     // Lots: the machine's own know neither their price nor their fee left.

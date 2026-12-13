@@ -1030,11 +1030,10 @@ void source::PineStrategyHost::on_native_bar_open(
     scheduler_.bar_open(bar, context, *this);
 }
 
-// The kernel's percent reads, taken on the never re-expressed copy of the
-// extremes: an open lot's copy over its entry cost, and a closed row's copy
-// (converted once, at the exit factor, as the row's own magnitudes are) over
-// its entry cost times the point value. A lot or row without a copy never had
-// its extremes re-expressed, so it reads exactly the kernel's value.
+// The link supplies the account's price extrema for a variable rate.
+// Open percentages use points times units. Closed percentages use the
+// slice converted once at its exit rate, over entry cost times point value.
+// Without a separate sample the kernel's amounts already use that basis.
 double source::PineStrategyHost::open_trade_max_runup_percent(int idx) const {
     if (position_side_ == PositionSide::FLAT || idx < 0
         || idx >= static_cast<int>(pyramid_entries_.size()))

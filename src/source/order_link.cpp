@@ -230,6 +230,12 @@ void OrderLink::Run::update_open_excursions() {
         const double units = entry.qty / (settings.point_value * rate);
         entry.max_runup = lot->best * units;
         entry.max_drawdown = std::max(0.0, -lot->worst * units);
+        // With a variable rate, the money extrema need not be the price
+        // extrema that the open percentages divide by the entry cost.
+        if (!host.account_fx_identity_ && !host.account_currency_fx_timestamps_.empty()) {
+            entry.sampled_max_runup = lot->best_move * entry.qty;
+            entry.sampled_max_drawdown = std::max(0.0, -lot->worst_move * entry.qty);
+        }
         ++lot;
     }
 }
@@ -295,9 +301,17 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
     event.first_trade_index = end - event.closed_trade_count;
     for (auto i = event.first_trade_index; i < end; ++i) {
         if (rows.empty()) broken("The trade list closed a trade the account still holds");
-        host.trades_.modify(i, [row = rows.front()](Trade& trade) {
+        host.trades_.modify(i, [this, row = rows.front()](Trade& trade) {
             trade.max_runup = row.run_up;
             trade.max_drawdown = std::abs(row.drawdown);
+            // The closed percentages price this slice's moves once, at
+            // the exit rate. Its share of the opening fee is already paid.
+            if (!host.account_fx_identity_ && !host.account_currency_fx_timestamps_.empty()) {
+                trade.sampled_max_runup = std::max(0.0,
+                    row.best_move * trade.qty * settings.point_value * rate - row.entry_fee);
+                trade.sampled_max_drawdown = std::max(0.0,
+                    row.entry_fee - row.worst_move * trade.qty * settings.point_value * rate);
+            }
         });
         rows.pop_front();
     }
