@@ -17,7 +17,7 @@ constexpr std::int64_t start = 1'704'067'200'000LL;
 constexpr std::int64_t interval = 900'000;
 constexpr int bar_count = 7;
 
-enum class Prefix { Flatten, Direct, CanceledFlatten };
+enum class Prefix { Flatten, Direct, CanceledFlatten, CloseAll, Split };
 
 struct OrderSizes {
     const char* name;
@@ -28,22 +28,24 @@ struct OrderSizes {
 };
 
 struct Fill {
-    std::string id;
+    std::string id, comment;
     std::int64_t epoch;
     double working, closed, opened;
 };
 
 class Probe final : public source::PineStrategyHost {
 public:
-    Probe(OrderSizes sizes, bool held_long, Prefix prefix, bool retries)
+    Probe(OrderSizes sizes, bool held_long, Prefix prefix, bool retries, bool any)
         : sizes(sizes), held_long(held_long), prefix(prefix), retries(retries) {
         source::PineStrategyConfig config;
         config.initial_capital = 100000.0;
         config.default_qty_value = sizes.base_request;
+        config.close_entries_rule_any = any;
         configure_pine_strategy(config); // fixed, pyramiding=1, 100% margins, next open
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
         set_syminfo_mintick(0.01);
+        set_syminfo_pointvalue(1);
         set_syminfo_metadata("qty_step", sizes.step);
     }
 
@@ -53,15 +55,22 @@ public:
         if (i == 0) strategy_entry("base", held_long, missing, missing,
                                    sizes.use_default ? missing : sizes.base_request);
         if (i == 2) {
-            if (prefix != Prefix::Direct) strategy_close("", "");
+            if (prefix == Prefix::Split) {
+                strategy_close("base", "first", 2, missing, false, 1);
+                strategy_close("base", "second", 3, missing, false, 2);
+            } else if (prefix == Prefix::CloseAll) {
+                strategy_close_all();
+            } else if (prefix != Prefix::Direct) strategy_close("", "");
             if (prefix == Prefix::CanceledFlatten) strategy_cancel_all();
             strategy_entry("turn", !held_long, missing, missing,
                            sizes.use_default ? missing : sizes.turn_request);
             if (retries) {
-                strategy_close("base", "c1", missing, missing, false, 1);
-                strategy_close("base", "c2", missing, missing, false, 2);
+                strategy_close("base", "c1", prefix == Prefix::Split ? 2 : missing, missing, false, 1);
+                strategy_close("base", "c2", prefix == Prefix::Split ? 3 : missing, missing, false, 2);
             }
         }
+        // Leave the remainder alone: a new close could wake the old exits.
+        if (prefix == Prefix::CloseAll || prefix == Prefix::Split) return;
         if (i == 3) strategy_close("turn", "", missing, missing, false, 3);
         if (i == 4) strategy_close("", "end");
     }
@@ -77,7 +86,7 @@ public:
 private:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& e,
                                  const NativeDecisionContext&) override {
-        fills.push_back({e.request().label, e.interval_open_ms(), e.filled_working,
+        fills.push_back({e.request().label, e.request().comment, e.interval_open_ms(), e.filled_working,
                          e.closed_units, e.opened_units});
     }
 };
@@ -100,47 +109,67 @@ struct Checks {
     }
 };
 
-int check_case(const OrderSizes& sizes, bool held_long, Prefix prefix, bool retries) {
-    const bool flatten = prefix == Prefix::Flatten;
+int check_case(const OrderSizes& sizes, bool held_long, Prefix prefix, bool retries, bool any = false) {
+    const bool all = prefix == Prefix::CloseAll;
+    const bool flatten = prefix == Prefix::Flatten || all;
+    const bool split = prefix == Prefix::Split;
     Checks check{std::string(sizes.name) + (held_long ? "/sell" : "/buy")
-        + (flatten ? "/flatten" : prefix == Prefix::Direct ? "/direct" : "/canceled")
+        + (split ? "/split" : all ? "/close_all" : flatten ? "/flatten"
+            : prefix == Prefix::Direct ? "/direct" : "/canceled")
+        + (any ? "/ANY" : "/FIFO")
         + (retries ? "/two-closes" : "/no-closes")};
     std::array<Bar, bar_count> bars;
     for (int i = 0; i < bar_count; ++i) {
         const double open = 100.0 + i;
         bars[i] = {open, open + 1, open - 1, open, 1000.0, start + i * interval};
     }
-    Probe host(sizes, held_long, prefix, retries);
+    Probe host(sizes, held_long, prefix, retries, any);
     host.run(bars.data(), bar_count, "15", "15", false);
-    check.label("engine error", host.last_error(), "");
-
     const double base = sizes.base_lots * sizes.step, own = sizes.turn_lots * sizes.step;
     const int sign = held_long ? 1 : -1;
-    const double turn_closed = flatten ? 0.0 : base;
-    const auto fill = [&](const char* id, int bar, double qty, double closed, double opened) {
-        int count = 0;
-        for (const auto& f : host.fills) {
-            if (f.id != id) continue;
-            ++count;
-            const std::string label(id);
-            check.number(label + " booked qty", f.working, qty);
-            check.number(label + " closed units", f.closed, closed);
-            check.number(label + " signed opened units", f.opened, opened);
-            check.number(label + " fill epoch", f.epoch, bars[bar].timestamp);
-        }
-        check.number(std::string(id) + " fill count", count, 1);
+    if (!host.last_error().empty() || host.positions[2] != sign * base) {
+        std::fprintf(stderr, "NOT COMPARED %s: error '%s'/'' held %g/%g\n",
+                     check.row.c_str(), host.last_error().c_str(), host.positions[2], sign * base);
+        return 1;
+    }
+    // Recorded on TradingView 2026-12-13 (order machine version 5, rule 7)
+    // FIFO keeps the first closes. Under ANY the retries put them to
+    // sleep. The book is already short, so none gets units again.
+    const bool asleep = any && retries && (all || split);
+    const bool cleanup = !all && !split;
+    const char* close_id = all ? "__close__" : "__pine_close_all";
+    const double turn_qty = flatten || split ? own : (sizes.base_lots + sizes.turn_lots) * sizes.step;
+    const double after = sign * (asleep ? base - own : -own);
+    std::size_t index = 0;
+    const auto fill = [&](const char* id, int bar, double qty, double closed, double opened,
+                          const char* comment = "") {
+        const auto i = index++;
+        if (i >= host.fills.size()) return;
+        const auto& f = host.fills[i];
+        const std::string label(id);
+        check.label("fill " + std::to_string(i), f.id, id);
+        check.label(label + " comment", f.comment, comment);
+        check.number(label + " booked qty", f.working, qty);
+        check.number(label + " closed units", f.closed, closed);
+        check.number(label + " signed opened units", f.opened, opened);
+        check.number(label + " fill epoch", f.epoch, bars[bar].timestamp);
     };
     fill("base", 1, base, 0, sign * base);
-    if (flatten) fill("__pine_close_all", 3, base, base, 0);
-    fill("turn", 3, own + turn_closed, turn_closed, -sign * own);
-    fill("__close__turn", 4, own, own, 0);
-    check.number("all applied fills", host.fills.size(), flatten ? 4 : 3);
-    const std::array<double, bar_count> want{{0, sign * base, sign * base, -sign * own,
-                                              0, 0, 0}};
+    if (!asleep && flatten) fill(close_id, 3, base, base, 0);
+    if (!asleep && split) {
+        fill("__close__base", 3, 2, 2, 0, "first");
+        fill("__close__base", 3, 3, 3, 0, "second");
+    }
+    if (asleep) fill("turn", 3, own, own, 0);
+    else fill("turn", 3, turn_qty, flatten || split ? 0 : base, -sign * own);
+    if (cleanup) fill("__close__turn", 4, own, own, 0);
+    check.number("all applied fills", host.fills.size(), index);
+    const double last = cleanup ? 0 : after;
+    const std::array<double, bar_count> want{{0, sign * base, sign * base, after, last, last, last}};
     for (int i = 0; i < bar_count; ++i)
         check.number("position at bar " + std::to_string(i), host.positions[i], want[i]);
 
-    check.number("closed trades", host.closed_trade_count(), 2);
+    check.number("closed trades", host.closed_trade_count(), cleanup || (split && !asleep) ? 2 : 1);
     const auto trade = [&](int i, const char* entry, const char* exit, bool is_long,
                            double qty, int entry_bar, int exit_bar) {
         if (host.closed_trade_count() <= static_cast<std::size_t>(i)) return;
@@ -155,8 +184,12 @@ int check_case(const OrderSizes& sizes, bool held_long, Prefix prefix, bool retr
         check.number(label + " entry price", t.entry_price, bars[entry_bar].open);
         check.number(label + " exit price", t.exit_price, bars[exit_bar].open);
     };
-    trade(0, "base", flatten ? "__pine_close_all" : "turn", held_long, base, 1, 3);
-    trade(1, "turn", "__close__turn", !held_long, own, 3, 4);
+    if (asleep) trade(0, "base", "turn", held_long, own, 1, 3);
+    else if (split) {
+        trade(0, "base", "__close__base", held_long, 2, 1, 3);
+        trade(1, "base", "__close__base", held_long, 3, 1, 3);
+    } else trade(0, "base", flatten ? close_id : "turn", held_long, base, 1, 3);
+    if (cleanup) trade(1, "turn", "__close__turn", !held_long, own, 3, 4);
     std::printf("%s %s\n", check.failures ? "FAIL" : "PASS", check.row.c_str());
     return check.failures;
 }
@@ -209,7 +242,8 @@ int check_closes_only(bool held_long, bool named_first) {
     host.run(bars.data(), bar_count, "15", "15", false);
     check.label("engine error", host.last_error(), "");
     check.number("closed trades", host.closed_trade_count(), 1);
-    // Recorded on TradingView: whole close before named close leaves nothing to close.
+    // Recorded on TradingView 2026-12-13 (order machine version 5, rule 7)
+    // Under FIFO the first close spends the lot in the book.
     // expectation corrected: 4 -> 3, because only the first close places an order in either order.
     check.number("order number of the next entry", static_cast<double>(host.next_order), 3);
     std::printf("%s %s\n", check.failures ? "FAIL" : "PASS", check.row.c_str());
@@ -223,11 +257,17 @@ int main() {
     const double base = (base_lots + 0.5) * step, edge = boundary * step;
     const OrderSizes sizes[] = {
         {"default", 0.0001, 1, 1, 10000, 10000, true},
-        {"fractional-default", 0.25, 2.5, 2.5, 10, 10, true},
+        // Recorded on TradingView 2026-12-13 (order machine version 5, rule 4)
+        // expectation corrected: 10 -> 25000 steps, because each step
+        // now holds 0.0001 of the same 2.5 units.
+        {"fractional-default", 0.0001, 2.5, 2.5, 25000, 25000, true},
         {"below", step, base, std::nextafter(edge, 0.0), base_lots, boundary - 1, false},
         {"exact", step, base, edge, base_lots, boundary, false},
         {"above", step, base, std::nextafter(edge, edge + step), base_lots, boundary, false},
-        {"smaller-turn", 0.25, 3.625, 1.625, 14, 6, false},
+        // Recorded on TradingView 2026-12-13 (order machine version 5, rule 4)
+        // expectation corrected: 3.5 / 1.5 -> 3.625 / 1.625, because
+        // both requests fit exactly on the recorded quantity grid.
+        {"smaller-turn", 0.0001, 3.625, 1.625, 36250, 16250, false},
     };
     int failures = 0;
     for (const auto& row : sizes) {
@@ -239,6 +279,18 @@ int main() {
             failures += check_case(row, held_long, Prefix::Direct, true);
             failures += check_case(row, held_long, Prefix::CanceledFlatten, true);
         }
+    }
+    // Recorded on TradingView 2026-12-13 (order machine version 5, rule 4)
+    // The entry trades three after a close and eight from the original
+    // book, including after cancel_all restores it.
+    const OrderSizes turn{"five to three", 0.0001, 5, 3, 50000, 30000, false};
+    for (bool any : {false, true}) {
+        failures += check_case(turn, true, Prefix::Direct, true, any);
+        failures += check_case(turn, true, Prefix::CanceledFlatten, true, any);
+        for (bool retries : {false, true})
+            failures += check_case(turn, true, Prefix::CloseAll, retries, any);
+        // Recorded on TradingView 2026-12-13 (order machine version 5, rule 10)
+        failures += check_case(turn, true, Prefix::Split, true, any);
     }
     for (bool held_long : {true, false})
         for (bool named_first : {true, false}) failures += check_closes_only(held_long, named_first);

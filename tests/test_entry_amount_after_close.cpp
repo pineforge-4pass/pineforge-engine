@@ -3,10 +3,10 @@
 
 namespace pineforge::source {
 struct OrderLinkTest {
-    static order_machine::Ticket turn_place(const OrderLink& link) {
+    static order_machine::Ticket turn_place(const OrderLink& link, bool close_first) {
         const auto& orders = link.run_->machine.orders();
-        if (orders.size() != 1) return 0;
-        const auto& order = orders.front();
+        if (orders.size() != (close_first ? 2U : 1U)) return 0;
+        const auto& order = orders.back();
         return order.call.key == "next" && order.side == order_machine::Side::Sell
             && order.price.kind == order_machine::Price::Market ? order.place : 0;
     }
@@ -16,51 +16,73 @@ struct OrderLinkTest {
 namespace {
 using namespace entry_amount;
 
+enum class Close { All, Empty, Named };
+
 class Probe final : public Host {
 public:
-    Probe(Amount a, bool all) : Host(a), all(all) {}
+    Probe(Amount a, Close call, bool close_first)
+        : Host(a), call(call), close_first(close_first) {
+        set_syminfo_pointvalue(1);
+        set_syminfo_metadata("qty_step", 0.0001);
+    }
+    void close_seed() {
+        if (call == Close::All) strategy_close_all();
+        else strategy_close(call == Close::Named ? "seed" : "");
+    }
     void on_source_bar(const Bar&) override {
         last_bar = pine_bar_index();
         if (last_bar == 0) strategy_entry("seed", true, missing, missing, 1);
         if (last_bar != 1) return;
+        if (close_first) close_seed();
         entry("next", false);
-        // The market turn has already spent the seed in the book.
-        original = source::OrderLinkTest::turn_place(link_);
-        if (all) strategy_close_all();
-        else strategy_close("");
-        after_close = source::OrderLinkTest::turn_place(link_);
+        original = source::OrderLinkTest::turn_place(link_, close_first);
+        if (!close_first) {
+            close_seed();
+            after_close = source::OrderLinkTest::turn_place(link_, false);
+        }
     }
-    const bool all;
+    const Close call;
+    const bool close_first;
     std::uint64_t original = 0, after_close = 0;
 };
 
-bool check(Amount a, bool all) {
-    Probe p(a, all);
+bool check(Amount a, Close call, bool close_first) {
+    Probe p(a, call, close_first);
     const bool done = p.completed({flat(0, 80), bar(1, 80, 120, 80, 120),
                                    flat(2, 80), flat(3, 80)});
-    const char* label = all ? "close_all" : "empty close";
+    const char* id = call == Close::All ? "__close__" :
+                     call == Close::Named ? "__close__seed" : "__pine_close_all";
+    const std::string label = std::string(close_first ? "close first / " : "entry first / ") + id;
     const auto* seed = p.only_fill("seed");
-    const auto* close = p.only_fill(all ? "__close__" : "__pine_close_all");
+    const auto* close = p.only_fill(id);
     // The fill handle carries the queue place of the order that traded.
     if (!done || !p.original || !seed || seed->bar != 1
         || seed->opened != 1 || seed->price != 80) {
         std::fprintf(stderr, "NOT COMPARED %s / %s: complete %d/1 error '%s'/'' "
-                     "sole next sell %d/1 unique seed %d/1 bar %d/1 opened %g/1 price %g/80\n",
-                     label, name(a), int(done), p.last_error().c_str(), int(p.original != 0),
+                     "next sell %d/1 unique seed %d/1 bar %d/1 opened %g/1 price %g/80\n",
+                     label.c_str(), name(a), int(done), p.last_error().c_str(), int(p.original != 0),
                      int(seed != nullptr), seed ? seed->bar : -1, seed ? seed->opened : missing,
                      seed ? seed->price : missing);
         return false;
     }
-    // Derived, not measured: at 240 per contract, 825 buys 3.25 in quarter
-    // steps and 4.25% of 20,080 buys 3.5. The turn itself closes the seed.
-    const double contracts = a == Amount::Cash ? 3.25 : 3.5;
+    // Recorded on TradingView 2026-12-13 (order machine version 5, rule 18)
+    // expectation corrected: 3.25 / 3.5 -> 6.875 / 7.0975, because one
+    // point is worth one. At the call, 825 or 4.25% of (20,000 + 40)
+    // buys these units at 120. The gap to 80 does not resize the order.
+    const double contracts = (a == Amount::Cash ? 68750 : 70975) * 0.0001;
     const auto* next = p.only_fill("next");
-    const bool ok = p.fills.size() == 2 && !close && p.after_close == p.original
-        && next && next->incarnation == p.original
-        && next->ordinal > seed->ordinal && next->bar == 2 && next->price == 80
-        && next->closed == 1 && next->opened == -contracts
+    // Recorded on TradingView 2026-12-13 (order machine version 5, rule 7)
+    // Only the first call can spend the seed in the projected position.
+    const bool ok = next && next->incarnation == p.original
+        && next->bar == 2 && next->price == 80 && next->opened == -contracts
+        && (close_first
+            ? p.fills.size() == 3 && close && seed->ordinal < close->ordinal
+                && close->bar == 2 && close->price == 80 && close->closed == 1
+                && close->opened == 0 && close->ordinal < next->ordinal && next->closed == 0
+            : p.fills.size() == 2 && !close && p.after_close == p.original
+                && seed->ordinal < next->ordinal && next->closed == 1)
         && p.live_position_size() == -contracts;
-    return report(ok ? "PASS" : "FAIL", label, a);
+    return report(ok ? "PASS" : "FAIL", label.c_str(), a);
 }
 
 class AddBeforeClose final : public Host {
@@ -113,11 +135,12 @@ bool whole_close_leaves_the_pending_add(Amount a, bool all) {
 
 int main() {
     bool ok = true;
-    for (bool all : {false, true}) {
-        for (auto a : {Amount::Cash, Amount::Equity, Amount::DefaultEquity}) {
+    for (auto a : {Amount::Cash, Amount::Equity, Amount::DefaultEquity}) {
+        for (bool all : {false, true})
             ok &= whole_close_leaves_the_pending_add(a, all);
-            ok &= check(a, all);
-        }
+        for (auto call : {Close::All, Close::Empty, Close::Named})
+            for (bool close_first : {false, true})
+                ok &= check(a, call, close_first);
     }
     return ok ? 0 : 1;
 }
