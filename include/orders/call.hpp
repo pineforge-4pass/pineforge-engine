@@ -32,6 +32,7 @@ struct Settings {
     bool longs = true, shorts = true;
     double most_units = infinity;
     bool close_by_id = false;
+    double slack = om::Market{}.slack;  // A level this far past a tick lies on it.
 };
 
 struct Moment {
@@ -69,25 +70,8 @@ struct ExitCall {
     std::size_t ref = 0;
 };
 
-// Remove tiny decimal errors before the machine rounds to the harder tick.
-inline double on_grid(double level, double tick) {
-    if (std::isnan(level)) return level;
-    double s = 1;
-    for (int d = 0; d <= 10; ++d, s *= 10) {
-        const double scaled = tick * s;
-        const double nearest = std::round(scaled);
-        if (nearest >= 1 && std::abs(scaled - nearest) <= 1e-6) {
-            const double points = level / (1.0 / s);
-            const double whole = std::floor(points + 0.5);
-            return std::abs(points - whole) <= 0.01 / s ? whole / s : level;
-        }
-    }
-    return level;
-}
-
-inline om::Price terms(double tick, double limit, double stop) {
-    limit = on_grid(limit, tick);
-    stop = on_grid(stop, tick);
+// Prices as the script gave them. The machine puts them on the tick.
+inline om::Price terms(double limit, double stop) {
     if (std::isnan(stop)) {
         if (std::isnan(limit)) return {};
         return {om::Price::Limit, limit};

@@ -17,6 +17,12 @@ namespace {
 // none gets this one, the step in our recorded lists from such feeds.
 constexpr double undeclared_step = 0.0001;
 
+// How far past a tick TradingView still takes a level as lying on it.
+// A tick without a short decimal form has no such band.
+double tick_slack(int decimals, double band) {
+    return decimals < 0 ? order_machine::Market{}.slack : band / std::pow(10.0, 2 * decimals);
+}
+
 std::size_t rank_id(const std::string& id, const std::vector<std::string>& seen) {
     std::uint32_t hash = 0;
     for (unsigned char c : id) hash = 31U * hash + c;
@@ -46,6 +52,7 @@ pine::orders::Settings order_settings(const PineStrategyConfig& config,
     settings.slippage = config.slippage;
     settings.margins_off = config.margin_long == 0 && config.margin_short == 0;
     settings.close_by_id = config.close_entries_rule_any;
+    settings.slack = market.slack;
     return settings;
 }
 
@@ -78,7 +85,8 @@ OrderLink::Run::Run(PineStrategyHost& owner)
     : host(owner),
       market{host.qty_step_ > 0 ? host.qty_step_ : undeclared_step, host.syminfo_.mintick,
              host.config_.slippage * host.syminfo_.mintick,
-             host.config_.backtest_fill_limits_assumption * host.syminfo_.mintick},
+             host.config_.backtest_fill_limits_assumption * host.syminfo_.mintick,
+             tick_slack(host.price_grid_decimals(), host.kLevelGridBandPoints)},
       settings(order_settings(host.config_, market, host.syminfo_.pointvalue)),
       terms{host.config_.initial_capital, settings.point_value,
             host.config_.margin_long / 100, host.config_.margin_short / 100,

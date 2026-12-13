@@ -9,7 +9,7 @@ namespace pine::orders {
 
 inline void entry(om::Machine& machine, const Settings& settings, const Moment& moment,
                   const OrderCall& call) {
-    const auto price = terms(settings.tick, call.limit, call.stop);
+    const auto price = terms(call.limit, call.stop);
     const bool buy = call.side == om::Side::Buy;
     const bool allowed = buy ? settings.longs : settings.shorts;
     const double position = machine.projected() * settings.step;

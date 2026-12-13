@@ -23,11 +23,11 @@ inline void exit(om::Machine& machine, const Settings& settings, const ExitCall&
     const double tick = settings.tick;
     std::vector<om::Leg> legs;
     if (!std::isnan(call.limit))
-        legs.push_back({om::Price::Limit, on_grid(call.limit, tick), false, 0, call.limit_text});
+        legs.push_back({om::Price::Limit, call.limit, false, 0, call.limit_text});
     if (!std::isnan(call.profit))
         legs.push_back({om::Price::Limit, call.profit * tick, true, 0, call.limit_text});
     if (!std::isnan(call.stop))
-        legs.push_back({om::Price::Stop, on_grid(call.stop, tick), false, 0, call.stop_text});
+        legs.push_back({om::Price::Stop, call.stop, false, 0, call.stop_text});
     if (!std::isnan(call.loss))
         legs.push_back({om::Price::Stop, call.loss * tick, true, 0, call.stop_text});
 
