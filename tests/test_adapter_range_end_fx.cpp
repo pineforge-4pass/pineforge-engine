@@ -19,8 +19,8 @@
  * restated here from the builder: (fill - entry) * qty * point value * fx
  * less the entry share and an exit fee at the same rate, the excursions the
  * owner's range-end branch answers (the carried extremes against the mark)
- * converted at that rate. Section 2, the clock: no source-layer file writes
- * current_bar_.timestamp (the grep the lane's acceptance names).
+ * converted at that rate. The host also observes the clock and rate while
+ * the row is built. Section 2 checks the source files for clock writes.
  */
 
 #include <algorithm>
@@ -89,9 +89,18 @@ public:
         pyramiding_ = 1;
         margin_call_enabled_ = false;
     }
-    void on_source_bar(const Bar&) override {
+    void on_source_bar(const Bar& bar) override {
+        script_time = bar.timestamp;
         if (bar_index_ == 0) strategy_entry("L", true);
     }
+    // This lot stays open. Its closing row is the terminal mark.
+    ClosedLotExcursion closed_lot_excursion(const ClosedLotExcursionFacts& facts) const override {
+        CHECK(current_bar_.timestamp == script_time);
+        mark_fx = facts.account_fx;
+        return source::PineStrategyHost::closed_lot_excursion(facts);
+    }
+    std::int64_t script_time = 0;
+    mutable double mark_fx = kNaN;
     using BacktestEngine::account_currency_fx_at;
     using BacktestEngine::equity_curve_;
     using BacktestEngine::pyramid_entries_;
@@ -169,6 +178,8 @@ void the_range_end_rows_convert_at_the_mark() {
                     c.name, static_cast<long long>(mark_time), fx, row.pnl, pnl, row.commission,
                     entry_fee + exit_fee, row.max_runup, runup);
         CHECK(mark_time == anchor);
+        CHECK(host.script_time == anchor);
+        CHECK(bits(host.mark_fx) == bits(fx));
         CHECK(row.open_at_end);
         CHECK(row.exit_time == mark_time);
         CHECK(bits(row.pnl) == bits(pnl));
