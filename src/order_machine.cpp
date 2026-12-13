@@ -201,7 +201,6 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, const
             next.place = trail.place;
             next.best = trail.best;
             next.halt = trail.halt;
-            next.booked = trail.booked;
         } else if (wanted) next.place = ++tail;
         // Start before comparing the stop with the one in the queue.
         if (next.place && !next.best && now && Price{Price::Trail, next.start}.reached(side, *now))
@@ -941,7 +940,6 @@ What Machine::attach(Lot& lot, const Cover& call, Round& round, bool birth) {
     const double chart = std::exchange(round.chart, lot.opened_at);
     review(lot, round, &*it, &call, true);
     if (it->trail.place) round.print.born.push_back(it->number);
-    it->trail.booked = it->trail.best;
     round.price = here;
     round.chart = chart;
     collect(lot, *it, round, false);
@@ -1202,10 +1200,9 @@ bool Machine::advance(Lot& lot, Exit& x, Round& round, bool again) {
         if (!start.reached(side, price)) price = trail.start;
     } else if (price == *trail.best) {
         // Only the joint look sees the last bit beyond a saved tick.
-        if (trail.booked || !again || sign(side) * (round.chart - price) >= 0) return false;
+        if (!again || sign(side) * (round.chart - price) >= 0) return false;
     } else if (sign(side) * (price - *trail.best) > 0) return false;
     trail.best = price;
-    trail.booked.reset();
     review(lot, round, &x);
     return true;
 }

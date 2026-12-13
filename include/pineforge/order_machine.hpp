@@ -114,7 +114,6 @@ struct TrailState {
     // A fill can spend the halt without the price ever visiting it.
     enum class Halt { Pending, Visited, Spent };
     Halt halt = Halt::Pending;
-    std::optional<double> booked; // equal to the best until its first improvement
 
     bool pending() const { return place && halt == Halt::Pending; }
 };
