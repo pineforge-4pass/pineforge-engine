@@ -78,20 +78,34 @@ void run_fill(bool magnify, int entry_run) {
 }
 } // namespace
 
+constexpr int kSliceCount = 6;
+
+// One slice per row: the open, the nearer and the farther extreme, without and
+// with the magnifier.
+struct Row { const char* name; bool magnify; int run; int slice; };
+const Row kRows[] = {
+    {"plain open", false, 1, 1}, {"plain near", false, 2, 2}, {"plain far", false, 3, 3},
+    {"magnified open", true, 1, 4}, {"magnified near", true, 2, 5}, {"magnified far", true, 3, 6},
+};
+
 int main(int argc, char** argv) {
-    static const struct { const char* name; bool magnify; int run; } rows[] = {
-        {"plain_open", false, 1}, {"plain_near", false, 2}, {"plain_far", false, 3},
-        {"magnified_open", true, 1}, {"magnified_near", true, 2}, {"magnified_far", true, 3},
-    };
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <row>\n", argv[0]);
-        return 2;
+    int slice = 0;  // No argument runs every row.
+    if (argc != 1) {
+        if (argc != 3 || std::strcmp(argv[1], "--slice") != 0
+                || std::strlen(argv[2]) != 3
+                || argv[2][0] < '1' || argv[2][0] > '0' + kSliceCount
+                || argv[2][1] != '/' || argv[2][2] != '0' + kSliceCount) {
+            std::fprintf(stderr, "usage: %s [--slice I/%d], 1 <= I <= %d\n",
+                         argv[0], kSliceCount, kSliceCount);
+            return 2;
+        }
+        slice = argv[2][0] - '0';
     }
-    for (const auto& row : rows) {
-        if (std::strcmp(argv[1], row.name) != 0) continue;
+
+    for (const auto& row : kRows) {
+        if (slice != 0 && row.slice != slice) continue;
+        std::fprintf(stderr, "row %s\n", row.name);
         run_fill(row.magnify, row.run);
-        return failures != 0;
     }
-    std::fprintf(stderr, "unknown row %s\n", argv[1]);
-    return 2;
+    return failures != 0;
 }
