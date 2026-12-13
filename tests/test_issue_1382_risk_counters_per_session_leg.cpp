@@ -268,17 +268,30 @@ public:
 
     void on_source_bar(const Bar& bar) override {
         switch (pine_bar_index()) {
-        case 0: strategy_entry("setup", true); break;
+        case 0: setup_placed = place("setup") == 1; break;
         case 2: strategy_close("setup"); break;
         case 4:
             signal_time = bar.timestamp;
-            strategy_entry("last", true);
+            placements = place("last");
             break;
         case 5: strategy_close_all(); break;
         }
     }
 
     std::int64_t signal_time = -1;
+    bool setup_placed = false;
+    int placements = -1;
+
+private:
+    // The order is visible at the call. The journal reports the later fill.
+    int place(const std::string& id) {
+        strategy_entry(id, true);
+        const auto& orders = source_pending_view();
+        if (orders.empty()) return 0;
+        const auto& order = orders.front();
+        return orders.size() == 1 && order.id == id && order.is_long
+            && order.frozen_market_transaction_units == 1 ? 1 : -1;
+    }
 };
 
 bool check_last_bar_entry(const char* session, std::int64_t last, std::int64_t next, bool halted) {
@@ -304,13 +317,11 @@ bool check_last_bar_entry(const char* session, std::int64_t last, std::int64_t n
     if (!compare_trade(row, script.get_trade(0), "setup", true, bars[1], halted ? bars[2] : bars[3],
                        halted ? source::kIntradayLossComment : "", 0)) return false;
 
-    int placements = 0, fills = 0, fills_at_next_open = 0;
-    bool saw_setup_order = false, saw_setup_fill = false;
+    const int placements = script.placements;
+    int fills = 0, fills_at_next_open = 0;
+    bool saw_setup_fill = false;
     for (const auto& event : script.native_events(0)) {
         if (!event.command) continue;
-        const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*event.command);
-        if (accepted && accepted->request().label == "setup") saw_setup_order = true;
-        if (accepted && accepted->request().label == "last") ++placements;
         const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(&*event.command);
         if (fill && fill->request().label == "setup" && fill->opened_units == 1) saw_setup_fill = true;
         if (!fill || fill->request().label != "last") continue;
@@ -318,9 +329,9 @@ bool check_last_bar_entry(const char* session, std::int64_t last, std::int64_t n
         if (fill->interval_open_ms() == next && fill->cursor.point.path_phase == NativePathPhase::Open
             && fill->opened_units == 1 && fill->resolved_price == bars[5].open) ++fills_at_next_open;
     }
-    if (!saw_setup_order || !saw_setup_fill) {
-        std::fprintf(stderr, "%s NOT COMPARED: expected setup acceptance and fill in the journal, "
-                     "got acceptance=%d fill=%d\n", row.c_str(), saw_setup_order, saw_setup_fill);
+    if (!script.setup_placed || !saw_setup_fill) {
+        std::fprintf(stderr, "%s NOT COMPARED: expected setup placement and fill, "
+                     "got placement=%d fill=%d\n", row.c_str(), script.setup_placed, saw_setup_fill);
         return false;
     }
     const int expected = halted ? 0 : 1;

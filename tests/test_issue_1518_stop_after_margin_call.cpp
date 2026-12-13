@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
-#include <variant>
 
 namespace {
 using namespace pineforge;
@@ -69,6 +68,10 @@ public:
             trades_before_turn = trade_count();
             units_before_turn = signed_position_size();
             strategy_entry("L", true);
+            // Read the transaction while it is working, before the closing round.
+            const auto& orders = source_pending_view();
+            if (orders.size() == 1 && orders.front().id == "L" && orders.front().is_long)
+                buy_units = orders.front().frozen_market_transaction_units;
         }
         if (index == 3) position_on_gap_bar = signed_position_size();
     }
@@ -76,6 +79,7 @@ public:
     double position_on_gap_bar = kNaN;
     int trades_before_turn = -1;
     double units_before_turn = kNaN;
+    double buy_units = kNaN;
 
 private:
     const ExitRow& row_;
@@ -91,7 +95,6 @@ int check_row(const ExitRow& row) {
         {111, 111, 111, 111, 1.0, 5 * kBarMs},
     };
     Host host(row);
-    if (at_close) host.fixture_retain_all_events();
     host.run(bars, 5, "15", "15");
     if (!host.last_error().empty() || std::isnan(host.position_on_gap_bar)) {
         std::fprintf(stderr, "ROW %s NOT COMPARED: expected no error and a position on the gap "
@@ -101,22 +104,15 @@ int check_row(const ExitRow& row) {
     }
 
     if (at_close) {
-        int closes = 0;
-        for (const auto& event : host.native_events(0)) {
-            if (!event.command) continue;
-            const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*event.command);
-            if (!accepted || accepted->request().label != "L") continue;
-            const auto* amount = std::get_if<native_order::Transact>(&accepted->request().intent);
-            if (amount && amount->signed_units == kUnits - 1) ++closes;
-        }
         if (host.trades_before_turn != 1 || host.units_before_turn != -(kUnits - 1)) {
             std::fprintf(stderr, "ROW %s NOT COMPARED: expected one trade and -2 units before "
                          "the turn; got %d and %g\n",
                          row.name, host.trades_before_turn, host.units_before_turn);
             return 1;
         }
-        if (closes != 1) {
-            std::fprintf(stderr, "ROW %s FAIL: accepted two-unit closes %d/1\n", row.name, closes);
+        if (host.buy_units != kUnits - 1) {
+            std::fprintf(stderr, "ROW %s FAIL: expected one buy of two units, got %g units\n",
+                         row.name, host.buy_units);
             return 1;
         }
     }
