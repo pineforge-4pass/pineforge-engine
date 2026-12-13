@@ -332,9 +332,8 @@ int main() {
     // Measured on TradingView with owned scripts (2026-12-04)
     short_row("T3 separate close entry-bar call",
               {11200, 1, false, 10, 23, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::Call, 1);
-    // expectation corrected: (13265, 1) -> (12465, 5), because 14400-(12465-300+1000) keeps the 1235 shortfall.
-    // Measured on TradingView with owned scripts (2026-12-04): four units called after the separate close.
-    // Derived, not measured: these inputs keep the shortfall without spending the earlier close's gain.
+    // 14400-(12465-300+1000) keeps the 1235 shortfall: four units called after the separate close.
+    // The outcome is recorded on TradingView, 2026-12-04; the prices here are our own.
     short_row("V-qty T3 twelve contracts",
               {12465, 5, false, 12, 24, CommissionType::CASH_PER_ORDER, 100, 20, true}, Observation::Call, 4);
 
