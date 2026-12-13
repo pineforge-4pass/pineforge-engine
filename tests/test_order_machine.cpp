@@ -1887,7 +1887,8 @@ void cut_after_zero(Side side) {
         m.exit(member("Y", reduce, 4), {}, QuantityIntent::units(3), {{Price::Stop, price(-4)}});
         expect_fills(m.point(price(2)), {{"X", other, own ? 3 : 8, price(2)}});
         const auto& y = m.lots().at(0).exits.at(0);
-        expect(y.work.at(0).steps == 0 && y.work[0].made == 3, "same cut renewed the exit");
+        // The order X cuts the lot to 2. The exit has seen that cut.
+        expect(y.work.at(0).steps == 0 && y.work[0].made == (own ? 3 : 2), "same cut renewed the exit");
         m.start();
         if (own) {
             auto wake = m;

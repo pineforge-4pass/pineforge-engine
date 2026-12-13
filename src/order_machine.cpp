@@ -527,8 +527,13 @@ void Machine::review(Lot& lot, const Cover* called, const std::vector<Ticket>& z
         const bool update = called && x.call.key == called->call.key;
         if (update) x.plan = amount(called->wish, lot.size);
         const Steps wanted = reserve(left, x.plan);
-        // A fill cannot both take an exit to zero and renew it by cutting the lot.
-        if (std::find(zeroed.begin(), zeroed.end(), x.number) != zeroed.end()) continue;
+        // A fill cannot both take an exit to zero and renew it by cutting
+        // the lot. The exit has seen this cut; another one or a
+        // new call renews it.
+        if (std::find(zeroed.begin(), zeroed.end(), x.number) != zeroed.end()) {
+            for (auto& work : x.work) work = {0, wanted, 0};
+            continue;
+        }
         if (!update && !x.asleep && !x.work.empty() && x.work.front().made == wanted) continue;
         set_work(lot, x, wanted, update ? called : nullptr);
         if (update) called = nullptr;
