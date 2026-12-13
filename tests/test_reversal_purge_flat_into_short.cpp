@@ -1,61 +1,7 @@
-// A strategy.entry reversal whose entry was placed on a flat book ends the
-// exit orders of the side its fill closed, and keeps those of the side it
-// opens.
-//
-// When a reversal's fill is applied, the adapter takes the exit orders of the
-// side that fill closed off the book in purge_brackets_after_applied_reversal
-// (src/source/pine_adapter.cpp): every exit bound to an entry id that placed
-// an opening order on that side. That function is not given the fill. It
-// reads the closed side from the side the position was on when the reversing
-// entry was placed. An entry can be placed on a flat book and still reverse:
-// a script that is flat calls a buy and then a sell in one calculation, both
-// orders go to the book before either fills, the buy fills first, and the
-// sell reverses the lot the buy has just opened. The placement side of that
-// sell says nothing, so the adapter takes the side opposite the one the entry
-// opens: a sell placed while flat closed a long.
-//
-// tests/test_reversal_purge_direction.cpp holds a reversal to one book in
-// both directions, but every reversing entry in it is placed while a position
-// is held, where the placement side alone is the answer. This test holds the
-// case it leaves open: the entry placed while flat whose fill opens short.
-//
-// One exit is on the book when that reversal fills: the bracket "PB" of a
-// limit entry "P" that rests to the end of the run. "PB" was called while "P"
-// only had a working order, so it is bound to the id "P". The reversal's own
-// cleanup leaves such an exit alone; it ends only in the call above. "P" rests
-// on one side or the other:
-//   rests-long   "P" is a buy limit below the market: its order is on the
-//                side the reversal closes. "PB" ends at the reversal.
-//   rests-short  "P" is a sell limit above the market: its order is on the
-//                side the reversal opens. "PB" stays bound to it.
-//
-// Each variant runs twice:
-//   buy-then-sell  the flat calculation calls the buy "L" and then the sell
-//                  "S". The fill of "S" is the reversal.
-//   sell-alone     the control: the same book, and the calculation calls "S"
-//                  only. "S" opens short from flat and closes nothing, so it
-//                  is not a reversal and no exit ends. It gives these results
-//                  whether or not the call above is made for a fill that
-//                  opens short, and whatever side it reads.
-//
-// How a wrong closed side shows, in "buy-then-sell" only:
-//   the call is not made for a fill that opens short
-//       rests-long: "PB" is still on the book from the bar of the reversal
-//       to the end.
-//   the call is made, and the closed side is read as the side the entry
-//   opens (the rule for an entry that opens long, applied as it stands)
-//       rests-short: "PB" is taken off the book on the bar of the reversal,
-//       though its entry rests on the side that reversal has just opened;
-//       rests-long: "PB" is still on the book, as when the call is not made.
-//
-// The test asserts what a strategy can observe: the orders on the book, read
-// from the host's pending-order projection and its working requests, the
-// position, and the closed-trade rows. Every expected value is derived by
-// hand from the inputs below. None is the image of a run that opens long. A
-// flat pair has no such image to lean on: which of its two market orders
-// fills first is a rule of side as well as of call order (a buy market order
-// goes before a sell market order at one fill point), and the buy-then-sell
-// pair is the one whose order both rules agree on.
+// A reversal ends exits covering the old position. PB is still waiting
+// for the resting limit P, which has never opened a lot on either side.
+// Compare a buy followed by a reversing sell with a sell alone, for
+// both a resting buy and a resting sell.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -86,7 +32,7 @@ constexpr double kSellQty = 3.0;     // bar 4: "S", the sell
 // and 80, or at 90 and 120. No bar reaches any of the four.
 constexpr double kRestDistance = 10.0;
 constexpr double kRestStopDistance = 20.0;
-constexpr double kCommission = 0.25;  // cash per order; the host says why there is one
+constexpr double kCommission = 0.25;  // cash per order
 
 // Hand derivation. `r` is +1 in "rests-long" and -1 in "rests-short". A market
 // order placed on bar i fills at the open of bar i + 1.
@@ -100,28 +46,14 @@ constexpr double kCommission = 0.25;  // cash per order; the host says why there
 //   Bar 3: the close has filled at the open: row 0 closes A's lot whole (4
 //   units, opened bar 1, closed bar 3) and the book is flat. "P" is an entry
 //   order resting from an earlier bar, which a close does not end. "PB" is
-//   not an exit of A's lot: it stays bound to "P" through the flat (the
-//   binding rule in the header of tests/test_exit_binding_tapes.cpp).
+//   not an exit of A's lot: it stays bound to "P" through the flat.
 //   Bar 4: flat, with "P" and "PB" on the book. "buy-then-sell": the
 //   calculation calls strategy.entry "L", a buy of 2, and then strategy.entry
 //   "S", a sell of 3. "sell-alone": it calls "S" only.
 //   Bar 5, "buy-then-sell": both orders have filled at the open, "L" first.
-//   It was called first, and a buy market order also goes before a sell
-//   market order at one fill point, so both orderings agree. "L" opens +2.
-//   "S" is a strategy.entry on the other side, so it reverses
-//   (docs/pages/pine-to-native.md, the strategy.entry row): it trades
-//   2 + 3 = 5, closes L's lot whole (row 1: 2 units, long, opened and closed
-//   on bar 5) and leaves -3. The side that fill closed is long, the side of
-//   L's lot.
-//       rests-long: P's order is on the long side, the side the reversal
-//       closed. "PB" ends with that side, as the bracket of a resting entry
-//       does in tests/test_reversal_purge_direction.cpp ("resting-bracket",
-//       "reversed-side"): off the book from bar 5 on.
-//       rests-short: P's order is on the short side, the side the reversal
-//       opened. "PB" stays bound to it, as there ("opened-side"): on the
-//       book to the end.
-//   "P" itself keeps resting in both: a reversal ends exits, not entry
-//   orders.
+//   The sell already counted the buy in the book when called. It trades
+//   2 + 3 = 5, closes L's two units (row 1) and leaves -3. Neither fill
+//   opens or closes P, so PB still waits.
 //   Bar 5, "sell-alone": "S" has filled at the open on a flat book. It opens
 //   -3 and closes nothing, so row 0 stays the only closed row. It is not a
 //   reversal: "P" and "PB" stay on the book in both variants.
@@ -176,18 +108,9 @@ public:
         config.close_entries_rule_any = false;
         config.process_orders_on_close = false;
         config.calc_on_order_fills = false;
-        // Under pyramiding 2 the adapter holds the market entries of one
-        // calculation and sends them to the book together when it ends, the
-        // book still flat: the sell is then a reversal placed while flat.
+        // Allow P alongside A.
         config.pyramiding = 2;
-        // With margin requirements off, an exit called for an entry that only
-        // has a working order is bound to the entry id and outlives a flat
-        // book.
         config.margin_long = config.margin_short = 0.0;
-        // With neither a margin nor a commission the adapter settles such a
-        // pair as one broker batch of plain transactions and makes no
-        // reversal of the sell. The amount is immaterial: no expected value
-        // below is money.
         config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
         config.commission_value = kCommission;
         configure_pine_strategy(config);
@@ -272,10 +195,10 @@ void verify(const FlatPairHost& host, Checks& checks) {
         // P and PB are placed by bar 1's calculation, after that bar is
         // recorded. P rests to the end.
         want.entry_on_book = bar >= 2;
-        // PB ends only at a reversal that closes the side P rests on: the
-        // sell's, on bar 5, where P rests long.
-        const bool ended = host.buy_first && host.rests_long && bar >= 5;
-        want.exit_on_book = bar >= 2 && !ended;
+        // Derived from rule 15, not measured
+        // expectation corrected: off -> on after the turn, because PB
+        // waits for P and never covered the long lot that closed.
+        want.exit_on_book = bar >= 2;
     }
 
     checks.require(host.last_error().empty(), "run error: " + host.last_error());

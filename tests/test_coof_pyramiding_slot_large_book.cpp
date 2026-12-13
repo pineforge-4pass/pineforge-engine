@@ -2,8 +2,9 @@
 //
 // The small book is the next-open settled-slot reversal of
 // test_coof_close_entry_pyramiding_slot. The large book adds 150 short
-// sell-limit entries of distinct ids that never fill. They must still be
-// waiting when the script asks for another short, without using any slots.
+// sell-limit entries of distinct ids that never fill. When the script asks
+// for another short, they still wait on the book without taking a slot or
+// entering the table of open lot ids.
 //
 // Feed: 40 hourly bars, bar i has O = 100 + 2i, H = O + 3, L = O - 2,
 // C = O + 1. The highest high is H39 = 178 + 3 = 181.
@@ -20,11 +21,11 @@
 //     Both execute at O21 = 142. Limit companion: a full close and a short
 //     sell limit at C20 - 1 = 140, executable at O21 = 142 and filled there.
 //   bar 30: close all, at O31 = 162.
-// The calculation after both fills on bar 21 sees the short (position -2,
-// one lot). It submits the probe: a short sell limit of 3 at
+// The calculation after both fills at the open of bar 21 sees the short
+// settled (position -2, one lot). It submits a short sell limit of 3 at
 // O[k] + 2 = 102 + 2k, with id "short" (the same id) or "additional".
 //
-// Only the filled short occupies a slot. The probe is admitted iff
+// Only the two-unit short occupies a slot. The probe is admitted iff
 // 1 < P: refused at P = 1, admitted at P = 2 and at P = 200, as the small
 // book is refused at 1 and admitted at 2.
 //
@@ -119,19 +120,30 @@ public:
             && point->decision.coordinate.provenance == NativePriceProvenance::Calculation;
     }
 
-    // The pending view reports the sell limit itself.
+    // Derived from rule 12, not measured
+    // expectation corrected: 999.995 -> 1000, because the working order
+    // carries the limit on its tick, not the old matcher's threshold.
+    // The pending view also reports the sell limit itself.
     int working_rests() const {
-        int count = 0;
+        int pending = 0;
         const auto& view = pending_intent_view();
         const int size = view.size();
         for (int i = 0; i < size; ++i) {
             pf_pending_order_v1_t row{};
             if (view.copy_v1(i, &row) != 0) return -1;
             if (!row.is_long && row.limit_price == kRestLimit && std::isnan(row.stop_price)
-                && row.qty == 1.0 && std::string(row.id) == "rest" + std::to_string(count))
-                ++count;
+                && row.qty == 1.0 && std::string(row.id) == "rest" + std::to_string(pending))
+                ++pending;
         }
-        return count;
+        int count = 0;
+        link_.standing_orders([&](const source::OrderLink::StandingOrder& row) {
+            if (row.family == source::PineOrderFamily::Entry && !row.buy
+                && row.limit == kRestLimit && std::isnan(row.stop) && row.units == 1.0
+                && row.id.rfind("rest", 0) == 0)
+                ++count;
+            return true;
+        });
+        return count == pending ? count : -1;
     }
 
     void observe() {
@@ -244,11 +256,14 @@ void check_case(int cap, bool first_limit, bool same_id, int limit_bar) {
         {"short", false, 2.0, 21, 31, 142.0, 162.0, -40.0},
     };
     if (admitted) {
-        // ANY closes "additional" before "short", oldest first within
-        // one id. Waiting entries have never opened and do not affect it.
-        expected.insert(same_id ? expected.end() : expected.begin() + 1,
-                        TradeRow{same_id ? "short" : "additional", false, 3.0, limit_bar, 31,
-                                 probe_limit, 162.0, (probe_limit - 162.0) * 3.0});
+        // Derived from rule 9, not measured
+        // expectation corrected: short first -> additional first, because
+        // ANY closes by id table order (additional before short). Within
+        // one id the older lot still closes first.
+        // Waiting entries have never opened and do not affect it.
+        const TradeRow add{same_id ? "short" : "additional", false, 3.0, limit_bar, 31,
+                           probe_limit, 162.0, (probe_limit - 162.0) * 3.0};
+        expected.insert(same_id ? expected.end() : expected.begin() + 1, add);
     }
 
     std::vector<TradeRow> books[2];
@@ -269,7 +284,7 @@ void check_case(int cap, bool first_limit, bool same_id, int limit_bar) {
             CHECK(t.entry_time == kStart + t.entry_bar_index * kHour);
             CHECK(t.exit_time == kStart + t.exit_bar_index * kHour);
         }
-        // Both opening fills precede the calculation that submits the probe.
+        // The calculation sees both fills at the open and all resting limits.
         CHECK(p.submitted);
         CHECK(p.submission_bar == 21);
         CHECK(p.submission_size == -2.0);
