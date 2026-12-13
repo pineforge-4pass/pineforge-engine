@@ -77,7 +77,8 @@ static_assert(sizeof(Scratch) == 672, "RetiredRowScratch size changed");
 // expectation corrected: 90880 -> 90864, measured on the member box (Linux x86_64 GNU Release); #1382 drops two int64 day-ledger members.
 // expectation corrected: 90864 -> 90808, because the order model changes PineExecutionAdapter's members (the separate gains and losses and the owed follow-up units go, the position projection and the per-leg session flag come), measured on the build box (Linux x86_64 GNU Release).
 // expectation corrected: 90808 -> 90752, because the margin and close changes after the order model remove adapter members, measured on the build box (Linux x86_64 GNU Release).
-static_assert(sizeof(Adapter) == 90752, "PineExecutionAdapter size changed");
+// expectation corrected: 90752 -> 90744, because the order fixes for the closing print and the entry cap change adapter members, measured on the build box (Linux x86_64 GNU Release).
+static_assert(sizeof(Adapter) == 90744, "PineExecutionAdapter size changed");
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
 // Linux x86_64 GNU libstdc++ compiler diagnostics agree in Release and Debug
 // on the integrated tree. Measurement mode skips this pin and is never a
@@ -93,7 +94,8 @@ static_assert(sizeof(Adapter) == 90752, "PineExecutionAdapter size changed");
 // expectation corrected: 110336 -> 110320, measured on the member box (Linux x86_64 GNU Release); #1382 drops two int64 day-ledger members.
 // expectation corrected: 110320 -> 110264, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
 // expectation corrected: 110264 -> 110208, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
-static_assert(sizeof(Host) == 110208,
+// expectation corrected: 110208 -> 110200, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
+static_assert(sizeof(Host) == 110200,
               "PineStrategyHost size changed; measure and pin the final layout");
 #endif
 // expectation corrected: 8 -> 9, because BacktestEngine gained one virtual
@@ -189,14 +191,16 @@ int main() {
     // expectation corrected: 90880 -> 90864, measured on the member box (Linux x86_64 GNU Release); #1382 drops two int64 day-ledger members.
     // expectation corrected: 90864 -> 90808, because the order model changes PineExecutionAdapter's members, measured on the build box (Linux x86_64 GNU Release).
     // expectation corrected: 90808 -> 90752, because the margin and close changes after the order model remove adapter members, measured on the build box (Linux x86_64 GNU Release).
-    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90752);
+    // expectation corrected: 90752 -> 90744, because the order fixes for the closing print and the entry cap change adapter members, measured on the build box (Linux x86_64 GNU Release).
+    pins_hold &= pin("sizeof PineExecutionAdapter", sizeof(Adapter), 90744);
 #ifndef PINEFORGE_RUNTIME_LAYOUT_MEASURE_ONLY
     // expectation corrected: 110176 -> 110312, because PyramidEntry fields reflow the host.
     // #1533 adds an engine member: +24 B, measured on the Linux x86_64 libstdc++ build.
     // expectation corrected: 110336 -> 110320, measured on the member box (Linux x86_64 GNU Release); #1382 drops two int64 day-ledger members.
     // expectation corrected: 110320 -> 110264, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
     // expectation corrected: 110264 -> 110208, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
-    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110208);
+    // expectation corrected: 110208 -> 110200, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
+    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110200);
 #else
     // A successful measurement command is never a successful layout test.
     pins_hold = false;
