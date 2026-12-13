@@ -1053,6 +1053,9 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     }
     if (!had_coof_recalc) ++source_bar_count_;
     if (terminal_source_bar()) {
+        // Check the final fills once, before either report mark, even when flat.
+        if (order_machine_decides && source_bar_count_ == expected_source_bars_)
+            host.link_.end();
         if (evaluate_chart && !suppress_probe_tail && !history_mode_)
             host.scheduler_record_range_end(current_script_bar_);
         if (!retained_.is_stream) host.scheduler_finish_security_sequence();

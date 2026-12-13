@@ -1149,9 +1149,7 @@ void source::PineStrategyHost::on_native_bar_open(
         ? static_cast<std::int64_t>(context.driver_statistics.sub_bars_processed) : 0;
     diag_magnifier_sample_ticks_processed_ = bar_magnifier_enabled_
         ? static_cast<std::int64_t>(context.driver_statistics.sample_ticks_processed) : 0;
-    // A selected window's pre-roll rows are placed here, once, before the adapter
-    // reads the bar's open: it must see them as the prior bar's orders
-    // (selected_replay_at_open). Nothing happens for any other run.
+    // Replay the last pre-roll orders once, before the first open in the window.
     selected_replay_at_open(bar, context);
     if constexpr (!order_machine_decides) adapter_.on_bar_open(bar, context);
     scheduler_.bar_open(bar, context, *this);
@@ -4602,28 +4600,31 @@ namespace {
     throw coded<std::logic_error>(RunFailureCode::engine_invariant, {}, what);
 }
 
-// Ends a replay bracket on every exit, normal or by exception: the retained
-// point pointer cleared, the open activation scope closed (the grants it
-// recorded stay for the Open match that follows) and the adapter's
-// configuration back to the host's. Two stores, a noexcept end and a plain
-// copy: nothing here executes a command or allocates.
+// Restore the live point and configuration even if a saved call throws.
+// Only orders in the native book need a grant to trade at this open.
 class ReplayBracket {
 public:
-    ReplayBracket(source::detail::PineIntentState& state, NativeExecutionConsumer& consumer,
+    ReplayBracket(source::detail::PineIntentState& state, source::PineStrategyHost& host,
                   source::PineExecutionAdapter& adapter,
-                  const source::PineStrategyConfig& config) noexcept
-        : state_(&state), consumer_(&consumer), adapter_(&adapter), config_(&config) {}
+                  const source::PineStrategyConfig& config)
+        : state_(&state), adapter_(&adapter), config_(&config) {
+        if constexpr (!order_machine_decides) {
+            consumer_ = &NativeExecutionConsumer::bound(host);
+            if (!consumer_->begin_open_activation(host))
+                replay_invariant("selected replay without an open activation scope");
+        }
+    }
     ReplayBracket(const ReplayBracket&) = delete;
     ReplayBracket& operator=(const ReplayBracket&) = delete;
     ~ReplayBracket() noexcept {
         state_->replay_point = nullptr;
-        consumer_->end_open_activation();
+        if (consumer_) consumer_->end_open_activation();
         adapter_->set_configuration(*config_);
     }
 
 private:
     source::detail::PineIntentState* state_;
-    NativeExecutionConsumer* consumer_;
+    NativeExecutionConsumer* consumer_ = nullptr;
     source::PineExecutionAdapter* adapter_;
     const source::PineStrategyConfig* config_;
 };
@@ -4664,10 +4665,7 @@ void source::PineStrategyHost::selected_replay_at_open(const Bar& bar,
     }
     // Marked before the bracket opens: a failure inside it never retries.
     state->replayed = true;
-    NativeExecutionConsumer& consumer = NativeExecutionConsumer::bound(*this);
-    if (!consumer.begin_open_activation(*this))
-        replay_invariant("selected replay without an open activation scope");
-    const ReplayBracket bracket(*state, consumer, adapter_, config_);
+    const ReplayBracket bracket(*state, *this, adapter_, config_);
     const auto stop_if_failed = [this] {
         if (detail::run_kind(*this) == NativeLifecycleKind::Failed)
             replay_invariant("selected replay stopped by a native failure");
@@ -4675,9 +4673,7 @@ void source::PineStrategyHost::selected_replay_at_open(const Bar& bar,
     using detail::QuietHook;
     using detail::skip_quiet;
 
-    // The evaluation again, from its start: the configuration it began under,
-    // then its receipts and the legs staged before its body, as
-    // scheduler_publish_source_bar takes them.
+    // Restore the starting settings before sending the saved calls.
     state->replay_point = &state->terminal_point;
     assert_admitted_pine_replay_risk_config(state->start_risk);
     adapter_.restore_replay_risk_config(state->start_risk);
@@ -4703,8 +4699,7 @@ void source::PineStrategyHost::selected_replay_at_open(const Bar& bar,
         stop_if_failed();
     }
 
-    // Its end: the configuration it ended under (the risk configuration alone,
-    // never a counter), then the drains every source evaluation ends with.
+    // Restore the final settings without replaying any risk counters.
     state->replay_point = &state->terminal_point;
     adapter_.set_configuration(state->end_config);
     assert_admitted_pine_replay_risk_config(state->end_risk);

@@ -5286,6 +5286,15 @@ void PineExecutionAdapter::activate_short_seed_plan_at_open(const NativeDecision
 }
 
 namespace {
+// Ordinary orders and anchored exits both enter the native book here.
+native_order::SubmitResult submit_to_kernel(NativeStrategyHost& host,
+                                            const native_order::Request& request) {
+    if constexpr (order_machine_decides)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                      "an order came from the old path");
+    return host.submit(request);
+}
+
 bool percent_limit(const PineExitLevels& levels, double qty, double percent) noexcept {
     return std::isnan(qty) && finite_positive(percent)
         && percent < 100.0 - internal::kFullPercentEps && finite_positive(levels.limit)
@@ -5915,7 +5924,7 @@ std::optional<native_order::RequestHandle> PineExecutionAdapter::submit_or_repla
         }
     }
     if (!accepted) {
-        const auto result = host.submit(request);
+        const auto result = submit_to_kernel(host, request);
         if (result.status != native_order::SubmitStatus::Accepted || !result.handle) return std::nullopt;
         accepted = *result.handle;
     }
@@ -15547,7 +15556,7 @@ void PineExecutionAdapter::anchor_relative_exits() {
                 leg.request.fill_priority
                     = native_order::fill_point_priority(leg.request.trigger, !parent_long);
                 leg.request.call_ordinal = command_ordinal_;
-                const auto result = require_host().submit(leg.request);
+                const auto result = submit_to_kernel(require_host(), leg.request);
                 if (result.status != native_order::SubmitStatus::Accepted || !result.handle)
                     continue;
                 if (const auto* limit = std::get_if<native_order::Limit>(&leg.request.trigger);
