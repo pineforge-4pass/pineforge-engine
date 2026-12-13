@@ -219,7 +219,11 @@
       "twinAssertions": 74
     },
     "test_close_all_coqueued_entry": {
-      "reason": "the switched twin follows the recorded fill order (7de247af, rules 5 and 7, derived, not measured): a close leaves admitted entries working, even one placed on an earlier bar or under another id, and a standing exit covers later matching lots, so its trade counts and end positions for the carry, no-physical-lot and incarnation probes differ from the base literals"
+      "baseAssertions": 36,
+      "reason": "the switched twin follows the recorded fill order (7de247af, rules 5 and 7, derived, not measured): a close leaves admitted entries working, even one placed on an earlier bar or under another id, and a standing exit covers later matching lots, so its trade counts and end positions for the carry, no-physical-lot and incarnation probes differ from the base literals",
+      "twin": "test_close_all_coqueued_entry_l4d.cpp",
+      "twinAssertionSha256": "43665e0fb7ec83516c21ca6176bc211bb6bf8d37c2e19994f28371c8bc65fb96",
+      "twinAssertions": 36
     },
     "test_coof_market_limit_recross": {
       "baseAssertions": 29,
