@@ -283,7 +283,9 @@ Price Machine::trigger(Price price, Side side, double through) const {
 }
 
 Steps Machine::cut(double units) const {
-    return static_cast<Steps>(order_action::asked_step_count(units, market_.step));
+    const auto count = order_action::whole_steps(units, market_.step);
+    if (!count) throw std::overflow_error("quantity exceeds the whole step count");
+    return *count;
 }
 
 Steps Machine::amount(const QuantityIntent& wish, Steps basis) const {

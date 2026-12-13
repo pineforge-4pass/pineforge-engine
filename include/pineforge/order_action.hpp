@@ -291,9 +291,61 @@ struct BookSteps {
 
 // A request cannot spend a fractional step. A product already on the
 // grid can divide back to just below its original whole count.
+inline double step_units(std::int64_t count, double step) noexcept {
+    return static_cast<double>(count) * step;
+}
+
+// A script can return a displayed product verbatim. Otherwise cut the
+// request's shortest decimal to whole steps: .3 buys three tenths, but
+// the double below .2 buys only one. No band around either boundary.
+inline std::optional<std::int64_t> whole_steps(double units, double step) noexcept {
+    const double magnitude = std::abs(units);
+    if (!(step > 0.0) || !std::isfinite(step) || !std::isfinite(magnitude) || magnitude < step)
+        return 0;
+    const double nearest = std::round(magnitude / step);
+    if (nearest <= 0x1p53) {
+        const auto count = static_cast<std::int64_t>(nearest);
+        if (step_units(count, step) == magnitude) return count;
+    }
+
+    // Each significand has at most 17 digits. Divide before appending
+    // each zero so only the remainder, never a scaled amount, has to fit.
+    struct Decimal {
+        std::uint64_t digits = 0;
+        int power = 0;
+
+        explicit Decimal(double value) {
+            char text[32];
+            const auto end = std::to_chars(text, text + sizeof text, value,
+                                           std::chars_format::scientific).ptr;
+            const auto e = std::find(text, end, 'e');
+            std::from_chars(e + (e[1] == '+' ? 2 : 1), end, power);
+            for (auto p = text; p != e; ++p) {
+                if (*p == '.') continue;
+                digits = digits * 10 + (*p - '0');
+                if (p != text) --power;
+            }
+        }
+    };
+    const Decimal amount(magnitude), grid(step);
+    auto dividend = amount.digits;
+    for (int p = amount.power; p < grid.power; ++p) dividend /= 10;
+    auto count = static_cast<std::int64_t>(dividend / grid.digits);
+    auto remainder = dividend % grid.digits;
+    for (int p = grid.power; p < amount.power; ++p) {
+        remainder *= 10;
+        const auto digit = static_cast<std::int64_t>(remainder / grid.digits);
+        if (count > (std::numeric_limits<std::int64_t>::max() - digit) / 10)
+            return std::nullopt;
+        count = count * 10 + digit;
+        remainder %= grid.digits;
+    }
+    return count;
+}
+
 inline double asked_step_count(double units, double step) noexcept {
-    return on_quantity_grid(units, step) ? held_step_count(units, step)
-                                         : std::floor(std::abs(units) / step);
+    const auto count = whole_steps(units, step);
+    return count ? static_cast<double>(*count) : std::floor(std::abs(units) / step);
 }
 
 // Spend an order against one holding or against successive FIFO lots.
