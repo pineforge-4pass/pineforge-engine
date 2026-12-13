@@ -3393,20 +3393,6 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
                                              const NativeBeginArgs& args,
                                              NativePathOrder path_order,
                                              std::vector<NativeInstrumentFeed>* instrument_feeds) const {
-    if constexpr (order_machine_decides) {
-        const auto unsupported = [](const char* feature) {
-            throw coded<std::runtime_error>(RunFailureCode::run_mode_unsupported,
-                {{"feature", feature}},
-                std::string("The order machine can't decide this yet: ") + feature);
-        };
-        // The host may already have lowered a history tick declaration to
-        // a close-only run. Check the original request before accepting it.
-        const auto* pine = pine_view_of(host_);
-        if (declaration.calc_on_every_history_tick
-            || (pine && (pine->config_.calc_on_every_history_tick
-                         || pine->source_configuration_.history_tick_fallback)))
-            unsupported("calc_on_every_history_tick");
-    }
     auto config = declaration;
     if (history_tick_falls_back(config, staged, args, pine_view_of(host_)))
         config.calc_on_every_history_tick = false;
