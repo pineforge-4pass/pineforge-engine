@@ -249,8 +249,9 @@ int main() {
         // expectation corrected: 2 -> 1, because a reached stop keeps its original handle.
         // Derived from the rule; the old value had no TradingView reading.
         {Route::DeferredSell, "deferred sell stop", 1, 2, 80, -2.25, -2.25},
-        // Derived from the rule; the old value had no TradingView reading.
-        {Route::RearmedBuy, "rearmed buy stop", 1, 3, 140, 3.25, 3.25},
+        // Recorded on TradingView, 2026-12-13: the stop fills at its level in the bar
+        // where the protection closes the seed. Derived from the rule: one handle.
+        {Route::RearmedBuy, "rearmed buy stop", 1, 2, 120, 3.25, 3.25},
         {Route::Replacement, "same-ID limit", 2, 4, 90, 4.25, 4.25},
     };
     bool ok = true;
