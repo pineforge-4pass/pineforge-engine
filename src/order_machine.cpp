@@ -834,8 +834,10 @@ What Machine::make(Lot& lot, Exit& x, Round& round, Steps wanted, Steps units,
         if (units && p.level) {
             p.called_level = *p.level;
             p.called_text = p.text;
-            if (same && prev->record && prev->record->matches(*p.level, units, p.text, call)) {
-                // A repeat keeps the working price even when the record is older.
+            // A repeat or a return to an older size can keep the working
+            // order. The book granting the old size again cannot by itself.
+            if (same && prev->record && prev->record->matches(*p.level, units, p.text, call)
+                && (repeated || x.made == wanted || x.made != units)) {
                 p.place = prev->place;
                 p.steps = prev->steps;
                 p.record = prev->record;
@@ -849,10 +851,10 @@ What Machine::make(Lot& lot, Exit& x, Round& round, Steps wanted, Steps units,
             }
             p.record = ExitRecord{*p.level, units, p.text, call.text};
         }
-        // Reviewing an older record cannot undo this fill's reduction.
-        // A new grant can resize a surviving price, but cannot revive one.
+        // This fill cannot revive a price it took to zero. Reviewing
+        // an older record alone cannot undo its reduction either.
         if (!repeated && !x.asleep && round.reduced.count({x.number, p.kind})
-            && (!prev->steps || x.made == units)) {
+            && (!prev->steps || (x.made == wanted && units == wanted))) {
             p.place = prev->place;
             p.steps = prev->steps;
             continue;
@@ -893,19 +895,18 @@ What Machine::review(Lot& lot, Round& round, Exit* called, const Cover* terms, b
         if (birth && !repeated) continue;
         const auto* next = repeated ? terms : nullptr;
         const bool market = at_market(next ? next->legs : x.legs);
-        const Steps units = std::min(wanted, std::max<Steps>(0, -sign(side) * projected()));
         const Steps old = x.work.empty() ? 0 : x.work.front().steps;
         const bool fresh = x.asleep || (market && (repeated || !old));
-        // A smaller book alone does not take back an existing reservation.
-        bool changed = x.made != wanted;
-        if (!market && x.made == units) // no claim, no trail
-            changed = (x.trail.price || x.trail.distance) && (x.trail.place != 0) != (wanted != 0);
+        // Rule 10: compare with the claim before the book limits the grant.
+        const bool changed = x.made != wanted
+            || ((x.trail.price || x.trail.distance) && (x.trail.place != 0) != (wanted != 0));
         const auto beside_record = [&](const Working& p) {
             return p.record && !p.record->matches(p.called_level, x.made, p.called_text, x.call);
         };
         if (!fresh && !repeated && !changed
             && std::none_of(x.work.begin(), x.work.end(), beside_record)) continue;
         if (fresh && round.collected.count(x.number)) round.collected[x.number] = false;
+        const Steps units = std::min(wanted, std::max<Steps>(0, -sign(side) * projected()));
         const auto made = make(lot, x, round, wanted, units, repeated, next);
         if (repeated) result = made;
         if (market && units) {
