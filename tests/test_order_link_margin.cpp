@@ -202,7 +202,8 @@ class MoneyPlayer final : public FillPlayer {
                                 ", got " + value(result.opened_units) + " opened");
             orders.lots.push_back({ticket, lot.id, 0, lot.steps, size, lot.price, {}, {}});
             money.lots.push_back({ticket, lot.steps, lot.price, 0});
-            active.held[ticket] = {opening, size};
+            active.held[ticket] = {opening, size, active.entry_lots.size()};
+            active.entry_lots.push_back(ticket);
             active.openings[ticket] = opening;
         }
         active.machine.restore(std::move(orders));
@@ -373,6 +374,33 @@ struct Money {
     }
 };
 
+// R sells the carried F lot at the next open. Check that the run finishes
+// independently of the comparison with the recorded fills and balances.
+bool carried_lot_closes_at_open() {
+    const std::string label = "bmc1 blind n=2";
+    std::istringstream input(tables[0].text);
+    std::string line;
+    while (read_line(input, line)) {
+        const auto row = split(line, '\t');
+        if (row.size() < 3 || identity(row) != label) continue;
+        try {
+            if (row.size() < split(Money::header.required, '\t').size())
+                invalid("a complete money program", line);
+            const MoneyProgram program(row);
+            MoneyPlayer host(program);
+            host.play();
+            if (host.last_run_status() == 0 && host.last_error().empty()) return true;
+            std::cout << "FAIL " << label << ": expected status 0, error ''; got "
+                      << host.last_run_status() << ", '" << host.last_error() << "'\n";
+        } catch (const std::exception& error) {
+            std::cout << "NOT COMPARED " << label << " not played: " << error.what() << '\n';
+        }
+        return false;
+    }
+    std::cout << "NOT COMPARED expected " << label << ", got no matching row\n";
+    return false;
+}
+
 // The first embedded program sells at the high and buys back at the
 // last open. With no fees, its best gain is the fall to the lowest low.
 bool money_readings() {
@@ -399,7 +427,8 @@ bool money_readings() {
 } // namespace
 
 int main() {
+    const bool carried = carried_lot_closes_at_open();
     const bool readings = money_readings();
     const int result = order_link_replay::replay<Money>(tables, "PINEFORGE_ORDER_PROGRAMS_MARGIN");
-    return readings ? result : 1;
+    return carried && readings ? result : 1;
 }
