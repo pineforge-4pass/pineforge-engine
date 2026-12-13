@@ -111,12 +111,15 @@ Allowed Account::asked(const Asked& call) {
     Steps units = call.units;
     if (call.entry && money_round(cost(same + call.own)) > funds) units -= call.own;
     if (!units) return {};
-    if (money_round(cost(std::abs(along + units))) > funds) return {0, true};
 
     // Positive: free money pays for new units. Negative: the whole
     // equity must carry the units left on the other side.
     const Steps net = units - opposite;
     const double price_rate = net < 0 ? margin(terms_, rate_, call.held) : rate;
+    const double dearer = std::max(rate, price_rate);
+    if (money_round(std::abs(along + units) * market_.step * here * dearer) > funds)
+        return {0, true};
+
     const double ceiling = highest(funds - cost(same), price_rate, std::abs(net), market_);
     // Quote the limit where the stop can first arm it. Only the limit trades.
     double at = here;

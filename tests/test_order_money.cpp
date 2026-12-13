@@ -95,6 +95,19 @@ void reduction(Side side) {
     CHECK(d.m.held() == sign(side) * (4 - 2));
 }
 
+// The rule is recorded on TradingView; the prices here are our own.
+void dearer_held_side(Side side) {
+    const bool buy = side == Side::Buy;
+    Desk d({400, 1, buy ? 1 : 0.5, buy ? 0.5 : 1, Terms::PerOrder, 124});
+    d.hold(side, 4);
+    CHECK(d.account.equity(100) == 276); // the opening fee has been paid
+    // The quote fits under 276 / 3 = 92, but the three left need 300 here.
+    const Price quote{buy ? Price::Stop : Price::Limit, 91};
+    const auto cut = d.m.order({"cut", "cut"}, opposite(side), 1, quote).at(0);
+    CHECK(cut.what == Outcome::What::Refused && cut.why == Outcome::Why::Money);
+    CHECK(d.m.orders().empty());
+}
+
 // Derived, not measured: the slipped price can refuse the entire request.
 void slipped_price(Side side, Steps held) {
     Desk d({300}, {1, 1, 1});
@@ -648,6 +661,7 @@ int main() {
         for (const auto side : {Side::Buy, Side::Sell}) {
             equal_fits(side);
             reduction(side);
+            dearer_held_side(side);
             slipped_price(side, 0);
             slipped_price(side, 1);
             older_order(side);
