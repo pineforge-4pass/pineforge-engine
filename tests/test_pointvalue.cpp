@@ -162,11 +162,16 @@ static void test_percent_of_equity_sizes_against_full_notional() {
     std::printf("test_percent_of_equity_sizes_against_full_notional\n");
     std::vector<Bar> feed = make_feed(200);
 
+    // Match exposure per step so cutting to whole steps preserves
+    // the 50:1 ratio. Both steps and the feed's quarter points are exact.
+    constexpr double futures_step = 1.0 / 1024;
     PvProbe base(QtyType::PERCENT_OF_EQUITY, 10.0, 0.0);
+    base.set_syminfo_metadata("qty_step", 50 * futures_step);
     base.run(feed.data(), (int)feed.size());
 
     PvProbe fut(QtyType::PERCENT_OF_EQUITY, 10.0, 0.0);
     fut.set_syminfo_pointvalue(50.0);
+    fut.set_syminfo_metadata("qty_step", futures_step);
     fut.run(feed.data(), (int)feed.size());
 
     CHECK(base.trade_count() > 10);

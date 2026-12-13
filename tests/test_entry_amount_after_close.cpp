@@ -1,4 +1,17 @@
 #include "entry_amount_fixture.hpp"
+#include "../src/source/order_link_run.hpp"
+
+namespace pineforge::source {
+struct OrderLinkTest {
+    static order_machine::Ticket turn_place(const OrderLink& link) {
+        const auto& orders = link.run_->machine.orders();
+        if (orders.size() != 1) return 0;
+        const auto& order = orders.front();
+        return order.call.key == "next" && order.side == order_machine::Side::Sell
+            && order.price.kind == order_machine::Price::Market ? order.place : 0;
+    }
+};
+} // namespace pineforge::source
 
 namespace {
 using namespace entry_amount;
@@ -11,17 +24,14 @@ public:
         if (last_bar == 0) strategy_entry("seed", true, missing, missing, 1);
         if (last_bar != 1) return;
         entry("next", false);
-        for (const auto& p : adapter_.fixture_pending_snapshots())
-            if (!p.staged && p.snapshot.source_id == "next") original = p.incarnation;
+        // The market turn has already spent the seed in the book.
+        original = source::OrderLinkTest::turn_place(link_);
         if (all) strategy_close_all();
         else strategy_close("");
-        for (const auto& p : adapter_.fixture_pending_snapshots()) {
-            if (p.staged && p.snapshot.source_id == "next")
-                parent = p.snapshot.paired_reversal_parent.incarnation;
-        }
+        after_close = source::OrderLinkTest::turn_place(link_);
     }
     const bool all;
-    std::uint64_t original = 0, parent = 0;
+    std::uint64_t original = 0, after_close = 0;
 };
 
 bool check(Amount a, bool all) {
@@ -31,15 +41,22 @@ bool check(Amount a, bool all) {
     const char* label = all ? "close_all" : "empty close";
     const auto* seed = p.only_fill("seed");
     const auto* close = p.only_fill(all ? "__close__" : "__pine_close_all");
-    // Check the seed and the original order handle before comparing fills.
+    // The fill handle carries the queue place of the order that traded.
     if (!done || !p.original || !seed || seed->bar != 1
-        || seed->opened != 1 || seed->price != 80)
-        return report("NOT COMPARED", label, a);
+        || seed->opened != 1 || seed->price != 80) {
+        std::fprintf(stderr, "NOT COMPARED %s / %s: complete %d/1 error '%s'/'' "
+                     "sole next sell %d/1 unique seed %d/1 bar %d/1 opened %g/1 price %g/80\n",
+                     label, name(a), int(done), p.last_error().c_str(), int(p.original != 0),
+                     int(seed != nullptr), seed ? seed->bar : -1, seed ? seed->opened : missing,
+                     seed ? seed->price : missing);
+        return false;
+    }
     // Derived, not measured: at 240 per contract, 825 buys 3.25 in quarter
     // steps and 4.25% of 20,080 buys 3.5. The turn itself closes the seed.
     const double contracts = a == Amount::Cash ? 3.25 : 3.5;
     const auto* next = p.only_fill("next");
-    const bool ok = p.fills.size() == 2 && !close && !p.parent && next && next->incarnation == p.original
+    const bool ok = p.fills.size() == 2 && !close && p.after_close == p.original
+        && next && next->incarnation == p.original
         && next->ordinal > seed->ordinal && next->bar == 2 && next->price == 80
         && next->closed == 1 && next->opened == -contracts
         && p.live_position_size() == -contracts;
