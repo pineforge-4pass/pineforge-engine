@@ -138,3 +138,47 @@
  "Z=exit:Z:S:all:buy:stp10600",
  "1:S:-180@10000:mkt 2:Margin:+4@10400:mkt 2:X:+60@9700:lim 2:Y:+60@9600:lim",
  "0,-180,-56,-56,-56,-56,-56,-56,-56,-56"},
+// Recorded on TradingView with other numbers. Half of the equity per
+// entry. On one bar the script closes its short, enters long, closes the
+// long and enters short. There is no long to close yet, and the second
+// short would leave more than the account can carry.
+{"capital=10000;long=1;short=1;slippage=0;fee=percent 0;step=1;tick=0.01;point=1",
+ "1", "yes", "-", "-",
+ "10000,10000,10000,10000 10000,10000,9900,9900 "
+ "9900,9950,9900,9950 9950,9950,9950,9950 "
+ "9950,9950,9950,9950 9950,9950,9950,9950 "
+ "9950,9950,9950,9950 9950,9950,9950,9950 "
+ "9950,9950,9950,9950 9950,9950,9950,9950 "
+ "9950",
+ "0.1 1=entry:S:sell:50:mkt | 1.1 2=close:S:all:line1 3=entry:L:buy:50:mkt "
+ "4=close:L:all:line2 5=entry:S:sell:50:mkt | 4.1 6=close_all",
+ "0:1:-50@10000:mkt 1:2:+50@9900:mkt 1:3:+50@9900:mkt 4:6:-50@9950:mkt",
+ "0,-50,50,50,50,0,0,0,0,0"},
+// Recorded on TradingView with other numbers. The same calls with all of
+// the equity, traded at the next open.
+{"capital=10000;long=1;short=1;slippage=0;fee=percent 0;step=1;tick=0.01;point=1",
+ "1", "no", "-", "-",
+ "10000,10000,10000,10000 10000,10000,9900,9900 "
+ "9900,9950,9900,9950 9950,9950,9950,9950 "
+ "9950,9950,9950,9950 9950,9950,9950,9950 "
+ "9950,9950,9950,9950 9950,9950,9950,9950 "
+ "9950,9950,9950,9950 9950,9950,9950,9950 "
+ "9950",
+ "0.1 1=entry:S:sell:100:mkt | 1.1 2=close:S:all:line1 3=entry:L:buy:102:mkt "
+ "4=close:L:all:line2 5=entry:S:sell:102:mkt | 4.1 6=close_all",
+ "1:1:-100@10000:mkt 2:2:+100@9900:mkt 2:3:+102@9900:mkt 5:6:-102@9950:mkt",
+ "0,-100,102,102,102,0,0,0,0,0"},
+// Derived, not measured. The first calls with twenty times the money: now
+// the second short trades too.
+{"capital=200000;long=1;short=1;slippage=0;fee=percent 0;step=1;tick=0.01;point=1",
+ "1", "yes", "-", "-",
+ "10000,10000,10000,10000 10000,10000,9900,9900 "
+ "9900,9950,9900,9950 9950,9950,9950,9950 "
+ "9950,9950,9950,9950 9950,9950,9950,9950 "
+ "9950,9950,9950,9950 9950,9950,9950,9950 "
+ "9950,9950,9950,9950 9950,9950,9950,9950 "
+ "9950",
+ "0.1 1=entry:S:sell:50:mkt | 1.1 2=close:S:all:line1 3=entry:L:buy:50:mkt "
+ "4=close:L:all:line2 5=entry:S:sell:50:mkt | 4.1 6=close_all",
+ "0:1:-50@10000:mkt 1:2:+50@9900:mkt 1:3:+50@9900:mkt 1:5:-100@9900:mkt 4:6:+50@9950:mkt",
+ "0,-50,-50,-50,-50,0,0,0,0,0"},
