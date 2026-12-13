@@ -70,8 +70,6 @@ void Run::jump_to_close(double price) {
 
 void Run::closing_print(double price, Machine::Print print) {
     point(price, true, print.since);
-    // Everything after the calculation belongs to one round here.
-    deliver(machine_.closing_call(price, print.since));
     deliver(machine_.immediate(print.since));
     machine_.closing_look(print);
     if (when_.on_close) deliver(machine_.on_close(print));

@@ -43,10 +43,10 @@ public:
 //   - The chart close owns the last stretch's calculation. If the last
 //     smaller close differs, visit it before jumping to the chart print;
 //     only a script running at every point calculates at both.
-//     At the print itself: the margin call alone, the immediate closes,
-//     another look, the trails and, with orders on close, all others and
-//     one more look. Then Host::passed() once more. What is left waits for
-//     the next opening, and so does what that last passed() sends.
+//     At the print itself: the margin call and the immediate closes in
+//     queue order, another look, the trails and, with orders on close, all
+//     others and one more look. Then Host::passed() once more. What is left
+//     waits for the next opening, and so does what that last passed() sends.
 //
 // A trail's first visit to its start adds a stop without a calculation.
 // A stretch may have no length. The end of a bar is a point of its own

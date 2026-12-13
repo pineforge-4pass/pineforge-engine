@@ -1154,17 +1154,12 @@ std::vector<Fill> Machine::this_point() {
 std::vector<Fill> Machine::immediate(Ticket since) {
     Round round{mark(state_.here), state_.here, From::ThisPoint};
     round.print.since = since;
+    take_call(round.later, From::ThisPoint);
+    // The closing calculation remakes each lot's exit behind the
+    // orders just placed. A single order for the book keeps its place.
+    for (auto& due : round.later)
+        if (due.owner) due.order.place = ++state_.tail;
     return rounds(round);
-}
-
-std::vector<Fill> Machine::closing_call(double price, Ticket since) {
-    // Nothing else arms or trades in the closing call's turn.
-    Round round{mark(price), price};
-    round.print.since = since;
-    take_call(round.turn, From::ThisPoint);
-    std::vector<Fill> fills;
-    for (const auto& due : round.turn) fills.push_back(fill(due, round));
-    return fills;
 }
 
 std::vector<Fill> Machine::margin_call(double price) {

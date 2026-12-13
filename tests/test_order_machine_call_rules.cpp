@@ -1,4 +1,5 @@
 #include <pineforge/order_money.hpp>
+#include <pineforge/order_run.hpp>
 
 #include "order_words.hpp"
 
@@ -6,9 +7,11 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace pineforge::order_machine;
+using pineforge::QuantityIntent;
 
 #define CHECK(test) \
     do { if (!(test)) throw std::runtime_error(std::to_string(__LINE__) + ": " #test); } while (false)
@@ -60,6 +63,40 @@ void unpriced_after_last_cut() {
     const auto carried = d.account.booked({lot, -16, 131, false, 0, 16, {{lot, 16}}}, due.steps);
     CHECK(carried.steps == due.steps && !carried.sent && !carried.highest);
 }
+
+struct ClosingDesk : Desk, Host {
+    bool oldest_first;
+    Ticket waiting = 0;
+    std::vector<Fill> fills;
+
+    explicit ClosingDesk(bool fifo) : Desk(fifo), oldest_first(fifo) {}
+
+    bool passed(double) override { return false; }
+    void filled(const Fill& fill) override { fills.push_back(fill); }
+    void calculate(double, bool closing) override {
+        CHECK(closing && fills.empty() && machine.held() == -16);
+        CHECK(machine.orders().size() == 1 && machine.orders().front().margin);
+        waiting = machine.orders().front().place;
+        const Call now{"close", "close", 0, 0, From::ThisPoint};
+        if (oldest_first) machine.close(now, {}, QuantityIntent::all());
+        else machine.exit(now, {}, QuantityIntent::all(), {{Price::Market}});
+    }
+};
+
+// The rule is recorded on TradingView; the prices here are our own.
+void closing_queue(bool fifo) {
+    ClosingDesk d(fifo);
+    Run run(d.machine, {}, d);
+    run.open(128);
+    run.close(131);
+    CHECK(d.fills.size() == 2 && d.fills[0].place < d.fills[1].place);
+    const auto& call = d.fills[fifo ? 0 : 1];
+    const auto& close = d.fills[fifo ? 1 : 0];
+    CHECK(call.margin && call.steps == 4 && call.price == 131);
+    CHECK(!close.margin && close.call.key == "close" && close.steps == 16 && close.price == 131);
+    CHECK(fifo ? call.place == d.waiting : call.place > d.waiting);
+    CHECK(d.machine.held() == 4);
+}
 } // namespace
 
 int main() {
@@ -67,6 +104,8 @@ int main() {
         {"ANY after the last cut", unpriced_after_last_cut},
         {"slipped call ANY", [] { slipped_call(false); }},
         {"slipped call FIFO", [] { slipped_call(true); }},
+        {"closing queue ANY", [] { closing_queue(false); }},
+        {"closing queue FIFO", [] { closing_queue(true); }},
     };
     bool good = true;
     for (const auto& test : cases) {

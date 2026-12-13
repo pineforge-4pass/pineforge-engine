@@ -412,7 +412,6 @@ private:
     std::vector<Fill> between(double price);
     void closing_look(const Print& print);
     std::vector<Fill> on_close(Print print);
-    std::vector<Fill> closing_call(double price, Ticket since);
     std::vector<Fill> immediate(Ticket since);
     void open(const Fill& fill, Round& round);
     Fill fill(const Turn& due, Round& round);
