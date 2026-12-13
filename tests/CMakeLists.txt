@@ -8121,6 +8121,10 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_order_tick_steps_walk)
     pineforge_add_unit_test(test_order_tick_steps_walk)
     set_tests_properties(test_order_tick_steps_walk PROPERTIES TIMEOUT 60)
+
+    list(APPEND TEST_SOURCES test_order_link_fill_cascade_magnifier)
+    pineforge_add_unit_test(test_order_link_fill_cascade_magnifier)
+    set_tests_properties(test_order_link_fill_cascade_magnifier PROPERTIES TIMEOUT 60)
 endif()
 
 # One file per lane in tests/lanes.d/<lane>.cmake (see tests/lanes.d/README.md).
