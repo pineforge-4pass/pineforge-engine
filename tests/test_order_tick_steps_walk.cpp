@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <pineforge/order_run.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <algorithm>
+#include <cstddef>
+#include <exception>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+namespace om = pineforge::order_machine;
+
+struct Walk {
+    const char* name;
+    bool is_long;
+    double tick, open, stop, end;
+    int stop_ticks;
+};
+
+struct Host final : om::Host {
+    std::vector<om::Fill> fills;
+
+    bool passed(double) override { return false; }
+    void calculate(double, bool) override {}
+    void filled(const om::Fill& fill) override { fills.push_back(fill); }
+};
+
+void machine(const Walk& w) {
+    const om::Market market{1, w.tick, 0, 0, 0.01 / (100 * 100), 0.01};
+    om::Machine book(market, [](const std::string&, std::size_t, std::size_t) { return 0; });
+    Host host;
+    om::Run run(book, {}, host);
+    book.start();
+    book.entry({"lot", "lot"}, w.is_long ? om::Side::Buy : om::Side::Sell, 1, 1);
+    run.open(w.open);
+    book.start();
+    book.exit({"out", "out"}, {"lot"}, pineforge::QuantityIntent::all(),
+              {{om::Price::Stop, w.stop}});
+    run.move(w.end);
+
+    if (host.fills.size() != 2)
+        throw std::runtime_error("NOT COMPARED: expected 2 fills, got " +
+                                 std::to_string(host.fills.size()));
+    if (book.state().here != w.end || book.held() != 0)
+        throw std::runtime_error("expected to finish the move flat");
+    const auto& exit = host.fills.back();
+    if (exit.call.key != "out" || exit.price_order.kind != om::Price::Stop ||
+        exit.price != w.stop_ticks * w.tick || exit.price_order.level != exit.price)
+        throw std::runtime_error("stop and fill must have the same tick price");
+}
+
+struct Script final : pineforge::source::PineStrategyHost {
+    const Walk& walk;
+
+    explicit Script(const Walk& w) : walk(w) {
+        attach_pine_execution_adapter();
+        configure_pine_strategy({});
+        set_syminfo_string("tickerid", "paper:spindle");
+        set_syminfo_mintick(w.tick);
+        set_syminfo_metadata("pricescale", 100);
+    }
+
+    void on_source_bar(const pineforge::Bar&) override {
+        if (pine_bar_index() == 0) strategy_entry("lot", walk.is_long);
+        if (pine_bar_index() == 1)
+            strategy_exit("out", "lot", std::numeric_limits<double>::quiet_NaN(), walk.stop);
+    }
+};
+
+void script(const Walk& w) {
+    const pineforge::Bar bars[] = {
+        {w.open, w.open, w.open, w.open, 1, 60'000},
+        {w.open, w.open, w.open, w.open, 1, 120'000},
+        {w.open, std::max(w.open, w.end), std::min(w.open, w.end), w.end, 1, 180'000},
+    };
+    Script host(w);
+    host.run(bars, 3, "1", "1");
+    if (!host.last_error().empty())
+        throw std::runtime_error("NOT COMPARED: expected a completed run, got " + host.last_error());
+    if (host.closed_trade_count() != 1)
+        throw std::runtime_error("NOT COMPARED: expected 1 closed trade, got " +
+                                 std::to_string(host.closed_trade_count()));
+    const auto trade = host.closed_trade(0);
+    if (trade.is_long != w.is_long || trade.exit_id != "out" || trade.exit_bar_index != 2 ||
+        trade.exit_price != w.stop_ticks * w.tick)
+        throw std::runtime_error("expected the stop's tick on the crossing bar");
+}
+
+bool check(const char* part, void (*run)(const Walk&), const Walk& w) {
+    try {
+        run(w);
+        std::cout << "PASS " << part << ' ' << w.name << std::endl;
+        return true;
+    } catch (const std::exception& error) {
+        std::cout << "FAIL " << part << ' ' << w.name << ": " << error.what() << std::endl;
+        return false;
+    }
+}
+} // namespace
+
+int main() {
+    const Walk walks[] = {
+        {"one step", true, 0.01, 1.25, 1.20, 1.10, 120},
+        {"short", false, 0.05, 1.15, 1.20, 1.30, 24},
+        {"long", true, 0.05, 1.25, 1.20, 1.10, 24},
+        // Here the tick product rounds below the step product, missing a buy stop.
+        {"short below stop", false, 0.15, 1.65, 1.80, 2.10, 12},
+    };
+    bool ok = true;
+    for (const auto& walk : walks) {
+        ok &= check("machine", machine, walk);
+        ok &= check("script", script, walk);
+    }
+    return ok ? 0 : 1;
+}

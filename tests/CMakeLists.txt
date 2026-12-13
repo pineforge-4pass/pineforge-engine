@@ -8116,6 +8116,11 @@ endif()
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_order_link_default_size)
     pineforge_add_unit_test(test_order_link_default_size)
+
+    # Walk across the levels placed by on_tick (see lanes.d/order-tick-band.cmake).
+    list(APPEND TEST_SOURCES test_order_tick_steps_walk)
+    pineforge_add_unit_test(test_order_tick_steps_walk)
+    set_tests_properties(test_order_tick_steps_walk PROPERTIES TIMEOUT 60)
 endif()
 
 # One file per lane in tests/lanes.d/<lane>.cmake (see tests/lanes.d/README.md).
