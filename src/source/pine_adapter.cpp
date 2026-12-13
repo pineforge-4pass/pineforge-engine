@@ -2,6 +2,7 @@
 #include <pineforge/source/pine_input_domain.hpp>
 #include <pineforge/source/magnifier_intrabars.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include <orders/sizes.hpp>
 #include <pineforge/compat/pine/market_admission.hpp>
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/quantity_intent.hpp>
@@ -154,14 +155,6 @@ native_order::CloseOrder lot_close_order(const PineStrategyConfig& config) noexc
     return config.close_entries_rule_any ? native_order::CloseOrder::OwnFirst
                                         : native_order::CloseOrder::OldestFirst;
 }
-
-// Named tick brackets settle FIFO unless the close rule selects the opening.
-// Waiting percentage legs also carry per_entry_origin, but bind bracket_origin.
-bool named_tick_child(const PlacementSnapshot& row) noexcept {
-    return !row.from_entry.empty() && row.per_entry_origin != 0
-        && row.bracket_origin.incarnation == 0;
-}
-
 
 // A filled named origin-free limit has no consumed-origin reader. Even if a
 // later reversal suspends it, margin revival cannot execute it: both the placed
@@ -549,17 +542,6 @@ double explicit_entry_quantity_floor(double units, const std::optional<double>& 
 }
 
 
-double source_money_floor_lot(double units, const std::optional<double>& grid) noexcept {
-    if (!grid || !std::isfinite(*grid) || *grid <= 0.0) return units;
-    if (!std::isfinite(units) || units <= 0.0) return units;
-    double floored = std::floor(units / *grid) * *grid;
-    if (*grid == 0.01) {
-        const double cent_candidate = std::floor(units * 100.0) * *grid;
-        if (cent_candidate > floored && cent_candidate <= units) floored = cent_candidate;
-    }
-    return floored < units ? floored : units;
-}
-
 NativeFeeKind fee_kind_for(int commission_type) noexcept {
     switch (static_cast<CommissionType>(commission_type)) {
     case CommissionType::CASH_PER_CONTRACT: return NativeFeeKind::CashPerUnit;
@@ -614,25 +596,6 @@ QuietBarCounts& quiet_bar_counts() noexcept {
 }
 }  // namespace detail
 #endif
-
-// A named child's working request and queued references are roots. Once
-// those go, only a suspension on its own opening can keep the order.
-// FIFO debits that opening even when it reports an older trade. Other legs
-// can still answer consumed-origin or global supersession queries. Under
-// pyramiding above one without the any-close rule the opening is looked up
-// in the pyramiding records.
-bool PineExecutionAdapter::needs_retired_lifecycle(const PlacementSnapshot& row) const noexcept {
-    if (!named_tick_child(row)) return true;
-    if (!row.legs.dormant()) return false;
-    const auto origin = row.per_entry_origin;
-    if (config_.pyramiding > 1 && !config_.close_entries_rule_any)
-        return std::any_of(pyramiding_records_.begin(), pyramiding_records_.end(),
-            [&](const auto& lot) { return lot.incarnation == origin; });
-    const auto* pine = pine_view_of(host_);
-    return !pine || std::any_of(pine->pyramid_entries_.begin(), pine->pyramid_entries_.end(),
-        [&](const auto& lot) { return lot.entry_incarnation == origin; });
-}
-
 
 // The retired-row compaction: the placement table's storage.
 void PlacementTable::place(std::uint64_t incarnation, std::unique_ptr<PlacementSnapshot> node) { if (old_only_) return place_old(incarnation, std::move(node));
@@ -1896,8 +1859,8 @@ double PineExecutionAdapter::default_percent_of_equity() const noexcept {
 // is (ab9714be pine_fills.cpp:1411-1426, restated in
 // percent_commission_live_equity) and this rounding are source policy the
 // generic EquityFraction basis deliberately does not model, so the source
-// hands the core the money and the core converts it.  Any other declaration
-// has no money of its own and returns NaN.
+// hands the core the money and the core converts it. Other declarations
+// have no cash basis.
 //
 // Under a cash commission the percentage is taken of strategy.equity -- every
 // open entry fee charged, the cash fees percent_commission_live_equity
@@ -1909,18 +1872,29 @@ double PineExecutionAdapter::default_percent_of_equity() const noexcept {
 // long and short, flat, pyramided, after a partial close, reversing, priced
 // entries and strategy.order, point values 1 and 50) and all 366 trades of
 // corpus order-percent-equity-cash-commission-01.
-double PineExecutionAdapter::default_sizing_cash(
+std::optional<native_order::Sized> PineExecutionAdapter::default_sizing_shape(
         const PineSizingSnapshot& sizing) const {
+    native_order::Sized sized;
+    sized.time = native_order::SizeTime::AtAcceptance;
+    sized.price = native_order::SizePrice::SignalOnTick;
+    sized.grid_policy = native_order::ExecutionGridPolicy::ExplicitUnits;
+    const auto from_cash = [&](double cash) -> std::optional<native_order::Sized> {
+        if (!finite_positive(cash)) return std::nullopt;
+        sized.basis = native_order::CashValue{cash};
+        return sized;
+    };
     if (config_.default_qty_type == static_cast<int>(QtyType::CASH)) {
         if (!std::isfinite(config_.default_qty_value)) {
             engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
                                                  EngineValueReason::nonfinite);
         }
-        return staged_.quantity_grid ? source_money_round(config_.default_qty_value)
-                                     : config_.default_qty_value;
+        return from_cash(staged_.quantity_grid ? source_money_round(config_.default_qty_value)
+                                               : config_.default_qty_value);
     }
-    if (config_.default_qty_type != static_cast<int>(QtyType::PERCENT_OF_EQUITY)) return kNaN;
-    return percent_sizing_cash(sizing, default_percent_of_equity());
+    if (config_.default_qty_type != static_cast<int>(QtyType::PERCENT_OF_EQUITY)) return std::nullopt;
+    // The share includes fees. The core applies the reserve to percent fees only.
+    sized.reserve_percent_fee = true;
+    return from_cash(percent_sizing_cash(sizing, default_percent_of_equity()));
 }
 
 // The default percentage and a typed one take their money from this one sum.
@@ -1987,16 +1961,6 @@ double PineExecutionAdapter::percent_sizing_cash(
     return cash;
 }
 
-// A percentage declaration reserves a percentage commission out of its own
-// money before converting; a cash declaration does not.  The divisor is the
-// exact inverse of the charge, which is what native_order::Sized spells as
-// reserve_percent_fee.
-bool PineExecutionAdapter::default_sizing_reserves_percent_fee() const noexcept {
-    return config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
-        && config_.commission_type == static_cast<int>(CommissionType::PERCENT)
-        && config_.commission_value > 0.0;
-}
-
 bool PineExecutionAdapter::charges_cash_fee() const noexcept {
     return (config_.commission_type == static_cast<int>(CommissionType::CASH_PER_ORDER)
             || config_.commission_type == static_cast<int>(CommissionType::CASH_PER_CONTRACT))
@@ -2008,36 +1972,11 @@ bool PineExecutionAdapter::default_sizing_reserves_cash_fee() const noexcept {
         && charges_cash_fee();
 }
 
-// Floor the raw quotient of the rounded budget and the executable price.
-// The core hands back that quotient (ExecutionGridPolicy::ExplicitUnits).
+// The query and the order count the same whole steps of the quotient.
 double PineExecutionAdapter::default_sizing_lot_floor(double units) const noexcept {
-    if (staged_.quantity_grid) {
-        // For a decimal step, floor the quotient's shortest decimal.
-        if (!default_sizing_reserves_percent_fee() && !default_sizing_reserves_cash_fee()
-            && staged_.syminfo.pointvalue == 1.0 && staged_.account_fx == 1.0
-            && staged_.account_fx_effective_from_ms.empty()) {
-            if (const auto floored = decimal_floor_lot(units, *staged_.quantity_grid))
-                return *floored;
-        }
-        return source_money_floor_lot(units, staged_.quantity_grid);
-    }
+    if (staged_.quantity_grid)
+        return ::pine::orders::detail::whole_step_units(units, *staged_.quantity_grid);
     return units;
-}
-
-// The core intent a default-quantity declaration spells: the source money as
-// the CashValue basis, the core's fee reserve, the raw quotient for the source
-// lot floor, frozen at acceptance against the signal rule.  No money, no shape.
-std::optional<native_order::Sized> PineExecutionAdapter::default_sizing_shape(
-        const PineSizingSnapshot& sizing) const {
-    const double cash = default_sizing_cash(sizing);
-    if (!finite_positive(cash)) return std::nullopt;
-    native_order::Sized sized;
-    sized.basis = native_order::CashValue{cash};
-    sized.time = native_order::SizeTime::AtAcceptance;
-    sized.price = native_order::SizePrice::SignalOnTick;
-    sized.grid_policy = native_order::ExecutionGridPolicy::ExplicitUnits;
-    sized.reserve_percent_fee = default_sizing_reserves_percent_fee();
-    return sized;
 }
 
 // The placement-time default quantity: the source's money band and
@@ -2147,56 +2086,6 @@ bool PineExecutionAdapter::core_sizing_price_matches(
     const double slipped = is_long ? on_tick(point->price) + ticks * tick
                                    : on_tick(point->price) - ticks * tick;
     return on_tick(slipped) == sizing.price;
-}
-
-
-bool PineExecutionAdapter::fixed_unmargined_market_batch_scope() const {
-    return config_.pyramiding >= 2
-        && config_.default_qty_type == static_cast<int>(QtyType::FIXED)
-        && config_.margin_long == 0.0 && config_.margin_short == 0.0
-        && config_.commission_value == 0.0 && !config_.calc_on_order_fills
-        && same_point_pair_scope();
-}
-
-// The flat-entry pair handling: where the flat-pair rules of the entry/reversal fill ordering hold
-// -- the order at one fill point, the later call's transaction of its own
-// quantity plus the pending market's, and that transaction's admission. The
-// zero-cost batch above is its subset; TradingView books a commissioned pair
-// the same way, the admission leaving the commission out (lab tv w6-f10i,
-// w6-f10j, w6b-p1b/p1c/p1d), a pair under any pyramiding, same-side lots by
-// rank too (w6-f10c, w6b-p2a/p2b/p2c), and a pair under calc_on_order_fills
-// placed outside a fill recalculation (w6-f10f, w6b-p4a/p4b;
-// tests/fixtures/same_point_entries).
-bool PineExecutionAdapter::same_point_pair_scope() const {
-    const bool all_in_percent = config_.default_qty_type
-        == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
-        && config_.default_qty_value >= 100.0;
-    const bool fixed_default = config_.default_qty_type == static_cast<int>(QtyType::FIXED);
-    const bool variable_default = config_.default_qty_type == static_cast<int>(QtyType::CASH)
-        || (config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
-            && config_.default_qty_value < 100.0);
-    const bool variable_short_seed = variable_default && short_seed_context_is_live();
-    if (!host_ || config_.process_orders_on_close
-        || coof_recalc_active_ || config_.close_entries_rule_any || all_in_percent
-        || (!fixed_default && !variable_short_seed)
-        || config_.slippage != 0
-        || risk_.direction != 0 || risk_.max_cons_loss_days != 0
-        || risk_.max_drawdown > 0.0 || risk_.max_intraday_loss > 0.0
-        || risk_.max_position_size > 0.0 || risk_.halted || cap.active()) {
-        return false;
-    }
-    const auto state = detail::run_state(require_host());
-    const auto* inert = state.spec ? state.spec->intrabar.lower() : nullptr;
-    const auto views = detail::run_consumer(require_host()).bar_views();
-    const bool inactive_sampler_path = inert != nullptr && inert->bars.empty()
-        && (views.lower_path == nullptr || views.lower_path->count() == 0)
-        && inert->tf == state.spec->input_tf && inert->samples == 4
-        && inert->distribution == MagnifierDistribution::ENDPOINTS
-        && !inert->volume_weighted && inert->volume_weighted_min_samples == 2
-        && inert->volume_weighted_max_samples == 64
-        && inert->sample_eligibility == IntrabarPath::SampleEligibility::ContinuousSegments;
-    return state.spec != nullptr
-        && (state.spec->intrabar.is_none() || inactive_sampler_path);
 }
 
 
@@ -2372,12 +2261,11 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
         return false;
     };
     const auto pinned_by_itself = [&](std::uint64_t incarnation, const PlacementSnapshot& value) {
-        // K1: a spent child has no cycle-wide claim.
         // Global legs need no named exposure; an empty named cohort may reopen.
         // Exposure at this sweep cannot decide what a later margin call reads.
         // Supersession below still releases legs the revival can no longer use.
         const bool askable = contains(askable_origins, value.bracket_origin.incarnation);
-        if (value.legs.target().incarnation != 0 && needs_retired_lifecycle(value)
+        if (value.legs.target().incarnation != 0
             && !filled_limit_without_revival(value)
             && ((value.last_opening_at_placement() >= cycle && !withdrawn(value.legs))
                 || (askable && !value.legs.dormant()
@@ -2619,8 +2507,7 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
     placement_.visit_rows([&](std::uint64_t incarnation, const PlacementSnapshot& value) { ++work.row_visits; ++work.candidate_rows;
         if (value.legs.target().incarnation == 0 || value.last_opening_at_placement() != cycle
             || !exit_family(value.family) || value.from_entry.empty()
-            || withdrawn(value.legs) || filled_limit_without_revival(value)
-            || (!needs_retired_lifecycle(value) && !contains(roots, incarnation))) {
+            || withdrawn(value.legs) || filled_limit_without_revival(value)) {
             return false;
         }
         if (unpinned) {
@@ -2805,8 +2692,7 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
             }
         }
     }
-    // Settle while the doomed rows still identify their owners. A spent
-    // child's cancellation needs its place and count, not its handle.
+    // Settle while the doomed rows still identify their owners.
     // A family that nothing but its fill facts kept ends with the last of
     // them; it has no prefix to archive.
     for (auto family = bracket_families_.begin(); family != bracket_families_.end();) {
@@ -2818,8 +2704,6 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
             });
         family->second.settle([&](std::uint64_t incarnation) {
             return contains(doomed, incarnation);
-        }, [&](std::uint64_t incarnation) {
-            return !named_tick_child(std::as_const(placement_).at(incarnation));
         });
         const bool kept_by_fill_facts = family->second.size() == 0 && !family->second.empty();
         family->second.prune_consumed([&](std::uint64_t origin) {
@@ -2869,18 +2753,6 @@ void PineExecutionAdapter::clear_bracket_families() noexcept {
     bracket_families_.clear();
     settled_bracket_families_.clear();
     settled_bracket_digest_ = 0;
-}
-
-
-bool PineExecutionAdapter::short_seed_context_is_live() const noexcept {
-    if (!host_) return false;
-    const auto physical = detail::run_position(*host_);
-    if (!(physical.signed_units < 0.0) || physical.lot_count != 1U) return false;
-    const double held = std::abs(physical.signed_units);
-    for (const auto& cohort : cohorts_by_id_.held_rows()) {
-        if (cohort_exposure_for(cohort.second) == held) return true;
-    }
-    return false;
 }
 
 
@@ -2983,7 +2855,7 @@ double PineExecutionAdapter::percent_commission_live_equity(
     // cash-per-order/contract fees without changing generic accounting or
     // marked equity itself.  A percent-of-equity default QUANTITY does not
     // read this: TradingView sizes it from strategy.equity, cash fees charged
-    // (default_sizing_cash, the cash-sizing fee correction).
+    // (percent_sizing_cash, the cash-sizing fee correction).
     double restored = 0.0;
     for (const auto& fact : open_entry_fees_) {
         if (!std::isfinite(fact.nonpercent_fee))
@@ -3345,18 +3217,6 @@ bool PineExecutionAdapter::prior_cycle_close_only(const PlacementSnapshot& sourc
             || finite_positive(source.exit_levels.limit));
 }
 
-bool PineExecutionAdapter::open_lots_include_raw_order() const {
-    for (const auto& lot : require_host().native_open_lots(kNaN)) {
-        const auto found = placement_.find(lot.entry_incarnation);
-        if (found != placement_.end()
-            && found->second.family == PineOrderFamily::Order) {
-            return true;
-        }
-    }
-    return false;
-}
-
-
 // The shape of a host-resolved entry reaching the end of resolve_source_terms
 // against an opposite position; nullopt when the position is not opposite.
 std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening_shape(
@@ -3399,14 +3259,6 @@ std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening
     const bool non_stop_entry = !finite_positive(source.exit_levels.stop);
     const bool pooc_and_coof = config_.process_orders_on_close
         && config_.calc_on_order_fills;
-    const bool non_pooc_cancel_flip = config_.calc_on_every_history_tick ? source.history_cancel_close
-        : !config_.process_orders_on_close
-        && cancelled_close_exit_bar_ >= 0
-        && source.birth.bar() == cancelled_close_exit_bar_;
-    const bool pooc_cancel_flip_pyr2 = config_.process_orders_on_close
-        && config_.pyramiding >= 2
-        && cancelled_close_exit_bar_ >= 0
-        && source.birth.bar() == cancelled_close_exit_bar_;
     const auto open_lot_from_same_bar = [&]() {
         for (const auto& lot : require_host().native_open_lots(kNaN)) {
             const auto found = placement_.find(lot.entry_incarnation);
@@ -3432,30 +3284,17 @@ std::optional<native_order::OpeningShape> PineExecutionAdapter::opposite_opening
             [&](const PendingRelativeExit& rel_exit) {
                 return rel_exit.from_entry == source.source_id;
             });
-    // Under process_orders_on_close with pyramiding 0, an explicit fixed
-    // quantity turn marked close-first can reverse the lots the close leaves,
-    // including a strategy.order lot (#1155). A qualifying strategy.close(id)
-    // or strategy.close_all() can supply the close-first mark. The other
-    // reversal checks below still apply.
-    const bool explicit_fixed_turn_after_close = config_.process_orders_on_close
-        && config_.pyramiding == 0 && source.close_first_entry
-        && std::isfinite(source.requested_qty)
-        && (source.qty_type < 0 || source.qty_type == static_cast<int>(QtyType::FIXED));
     const bool read_reversal_shape = non_stop_entry
         && !config_.close_entries_rule_any
         && !(bar_magnifier_ && config_.calc_on_order_fills)
         && !pooc_and_coof
-        && !non_pooc_cancel_flip
-        && !pooc_cancel_flip_pyr2
         && !close_all_reopen
         && !percent_of_equity_sizing
         && !rested_limit_turn
         && !reopen_with_pending_relative_exit
         && (source.close_first_entry || source.history_whole_lot_close
             || (source.command_sequence != 0
-                && source.command_sequence == whole_lot_qty_close_entry_seq_))
-        && !(source_close_precedes && !explicit_fixed_turn_after_close
-             && open_lots_include_raw_order());
+                && source.command_sequence == whole_lot_qty_close_entry_seq_));
     if ((source_close_precedes && !read_reversal_shape) || replacement_transaction)
         return native_order::OpeningShape::Transact;
     return closes_only
