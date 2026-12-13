@@ -8130,6 +8130,20 @@ foreach(lane_file IN LISTS LANE_CMAKE)
     include("${lane_file}")
 endforeach()
 
+# The order link itself is registered by lanes.d/order-link.cmake.
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_g2_machine_ids test_g2_machine_exits test_g2_machine_turns
+                             test_g2_run_prepare)
+    pineforge_add_unit_test(test_g2_machine_ids)
+    pineforge_add_unit_test(test_g2_machine_exits)
+    pineforge_add_unit_test(test_g2_machine_turns)
+    pineforge_add_unit_test(test_g2_run_prepare)
+    if(UNIX)
+        list(APPEND TEST_SOURCES test_g2_run_sink)
+        pineforge_add_unit_test(test_g2_run_sink)
+    endif()
+endif()
+
 # --- lane lower-tf-request-callers begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")

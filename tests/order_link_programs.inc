@@ -1,5 +1,9 @@
 // Recorded order programs of the order machine, version 3.6: about 300 programs of each table, spread evenly
 // over the table (every n-th line), tab-separated, the header line first. Read by test_order_link_programs.cpp.
+// test_issue858_empty_exit_retention, rule 9: neither absent call on B may preempt the waiting stop (call 5).
+{"absent exits", R"PFTSV(set	test	n	cap	fills at	open lots	resting since an earlier bar	calls	book after each call	orders at the end	trades	exits at the end	cover at the end	ids before	bars	close rule
+orx-v	blind	186	2	open	-	-	exit:V:B:half:buy:stp3 exit:X:B:all:buy:lim3 close:C:1:line3 entry:B:sell:1:mkt exit:Y:B:all:buy:stp3 order:P:sell:1:mkt	0 0 0 B-1 B-1 B-1/P-1	4:sell:1:mkt 6:sell:1:mkt	4>5:1 6>Z:1	-	5:waiting	-	2025-04-22T04:15Z 3481.935,3485.99,3480.1,3483.42 3483.56,3484.48,3480.495,3481.775 3481.71,3487.41,3479.76,3484.605	FIFO
+)PFTSV"},
 {"programs", R"PFTSV(set	test	n	cap	fills at	open lots	resting since an earlier bar	calls	book after each call	orders at the end	trades	close rule
 ord-a1	fit	0	2	open	C-1 B-4	-	entry:D:buy:1:mkt cancel:Q	D+1 D+1	1:buy:6:mkt	1>Z:1 S1>1:1 S2>1:4	FIFO
 ord-a1	fit	110	2	open	B+2	-	order:Q:sell:1 cancel:C order:P:buy:2 entry:A:sell:3:mkt cancel:Q	B+1 B+1 B+1/P+2 A-3 B+2	3:buy:2:mkt 4:sell:6:mkt	3>4:2 4>Z:2 S1>4:2	FIFO
