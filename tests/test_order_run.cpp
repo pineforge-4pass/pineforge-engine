@@ -860,9 +860,9 @@ void short_at_open(Side side) {
     }
 }
 
-// Synthetic long and short: RULES.md:61,182 and RULES-5-ADD3-1213-d.md:21.
+// Synthetic long and short: rule 3a and rule 22.
 // With a shortfall at the print, the close displaces the waiting call
-// (RULES-5-ADD3-1213-d.md:25) before the calculation can cancel it.
+// (rule 22) before the calculation can cancel it.
 void account_close_after_cancel(Side side, Steps shortfall) {
     Funds funds({0, shortfall});
     Bar b(side, {}, &funds);
