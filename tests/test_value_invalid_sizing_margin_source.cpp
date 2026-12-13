@@ -285,21 +285,25 @@ void keep_disabled_margin() {
         CHECK(state.spec && !state.spec->margin);
     }
 }
-void finite_boundary_is_bit_identical() {
+
+// With no declared step, fills are reported in multiples of 0.0001.
+constexpr double last_step_below_three = 29'999 * 0.0001;
+
+void finite_boundary_sized_vs_explicit() {
     row = "source_finite_boundary_sized_vs_explicit";
     const double cash = std::nextafter(300.0, 0.0);
-    const double expected = cash / (100.0 * 1.0 * 1.0);
+    const double raw_units = cash / (100.0 * 1.0 * 1.0);
     Probe sized(QtyType::CASH, cash, CommissionType::PERCENT, 0.0, 100.0);
-    sized.script = [expected](Probe& p, int index) {
+    sized.script = [raw_units](Probe& p, int index) {
         if (!index) {
-            CHECK(same_bits(p.fixture_units(snapshot()), expected));
+            CHECK(same_bits(p.fixture_units(snapshot()), raw_units));
             p.strategy_entry("L", true);
         }
         if (index == 2) p.strategy_close("L");
     };
     Probe explicit_units(QtyType::FIXED, 1.0, CommissionType::PERCENT, 0.0, 100.0);
-    explicit_units.script = [expected](Probe& p, int index) {
-        if (!index) p.strategy_entry("L", true, nan, nan, expected);
+    explicit_units.script = [raw_units](Probe& p, int index) {
+        if (!index) p.strategy_entry("L", true, nan, nan, raw_units);
         if (index == 2) p.strategy_close("L");
     };
     const auto actual = run(sized);
@@ -310,8 +314,11 @@ void finite_boundary_is_bit_identical() {
     if (actual.trades.size() != 1 || reference.trades.size() != 1) return;
     const auto& a = actual.trades[0];
     const auto& b = reference.trades[0];
-    CHECK(same_bits(a.qty, expected));
-    CHECK(same_bits(a.qty, b.qty));
+    // Derived from rule 18, not measured
+    // expectation corrected: raw units for both -> 30,000 and 29,999 steps,
+    // because cash rounds to 300 before division but explicit units round down.
+    CHECK(same_bits(a.qty, 3.0));
+    CHECK(same_bits(b.qty, last_step_below_three));
     CHECK(same_bits(a.entry_price, b.entry_price));
     CHECK(same_bits(a.exit_price, b.exit_price));
     CHECK(same_bits(a.pnl, b.pnl));
@@ -323,23 +330,23 @@ void finite_cash_fee_boundary_is_bit_identical() {
     const double money = std::nextafter(303.0, 0.0);
     // The frozen pre-change grouping: first convert the cash-fee budget,
     // then divide by the same 100 * point-value * FX denominator.
-    const double expected = (money * 100.0 / (100.0 + 1.0)) / (100.0 * 1.0 * 1.0);
+    const double raw_units = (money * 100.0 / (100.0 + 1.0)) / (100.0 * 1.0 * 1.0);
     Probe derived(QtyType::PERCENT_OF_EQUITY, 100.0,
                   CommissionType::CASH_PER_CONTRACT, 1.0, 100.0);
-    derived.script = [money, expected](Probe& p, int index) {
+    derived.script = [money, raw_units](Probe& p, int index) {
         if (!index) {
             auto sizing = snapshot();
             sizing.strategy_equity = money;
             const double units = p.fixture_units(sizing);
-            CHECK(same_bits(units, expected));
+            CHECK(same_bits(units, raw_units));
             p.strategy_entry("L", true, nan, nan, units);
         }
         if (index == 2) p.strategy_close("L");
     };
     Probe reference(QtyType::PERCENT_OF_EQUITY, 100.0,
                     CommissionType::CASH_PER_CONTRACT, 1.0, 100.0);
-    reference.script = [expected](Probe& p, int index) {
-        if (!index) p.strategy_entry("L", true, nan, nan, expected);
+    reference.script = [raw_units](Probe& p, int index) {
+        if (!index) p.strategy_entry("L", true, nan, nan, raw_units);
         if (index == 2) p.strategy_close("L");
     };
     const auto actual = run(derived);
@@ -350,7 +357,10 @@ void finite_cash_fee_boundary_is_bit_identical() {
     if (actual.trades.size() != 1 || old_grouping.trades.size() != 1) return;
     const auto& a = actual.trades[0];
     const auto& b = old_grouping.trades[0];
-    CHECK(same_bits(a.qty, expected));
+    // Derived from rule 18, not measured
+    // expectation corrected: raw units -> 29,999 steps, because both calls
+    // supply the fee-adjusted quantity just below three as explicit units.
+    CHECK(same_bits(a.qty, last_step_below_three));
     CHECK(same_bits(a.qty, b.qty));
     CHECK(same_bits(a.entry_price, b.entry_price));
     CHECK(same_bits(a.exit_price, b.exit_price));
@@ -367,7 +377,7 @@ int main() {
     keep_finite_explicit_placement_overflow();
     keep_defined_zero_equity();
     keep_disabled_margin();
-    finite_boundary_is_bit_identical();
+    finite_boundary_sized_vs_explicit();
     finite_cash_fee_boundary_is_bit_identical();
     std::printf("Sizing/margin source: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
