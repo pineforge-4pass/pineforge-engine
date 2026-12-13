@@ -150,6 +150,7 @@ struct Order {
     Ticket place = 0;
     bool current = false; // called in the running calculation
     bool armed = false;   // StopLimit: the stop has been reached
+    bool margin = false;  // a waiting call takes its side at its turn
 
     Price working_price() const {
         return armed ? Price{Price::Limit, price.limit} : price;
@@ -183,6 +184,7 @@ struct Fill {
     Ticket lot = 0; // zero if nothing opened
     Ticket owner = 0; // the exit's own lot, even if it was spent before this fill
     std::size_t leg = 0; // which leg of the exit filled
+    bool margin = false;
     bool refused = false; // the price was above highest: nothing traded
 };
 
@@ -258,6 +260,11 @@ public:
     std::vector<Fill> point(double price); // reached on the way
     std::vector<Fill> this_point();
 
+    // A point look can put exits to sleep. Take a waiting call either
+    // by itself here or with the market orders at the next jump.
+    void look(double price);
+    std::vector<Fill> margin_call(double price);
+
     const State& state() const { return state_; }
     void restore(State state) { state_ = std::move(state); }
     const std::vector<Lot>& lots() const { return state_.lots; }
@@ -276,6 +283,7 @@ private:
 
     struct Round {
         std::vector<Turn> turn, later;
+        double price;
     };
 
     Market market_;
@@ -286,6 +294,10 @@ private:
     Steps cut(double units) const;
     Steps amount(const QuantityIntent& wish, Steps basis) const;
     void reset_book();
+    std::vector<Order>::iterator waiting();
+    void update(std::vector<Order>::iterator old, Due due);
+    void booked(const Booked& lot);
+    std::optional<Order> take_call();
     void play(const Order& order, Steps change, Ticket owner = 0);
     std::vector<Order>::iterator previous(const std::string& key);
     bool ask(Order& next, bool entry, std::vector<Order>::iterator old);
@@ -296,7 +308,10 @@ private:
     void review(Lot& lot, const Cover* called = nullptr);
     void open(const Fill& fill);
     Fill fill(const Turn& due, std::optional<double> through, Round& round);
-    std::vector<Fill> trade(From from, std::optional<double> through);
+    std::vector<Fill> trade(From from, std::optional<double> through,
+                            std::optional<Order> call = {});
+    std::vector<Fill> rounds(Round round, From from, std::optional<double> through,
+                             Ticket after);
 };
 
 } // namespace pineforge::order_machine

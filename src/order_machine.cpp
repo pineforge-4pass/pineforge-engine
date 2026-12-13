@@ -138,7 +138,7 @@ auto priority(const Order& order) {
     const bool limit = price.kind == Price::Limit;
     const bool buy = order.side == Side::Buy;
     const double harder = buy == limit ? price.level : -price.level;
-    return std::make_tuple(limit, !buy, price.kind == Price::Stop, harder, order.place);
+    return std::make_tuple(limit, !buy, price.kind == Price::Stop, order.margin, harder, order.place);
 }
 
 } // namespace
@@ -165,7 +165,58 @@ Steps Machine::projected() const { return balance(book()); }
 
 void Machine::reset_book() {
     state_.book.clear();
-    for (const auto& lot : lots()) state_.book.push_back({lot.id, lot.steps, lot.number});
+    // A look can come between two cuts of the same fill.
+    for (const auto& lot : lots())
+        if (lot.steps) state_.book.push_back({lot.id, lot.steps, lot.number});
+}
+
+std::vector<Order>::iterator Machine::waiting() {
+    return std::find_if(state_.orders.begin(), state_.orders.end(),
+                        [](const Order& order) { return order.margin; });
+}
+
+void Machine::update(std::vector<Order>::iterator old, Due due) {
+    auto& orders = state_.orders;
+    if (old != orders.end()) {
+        if (due.steps && !due.sent) {
+            old->call.highest = due.highest;
+            return;
+        }
+        orders.erase(old);
+    }
+    if (!due.steps) return;
+    Order call;
+    call.margin = true;
+    call.asked = call.steps = due.steps;
+    call.call.highest = due.highest;
+    call.place = ++state_.tail;
+    orders.push_back(std::move(call));
+    reset_book();
+}
+
+void Machine::booked(const Booked& lot) {
+    const auto old = waiting();
+    update(old, money_->booked(lot, old == state_.orders.end() ? 0 : old->steps));
+}
+
+void Machine::look(double price) {
+    if (!money_) return;
+    const auto old = waiting();
+    const auto due = money_->look(price, old == state_.orders.end() ? 0 : old->steps);
+    update(old, due);
+    if (due.sent)
+        for (auto& lot : state_.lots) sleep_exits(lot);
+}
+
+std::optional<Order> Machine::take_call() {
+    const auto old = waiting();
+    if (old == state_.orders.end()) return {};
+    Order call = std::move(*old);
+    state_.orders.erase(old);
+    if (lots().empty()) return {};
+    call.steps = std::min(call.steps, std::abs(held()));
+    call.side = exit_side(lots().front());
+    return call;
 }
 
 void Machine::start() {
@@ -175,7 +226,7 @@ void Machine::start() {
 
 std::vector<Order>::iterator Machine::previous(const std::string& key) {
     return std::find_if(state_.orders.begin(), state_.orders.end(),
-                        [&](const Order& old) { return old.call.key == key; });
+                        [&](const Order& old) { return !old.margin && old.call.key == key; });
 }
 
 void Machine::refuse(const std::string& key) {
@@ -339,7 +390,7 @@ void Machine::cancel(const std::string& id) {
         if (item.call.group.kind == Group::Cancel) groups.push_back(item.call.group);
         return true;
     };
-    bool removed = erase_if(state_.orders, matches);
+    bool removed = erase_if(state_.orders, [&](const Order& o) { return !o.margin && matches(o); });
     removed |= erase_if(state_.cover, [&](const Cover& c) { return c.call.key == id; });
     // A call can end while its orders on other lots keep working.
     // Withdrawing those alone does not undo earlier plays.
@@ -432,7 +483,7 @@ void Machine::exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg>
         for (auto* lot : mine) sleep_exits(*lot);
     }
     if (mine.empty() && std::none_of(orders().begin(), orders().end(),
-        [&](const Order& o) { return !o.close && scope.includes(o.call.lot_id); })) return;
+        [&](const Order& o) { return !o.margin && !o.close && scope.includes(o.call.lot_id); })) return;
 
     auto old = std::find_if(state_.cover.begin(), state_.cover.end(), [&](const Cover& c) {
         return c.call.key == call.key && c.scope.id == scope.id;
@@ -481,8 +532,8 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
     const auto& order = due.order;
     const auto kind = order.working_price().kind;
     const double shift = kind == Price::Limit ? through.value_or(0) : market_.slippage;
-    const double price = state_.here + sign(order.side) * shift;
-    Fill result{order.call, order.side, order.steps, price, {}, 0, 0, due.owner, due.leg};
+    const double price = round.price + sign(order.side) * shift;
+    Fill result{order.call, order.side, order.steps, price, {}, 0, 0, due.owner, due.leg, order.margin};
     bool stands = false;
     if (due.owner) {
         for (auto& lot : state_.lots) {
@@ -508,8 +559,7 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
         return !order.close || order.close->includes(lot.id);
     }, [&](Lot& lot, Steps steps) {
         result.taken.push_back({lot.number, steps});
-        if (money_)
-            money_->booked({lot.number, -sign(order.side) * steps, price, false, order.call.ref}, 0);
+        if (money_) booked({lot.number, -sign(order.side) * steps, price, false, order.call.ref});
         if (!lot.steps) {
             erase_if(state_.cover, [&](const Cover& c) {
                 return !c.scope.id.empty() && c.scope.id == lot.id;
@@ -521,6 +571,9 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
             if (lot.number != due.owner)
                 erase_if(lot.exits, [&](const Exit& x) { return x.call.key == order.call.key; });
         }
+        // A margin cut ends the old places even for plans that still
+        // fit. Review keeps the plans and trail on this lot.
+        for (auto& x : lot.exits) x.asleep |= order.margin;
         // A still live exit spent its own reservation. Its neighbours
         // keep theirs. A collected order can also outlive that reservation.
         if (lot.number != due.owner || !stands) review(lot);
@@ -532,8 +585,7 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
         result.opened = std::abs(rest);
         result.lot = order.place;
         open(result);
-        if (money_)
-            money_->booked({result.lot, rest, price, true, order.call.ref}, 0);
+        if (money_) booked({result.lot, rest, price, true, order.call.ref});
     }
     return result;
 }
@@ -563,7 +615,7 @@ std::optional<double> Machine::next(double from, double to) const {
 
 std::vector<Fill> Machine::jump(double price) {
     state_.here = price;
-    return trade(From::NextPoint, std::nullopt);
+    return trade(From::NextPoint, std::nullopt, take_call());
 }
 
 std::vector<Fill> Machine::point(double price) {
@@ -575,16 +627,42 @@ std::vector<Fill> Machine::this_point() {
     return trade(From::ThisPoint, std::nullopt);
 }
 
-std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
+std::vector<Fill> Machine::margin_call(double price) {
+    auto call = take_call();
+    if (!call) return {};
+    // Only the exits made by these fills may follow the call here.
+    Round round{{}, {}, price};
+    round.turn.push_back({std::move(*call), 0, 0});
+    return rounds(std::move(round), From::NextPoint, std::nullopt, state_.tail);
+}
+
+std::vector<Fill> Machine::trade(From from, std::optional<double> through,
+                                 std::optional<Order> call) {
+    Round round{{}, {}, state_.here};
+    if (call) round.later.push_back({std::move(*call), 0, 0});
+    auto fills = rounds(std::move(round), from, through, 0);
+    // Every collection at this point tests the old stop. Only then can
+    // this price arm a trail or improve its best, even on a quiet point.
+    for (auto& lot : state_.lots)
+        for (auto& x : lot.exits)
+            for (const auto& leg : x.legs)
+                if (leg.kind == Price::Trail) follow(x.trail, leg, exit_side(lot), state_.here);
+    return fills;
+}
+
+std::vector<Fill> Machine::rounds(Round round, From from, std::optional<double> through,
+                                  Ticket after) {
     // A jump has no through distance. A move can have a distance of zero.
     const auto reached_at_point = [&](Price price, Side side) {
-        return trigger(price, side, through.value_or(0)).reached(side, state_.here);
+        return trigger(price, side, through.value_or(0)).reached(side, round.price);
     };
     const auto eligible = [from](const Call& call) {
         return from == From::NextPoint || call.from == From::ThisPoint;
     };
+    const auto ready = [&](const Order& order) {
+        return !order.margin && order.place > after && eligible(order.call);
+    };
     std::vector<Fill> fills;
-    Round round;
     auto& turn = round.turn;
     auto& later = round.later;
     // A collected order can outlive a sleep and wake. The same exit on
@@ -601,7 +679,7 @@ std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
             std::optional<Turn> reached;
             for (std::size_t i = 0; i < x.legs.size(); ++i) {
                 const auto& work = x.work[i];
-                if (!work.steps) continue;
+                if (!work.steps || work.place <= after) continue;
                 const auto leg = working_leg(x.legs[i], x.trail, side, market_.tick);
                 if (!leg || !reached_at_point(*leg, side)) continue;
                 Order order{x.call, side, work.made, work.steps, *leg, {}, work.place, false};
@@ -616,14 +694,14 @@ std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
     };
     // Reaching the stop gives the limit its first turn at this same point.
     for (auto& o : state_.orders) {
-        if (o.price.kind == Price::StopLimit && !o.armed && eligible(o.call))
+        if (o.price.kind == Price::StopLimit && !o.armed && ready(o))
             o.armed = reached_at_point(o.price, o.side);
     }
     // No new plain order can be submitted during a point. Move the
     // reached markets and stops out of the working queue just once.
     erase_if(state_.orders, [&](const Order& o) {
         const auto price = o.working_price();
-        if (!eligible(o.call) || price.kind == Price::Limit || !reached_at_point(price, o.side))
+        if (!ready(o) || price.kind == Price::Limit || !reached_at_point(price, o.side))
             return false;
         later.push_back({o, 0, 0});
         return true;
@@ -645,7 +723,7 @@ std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
             later.clear();
             if (turn.empty()) {
                 for (const auto& o : orders())
-                    if (eligible(o.call) && reached_at_point(o.working_price(), o.side))
+                    if (ready(o) && reached_at_point(o.working_price(), o.side))
                         later.push_back({o, 0, 0});
                 for (const auto& lot : lots()) collect(lot, true, later);
                 if (later.empty()) break;
@@ -670,12 +748,6 @@ std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
         // another fill spends the lot before the next collection.
         if (fills.back().opened) collect(lots().back(), false, later);
     }
-    // Every collection at this point tests the old stop. Only then can
-    // this price arm a trail or improve its best, even on a quiet point.
-    for (auto& lot : state_.lots)
-        for (auto& x : lot.exits)
-            for (const auto& leg : x.legs)
-                if (leg.kind == Price::Trail) follow(x.trail, leg, exit_side(lot), state_.here);
     return fills;
 }
 
