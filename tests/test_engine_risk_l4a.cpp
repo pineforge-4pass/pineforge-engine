@@ -694,6 +694,60 @@ void test_pine_max_cons_loss_days_counts_at_day_end() {
     run_side(false);
 }
 
+bool compare_risk_trade_count(const RiskHost& s, int expected);
+
+// Rule recorded on TradingView 2026-12-13 (readoff-halts-1213.md, inp30 and inp32); this tape is synthetic.
+void test_pine_max_cons_loss_days_includes_open_profit() {
+    class Strategy final : public RiskHost {
+    public:
+        Strategy() {
+            source::PineStrategyConfig cfg{};
+            cfg.pyramiding = 2;
+            cfg.commission_value = 0.5;
+            configure_pine_strategy(cfg);
+            set_syminfo_string("tickerid", "AAA:XXX");
+            set_syminfo_session("24x7");
+            set_syminfo_timezone("UTC");
+            set_pine_risk_max_cons_loss_days(2);
+        }
+
+        void on_source_bar(const Bar&) override {
+            const int i = pine_bar_index();
+            if (i == 0) strategy_entry("D1", true);
+            if (i == 1) strategy_close("D1");
+            if (i == 3) strategy_entry("D2", true);
+            if (i == 4) strategy_close("D2");
+            if (i == 5) strategy_entry("held", true);
+            if (i == 7) strategy_entry("D3", true);
+            if (i == 8) strategy_close_all();
+        }
+    };
+
+    // Both closed losses cost 10.95. At the third day's open the lot
+    // bought at 100 is up 15 less its 0.50 fee, so day two gained 3.55.
+    const Bar bars[] = {
+        make_bar(100.0, kT0_UTC),
+        make_bar(100.0, kT0_UTC +      kHour_ms),
+        make_bar( 90.0, kT0_UTC +  2 * kHour_ms),
+        make_bar(100.0, kT0_UTC + 24 * kHour_ms),
+        make_bar(100.0, kT0_UTC + 25 * kHour_ms),
+        make_bar( 90.0, kT0_UTC + 26 * kHour_ms),
+        make_bar(100.0, kT0_UTC + 27 * kHour_ms),
+        make_bar(115.0, kT0_UTC + 48 * kHour_ms),
+        make_bar(115.0, kT0_UTC + 49 * kHour_ms),
+        make_bar(120.0, kT0_UTC + 50 * kHour_ms),
+    };
+    Strategy s;
+    s.run(bars, 10, "60", "60");
+    if (!compare_risk_trade_count(s, 4)) return;
+    CHECK(near(s.row(0).pnl, -10.95));
+    CHECK(near(s.row(1).pnl, -10.95));
+    CHECK(s.row(2).entry_id == "held");
+    CHECK(s.row(2).exit_time == bars[9].timestamp);
+    CHECK(s.row(3).entry_id == "D3");
+    CHECK(s.row(3).entry_time == bars[8].timestamp);
+}
+
 // ── 7a.1. #1178 (R): positive-net day 1 ending in a loss admits day 3 ────
 void test_pine_max_cons_loss_days_positive_net_day_admits_day3() {
     std::printf("test_pine_max_cons_loss_days_positive_net_day_admits_day3\n");
@@ -2217,6 +2271,7 @@ int main() {
     test_intraday_filled_orders_cap_close_bar_and_block();
     test_intraday_filled_orders_cap_counts_close_all_at_open();
     test_pine_max_cons_loss_days_counts_at_day_end();
+    test_pine_max_cons_loss_days_includes_open_profit();
     test_pine_max_cons_loss_days_positive_net_day_admits_day3();
     test_pine_max_cons_loss_days_negative_net_day_refuses_day3();
     test_pine_max_cons_loss_days_empty_sessions_reset_streak();
