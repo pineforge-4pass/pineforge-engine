@@ -13,10 +13,9 @@
 
 namespace pineforge::order_machine {
 
-using Steps = std::int64_t;
-using Ticket = std::uint64_t;
+using Steps = std::int64_t;   // whole quantity steps
+using Ticket = std::uint64_t; // a queue place or the number of a lot or an exit
 enum class Side { Buy, Sell };
-enum class From { NextPoint, ThisPoint };
 
 struct Price {
     enum Kind { Market, Stop, Limit, StopLimit, Trail } kind = Market;
@@ -42,6 +41,20 @@ inline Price on_tick(Price price, Side side, double tick) {
     return price;
 }
 
+// A group is the name and the kind. Its members are orders with a price
+// and the priced legs of exits.
+struct Group {
+    enum Kind { None, Cancel, Reduce } kind = None;
+    std::string name;
+
+    bool operator==(const Group& other) const {
+        return kind == other.kind && name == other.name;
+    }
+};
+
+// ThisPoint lets an order trade at the point of its call.
+enum class From { NextPoint, ThisPoint };
+
 // Key owns the working place. lot_id names any lot opened by the fill.
 // ref is the caller's handle for the call, carried through to the fill.
 struct Call {
@@ -52,9 +65,12 @@ struct Call {
     std::uint8_t function = 0;
     std::size_t ref = 0;
     From from = From::NextPoint;
+    Group group = {};
+    std::size_t text = 0; // caller's number for the order's text; exits use Leg::text
     std::optional<double> highest = {}; // maximum fill price on either side
 };
 
+// Whose lots an order takes first. An empty id means all.
 struct Scope {
     std::string id;
     bool includes(const std::string& lot_id) const { return id.empty() || id == lot_id; }
@@ -63,8 +79,9 @@ struct Scope {
 struct Leg {
     Price::Kind kind = Price::Stop; // Market: a close on every lot of its scope
     double level = 0; // Trail: activation on the winning side
-    bool from_opening = false;
+    bool from_opening = false; // level is a distance from the lot's opening price
     double offset = 0; // Trail: distance behind the best price
+    std::size_t text = 0; // like Call::text, for this leg alone
 };
 
 struct Cover {
@@ -74,7 +91,7 @@ struct Cover {
     std::vector<Leg> legs; // keep distances for lots that have yet to open
     // Waiting survives a flat position so a pending opening gets its exit.
     // Covering ends there or the next holding would inherit an old exit.
-    bool waiting;
+    bool waiting = false;
 };
 
 struct TrailState {
@@ -83,47 +100,55 @@ struct TrailState {
     double best = 0;
 };
 
+// A leg at work on one lot.
+struct Working {
+    Ticket place = 0; // in the queue
+    Steps made = 0;   // before the group acted
+    Steps steps = 0;  // still working
+};
+
 struct Exit {
-    Ticket number;
+    Ticket number = 0;
     Call call;
-    Steps plan, steps;
+    Steps plan = 0; // younger exits get what the older plans leave
     std::vector<Leg> legs; // prices on this lot's ticks
-    std::vector<Ticket> places; // one queue place per leg, in the same order
+    std::vector<Working> work; // one order per leg, in the same order
     TrailState trail;
     // Asleep preserves the plan without spending a projected close twice.
     // Working keeps its claim even when the book later shows fewer units.
-    bool asleep;
+    bool asleep = false;
 };
 
 struct Lot {
-    Ticket number;
+    Ticket number = 0;
     std::string id;
-    std::size_t ref;
-    Steps steps; // signed balance
-    Steps size;  // original magnitude, the basis for a share
-    double opened_at;
-    std::vector<std::string> done;
+    std::size_t ref = 0;
+    Steps steps = 0; // signed balance
+    Steps size = 0;  // original magnitude, the basis for a share
+    double opened_at = 0; // the price a distance counts from
+    std::vector<std::string> done; // exits finished with this lot, even after a cancel
     std::vector<Exit> exits;
 };
 
 struct BookLot {
     std::string id;
-    Steps steps;
-    Ticket lot; // zero for a projected opening
+    Steps steps = 0;
+    Ticket lot = 0; // zero for a projected opening
 };
 
 struct Order {
     Call call;
-    Side side;
-    Steps steps;
+    Side side = Side::Buy;
+    Steps asked = 0; // the units of the call
+    Steps steps = 0; // what its group has left of them
     Price price;
     // Recorded: a close takes its own id's lots first. Taking the oldest
     // first would miss 57 programs, even though the displayed trade list
     // shows the oldest lot closed first.
     std::optional<Scope> close;
-    Ticket place;
-    bool current;
-    bool armed = false;
+    Ticket place = 0;
+    bool current = false; // called in the running calculation
+    bool armed = false;   // StopLimit: the stop has been reached
 
     Price working_price() const {
         return armed ? Price{Price::Limit, price.limit} : price;
@@ -148,19 +173,20 @@ struct Taken {
 
 struct Fill {
     Call call;
-    Side side;
-    Steps steps;
-    double price;
+    Side side = Side::Buy;
+    Steps steps = 0;
+    double price = 0; // market orders and stops with slippage, a limit without
     std::vector<Taken> taken;
-    Steps opened;
-    Ticket lot; // zero if nothing opened
-    Ticket owner; // the exit's own lot, even if it was spent before this fill
-    bool refused = false;
+    Steps opened = 0;
+    Ticket lot = 0; // zero if nothing opened
+    Ticket owner = 0; // the exit's own lot, even if it was spent before this fill
+    std::size_t leg = 0; // which leg of the exit filled
+    bool refused = false; // the price was above highest: nothing traded
 };
 
 struct Market {
-    double step = 0;
-    double tick = 0;
+    double step = 0; // quantity step
+    double tick = 0; // price tick
     double slippage = 0; // price against the order, for market orders and stops
     double through = 0;  // distance a move must go past a limit
 };
@@ -203,6 +229,7 @@ private:
     struct Due {
         Order order;
         Ticket owner, exit;
+        std::size_t leg = 0;
     };
 
     Market market_;

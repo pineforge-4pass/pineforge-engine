@@ -233,7 +233,8 @@ class Player {
         for (const auto& lot : machine_.lots()) {
             for (const auto& exit : lot.exits) {
                 result.push_back(calls_.at(exit.call.ref).name + "@" + calls_.at(lot.ref).name
-                                 + ":" + amount(exit.steps) + (exit.asleep ? "~" : ""));
+                                 + ":" + amount(exit.work.at(0).steps)
+                                 + (exit.asleep ? "~" : ""));
             }
         }
         return join(result);
@@ -423,7 +424,7 @@ void cancel_and_wake(Side side) {
     m.order({"O", "O", 2, 2}, opposite(side), 2);
     expect(m.lots()[0].exits.at(0).asleep, "order did not put the exit to sleep");
     m.cancel("missing");
-    expect(!m.lots()[0].exits[0].asleep && m.lots()[0].exits[0].steps == 3
+    expect(!m.lots()[0].exits[0].asleep && m.lots()[0].exits[0].work.at(0).steps == 3
            && std::abs(m.book().at(0).steps) == 3, "miss did not use the book it found");
     m.cancel("O");
     expect(m.orders().empty() && std::abs(m.book().at(0).steps) == 5,
@@ -612,11 +613,11 @@ void highest_price(Side side) {
     const double slipped = side == Side::Buy ? 102 : 98;
     Machine m({1, 1, 2}, lot_rank);
     m.start();
-    Call call{"A", "A", 2, 0, From::NextPoint, slipped};
+    Call call{"A", "A", 2, 0, From::NextPoint, {}, 0, slipped};
     m.order(call, side, 1);
     call.highest = slipped - 1;
     m.order(call, side, 1);
-    m.order({"B", "B", 2, 1, From::NextPoint, slipped}, side, 1);
+    m.order({"B", "B", 2, 1, From::NextPoint, {}, 0, slipped}, side, 1);
     expect_fills(m.jump(100), {{"A", side, 0, slipped, true}, {"B", side, 1, slipped}});
     expect(m.orders().empty(), "refused order still waiting");
     m.start();
@@ -629,7 +630,7 @@ void refused_fill(Side side) {
     const auto other = opposite(side);
     auto m = holding(side, 5);
     m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(), passed_limit(side));
-    m.entry({"T", "T", 1, 2, From::NextPoint, 99}, other, 2, 2);
+    m.entry({"T", "T", 1, 2, From::NextPoint, {}, 0, 99}, other, 2, 2);
     auto later = m;
     expect_fills(m.jump(100), {{"T", other, 0, 100, true}});
     expect(m.lots().at(0).exits.at(0).asleep && m.book().at(0).id == "T",
@@ -640,7 +641,7 @@ void refused_fill(Side side) {
 
     later.order({"M", "M", 2, 3}, other, 2);
     expect_fills(later.jump(100), {{"T", other, 0, 100, true}, {"M", other, 2, 100}});
-    expect(later.book().at(0).id == "T" && later.lots().at(0).exits.at(0).steps == 0,
+    expect(later.book().at(0).id == "T" && later.lots().at(0).exits.at(0).work.at(0).steps == 0,
            "later fill gave the exit units from the refused order");
     later.start();
     later.cancel("absent");
@@ -663,7 +664,7 @@ void through_limit(Side side) {
     Machine capped({1, 1, 0, 2}, lot_rank);
     capped.jump(100);
     capped.start();
-    capped.order({"L", "L", 2, 1, From::ThisPoint, 99}, side, 1, {Price::Limit, 100});
+    capped.order({"L", "L", 2, 1, From::ThisPoint, {}, 0, 99}, side, 1, {Price::Limit, 100});
     auto now = capped;
     expect_fills(now.this_point(), {{"L", side, 0, 100, true}});
     expect_fills(capped.point(100 - direction * 2), {{"L", side, 1, 100}});
@@ -756,9 +757,9 @@ void trail_memory(Side side) {
     expect_fills(cut.point(price(8)), {{"X", opposite(side), 3, price(8)}});
 
     auto tighter = m;
-    const auto place = m.lots().at(0).exits.at(0).places.at(0);
+    const auto place = m.lots().at(0).exits.at(0).work.at(0).place;
     trail(tighter, 10, 2);
-    expect(tighter.lots().at(0).exits.at(0).places.at(0) == place, "offset moved the trail");
+    expect(tighter.lots().at(0).exits.at(0).work.at(0).place == place, "offset moved the trail");
     expect_fills(tighter.point(price(11)), {});
     expect_fills(tighter.point(price(10)), {{"X", opposite(side), 5, price(10)}});
 
@@ -1086,10 +1087,11 @@ void exit_ticks(Side side) {
     const double stop = 100 - direction * 2;
     expect(exit.legs.at(0).level == limit && exit.legs.at(1).level == stop,
            "exit did not round outwards");
-    const auto places = exit.places;
+    const auto work = exit.work;
     m.exit({"X", "X", 4, 2}, {}, QuantityIntent::all(),
            {{Price::Stop, 2.4, true}, {Price::Limit, 1.7, true}});
-    expect(exit.places.at(0) > places.at(1) && exit.places.at(1) == places.at(0),
+    expect(exit.work.at(0).place > work.at(1).place
+           && exit.work.at(1).place == work.at(0).place,
            "one changed leg moved the other");
     expect_fills(m.point(stop), {});
     expect_fills(m.point(limit), {{"X", opposite(side), 5, limit}});
@@ -1116,8 +1118,72 @@ void shares(Side side) {
     auto m = holding(side, 3);
     m.exit({"X", "X", 4, 1}, {}, QuantityIntent::all(), passed_limit(side));
     m.exit({"Y", "Y", 4, 2}, {}, QuantityIntent::fraction(10, 100), passed_limit(side));
-    expect(m.lots().at(0).exits.at(1).steps == 0, "share took a reserved step");
+    expect(m.lots().at(0).exits.at(1).work.at(0).steps == 0, "share took a reserved step");
     expect_fills(m.point(100), {{"X", opposite(side), 3, 100}});
+}
+
+// Recorded: tied stops keep their order across calls, even with
+// new text. The fill carries the most recent text.
+void text_at_one_level(Side side) {
+    const auto other = opposite(side);
+    enum Kind { ExitStop, EntryStop, OrderStop };
+    const struct { Kind first, second; std::vector<int> calls; } rows[] = {
+        {ExitStop, OrderStop, {-1, 0, 1, 2}},
+        {OrderStop, ExitStop, {-1, 1}},
+        {EntryStop, OrderStop, {-1, 0, 1}},
+        {OrderStop, EntryStop, {-1}},
+        {OrderStop, OrderStop, {0, 1, 2}},
+    };
+    for (const auto& row : rows) {
+        for (int text : row.calls) {
+            auto m = row.first == ExitStop || row.second == ExitStop
+                ? holding(side, 10) : empty_machine();
+            const auto send = [&](Kind kind, std::string key, Steps size, std::size_t stamp) {
+                Call call{key, key, 2, stamp};
+                const Price stop{Price::Stop, 100};
+                if (kind == ExitStop) {
+                    call.function = 4;
+                    m.exit(call, {}, QuantityIntent::units(size),
+                           {{Price::Stop, 100, false, 0, stamp}});
+                } else if (kind == EntryStop) {
+                    call.function = 1;
+                    call.text = stamp;
+                    m.entry(call, other, size, 3, stop);
+                } else {
+                    call.text = stamp;
+                    m.order(call, other, size, stop);
+                }
+            };
+            send(row.first, "A", 4, 0);
+            send(row.second, "B", 3, 0);
+            m.start();
+            if (text >= 0) send(row.first, "A", 4, text);
+            const auto fills = m.jump(100);
+            expect_fills(fills, {{"A", other, 4, 100}, {"B", other, 3, 100}});
+            expect(fills[0].call.text == static_cast<std::size_t>(std::max(0, text)),
+                   "fill lost the new text");
+        }
+    }
+}
+
+// Recorded: changing the group alone loses the place even when
+// the same seven units are still working.
+void group_at_one_level(Side side) {
+    const auto other = opposite(side);
+    const double stop = side == Side::Buy ? 90 : 110;
+    for (bool change : {false, true}) {
+        auto m = holding(side, 10);
+        m.exit({"X", "X", 4, 1}, {}, QuantityIntent::units(3), passed_limit(side));
+        Call y{"Y", "Y", 4, 2};
+        m.exit(y, {}, QuantityIntent::all(), {{Price::Stop, stop}});
+        m.order({"S", "S", 2, 3}, other, 2, {Price::Stop, stop});
+        expect_fills(m.jump(100), {{"X", other, 3, 100}});
+        m.start();
+        if (change) y.group = {Group::Reduce, "O"};
+        m.exit(y, {}, QuantityIntent::all(), {{Price::Stop, stop}});
+        if (change) expect_fills(m.jump(stop), {{"S", other, 2, stop}, {"Y", other, 7, stop}});
+        else expect_fills(m.jump(stop), {{"Y", other, 7, stop}, {"S", other, 2, stop}});
+    }
 }
 
 bool calls_and_points() {
@@ -1155,6 +1221,8 @@ bool calls_and_points() {
         {"price ticks", price_ticks},
         {"entry place", entry_place},
         {"exit ticks", exit_ticks},
+        {"text at one level", text_at_one_level},
+        {"group at one level", group_at_one_level},
     };
     bool good = true;
     for (const auto& row : rows) {
