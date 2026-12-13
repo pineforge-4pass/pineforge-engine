@@ -7,6 +7,10 @@
 
 namespace pine::orders {
 
+inline void refuse_entry(om::Machine& machine, const std::string& id) {
+    machine.refuse(id);
+}
+
 inline void entry(om::Machine& machine, const Settings& settings, const Moment& moment,
                   const OrderCall& call) {
     const auto price = terms(call.limit, call.stop);

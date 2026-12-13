@@ -44,7 +44,11 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
                       const std::string& comment, const std::string& group, int group_kind,
                       int qty_kind) {
     auto& run = *run_;
-    if (run.risk.refuses()) return;
+    if (run.risk.refuses()) {
+        // A refused entry ends the waiting order of its name. A refused plain order leaves it.
+        pine::orders::refuse_entry(run.machine, id);
+        return;
+    }
     auto settings = run.settings;
     if (std::isfinite(qty) && size_kind(qty_kind) != pine::orders::SizeKind::Units) {
         // For this one call its own cash or share is the declared size.
