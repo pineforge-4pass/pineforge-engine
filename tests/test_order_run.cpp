@@ -67,10 +67,11 @@ struct Bar : Host {
     std::size_t trades = 0;
     std::size_t closed = 0;
 
-    Bar(Side initial, When when, Money* money = nullptr, double through = 0)
+    Bar(Side initial, When when, Money* money = nullptr, double through = 0,
+        double slippage = 0)
         : side(initial), opposite(initial == Side::Buy ? Side::Sell : Side::Buy),
           direction(initial == Side::Buy ? 1 : -1),
-          machine({1, 1, 0, through},
+          machine({1, 1, slippage, through},
                   [](const std::string&, const std::vector<std::string>&) -> std::size_t {
                       return 0;
                   }, money),
@@ -764,6 +765,37 @@ struct Funds : Money {
     }
 };
 
+// Derived, not measured. The margin fill slips past the stop, but
+// the price reaches the stop only on the way to the second extreme.
+void slipped_margin_call(Side side) {
+    Funds funds({3});
+    Bar b(side, {}, &funds, 0, 4);
+    b.hold("lot", 10);
+    b.cover("lot", {Price::Stop, b.price(-5)});
+    b.open(-3);
+    b.move(1);
+    b.expect(__LINE__, {{"margin", -7, -3}});
+    b.move(-10);
+    b.close(-2);
+    b.expect(__LINE__, {{"margin", -7, -3}, {"exit", -9, -7}, closing(-2, 0, 0)});
+}
+
+// Derived, not measured. The first extreme costs four units. The
+// renewed limit takes the rest on the way to the second extreme.
+void limit_after_margin_call(Side side) {
+    Funds funds({0, 4});
+    Bar b(side, {}, &funds);
+    b.hold("lot", 13);
+    b.cover("lot", {Price::Limit, b.price(5)});
+    b.open(0);
+    b.move(-4);
+    require(b.machine.lots().at(0).exits.at(0).asleep, "margin left the limit awake");
+    b.move(7);
+    b.expect(__LINE__, {{"margin", -4, -4}, {"exit", 5, -9}});
+    b.close(1);
+    b.expect(__LINE__, {{"margin", -4, -4}, {"exit", 5, -9}, closing(1, 0, 0)});
+}
+
 // Recorded on TradingView. Entry, calculation, margin call, orders,
 // next calculation. A close keeps the size it was given; an exit
 // takes only the units the margin call left on its lot.
@@ -1166,6 +1198,8 @@ int main() {
             add_second_stop(side);
             trail_past_limit(side);
             second_extreme(side);
+            slipped_margin_call(side);
+            limit_after_margin_call(side);
             short_at_open(side);
             reply_beside_call(side);
             short_at_close(side);
