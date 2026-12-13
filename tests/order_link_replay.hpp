@@ -4,7 +4,6 @@
 #include "order_words.hpp"
 #include "../src/source/order_link_run.hpp"
 
-#include <orders/closes.hpp>
 #include <pineforge/bar.hpp>
 #include <pineforge/source/order_link.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -33,6 +32,15 @@ struct OrderLinkTest {
     static auto& active(const OrderLink& link) {
         if (!link.run_) throw std::logic_error("expected an active order link, got none");
         return *link.run_;
+    }
+
+    // close_all has no comment argument. Give its report note the call
+    // name and stop sharing it with the next call. A replacement can
+    // keep its queue place, but the fill carries its own note reference.
+    static void name_close_all(OrderLink& link, const std::string& name) {
+        auto& run = active(link);
+        auto note = run.note_numbers.extract({OrderLink::Run::Note::CloseAll, "", ""});
+        if (note) run.notes.at(note.mapped()).comment = name;
     }
 };
 } // namespace pineforge::source
@@ -244,47 +252,17 @@ struct Reader {
     }
 };
 
+inline std::string label(const std::string& comment, const std::string& id) {
+    return comment.empty() ? "unnamed(" + id + ")" : comment;
+}
+
 struct Program {
     source::PineStrategyConfig config;
     double price_tick = tick, quantity_step = step, point_value = 1;
     std::vector<Bar> bars;
     std::vector<Calls> script;
-    Words close_all_names;
     std::size_t history = 0, start = 0;
     int last_line = 0;
-
-    // close_all is the only order without a comment argument. Its fill
-    // uses the calling close or the following open. Under ANY the call
-    // can also cover a later lot. A repeated FIFO call can leave the
-    // previous order standing; the order column names that order.
-    void name_closes(const std::string& orders) {
-        const auto standing = words(orders);
-        close_all_names.resize(script.size());
-        std::string name;
-        for (std::size_t i = start; i < script.size(); ++i) {
-            if (!config.close_entries_rule_any) name.clear();
-            for (const auto& c : script[i]) {
-                if (c.kind == Kind::CancelAll ||
-                    (c.kind == Kind::Cancel && c.id == close_key("all"))) name.clear();
-                if (c.kind != Kind::CloseAll) continue;
-                if (name.empty() || config.close_entries_rule_any ||
-                    std::any_of(standing.begin(), standing.end(), [&](const std::string& order) {
-                        return order.find(c.name + ":") == 0;
-                    })) name = c.name;
-            }
-            const auto fill = i + (config.process_orders_on_close ? 0 : 1);
-            if (fill < script.size()) close_all_names[fill] = name;
-        }
-    }
-
-    std::string label(const std::string& comment, const std::string& id, int bar) const {
-        if (id == close_key("all") || id == "__pine_close_all" ||
-            (comment.empty() && (id.empty() || id == "__close__"))) {
-            if (bar >= 0 && static_cast<std::size_t>(bar) < close_all_names.size() &&
-                !close_all_names[bar].empty()) return close_all_names[bar];
-        }
-        return comment.empty() ? "unnamed(" + id + ")" : comment;
-    }
 
     // One round trip per earlier id, in first-open order.
     void remember(const std::string& id) {
@@ -367,7 +345,6 @@ struct Program {
             if (repeat) script.resize(start + bars.size() - 1, script.back());
         }
         script.resize(start + bars.size());
-        name_closes(row[9]);
         prepend_setup();
     }
 };
@@ -392,7 +369,7 @@ class Player : public source::PineStrategyHost {
             break;
         case Kind::CloseAll:
             strategy_close_all();
-            observe_close_all(c.name);
+            source::OrderLinkTest::name_close_all(link_, c.name);
             break;
         case Kind::Exit:
             send_exit(c, std::isnan(c.percent) ? 100 : c.percent);
@@ -447,7 +424,6 @@ class Player : public source::PineStrategyHost {
 protected:
     const Program& program() const { return program_; }
     virtual void calculation(std::size_t, const Bar&) {}
-    virtual void observe_close_all(const std::string&) {}
     virtual std::string comment(const Call& c) const { return c.name; }
     virtual void send_exit(const Call& c, double percent) {
         strategy_exit(c.id, c.from, c.limit, c.stop, c.trail_points, c.offset, c.trail_price,
@@ -545,21 +521,6 @@ inline std::vector<Fill> read_fills(const std::string& text, int bars) {
 class FillPlayer : public Player {
     std::uint64_t first_ = 0, prior_events_ = 0;
     mutable std::vector<std::uint64_t> closes_;
-    std::map<int, std::string> fifo_closes_;
-    pineforge::order_machine::Ticket last_close_ = 0;
-
-    // close_all has no comment. A second call may have no units left
-    // and leave the earlier order standing. Only a new place replaces
-    // its name. Under ANY the close covers lots instead of queuing here.
-    void observe_close_all(const std::string& name) override {
-        if (program().config.close_entries_rule_any) return;
-        const auto& active = source::OrderLinkTest::active(link_);
-        for (const auto& order : active.machine.orders()) {
-            if (order.call.key != pine::orders::close_all_id || order.place == last_close_) continue;
-            last_close_ = order.place;
-            fifo_closes_[active.bar.index + (program().config.process_orders_on_close ? 0 : 1)] = name;
-        }
-    }
 
     bool owns_lot_excursions() const noexcept override { return true; }
     pineforge::ClosedLotExcursion closed_lot_excursion(
@@ -608,11 +569,7 @@ public:
                                 std::to_string(closed));
             const auto number = action.is_entry ? action.entry_incarnation : closes_[closed++];
             auto name = action.order_id == source::kMarginCallLabel ? "Margin" :
-                p.label(action.comment, action.order_id, action.bar_index);
-            if (action.order_id == "__close__" && action.comment.empty()) {
-                const auto close = fifo_closes_.find(action.bar_index);
-                if (close != fifo_closes_.end()) name = close->second;
-            }
+                label(action.comment, action.order_id);
             std::string kind = "mkt";
             if (const auto leg = name.find(':'); leg != std::string::npos) {
                 kind = name.substr(leg + 1);
@@ -704,8 +661,8 @@ inline Difference compare(const Program& p, Player& host, Result expected) {
     double signed_units = 0;
     for (int i = static_cast<int>(p.history); i < host.report_trade_count(); ++i) {
         const auto t = host.get_report_trade(i);
-        const auto opener = p.label(t.entry_comment, t.entry_id, t.entry_bar_index);
-        const auto closer = t.open_at_end ? "Z" : p.label(t.exit_comment, t.exit_id, t.exit_bar_index);
+        const auto opener = label(t.entry_comment, t.entry_id);
+        const auto closer = t.open_at_end ? "Z" : label(t.exit_comment, t.exit_id);
         actual.add(opener, closer, t.qty, t.is_long ? 1 : -1);
         if (t.open_at_end) signed_units += t.is_long ? t.qty : -t.qty;
     }

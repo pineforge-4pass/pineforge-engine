@@ -82,7 +82,6 @@ Program read_program(const Words& row) {
         }
     }
     p.last_line = reader.last_line;
-    p.name_closes("-");
     p.prepend_setup();
     return p;
 }
