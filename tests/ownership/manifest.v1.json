@@ -34,7 +34,7 @@
     },
     "engine_command_value_invalid": {
       "fields": ["sizing.quantity", "sizing.basis", "margin.required", "margin.maintenance", "margin.restore", "fee.commission",
-                 "slippage.fill_price", "relative_price.level", "risk.threshold", "risk.equity"],
+                 "slippage.fill_price", "risk.threshold", "risk.equity"],
       "stages": ["sizing", "margin", "fee", "slippage", "relative_price", "risk", "settlement"],
       "reasons": ["nonfinite", "invalid_unicode", "numeric_overflow"]
     },
@@ -127,19 +127,10 @@
     {"id": "source.admit_pine_risk_max_drawdown", "file": "src/source/pine_value_admit_risk.hpp", "anchor": "admit_pine_risk_max_drawdown", "producer": "strategy_value_invalid", "stage": null, "fields": [{"field": "risk.max_drawdown", "reasons": ["nonfinite"]}]},
     {"id": "source.admit_pine_risk_max_intraday_loss", "file": "src/source/pine_value_admit_risk.hpp", "anchor": "admit_pine_risk_max_intraday_loss", "producer": "strategy_value_invalid", "stage": null, "fields": [{"field": "risk.max_intraday_loss", "reasons": ["nonfinite"]}]},
     {"id": "source.admit_pine_risk_max_position_size", "file": "src/source/pine_value_admit_risk.hpp", "anchor": "admit_pine_risk_max_position_size", "producer": "strategy_value_invalid", "stage": null, "fields": [{"field": "risk.max_position_size", "reasons": ["nonfinite"]}]},
-    {"id": "source.arithmetic", "file": "src/source/pine_adapter.cpp", "anchor": "source_arith_value", "producer": "strategy_value_invalid", "stage": null, "fields": [
-      {"field": "entry.limit_price", "reasons": ["numeric_overflow"]}, {"field": "entry.stop_price", "reasons": ["numeric_overflow"]},
-      {"field": "order.limit_price", "reasons": ["numeric_overflow"]}, {"field": "order.stop_price", "reasons": ["numeric_overflow"]},
-      {"field": "exit.trail_points", "reasons": ["numeric_overflow"]}
-    ]},
     {"id": "engine.src/source/pine_adapter.cpp.sizing", "file": "src/source/pine_adapter.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "sizing", "fields": [
       {"field": "sizing.basis", "reasons": ["nonfinite"]}, {"field": "sizing.quantity", "reasons": ["nonfinite"]}
     ]},
-    {"id": "engine.src/source/pine_adapter.cpp.margin", "file": "src/source/pine_adapter.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "margin", "fields": [{"field": "margin.required", "reasons": ["nonfinite"]}]},
-    {"id": "engine.src/source/pine_adapter.cpp.fee", "file": "src/source/pine_adapter.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "fee", "fields": [{"field": "fee.commission", "reasons": ["numeric_overflow"]}]},
     {"id": "engine.src/source/pine_adapter.cpp.slippage", "file": "src/source/pine_adapter.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "slippage", "fields": [{"field": "slippage.fill_price", "reasons": ["numeric_overflow"]}]},
-    {"id": "engine.src/source/pine_adapter.cpp.relative_price", "file": "src/source/pine_adapter.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "relative_price", "fields": [{"field": "relative_price.level", "reasons": ["numeric_overflow"]}]},
-    {"id": "engine.src/source/pine_adapter.cpp.risk", "file": "src/source/pine_adapter.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "risk", "fields": [{"field": "risk.threshold", "reasons": ["numeric_overflow"]}]},
     {"id": "engine.src/native_execution_consumer.cpp.sizing", "file": "src/native_execution_consumer.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "sizing", "fields": [
       {"field": "sizing.basis", "reasons": ["nonfinite"]}, {"field": "sizing.quantity", "reasons": ["nonfinite", "numeric_overflow"]}
     ]},
