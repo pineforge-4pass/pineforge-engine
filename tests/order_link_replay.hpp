@@ -260,6 +260,7 @@ struct Program {
     source::PineStrategyConfig config;
     double price_tick = tick, quantity_step = step, point_value = 1;
     std::vector<Bar> bars;
+    std::vector<Bar> lower;
     std::vector<Calls> script;
     std::size_t history = 0, start = 0;
     int last_line = 0;
@@ -275,11 +276,11 @@ struct Program {
         ++history;
     }
 
-    void prepend_setup() {
+    void prepend_setup(std::int64_t spacing = interval) {
         const auto first = bars.front();
         bars.insert(bars.begin(), start, point(first.open, first.timestamp));
         for (std::size_t i = 0; i < start; ++i)
-            bars[i].timestamp -= static_cast<std::int64_t>(start - i) * interval;
+            bars[i].timestamp -= static_cast<std::int64_t>(start - i) * spacing;
     }
 
     Program() = default;
@@ -466,7 +467,13 @@ public:
         symbol.qty_step = program_.quantity_step;
         symbol.pointvalue = program_.point_value;
         const int count = static_cast<int>(program_.bars.size());
-        run(program_.bars.data(), count, "15", "15", {}, symbol);
+        const auto& lower = program_.lower;
+        if (lower.empty()) {
+            run(program_.bars.data(), count, "15", "15", {}, symbol);
+        } else {
+            run(lower.data(), static_cast<int>(lower.size()), "5", "30", {}, symbol,
+                nullptr, /*bar_magnifier=*/true, 4, pineforge::MagnifierDistribution::ENDPOINTS);
+        }
         if (!problem_.empty()) throw NotPlayed(problem_);
         if (last_run_status() || !last_error().empty() || script_bars_processed() != count ||
             next_ != program_.bars.size()) {

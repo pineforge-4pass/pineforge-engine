@@ -12,10 +12,14 @@ using namespace order_link_replay;
 
 const Table tables[] = {
 #include "order_link_newer.inc"
+#include "order_link_magnified.inc"
 };
 
 constexpr double scale = 1000;
 constexpr int bar_count = 10;
+constexpr std::int64_t chart_interval = 30 * 60'000;
+constexpr std::int64_t lower_interval = 5 * 60'000;
+constexpr std::size_t inputs_per_setup_bar = chart_interval / lower_interval;
 
 // Prices on the chart are decimal quotes. Distances, including the
 // offset behind a trail's best price, reach the host as counts of ticks.
@@ -43,6 +47,13 @@ void prices(Call& call, const std::string& text) {
     if (trail != std::isfinite(call.offset)) invalid("trail start and offset", text);
 }
 
+Bar read_bar(const std::string& text, std::int64_t time) {
+    const auto b = split(text, ',');
+    if (b.size() != 4) invalid("open,high,low,close", text);
+    const auto quote = [&](int j) { return number<std::int64_t>(b[j]) / scale; };
+    return {quote(0), quote(1), quote(2), quote(3), 1, time};
+}
+
 Program read_program(const Words& row) {
     if (row[4] != "FIFO" && row[4] != "ANY") throw NotPlayed("unknown close rule: " + row[4]);
     if (row.size() == 13 && row[12] != "next open" && row[12] != "close")
@@ -64,13 +75,27 @@ Program read_program(const Words& row) {
     const auto bars = words(row[7]);
     if (lists.size() != bar_count) invalid("ten call lists", row[6]);
     if (bars.size() != bar_count) invalid("ten bars", row[7]);
+    const bool magnified = row[7].find('/') != std::string::npos;
+    const auto spacing = magnified ? chart_interval : interval;
     Reader reader{};
     for (int i = 0; i < bar_count; ++i) {
-        const auto b = split(bars[i], ',');
-        if (b.size() != 4) invalid("open,high,low,close", bars[i]);
-        const auto quote = [&](int j) { return number<std::int64_t>(b[j]) / scale; };
-        p.bars.push_back({quote(0), quote(1), quote(2), quote(3), 1,
-                          1'735'689'600'000LL + i * interval});
+        auto time = 1'735'689'600'000LL + i * spacing;
+        if (!magnified) {
+            p.bars.push_back(read_bar(bars[i], time));
+        } else {
+            const auto first = p.lower.size();
+            for (const auto& part : split(bars[i], '/')) {
+                p.lower.push_back(read_bar(part, time));
+                time += lower_interval;
+            }
+            auto& chart = p.bars.emplace_back(p.lower[first]);
+            for (auto j = first + 1; j < p.lower.size(); ++j) {
+                chart.high = std::max(chart.high, p.lower[j].high);
+                chart.low = std::min(chart.low, p.lower[j].low);
+                chart.close = p.lower[j].close;
+                chart.volume += p.lower[j].volume;
+            }
+        }
         auto list = lists[i];
         if (!list.empty() && list.front() == ' ') list.erase(0, 1);
         if (!list.empty() && list.back() == ' ') list.pop_back();
@@ -82,7 +107,14 @@ Program read_program(const Words& row) {
         }
     }
     p.last_line = reader.last_line;
-    p.prepend_setup();
+    p.prepend_setup(spacing);
+    if (magnified) {
+        // Give each flat setup bar a full set of smaller bars before the first recorded open.
+        const auto setup = p.start * inputs_per_setup_bar;
+        p.lower.insert(p.lower.begin(), setup, p.bars.front());
+        for (std::size_t i = 0; i < setup; ++i)
+            p.lower[i].timestamp += static_cast<std::int64_t>(i) * lower_interval;
+    }
     return p;
 }
 
@@ -690,16 +722,26 @@ class AllowedTape {
         } while (here_ != end);
     }
 
+    void walk(const Bar& b) {
+        const bool low_first = b.open - b.low <= b.high - b.open;
+        point(std::round(b.open * scale), true);
+        move(std::round((low_first ? b.low : b.high) * scale));
+        move(std::round((low_first ? b.high : b.low) * scale));
+        move(std::round(b.close * scale));
+    }
+
     bool matches() {
         try {
+            auto next = p_.start * inputs_per_setup_bar;
             for (; bar_ < bar_count; ++bar_) {
                 const auto i = p_.start + bar_;
-                const auto& b = p_.bars[i];
-                const bool low_first = b.open - b.low <= b.high - b.open;
-                point(std::round(b.open * scale), true);
-                move(std::round((low_first ? b.low : b.high) * scale));
-                move(std::round((low_first ? b.high : b.low) * scale));
-                move(std::round(b.close * scale));
+                if (p_.lower.empty()) {
+                    walk(p_.bars[i]);
+                } else {
+                    const auto end = p_.bars[i].timestamp + chart_interval;
+                    while (next < p_.lower.size() && p_.lower[next].timestamp < end)
+                        walk(p_.lower[next++]);
+                }
                 reset_book();
                 for (const auto& call : p_.script[i]) send(call);
                 trails();
