@@ -8,5 +8,5 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND TARGET test_adapter_live_state_scaling)
             ${CMAKE_COMMAND}
                 "-DCR347_SCALING_EXECUTABLE=$<TARGET_FILE:test_adapter_live_state_scaling>"
                 -P "${CMAKE_CURRENT_LIST_DIR}/../run_adapter_spaced_ids_scaling.cmake")
-    set_tests_properties(test_adapter_spaced_ids_scaling PROPERTIES LABELS "slow" RUN_SERIAL TRUE)
+    set_tests_properties(test_adapter_spaced_ids_scaling PROPERTIES LABELS "slow;serial-slice" RUN_SERIAL TRUE)
 endif()

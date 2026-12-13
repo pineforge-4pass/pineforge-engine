@@ -91,7 +91,8 @@ class CiVerifySlicesCover(unittest.TestCase):
         rows = {f'test_ci_verify_slice_{index}' for index in range(1, count + 1)}
         self.assertEqual(
             {name for name in test_ci_verify.ci_verify.PINNED_SLOW_TEST_ROWS
-             if name.startswith('test_ci_verify')}, rows)
+             if name.startswith('test_ci_verify')},
+            rows | {'test_ci_verify_slices_cover', 'test_ci_verify_fetch_lock'})
 
         # Independent real unittest collection: no literal population and no
         # execution of any of the original test bodies or module fixtures.

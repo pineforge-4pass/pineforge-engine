@@ -254,7 +254,7 @@ if(PINEFORGE_BUILD_TESTS)
         add_test(NAME test_native_live_checkpoint_measurement
             COMMAND test_native_live_checkpoint_measurement)
         set_tests_properties(test_native_live_checkpoint_measurement PROPERTIES
-            LABELS "slow;diagnostic" RUN_SERIAL TRUE)
+            LABELS "slow;diagnostic;serial-slice" RUN_SERIAL TRUE)
     endif()
     if(PINEFORGE_BUILD_SOURCE_LAYER)
         add_test(NAME native_live_routing_e2e COMMAND ${Python3_EXECUTABLE}
@@ -837,7 +837,7 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
         --artifacts ${PROJECT_BINARY_DIR}/ledger-behavior-artifacts
         --force-write-between-samples-bytes 201326592)
     set_tests_properties(ledger_observability_status_concurrent_write PROPERTIES
-        LABELS "slow;live_ledger" TIMEOUT 0 RUN_SERIAL TRUE)
+        LABELS "slow;live_ledger;serial-slice" TIMEOUT 0 RUN_SERIAL TRUE)
     add_test(NAME native_live_ledger_behavior_e2e COMMAND ${Python3_EXECUTABLE}
         ${PROJECT_SOURCE_DIR}/tests/native_live_ledger_behavior_e2e.py report_jsonl_delta_v2_contract
         --runner $<TARGET_FILE:pineforge-live-observed>

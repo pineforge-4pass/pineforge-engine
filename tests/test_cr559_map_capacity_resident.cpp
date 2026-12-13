@@ -4,7 +4,24 @@
 #include "p2_a5strmap_fixture.hpp"
 #include "cr559_map_capacity_fixture.hpp"
 
-int main() {
+#include <algorithm>
+#include <cstring>
+
+namespace {
+constexpr int kSliceCount = 2;
+struct Part {
+    int slice;
+    cr559::Scalar first;
+    cr559::Scalar end;
+};
+// Each range owns the original one-transaction-per-put path. The second
+// process also needs the prefix in its own map, so build it in batches.
+constexpr Part kParts[] = {
+    {1, 0, 839680},
+    {2, 839680, 1000000},
+};
+
+int run(const Part& part) {
     try {
         cr559::Session session;
         const auto baseline = session.store.stats();
@@ -31,12 +48,20 @@ int main() {
             a5_heap::reset_peak();
             a5_heap::Window measured;
             cr559::Scalar inserted = 0;
-            for (const cr559::Scalar wanted :
-                 {1, 4096, 4097, 50000, 50001, 120000, 1000000}) {
-                while (inserted < wanted) {
+            const auto fill_to = [&](cr559::Scalar end) {
+                while (inserted < end) {
                     (void)map.put(cr559::key_for(inserted), cr559::value_for(inserted));
                     ++inserted;
                 }
+            };
+            const cr559::Scalar checkpoints[] = {1, 4096, 4097, 50000, 50001, 120000, part.end};
+            for (const auto wanted : checkpoints) {
+                if (inserted < part.first) {
+                    auto batch = session.store.scope();
+                    fill_to(std::min(wanted, part.first));
+                    batch.commit();
+                }
+                fill_to(wanted);
                 const auto stats = session.store.stats();
                 const auto capacity =
                     (static_cast<std::uint64_t>(wanted) + step - 1) / step * step;
@@ -71,17 +96,18 @@ int main() {
             const auto stats = session.store.stats();
             cr559::require(stats.bytes_backing > stats.bytes_resident,
                            "resident row did not spill beyond its fixed working set");
+            // Check the map built by this run, including every standalone put.
             const auto reads_before = session.store.read_calls;
             for (cr559::Scalar index = 0; index < inserted; ++index)
                 cr559::require(map.get(cr559::key_for(index)) == cr559::value_for(index),
-                               "million-pair rehash changed a stored value");
+                               "resident map rehash changed a stored value");
             // For this distributed integer population, uncached get reads a
             // header, a bucket, a short chain, a key and a value. Count Store
             // reads instead of timing: allocating unused extra buckets while
             // still hashing into the old 16-bit domain must fail too.
             cr559::require(session.store.read_calls - reads_before <=
                                8 * static_cast<std::uint64_t>(inserted),
-                           "million-pair lookup chains still grow with population");
+                           "resident map lookup chains still grow with population");
             cr559::require(a5_heap::growth(a5_heap::live.load(), heap_before) <=
                                a5_fixture::operation_ceiling &&
                                a5_heap::growth(a5_heap::peak.load(), heap_before) <=
@@ -95,4 +121,28 @@ int main() {
         std::fprintf(stderr, "CR559 resident FAIL: %s\n", error.what());
         return 1;
     }
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    int slice = 0;
+    if (argc != 1) {
+        if (argc != 3 || std::strcmp(argv[1], "--slice") != 0
+                || std::strlen(argv[2]) != 3
+                || argv[2][0] < '1' || argv[2][0] > '0' + kSliceCount
+                || argv[2][1] != '/' || argv[2][2] != '0' + kSliceCount) {
+            std::fprintf(stderr, "usage: %s [--slice I/%d], 1 <= I <= %d\n",
+                         argv[0], kSliceCount, kSliceCount);
+            return 2;
+        }
+        slice = argv[2][0] - '0';
+    }
+
+    // Without a slice, put every pair individually on one map.
+    if (slice == 0) return run({0, 0, kParts[kSliceCount - 1].end});
+    for (const auto& part : kParts) {
+        if (slice != 0 && part.slice != slice) continue;
+        return run(part);
+    }
+    return 2;
 }

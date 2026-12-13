@@ -12,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -392,30 +393,45 @@ void allocation_failure_fallback() {
 }
 } // namespace
 
-int main() {
-    allocation_failure_fallback();
-    if (failures) return 1;
-    const Bar bars[] = {{100, 100, 100, 100, 1, 60'000},
-                        {100, 100, 100, 100, 1, 120'000}};
-    std::uint64_t previous = 0;
-    for (const int count : std::array<int, 4>{{500, 1000, 2000, 4000}}) {
-        ScalingHost host(count);
-        host.run(bars, 2, "1", "1");
-        CHECK(host.last_error().empty());
-        if (failures != 0) return 1; // a failed bound stops larger workloads
-        CHECK(host.observed);
-        if (previous != 0) CHECK(host.calls * 10 <= previous * 22);
-        previous = host.calls;
-        if (failures != 0) return 1;
+int main(int argc, char** argv) {
+    const std::string_view group = argc > 1 ? argv[1] : "";
+    const bool observers = argc == 1 || group == "observers";
+    const bool scaling = argc == 1 || group == "scaling";
+    const bool lower = scaling || group == "scaling_through_2000";
+    const bool upper = scaling || group == "scaling_from_2000";
+    if (argc > 2 || !(observers || lower || upper)) return 2;
+    if (observers) {
+        allocation_failure_fallback();
+        if (failures) return 1;
     }
-    MutationHost mutation;
-    const Bar fills[] = {{100, 100, 100, 100, 1, 60'000},
-                         {50, 50, 50, 50, 1, 120'000}};
-    for (int run = 0; run < 2; ++run) {
-        const int before = mutation.observations;
-        mutation.run(fills, 2, "1", "1");
-        CHECK(mutation.last_error().empty());
-        CHECK(mutation.observations == before + 8);
+    if (lower || upper) {
+        const Bar bars[] = {{100, 100, 100, 100, 1, 60'000},
+                            {100, 100, 100, 100, 1, 120'000}};
+        std::uint64_t previous = 0;
+        // Both groups run 2000: it ends one ratio and starts the next.
+        // The full run still visits each count once, in increasing order.
+        for (const int count : std::array<int, 4>{{500, 1000, 2000, 4000}}) {
+            if ((!lower && count < 2000) || (!upper && count > 2000)) continue;
+            ScalingHost host(count);
+            host.run(bars, 2, "1", "1");
+            CHECK(host.last_error().empty());
+            if (failures != 0) return 1; // a failed bound stops larger workloads
+            CHECK(host.observed);
+            if (previous != 0) CHECK(host.calls * 10 <= previous * 22);
+            previous = host.calls;
+            if (failures != 0) return 1;
+        }
+    }
+    if (observers) {
+        MutationHost mutation;
+        const Bar fills[] = {{100, 100, 100, 100, 1, 60'000},
+                             {50, 50, 50, 50, 1, 120'000}};
+        for (int run = 0; run < 2; ++run) {
+            const int before = mutation.observations;
+            mutation.run(fills, 2, "1", "1");
+            CHECK(mutation.last_error().empty());
+            CHECK(mutation.observations == before + 8);
+        }
     }
     std::printf("projected pending scaling: %d failure(s)\n", failures);
     return failures == 0 ? 0 : 1;

@@ -68,6 +68,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -1061,18 +1062,33 @@ void test_f16_f17_long_unordered_feed_memory() {
     }
 }
 
-void test_equals_the_stored_table() {
+bool test_equals_the_stored_table(std::string_view group) {
+    const bool all = group == "table";
+    const bool regular = all || group == "table_regular";
+    const bool daily = all || group == "table_daily";
+    const bool sessions = all || group == "table_sessions";
+    const bool aux = all || group == "table_aux";
+    const bool around = all || group == "table_around";
+    if (!(regular || daily || sessions || aux || around)) return false;
+
     std::printf("test_equals_the_stored_table\n");
     std::vector<Scenario> scenarios;
-    scenarios.push_back(crypto_daily("crypto-1d", civil(2012, 1, 1), 3300));
-    scenarios.push_back(crypto_intraday("crypto-4h", civil(2020, 2, 10), 500));
-    scenarios.push_back(fx_daily("oanda-1d", civil(2011, 1, 3), civil(2017, 6, 1)));
-    scenarios.push_back(stock_daily("nyse-1d", civil(2012, 1, 3), civil(2018, 6, 1)));
-    scenarios.push_back(stock_daily("nyse-1d-midyear", civil(2014, 7, 15), civil(2017, 3, 22)));
-    scenarios.push_back(stock_intraday("nyse-60", civil(2018, 1, 2), civil(2019, 7, 1)));
-    scenarios.push_back(index_daily("nse-1d", civil(2012, 1, 2), civil(2018, 6, 1)));
-    scenarios.push_back(chart_with_aux("nyse-1d-aux"));
-    scenarios.push_back(aux_around_chart("nyse-1d-aux-around"));
+    if (regular) {
+        scenarios.push_back(crypto_daily("crypto-1d", civil(2012, 1, 1), 3300));
+        scenarios.push_back(crypto_intraday("crypto-4h", civil(2020, 2, 10), 500));
+        scenarios.push_back(fx_daily("oanda-1d", civil(2011, 1, 3), civil(2017, 6, 1)));
+    }
+    const auto first_daily = scenarios.size();
+    if (daily) {
+        scenarios.push_back(stock_daily("nyse-1d", civil(2012, 1, 3), civil(2018, 6, 1)));
+        scenarios.push_back(stock_daily("nyse-1d-midyear", civil(2014, 7, 15), civil(2017, 3, 22)));
+    }
+    if (sessions) {
+        scenarios.push_back(stock_intraday("nyse-60", civil(2018, 1, 2), civil(2019, 7, 1)));
+        scenarios.push_back(index_daily("nse-1d", civil(2012, 1, 2), civil(2018, 6, 1)));
+    }
+    if (aux) scenarios.push_back(chart_with_aux("nyse-1d-aux"));
+    if (around) scenarios.push_back(aux_around_chart("nyse-1d-aux-around"));
     for (const Scenario& sc : scenarios) {
         CHECK_CTX(sc.chart.size() > 100, sc.name + " has a chart");
         // The held sessions are the trading dates only on an exchange's
@@ -1083,10 +1099,13 @@ void test_equals_the_stored_table() {
             if (exchange_tape || days == 3) run_scenario(sc, days, true, true);
         }
     }
-    // Two longer N, and a chart of one bar.
-    run_scenario(scenarios[3], 8, true, true);
-    run_scenario(scenarios[3], 13, true, true);
-    run_scenario(crypto_daily("one-bar", civil(2020, 6, 15), 1), 3, false, true);
+    if (daily) {
+        // Two longer N on the same daily chart, and a chart of one bar.
+        run_scenario(scenarios[first_daily], 8, true, true);
+        run_scenario(scenarios[first_daily], 13, true, true);
+        run_scenario(crypto_daily("one-bar", civil(2020, 6, 15), 1), 3, false, true);
+    }
+    return true;
 }
 
 // ─── Where the rule yields no partition ──────────────────────────────────────
@@ -1454,36 +1473,36 @@ void test_f16_f17_host_path() {
 
 int main(int argc, char** argv) {
     std::printf("[l19k] N-day request.security partition, generated and bounded\n");
-    if (argc == 1) {
-        test_equals_the_stored_table();
-        test_no_partition_where_the_table_was_empty();
-        test_installs_replace_each_other();
-        test_state_does_not_grow_with_days();
-        test_generation_ignores_the_chart_partition();
-        test_host_installs_the_generated_partition();
-        test_f16_f17_monotone_control();
-        test_f16_f17_chart_decreasing_dates();
-        test_f16_f17_aux_decreasing_dates();
-        test_f16_f17_regression_far_from_start();
-        test_f16_f17_two_regressions();
-        test_f16_f17_long_unordered_feed_memory();
-        test_f16_f17_host_path();
-    } else if (argc == 2) {
-        // The supervisor can run each witness/control as a separate lab job.
-        const std::string name = argv[1];
-        if (name == "f16_f17_chart_decreasing_dates") test_f16_f17_chart_decreasing_dates();
-        else if (name == "f16_f17_aux_decreasing_dates") test_f16_f17_aux_decreasing_dates();
-        else if (name == "f16_f17_monotone_control") test_f16_f17_monotone_control();
-        else if (name == "f16_f17_regression_far_from_start") test_f16_f17_regression_far_from_start();
-        else if (name == "f16_f17_two_regressions") test_f16_f17_two_regressions();
-        else if (name == "f16_f17_long_unordered_feed_memory") test_f16_f17_long_unordered_feed_memory();
-        else if (name == "f16_f17_host_path") test_f16_f17_host_path();
-        else die("unknown case; use f16_f17_{chart_decreasing_dates,aux_decreasing_dates,"
-                 "monotone_control,regression_far_from_start,two_regressions,"
-                 "long_unordered_feed_memory,host_path}");
-    } else {
-        die("expected zero arguments or one F16/F17 case name");
+    // Keep the original order and the individual F16/F17 witness names.
+    struct Case {
+        std::string_view group;
+        void (*run)();
+        std::string_view witness = {};
+    };
+    constexpr Case cases[] = {
+        {"partition", test_no_partition_where_the_table_was_empty},
+        {"partition", test_installs_replace_each_other},
+        {"partition", test_state_does_not_grow_with_days},
+        {"partition", test_generation_ignores_the_chart_partition},
+        {"partition", test_host_installs_the_generated_partition},
+        {"date_order", test_f16_f17_monotone_control, "f16_f17_monotone_control"},
+        {"date_order", test_f16_f17_chart_decreasing_dates, "f16_f17_chart_decreasing_dates"},
+        {"date_order", test_f16_f17_aux_decreasing_dates, "f16_f17_aux_decreasing_dates"},
+        {"date_order", test_f16_f17_regression_far_from_start, "f16_f17_regression_far_from_start"},
+        {"date_order", test_f16_f17_two_regressions, "f16_f17_two_regressions"},
+        {"f16_f17_long_unordered_feed_memory", test_f16_f17_long_unordered_feed_memory},
+        {"date_order", test_f16_f17_host_path, "f16_f17_host_path"},
+    };
+    if (argc > 2) die("expected zero arguments or one group or F16/F17 case name");
+    const std::string_view name = argc == 2 ? argv[1] : "";
+    bool selected = test_equals_the_stored_table(argc == 1 ? "table" : name);
+    for (const auto& item : cases) {
+        if (argc == 2 && name != item.group && (item.witness.empty() || name != item.witness))
+            continue;
+        item.run();
+        selected = true;
     }
+    if (!selected) die("unknown group or F16/F17 case name");
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;
 }

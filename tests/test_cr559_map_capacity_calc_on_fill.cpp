@@ -6,12 +6,23 @@
 
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <array>
+#include <cstring>
 #include <optional>
+#include <vector>
 
 namespace {
+constexpr int kSliceCount = 5;
+struct Part { int slice; };
+constexpr auto kParts = [] {
+    std::array<Part, kSliceCount> parts{};
+    for (int i = 0; i < kSliceCount; ++i) parts[i].slice = i + 1;
+    return parts;
+}();
+
 class GrowthFillHost final : public pineforge::source::PineStrategyHost {
 public:
-    GrowthFillHost() {
+    explicit GrowthFillHost(int selected_slice) : slice(selected_slice) {
         a5_fixture::configure(*this, true, false);
         map_ = cr559::Map::new_();
         alias_ = map_;
@@ -26,14 +37,21 @@ public:
     }
     void restore_script_state() override {
         cr559::require(checkpoint_.has_value(), "calc-on-fill restored before checkpoint");
-        map_.restore(*checkpoint_);
         model_ = saved_model_;
         next_ = saved_next_;
-        cr559::exact(map_, model_);
-        cr559::exact(alias_, model_);
+        if (owns_bar()) {
+            map_.restore(*checkpoint_);
+            cr559::exact(map_, model_);
+            cr559::exact(alias_, model_);
+            ++own_restores;
+        } else {
+            pending_.clear();
+        }
         ++restores;
     }
     void commit_script_state() override {
+        for (const auto& change : pending_) apply(change);
+        pending_.clear();
         checkpoint_.emplace(map_.snapshot());
         saved_model_ = model_;
         saved_next_ = next_;
@@ -41,15 +59,16 @@ public:
     }
     void on_source_bar(const pineforge::Bar&) override {
         ++callbacks;
-        const auto end = next_ + 4097;
-        cr559::append(map_, model_, next_, end);
-        next_ = end;
         const auto first = model_.front();
-        cr559::require(map_.remove(first.first) == first.second,
-                       "fill calculation remove changed the previous value");
+        const auto end = next_ + 4097;
+        const Calculation change{next_, end, first.first, first.second, -end};
+        for (auto i = change.begin; i < change.end; ++i)
+            model_.emplace_back(cr559::key_for(i), cr559::value_for(i));
+        next_ = end;
         model_.erase(model_.begin());
-        (void)map_.put(first.first, -next_);
-        model_.emplace_back(first.first, -next_);
+        model_.emplace_back(change.key, change.replacement);
+        if (owns_bar()) apply(change);
+        else pending_.push_back(change);
         if (pine_bar_index() % 2 == 0 && live_position_size() == 0)
             strategy_entry("cr559-growth-fill", true, pineforge::na<double>(),
                            pineforge::na<double>(), 1.0);
@@ -60,6 +79,7 @@ public:
         cr559::require(captures > 0 && restores > 0 && commits > 0 &&
                            callbacks > 12 && trade_count() > 0,
                        "growth fixture did not execute actual calc-on-fill hooks");
+        cr559::require(own_restores > 0, "calc-on-fill part did not restore the map");
         cr559::exact(map_, model_);
         cr559::exact(alias_, model_);
     }
@@ -74,9 +94,38 @@ public:
     int callbacks = 0;
     int captures = 0;
     int restores = 0;
+    int own_restores = 0;
     int commits = 0;
 
 private:
+    // The number of completed bars is stable across all recalculations.
+    // With no slice requested, every part participates in this run.
+    bool owns_bar() const {
+        for (const auto& part : kParts) {
+            if (slice != 0 && part.slice != slice) continue;
+            if (commits % kSliceCount == part.slice - 1) return true;
+        }
+        return false;
+    }
+
+    struct Calculation {
+        cr559::Scalar begin, end;
+        cr559::Scalar key, previous, replacement;
+    };
+
+    void apply(const Calculation& change) {
+        for (auto i = change.begin; i < change.end; ++i) {
+            const auto previous = map_.put(cr559::key_for(i), cr559::value_for(i));
+            cr559::require(pineforge::is_na(previous), "distinct insertion returned an old value");
+        }
+        cr559::require(map_.remove(change.key) == change.previous,
+                       "fill calculation remove changed the previous value");
+        (void)map_.put(change.key, change.replacement);
+    }
+
+    const int slice;
+    // Other bars only write the calculations that survive to commit.
+    std::vector<Calculation> pending_;
     cr559::Map map_, alias_;
     cr559::Model model_, saved_model_;
     std::optional<cr559::Map::Snapshot> checkpoint_;
@@ -85,10 +134,23 @@ private:
 };
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    int slice = 0;  // No argument runs the complete original population.
+    if (argc != 1) {
+        if (argc != 3 || std::strcmp(argv[1], "--slice") != 0
+                || std::strlen(argv[2]) != 3
+                || argv[2][0] < '1' || argv[2][0] > '0' + kSliceCount
+                || argv[2][1] != '/' || argv[2][2] != '0' + kSliceCount) {
+            std::fprintf(stderr, "usage: %s [--slice I/%d], 1 <= I <= %d\n",
+                         argv[0], kSliceCount, kSliceCount);
+            return 2;
+        }
+        slice = argv[2][0] - '0';
+    }
+
     try {
         cr559::Session session;
-        GrowthFillHost host;
+        GrowthFillHost host(slice);
         const auto bars = a5_fixture::bars(12);
         host.run(bars.data(), static_cast<int>(bars.size()));
         cr559::require(host.last_error().empty(), host.last_error().c_str());
@@ -98,6 +160,7 @@ int main() {
                        "calc-on-fill row never grew and rehashed actual map roots");
         std::printf("CR559 fill callbacks=%d captures=%d restores=%d commits=%d\n",
                     host.callbacks, host.captures, host.restores, host.commits);
+        std::printf("CR559 fill restores own=%d seen=%d\n", host.own_restores, host.restores);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "CR559 fill FAIL: %s\n", error.what());

@@ -16,6 +16,7 @@ namespace pineforge::source::detail {}
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace pineforge;
@@ -352,14 +353,25 @@ static void extrema_rescans(WindowCacheCapacity capacity) {
 
 struct Tape {
     std::vector<std::uint64_t> values;
-    void add(double value) { values.push_back(bits(value)); }
+    std::vector<std::uint64_t> weighted;
+    std::vector<std::uint64_t> rest;
+    void add(double value, bool is_weighted = false) {
+        values.push_back(bits(value));
+        (is_weighted ? weighted : rest).push_back(values.back());
+    }
 };
 
-static Tape ta_tape(WindowCacheCapacity capacity) {
+static constexpr int fixed_length = 2057;
+
+static constexpr bool fixed_call(int bar) {
+    return bar % 7 == 3 || bar % 29 == 5;
+}
+
+static Tape ta_tape(WindowCacheCapacity capacity, bool include_weighted = true) {
     WindowCacheScope scope(capacity);
-    constexpr int length = 2057;
-    ta::ExtremeRing high(length), low(length);
-    ta::WMA wma(length);
+    ta::ExtremeRing high(fixed_length), low(fixed_length);
+    std::optional<ta::WMA> wma;
+    if (include_weighted) wma.emplace(fixed_length);
     source::SeriesHighest series_high;
     source::SeriesLowest series_low;
     source::SeriesHighestBars series_high_bars;
@@ -368,7 +380,7 @@ static Tape ta_tape(WindowCacheCapacity capacity) {
     for (int bar = 0; bar != 18050; ++bar) {
         ta::BarContextScope context(bar, 0);
         const double value = sample(bar);
-        if (bar % 7 == 3 || bar % 29 == 5) {
+        if (fixed_call(bar)) {
             for (bool advance : {true, false, false}) {
                 const double tick = advance ? value : sample(bar + 2);
                 const auto hi = high.update(tick, advance, true);
@@ -377,7 +389,7 @@ static Tape ta_tape(WindowCacheCapacity capacity) {
                 tape.add(hi.bars_back);
                 tape.add(lo.value);
                 tape.add(lo.bars_back);
-                tape.add(advance ? wma.compute(tick) : wma.recompute(tick));
+                if (wma) tape.add(advance ? wma->compute(tick) : wma->recompute(tick), true);
             }
         }
         if (bar % 17 == 4 || bar == 18049) {
@@ -410,12 +422,12 @@ static Tape ta_tape(WindowCacheCapacity capacity) {
         tape.add(series_copy.recompute(value + 1.0, 17));
     }
     print_cache_stats("ExtremeRing", capacity, high.cache_stats());
-    print_cache_stats("WMA", capacity, wma.cache_stats());
-    if (capacity.pages <= 2) {
-        require(wma.cache_stats().backing_read_attempts != 0,
+    if (wma) print_cache_stats("WMA", capacity, wma->cache_stats());
+    if (wma && capacity.pages <= 2) {
+        require(wma->cache_stats().backing_read_attempts != 0,
                 "tiny weighted sweep proves inner backing reads");
         if (capacity.pages != 0)
-            require(wma.cache_stats().evictions != 0, "weighted window exceeds one cache chunk");
+            require(wma->cache_stats().evictions != 0, "weighted window exceeds one cache chunk");
     }
     return tape;
 }
@@ -423,6 +435,50 @@ static Tape ta_tape(WindowCacheCapacity capacity) {
 static constexpr std::size_t occurrences(std::size_t count, std::size_t period,
                                          std::size_t first) {
     return count > first ? 1 + (count - 1 - first) / period : 0;
+}
+
+// The fixed-window cadence intersects at 150 modulo 7*29.
+static constexpr auto fixed_calls = occurrences(18050, 7, 3) + occurrences(18050, 29, 5)
+                                    - occurrences(18050, 7 * 29, 150);
+static constexpr std::array<std::size_t, 5> weighted_bounds = {0, 2336, 2595, 2854, 3113};
+static_assert(weighted_bounds.front() == 0);
+static_assert(weighted_bounds.back() == fixed_calls);
+static_assert([] {
+    for (std::size_t i = 1; i < weighted_bounds.size(); ++i)
+        if (weighted_bounds[i] <= weighted_bounds[i - 1]) return false;
+    return true;
+}());
+
+static std::vector<std::uint64_t> bypass_weighted(std::size_t first, std::size_t last) {
+    std::vector<int> bars;
+    for (int bar = 0; bar != 18050; ++bar)
+        if (fixed_call(bar)) bars.push_back(bar);
+
+    // Only the last tick survives each call. Replay the previous window
+    // of non-na values, including the intervening replacements.
+    auto start = first;
+    int kept = 0;
+    while (start > 0 && kept < fixed_length) {
+        --start;
+        if (!is_na(sample(bars[start] + 2))) ++kept;
+    }
+
+    WindowCacheScope scope({0});
+    ta::WMA wma(fixed_length);
+    std::vector<std::uint64_t> weighted;
+    for (auto call = start; call < last; ++call) {
+        const int bar = bars[call];
+        ta::BarContextScope context(bar, 0);
+        for (bool advance : {true, false, false}) {
+            const double tick = advance ? sample(bar) : sample(bar + 2);
+            const double value = advance ? wma.compute(tick) : wma.recompute(tick);
+            if (call >= first) weighted.push_back(bits(value));
+        }
+    }
+    print_cache_stats("WMA", {0}, wma.cache_stats());
+    require(wma.cache_stats().backing_read_attempts != 0,
+            "tiny weighted sweep proves inner backing reads");
+    return weighted;
 }
 
 static void semantic_caps(WindowCacheCapacity capacity) {
@@ -451,30 +507,72 @@ static void semantic_caps(WindowCacheCapacity capacity) {
     }
 }
 
-int main() {
-    cold_pages();
-    moved_cache_owners();
-    scope_latching();
-    for (WindowCacheCapacity capacity : {WindowCacheCapacity{0}, WindowCacheCapacity{1},
-                                         WindowCacheCapacity{2},
-                                         WindowCacheCapacity{64}, WindowCacheCapacity{}}) {
-        series_boundaries(capacity);
-        typed_series(capacity);
-        held_history(capacity);
-        semantic_caps(capacity);
-        extrema_rescans(capacity);
+int main(int argc, char** argv) {
+    const std::string_view group = argc > 1 ? argv[1] : "";
+    if (argc > 2) return 2;
+    if (argc == 1 || group == "history") {
+        cold_pages();
+        moved_cache_owners();
+        scope_latching();
+        for (WindowCacheCapacity capacity : {WindowCacheCapacity{0}, WindowCacheCapacity{1},
+                                             WindowCacheCapacity{2},
+                                             WindowCacheCapacity{64}, WindowCacheCapacity{}}) {
+            series_boundaries(capacity);
+            typed_series(capacity);
+            held_history(capacity);
+            semantic_caps(capacity);
+            extrema_rescans(capacity);
+        }
     }
+    if (group == "history") return 0;
+
+    const bool all_sequences = argc == 1 || group == "sequence";
+    const bool one_chunk = all_sequences || group == "sequence_1_chunk";
+    const bool two_chunks = all_sequences || group == "sequence_2_chunks";
+    const bool bypass = group == "sequence_bypass";
+    const bool sixty_four_chunks = all_sequences || group == "sequence_64_chunks";
+    constexpr std::array<std::string_view, weighted_bounds.size() - 1> weighted_groups = {
+        "sequence_bypass_weighted_1", "sequence_bypass_weighted_2",
+        "sequence_bypass_weighted_3", "sequence_bypass_weighted_4"
+    };
+    const auto range = std::find(weighted_groups.begin(), weighted_groups.end(), group);
+    if (!one_chunk && !two_chunks && !bypass && !sixty_four_chunks
+            && range == weighted_groups.end()) return 2;
+
+    // Rebuild the default once per invocation. Only the first comparison
+    // owns the length check, even when CTest runs the comparisons separately.
     const auto large = ta_tape({});
-    // The fixed-window cadence intersects at 150 modulo 7*29; the final
-    // series-length call is outside its ordinary modulo-17 cadence.
-    constexpr auto fixed_calls = occurrences(18050, 7, 3) + occurrences(18050, 29, 5)
-                                 - occurrences(18050, 7 * 29, 150);
-    constexpr auto series_calls = occurrences(18050, 17, 4) + 1;
-    require(large.values.size() == 15 * fixed_calls + 8 * series_calls + 6 * 32,
-            "TA tape contains every value, offset and replacement tick");
-    require(ta_tape({1}).values == large.values, "one-chunk TA tape equals default bit for bit");
-    require(ta_tape({2}).values == large.values, "two-chunk TA tape equals default bit for bit");
-    require(ta_tape({0}).values == large.values, "bypass TA tape equals default bit for bit");
-    require(ta_tape({64}).values == large.values, "64-chunk TA tape equals default bit for bit");
-    std::puts("TA history cache: all values, offsets, caps, and checkpoints verified");
+    if (one_chunk) {
+        // The final series-length call is outside its ordinary modulo-17 cadence.
+        constexpr auto series_calls = occurrences(18050, 17, 4) + 1;
+        require(large.values.size() == 15 * fixed_calls + 8 * series_calls + 6 * 32,
+                "TA tape contains every value, offset and replacement tick");
+        require(large.weighted.size() == 3 * fixed_calls,
+                "weighted sequence contains all three ticks per call");
+        require(large.weighted.size() + large.rest.size() == large.values.size(),
+                "weighted and remaining sequences account for the whole tape");
+        require(ta_tape({1}).values == large.values, "one-chunk TA tape equals default bit for bit");
+    }
+    if (two_chunks)
+        require(ta_tape({2}).values == large.values, "two-chunk TA tape equals default bit for bit");
+    if (all_sequences)
+        require(ta_tape({0}).values == large.values, "bypass TA tape equals default bit for bit");
+    if (bypass)
+        require(ta_tape({0}, false).rest == large.rest, "bypass rest equals default bit for bit");
+    if (sixty_four_chunks)
+        require(ta_tape({64}).values == large.values, "64-chunk TA tape equals default bit for bit");
+    if (range != weighted_groups.end()) {
+        const auto index = static_cast<std::size_t>(range - weighted_groups.begin());
+        const auto first = weighted_bounds[index];
+        const auto last = weighted_bounds[index + 1];
+        const auto actual = bypass_weighted(first, last);
+        require(large.weighted.size() >= 3 * last &&
+                std::equal(actual.begin(), actual.end(), large.weighted.begin() + 3 * first,
+                           large.weighted.begin() + 3 * last),
+                "bypass weighted range equals default bit for bit");
+        std::printf("WMA bypass calls=[%zu,%zu) values=%zu match default bit for bit\n",
+                    first, last, actual.size());
+    }
+    if (argc == 1)
+        std::puts("TA history cache: all values, offsets, caps, and checkpoints verified");
 }

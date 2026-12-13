@@ -4,6 +4,8 @@
 #define PINEFORGE_DORMANT_BOOK_NO_MAIN
 #include "test_native_dormant_book_transcript.cpp"
 
+#include <string_view>
+
 namespace {
 using namespace dormant_test;
 
@@ -180,9 +182,12 @@ Trace switched_spilled_close(bool prepared, bool enabled) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const std::string_view group = argc > 1 ? argv[1] : "";
+    if (argc > 2 || (argc == 2 && group != "unprepared" && group != "prepared")) return 2;
     try {
         for (const bool prepared : {false, true}) {
+            if (argc == 2 && prepared != (group == "prepared")) continue;
             const auto off = switched(false, prepared);
             const auto on = switched(true, prepared);
             require(off.words == on.words, "eager/dormant matching switch transcript bytes differ");
