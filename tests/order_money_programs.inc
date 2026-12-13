@@ -211,3 +211,48 @@
  "0.1 2=entry:T:sell:4992:stp60450",
  "1:2:-5490@60450:stp 1:Margin:+1@60450:mkt 1:Margin:+28@60498:mkt 2:Margin:+28@60669:mkt",
  "498,-4963,-4935,-4935,-4935,-4935,-4935,-4935,-4935,-4935"},
+// Recorded on TradingView: a stop for a fiftieth of a short and a margin
+// call at one open. No call waits over the gap, so the stop fills first
+// and the call is for what is still missing after it.
+{"capital=100000;long=1;short=1;slippage=0;fee=percent 0;step=1;tick=0.01;point=1",
+ "1", "no", "-", "-",
+ "10000,10000,10000,10000 10000,10000,10000,10000 "
+ "10010,10010,10010,10010 10300,10300,10300,10300 "
+ "10300,10300,10300,10300 10400,10400,10400,10400 "
+ "10400,10400,10400,10400 10400,10400,10400,10400 "
+ "10400,10400,10400,10400 10400,10400,10400,10400 "
+ "10400",
+ "0.1 1=entry:S:sell:1000:mkt 2=exit:X:S:20:buy:stp10051 | "
+ "4.1 3=close_all",
+ "1:1:-1000@10000:mkt 2:Margin:+4@10010:mkt 3:2:+20@10300:stp "
+ "3:Margin:+136@10300:mkt 5:3:+840@10400:mkt",
+ "0,-1000,-996,-840,-840,0,0,0,0,0"},
+// Recorded on TradingView: the open leaves a long short of money, and an
+// order that turns it fills there. It closes the long whole; nothing is
+// called.
+{"capital=20204;long=0.5;short=0.5;slippage=0;fee=percent 0;step=1;tick=1;point=4",
+ "1", "no", "-", "-",
+ "100,100,100,100 100,100,100,100 "
+ "100,100,100,100 87,87,87,87 "
+ "87,87,87,87 87,87,87,87 "
+ "87,87,87,87 87,87,87,87 "
+ "87,87,87,87 87,87,87,87 "
+ "87",
+ "0.1 1=entry:L:buy:90:mkt 2=exit:X:L:all:sell:lim200+stp25 | "
+ "2.1 3=entry:S:sell:50:mkt 4=exit:Y:S:all:buy:lim25+stp200",
+ "1:1:+90@100:mkt 3:3:-140@87:mkt",
+ "0,90,90,-50,-50,-50,-50,-50,-50,-50"},
+// Recorded on TradingView: the same for a short, with all the equity in
+// each order. The short closes whole; one unit of the new long is called.
+{"capital=20204;long=1;short=1;slippage=0;fee=percent 0;step=1;tick=1;point=4",
+ "1", "no", "-", "-",
+ "100,100,100,100 100,100,100,100 "
+ "100,100,100,100 101,101,101,101 "
+ "101,101,101,101 101,101,101,101 "
+ "101,101,101,101 101,101,101,101 "
+ "101,101,101,101 101,101,101,101 "
+ "101",
+ "0.1 1=entry:S:sell:50:mkt 2=exit:X:S:all:buy:lim50+stp200 | "
+ "2.1 3=entry:L:buy:50:mkt 4=exit:Y:L:all:sell:lim200+stp50",
+ "1:1:-50@100:mkt 3:3:+100@101:mkt 3:Margin:-1@101:mkt",
+ "0,-50,-50,49,49,49,49,49,49,49"},
