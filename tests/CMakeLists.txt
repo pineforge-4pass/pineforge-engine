@@ -8032,6 +8032,23 @@ list(APPEND TEST_SOURCES test_session_grid_anchor_structure)
 pineforge_add_unit_test(test_session_grid_anchor_structure)
 
 if(PINEFORGE_BUILD_SOURCE_LAYER)
+    # Inspect the production translation unit before linking, without any
+    # fixture overrides or optimization that could discard unused definitions.
+    add_library(adapter_order_object OBJECT ../src/source/pine_adapter.cpp)
+    target_link_libraries(adapter_order_object PRIVATE pineforge)
+    target_include_directories(adapter_order_object PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(adapter_order_object PRIVATE -O0 -fno-lto)
+    list(APPEND TEST_SOURCES test_adapter_order_ownership)
+    add_executable(test_adapter_order_ownership test_adapter_order_ownership.cpp)
+    target_link_libraries(test_adapter_order_ownership PRIVATE pineforge)
+    add_dependencies(test_adapter_order_ownership adapter_order_object)
+    add_test(NAME test_adapter_order_ownership
+        COMMAND bash -o pipefail -c "\"$1\" -C \"$2\" | \"$3\"" adapter-symbols
+            "${CMAKE_NM}" "$<TARGET_OBJECTS:adapter_order_object>"
+            "$<TARGET_FILE:test_adapter_order_ownership>")
+endif()
+
+if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_executable(test_adapter_position_cycle test_adapter_position_cycle.cpp)
     target_link_libraries(test_adapter_position_cycle PRIVATE pineforge)
     target_compile_options(test_adapter_position_cycle PRIVATE -ffp-contract=off)
