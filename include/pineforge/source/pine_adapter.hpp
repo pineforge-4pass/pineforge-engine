@@ -2110,12 +2110,6 @@ private:
                                        double available) const noexcept;
     double active_staged_fx(std::int64_t) const noexcept;
     bool frozen_reversal_closes(const PlacementSnapshot&, double signed_units) const noexcept;
-    bool sequential_pair_member(const PlacementSnapshot&) const;
-    static bool prior_cycle_close_only(const PlacementSnapshot&, double signed_units,
-                                       std::int32_t created_side) noexcept;
-    std::optional<native_order::OpeningShape> opposite_opening_shape(
-        const PlacementSnapshot&, std::uint64_t target_incarnation, double signed_units,
-        bool market_trigger, std::int32_t created_side, bool after_close, int fill_bar = -1) const;
     compat::pine::CapClock cap_clock(const NativeDecisionContext&) const;
     compat::pine::Calculation cap_calculation(const NativeDecisionContext&) const;
     IExecutionConsumer* bound_consumer() const noexcept;
@@ -2218,11 +2212,6 @@ private:
     bool history_declared_pooc_ = false, history_declared_coof_ = false;
     std::uint64_t history_evaluation_ = 0;
     std::uint64_t history_observations_digest_ = 1469598103934665603ULL;
-    bool same_evaluation(const PlacementSnapshot& a, const PlacementSnapshot& b) const noexcept {
-        return !config_.calc_on_every_history_tick
-            || (a.sizing.placement_evaluation != 0
-                && a.sizing.placement_evaluation == b.sizing.placement_evaluation);
-    }
     void begin_history_evaluation(std::uint64_t ordinal);
     void end_history_evaluation() noexcept;
     StagedConfiguration staged_{};
