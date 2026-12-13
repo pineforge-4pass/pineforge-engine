@@ -40,7 +40,7 @@ void Run::advance(double price) {
     // Each round can change which level is next. Leave the end for
     // its own visit, even when it is a level or the stretch is empty.
     while (const auto level = machine_.next(machine_.state().here, price)) {
-        if (*level == price) break;
+        if (*level == machine_.mark(price)) break;
         deliver(machine_.point(*level, true));
     }
     deliver(machine_.point(price));
@@ -56,6 +56,7 @@ void Run::close(double price) {
     point(price, true);
     deliver(machine_.margin_call(price));
     machine_.look(price);
+    // The trails see the closing calls before any of them can trade.
     deliver(machine_.this_point());
     if (when_.on_close) {
         deliver(machine_.jump(price));

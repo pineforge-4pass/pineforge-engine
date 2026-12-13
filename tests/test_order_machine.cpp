@@ -851,8 +851,9 @@ void trail_start(Side side) {
     }
 }
 
-// Recorded on TradingView with other numbers: a limit on the way
-// takes its unit without moving the trail on the other two.
+// Recorded on TradingView in December 2026 with other numbers:
+// a limit on the way takes its unit without moving the trail.
+// A second trail's start does move it, as in shared_start_point.
 void trail_between_points(Side side) {
     const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
     auto m = holding(side, 3);
@@ -892,10 +893,10 @@ void trail_place(Side side) {
                {{Price::Trail, 5, true, 2}, {Price::Limit, price(9)}});
         m.exit({"S", "S", 4}, {}, QuantityIntent::units(1), {{Price::Stop, price(4)}});
         const auto& x = m.lots().at(0).exits.at(0);
-        const auto limit = x.work.at(1).place;
+        const auto limit = x.work.at(0).place;
         expect(x.trail.best == price(at), "trail missed the call");
         expect_fills(m.point(price(6)), {});
-        expect(x.work.at(1).place == limit, "trail moved its limit");
+        expect(x.work.at(0).place == limit, "trail moved its limit");
         const auto fills = m.point(price(4), true);
         if (at == 5) expect_fills(fills, {stop, trail});
         else expect_fills(fills, {trail, stop});
@@ -917,7 +918,7 @@ void sleeping_trail(Side side) {
         m.start();
         m.order({"M", "M", 2, 0, From::NextPoint, {}, 0, 1}, other, 3);
         const auto& exits = m.lots().at(0).exits;
-        const auto order = exits.at(1).order;
+        const auto order = exits.at(1).work.at(1).place;
         expect(exits[0].asleep && exits[1].asleep, "market play did not put exits to sleep");
         expect_fills(m.jump(price(5)), {{"M", other, 0, price(5), true}});
         expect(exits[0].asleep && exits[1].asleep, "refusal woke an exit");
@@ -926,13 +927,13 @@ void sleeping_trail(Side side) {
         auto quiet = m;
         expect_fills(quiet.jump(price(5)), {});
         const auto& still = quiet.lots().at(0).exits;
-        expect(still.at(0).asleep && still.at(1).asleep && still[1].order == order,
+        expect(still.at(0).asleep && still.at(1).asleep && still[1].work.at(1).place == order,
                "same opening woke an exit");
         expect_fills(m.jump(price(6)), {});
         expect(exits.at(0).asleep == (start == 8), "trail and stop did not wake together");
         const auto& x = exits.at(1);
         if (start == 5) {
-            expect(!x.asleep && x.order != order && x.trail.best == price(6),
+            expect(!x.asleep && x.work.at(1).place != order && x.trail.best == price(6),
                    "better opening did not wake the trail");
             for (const auto& leg : x.work)
                 expect(leg.place > tail && leg.steps == 3, "wake lost the plan or kept a place");
@@ -961,29 +962,142 @@ void trail_terms(Side side) {
     m.exit(call, {}, QuantityIntent::units(2),
            {{Price::Trail, start, false, 3}, {Price::Limit, price(10)}});
     const auto& x = m.lots().at(0).exits.at(0);
-    expect(x.trail.best == price(8) && x.work.at(0).steps == 2, "same start lost its best");
+    expect(x.trail.best == price(8) && x.work.at(1).steps == 2, "same start lost its best");
     auto another = m;
     another.order({"J", "J", 2}, side, 1);
     expect_fills(another.jump(price(6)), {{"J", side, 1, price(6)}});
     expect(another.lots().at(0).exits.at(0).trail.best == price(8)
            && another.lots().at(1).exits.at(0).trail.best == price(6), "lots shared a best price");
     m.exit(call, {}, QuantityIntent::units(2), {{Price::Trail, start, true, 3}});
-    expect(!x.trail.best && x.trail.from_opening && x.trail.activation == start,
+    expect(!x.trail.best && !x.trail.price && x.trail.distance == start,
            "price and distance shared a start");
     expect_fills(m.point(price(5)), {});
 }
 
-// Recorded on TradingView with other numbers: half a tick goes up
-// in price, which is towards the opening on the short side.
+// Recorded on TradingView in December 2026 with other numbers:
+// both a half tick and less than half go to the farther tick.
 void trail_start_ticks(Side side) {
     const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
     for (double distance : {4.5, 4.4}) {
         auto m = holding(side, 3);
         m.exit({"T", "T", 4}, {"H"}, QuantityIntent::all(), {{Price::Trail, distance, true, 0}});
-        const auto start = price(distance == 4.5 && side == Side::Buy ? 5 : 4);
+        const auto start = price(5);
         expect(m.next(100, price(6)) == start, "wrong tick for the start");
         expect_fills(m.point(start, true), {{"T", opposite(side), 3, start}});
     }
+}
+
+// A distance and a price compete before rounding. A gap past both
+// still fills the one that would have been reached first.
+void paired_levels(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    for (auto kind : {Price::Trail, Price::Limit, Price::Stop}) {
+        const int d = kind == Price::Stop ? -1 : 1;
+        for (double distance : {3.0, 7.0}) {
+            auto m = holding(side, 2);
+            m.exit({"X", "X", 4}, {}, QuantityIntent::all(),
+                   {{kind, price(d * 5), false, 0, 11}, {kind, distance, true, 0, 12}});
+            expect(m.next(100, price(d * 8)) == price(d * std::min(5.0, distance)),
+                   "missed the nearer level");
+            const auto fills = m.jump(price(d * 8));
+            expect_fills(fills, {{"X", opposite(side), 2, price(d * 8)}});
+            const std::size_t leg = distance < 5 ? 1 : 0;
+            expect(fills[0].leg == leg && fills[0].call.text == 11 + leg,
+                   "gap filled the farther leg");
+        }
+    }
+}
+
+void nearer_stop(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    for (double best : {4.0, 8.0}) {
+        auto m = holding(side, 2);
+        m.exit({"X", "X", 4}, {}, QuantityIntent::all(),
+               {{Price::Stop, price(2), false, 0, 21}, {Price::Trail, 4, true, 3, 22}});
+        expect_fills(m.jump(price(best)), {});
+        const auto fills = m.jump(100);
+        expect_fills(fills, {{"X", opposite(side), 2, 100}});
+        const std::size_t leg = best == 4 ? 0 : 1;
+        expect(fills[0].leg == leg && fills[0].call.text == 21 + leg,
+               "fixed stop and trail competed as separate orders");
+    }
+}
+
+void shared_start_point(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    auto m = holding(side, 2);
+    m.exit({"A", "A", 4}, {}, QuantityIntent::units(1), {{Price::Trail, 2, true, 1}});
+    m.exit({"B", "B", 4}, {}, QuantityIntent::units(1), {{Price::Trail, 6, true, 4}});
+    expect_fills(m.point(price(2), true), {});
+    expect_fills(m.point(price(6), true), {});
+    expect_fills(m.point(price(5), true), {{"A", opposite(side), 1, price(5)}});
+}
+
+void trail_queue(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    auto m = holding(side, 2);
+    const auto send = [&](const std::string& key, double start) {
+        m.exit({key, key, 4}, {}, QuantityIntent::units(1), {{Price::Trail, start, true, 2}});
+    };
+    send("A", 2);
+    send("B", 3);
+    send("A", 4);
+    expect_fills(m.point(price(7)), {});
+    expect_fills(m.point(price(5)), {{"B", opposite(side), 1, price(5)},
+                                     {"A", opposite(side), 1, price(5)}});
+}
+
+void booked_start(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    Machine m({1, 1, 2}, lot_rank);
+    m.start();
+    m.order({"H", "H", 2}, side, 2);
+    m.exit({"X", "X", 4}, {"H"}, QuantityIntent::all(), {{Price::Trail, 0, true, 1}});
+    expect_fills(m.jump(100), {{"H", side, 2, price(2)}, {"X", opposite(side), 2, price(-2)}});
+}
+
+// The same decimal print lies just beyond the saved product. At a
+// second look it wakes the trail behind the other stop on that tick.
+void trail_last_bit(Side side) {
+    const bool buy = side == Side::Buy;
+    const auto other = opposite(side);
+    const double tick = buy ? 0.3 : 0.1;
+    const double print = buy ? 0.9 : 0.3;
+    const double stop = (buy ? 2 : 4) * tick;
+    Machine m({1, tick}, lot_rank);
+    m.start();
+    m.order({"H", "H", 2}, side, 2);
+    m.jump(stop);
+    m.start();
+    m.exit({"T", "T", 4}, {}, QuantityIntent::units(1), {{Price::Trail, print, false, tick}});
+    expect_fills(m.point(print), {});
+    const auto& x = m.lots().at(0).exits.at(0);
+    expect(m.state().here == print && x.trail.best == 3 * tick, "lost the chart or the tick");
+    m.start();
+    m.order({"S", "S", 2}, other, 1, {Price::Stop, stop});
+    m.order({"M", "M", 2, 0, From::NextPoint, {}, 0, 0}, other, 1);
+    expect_fills(m.jump(3 * tick), {{"M", other, 0, 3 * tick, true}});
+    expect(x.asleep, "equal tick woke the trail");
+    m.start();
+    expect_fills(m.point(print), {});
+    expect_fills(m.point(stop), {{"S", other, 1, stop}, {"T", other, 1, stop}});
+}
+
+// A call leaves the trail asleep at a better price. It must wake
+// before the immediate orders are collected, even without a fill.
+void closing_look(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    auto m = holding(side, 3);
+    m.exit({"T", "T", 4, 0, From::ThisPoint}, {}, QuantityIntent::all(),
+           {{Price::Trail, 2, true, 2}});
+    expect_fills(m.point(price(2)), {});
+    expect_fills(m.point(price(6), true), {});
+    m.start();
+    m.order({"Q", "Q", 2}, opposite(side), 1);
+    expect_fills(m.this_point(), {});
+    const auto& x = m.lots().at(0).exits.at(0);
+    expect(!x.asleep && x.trail.best == price(6) && x.work.at(0).steps == 2,
+           "missed the look after the closing calls");
 }
 
 // Recorded on TradingView: an armed trail follows each better point.
@@ -1003,7 +1117,8 @@ void trail_prices(Side side) {
     expect_fills(better.point(*next), {{"X", opposite(side), 5, price(11)}});
 }
 
-// Recorded on TradingView: a partial close and a new offset keep the best price.
+// Recorded on TradingView in December 2026 with other numbers:
+// changing the offset keeps the best price but moves the stop.
 void trail_memory(Side side) {
     const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
     auto m = holding(side, 5);
@@ -1024,7 +1139,7 @@ void trail_memory(Side side) {
     auto tighter = m;
     const auto place = m.lots().at(0).exits.at(0).work.at(0).place;
     trail(tighter, 10, 2);
-    expect(tighter.lots().at(0).exits.at(0).work.at(0).place == place, "offset moved the trail");
+    expect(tighter.lots().at(0).exits.at(0).work.at(0).place > place, "offset kept the stop's place");
     expect_fills(tighter.point(price(11)), {});
     expect_fills(tighter.point(price(10)), {{"X", opposite(side), 5, price(10)}});
 
@@ -1033,7 +1148,7 @@ void trail_memory(Side side) {
         if (activation == 10) fresh.cancel("X");
         trail(fresh, activation, 4);
         const auto& state = fresh.lots().at(0).exits.at(0).trail;
-        expect(state.activation == price(activation) && state.best == price(11),
+        expect(state.price == price(activation) && state.best == price(11),
                "new trail did not start at the last point");
         expect_fills(fresh.point(price(8)), {});
         expect_fills(fresh.point(price(7)), {{"X", opposite(side), 5, price(7)}});
@@ -1199,9 +1314,9 @@ void distance_from_opening(Side side) {
     expect(m.lots().at(0).opened_at == first && m.lots().at(1).opened_at == second,
            "lots did not keep their opening prices");
     for (const auto& lot : m.lots()) {
-        const auto& legs = lot.exits.at(0).legs;
-        expect(legs.at(0).level == lot.opened_at + direction * 4
-               && legs.at(1).level == lot.opened_at - direction * 3,
+        const auto& work = lot.exits.at(0).work;
+        expect(work.at(0).level == lot.opened_at + direction * 4
+               && work.at(1).level == lot.opened_at - direction * 3,
                "exit distances do not start at the lot's fill");
     }
     auto losing = m;
@@ -1421,17 +1536,46 @@ void price_ticks(Side side) {
            && m.orders().at(1).price.level == (side == Side::Buy ? 100 : 101),
            "stop or limit rounded towards the easier tick");
     for (auto kind : {Price::Stop, Price::Limit})
-        expect(on_tick({kind, 100}, side, 1).level == 100, "whole tick moved");
+        expect(on_tick({kind, 100}, side, 1, 0).level == 100, "whole tick moved");
     m.cancel_all();
     m.order({"S", "S", 2, 2}, side, 1, {Price::Stop, 100 + direction * 0.5});
     expect_fills(m.point(100), {});
     expect_fills(m.point(100 + direction), {{"S", side, 1, 100 + direction}});
 
-    // Derived, not measured: identity cases and a level just off a tick.
-    expect(on_tick({Price::Market, 100.4}, side, 1).level == 100.4
-           && on_tick({Price::Stop, 100.4}, side, 0).level == 100.4
-           && on_tick({Price::Stop, 100 + direction * 1e-10}, side, 1).level == 100,
-           "market, missing tick or near tick moved");
+    // Derived, not measured: identity cases.
+    expect(on_tick({Price::Market, 100.4}, side, 1, 0).level == 100.4
+           && on_tick({Price::Stop, 100.4}, side, 0, 0).level == 100.4,
+           "market or missing tick moved");
+}
+
+// Recorded on TradingView in December 2026 on charts with these price
+// scales and ticks, for limits, stops and trail starts: 0.99 times
+// 0.01 / scale^2 past a tick stays on it, 1.01 times doesn't.
+void near_ticks(Side side) {
+    const struct { double scale, ticks; } charts[] = {
+        {100, 1}, {1000, 1}, {100, 25}, {100000, 1}, {1, 1}, {1, 5}};
+    for (const auto& chart : charts) {
+        const double tick = chart.ticks / chart.scale, slack = 0.01 / chart.scale / chart.scale;
+        for (auto kind : {Price::Limit, Price::Stop, Price::Trail}) {
+            const double past = Price{kind}.reached_above(side) ? slack : -slack;
+            const auto level = [&](double part) {
+                return on_tick({kind, 1000 * tick + part * past}, side, tick, slack).level;
+            };
+            expect(level(0.99) == 1000 * tick, "a near level left its tick");
+            expect(level(1.01) == (past > 0 ? 1001 : 999) * tick, "a farther level stayed");
+        }
+    }
+    // From an opening at 100, with whole ticks.
+    for (double part : {0.99, 1.01}) {
+        Machine m({1, 1, 0, 0, 0.01}, lot_rank);
+        m.start();
+        m.order({"A", "A", 2}, side, 1);
+        m.jump(100);
+        m.exit({"X", "X", 4}, {}, QuantityIntent::all(), {{Price::Limit, 5 + part * 0.01, true}});
+        const double gain = part < 1 ? 5 : 6;
+        expect(m.lots().at(0).exits.at(0).work.at(0).level == 100 + (side == Side::Buy ? gain : -gain),
+               "a distance used another allowance");
+    }
 }
 
 // Recorded on TradingView: calling again compares the tick, not the raw price.
@@ -1462,13 +1606,13 @@ void exit_ticks(Side side) {
     const auto& exit = m.lots().at(0).exits.at(0);
     const double limit = 100 + direction * 2;
     const double stop = 100 - direction * 2;
-    expect(exit.legs.at(0).level == limit && exit.legs.at(1).level == stop,
+    expect(exit.work.at(0).level == limit && exit.work.at(1).level == stop,
            "exit did not round outwards");
     const auto work = exit.work;
     m.exit({"X", "X", 4, 2}, {}, QuantityIntent::all(),
            {{Price::Stop, 2.4, true}, {Price::Limit, 1.7, true}});
-    expect(exit.work.at(0).place > work.at(1).place
-           && exit.work.at(1).place == work.at(0).place,
+    expect(exit.work.at(1).place > work.at(1).place
+           && exit.work.at(0).place == work.at(0).place,
            "one changed leg moved the other");
     expect_fills(m.point(stop), {});
     expect_fills(m.point(limit), {{"X", opposite(side), 5, limit}});
@@ -1607,8 +1751,8 @@ void repeat_leg(Side side) {
     m.exit(member("X", reduce, 4), {"H"}, QuantityIntent::units(3), passed_limit(side));
     m.exit(member("Y", reduce, 4), {"H"}, whole, {{Price::Stop, stop}});
     expect_fills(m.jump(100), {{"X", other, 3, 100}});
-    const auto work = m.lots()[0].exits.at(0).work.at(0);
-    expect(work.made == 7 && work.steps == 4, "reduction lost the original units");
+    const auto& exit = m.lots()[0].exits.at(0);
+    expect(exit.made == 7 && exit.work.at(0).steps == 4, "reduction lost the original units");
     const struct {
         QuantityIntent wish;
         double level;
@@ -1729,6 +1873,58 @@ void outside_group(Side side) {
         expect_fills(withdrawn.jump(100), {{"B", side, 5, 100}});
         expect_fills(m.jump(100), {{"A", side, 2, 100}, {"B", side, 5, 100}});
     }
+}
+
+// Recorded on TradingView in December 2026 with other numbers: the name
+// matters for a market correction, but the kind of group does not.
+void market_correction(Side side) {
+    auto m = empty_machine();
+    m.start();
+    m.entry(member("A", reduce, 1), side, 3, 1);
+    for (const auto& group : {reduce, cancel}) {
+        auto copy = m;
+        copy.entry(member("A", group, 1), side, 2, 1);
+        expect(copy.projected() == (side == Side::Buy ? 2 : -4),
+               "correction did not play the difference");
+        expect_fills(copy.jump(12), {{"A", side, 2, 12}});
+    }
+    m.entry(member("A", separate, 1), side, 2, 1);
+    expect(m.orders().empty() && std::abs(m.projected()) == 3,
+           "another name bypassed the entry limit or undid the first play");
+
+    // The name of the last call counts, even if that call changed nothing.
+    auto renamed = empty_machine();
+    renamed.start();
+    renamed.order(member("M", reduce), side, 2);
+    renamed.order(member("M", separate), side, 2);
+    expect(std::abs(renamed.projected()) == 4, "another name did not play its full size");
+    renamed.order(member("M", separate), side, 3);
+    expect(renamed.projected() == (side == Side::Buy ? 5 : -3),
+           "third call missed the name of the second");
+    expect_fills(renamed.jump(12), {{"M", side, 3, 12}});
+}
+
+void market_place(Side side) {
+    auto m = empty_machine();
+    m.start();
+    m.entry(member("A", reduce, 1), side, 2, 1);
+    m.order({"B", "B", 2}, side, 1);
+    m.start();
+    m.entry(member("A", separate, 1), side, 2, 1);
+    expect(std::abs(m.projected()) == 2, "later call did not play its full size");
+    expect_fills(m.jump(12), {{"A", side, 2, 12}, {"B", side, 1, 12}});
+}
+
+void capped_member(Side side) {
+    auto m = empty_machine();
+    m.start();
+    const auto a = member("A", cancel, 1);
+    const Price stop{Price::Stop, 12};
+    m.entry(a, side, 2, 1, stop);
+    m.order(member("B", cancel), side, 1, stop);
+    m.order({"M", "M", 2}, side, 1);
+    m.entry(a, side, 2, 1, stop);
+    expect_fills(m.jump(12), {{"M", side, 1, 12}});
 }
 
 void withdraw_collected(Side side) {
@@ -2014,7 +2210,7 @@ void zero_claim(Side side) {
     }
     y(capped, 5, -4, reduce, 0);
     const auto& limited = capped.lots().at(0).exits.at(1);
-    expect(limited.plan == 5 && limited.work.at(0).made == 3 && limited.work[0].steps == 0,
+    expect(limited.plan == 5 && limited.made == 3 && limited.work.at(0).steps == 0,
            "requested size undid a reduction");
     m.exit({"Z", "Z", 4}, {}, QuantityIntent::all(), {{Price::Limit, price(8)}});
     expect(m.lots().at(0).exits.at(1).work.at(0).steps == 4, "later exit spent the claim");
@@ -2048,7 +2244,7 @@ void cut_after_zero(Side side) {
         expect_fills(m.point(price(2)), {{"X", other, own ? 3 : 8, price(2)}});
         const auto& y = m.lots().at(0).exits.at(0);
         // The order X cuts the lot to 2. The exit has seen that cut.
-        expect(y.work.at(0).steps == 0 && y.work[0].made == (own ? 3 : 2), "same cut renewed the exit");
+        expect(y.work.at(0).steps == 0 && y.made == (own ? 3 : 2), "same cut renewed the exit");
         m.start();
         if (own) {
             auto wake = m;
@@ -2060,7 +2256,7 @@ void cut_after_zero(Side side) {
         const Steps left = own ? 2 : 1;
         m.order({"O", "O", 2}, other, cut, {Price::Limit, price(3)});
         expect_fills(m.point(price(3)), {{"O", other, cut, price(3)}});
-        expect(y.work.at(0).made == left && y.work[0].steps == left, "later cut missed the exit");
+        expect(y.made == left && y.work.at(0).steps == left, "later cut missed the exit");
         expect_fills(m.point(price(-4)), {{"Y", other, left, price(-4)}});
     }
 }
@@ -2099,8 +2295,8 @@ void same_lot(Side side) {
     }
 }
 
-// Derived, not measured: a new stop and a reduced trail share an exit.
-// A jump past both gives the harder stop the first turn.
+// Recorded on TradingView in December 2026 with other numbers:
+// a moved stop takes its claim back. Even on a gap there is one stop.
 void grouped_trail(Side side) {
     const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
     const auto other = opposite(side);
@@ -2118,23 +2314,49 @@ void grouped_trail(Side side) {
                       {Price::Stop, price(4), false, 0, 31}});
     };
     update(m, 5);
-    const auto& work = m.lots().at(0).exits.at(0).work;
-    expect(work.at(1).steps == 7 && work.at(0).made == 7 && work[0].steps == 4
-           && work[0].place == place, "new stop or offset changed the reduced trail");
+    const auto& exit = m.lots().at(0).exits.at(0);
+    expect(exit.work.size() == 1 && exit.made == 7 && exit.work[0].steps == 7
+           && exit.work[0].place > place, "the moved stop kept its reduction or place");
+    const auto moved = exit.work[0].place;
     auto gap = m;
     auto changed = m;
     const auto trail = m.point(price(9));
-    expect_fills(trail, {{"Y", other, 4, price(9)}});
+    expect_fills(trail, {{"Y", other, 7, price(9)}});
     expect(trail[0].leg == 0 && trail[0].call.text == 32, "wrong trail leg or text");
     const auto stop = gap.jump(price(3));
     expect_fills(stop, {{"Y", other, 7, price(3)}});
-    expect(stop[0].leg == 1 && stop[0].call.text == 31, "wrong stop leg or text");
+    expect(stop[0].leg == 0 && stop[0].call.text == 32, "gap filled the farther stop");
 
     // A different activation on the same tick starts a fresh trail.
     update(changed, 4.75);
-    expect(changed.lots().at(0).exits.at(0).work.at(0).place != place,
+    expect(changed.lots().at(0).exits.at(0).work.at(0).place > moved,
            "rounded activation kept the old place");
     expect_fills(changed.point(price(9)), {{"Y", other, 7, price(9)}});
+}
+
+// Recorded on TradingView in December 2026 with other numbers: lowering
+// an armed order makes it wait for the stop again. At the stop it arms
+// again in the same round, behind orders already waiting at the limit.
+void lowered_stop_limit(Side side) {
+    const double direction = side == Side::Buy ? 1 : -1;
+    const double stop = 12, limit = stop - 2 * direction;
+    auto m = empty_machine();
+    m.start();
+    m.order(member("B", reduce), side, 5, {Price::StopLimit, stop, limit});
+    m.order(member("A", reduce), side, 2, {Price::Limit, stop - direction});
+    expect_fills(m.point(stop), {});
+    expect_fills(m.point(stop - direction), {{"A", side, 2, stop - direction}});
+    expect_fills(m.point(limit), {});
+    expect_fills(m.point(stop), {});
+    expect_fills(m.point(limit), {{"B", side, 3, limit}});
+
+    Machine at_stop({1, 1, 1}, lot_rank);
+    at_stop.start();
+    at_stop.order(member("B", reduce), side, 5, {Price::StopLimit, stop, stop});
+    at_stop.order(member("A", reduce), side, 2, {Price::Stop, stop});
+    at_stop.order({"L", "L", 2}, side, 1, {Price::Limit, stop});
+    expect_fills(at_stop.point(stop), {{"A", side, 2, stop + direction},
+                                      {"L", side, 1, stop}, {"B", side, 3, stop}});
 }
 
 // Recorded on TradingView with other numbers: a repeat restores the
@@ -2236,8 +2458,9 @@ void refused_member(Side side) {
     expect_fills(m.point(later), {{"B", side, 5, later}});
 }
 
-// Derived, not measured: resume with a market leg due now and an
-// armed trail that has already lost units to its group.
+// Recorded on TradingView in December 2026 with other numbers:
+// the better price restores the five units. They exhaust the other
+// group member. Derived: resume with a market leg due now.
 void resume_group(Side side) {
     const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
     const auto other = opposite(side);
@@ -2260,21 +2483,19 @@ void resume_group(Side side) {
     const auto resume = [&](Machine& machine) {
         const auto& y = machine.lots().at(0).exits.at(0);
         expect(y.call.group == reduce && y.trail.best == price(12)
-               && y.work.at(0).made == 5 && y.work[0].steps == 2
+               && y.made == 5 && y.work.at(0).steps == 5
                && std::abs(machine.held()) == 8 && std::abs(machine.projected()) == 7,
-               "lost the reduced trail or the pending market leg");
+               "lost the remade trail or the pending market leg");
         const auto now = machine.this_point();
         expect_fills(now, {{"C", other, 1, price(11)}});
         expect_cut(now[0], j, 1);
         expect(now[0].call.text == 12 && machine.next(price(11), 100) == price(8),
                "lost the market text or the best price");
         const auto trail = machine.point(price(8));
-        expect_fills(trail, {{"Y", other, 2, price(8)}});
-        expect_cut(trail[0], h, 2);
+        expect_fills(trail, {{"Y", other, 5, price(8)}});
+        expect_cut(trail[0], h, 5);
         expect(trail[0].call.text == 11, "lost the trail text");
-        const auto stop = machine.point(price(4));
-        expect_fills(stop, {{"Z", other, 3, price(4)}});
-        expect_cut(stop[0], h, 3);
+        expect_fills(machine.point(price(4)), {});
         expect(machine.lots().size() == 1 && machine.lots()[0].number == j
                && std::abs(machine.held()) == 2, "wrong lot after the reduced stop");
     };
@@ -2420,6 +2641,38 @@ void booked_lots(Side side) {
         for (std::size_t j = 0; j < b.taken.size(); ++j)
             expect(a.taken[j].lot == b.taken[j].lot && a.taken[j].steps == b.taken[j].steps,
                    "wrong lot in close");
+    }
+}
+
+// Five units fit at 10 but not at 11. Only the same member survives
+// the refusal. Losing a cancel member also takes its neighbour out.
+void refused_replacement(Side side) {
+    for (const auto& group : {cancel, reduce}) {
+        Account money({1, 1}, 50);
+        Machine m(money.market, lot_rank, &money);
+        m.look(10);
+        m.start();
+        const auto a = member("A", group);
+        m.order(a, side, 2, {Price::Stop, 10});
+        m.order(member("B", group), side, 1, {Price::Stop, 10});
+        m.start();
+        const Price stop{Price::Stop, 11};
+        m.order(a, side, 5, stop);
+        expect(m.orders().size() == 2 && m.orders()[0].steps == 2
+               && m.orders()[0].price.level == 10, "refusal changed the same member");
+        const auto gone = [&](const Machine& copy) {
+            if (group == cancel) expect(copy.orders().empty(), "refusal left the cancel group");
+            else expect(copy.orders().size() == 1 && copy.orders()[0].call.key == "B",
+                        "refusal left the wrong reduce member");
+        };
+        auto kind = m;
+        kind.order(a, side, 5, {Price::Limit, 11});
+        gone(kind);
+        auto name = m;
+        name.order(member("A", {group.kind, "N"}), side, 5, stop);
+        gone(name);
+        m.entry(member("A", group, 1), side, 5, 1, stop);
+        gone(m);
     }
 }
 
@@ -2842,6 +3095,7 @@ void refused_margin(Side side) {
 bool calls_and_points() {
     const struct { const char* name; void (*run)(Side); } rows[] = {
         {"booked lots", booked_lots},
+        {"refused replacement", refused_replacement},
         {"ask again", ask_again},
         {"opening balance", opening_balance},
         {"call after close", call_after_close},
@@ -2875,6 +3129,13 @@ bool calls_and_points() {
         {"sleeping trail", sleeping_trail},
         {"trail terms", trail_terms},
         {"trail start ticks", trail_start_ticks},
+        {"paired levels", paired_levels},
+        {"nearer stop", nearer_stop},
+        {"shared start point", shared_start_point},
+        {"trail queue", trail_queue},
+        {"booked start", booked_start},
+        {"trail last bit", trail_last_bit},
+        {"closing look", closing_look},
         {"trail prices", trail_prices},
         {"trail memory", trail_memory},
         {"trail stop", trail_stop},
@@ -2902,8 +3163,12 @@ bool calls_and_points() {
         {"repeat leg", repeat_leg},
         {"move one leg", move_one_leg},
         {"repeat order", repeat_order},
+        {"near ticks", near_ticks},
         {"distinct groups", distinct_groups},
         {"outside group", outside_group},
+        {"market correction", market_correction},
+        {"market place", market_place},
+        {"capped member", capped_member},
         {"withdraw collected", withdraw_collected},
         {"lower own side", lower_own_side},
         {"stop or limit", stop_or_limit},
@@ -2920,6 +3185,7 @@ bool calls_and_points() {
         {"cut after zero", cut_after_zero},
         {"same lot", same_lot},
         {"grouped trail", grouped_trail},
+        {"lowered stop-limit", lowered_stop_limit},
         {"grouped stop-limit", grouped_stop_limit},
         {"lower in order", lower_in_order},
         {"reduced ceiling", reduced_ceiling},

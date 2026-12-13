@@ -321,8 +321,8 @@ void end_sleeping_exit(Side side) {
     b.expect(__LINE__, {{"cut", 0, -3}, {"other", 4, -2}, {"exit", -5, -4}});
 }
 
-// Derived, not measured. From an opening at +2 the two limits are
-// at +8 and +6. Move just one nearer and let it trade first.
+// Recorded on TradingView in December 2026 with other numbers:
+// from +2 the price at +8 and the distance of 4 give one limit at +6.
 void paired_limits(Side side, bool move_first) {
     Bar b(side, {});
     b.hold("lot", 8, 2);
@@ -332,29 +332,21 @@ void paired_limits(Side side, bool move_first) {
     };
     send(8, 4);
     const auto& work = b.machine.lots().at(0).exits.at(0).work;
-    const auto first = work.at(0).place;
-    const auto second = work.at(1).place;
+    const auto place = work.at(0).place;
     send(8, 4);
-    require(first < second && work.at(0).place == first && work.at(1).place == second
-            && work.at(0).steps == 8 && work.at(1).steps == 8,
-            "repeating the limits changed their places or units");
-    const auto tail = b.machine.state().tail;
-    if (move_first) {
-        send(4, 4);
-        require(work.at(0).place > tail && work.at(1).place == second,
-                "moving the first limit disturbed the second");
-    } else {
-        send(8, 1);
-        require(work.at(0).place == first && work.at(1).place > tail,
-                "moving the second limit disturbed the first");
-    }
+    require(work.size() == 1 && work.at(0).place == place && work[0].steps == 8
+            && work[0].level == b.price(6), "repeating the limit changed its place or units");
+    if (move_first) send(4, 4);
+    else send(8, 1);
+    require(work.size() == 1 && work.at(0).place > place && work[0].leg == (move_first ? 0u : 1u),
+            "moving the nearer limit lost its leg or kept its place");
     b.open(2);
     b.move(10);
     b.expect(__LINE__, {{"exit", move_first ? 4.0 : 3.0, -8}});
 }
 
-// Derived, not measured. The group takes three units from each
-// limit. Repeating the call leaves both reductions in force.
+// The group takes three units from the nearer limit. Repeating
+// the call leaves the reduction in force.
 void reduced_limits(Side side) {
     Bar b(side, {});
     b.hold("lot", 11);
@@ -370,17 +362,17 @@ void reduced_limits(Side side) {
     b.open(0);
     b.move(3);
     const auto& work = b.machine.lots().at(0).exits.at(0).work;
-    require(work.at(0).steps == 4 && work.at(1).steps == 4, "group missed a limit");
+    require(work.size() == 1 && work.at(0).steps == 4, "group missed the limit");
     b.machine.start();
     send();
-    require(work.at(0).steps == 4 && work.at(1).steps == 4, "a limit lost its reduction");
+    require(work.size() == 1 && work.at(0).steps == 4, "limit lost its reduction");
     b.move(10);
     b.close(1);
     b.expect(__LINE__, {{"cut", 2, -3}, {"pair", 4, -4}, closing(1, 4, 1)});
 }
 
-// Derived, not measured. A new stop at the same price as the first
-// gets its own place, after the intervening limit.
+// Recorded on TradingView in December 2026 with other numbers:
+// a distance giving the same stop leaves the two places alone.
 void add_second_stop(Side side) {
     Bar b(side, {});
     b.hold("lot", 5, 2);
@@ -388,12 +380,12 @@ void add_second_stop(Side side) {
     const Leg limit{Price::Limit, b.price(7)};
     b.machine.exit(call("exit"), {"lot"}, QuantityIntent::all(), {stop, limit});
     const auto& work = b.machine.lots().at(0).exits.at(0).work;
-    const auto first = work.at(0).place;
-    const auto middle = work.at(1).place;
+    const auto limit_place = work.at(0).place;
+    const auto stop_place = work.at(1).place;
     b.machine.exit(call("exit"), {"lot"}, QuantityIntent::all(),
                    {stop, limit, {Price::Stop, 5, true}});
-    require(work.at(0).place == first && work.at(1).place == middle
-            && work.at(2).place > middle, "the new stop borrowed an older place");
+    require(work.size() == 2 && work.at(0).place == limit_place && work.at(1).place == stop_place
+            && work[1].leg == 0, "the same stop gained another place");
     b.open(2);
     b.move(-5);
     b.expect(__LINE__, {{"exit", -3, -5}});
