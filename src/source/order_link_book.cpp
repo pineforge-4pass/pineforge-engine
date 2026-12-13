@@ -149,7 +149,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     case Note::Order:
         break;
     case Note::Close:
-        part.id = "__close__" + note.id;
+        part.id = note.id.empty() ? "__pine_close_all" : "__close__" + note.id;
         break;
     case Note::CloseAll:
         part.id = "__close__";

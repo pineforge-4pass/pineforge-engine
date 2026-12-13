@@ -212,7 +212,12 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
     const pine::orders::CloseCall call{
         entry_id, number, reduction_size(qty), reduction_size(percent), immediately,
         run.text(comment), run.note(Run::Note::Close, entry_id, comment)};
-    pine::orders::close(run.machine, run.settings, run.moment(), call);
+    // Generated close_all is an unsized close with an empty id. A sized
+    // close still needs the numbered rule to honor its units or percentage.
+    if (entry_id.empty() && std::isnan(call.qty) && std::isnan(call.percent))
+        pine::orders::close_all(run.machine, run.settings, run.moment(), call);
+    else
+        pine::orders::close(run.machine, run.settings, run.moment(), call);
 }
 
 void OrderLink::close_all(const std::string& comment) {
