@@ -904,6 +904,20 @@ void trail_place(Side side) {
     }
 }
 
+// Derived from the rule; the old value had no TradingView reading.
+// The new start is already past. In 4.1 S filled before T, one each.
+void past_trail_start(Side side) {
+    auto m = holding(side, 2);
+    const auto other = opposite(side);
+    const double stop = side == Side::Buy ? 98 : 102;
+    const double past = side == Side::Buy ? 99 : 101;
+    const auto one = QuantityIntent::units(1);
+    m.exit({"T", "T", 4}, {}, one, {{Price::Trail, 100, false, 2}});
+    m.exit({"S", "S", 4}, {}, one, {{Price::Stop, stop}});
+    m.exit({"T", "T", 4}, {}, one, {{Price::Trail, past, false, 2}});
+    expect_fills(m.point(stop), {{"T", other, 1, stop}, {"S", other, 1, stop}});
+}
+
 // Recorded on TradingView with other numbers: an improvement or the
 // first start wakes a sleeping trail and with it the other exits of its
 // lot. A stop on its own keeps sleeping.
@@ -1467,6 +1481,56 @@ void two_closes(Side side) {
     m.close({"D", "D", 3, 1, From::ThisPoint}, {"H"}, QuantityIntent::units(2));
     m.close({"C", "C", 3, 2, From::ThisPoint}, {"H"}, QuantityIntent::all());
     expect_fills(m.this_point(), {{"D", opposite(side), 2, 100}, {"C", opposite(side), 3, 100}});
+}
+
+// Rule 7: the oldest lot in the displayed list need not be the lot
+// that a named close took. Each calculation trades at its closing price.
+void named_close_on_close(Side side) {
+    Machine m({0.01, 1}, lot_rank);
+    const auto on_close = [&] {
+        expect_fills(m.this_point(), {});
+        return m.jump(100);
+    };
+    expect_fills(m.point(100), {});
+    m.start();
+    m.entry({"Z", "Z", 1}, side, 1, 2);
+    const auto first = on_close();
+    expect_fills(first, {{"Z", side, 100, 100}});
+    for (Steps size : {100, 101}) {
+        m.start();
+        m.entry({"L41", "L41", 1}, side, size / 100.0, 2);
+        const auto opened = on_close();
+        expect_fills(opened, {{"L41", side, size, 100}});
+        m.start();
+        m.close({"C", "C", 3}, {"L41"}, QuantityIntent::all());
+        const auto closed = on_close();
+        expect_fills(closed, {{"C", opposite(side), size, 100}});
+        expect_cut(closed[0], opened[0].lot, size);
+        expect(m.lots().size() == 1 && m.lots()[0].number == first[0].lot
+               && m.lots()[0].id == "Z" && m.lots()[0].steps == (side == Side::Buy ? 100 : -100),
+               "named close spent the older lot or left part of the named lot");
+    }
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+// A and Q share a slot. In 4.1 Q opened last so X took Q's two before A's one.
+void rank_before_open(Side side) {
+    auto m = empty_machine();
+    const auto all = QuantityIntent::all();
+    m.start();
+    m.exit({"W", "W", 4}, {"A"}, all, {{Price::Stop, 100}}); // nothing to cover
+    m.order({"A", "A", 2}, side, 1);
+    m.order({"Q", "Q", 2}, side, 2);
+    m.exit({"W", "W", 4}, {"Q"}, all, {{Price::Stop, 100}});
+    m.cancel("W"); // Q keeps its place
+    const auto opened = m.jump(100);
+    expect_fills(opened, {{"A", side, 1, 100}, {"Q", side, 2, 100}});
+    m.start();
+    m.exit({"X", "X", 4}, {}, all, {{Price::Stop, 100}});
+    const auto fills = m.jump(100);
+    expect_fills(fills, {{"X", opposite(side), 1, 100}, {"X", opposite(side), 2, 100}});
+    expect_cut(fills[0], opened[0].lot, 1);
+    expect_cut(fills[1], opened[1].lot, 2);
 }
 
 // Derived, not measured: the rank gets even the ids whose lots are gone.
@@ -2266,6 +2330,38 @@ void cut_after_zero(Side side) {
     }
 }
 
+// Derived from the rule; the old value had no TradingView reading.
+// O's cut cannot renew Y. In 4.1 cancelling X before another fill
+// still left Y at zero, so only O traded.
+void cancel_after_reduction(Side side) {
+    auto m = holding(side, 4);
+    const auto other = opposite(side);
+    const double far = side == Side::Buy ? 102 : 98;
+    m.order(member("O", reduce), other, 2, {Price::Limit, 100});
+    m.exit({"X", "X", 4}, {}, QuantityIntent::units(1), {{Price::Limit, far}});
+    m.exit(member("Y", reduce, 4), {}, QuantityIntent::units(2), {{Price::Limit, 100}});
+    expect_fills(m.point(100), {{"O", other, 2, 100}});
+    m.start();
+    m.cancel("X");
+    expect_fills(m.jump(100), {{"Y", other, 2, 100}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+// A lowers B and C to one each. B then takes the collected C to zero.
+// In 4.1 C's fill renewed D, which traded three instead of one.
+void collected_at_zero(Side side) {
+    auto m = holding(side, 6);
+    const auto other = opposite(side);
+    const auto price = [side](double loss) { return side == Side::Buy ? 100 - loss : 100 + loss; };
+    m.exit(member("A", reduce, 4), {}, QuantityIntent::units(1), {{Price::Limit, 100}});
+    m.exit(member("B", reduce, 4), {}, QuantityIntent::units(2), {{Price::Stop, price(2)}});
+    m.exit(member("C", reduce, 4), {}, QuantityIntent::units(2), {{Price::Stop, price(1)}});
+    m.exit({"D", "D", 4}, {}, QuantityIntent::all(), {{Price::Stop, price(3)}});
+    expect_fills(m.point(100), {{"A", other, 1, 100}});
+    expect_fills(m.jump(price(2)), {{"B", other, 1, price(2)}, {"C", other, 1, price(2)}});
+    expect_fills(m.point(price(3)), {{"D", other, 1, price(3)}});
+}
+
 // The first cut leaves four on each price. Moving just the limit
 // restores seven there. The next cut takes only the stop to zero.
 void cut_one_price(Side side) {
@@ -2353,10 +2449,12 @@ void grouped_trail(Side side) {
     expect_fills(stop, {{"Y", other, 7, price(3)}});
     expect(stop[0].leg == 0 && stop[0].call.text == 32, "gap filled the farther stop");
 
-    // A different activation on the same tick starts a fresh trail.
+    // Recorded on TradingView in December 2026 with other numbers:
+    // a new start resets the trail, but the same stop now keeps its place.
     update(changed, 4.75);
-    expect(changed.lots().at(0).exits.at(0).work.at(0).place > moved,
-           "rounded activation kept the old place");
+    const auto& fresh = changed.lots().at(0).exits.at(0);
+    expect(fresh.trail.place > moved && fresh.work.at(0).place == moved,
+           "new activation must move the trail but keep the same stop");
     expect_fills(changed.point(price(9)), {{"Y", other, 7, price(9)}});
 }
 
@@ -3252,6 +3350,7 @@ bool calls_and_points() {
         {"trail start", trail_start},
         {"trail between points", trail_between_points},
         {"trail place", trail_place},
+        {"past trail start", past_trail_start},
         {"sleeping trail", sleeping_trail},
         {"trail terms", trail_terms},
         {"trail start ticks", trail_start_ticks},
@@ -3277,6 +3376,8 @@ bool calls_and_points() {
         {"half after a turn", half_after_a_turn},
         {"close at call", close_at_call},
         {"two closes", two_closes},
+        {"named close on close", named_close_on_close},
+        {"rank before open", rank_before_open},
         {"rank history", rank_history},
         {"same price twice", same_price_twice},
         {"priced at call", priced_at_call},
@@ -3309,6 +3410,8 @@ bool calls_and_points() {
         {"finished exit", finished_exit},
         {"zero claim", zero_claim},
         {"cut after zero", cut_after_zero},
+        {"cancel after reduction", cancel_after_reduction},
+        {"collected at zero", collected_at_zero},
         {"cut one price", cut_one_price},
         {"same lot", same_lot},
         {"grouped trail", grouped_trail},

@@ -171,7 +171,7 @@ struct State {
     std::vector<Order> orders;
     std::vector<BookLot> book;
     std::vector<Cover> cover;
-    std::vector<std::string> seen; // first lot of each id, including ids no longer held
+    std::vector<std::string> seen; // first lot or first accepted exit naming it, whichever came first
     Ticket tail = 0; // last ticket given
     double here = 0; // chart price, before conversion to ticks
 };
@@ -197,7 +197,7 @@ struct Fill {
 
 struct Market {
     double step = 0; // quantity step
-    double tick = 0; // price tick
+    double tick = 0; // caller supplies minmove / pricescale
     double slippage = 0; // price against the order, for market orders and stops
     double through = 0;  // distance a move must go past a limit
     // A level this far past a tick still lies on it. TradingView's is
