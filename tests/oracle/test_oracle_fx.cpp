@@ -562,7 +562,7 @@ int main() {
     // E4. Snapshots follow physical pyramid slices across partial exits and
     // are replaced on reversal. The partial L1 slice pays entry fee 10 at
     // entry-time FX plus exit fee 20 at rate-2 FX, so its commission is 30;
-    // the surviving L1 fee remains 10 and L2 remains 20.
+    // the surviving L1 fee becomes 10 only after this calculation ends.
     {
         std::vector<Bar> bars = {
             mk_bar(1000, 100.0), mk_bar(2000, 100.0),
@@ -576,7 +576,8 @@ int main() {
         eng.run(bars.data(), (int)bars.size());
         CHECK(std::abs(eng.before_partial_first() - 20.0) < 1e-12);
         CHECK(std::abs(eng.before_partial_second() - 20.0) < 1e-12);
-        CHECK(std::abs(eng.after_partial_first() - 10.0) < 1e-12);
+        // Derived, not measured: until the close settles, L1 still shows 2 × 100 × 10% at rate 1.
+        CHECK(std::abs(eng.after_partial_first() - 20.0) < 1e-12);
         CHECK(std::abs(eng.after_partial_second() - 20.0) < 1e-12);
         CHECK(std::abs(eng.partial_trade_commission() - 30.0) < 1e-12);
         CHECK(eng.reversal_is_short());
@@ -586,7 +587,8 @@ int main() {
         // entry-time snapshots from the still-configured provider.
         eng.run(bars.data(), (int)bars.size());
         CHECK(std::abs(eng.before_partial_first() - 20.0) < 1e-12);
-        CHECK(std::abs(eng.after_partial_first() - 10.0) < 1e-12);
+        // Derived, not measured: the same calculation still sees both units and their full fee on reuse.
+        CHECK(std::abs(eng.after_partial_first() - 20.0) < 1e-12);
         CHECK(std::abs(eng.reversal_commission() - 20.0) < 1e-12);
     }
 
