@@ -238,6 +238,12 @@ std::uint64_t settled_bracket_hash(std::uint64_t key, const BracketRoster::Settl
     return f.h;
 }
 
+// Temporary selections use positive scopes. A later cancellation or reissue
+// can still name an ended order, so its prefix belongs to the run. Keep only
+// the three scalar words; the run already owns the identity.
+constexpr std::uint64_t kSettledScope = 0;
+using SettledWords = std::array<std::uint64_t, 3>;
+
 bool finite_positive(double value) noexcept {
     return std::isfinite(value) && value > 0.0;
 }
@@ -4917,8 +4923,16 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
     }
     if (doomed.empty()) return;
 
+    std::vector<std::uint64_t> expired;
     for (const auto incarnation : doomed) {
         const auto& value = placement_.at(incarnation);
+        // A cancelled, suspended order can still revive in its own position.
+        // Mark the end of its binding while the placement still names it.
+        if (!retain_rows && value.legs.dormant()
+            && value.cancellation.cause == PineCancellationCause::Explicit
+            && value.legs.target().owner != require_host().position_cycle_seq()
+            && !contains(askable_origins, value.bracket_origin.incarnation))
+            expired.push_back(incarnation);
         // A leg of a bracket family stays its member (the bracket cancel still
         // names it); the consumed-leg question it answered is kept as a fact.
         // Only exit legs are ever members.
@@ -4950,6 +4964,11 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
     // them; it has no prefix to archive.
     for (auto family = bracket_families_.begin(); family != bracket_families_.end();) {
         ++work.family_visits; PINEFORGE_TAIL_WORK("settle_families", 1);
+        const auto& tail = family->second.working_tail();
+        const bool ended = !expired.empty() && !tail.empty()
+            && std::all_of(tail.begin(), tail.end(), [&](const auto& handle) {
+                return contains(expired, handle.incarnation);
+            });
         family->second.settle([&](std::uint64_t incarnation) {
             return contains(doomed, incarnation);
         }, [&](std::uint64_t incarnation) {
@@ -4959,7 +4978,17 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
         family->second.prune_consumed([&](std::uint64_t origin) {
             return contains(askable_origins, origin);
         });
-        if (kept_by_fill_facts && family->second.empty()) family = bracket_families_.erase(family);
+        if (ended && family->second.wholly_settled()) {
+            const auto prefix = family->second.settled_record();
+            const SettledWords words{prefix.last, prefix.count, prefix.digest};
+            auto& scratch = detail::exit_scratch(*this);
+            detail::exit_scratch_edit(scratch, [&] {
+                detail::ScratchHandle handle = 0;
+                return scratch.store.put(detail::ExitScratchKey{kSettledScope, 0, family->first},
+                    detail::ExitScratchValue<SettledWords>::source(words), handle);
+            });
+            family = bracket_families_.erase(family);
+        } else if (kept_by_fill_facts && family->second.empty()) family = bracket_families_.erase(family);
         else ++family;
     }
     // The existing every-row-retained reference also keeps family records
@@ -4974,8 +5003,24 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
     }
 }
 
-BracketRoster& PineExecutionAdapter::bracket_family(std::uint64_t key) {
+auto PineExecutionAdapter::find_settled_bracket(std::uint64_t key) {
     const auto archived = settled_bracket_families_.find(key);
+    if (archived != settled_bracket_families_.end() || !exit_scratch_
+        || !exit_scratch_->store.record_count() || bracket_families_.count(key)) return archived;
+    auto& scratch = *exit_scratch_;
+    const auto handle = detail::exit_scratch_seek(scratch, detail::ExitScratchKey{kSettledScope, 0, key});
+    if (!handle || detail::exit_scratch_words(scratch, handle)
+            != detail::ExitScratchKeyWords{kSettledScope, 0, key, 0}) return archived;
+    const auto words = detail::ExitScratchValue<SettledWords>::read(scratch, handle);
+    const BracketRoster::Settled prefix{scratch.run, words[0], static_cast<std::size_t>(words[1]), words[2]};
+    const auto placed = settled_bracket_families_.emplace(key, prefix);
+    detail::exit_scratch_edit(scratch, [&] { return scratch.store.erase(handle); });
+    settled_bracket_digest_ ^= settled_bracket_hash(key, prefix);
+    return placed.first;
+}
+
+BracketRoster& PineExecutionAdapter::bracket_family(std::uint64_t key) {
+    const auto archived = find_settled_bracket(key);
     if (archived != settled_bracket_families_.end()) {
         // Publish before removing the immutable record, so a failed allocation
         // leaves the old family and its digest intact.
@@ -12213,7 +12258,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             // The settled prefix retains chronology, although it no longer
             // retains per-origin consumed facts. This opening must postdate
             // a member of this family; an absent/cancelled family proves none.
-            const auto archived = settled_bracket_families_.find(family_key);
+            const auto archived = find_settled_bracket(family_key);
             if (archived != settled_bracket_families_.end())
                 return follows(archived->second.run, archived->second.last);
             const auto family = bracket_families_.find(family_key);
@@ -13727,7 +13772,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
             // The consumed-leg lookup decides the skip only: a bracket
             // reissued on every bar keeps its live leg and never reaches it.
             const auto consumed_origin_leg = [&] {
-                if (const auto archived = settled_bracket_families_.find(family_key);
+                if (const auto archived = find_settled_bracket(family_key);
                     archived != settled_bracket_families_.end()) {
                     PINEFORGE_LOOKUP_INDEX_WORK("archived_family_probe", this, run_counter_, 1);
                     PINEFORGE_LOOKUP_INDEX_WORK("archived_family_index_eligible", this, run_counter_,
@@ -15768,7 +15813,7 @@ void PineExecutionAdapter::exit_cancel_bracket(const SourceId& exit_id,
         found->second.cancel_members();
         if (found->second.empty()) bracket_families_.erase(found);
         found_family = true;
-    } else if (const auto archived = settled_bracket_families_.find(key);
+    } else if (const auto archived = find_settled_bracket(key);
                archived != settled_bracket_families_.end()) {
         settled = archived->second.count;
         settled_run = archived->second.run;
@@ -16025,6 +16070,12 @@ void PineExecutionAdapter::cancel_all_except(std::uint64_t keep_incarnation) {
     }
     settled_bracket_families_.clear();
     settled_bracket_digest_ = 0;
+    if (exit_scratch_ && exit_scratch_->store.record_count()) {
+        auto& context = *exit_scratch_;
+        detail::exit_scratch_erase_scope_noexcept(context.store, kSettledScope, 0, 0,
+                                                 context.teardown_failure);
+        detail::exit_scratch_check_teardown(context);
+    }
     pending_write(pending_bracket_legs_).clear();
     pending_write(pending_entries_).clear();
     delayed_market_orders_.clear();

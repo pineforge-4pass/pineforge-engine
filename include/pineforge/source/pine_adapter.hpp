@@ -2985,6 +2985,7 @@ private:
     // mutable roster. Run identity has the same normalization as v4 handles.
     std::unordered_map<std::uint64_t, BracketRoster::Settled> settled_bracket_families_;
     std::uint64_t settled_bracket_digest_ = 0;
+    auto find_settled_bracket(std::uint64_t key);
     BracketRoster& bracket_family(std::uint64_t key);
     void archive_settled_bracket_families();
     void clear_bracket_families() noexcept;
