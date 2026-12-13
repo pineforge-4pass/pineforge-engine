@@ -211,17 +211,11 @@ NativeRunSpec kernel_spec(const std::vector<Bar>& bars, const Site& site, const 
     series.gaps = site.gaps;
     spec.subscriptions.push_back(series);
     if (shape.magnifier) {
-        // The adapter's own projection of the magnifier (PineExecutionAdapter::project).
-        if (std::string(shape.input_tf) == shape.script_tf) {
-            IntrabarPath::synthesized path;
-            spec.intrabar.value = path;
-        } else {
-            IntrabarPath::lower_tf path;
-            path.bars = bars;
-            path.tf = shape.input_tf;
-            path.sample_eligibility = IntrabarPath::SampleEligibility::ContinuousSegments;
-            spec.intrabar.value = path;
-        }
+        IntrabarPath::lower_tf path;
+        path.bars = bars;
+        path.tf = shape.input_tf;
+        spec.intrabar.value = std::move(path);
+        spec.exact_waypoint_execution = true;
     }
     return spec;
 }

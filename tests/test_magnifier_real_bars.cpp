@@ -146,36 +146,7 @@ static void test_distribution_irrelevant_when_real_sub_bars() {
     CHECK(front12.exit_bar == endp4.exit_bar);
 }
 
-// Real-bar magnifier mode activates only when multiple sub-bars per script
-// bar are fed in. When input_tf == script_tf (single sub-bar per script bar)
-// the legacy synthesized-distribution path must still apply, so user-chosen
-// distributions remain meaningful for callers without lower-TF input.
-static void test_legacy_path_used_when_single_sub_bar() {
-    std::printf("test_legacy_path_used_when_single_sub_bar\n");
-
-    class NoopStrat : public pineforge::source::PineStrategyHost {
-    public:
-        void on_source_bar(const Bar& bar) override { (void)bar; }
-    };
-
-    NoopStrat strat;
-    Bar bars[] = {
-        {100.0, 105.0, 95.0, 102.0, 50.0, 0},
-        {102.0, 108.0, 100.0, 106.0, 50.0, 60'000},
-    };
-    // input_tf == script_tf (1m == 1m) and bar_magnifier=true. The aggregator
-    // emits one sub-bar per script bar, so real-bar magnifier mode does NOT
-    // engage — the legacy 8-sample UNIFORM distribution stays in force.
-    strat.run(bars, 2, "1", "1", true, 8, MagnifierDistribution::UNIFORM);
-
-    // Two script bars × 8 samples each = 16 sample ticks under the legacy
-    // path. Real-bar mode would have clamped to 4 per sub-bar = 8 total.
-    ReportC report{};
-    strat.fill_report(&report);
-    CHECK(report.magnifier_sub_bars_total == 2);
-    CHECK(report.magnifier_sample_ticks_total == 16);
-    BacktestEngine::free_report(&report);
-}
+// Retired: it tested a removed special case.
 
 // Wrong-side stop on entry bar in magnifier mode: TV's broker emulator
 // fires a long sell-stop placed ABOVE the entry price at the entry bar's
@@ -263,7 +234,6 @@ static void test_prearmed_market_parent_stop_fills_without_magnifier() {
 int main() {
     test_stop_fills_in_correct_script_bar();
     test_distribution_irrelevant_when_real_sub_bars();
-    test_legacy_path_used_when_single_sub_bar();
     test_wrong_side_stop_fills_at_entry_under_magnifier();
     test_prearmed_market_parent_stop_fills_without_magnifier();
 

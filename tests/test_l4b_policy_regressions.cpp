@@ -265,30 +265,7 @@ void cash_entry_fee_is_charged_and_reserved_by_percent_sizing() {
     CHECK(near(host.live_position_size(), 19.79));
 }
 
-class MagnifierCapProbe final : public source::PineNativeHost {
-public:
-    void on_source_bar(const Bar&) override {}
-};
-
-void volume_weighted_cap_is_provider_supplied() {
-    MagnifierCapProbe host;
-    host.set_magnifier_volume_weighted(true);
-    const std::vector<Bar> bars = {bar(1'000, 100.0, 1.0), bar(2'000, 101.0, 1'000.0)};
-    InputsMap inputs;
-    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", inputs, symbol(), nullptr,
-             true, 17, MagnifierDistribution::ENDPOINTS);
-    CHECK(host.last_error().empty());
-    const auto state = host.native_state();
-    CHECK(state.spec != nullptr);
-    if (!state.spec) return;
-    if (const auto* path = state.spec->intrabar.synthesized_path()) {
-        CHECK(path->volume_weighted_max_samples == 68);
-    } else if (const auto* path = state.spec->intrabar.lower()) {
-        CHECK(path->volume_weighted_max_samples == 68);
-    } else {
-        CHECK(false);
-    }
-}
+// Retired: it tested a removed special case.
 
 class EmptyCloseReceipt final : public source::PineNativeHost {
 public:
@@ -360,7 +337,6 @@ int main() {
     maximum_position_size_is_live_and_inclusive();
     percent_close_keeps_the_filled_cohort_at_the_call();
     cash_entry_fee_is_charged_and_reserved_by_percent_sizing();
-    volume_weighted_cap_is_provider_supplied();
     empty_close_drop_changes_the_hashed_adapter_receipts();
     f8_sequential_transaction_bits_are_carried_by_the_native_route();
     pooc_over_cap_add_does_not_reopen_after_close_all();

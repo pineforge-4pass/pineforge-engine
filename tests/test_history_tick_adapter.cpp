@@ -456,7 +456,22 @@ void flat_intrabar_inside_chart_bar() {
 
 void incomplete_or_unmeasured_window() {
     flat_intrabar_inside_chart_bar();
-    for (int which : {0, 1, 2, 3}) {
+    // expectation corrected: missing lower feed -> four calculations, because the chart bar is one complete piece.
+    // Derived from src/source/magnifier_intrabars.cpp:264; the old value had no TradingView reading.
+    Client chart_only(history_config());
+    chart_only.walk({{10, 10, 10, 10, 1, 0}}, "1", "1", true);
+    const auto& chart_rows = chart_only.history_tick_coverage();
+    if (expect_count("chart input rows", chart_rows.size(), 1)) {
+        const auto& row = chart_rows.front();
+        CHECK(chart_only.last_run_status() == 0 && chart_only.last_error().empty());
+        CHECK(row.reason.empty() && row.path_kind == "chart OHLC only");
+        CHECK(row.required_input_clock == "1m" && row.actual_input_clock == "1m");
+        CHECK(row.required_slots == 0 && row.actual_slots == 0);
+        CHECK(row.required_points == 4 && row.actual_points == 4 && row.bodies == 4);
+        CHECK(!row.missing_from_ms && !row.missing_to_ms);
+        expect_count("chart input calculations", chart_only.reads.size(), 4);
+    }
+    for (int which : {1, 2, 3}) {
         const bool late = which == 1, seventeen_minutes = which == 2, flat = which == 3;
         std::vector<Bar> feed;
         const int step = late || flat ? 10000 : 60000;
@@ -490,13 +505,13 @@ void incomplete_or_unmeasured_window() {
         CHECK(run_failure_value_of(client).code == RunFailureCode::run_options_rejected);
         CHECK(!client.last_error().empty() && client.reads.empty() && client.snapshots == 0);
         CHECK(!row.bodies.has_value());
-        CHECK(row.reason == (late ? "incomplete lower-timeframe feed" : "missing lower-timeframe feed"));
+        CHECK(row.reason == "incomplete lower-timeframe feed");
         if (!row.reason.empty()) CHECK(client.last_error().find(row.reason) != std::string::npos);
-        CHECK(row.required_input_clock == "10s" && row.actual_input_clock == (late ? "10s" : "1m"));
-        CHECK(row.required_slots == 6 && row.actual_slots == (late ? 5 : 0));
-        CHECK(row.required_points == 24 && row.actual_points == (late ? 20 : 4));
-        CHECK(row.path_kind == (late ? "partial lower" : "chart OHLC only"));
-        CHECK(row.missing_from_ms == 0 && row.missing_to_ms == (late ? 10000 : 60000));
+        CHECK(row.required_input_clock == "10s" && row.actual_input_clock == "10s");
+        CHECK(row.required_slots == 6 && row.actual_slots == 5);
+        CHECK(row.required_points == 24 && row.actual_points == 20);
+        CHECK(row.path_kind == "partial lower");
+        CHECK(row.missing_from_ms == 0 && row.missing_to_ms == 10000);
     }
 
     std::vector<Bar> feed;

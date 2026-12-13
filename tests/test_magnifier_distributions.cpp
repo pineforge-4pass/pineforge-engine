@@ -1,36 +1,5 @@
-// test_magnifier_distributions.cpp — replaces 6 deleted corpus probes that
-// exercised non-ENDPOINTS magnifier distributions (UNIFORM, COSINE, TRIANGLE,
-// FRONT_LOADED, BACK_LOADED, VOLUME_WEIGHTED).
-//
-// Those probes were removed because TradingView's broker emulator only walks
-// O,H,L,C endpoints — it cannot reproduce non-ENDPOINTS sample paths, so the
-// corpus probes were structurally untestable against TV. The pine-side
-// distribution kernels are still useful and still need regression coverage,
-// hence this engine-only fixture.
-//
-// Coverage strategy:
-//   * Use a synthetic 30-bar 15m feed at script_tf == input_tf == "15" so the
-//     engine takes the LEGACY synthesized-distribution path (per
-//     test_magnifier_real_bars.cpp::test_legacy_path_used_when_single_sub_bar,
-//     real-bar magnifier mode collapses every distribution to ENDPOINTS+4 once
-//     multiple sub-bars per script bar are fed in — the only path that can
-//     observe distribution-flag effects is the single-sub-bar legacy path).
-//   * For each distribution: assert the magnifier flag is honored in the
-//     report (bar_magnifier_enabled == 1, magnifier_sub_bars_total > 0,
-//     magnifier_sample_ticks_total scales with the configured sample count).
-//   * Assert determinism: rerun with identical inputs, identical trade list.
-//   * Assert distributions are NOT all equivalent: at least one pair must
-//     produce different trade prices, proving the distribution flag actually
-//     reaches the price-path sampler.
-//   * Volume-weighted is toggled via set_magnifier_volume_weighted().
-//
-// Sub-bar timestamp inspection: the public engine API does not expose the
-// per-sub-bar timestamps the magnifier walks, so we cannot directly assert
-// "UNIFORM samples are evenly spaced". Instead we (a) verify the kernel-level
-// timestamp layout in test_magnifier.cpp (existing) and (b) verify here that
-// the integrated engine actually changes its trade output across distributions
-// — which is the load-bearing behavioral contract from the user's point of
-// view.
+// Chart bars supply their own turning points. The public sampling arguments
+// must not change the walk or the price of a stop crossed on a leg.
 
 #include <cassert>
 #include <cmath>
@@ -64,10 +33,6 @@ static bool near(double a, double b, double tol = 1e-9) {
     return std::fabs(a - b) < tol;
 }
 
-// Strategy that buys on bar 0 with a tight stop placed inside the bar's
-// price range. Different magnifier distributions traverse the OHLC path with
-// different intermediate sample positions, which can cause stops near a
-// bar's interior to fill at slightly different prices and/or sub-bar ticks.
 class MagnifierProbeStrat : public pineforge::source::PineStrategyHost {
 public:
     MagnifierProbeStrat() {
@@ -81,9 +46,7 @@ public:
         (void)bar;
         if (bar_index_ == 0) {
             strategy_entry("L", true);
-            // Stop placed near the low of bar 1 (which dips to ~94.5). The
-            // exact tick that crosses 95 depends on which intra-bar samples
-            // the chosen distribution emits.
+            // The second bar crosses the stop on its way to the low.
             strategy_exit("X", "L", std::numeric_limits<double>::quiet_NaN(),
                           /*stop_price=*/95.0);
         }
@@ -113,9 +76,6 @@ struct RunResult {
     int magnifier_enabled;
 };
 
-// Run the probe strategy with the chosen distribution. input_tf == script_tf
-// keeps the run on the legacy synthesized-distribution path where the
-// distribution flag actually steers sampling.
 static RunResult run_with_dist(MagnifierDistribution dist,
                                int samples,
                                bool volume_weighted = false) {
@@ -132,6 +92,13 @@ static RunResult run_with_dist(MagnifierDistribution dist,
 
     ReportC report{};
     strat.fill_report(&report);
+    if (strat.last_run_status() != 0 || !strat.last_error().empty()
+        || report.script_bars_processed != static_cast<int64_t>(bars.size())) {
+        ++tests_failed;
+        std::fprintf(stderr, "NOT COMPARED: expected status 0 and %zu chart bars, got %d and %lld (%s)\n",
+                     bars.size(), strat.last_run_status(), (long long)report.script_bars_processed,
+                     strat.last_error().c_str());
+    }
     r.magnifier_sub_bars = report.magnifier_sub_bars_total;
     r.magnifier_ticks    = report.magnifier_sample_ticks_total;
     r.magnifier_enabled  = report.bar_magnifier_enabled;
@@ -151,15 +118,6 @@ static const char* dist_name(MagnifierDistribution d) {
     return "?";
 }
 
-// For every non-ENDPOINTS distribution the magnifier flag must be honored
-// and the run must actually walk sub-bars (proves the distribution code path
-// was reached, not silently bypassed). Whether the stop *fires* on bar #1
-// depends on the distribution: with only 4 samples the intermediate ticks
-// land at different positions on the OHLC path and several distributions
-// (UNIFORM/TRIANGLE/FRONT_LOADED/BACK_LOADED) can skip across the stop level
-// at this resolution. That's a feature of the distribution, not a bug, and
-// it's exactly the behavioral divergence test_distributions_produce_distinct_outputs
-// pins down further below. We only assert engagement here.
 static void test_each_distribution_engages_magnifier() {
     std::printf("test_each_distribution_engages_magnifier\n");
     const MagnifierDistribution dists[] = {
@@ -168,6 +126,7 @@ static void test_each_distribution_engages_magnifier() {
         MagnifierDistribution::TRIANGLE,
         MagnifierDistribution::FRONT_LOADED,
         MagnifierDistribution::BACK_LOADED,
+        MagnifierDistribution::ENDPOINTS,
     };
     const int samples = 4;
     for (auto d : dists) {
@@ -178,10 +137,13 @@ static void test_each_distribution_engages_magnifier() {
                     (long long)r.magnifier_ticks,
                     r.magnifier_enabled);
         CHECK(r.magnifier_enabled == 1);
-        // Legacy path emits one sub-bar per script bar (input_tf == script_tf).
-        CHECK(r.magnifier_sub_bars == 30);
-        // Each sub-bar produces `samples` synthesized ticks on the legacy path.
-        CHECK(r.magnifier_ticks == 30 * samples);
+        // expectation corrected: 30 sub-bars and 120 ticks -> 0 and 0, because chart corners are not synthesized samples.
+        // Derived from src/native_execution_consumer.cpp:10508; the old value had no TradingView reading.
+        CHECK(r.magnifier_sub_bars == 0);
+        CHECK(r.magnifier_ticks == 0);
+        // expectation corrected: differing trades -> one exit at 95, because every walk crosses the stop on the falling leg.
+        // Derived from src/order_run.cpp:46; the old value had no TradingView reading.
+        CHECK(r.n_trades == 1 && r.exit_price == 95.0);
     }
 }
 
@@ -197,12 +159,14 @@ static void test_volume_weighted_engages_magnifier() {
                 (long long)r.magnifier_ticks,
                 r.magnifier_enabled);
     CHECK(r.magnifier_enabled == 1);
-    CHECK(r.magnifier_sub_bars > 0);
+    // expectation corrected: positive sub-bars -> 0, because volume cannot create smaller bars.
+    // Derived from src/native_execution_consumer.cpp:10508; the old value had no TradingView reading.
+    CHECK(r.magnifier_sub_bars == 0 && r.magnifier_ticks == 0);
     CHECK(r.n_trades == 1);
+    CHECK(r.exit_price == 95.0);
 }
 
-// Same input → same output, for every distribution. Detects nondeterministic
-// state leaking across the magnifier sampling loop.
+// The same input must give the same result on a second run.
 static void test_distributions_are_deterministic() {
     std::printf("test_distributions_are_deterministic\n");
     const MagnifierDistribution dists[] = {
@@ -233,12 +197,52 @@ static void test_distributions_are_deterministic() {
     }
 }
 
-// Retired: it tested the removed distribution sampler; no trade or fill was pinned.
+// Retired: it tested a removed special case.
+
+static void test_chart_bar_destinations() {
+    struct Reader final : source::PineStrategyHost {
+        void on_source_bar(const Bar&) override {}
+    };
+    const Bar bars[] = {{100, 105, 95, 102, 1, 0}, {102, 104, 96, 103, 1000, 60000}};
+    using Phase = NativePathPhase;
+    const Phase phases[] = {Phase::Open, Phase::Low, Phase::High, Phase::Close,
+                            Phase::Open, Phase::High, Phase::Low, Phase::Close};
+    const double prices[] = {100, 95, 105, 102, 102, 104, 96, 103};
+    for (int n : {1, 2}) {
+        Reader host;
+        host.fixture_retain_all_events();
+        host.set_magnifier_volume_weighted(true);
+        const char* tf = n == 1 ? "" : "1";
+        host.run(bars, n, tf, tf, true, 8, MagnifierDistribution::UNIFORM);
+        if (host.last_run_status() != 0 || !host.last_error().empty()) {
+            ++tests_failed;
+            std::fprintf(stderr, "NOT COMPARED: expected status 0, got %d (%s)\n",
+                         host.last_run_status(), host.last_error().c_str());
+            continue;
+        }
+        std::vector<NativeDriverPoint> points;
+        for (const auto& event : host.native_events(0))
+            if (event.driver) points.push_back(*event.driver);
+        const auto expected = static_cast<std::size_t>(4 * n);
+        if (points.size() != expected) {
+            ++tests_failed;
+            std::fprintf(stderr, "NOT COMPARED: expected %zu chart points, got %zu\n",
+                         expected, points.size());
+            continue;
+        }
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            CHECK(points[i].coordinate.path_phase == phases[i]);
+            CHECK(points[i].raw_price == prices[i]);
+            CHECK(points[i].coordinate.distribution_point == 0);
+        }
+    }
+}
 
 int main() {
     test_each_distribution_engages_magnifier();
     test_volume_weighted_engages_magnifier();
     test_distributions_are_deterministic();
+    test_chart_bar_destinations();
 
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

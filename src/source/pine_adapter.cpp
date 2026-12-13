@@ -294,15 +294,6 @@ double nearest_tick(double value, double tick) noexcept {
     return order_action::nearest_tick(value, tick, 0.0).mark;
 }
 
-int legacy_volume_weighted_max_samples(int samples) noexcept {
-    constexpr int kMaxSamples = 1 << 20;
-    const int nonnegative = std::max(samples, 0);
-    const int scaled = nonnegative > kMaxSamples / 4
-        ? kMaxSamples : nonnegative * 4;
-    return std::max(scaled, 8);
-}
-
-
 double floor_quantity_grid(double units, const std::optional<double>& grid) noexcept {
     if (!std::isfinite(units) || units <= 0.0) return 0.0;
     if (!grid || !std::isfinite(*grid) || *grid <= 0.0) return units;
@@ -1260,15 +1251,8 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
     // source ids never cross this generic identity boundary.
     spec.identity = {session + "@" + timezone, ++run_counter_};
 
-    // A11: sub-two-bar public starts retain the explicit undetected state and
-    // intentionally leave both string fields empty.
-    // A historical one-bar run has no detectable timeframe, but a stream
-    // begin carries an explicit provider timeframe even when its warmup has
-    // only one bar.  Preserve that public stream contract rather than
-    // erasing the caller's labels into the undetected batch shape.
-    // The simple begin has no timeframe argument to preserve when fewer than
-    // two bars cannot establish one. A TF-aware public begin is explicit even
-    // for one historical bar, and follows the legacy run_tf_impl path.
+    // Preserve explicit labels even on a single bar. An unlabelled batch
+    // needs two stamps to infer an interval.
     spec.timeframe_undetected = args.n < 2 && !args.is_stream
         && args.input_tf.empty() && args.script_tf.empty();
     if (!spec.timeframe_undetected) {
@@ -1351,6 +1335,43 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
     spec.path_order = path_order;
     // The link runs both the fill calculations and the orders at the close.
     spec.close_execution = NativeCloseExecution::NextEligiblePoint;
+    if (host_ != nullptr)
+        NativeExecutionConsumer::bound(*host_).stage_lower_path_source(nullptr);
+    if (args.bar_magnifier) {
+        // A lower path requires a clock. With no pair of stamps to
+        // measure, use the detector's short-input default for both labels.
+        if (spec.timeframe_undetected) {
+            spec.input_tf = spec.script_tf = detect_timeframe(nullptr, args.n);
+            spec.timeframe_undetected = false;
+        }
+        // The source returns the input itself when it cannot build finer
+        // bars. With no lower interval the chart bar supplies the one piece.
+        IntrabarPath::lower_tf path;
+        if (host_ != nullptr) {
+            NativeExecutionConsumer::bound(*host_).stage_lower_path_source(
+                make_magnifier_path_source(args.bars, args.n, spec.input_tf,
+                                           spec.script_tf, spec.session, spec.timezone));
+        } else if (args.bars && args.n > 0) {
+            path.bars = tradingview_magnifier_bars(
+                args.bars, args.n, spec.input_tf, spec.script_tf, spec.session,
+                spec.timezone);
+        }
+        path.tf = spec.input_tf;
+        // Keep the public arguments for validation. The continuous path
+        // crosses working prices between the bar's literal corners.
+        path.samples = args.magnifier_samples;
+        path.distribution = args.magnifier_distribution;
+        spec.intrabar.value = std::move(path);
+        spec.exact_waypoint_execution = true;
+    } else if (!config.calc_on_every_history_tick && !spec.timeframe_undetected
+               && (args.magnifier_samples != 4
+                   || args.magnifier_distribution != MagnifierDistribution::ENDPOINTS)) {
+        // The timeframe entry point requires a path for nondefault
+        // arguments even when inactive. An empty feed walks the chart.
+        IntrabarPath::lower_tf inert;
+        inert.tf = spec.input_tf;
+        spec.intrabar.value = std::move(inert);
+    }
     // The host subscribes to completed stretches at run begin. The
     // calculation sees the complete chart bar at the decision quote.
     if (config.calc_on_every_history_tick) {
@@ -1366,7 +1387,8 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
         if (!retained) standalone.emplace().capture_begin(args);
         auto input = (retained ? pine->scheduler_ : *standalone).retained_input();
         history_coverage_ = history_tick_window(input.data(), static_cast<int>(input.size()),
-            spec.input_tf, spec.script_tf, session, timezone, args.bar_magnifier);
+            spec.input_tf, spec.script_tf, session, timezone,
+            spec.intrabar.lower() && spec.input_tf != spec.script_tf);
         const auto refuse = [&](RunFailureCode code, const std::string& reason,
                                 const HistoryTickCoverage* at = nullptr) {
             const char* key = code == RunFailureCode::run_mode_unsupported ? "feature" : "option";
@@ -1389,11 +1411,6 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
             if (!row.reason.empty())
                 refuse(RunFailureCode::run_options_rejected, row.reason, &row);
         }
-        if (args.bar_magnifier && (args.magnifier_samples != 4
-            || args.magnifier_distribution != MagnifierDistribution::ENDPOINTS
-            || args.magnifier_volume_weighted))
-            refuse(RunFailureCode::run_options_rejected,
-                   "history magnifier requires four literal lower OHLC points");
         spec.calculation = NativeCalculationTrigger::EveryModeledPoint;
         spec.max_recalculations_per_point = 0;
         spec.exact_waypoint_execution = true;
@@ -1427,75 +1444,6 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
     spec.report_policy = NativeReportPolicy::KernelRecordedAtHostMarks;
     // The link supplies the entry limits and allowed direction to the machine.
     spec.allowed_open_directions = NativeOpenDirections::Both;
-    if (host_ != nullptr)
-        NativeExecutionConsumer::bound(*host_).stage_lower_path_source(nullptr);
-    if (args.bar_magnifier) {
-        // pine_scheduler.cpp:894-899/:1035-1041 supplied the legacy
-        // volume-weighted bound.  The native API's generic default remains
-        // 64; the source provider owns this policy projection.
-        const int volume_weighted_cap =
-            legacy_volume_weighted_max_samples(args.magnifier_samples);
-        const bool synthesized = spec.timeframe_undetected || spec.input_tf == spec.script_tf;
-        if (synthesized) {
-            IntrabarPath::synthesized path;
-            path.samples = args.magnifier_samples;
-            path.distribution = args.magnifier_distribution;
-            path.volume_weighted = args.magnifier_volume_weighted;
-            path.volume_weighted_min_samples = args.magnifier_volume_weighted_min_samples;
-            path.volume_weighted_max_samples = volume_weighted_cap;
-            spec.intrabar.value = std::move(path);
-        } else {
-            // A18: a genuinely finer supplied feed uses a lower-timeframe
-            // path. The generic validator owns duration and
-            // divisibility rejection for any non-finer malformed pairing.
-            // TradingView's magnifier walks its own intrabars at its table's
-            // timeframe, not the feed: on a 15-minute chart 2-minute bars,
-            // each owned by the chart bar holding its last minute, between
-            // the chart bar's own open and close (the TradingView intrabar import,
-            // tests/fixtures/magnifier_intrabars). The path is built from the
-            // feed and stays on its grid, so its literal is the input's.
-            IntrabarPath::lower_tf path;
-            if (host_ != nullptr) {
-                NativeExecutionConsumer::bound(*host_).stage_lower_path_source(
-                    make_magnifier_path_source(args.bars, args.n, spec.input_tf,
-                                               spec.script_tf, spec.session, spec.timezone));
-            } else if (args.bars && args.n > 0) {
-                // Standalone projection remains a value-only reference path.
-                path.bars = tradingview_magnifier_bars(
-                    args.bars, args.n, spec.input_tf, spec.script_tf, spec.session,
-                    spec.timezone);
-            }
-            path.tf = spec.input_tf;
-            path.samples = args.magnifier_samples;
-            path.distribution = args.magnifier_distribution;
-            path.volume_weighted = args.magnifier_volume_weighted;
-            path.volume_weighted_min_samples = args.magnifier_volume_weighted_min_samples;
-            path.volume_weighted_max_samples = volume_weighted_cap;
-            // Real lower-timeframe bars already carry the legacy four
-            // turning points.  Preserve the source broker's continuous
-            // segment crossing over those points: a stop reached between the
-            // open and an endpoint fills at its level, while synthesized
-            // paths below retain the sampled one-price/gap semantics.
-            path.sample_eligibility = IntrabarPath::SampleEligibility::ContinuousSegments;
-            spec.intrabar.value = std::move(path);
-        }
-    } else if (!config.calc_on_every_history_tick && !spec.timeframe_undetected
-               && (args.magnifier_samples != 4
-                   || args.magnifier_distribution != MagnifierDistribution::ENDPOINTS)) {
-        // Legacy TF-aware callers accept inactive sampler arguments. Preserve
-        // that source-surface shape without relaxing the strict native public
-        // API: an empty lower path is already defined to fall back to the
-        // caller's confirmed script-bar path at delivery.
-        IntrabarPath::lower_tf inert;
-        inert.tf = spec.input_tf;
-        inert.samples = 4;
-        inert.distribution = MagnifierDistribution::ENDPOINTS;
-        inert.volume_weighted = false;
-        inert.volume_weighted_min_samples = 2;
-        inert.volume_weighted_max_samples = 64;
-        inert.sample_eligibility = IntrabarPath::SampleEligibility::ContinuousSegments;
-        spec.intrabar.value = std::move(inert);
-    }
     // Use the kernel's default journal window.
     spec.event_retention = NativeEventRetention::Window;
     const auto validation = host_ != nullptr
