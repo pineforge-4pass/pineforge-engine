@@ -13,13 +13,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <variant>
 
 namespace pineforge::compat::pine {
 
 enum class CapAttachment { LegacySource, None };
 enum class Placement { Allow, Deny };
-enum class Dispatch { Allow, Decline };
 enum class OrderKind { Market, Entry, Other };
 enum class Side { Flat, Long, Short };
 
@@ -58,11 +56,6 @@ struct MatchedAttempt {
     int live_entries;
     int pyramiding;
 };
-struct QuotaTrigger { OrderRiskDay day; int charged_slots; };
-struct Admission {
-    Dispatch dispatch = Dispatch::Allow;
-    std::optional<QuotaTrigger> trigger;
-};
 struct CloseCause {
     uint64_t action_id;
     OrderRiskDay charged_day;
@@ -70,10 +63,7 @@ struct CloseCause {
     int trigger_bar;
     uint64_t trigger_order;
 };
-struct Prices { double fill; double open; double high; double low; };
 struct CloseNow { broker::PositionCloseRequest request; double price; };
-struct CloseNextOpen { broker::PositionCloseRequest request; };
-using CloseDecision = std::variant<std::monostate, CloseNow, CloseNextOpen>;
 
 class IntradayCap {
 public:
@@ -98,12 +88,6 @@ public:
     uint64_t next_action() const { return next_action_; }
     bool active() const {
         return attachment_ != CapAttachment::None && configuration_.limit > 0;
-    }
-    bool needs_clock() const { return active(); }
-    // Existing shortcut guards distinguish negative from exactly zero. This
-    // is a Pine facade predicate, not a generic "any risk policy" switch.
-    bool legacy_limit_is_zero() const {
-        return attachment_ == CapAttachment::None || configuration_.limit == 0;
     }
     void metadata(const std::string& key, double value) {
         // Retain declaration values in the ONE configuration owner even when
@@ -176,52 +160,6 @@ public:
         if (!active()) return Placement::Allow;
         budget_.enter_day(risk_day(clock));
         return budget_.latched() ? Placement::Deny : Placement::Allow;
-    }
-    void count_fill(const CapClock& clock) {
-        if (active()) budget_.count_fill(risk_day(clock));
-    }
-    bool reached() const {
-        return active() && !budget_.latched() && budget_.charged_slots() >= configuration_.limit;
-    }
-    // The last fill can leave the book flat, turn it or add to it. Only
-    // the book at the end of the print determines what needs closing.
-    CloseDecision finish_print(int bar, bool next_open, uint64_t order, Side side,
-                               int64_t cycle, Prices prices) {
-        if (!reached()) return {};
-        budget_.latch();
-        if (side == Side::Flat) return {};
-        const uint64_t action = next_action_++;
-        broker::PositionCloseRequest request{action, cycle, bar,
-            "Close Position (Max number of filled orders in one day)"};
-        if (next_open) {
-            due_cause_ = CloseCause{action, *budget_.day(), budget_.charged_slots(), bar, order};
-            return CloseNextOpen{std::move(request)};
-        }
-        double price = prices.fill;
-        if (side == Side::Long && prices.fill > prices.open) price = prices.high;
-        else if (side == Side::Short && prices.fill < prices.open) price = prices.low;
-        return CloseNow{std::move(request), price};
-    }
-
-    // Older hosts dispatch a single fill at a time.
-    Admission pre_dispatch(const CapClock& clock, const Calculation&,
-                           const MatchedAttempt&, uint64_t) {
-        count_fill(clock);
-        if (reached())
-            return {Dispatch::Allow, QuotaTrigger{*budget_.day(), budget_.charged_slots()}};
-        return {};
-    }
-    CloseDecision post_dispatch(const Admission& admission, const Calculation& c,
-                                const MatchedAttempt& attempt, Side side,
-                                int64_t cycle, Prices prices) {
-        if (!admission.trigger) return {};
-        return finish_print(c.bar, configuration_.defer_pooc_close && c.process_on_close,
-                            attempt.incarnation, side, cycle, prices);
-    }
-    void after_immediate_close_attempt() { budget_.latch(); }
-    void ordinary_open(int bar) {
-        budget_.expire_transfer();
-        if (due_cause_ && bar > due_cause_->trigger_bar) due_cause_.reset();
     }
     void reset_run() {
         budget_ = {};

@@ -443,40 +443,21 @@ public:
     void on_native_tick(const Bar&, const NativeTickContext&) final;
     void on_native_bar_open(const Bar&, const NativeDecisionContext&) final;
     void on_native_bar(const Bar&, const NativeDecisionContext&) final;
-    // A magnified run's intrabar is done: its open-point fills are spent
-    // (PineScheduler::sub_bar_complete).
-    void on_native_sub_bar(const Bar&, const NativeDecisionContext&) final;
-    // R6: every calculation of the run arrives here. BarClose forwards to
-    // on_native_bar exactly as the kernel's default does; OrderFill is
-    // calc_on_order_fills, which the consumer now schedules (spec
-    // NativeCalculationTrigger::BarCloseAndFills) and the source layer only
-    // executes — language-state rollback, publication, first-open chain.
+    // The driver supplies chart bars and history ticks. The link runs
+    // the script's fill calculations while playing a chart bar.
     void on_native_recalculate(const Bar&, const NativeDecisionContext&,
                                NativeCalculationReason,
                                const native_order::ExecutionAppliedEvent*) final;
     void on_native_applied(const native_order::ExecutionAppliedEvent&,
                            const NativeDecisionContext&) final;
-    void on_native_print_end(const NativeDecisionContext&) final;
     // The order machine's account keeps every open trade's run-up and
     // drawdown. The kernel doesn't sample them a second time.
-    bool owns_lot_excursions() const noexcept override { return order_machine_decides; }
+    bool owns_lot_excursions() const noexcept override { return true; }
     ClosedLotExcursion closed_lot_excursion(const ClosedLotExcursionFacts&) const override;
     // Lane XSYM-D: a bar of another symbol's feed, handed to a foreign site's
     // series; the site's payload runs on it in the requested context. A
     // same-symbol series the kernel steps needs nothing here.
     void on_native_timeframe_bar(const Bar&, const NativeTimeframeBarContext&) final;
-    native_order::ExecutionTerms resolve_execution_terms(
-        const NativeExecutionTermsFacts&) const final;
-    NativePrecommitVerdict validate_execution_precommit(
-        const NativePrecommitView&) const final;
-    // The adapter supplies the remaining schedule and requirement policies.
-    bool margin_check_allowed(const NativeMarginCheckPoint&) const final;
-    std::optional<NativeMarginDecision> resolve_margin_requirement(
-        const NativeMarginRequirementView&) const final;
-    // The anchored-leg integration: the kernel arms a relative strategy.exit leg at its
-    // parent's fill; TradingView's projection of that level is the adapter's.
-    std::optional<double> resolve_anchored_level(
-        const NativeAnchoredLevelView&) const final;
     // The R5 R2 sizing classification of the adapter, for tests and for hosts
     // that need to know whether the core or the source owns a default
     // quantity at this point.
@@ -485,7 +466,7 @@ public:
     virtual void on_source_bar(const Bar&) = 0;
     void configure_pine_strategy(const PineStrategyConfig&);
     // Run-owner provisioned, exclusive scratch; use trade_scratch_order().
-    // Borrowed through the run, empty outside a recut or same-bar sort.
+    // Borrowed through the run, empty outside a same-bar sort.
     void set_trade_scratch(detail::CommandScratchStore&);
     static detail::ScratchKeyOrder trade_scratch_order() noexcept;
     void set_strategy_override(const StrategyOverrides&);
@@ -703,18 +684,8 @@ public:
     };
 
 public:
-    // Toggle TradingView's forced-liquidation (margin call) emulation.
-    // Defaults ON to match TV; set false for the hold-the-position behaviour.
-    // TV runs the broker margin-call emulator by default.  It is a no-op for
-    // the validation corpus (long-only positions at the default 100% margin
-    // can never be liquidated — the formula denominator ``margin/100 -
-    // direction`` is 0 — and no corpus short is sized at full equity).
-    //
-    // The kernel/source boundary extraction (2.ii k): this used to be BacktestEngine state.  The kernel
-    // toggle is the presence of `spec.margin` since L4/L4b, so the TV emulator
-    // switch belongs to the adapter that implements that emulator.  The value
-    // reaches `PineExecutionAdapter::source_margin_call_enabled_` at the
-    // native begin boundary, exactly as before.
+    // The adapter records this setting at run begin. The order machine
+    // reads the strategy's margin rates directly.
     void set_margin_call_enabled(bool enabled) {
         guard_native_mutation("set_margin_call_enabled");
         margin_call_enabled_ = enabled;
@@ -748,24 +719,9 @@ public:
     }
     bool realtime_tail() const { return realtime_tail_; }
 
-    // Live probe tail suppression (spec §3.2, ABI v4): when `on`, the LAST
-    // script bar skips its ordinary calculation. The kernel still matches
-    // resting orders. PineScheduler::bar publishes the bar's history;
-    // scheduler_publish_suppressed_tail advances bar_index, settles matched
-    // receipts and marks the report point. This step writes no range-end row.
-    // At the chart timeframe the run can still write one unless realtime_tail
-    // is on; aggregation skips it. After the scheduler, on_native_bar calls
-    // adapter_.on_bar_close, so the risk update and TradingView margin-call
-    // checkpoint see the forming bar. A margin call due there is booked on
-    // that bar. This is persistent configuration, like
-    // set_realtime_tail, and independent of it — do not couple the two
-    // flags. Honoured on every batch path (single-TF, timeframe-aware,
-    // magnifier; under aggregation, the last completed script bar). Under
-    // calc_on_order_fills an eligible fill on the bar still triggers the fill
-    // recalculation, which runs the script there; COOF and the magnifier
-    // stay gated in live v1. A stream begin refuses the flag
-    // (prepare_native_begin); see pineforge.h. Default off (@p on == 0):
-    // every historical run stays byte-identical to before this flag existed.
+    // Skip the last bar's close calculation. The link still plays the bar
+    // and the scheduler publishes its history, fill calculations and report
+    // point. This setting is independent of set_realtime_tail.
     bool set_probe_suppress_tail_logic(bool on) override {
         guard_native_mutation("set_probe_suppress_tail_logic");
         probe_suppress_tail_logic_ = on;
@@ -773,11 +729,8 @@ public:
     }
     bool probe_suppress_tail_logic() const { return probe_suppress_tail_logic_; }
 
-    // Keep every event of the following runs readable after they end
-    // (NativeEventRetention::Full as a readback, the bounded event journal). The adapter
-    // declares Window and acknowledges what it reads, so a fixture that reads
-    // a whole run's native_events() asks for this before the run. The spec,
-    // its digest and every decision stay the adapter's.
+    // A fixture that reads the whole native event journal asks for full
+    // retention before the run.
     void fixture_retain_all_events();
     const std::vector<HistoryTickCoverage>& history_tick_coverage() const noexcept {
         return adapter_.history_tick_coverage();
@@ -947,16 +900,6 @@ protected:
     bool closed_trade_exit_id_equals(int idx, std::string_view rhs) const;
     double open_entry_fees_paid() const;
     double signed_position_size() const;
-    void freeze_script_position_view();
-    void clear_script_position_view();
-    // After a fill at the call flattened the book under a frozen position
-    // view (the current-close exit), the generated
-    // strategy.position_avg_price read -- position_entry_price_ behind a
-    // non-zero signed_position_size() -- keeps the pre-fill `average` until
-    // the pass ends; release_script_average_price() then restores the flat
-    // book's 0. Transient: never held across a pass boundary.
-    void hold_script_average_price(double average);
-    void release_script_average_price() noexcept;
     const Series<double>& source_series(const std::string&) const;
     const Series<double>& source_input_series(const std::string& key,
                                               const Series<double>& fallback) const;
@@ -1325,20 +1268,10 @@ private:
     // the next begin puts the caller's series back (pine_strategy_host.cpp).
     void stage_chart_bar_fx_series();
     void restore_caller_fx_series() noexcept;
-    // Each bar's excursion of an open lot converts at that bar's factor: when
-    // a bar opens at another factor, the open lots' carried extremes are
-    // re-expressed in its units, after each lot's never re-expressed copy is
-    // taken (pine_strategy_host.cpp).
-    void carry_lot_excursions_to_bar_factor(const NativeDecisionContext& context);
     bool historical_tail_enabled() const noexcept { return realtime_tail_ || probe_suppress_tail_logic_; }
     static PineStrategyConfig apply_overrides(PineStrategyConfig,
                                               const StrategyOverrides&);
-    std::uint64_t adapter_broker_fill_event_sequence() const noexcept {
-        return broker_fill_event_seq_;
-    }
     void count_broker_fill();
-    void apply_adapter_execution(const native_order::ExecutionAppliedEvent&,
-                                 const NativeDecisionContext&);
     native_order::Group execution_group(const std::string& name, int type, bool exit) const {
         return adapter_.group_for(name, type, 0, exit);
     }
@@ -1508,13 +1441,8 @@ private:
     // chart's day by the pre- and post-market bars an extended chart holds.
     void scheduler_update_session_state();
     void update_extended_session_day(const NativeDecisionContext& facts);
-    void adapter_label_bracket_trades(
-        const native_order::ExecutionAppliedEvent&, bool from_bracket);
-    bool adapter_has_open_entry_id(const std::string&) const;
     void scheduler_seal_closed_rows(std::int64_t script_bar_ts, std::int64_t position_open);
-    void scheduler_publish_source_bar(const Bar&, bool first_tick,
-                                      bool advance_source_index = true);
-    void scheduler_publish_suppressed_tail(const Bar&);
+    void scheduler_publish_source_bar(const Bar&, bool advance_source_index);
     // The selected window's pre-roll capture hooks (src/source/pine_intent_state.hpp):
     // nonvirtual, and no member of this class; the state is the consumer's host
     // state. Begin resets the buffer to the evaluation labelled `label_ms` and
@@ -1528,10 +1456,7 @@ private:
     // Pre-roll capture comes before the time gate. Replay checks the saved
     // arguments and shares only the final dispatch with live commands.
     struct ReplayIntent;
-    auto& orders() noexcept {
-        if constexpr (order_machine_decides) return link_;
-        else return adapter_;
-    }
+    auto& orders() noexcept { return link_; }
     void send_entry(const std::string& id, bool is_long, double limit_price, double stop_price,
                     double qty, const std::string& comment, const std::string& oca_name,
                     int oca_type, int qty_type);
@@ -1554,12 +1479,6 @@ private:
     // for a label before the window. A broken precondition or a native failure
     // throws engine_invariant: the replay is never skipped quietly.
     void selected_replay_at_open(const Bar&, const NativeDecisionContext&);
-    // The drains that close a source evaluation once its body has run: pending
-    // closes, pending entries, bracket legs, relative exits and the same-point
-    // entry order. The one list scheduler_publish_source_bar and the replay share.
-    void finish_adapter_evaluation();
-    void project_short_seed_report_rows(const native_order::ExecutionAppliedEvent&);
-    void order_global_exit_children(const native_order::ExecutionAppliedEvent&);
     detail::CommandScratchStore* trade_scratch_ = nullptr;
     detail::CommandScratchStore& trade_scratch();
     std::optional<std::size_t> sort_same_bar_exit_trades(
@@ -1567,11 +1486,6 @@ private:
     bool scheduler_coof_enabled() const noexcept {
         return config_.calc_on_order_fills && !config_.calc_on_every_history_tick;
     }
-    // The range-end row an applied execution may complete. It stays ordered
-    // after the fill's calc_on_order_fills recalculation, which can advance
-    // the source bar counter, so it runs in whichever of the two callbacks is
-    // last for that event.
-    void record_applied_range_end();
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     void clear_aux_security_chart_ranges();
     void prepare_aux_security_chart_ranges(const Bar*, int, const std::string&);
@@ -1860,16 +1774,6 @@ protected:
     // Read-only test projection cache; no future execution can observe it.
     mutable std::vector<FixtureIntentRow> source_pending_view_cache_;
 
-    // Held units the applied request's precommit saw (the owner's pre-fill
-    // position_qty_); cleared after the applied notification.
-    mutable double precommit_held_units_ =
-        std::numeric_limits<double>::quiet_NaN();
-
-    // hold_script_average_price() wrote position_entry_price_ on the flat
-    // book this pass; release_script_average_price() clears it.
-    bool script_average_held_ = false;
-    void finish_applied_admission(const native_order::ExecutionAppliedEvent&,
-                                  const NativeDecisionContext&);
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     void release_aux_security_chart_ranges();
 #endif

@@ -459,8 +459,6 @@ public:
     }
 
     void play() {
-        if (!source::order_machine_decides)
-            throw NotPlayed("expected order machine enabled, got disabled");
         pineforge::SymInfo symbol;
         symbol.type = "metal";
         symbol.mintick = program_.price_tick;

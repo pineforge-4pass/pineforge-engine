@@ -30,9 +30,8 @@ void PineStrategyHost::strategy_entry(const std::string& id, bool is_long,
                                       const std::string& comment,
                                       const std::string& oca_name, int oca_type,
                                       int qty_type) {
-    // A selected window's pre-roll call is kept for the replay, ahead of the
-    // trading-window gate and the adapter (pine_intent_state.hpp); every door
-    // opens this way, the unguarded ones included.
+    // Save pre-roll calls for replay before the trading-window gate and
+    // before sending them to the link. Unguarded calls are saved too.
     if (detail::capture_pre_roll_command(*this, current_bar_.timestamp, config_, [&] {
             return detail::IntentEntry{id, is_long, limit_price, stop_price, qty, comment,
                                        oca_name, oca_type, qty_type};
@@ -50,12 +49,7 @@ void PineStrategyHost::strategy_entry(const std::string& id, bool is_long,
 void PineStrategyHost::send_entry(const std::string& id, bool is_long, double limit_price,
                                   double stop_price, double qty, const std::string& comment,
                                   const std::string& oca_name, int oca_type, int qty_type) {
-    if constexpr (order_machine_decides) {
-        link_.entry(id, is_long, limit_price, stop_price, qty, comment, oca_name, oca_type, qty_type);
-    } else {
-        adapter_.entry(id, is_long, limit_price, stop_price, qty, comment, oca_name,
-                       oca_type, qty_type);
-    }
+    link_.entry(id, is_long, limit_price, stop_price, qty, comment, oca_name, oca_type, qty_type);
 }
 
 void PineStrategyHost::strategy_close(const std::string& id, const std::string& comment,
@@ -145,15 +139,9 @@ void PineStrategyHost::send_exit(
         const std::string& comment, double qty, const std::string& oca_name,
         double profit_ticks, double loss_ticks, const std::optional<std::string>& comment_profit,
         const std::optional<std::string>& comment_loss, const std::optional<std::string>& comment_trailing) {
-    if constexpr (order_machine_decides) {
-        link_.exit({id, from_entry, qty, qty_percent, limit_price, stop_price, trail_price,
-                    profit_ticks, loss_ticks, trail_points, trail_offset, oca_name, comment,
-                    comment_profit, comment_loss, comment_trailing});
-    } else {
-        adapter_.exit_with_leg_comments(id, from_entry, limit_price, stop_price, trail_points,
-                                        trail_offset, trail_price, qty_percent, comment, qty, oca_name,
-                                        profit_ticks, loss_ticks, comment_profit, comment_loss, comment_trailing);
-    }
+    link_.exit({id, from_entry, qty, qty_percent, limit_price, stop_price, trail_price,
+                profit_ticks, loss_ticks, trail_points, trail_offset, oca_name, comment,
+                comment_profit, comment_loss, comment_trailing});
 }
 
 void PineStrategyHost::strategy_exit_cancel_bracket(const std::string& exit_id,
@@ -173,13 +161,9 @@ void PineStrategyHost::strategy_exit_cancel_bracket(const std::string& exit_id,
 
 void PineStrategyHost::withdraw_exit(const std::string& exit_id, const std::string& from_entry,
                                      const std::string& comment) {
-    if constexpr (order_machine_decides) {
-        constexpr double none = std::numeric_limits<double>::quiet_NaN();
-        link_.exit({exit_id, from_entry, none, none, none, none, none, none, none, none, none,
-                    {}, comment, std::nullopt, std::nullopt, std::nullopt});
-    } else {
-        adapter_.exit_cancel_bracket(exit_id, from_entry, comment);
-    }
+    constexpr double none = std::numeric_limits<double>::quiet_NaN();
+    link_.exit({exit_id, from_entry, none, none, none, none, none, none, none, none, none,
+                {}, comment, std::nullopt, std::nullopt, std::nullopt});
 }
 
 void PineStrategyHost::strategy_cancel(const std::string& id) {
@@ -232,10 +216,7 @@ void PineStrategyHost::send_order(const std::string& id, bool is_long, double qt
                                   double limit_price, double stop_price,
                                   const std::string& oca_name, int oca_type,
                                   const std::string& comment) {
-    if constexpr (order_machine_decides)
-        link_.order(id, is_long, limit_price, stop_price, qty, comment, oca_name, oca_type);
-    else
-        adapter_.order(id, is_long, qty, limit_price, stop_price, oca_name, oca_type, comment);
+    link_.order(id, is_long, limit_price, stop_price, qty, comment, oca_name, oca_type);
 }
 
 } // namespace pineforge::source

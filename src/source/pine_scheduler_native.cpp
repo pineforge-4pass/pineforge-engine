@@ -342,7 +342,7 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
 
     // Ending a stream need not seal a bar. The host's input release is
     // called after the last optional seal, even with no final calculation.
-    if (order_machine_decides && retained_.is_stream) {
+    if (retained_.is_stream) {
         detail::run_consumer(host).set_host_cleanup(
             &host, [](void* owner) noexcept {
                 auto& host = *static_cast<PineStrategyHost*>(owner);
@@ -365,19 +365,11 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
 }
 
 int PineScheduler::source_bar_index_for(const NativeDecisionContext& context) const noexcept {
-    // Matching at a new script-bar open precedes the terminal source callback;
-    // all fills after that callback (including COOF/POOC notifications) belong
-    // to the already-published source index.  This is the same cadence the
-    // legacy aggregation loop used for Trade.entry_bar_index/exit_bar_index.
-    // A stream's quiet carried interval is matched at its own open before it
-    // joins a script bar, while the context still names the bar before it:
-    // that fill belongs to the bar the carried interval opens into (lane F1).
+    // A carried interval opens before the context advances to its bar.
     const std::int64_t script_open_ms =
         context.coordinate.provenance == NativePriceProvenance::CarriedOpen
         ? context.coordinate.open_ms : context.script_bar_open_ms;
-    const bool published = last_published_script_open_ms_ == script_open_ms;
-    const bool coof_published = coof_callback_script_open_ == script_open_ms;
-    if (published || coof_published)
+    if (last_published_script_open_ms_ == script_open_ms)
         return std::max(0, source_bar_count_ - 1);
     return source_bar_count_;
 }
@@ -405,85 +397,6 @@ const Bar* PineScheduler::lower_path_bar_at(
     if (found == lower->bars.end() || found->timestamp != context.sub_bar_open_ms)
         return nullptr;
     return &*found;
-}
-
-void PineScheduler::sub_bar_complete() noexcept {
-    if (!retained_.bar_magnifier) return;
-    saw_open_fill_ = false;
-    open_point_fills_ = 0;
-}
-
-namespace {
-// A one-price bar that traded nothing: a print of a Pine magnified path (the
-// chart bar's own open or close, source::tradingview_magnifier_bars).
-bool single_print(const Bar& bar) noexcept {
-    return bar.volume == 0.0 && bar.high == bar.open && bar.low == bar.open
-        && bar.close == bar.open;
-}
-}  // namespace
-
-std::optional<PineScheduler::InputWaypoint> PineScheduler::next_input_waypoint(
-        const PineStrategyHost& host, const NativeDecisionContext& context) const noexcept {
-    // The sub-bar being walked is a bar of the run's lower path -- one of
-    // TradingView's intrabars since the TradingView intrabar import, no longer always an
-    // input bar -- so it is looked up there.
-    const Bar* found = lower_path_bar_at(host, context);
-    if (!found) return std::nullopt;
-    // TradingView's magnified broker fills a fill recalculation's order at
-    // the next of the path's fill points: the chart bar's own open (a print,
-    // walked once), then each intrabar's open, first extreme and second
-    // extreme -- an intrabar's close is not one, the next intrabar's open
-    // follows its second extreme (tests/fixtures/magnifier_intrabars/
-    // mi-coof-refill*, 72 of 72 cascades; the TradingView intrabar import).
-    const auto* spec = detail::run_spec(host);
-    const auto views = detail::run_consumer(host).bar_views();
-    const Bar* successor = nullptr;
-    if (views.lower_path != nullptr) {
-        successor = found + 1 < views.lower_segment.data + views.lower_segment.size
-            ? found + 1 : views.lower_path->next_after_segment();
-    } else {
-        const auto& path = spec->intrabar.lower()->bars;
-        if (found + 1 < path.data() + path.size()) successor = found + 1;
-    }
-    const int interval = context.coordinate.interval_index;
-    const int sub = context.sub_index;
-    const InputWaypoint next_open{successor ? successor->open
-        : std::numeric_limits<double>::quiet_NaN(), true, native_order::PathPoint::next_open(context)};
-    if (single_print(*found)) return next_open;
-    const bool high_first = host.adapter_.source_path_uses_high_first(*found);
-    const NativePathPhase phase[] = {
-        NativePathPhase::Open,
-        high_first ? NativePathPhase::High : NativePathPhase::Low,
-        high_first ? NativePathPhase::Low : NativePathPhase::High,
-        NativePathPhase::Close,
-    };
-    const double price[] = {
-        found->open,
-        high_first ? found->high : found->low,
-        high_first ? found->low : found->high,
-        found->close,
-    };
-    for (int index = 0; index < 4; ++index) {
-        if (phase[index] != context.coordinate.path_phase) continue;
-        // A fill AT an extreme books that print's tick, which can sit a
-        // binary64 ulp off the print (coof_fill_at_path_point): it is at the
-        // waypoint, not short of it.
-        if (index > 0 && index < 3 && !host.adapter_.coof_fill_at_path_point(price[index]))
-            return InputWaypoint{price[index], false, {interval, sub, index}};
-        // The matcher's fill of a resting request at its own level AT the
-        // intrabar's second extreme ends the leg there, and the
-        // recalculation's market order fills at that extreme, as on a chart
-        // bar (PineExecutionAdapter::coof_fill_at_second_extreme, H-MEASURE
-        // Finding 6d): TradingView's hm-mag-diff-v2 / -v3 bar 19 book ML at
-        // 11.72, where PX's limit filled on the 2-minute intrabar's high. A
-        // fill the adapter forced there -- a cascade's market order -- still
-        // takes the next intrabar's open (the lower-timeframe open integration).
-        if (index == 2 && !host.adapter_.coof_fill_forced_)
-            return InputWaypoint{price[index], false, {interval, sub, index}};
-        if (index < 2) return InputWaypoint{price[index + 1], false, {interval, sub, index + 1}};
-        return next_open;
-    }
-    return std::nullopt;
 }
 
 void PineScheduler::publish_series(const Bar& bar, PineStrategyHost& host) {
@@ -521,36 +434,6 @@ void PineScheduler::update_source_series(const Bar& bar) {
     language_._src_hlc3_.update(hlc3);
     language_._src_ohlc4_.update(ohlc4);
     language_._src_hlcc4_.update(hlcc4);
-}
-
-double PineScheduler::script_position_view(
-        int bar_index, PositionSide side, double quantity) const noexcept {
-    if (language_.pos_view_freeze_bar_ == bar_index) {
-        if (language_.pos_view_frozen_side_ == PositionSide::LONG)
-            return language_.pos_view_frozen_qty_;
-        if (language_.pos_view_frozen_side_ == PositionSide::SHORT)
-            return -language_.pos_view_frozen_qty_;
-        return 0.0;
-    }
-    if (side == PositionSide::LONG) return quantity;
-    if (side == PositionSide::SHORT) return -quantity;
-    return 0.0;
-}
-
-void PineScheduler::freeze_script_position_view(
-        int bar_index, PositionSide side, double quantity,
-        const std::vector<PyramidEntry>& lots) {
-    if (language_.pos_view_freeze_bar_ == bar_index) return;
-    language_.pos_view_freeze_bar_ = bar_index;
-    language_.pos_view_frozen_side_ = side;
-    language_.pos_view_frozen_qty_ = quantity;
-    language_.pos_view_frozen_entry_qty_.clear();
-    for (const auto& lot : lots)
-        language_.pos_view_frozen_entry_qty_[lot.entry_id] += lot.qty;
-}
-
-void PineScheduler::clear_script_position_view() noexcept {
-    language_.pos_view_freeze_bar_ = -1;
 }
 
 const Series<double>& PineScheduler::source_series(const std::string& key) const {
@@ -775,12 +658,8 @@ void PineScheduler::bar_open(const Bar& value, const NativeDecisionContext& cont
         history_sub_index_ = -1;
         history_point_ordinal_ = 0;
     }
-    if (context.script_bar_open_ms != current_script_open_ms_
-        || (order_machine_decides && !current_script_bar_valid_)) {
+    if (context.script_bar_open_ms != current_script_open_ms_ || !current_script_bar_valid_) {
         current_script_open_ms_ = context.script_bar_open_ms;
-        saw_open_fill_ = false;
-        open_point_fills_ = 0;
-        coof_callback_script_open_ = std::numeric_limits<std::int64_t>::min();
         if (evaluate_chart && host.scheduler_coof_enabled()) snapshot_coof_script_state(host);
     }
     if (!retained_.is_stream) {
@@ -790,30 +669,8 @@ void PineScheduler::bar_open(const Bar& value, const NativeDecisionContext& cont
     }
 }
 
-void PineScheduler::history_tick(const NativeDecisionContext& context, PineStrategyHost& host) {
-    if constexpr (order_machine_decides) return; // The link walks the whole bar at BarClose.
-    if (!evaluates_chart_at(context.script_bar_open_ms)) return;
-    if (!history_checkpoint_valid_ || current_script_open_ms_ != context.script_bar_open_ms
-        || context.coordinate.ordinal <= history_point_ordinal_)
-        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                       "history tick outside its chart transaction");
-    history_point_ordinal_ = context.coordinate.ordinal;
-    if (history_sub_index_ != context.sub_index) {
-        history_sub_index_ = context.sub_index;
-        history_sample_ = 0;
-    }
-    ++history_sample_;
-    const int samples = context.driver_statistics.samples_per_sub_bar;
-    if (samples == 0 ? context.coordinate.path_phase == NativePathPhase::Close
-                     : (context.sub_index + 1 == context.sub_count && history_sample_ == samples))
-        return; // BarClose owns the last body, even for a single boundary print.
-    const auto partial = host.current_partial_bar();
-    if (!partial)
-        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                       "history tick missing consumed chart prices");
-    Bar working = *partial;
-    working.timestamp = context.script_bar_open_ms;
-    history_body(working, context, false, host);
+void PineScheduler::history_tick(const NativeDecisionContext&, PineStrategyHost&) {
+    // The link walks the whole bar at BarClose.
 }
 
 void PineScheduler::begin_history_calculation(const Bar& working, bool first, bool closing,
@@ -829,33 +686,13 @@ void PineScheduler::begin_history_calculation(const Bar& working, bool first, bo
                                        "history body and input coverage identify different chart bars");
     // The link starts on the opening snapshot. Between points put back
     // only the script; the book keeps the fills since the open.
-    if (!order_machine_decides || !first) restore_coof_script_state(host);
+    if (!first) restore_coof_script_state(host);
     language_.history_slot_is_new_ = true; // restored series ends at the preceding chart bar
     language_.is_first_tick_ = first;
     language_.is_last_tick_ = closing;
-    host.clear_script_position_view();
-    host.release_script_average_price();
     publish_series(working, host);
     if (closing) host.scheduler_finish_native_fixed_security(working);
     if (first) host.scheduler_update_session_state();
-}
-
-void PineScheduler::history_body(const Bar& working, const NativeDecisionContext& context,
-                                bool terminal, PineStrategyHost& host) {
-    const bool first = history_bodies_ == 0;
-    begin_history_calculation(working, first, terminal, host);
-    host.adapter_.begin_history_evaluation(context.coordinate.ordinal);
-    {
-        struct EndHistoryEvaluation {
-            PineExecutionAdapter& adapter;
-            ~EndHistoryEvaluation() { adapter.end_history_evaluation(); }
-        } end{host.adapter_};
-        host.scheduler_publish_source_bar(working, first, first);
-        // Issue #1361: before the close, this execution's market orders fill
-        // at its own point.
-        if (!terminal) host.adapter_.execute_history_point_markets(context);
-    }
-    finish_history_calculation(working, terminal, host);
 }
 
 void PineScheduler::finish_history_calculation(const Bar& working, bool closing,
@@ -924,6 +761,15 @@ void PineScheduler::trade(double price, const NativeDecisionContext& context,
     link.start(price, chart_stamp(chart_time(open, host), input, context, host));
     link.open(price);
 }
+
+namespace {
+// A one-price bar that traded nothing: a print of a Pine magnified path (the
+// chart bar's own open or close, source::tradingview_magnifier_bars).
+bool single_print(const Bar& bar) noexcept {
+    return bar.volume == 0.0 && bar.high == bar.open && bar.low == bar.open
+        && bar.close == bar.open;
+}
+}  // namespace
 
 OrderLink::ChartBar PineScheduler::chart_path(const Bar& bar, const NativeDecisionContext& context,
                                               const PineStrategyHost& host) const {
@@ -1069,21 +915,12 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     }
     const bool evaluate_chart = evaluates_chart_at(context.script_bar_open_ms);
     const bool coof = host.scheduler_coof_enabled();
-    const bool close_from_fill = !order_machine_decides && coof
-        && fill_supplies_close(context.script_bar_open_ms);
-    const bool had_coof_recalc = !order_machine_decides
-        && (close_from_fill || coof_callback_script_open_ == context.script_bar_open_ms);
     Bar script_bar = value;
     // A partial seal can retain the last tick's label in the callback.
     // The closing coordinate always names the chart bar being sealed.
     script_bar.timestamp = chart_time(context.coordinate.open_ms, host);
     current_script_bar_ = script_bar;
     current_script_bar_valid_ = true;
-    if (close_from_fill) {
-        host.current_bar_ = script_bar;
-        host.bar_index_ = host.source_bar_index_;
-        language_.history_slot_is_new_ = false;
-    }
     const bool completes_awaiting_legacy_script = awaiting_legacy_script_open_ms_
         == context.script_bar_open_ms;
     // This callback runs ahead of the bar's legacy completion when no input
@@ -1119,9 +956,7 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
         host.scheduler_publish_security_boundary();
     }
     const int chart_index = context.coordinate.input_interval_index;
-    // A calc_on_order_fills recalculation of this bar before this callback
-    // fed its slice already (recalculate).
-    if (uses_aux_security_feed_ && !had_coof_recalc)
+    if (uses_aux_security_feed_)
         host.scheduler_feed_aux_security(chart_index, evaluate_chart);
     const bool suppress_probe_tail = host.probe_suppress_tail_logic()
         && expected_source_bars_ > 0
@@ -1129,7 +964,7 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     if (!evaluate_chart) {
         // Prices before the chart origin have no script body, but their
         // closing print still ends the walk that those prices started.
-        if (order_machine_decides && host.link_.started())
+        if (host.link_.started())
             host.link_.close_bar(script_bar.close, [](const OrderLink::Piece&, bool) {});
         host.scheduler_finish_native_fixed_security(script_bar);
         ++chart_prefix_bars_;
@@ -1138,31 +973,8 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
         // The chart has no history slot here, but requests and the report
         // still follow the retained feed's clock.
         host.scheduler_mark_report_point(script_bar.timestamp);
-    } else if constexpr (order_machine_decides) {
-        play_chart_bar(script_bar, context, suppress_probe_tail, host);
     } else {
-        if (coof && !close_from_fill) {
-            restore_coof_script_state(host);
-            language_.is_first_tick_ = true;
-            language_.is_last_tick_ = true;
-            language_.history_slot_is_new_ = !language_.coof_checkpoint_contains_current_bar_;
-        }
-        if (!history_mode_) {
-            publish_series(script_bar, host);
-            host.scheduler_finish_native_fixed_security(script_bar);
-            if (const auto* spec = detail::run_spec(host); spec
-                && !spec->timeframe_undetected && !had_coof_recalc)
-                host.scheduler_update_session_state();
-        }
-        if (suppress_probe_tail && !close_from_fill) {
-            host.scheduler_publish_suppressed_tail(script_bar);
-        } else {
-            if (history_mode_) history_body(script_bar, context, true, host);
-            else if (!close_from_fill)
-                host.scheduler_publish_source_bar(script_bar, true, !had_coof_recalc);
-            if (had_coof_recalc) host.prev_bar_timestamp_ = script_bar.timestamp;
-            last_published_script_open_ms_ = context.script_bar_open_ms;
-        }
+        play_chart_bar(script_bar, context, suppress_probe_tail, host);
     }
     if (coof && evaluate_chart) commit_coof_script_state(host);
     if (uses_aux_security_feed_) host.scheduler_feed_deferred_aux_security(chart_index);
@@ -1190,229 +1002,17 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     if (completes_awaiting_legacy_script) {
         awaiting_legacy_script_open_ms_ = std::numeric_limits<std::int64_t>::min();
     }
-    if (!had_coof_recalc) ++source_bar_count_;
+    ++source_bar_count_;
     if (terminal_source_bar()) {
         // This count ends a batch or the warm-up. The check consumes no
         // orders, so the same book can continue after the warm-up.
-        if (order_machine_decides && source_bar_count_ == expected_source_bars_)
+        if (source_bar_count_ == expected_source_bars_)
             host.link_.end();
         if (evaluate_chart && !suppress_probe_tail && !history_mode_)
             host.scheduler_record_range_end(current_script_bar_);
         if (!retained_.is_stream) host.scheduler_finish_security_sequence();
     }
     host.scheduler_record_broker_hash();
-}
-
-void PineScheduler::applied(const native_order::ExecutionAppliedEvent& event) {
-    if (event.ordinal <= applied_cursor_) return;
-    applied_cursor_ = event.ordinal;
-}
-
-bool PineScheduler::coof_recalculation_due(
-        const native_order::ExecutionAppliedEvent& event,
-        const NativeDecisionContext& context, PineStrategyHost& host) const {
-    // The completed set ends at the latest applied ordinal.
-    if (event.ordinal != applied_cursor_) return false;
-    if (!host.scheduler_coof_enabled()) return false;
-    if (!evaluates_chart_at(context.script_bar_open_ms)) return false;
-    // Chart decisions already group every receipt on the stretch. The
-    // close owns its last leg as well as the post-calculation print.
-    if (!retained_.bar_magnifier)
-        return context.coordinate.path_phase != NativePathPhase::Close
-            && context.coordinate.path_phase != NativePathPhase::None;
-    if (host.config_.process_orders_on_close
-        && (context.coordinate.provenance == NativePriceProvenance::Calculation
-            || context.coordinate.provenance == NativePriceProvenance::AfterCalculationClose
-            || context.coordinate.path_phase == NativePathPhase::None)) {
-        // ab9714be pine_scheduler.cpp terminal POOC dispatch: a fill at the
-        // already-consumed close is final for that script bar and does not
-        // schedule a calc_on_order_fills source callback.
-        return false;
-    }
-    // So is a strategy.close / close_all with immediately = true that the
-    // bar's own calculation executed: TradingView recalculates after it
-    // neither -- an entry sent before it while the pyramiding limit held
-    // never fills, one sent after it fills once at the next open (lab tv
-    // tapes te-coof-immediate-reentry-*, tests/fixtures/coof_immediate_close;
-    // lane TAIL-E). A recalculation there re-sent the entry, which the kernel
-    // filled at the same close -- and, when it also closed again, looped
-    // without end.
-    if (host.adapter_.immediate_calculation_close(event, context)) return false;
-    if (host.adapter_.suppress_grouped_stop_recalc(event, context)) return false;
-    return true;
-}
-
-// The confirmed path supplies its decision coordinate directly. Only the
-// magnifier needs to decode samples and identify its sub-bar's first open.
-void PineScheduler::recalculate(const native_order::ExecutionAppliedEvent& event,
-                                const NativeDecisionContext& context, PineStrategyHost& host) {
-    NativeDecisionContext coof_context = context;
-    bool first_open = context.coordinate.path_phase == NativePathPhase::Open;
-    if (retained_.bar_magnifier) {
-        const bool bar_known = current_script_bar_valid_
-            && current_script_bar_.timestamp == context.script_bar_open_ms;
-        const NativePathPhase first_extreme = bar_known
-            && host.adapter_.source_path_uses_high_first(current_script_bar_)
-            ? NativePathPhase::High : NativePathPhase::Low;
-        const Bar* path_bar = lower_path_bar_at(host, context);
-        auto& phase = coof_context.coordinate.path_phase;
-        const int sample = std::abs(static_cast<int>(context.coordinate.distribution_point));
-        if (sample != 0) {
-            const NativePathPhase phases[]{NativePathPhase::Open, first_extreme,
-                first_extreme == NativePathPhase::High ? NativePathPhase::Low : NativePathPhase::High,
-                NativePathPhase::Close, NativePathPhase::None};
-            phase = phases[sample - 1];
-        }
-        const bool open_point = (!path_bar || !single_print(*path_bar))
-            && (phase == NativePathPhase::Open ||
-                (!path_bar && sample == 0 && bar_known && phase == first_extreme
-                 && event.cursor.t == 0.0));
-        const bool at_open = open_point && open_point_fills_ < 2;
-        open_point_fills_ = at_open ? open_point_fills_ + 1 : 2;
-        first_open = at_open && !saw_open_fill_;
-        if (at_open) {
-            saw_open_fill_ = true;
-            phase = NativePathPhase::Open;
-        } else if (open_point && bar_known) phase = first_extreme;
-    }
-    const bool first_callback = last_published_script_open_ms_
-        != context.script_bar_open_ms;
-    const bool keep_fill = retained_.bar_magnifier && keep_fill_at_close(event, context, host);
-    const bool callback_advances_source_bar = first_callback
-        && !language_.coof_checkpoint_contains_current_bar_;
-    // The bar's first recalculation before its close callback feeds the
-    // bar's auxiliary slice. TradingView runs a recalculation of a historical
-    // bar on the whole bar, its finer request.security reads as well as its
-    // close, high and low: the 5m close read after the open fill, and after a
-    // later fill of the bar, is the chart bar's close, a lookahead_on 5m site
-    // reads the bar's first 5m bar and a 5m lower_tf array all three (lab tv
-    // int28fix-rc, -rc2, -rc3; the recalculation-feed rule). The slice waited for
-    // the close callback, so the recalculation read the previous bar's. A
-    // recalculation after the close callback (a fill the close booked) finds
-    // the slice that callback fed.
-    if (uses_aux_security_feed_ && callback_advances_source_bar)
-        host.scheduler_feed_aux_security(context.coordinate.input_interval_index, true);
-    // COOF re-evaluates the source script against the full script bar while
-    // the native decision point supplies the placement quote. A one-price
-    // synthetic callback erases high/low,
-    // volume and barstate facts that the legacy scheduler retained.
-    Bar callback_bar = current_script_bar_valid_
-        && current_script_bar_.timestamp == context.script_bar_open_ms
-        ? current_script_bar_ : host.current_bar_;
-    callback_bar.timestamp = context.script_bar_open_ms;
-    restore_coof_script_state(host);
-    language_.is_first_tick_ = true;
-    language_.is_last_tick_ = true;
-    language_.history_slot_is_new_ =
-        !language_.coof_checkpoint_contains_current_bar_;
-    publish_series(callback_bar, host);
-    // A fill recalculation runs the script ON the bar the fill is on, so it
-    // reads that bar's session flags, as ab9714be's loop set them before any
-    // of the bar's fills. The first publication of the bar asks; the close
-    // callback and later recalculations of the bar read the same answer
-    // (lane F1).
-    if (const NativeRunSpec* spec = detail::run_spec(host); spec
-        && !spec->timeframe_undetected
-        && last_published_script_open_ms_ != context.script_bar_open_ms) {
-        host.scheduler_update_session_state();
-    }
-    // timeframe.change() compares the script bar with the bar before it. A
-    // recalculation publishes its bar ahead of the bar's close, and every
-    // later calculation of the bar still compares with that same previous
-    // bar: TradingView resets a day's counter on the close of a day's first
-    // bar that a fill recalculated (lab tv tape
-    // tests/fixtures/coof_timeframe_change td-m3a; lane TAIL-D).
-    const std::int64_t previous_bar_timestamp = host.prev_bar_timestamp_;
-    host.adapter_.begin_coof_recalc(
-        event, coof_context, first_open, host.broker_fill_event_seq_);
-    try {
-        {
-            // A retained fill is also the bar's calculation. Keep its
-            // execution quote and phase while the script reads the book.
-            std::optional<NativeExecutionConsumer::CalculationScope> calculation;
-            if (keep_fill) calculation.emplace(detail::run_consumer(host));
-            host.scheduler_publish_source_bar(
-                callback_bar, true, callback_advances_source_bar);
-        }
-        // Finish the source queue before the driver starts the next leg.
-        host.adapter_.flush_coof_tail(/*openings_only=*/true);
-        host.adapter_.flush_coof_tail();
-    } catch (...) {
-        host.prev_bar_timestamp_ = previous_bar_timestamp;
-        host.adapter_.end_coof_recalc();
-        throw;
-    }
-    host.prev_bar_timestamp_ = previous_bar_timestamp;
-    host.adapter_.end_coof_recalc();
-    if (!keep_fill) restore_coof_script_state(host);
-    coof_callback_script_open_ = keep_fill ? std::numeric_limits<std::int64_t>::min()
-                                           : context.script_bar_open_ms;
-    last_published_script_open_ms_ = context.script_bar_open_ms;
-    if (callback_advances_source_bar) ++source_bar_count_;
-    if (!retained_.bar_magnifier) return;
-    if (!first_open) {
-        auto newborns = host.adapter_.take_first_open_newborns();
-        for (const auto& handle : newborns) {
-            (void)host.execute_current({handle, NativeCurrentPriceRule::NearestTick});
-        }
-        return;
-    }
-    constexpr std::uint64_t kNoFillEventBudget = std::numeric_limits<std::uint64_t>::max();
-    // The same TradingView literal project() hands the kernel as
-    // max_recalculations_per_point; here it still bounds Pine's own first-open
-    // execution chain inside one recalculation.
-    constexpr std::size_t kFirstOpenLoopGuard = kCoofLoopGuard;
-    std::uint64_t budget = kNoFillEventBudget;
-    std::size_t executed = 0;
-    for (;;) {
-        auto newborns = host.adapter_.take_first_open_newborns();
-        if (newborns.empty()) break;
-        for (const auto& handle : newborns) {
-            if (budget == 0 || executed == kFirstOpenLoopGuard) {
-                throw coded<std::overflow_error>(RunFailureCode::recalc_cap, {},
-                                                 "Pine COOF first-open loop guard exhausted");
-            }
-            --budget;
-            ++executed;
-            (void)host.execute_current({handle, NativeCurrentPriceRule::NearestTick});
-        }
-    }
-}
-
-bool PineScheduler::keep_fill_at_close(const native_order::ExecutionAppliedEvent& event,
-                                       const NativeDecisionContext& context,
-                                       const PineStrategyHost& strategy) const {
-    if (!context.is_terminal_sub_bar || context.coordinate.path_phase != NativePathPhase::Close
-        || language_.coof_checkpoint_contains_current_bar_) return false;
-    // A direct execution has its own zero fraction at the preceding fill.
-    // A match at fraction zero is still at the second extreme.
-    if (event.cursor.point.provenance == NativePriceProvenance::CurrentExecution)
-        return fill_supplies_close(context.script_bar_open_ms);
-    if (!(event.cursor.t > 0.0)) return false;
-
-    const auto& placements = strategy.adapter_.placement_;
-    const auto found = placements.find(event.handle().incarnation);
-    if (found == placements.end()) return false;
-    const auto& order = found->second;
-    if (order.birth.bar() < 0 || order.birth.bar() != context.coordinate.interval_index) return false;
-
-    // A single limit or stop placed on this bar can supply its close calculation
-    // when it fills an exit or opens a position from flat.
-    const auto& levels = order.exit_levels;
-    if (!std::isnan(levels.trail_price) || !std::isnan(levels.trail_points)
-        || !std::isnan(levels.trail_offset)) return false;
-    const bool has_limit = !std::isnan(levels.limit) || !std::isnan(levels.profit_ticks);
-    const bool has_stop = !std::isnan(levels.stop) || !std::isnan(levels.loss_ticks);
-    const bool limit_only = has_limit && !has_stop;
-    const bool stop_only = has_stop && !has_limit;
-    const bool entry_from_flat = order.family == PineOrderFamily::Entry
-        && event.cycle_before == 0 && event.cycle_after != 0;
-
-    const bool single_limit_exit = order.family == PineOrderFamily::ExitLimit && limit_only;
-    const bool single_stop_exit = order.family == PineOrderFamily::ExitStop && stop_only;
-    const bool stop_entry_from_flat = entry_from_flat && stop_only;
-    const bool limit_entry_from_flat = entry_from_flat && limit_only;
-    return single_limit_exit || single_stop_exit || stop_entry_from_flat || limit_entry_from_flat;
 }
 
 // What a script-bucket cursor of this scheduler is told follows a retained input.

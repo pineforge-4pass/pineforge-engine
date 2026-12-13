@@ -91,11 +91,7 @@ endif()
 # only when PINEFORGE_BUILD_SOURCE_LAYER is ON.
 set(PINEFORGE_SOURCE_LAYER_SOURCES
     src/compat/pine/exit_activation.cpp
-    src/compat/pine/exit_lifecycle.cpp
     src/compat/pine/market_admission.cpp
-    src/compat/pine/order_birth.cpp
-    src/compat/pine/order_priority.cpp
-    src/compat/pine/reservation_expansion.cpp
     src/source/magnifier_intrabars.cpp
     src/source/market_admission.cpp
     src/source/admission_journal_codec.cpp
@@ -105,7 +101,6 @@ set(PINEFORGE_SOURCE_LAYER_SOURCES
     src/source/order_link_view.cpp
     src/source/pine_adapter.cpp
     src/source/pine_position_tail.cpp
-    src/source/pine_path_resolve.cpp
     src/source/pine_scheduler_native.cpp
     src/source/pine_scheduler.cpp
     src/source/pine_strategy_host.cpp

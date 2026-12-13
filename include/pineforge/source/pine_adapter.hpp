@@ -6,11 +6,11 @@
 #include <pineforge/native_host.hpp>
 #include <pineforge/order_projection.hpp>
 #include <pineforge/compat/pine/exit_activation.hpp>
-#include <pineforge/compat/pine/exit_lifecycle.hpp>
+#include <pineforge/exit_leg_lifecycle.hpp>
 #include <pineforge/compat/pine/intraday_cap.hpp>
 #include <pineforge/compat/pine/order_birth.hpp>
 #include <pineforge/compat/pine/order_priority.hpp>
-#include <pineforge/compat/pine/reservation_expansion.hpp>
+#include <pineforge/reservation_expansion.hpp>
 #include <pineforge/source/market_admission.hpp>
 #include <pineforge/source/magnifier_intrabars.hpp>
 #include <pineforge/source/order_link.hpp>
@@ -75,12 +75,6 @@ inline constexpr char kMaxDrawdownComment[] = "Close Position (Max Drawdown)";
 // classifier keeps matching the prefix.
 inline constexpr char kFillCapCommentPrefix[] =
     "Close Position (Max number of filled orders";
-
-// TradingView's calc_on_order_fills cascade guard. It is a Pine literal, not a
-// kernel default: project() hands it to the generic cadence as
-// NativeRunSpec::max_recalculations_per_point, and the adapter's own first-open
-// execution chain keeps refusing at the same count.
-inline constexpr std::uint32_t kCoofLoopGuard = 1U << 20;
 
 enum class PineVaripStorage : std::uint8_t { Unknown, OutsideStore, StoreBacked };
 
@@ -290,9 +284,6 @@ struct PlacementSnapshot {
     // negative after they close, zero before the first opening. This lets
     // a resting order measure elapsed openings without binding to closed lots.
     std::int64_t opening_at_placement = 0;
-    void capture_cycle(std::int64_t live, std::int64_t last_opened) noexcept {
-        opening_at_placement = live ? live : -last_opened;
-    }
     std::int64_t placement_cycle() const noexcept {
         return std::max<std::int64_t>(0, opening_at_placement);
     }
@@ -336,23 +327,6 @@ struct PlacementSnapshot {
     double send_close_equity = std::numeric_limits<double>::quiet_NaN();
     bool close_retire_ledger_whole = false;
     double long_margin_per_price_unit = 0.0;
-    void capture_fill_margin(double price_units, double point_value, double rate_pct,
-                             double available) noexcept {
-        short_margin_per_price_unit = std::max(0.0, -price_units);
-        long_margin_per_price_unit = std::max(0.0, price_units);
-        paired_flat_market_signal_pointvalue = point_value;
-        paired_flat_market_signal_fx = sizing.fx;
-        paired_flat_market_signal_margin_pct = rate_pct;
-        send_close_equity = available;
-    }
-    double price_exposure() const noexcept {
-        return long_margin_per_price_unit + short_margin_per_price_unit;
-    }
-    bool price_fits(double price, std::optional<double> step) const noexcept {
-        const double rate = paired_flat_market_signal_pointvalue * paired_flat_market_signal_fx
-            * (paired_flat_market_signal_margin_pct / 100.0);
-        return order_action::price_fits(fill_budget(), price_exposure(), rate, price, step);
-    }
     std::int64_t placement_script_open_ms = 0;
     std::int64_t placement_sub_open_ms = 0;
     // Immutable C-row projection facts.  These are source placement facts,
@@ -418,9 +392,6 @@ struct PlacementSnapshot {
     double projection_affordability_signal_price = std::numeric_limits<double>::quiet_NaN();
     double projection_affordability_held_qty = std::numeric_limits<double>::quiet_NaN();
     PineSizingSnapshot sizing{};
-    double fill_budget() const noexcept {
-        return std::isnan(send_close_equity) ? sizing.equity : send_close_equity;
-    }
     PineExitLevels exit_levels{};
     // Resolved absolute trail activation used by the source fill policy when
     // trail_points is lowered after its parent opening becomes live.
@@ -465,28 +436,6 @@ struct PlacementSnapshot {
     PineCancellationReceipt cancellation{};
 };
 
-// A call corrects the order it replaces under the same key only when both
-// come from the same function; any other call is a new order in full.
-inline bool corrects_replaced_order(PineOrderFamily prior, PineOrderFamily call) noexcept {
-    return prior == call;
-}
-inline bool corrects_replaced_order(const PlacementSnapshot& prior,
-                                    const PlacementSnapshot& row) noexcept {
-    return corrects_replaced_order(prior.family, row.family);
-}
-
-// A call is a change of the order waiting under its id only when both come
-// from the same function and wait for the same kind of price. Any other
-// call is a new order.
-struct OrderKind {
-    PineOrderFamily family;
-    order_action::PriceFields prices;
-
-    bool matches(const OrderKind& other) const noexcept {
-        return corrects_replaced_order(family, other.family) && prices.matches(other.prices);
-    }
-};
-
 class PlacementTable;
 
 namespace detail {
@@ -509,39 +458,6 @@ void placement_audit_scan_hit(const PlacementTable* table, std::uint64_t incarna
 const std::vector<std::pair<std::uint64_t, const PlacementSnapshot*>>*
 placement_audit_tombstones(const PlacementTable* table);
 
-// Process-wide controls for the bracket and fill scheduling tests.
-// Only tests change them; no strategy input reaches them.
-struct ScriptRuleSwitches {
-    // Under process_orders_on_close, a stop entry and its re-issued bracket
-    // that both fill inside one bar settle before the close-time script even
-    // when the book still holds an exit whose entry is neither open nor
-    // working (flush_pending_bracket_legs).
-    bool pooc_bracket_skips_inert_exits = true;
-    bool coof_forced_fill_at_waypoint = true;
-};
-ScriptRuleSwitches& script_rule_switches() noexcept;
-
-// Process-wide controls for the resting-entry and per-entry exit tests.
-// Only tests change them; no strategy input reaches them.
-struct ExitBindingRuleSwitches {
-    // Under process_orders_on_close an entry order of the side a close
-    // flattens, resting from an earlier bar, survives that close when it is
-    // a stop, as a limit does.
-    bool resting_stop_entry_survives_close = true;
-    // Retained for the exit binding fixture. The entry cap now applies at the call.
-    bool priced_add_at_cap_not_placed = true;
-    // A held global exit with relative legs (profit, loss) covers the
-    // position entry by entry once it holds two entries: each entry has its
-    // own bracket at levels from its own fill price, an entry filling after
-    // the call gets its bracket at its fill (live for the rest of that bar),
-    // each bracket fills once and closes the oldest open trade, and a book
-    // that goes flat ends the brackets left (tests/fixtures/per_entry_exit;
-    // PineExecutionAdapter::per_entry_exit_call()). Pinned without
-    // calc_on_order_fills or process_orders_on_close, on the chart's own bars,
-    // under the FIFO close rule.
-    bool global_exit_per_entry_levels = true;
-};
-ExitBindingRuleSwitches& exit_binding_rule_switches() noexcept;
 } // namespace detail
 
 #ifndef PINEFORGE_PLACEMENT_AUDIT
@@ -1166,7 +1082,7 @@ public:
     // The members whose rows the table still holds, in roster order, from the
     // first one onward (erased members between them are parked separately).
     const std::vector<native_order::RequestHandle>& working_tail() const noexcept { return hot_; }
-    // No member, and no fill's fact (record_filled), which alone outlives the
+    // No member, and no fill's fact, which alone outlives the
     // members. A member's fact never keeps a family: it goes with the last one.
     bool empty() const noexcept {
         return settled_count_ == 0 && parked_.empty() && hot_.empty()
@@ -1262,9 +1178,9 @@ public:
     // kind byte. A member's fact (record_consumed) is the answer an erased
     // member row gave for its leg kind and origin: it belongs to the
     // membership, so a bracket cancellation or the family's end takes it. A
-    // fill's fact (record_filled) says a real partial fill spent the
+    // fill's fact says a real partial fill spent the
     // opening's bracket: it outlives the members while the opening can still
-    // be asked about. Both answer consumed(); each is kept once.
+    // be asked about. Each is kept once.
     static constexpr std::uint8_t kFillFact = 0x80U;
     static bool fill_fact(const std::pair<std::uint8_t, std::uint64_t>& fact) noexcept {
         return (fact.first & kFillFact) != 0;
@@ -1274,38 +1190,6 @@ public:
         if (std::find(consumed_.begin(), consumed_.end(), fact) == consumed_.end())
             consumed_.push_back(fact);
     }
-    void record_filled(std::uint8_t leg_kind, std::uint64_t origin) {
-        record_consumed(static_cast<std::uint8_t>(leg_kind | kFillFact), origin);
-    }
-    bool consumed(std::uint8_t leg_kind, std::uint64_t origin) const noexcept {
-        return std::any_of(consumed_.begin(), consumed_.end(), [&](const auto& fact) {
-            return fact.second == origin
-                && static_cast<std::uint8_t>(fact.first & ~kFillFact) == leg_kind;
-        });
-    }
-    // Whether a fill's fact names `origin`: the exit has filled on that
-    // opening, through a leg bound to it or through the cover that stands for
-    // one (PineExecutionAdapter::on_applied).
-    bool filled_on(std::uint64_t origin) const noexcept {
-        return std::any_of(consumed_.begin(), consumed_.end(), [&](const auto& fact) {
-            return fill_fact(fact) && fact.second == origin;
-        });
-    }
-    // Drops every fill's fact, at the end of its opening's lifetime; whether
-    // there was one.
-    bool drop_fill_facts() noexcept {
-        const auto kept = std::remove_if(consumed_.begin(), consumed_.end(), fill_fact);
-        const bool dropped = kept != consumed_.end();
-        consumed_.erase(kept, consumed_.end());
-        return dropped;
-    }
-    // Drops one member's fact and keeps a fill's: the script cancelled the
-    // working leg whose earlier re-issues left it
-    // (PineExecutionAdapter::retire_cancelled_exits).
-    void drop_member_fact(std::uint8_t leg_kind, std::uint64_t origin) noexcept {
-        consumed_.erase(std::remove(consumed_.begin(), consumed_.end(),
-                                    std::make_pair(leg_kind, origin)), consumed_.end());
-    }
     // Drops the facts whose origin can no longer be asked about.
     template<class Keep>
     void prune_consumed(Keep&& keep) {
@@ -1314,22 +1198,6 @@ public:
     }
     const std::vector<std::pair<std::uint8_t, std::uint64_t>>& consumed_facts() const noexcept {
         return consumed_;
-    }
-    // A bracket cancellation removes membership and its historical outcomes,
-    // the members' facts among them: a leg that was only re-issued or
-    // cancelled, never filled, leaves nothing that stops the exit being
-    // placed again. An opening whose leg really filled keeps its fill facts.
-    void cancel_members() noexcept {
-        hot_.clear();
-        parked_.clear();
-        counts_.clear();
-        run_ = {};
-        settled_last_ = 0;
-        settled_count_ = 0;
-        settled_digest_ = kDigestBasis;
-        parked_count_ = 0;
-        consumed_.erase(std::remove_if(consumed_.begin(), consumed_.end(),
-            [](const auto& fact) { return !fill_fact(fact); }), consumed_.end());
     }
     // The settled prefix as the v4 extension fold reads it: its count, and
     // its running digest -- with every parked run's place, count and digest
@@ -1738,9 +1606,6 @@ public:
     void fixture_verify_source_entry_slots(bool enabled) noexcept {
         fixture_verify_source_entry_slots_ = enabled;
     }
-    void fixture_bracket_remove_precheck(bool enabled) noexcept {
-        fixture_bracket_remove_precheck_ = enabled;
-    }
     std::uint64_t fixture_auxiliary_disk_bytes() const noexcept;
     std::uint64_t fixture_erased_digest() const noexcept { return placement_.erased_digest(); }
     std::uint64_t fixture_erased_rows() const noexcept { return placement_.erased_rows(); }
@@ -1801,39 +1666,6 @@ public:
                           NativePathOrder path_order = NativePathOrder::Auto,
                           std::vector<NativeInstrumentFeed>* instrument_feeds = nullptr) const;
 
-    void entry(const SourceId& id, bool is_long,
-               double limit_price = std::numeric_limits<double>::quiet_NaN(),
-               double stop_price = std::numeric_limits<double>::quiet_NaN(),
-               double qty = std::numeric_limits<double>::quiet_NaN(),
-               const std::string& comment = {}, const std::string& oca_name = {},
-               int oca_type = 0, int qty_type = -1);
-    void close(const SourceId& id, const std::string& comment = {},
-               double qty = std::numeric_limits<double>::quiet_NaN(),
-               double qty_percent = std::numeric_limits<double>::quiet_NaN(),
-               bool immediately = false, std::uint64_t callsite_token = 0);
-    void close_all();
-    void exit(const SourceId& exit_id, const SourceId& from_entry,
-              double limit_price, double stop_price,
-              double trail_points = std::numeric_limits<double>::quiet_NaN(),
-              double trail_offset = std::numeric_limits<double>::quiet_NaN(),
-              double trail_price = std::numeric_limits<double>::quiet_NaN(),
-              double qty_percent = 100.0, const std::string& comment = {},
-              double qty = std::numeric_limits<double>::quiet_NaN(),
-              const std::string& oca_name = {},
-              double profit_ticks = std::numeric_limits<double>::quiet_NaN(),
-              double loss_ticks = std::numeric_limits<double>::quiet_NaN());
-    void exit_with_leg_comments(
-        const SourceId& exit_id, const SourceId& from_entry, double limit_price, double stop_price,
-        double trail_points = std::numeric_limits<double>::quiet_NaN(),
-        double trail_offset = std::numeric_limits<double>::quiet_NaN(),
-        double trail_price = std::numeric_limits<double>::quiet_NaN(),
-        double qty_percent = 100.0, const std::string& comment = {},
-        double qty = std::numeric_limits<double>::quiet_NaN(), const std::string& oca_name = {},
-        double profit_ticks = std::numeric_limits<double>::quiet_NaN(),
-        double loss_ticks = std::numeric_limits<double>::quiet_NaN(),
-        const std::optional<std::string>& comment_profit = std::nullopt,
-        const std::optional<std::string>& comment_loss = std::nullopt,
-        const std::optional<std::string>& comment_trailing = std::nullopt);
     void exit_cancel_bracket(const SourceId& exit_id, const SourceId& from_entry,
                              const std::string& comment = {});
     void cancel(const SourceId& id);
@@ -1972,9 +1804,6 @@ public:
     // fact and no cap accounting is read or written.
     PineReplayRiskConfig capture_replay_risk_config() const noexcept;
     void restore_replay_risk_config(const PineReplayRiskConfig&) noexcept;
-    bool allows_risk_direction(bool is_long) const noexcept {
-        return risk_.direction == 0 || (is_long ? risk_.direction > 0 : risk_.direction < 0);
-    }
     bool max_drawdown_is_percent() const noexcept { return risk_.max_drawdown_percent; }
     bool max_intraday_loss_is_percent() const noexcept {
         return risk_.max_intraday_loss_percent;
@@ -1991,9 +1820,6 @@ public:
     // is TradingView provenance, so it is adapter state keyed by the lot's
     // entry incarnation rather than a field on the generic lot.
     void mark_market_pyramid_add(std::uint64_t incarnation);
-    bool market_pyramid_add(std::uint64_t incarnation) const noexcept {
-        return market_pyramid_adds_.count(incarnation) != 0;
-    }
     void enable_intraday_cap() noexcept;
     void attach_execution_adapter() noexcept;
     bool calc_on_order_fills() const noexcept { return config_.calc_on_order_fills; }
@@ -2014,37 +1840,13 @@ public:
         return named_entry_cancel_tokens_.find(id) != named_entry_cancel_tokens_.end();
     }
     std::vector<native_order::RequestHandle> take_first_open_newborns();
-    // Pull terminal generic receipts before a source callback observes the
-    // next command boundary.  This retires group-cancelled bracket siblings
-    // and pending origins rejected by native admission.
-    void observe_terminal_receipts();
-    // Called by the fixture scheduler after one source script evaluation so
-    // re-priced carried bracket legs retain their original roster order before
-    // newly pending-entry legs are appended.
-    void flush_pending_bracket_legs(
-        native_order::RequestHandle just_applied = {},
-        bool post_calculation = true,
-        bool pre_script_drain = false);
     // Ordinary POOC same-direction adds are held until the source evaluation
     // closes, so a later close_all in that same evaluation settles first and
     // the add opens the next source position at the same close point.
     void flush_pending_entries();
-    void flush_pending_closes();
     void release_delayed_orders(
         bool explicit_brackets_only = false,
         double current_open = std::numeric_limits<double>::quiet_NaN());
-    void begin_coof_recalc(const native_order::ExecutionAppliedEvent&,
-                           const NativeDecisionContext&, bool first_open,
-                           std::uint64_t source_fill_sequence);
-    void end_coof_recalc() noexcept;
-    bool suppress_grouped_stop_recalc(
-        const native_order::ExecutionAppliedEvent&,
-        const NativeDecisionContext&) const;
-    // The event fills a strategy.close / close_all sent with immediately =
-    // true, executed by the bar's own calculation.
-    bool immediate_calculation_close(
-        const native_order::ExecutionAppliedEvent&,
-        const NativeDecisionContext&) const noexcept;
     struct ExitGroupWork;
     std::uint64_t command_sequence_for_exit(const SourceId& exit_id,
                                             const SourceId& from_entry = {}) const;
@@ -2184,7 +1986,6 @@ private:
         bool coof_priced_next_open = false;
         bool coof_market_at_second_extreme = false;
         bool paired_all_in_reentry = false;
-        bool follows_pooc_flatten = false;
     };
 
     struct PendingSameBarCommand {
@@ -2290,10 +2091,6 @@ private:
         PerEntryExit() : long_side(true), group_bytes(0) {}
         std::string_view group() const { return std::string_view(text).substr(0, group_bytes); }
         std::string_view comment() const { return std::string_view(text).substr(group_bytes); }
-        void set_text(const std::string& name, const std::string& note) {
-            text.assign(name).append(note);
-            group_bytes = name.size();
-        }
     };
 
     struct PendingCoofRequest {
@@ -2348,32 +2145,20 @@ private:
     NativeStrategyHost& require_host() const;
     bool modeled_input() const;
     void require_cohort_ticket(const SourceId* prospective = nullptr) const;
-    native_order::CohortHandle cohort_for(const SourceId& id);
-    native_order::CohortHandle find_cohort_handle(const SourceId&) const;
-    void remember_cohort_handle(const SourceId&, native_order::CohortHandle) const;
-    std::optional<native_order::RequestHandle> submit_or_replace(
-        native_order::Request request, PlacementSnapshot snapshot, bool opening,
-        const SourceId& replacement_key = {});
-    void remember(const native_order::RequestHandle&, PlacementSnapshot&&);
-    void retire(native_order::RequestHandle) noexcept;
     // Erases the placement rows no reader can reach again
     // (pine_adapter.cpp explains the rule); run at every bar open.
     void erase_retired_rows(const NativeDecisionContext&);
+    bool needs_retired_lifecycle(const PlacementSnapshot&) const noexcept;
     // Takes out of the kernel's cohort rosters every origin
     // that can no longer be bound, before retiring the adapter's prefix.
     void retire_origin_prefixes();
-    void release_closed_cohort_origins();
-    bool needs_retired_lifecycle(const PlacementSnapshot&) const noexcept;
-    bool lifecycle_readable(const PlacementSnapshot&) const noexcept;
     // Writes one trade's exit phase, refolding when the write lands below the
     // final mark.
     void set_exit_phase(std::size_t trade_index, std::uint8_t phase);
-    std::vector<native_order::RequestHandle> openings_for(const SourceId&) const;
     double cohort_exposure_for(const SourceId&) const noexcept;
     double cohort_exposure_for(const CohortFacts&) const noexcept;
     // The units an exit's from_entry holds; none when it names no entry.
     std::optional<double> from_entry_units(const SourceId&) const noexcept;
-    bool from_entry_filled_this_cycle(const SourceId&) const;
     // Sizing snapshot only. A margin point uses the marked account.
     double percent_commission_live_equity(double, std::optional<double> fx) const noexcept;
     // The kernel's marked equity at `mark` (every open entry fee charged),
@@ -2387,29 +2172,6 @@ private:
     double quantize_close_units(double basis, double percent) const noexcept;
     double quantize_percent_exit_units(double requested,
                                        double available) const noexcept;
-    void exit_with_reservation_sequence(
-        const SourceId& exit_id, const SourceId& from_entry,
-        double limit_price, double stop_price, double trail_points,
-        double trail_offset, double trail_price, double qty_percent,
-        const std::string& comment, double qty, const std::string& oca_name,
-        double profit_ticks, double loss_ticks, std::uint64_t reservation_sequence,
-        double intent_percent, bool prearm_rearm = false, std::uint64_t placement_evaluation = 0);
-    bool compute_exit_reservation(const SourceId& exit_id,
-                                  const SourceId& from_entry,
-                                  double requested_qty,
-                                  double& qty_percent,
-                                  double live_basis,
-                                  double percentage_basis,
-                                  double& reserved_qty,
-                                  std::uint64_t& reservation_sequence,
-                                  bool whole_position_percent,
-                                  double pending_market_units) const;
-    void withdraw_percent_limits(const SourceId& exit_id, const SourceId& from_entry,
-                                 std::optional<std::uint64_t> origin);
-    double completed_opening_units(std::uint64_t origin, bool long_side, const SourceId& from_entry);
-    void reconcile_deferred_exit_reservations(const SourceId& from_entry,
-                                               double live_basis);
-    void reconcile_exit_reservations_after_margin();
     double active_staged_fx(std::int64_t) const noexcept;
     bool submit_margin_call_slice(double mark_price, const NativeDecisionContext&);
     bool submit_margin_call_units(double mark_price, const NativeDecisionContext&,
@@ -2421,21 +2183,12 @@ private:
                                           bool through_close_point = true);
     bool long_tick_margin_scope() const;
     void observe_long_tick_margin_bar(const Bar&);
-    std::optional<double> pooc_fee_units(const PineSizingSnapshot&) const;
-    double tv_pooc_fee_grossed_unit(double price) const;
     bool unified_admission_scope(const PlacementSnapshot&, bool market_or_stop,
                                  double signed_units, double units) const;
     bool unified_admission_terms(const PlacementSnapshot&, const NativeExecutionTermsFacts&,
                                  bool market_or_stop, bool opposite,
                                  native_order::ExecutionTerms& result) const;
     bool unified_fill_admits(const PlacementSnapshot&, const NativePrecommitView&) const;
-    void record_close_first(bool whole_position);
-    void credit_pyramiding_record(const SourceId& id, std::uint64_t incarnation, double units);
-    void book_pyramiding_records(const SourceId& id, std::uint64_t armed_for, double units);
-    std::optional<std::size_t> open_ledger_records() const;
-    std::optional<std::size_t> held_ledger_records() const;
-    std::uint64_t entry_incarnation_of(const SourceId& from_entry) const;
-    bool exit_tombstoned(const SourceId& exit_id, const SourceId& from_entry) const;
     bool pinned_lot_grid() const;
     bool slipped_pooc_opening_money_scope(
         const Bar&, const NativeDecisionContext&) const;
@@ -2488,10 +2241,6 @@ private:
     void apply_frozen_reversal_close(const PlacementSnapshot&, const NativeExecutionTermsFacts&,
                                      native_order::ExecutionTerms&) const;
     native_order::ExecutionTerms resolve_source_terms(const NativeExecutionTermsFacts&) const;
-    // Issue #1361: fills, at the execution's own point, the market orders a
-    // history-tick execution before the bar's close placed (the scheduler
-    // calls it after that execution's body).
-    void execute_history_point_markets(const NativeDecisionContext&);
     bool frozen_reversal_closes(const PlacementSnapshot&, double signed_units) const noexcept;
     bool sequential_pair_member(const PlacementSnapshot&) const;
     static bool prior_cycle_close_only(const PlacementSnapshot&, double signed_units,
@@ -2500,7 +2249,6 @@ private:
         const PlacementSnapshot&, std::uint64_t target_incarnation, double signed_units,
         bool market_trigger, std::int32_t created_side, bool after_close, int fill_bar = -1) const;
     bool declined_reversal_at_open(const Bar&) const;
-    bool reversal_precedes_other_orders(native_order::RequestHandle, const PlacementSnapshot&) const;
     bool plain_reversal_admitted_at_open(native_order::RequestHandle, const Bar&,
                                          const NativeDecisionContext&) const;
     bool schedule_margin_call_path(const Bar&, const NativeDecisionContext&);
@@ -2534,59 +2282,8 @@ private:
                               const PlacementSnapshot&, const NativeDecisionContext&);
     void execute_cap_close_now(const compat::pine::CloseNow&);
     void execute_due_cap_close(const NativeDecisionContext&);
-    void maybe_activate_short_seed_plan();
-    void activate_short_seed_plan_at_open(const NativeDecisionContext&);
-    bool qualify_short_seed_plan(const ShortSeedPlan&) const;
     bool short_seed_context_is_live() const noexcept;
-    void record_dropped_close(const SourceId&, const std::string&, double, double,
-                              bool, std::uint64_t);
-    void record_opening_fee(const PlacementSnapshot&,
-                            const native_order::ExecutionAppliedEvent&);
-    void consume_opening_fees(const native_order::ExecutionAppliedEvent&,
-                              const SourceId*);
-    void consume_cohort_units(const SourceId&, const native_order::ExecutionAppliedEvent&);
-    void consume_closed_trade_rows(const native_order::ExecutionAppliedEvent&,
-                                   const PlacementSnapshot*);
-    bool origin_is_pending(const native_order::RequestHandle&) const noexcept;
-    // Roster positions, latest first, of the cohort's origins that are live
-    // handles. origin_is_pending() accepts only live handles, so walking these
-    // positions meets exactly the pending origins a reverse walk of the whole
-    // roster meets, in the same order.
-    std::vector<std::size_t> live_origin_positions(const CohortFacts&) const;
-    // Lookups over the bookkeeping the adapter retains for
-    // the whole run -- every origin a cohort ever accepted, every leg an exit
-    // family ever placed -- answered from an index the native consumer keeps
-    // for this adapter (its host cache; pine_adapter.cpp), since the adapter
-    // is a by-value member of PineStrategyHost and so holds none. Each
-    // answers exactly what the walk it replaces answers, and each walks when
-    // the consumer keeps no cache. bound_consumer() is the bound host's
-    // consumer, or null for a host that is not a PineStrategyHost.
     IExecutionConsumer* bound_consumer() const noexcept;
-    // Whether any origin the cohort ever accepted is an opening on that side.
-    bool cohort_opened_on_side(const CohortFacts&, bool is_long) const noexcept;
-    // Whether a leg of that kind the (exit id, from_entry) family placed for
-    // that origin was consumed: a retained fact or a member of the family
-    // neither working, dormant nor withdrawn.
-    bool origin_leg_consumed(std::uint64_t family_key, PineOrderFamily,
-                             const native_order::RequestHandle& origin) const noexcept;
-    // Whether an immediate strategy.close was placed on that bar.
-    bool immediate_close_placed_on(std::int32_t bar) const noexcept;
-    void cancel_bracket_origin(native_order::RequestHandle);
-    // executed_at: the ordinal a terminal receipt executed at, when the
-    // observer reads it later; a later strategy.exit call's leg accepted
-    // after it is not a sibling.
-    void cancel_bracket_siblings(native_order::RequestHandle, std::uint64_t executed_at = 0);
-    void cancel_exit_orders_for_full_close(const SourceId& from_entry);
-    void cancel_exit_orders_for_full_close(const detail::ScratchByteSource& from_entry);
-    void cancel_exit_orders_for_full_close(const SourceId& from_entry,
-                                           bool preserve_resting_relative);
-    void cancel_exit_orders_for_full_close(const detail::ScratchByteSource& from_entry,
-                                           bool preserve_resting_relative,
-                                           detail::CommandScratchRun* calculation = nullptr);
-    void reserve_close_orders(const SourceId& id);
-    void retire_in_position_exits_at_flat(bool preserve_pending_parents,
-                                          bool dormant_rows_only,
-                                          const PlacementSnapshot* paired_close);
     // The consumed definitions identify which legs acquired units at this fill.
     std::vector<PendingRelativeExit> materialize_relative_exits(
         PlacementSnapshot, const native_order::ExecutionAppliedEvent&);
@@ -2618,91 +2315,13 @@ private:
                                   bool exit_is_buy, bool quantized_activation) const noexcept;
     void materialize_pending_bracket_legs(
         const native_order::ExecutionAppliedEvent&);
-    void stage_flat_children_before_parent(const SourceId&, std::int32_t,
-                                           std::int64_t);
-    bool sampled_recalculation() const noexcept {
-        return coof_recalc_active_ && bar_magnifier_;
-    }
-    bool defer_coof_tail() const noexcept;
-    bool coof_fill_at_second_extreme() const noexcept;
     bool source_path_uses_high_first(const Bar&) const noexcept;
-    bool coof_fill_on_path_point() const noexcept;
-    bool coof_fill_at_path_point(double waypoint) const noexcept;
-    bool coof_waits_for_next_sub_bar() const noexcept;
-    bool coof_current_fill_was_forced_waypoint() const noexcept;
     // Reserved zero in the adapter layout and digest.
     enum class OpenBracketFill : std::uint8_t { Other };
-    void aim_coof_order(std::optional<native_order::PathPoint>&,
-                        native_order::PathPoint) const noexcept;
-    double coof_next_waypoint(int* path_index = nullptr,
-                              std::optional<native_order::PathPoint>* destination = nullptr) const noexcept;
-    bool coof_remaining_recrosses(double level, bool long_position) const noexcept;
-    bool coof_leg_reaches_exit(const PlacementSnapshot&) const noexcept;
-    void flush_coof_tail(bool openings_only = false,
-                         bool include_next_open = false);
-    native_order::Owner owner_for_close(const SourceId&, bool dynamic) const;
-    bool same_bar_market_tx_scope() const;
     bool fixed_unmargined_market_batch_scope() const;
     void reroute_fixed_entries_before_request(bool invalidate_batch = true);
-    bool opposite_entry_opening_pending(bool is_long) const;
     bool keeps_sequential_sizing(bool is_long, double position) const noexcept;
     void reset_projection() noexcept;
-    bool claim_active(std::uint64_t command_ordinal) const noexcept;
-    bool claim_active(const PlacementSnapshot&) const;
-    bool contributes_to_position(const PlacementSnapshot&, const OrderBirth&, std::int64_t) const;
-    std::optional<native_order::Transact> working_movement(
-        const PlacementSnapshot&, const native_order::Request&, double held,
-        const native_order::RemainingUnits* = nullptr) const;
-    std::optional<native_order::Transact> working_movement(
-        const PlacementSnapshot&, native_order::RequestHandle, double held) const;
-    bool contributes_now(const PlacementSnapshot&) const;
-    template<class Order>
-    std::optional<order_action::BookPlay> book_play(const PlacementSnapshot&, const Order&) const;
-    template<class Previous>
-    order_action::PositionProjection projection_after_replacement(
-        const PlacementSnapshot*, const Previous&,
-        const PlacementSnapshot&, const native_order::Request&) const;
-    void project_replacement(const PlacementSnapshot&, const native_order::Request&,
-                             const PlacementSnapshot&, native_order::Request&);
-    bool same_order(const PlacementSnapshot& standing, const native_order::Request&,
-                    const PlacementSnapshot& call, const native_order::Request&) const;
-    void take_place(const PlacementSnapshot& standing, const native_order::Request&,
-                    const PlacementSnapshot& call, native_order::Request&) const;
-    void take_live_place(const SourceId& key, const PlacementSnapshot& call,
-                         native_order::Request&) const;
-    template<class Take>
-    void each_projected_order(const Take&) const;
-    struct WorkingClaim {
-        using Key = std::pair<PineOrderFamily, std::string_view>;
-        Key key;
-        double units = 0.0;
-    };
-    double working_position(double held, WorkingClaim* claim = nullptr) const;
-    bool closes_whole(double units, double held) const noexcept;
-    std::size_t lots_at_call() const;
-    std::size_t lots_at_call(std::optional<std::size_t> records) const;
-    std::vector<order_action::BookPlay> plays_at_call() const;
-    void play_into_book(std::vector<order_action::BookLot>& book,
-                        const order_action::BookPlay& play) const;
-    struct HeldLot {
-        native_order::BindOpening owner;
-        double units;      // held now
-        double left;       // what the book still shows of them
-        bool whole_id;     // the call takes every lot of the id whole
-    };
-    std::vector<HeldLot> lots_left_for_close(const SourceId& id) const;
-    void close(const SourceId& id, const std::string& comment, double qty, double qty_percent,
-               bool immediately, std::uint64_t callsite_token, const HeldLot* one_lot);
-    bool end_close(native_order::RequestHandle handle);
-    void end_closes_without_lots(const native_order::ExecutionAppliedEvent& fill);
-    void make_closes_again(std::uint64_t last_call);
-    double close_units_at_call(double held, std::size_t scope_lots) const;
-    bool corrects_market_entry(const SourceId& id) const;
-    double position_at_call(double held, WorkingClaim* claim = nullptr) const {
-        return projection_.position(working_position(held, claim));
-    }
-    void submit_entry_with_policy(native_order::Request request, PlacementSnapshot snapshot,
-                                 const SourceId& id, const EntrySubmissionContext& context);
     void reroute_incomplete_fixed_batch(bool invalidate_batch);
     void flush_pending_same_bar_commands(bool flat_pair_follows = false,
                                          bool invalidate_batch = true);
@@ -2728,11 +2347,6 @@ private:
     // leaves out the fee its own order pays.
     bool default_sizing_reserves_cash_fee() const noexcept;
     double default_sizing_lot_floor(double units) const noexcept;
-    // A typed quantity (qty_type cash / percent_of_equity) names money, not
-    // units: `money` converted at `price` by the core (native_sized_units:
-    // CashValue, the percentage fee reserve) and floored onto the quantity
-    // grid at placement. Later fills read the resulting units.
-    double typed_quantity_units(double money, bool percent, double price, double fx) const;
     // The core intent a default-quantity declaration spells -- the source
     // money as a CashValue basis, the core's fee reserve, the raw quotient --
     // and the sided intent a re-lowerable opening carries.  std::nullopt keeps
@@ -2748,24 +2362,12 @@ private:
     // keeps its host-resolved intent.
     bool core_sizing_price_matches(const PineSizingSnapshot&, bool is_long) const;
     double default_market_sizing_price(double mark, bool is_long) const noexcept;
-    native_order::Trigger trigger_for(double limit_price, double stop_price) const;
-    native_order::Group group_for(const std::string&, int, std::int64_t = 0,
-                                  bool exit_family = false) const;
     PineSizingSnapshot sizing_snapshot() const;
     std::uint64_t key_for(const SourceId&, const SourceId& = {}) const noexcept;
     void refresh_pending_view() noexcept;
-    OrderBirth capture_order_birth() const;
-    void initialize_l4c_policy(PlacementSnapshot&, native_order::RequestHandle);
-    void update_l4c_priority();
-    void update_l4c_lifecycle(const native_order::ExecutionAppliedEvent&,
-                              const NativeDecisionContext&);
     using ReceiptHighWaterReader = std::uint64_t (*)(const NativeStrategyHost&) noexcept;
 
-    // The consumer's terminal-receipt high water as observe_terminal_receipts
-    // last read it, advanced only on a run without an intrabar path (it stays
-    // 0 under the magnifier). It no longer gates any read: it only feeds the
-    // broker-state hash (pine_state_hash.cpp), so removing it would move
-    // hash values.
+    // The broker-state hash includes the terminal receipt cursor.
     std::uint64_t terminal_receipt_cursor_ = 0;
     // Retired receipt-reader bindings that PineStrategyHost installed
     // at every begin. They only identified the host as a
@@ -2777,33 +2379,6 @@ private:
     // epoch change because it alters that ABI's layout.
     ReceiptHighWaterReader event_high_water_reader_ = nullptr;
     ReceiptHighWaterReader terminal_receipt_high_water_reader_ = nullptr;
-    bool is_declined_market_reversal(
-        const native_order::MatchRejectedEvent&) const noexcept;
-    bool follows_same_bar_declined_reversal(
-        const PlacementSnapshot&, const NativePrecommitView&) const;
-    bool bracket_belongs_to_reversal(
-        const PlacementSnapshot&, const PlacementSnapshot&) const;
-    void suspend_brackets_for_reversal(
-        const PlacementSnapshot&, const exit_legs::Frame&, double open_price);
-    void suspend_declined_reversal_brackets(
-        const native_order::MatchRejectedEvent&);
-    bool reissue_revives_declined_exit(const PlacementSnapshot&) const noexcept;
-    void suspend_coof_declined_reversal_at_open(
-        const Bar&, const NativeDecisionContext&);
-    void hold_reversal_pair_brackets(const SourceId&);
-    // A script cancel (strategy.cancel of an id, or cancel_all when `id` is
-    // null) retires every leg of the lifecycle of each exit it withdrew --
-    // the live requests in `cancelled` (incarnation, Cancelled event ordinal)
-    // and every other exit row it names -- so no later margin call revives
-    // one, including dormant rows and the other rows of the withdrawn
-    // lifecycle.
-    bool retire_cancelled_exits(
-        const SourceId* id,
-        const std::vector<std::pair<std::uint64_t, std::uint64_t>>& cancelled);
-    void purge_brackets_after_applied_reversal(
-        const PlacementSnapshot&, const native_order::ExecutionAppliedEvent&);
-    void revive_brackets_after_margin(
-        const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&);
     int projected_pending_size() const noexcept;
     bool projected_pending_at(int index, const PlacementSnapshot*& snapshot,
                               native_order::RequestHandle& handle) const noexcept;
@@ -2825,8 +2400,6 @@ private:
     // A from_entry "" exit without a quantity that is the book's only exit:
     // it closes its percentage of the position it fills against.
     bool fill_time_global_exit(const PlacementSnapshot&) const;
-    // A held global exit with relative legs, entry by entry
-    // (ExitBindingRuleSwitches::global_exit_per_entry_levels).
     bool per_entry_exit_scope(bool named = false) const;
     detail::ExitScratchRows<PerEntryExitChild> per_entry_open_entries(
         bool long_side, const SourceId& from_entry = {}) const;
@@ -2862,19 +2435,6 @@ private:
         native_order::Group group;
         double signed_units, price;
     };
-    // Only the matching print can consume these facts. The next open replaces
-    // its identity before matching; none carries a decision to another bar.
-    struct OpeningPrint {
-        std::uint64_t ordinal = 0, reversal = 0, reversal_point = 0;
-        double previous_close = std::numeric_limits<double>::quiet_NaN();
-        std::vector<native_order::DefinitionRef> return_entries;
-        std::vector<OpeningStopFill> stops;
-        bool is_return(const native_order::RequestDefinition& order) const {
-            return std::any_of(return_entries.begin(), return_entries.end(), [&](const auto& entry) {
-                return entry->birth.acceptance_ordinal == order.birth.acceptance_ordinal;
-            });
-        }
-    };
     bool at_opening_print(const NativeCoordinate&) const;
     bool has_queued_open_return(bool reversal_is_buy) const;
     NativePrecommitVerdict precommit_verdict(const NativePrecommitView&) const;
@@ -2886,65 +2446,18 @@ private:
     void reaccept_gapped_bracket_behind_same_id_add(
         const Bar&, const NativeDecisionContext&);
     void apply_terminal_explicit_market_policy(const NativeDecisionContext&, bool at_close = true);
-    CloseCallsiteState& enqueue_pooc_fifo_close(const SourceId&, const std::string&,
-                                               std::uint64_t, std::uint64_t, double target);
-    void observe_close_ledger(const native_order::ExecutionAppliedEvent&,
-                              const PlacementSnapshot*);
-    bool entry_order_pending(const SourceId&) const;
-    bool entry_order_working(const SourceId* id) const;
-    bool priced_entry_order_working(const SourceId* id) const;
     bool margins_disabled() const noexcept;
-    bool whole_level_exit(double limit_price, double stop_price, double trail_points,
-                          double trail_price, double profit_ticks, double loss_ticks, double qty,
-                          double qty_percent) const noexcept;
-    bool open_lot_of(const SourceId& id) const;
-    bool standing_exit(const SourceId& exit_id, const SourceId& from_entry) const;
-    void unvoid_exit(PlacementSnapshot& row);
-    void execute_or_withdraw_close(native_order::RequestHandle close, bool void_issue);
-    void withdraw_void_exits(const SourceId& entry_id);
-    void settle_void_global_exits(bool market_entry);
-    void bind_pending_exits_to_fill(const SourceId& entry_id);
-    void stash_id_bound_exits(const SourceId& entry_id);
-    void rearm_id_bound_exits(const SourceId& entry_id);
-    // An opening that fills while a quantity-named exit of its id stands
-    // gets its own order of that exit.
-    void arm_standing_exits_for_opening(const PlacementSnapshot& opening,
-                                        const native_order::ExecutionAppliedEvent& event);
     // What became of a call that places an order.
     enum class CallResult { Accepted, Refused, RefusedAtPrice };
-    // The order that takes the place of an older one of its id.
-    struct Successor {
-        const PlacementSnapshot& row;
-        native_order::Request& request;
-    };
-    CallResult place_entry(const SourceId& id, bool is_long, double limit_price, double stop_price,
-                           double qty, const std::string& comment, const std::string& oca_name,
-                           int oca_type, int qty_type);
     CallResult place_order(const SourceId& id, bool is_long, double qty, double limit_price,
                            double stop_price, const std::string& oca_name, int oca_type,
                            const std::string& comment);
-    void settle_call(const SourceId& id, CallResult, const OrderKind&);
-    order_action::SubmitFunds capture_order_funds(PlacementSnapshot&, const char* stop_field) const;
-    CallResult admit_submit_transaction(PlacementSnapshot&, native_order::Request&,
-                                        const order_action::SubmitFunds&, double projected,
-                                        double live, native_order::Transact amount);
-    template<class Order>
-    order_action::PositionProjection projection_without(
-        const PlacementSnapshot* prior, const Order&, const Successor* next) const;
-    void end_live_order(const SourceId&, const Successor* next, const OrderKind* kept = nullptr);
-    void end_queued_order(const SourceId&, const Successor* next, const OrderKind* kept = nullptr);
-    void queue_entry(native_order::Request, PlacementSnapshot, const SourceId&,
-                     bool follows_pooc_flatten = false);
-    void credit_close_ledger(const SourceId&, double units);
-    void book_close_ledger(const SourceId&, double units);
 
     // @source-state begin
     NativeStrategyHost* host_ = nullptr;
     mutable std::shared_ptr<detail::ExitScratchContext> exit_scratch_;
     // Command data shared with live and deferred placements.
     mutable std::shared_ptr<detail::CommandScratchRun> trade_scratch_run_;
-    // The opening print and its dependent fills use the old dependency scratch slot.
-    std::shared_ptr<OpeningPrint> dependency_scratch_run_;
     const PineScheduler* input_scheduler_ = nullptr;
     // Run-result evidence, not executable state. Only the scheduler advances
     // an observation row; the matching book never reads its prices or counts.
@@ -2953,10 +2466,6 @@ private:
     bool history_declared_pooc_ = false, history_declared_coof_ = false;
     std::uint64_t history_evaluation_ = 0;
     std::uint64_t history_observations_digest_ = 1469598103934665603ULL;
-    bool current_evaluation(const PlacementSnapshot& row) const noexcept {
-        return !config_.calc_on_every_history_tick
-            || (history_evaluation_ && row.sizing.placement_evaluation == history_evaluation_);
-    }
     bool same_evaluation(const PlacementSnapshot& a, const PlacementSnapshot& b) const noexcept {
         return !config_.calc_on_every_history_tick
             || (a.sizing.placement_evaluation != 0
@@ -2976,19 +2485,13 @@ private:
     // 192 KiB per adapter, not per engine. One adapter owns each cache;
     // these private disk read caches are never shared across threads.
     CohortTable cohorts_by_id_{pineforge::detail::IdTableReadCache::kCacheBytes};
-    void observe_pending_scan(PendingScanCounter&) const noexcept;
     CohortTable::iterator require_cohort(const SourceId&);
     PlacementTable placement_{pineforge::detail::IdTableReadCache::kPairCacheBytes};
     std::unordered_map<std::uint64_t, detail::LiveSourceHandle> live_by_source_key_;
     std::unordered_map<std::uint64_t, BracketRoster> bracket_families_;
-    // Immutable, wholly settled families. All appends restore through
-    // bracket_family(); exit_cancel_bracket also consults this archive. The keyed
-    // digest is updated on every insertion/removal, never cached over a
-    // mutable roster. Run identity has the same normalization as v4 handles.
+    // Immutable, wholly settled families and their keyed digest.
     std::unordered_map<std::uint64_t, BracketRoster::Settled> settled_bracket_families_;
     std::uint64_t settled_bracket_digest_ = 0;
-    auto find_settled_bracket(std::uint64_t key);
-    BracketRoster& bracket_family(std::uint64_t key);
     void archive_settled_bracket_families();
     void clear_bracket_families() noexcept;
     std::vector<PendingBracketLeg> pending_bracket_legs_;
@@ -3033,7 +2536,6 @@ private:
         bool shadowed = false;
     };
     std::unordered_map<std::uint64_t, OpeningExitFacts> opening_exit_facts_;
-    void forget_opening(std::uint64_t origin);
     std::unordered_map<SourceId, NamedEntryCancelToken> named_entry_cancel_tokens_;
     // An exit bound to its entry id whose working order a strategy.cancel of
     // the id withdrew (PlacementSnapshot::pending_bound_exit): TradingView
@@ -3134,46 +2636,6 @@ private:
     NativePathPhase position_open_phase_ = NativePathPhase::None;
     bool position_open_priced_ = false;
     std::int64_t last_margin_call_script_bar_ = std::numeric_limits<std::int64_t>::min();
-    // The driver point ordinal whose kernel margin check the adapter's
-    // own scheduling admitted. The kernel offers its check points at every
-    // bar; exactly the one TradingView also checks at is let through, and
-    // only for the driver point it was armed on.
-    //
-    // Deliberately NOT folded into the broker state hash. Driver point
-    // ordinals are strictly monotone within a run and this value is only ever
-    // compared for equality with the current point's, so from the first point
-    // after the one it names it can never match again: it carries no
-    // information across any observation boundary the hash identifies. Folding
-    // it would move every adapter state hash (and the pinned hash-neutrality
-    // evidence in tests/test_adapter_report_relower.cpp) for a value that is
-    // dead by the time the next one is taken.
-    std::uint64_t kernel_margin_path_point_ = std::numeric_limits<std::uint64_t>::max();
-    // The driver point ordinal at which the adapter re-sizes a RESTING kernel
-    // liquidation from the post-exit book (matching
-    // the legacy cancel-and-reschedule after a priced bracket leg of this
-    // script bar fills). A point named here is admitted only while a slice
-    // actually rests, because the legacy broker did nothing at all when none
-    // did. Same hash argument as kernel_margin_path_point_ above: a strictly
-    // monotone ordinal compared only for equality with the current point's.
-    std::uint64_t kernel_margin_resize_point_ = std::numeric_limits<std::uint64_t>::max();
-    // The kernel check point whose adverse mark is the bar's close alone: its
-    // call is the close's, taken after the script (close_point_margin_call).
-    // And the script bar whose script called strategy.cancel_all(), which
-    // withdraws that call. Same hash argument as kernel_margin_path_point_:
-    // each is compared only for equality with the current point or bar, and
-    // is dead once that bar's close has been checked.
-    std::uint64_t close_margin_point_ = std::numeric_limits<std::uint64_t>::max();
-    std::int64_t close_margin_cancelled_bar_ = std::numeric_limits<std::int64_t>::min();
-    // The script bar whose close owes a follow-up (follow_margin_call), booked
-    // there after the script, and the units it owes. Same hash argument: set
-    // on the bar's path, dead once its close is checked.
-    std::int64_t close_margin_follow_up_bar_ = std::numeric_limits<std::int64_t>::min();
-    double close_margin_follow_up_units_ = 0.0;
-    // The script bar whose path checks the adapter rests itself, point by
-    // point, after a call at a point before the bar's adverse extreme
-    // (rest_waypoint_margin_call). Same hash argument: set on the bar's path,
-    // cleared at its close.
-    std::int64_t waypoint_chain_bar_ = std::numeric_limits<std::int64_t>::min();
     // The script bar whose close queued a call for the next open
     // (close_point_margin_call): one the script's cancel_all() withdrew,
     // placed again behind its orders, or a one-unit call the close's fill
@@ -3252,8 +2714,6 @@ private:
     std::uint32_t exit_rank_alt_peak_ = 0;
     void require_tree_precommit(const NativePrecommitView&) const;
     void require_exit_rank_key(const SourceId&) const;
-    void note_exit_rank_key(const SourceId&);
-    void note_exit_rank_transients();
     // The exit phases of the trades before exit_phase_final_
     // are final (a same-bar exit sort reorders only its own bar's rows) and
     // folded once into exit_phase_digest_; a write below the mark refolds.
@@ -3290,13 +2750,6 @@ private:
     SourceId open_exit_first_id_{};
     double open_exit_first_fill_ = 0.0;
     // @source-state end
-    // Derived, bounded lookup of immutable run-local handles. No live
-    // payload, negative lookup or iterator is retained; eviction changes
-    // only lookup work. Admission still precedes every close-owner lookup.
-    struct CohortHandleCacheEntry {
-        SourceId id;
-        native_order::CohortHandle handle{};
-    };
     // Diagnostic work counter: written from const methods, never read by a
     // decision, deliberately outside source state and the broker hash.
     mutable PendingScanWork pending_scan_work_{};
@@ -3305,20 +2758,7 @@ private:
     // in non-Release builds and checked by the fixture oracle in Release.
     std::size_t cohort_opened_slot_count_ = 0;
     bool fixture_verify_source_entry_slots_ = false;
-    bool fixture_bracket_remove_precheck_ = true;
-    // Set while an open's calls that TradingView does not repeat at one
-    // price book (run_close_sized_open_calls); the
-    // requests submitted meanwhile are listed in unrepeated_margin_calls_
-    // until their on_applied, dispatched after the open's hook returns, reads
-    // them there (recheck_at_fill). Not state: the flag is set and cleared
-    // within one call, and the list lives within one driver point -- every
-    // listed request is applied at the open that placed it, and each
-    // on_bar_open empties it.
-    bool open_call_sequence_ = false;
-    std::vector<std::uint64_t> unrepeated_margin_calls_;
-    // Install-time magnifier fact from NativeBeginArgs. Scheduler already
-    // folds retained_.bar_magnifier; this copy is the host-kind-free query
-    // for qualify_short_seed_plan.
+    // Used by the pending view's opening shape query.
     bool bar_magnifier_ = false;
     // The bound host's PineStrategyHost view (pine_view_of),
     // kept with the host it was taken from. It was a thread_local memo, and a
@@ -3373,19 +2813,6 @@ private:
         // are new peers too, even below the high water. Kept until a K3
         // pass consumes them (quiet-bar returns must not discard them).
         std::vector<std::uint64_t> adopted_reissues;
-        // release_closed_cohort_origins()'s working sets --
-        // the chain roots of the working requests, the openings of the open
-        // lots and those no roster holds as a root, the origins leaving a
-        // roster (cohort, incarnation), and the handle a lot is looked up by
-        // (its run identity copied only when it changes) -- and whether a
-        // receipt read has seen a command other than Accepted since its last
-        // pass (a memo: fresh working roots release nothing; begin sets it).
-        std::vector<std::uint64_t> working_roots;
-        std::vector<std::uint64_t> lot_openings;
-        std::vector<std::uint64_t> successor_lots;
-        std::vector<std::pair<native_order::CohortHandle, std::uint64_t>> released_origins;
-        native_order::RequestHandle lot_probe{};
-        bool roster_pass_due = true;
         // Derived live-family counts stay in step with placements and live handles
         // at their shared writer; they add no lifecycle or hash state. Contiguous
         // Entry..Risk slots count families; extra slots count unpriced Order rows
@@ -3421,8 +2848,6 @@ private:
     void remember_live(const native_order::RequestHandle&, PlacementSnapshot&&);
     void forget_live(const native_order::RequestHandle&) noexcept;
     void requeue_live(const native_order::RequestHandle&);
-    // The host still calls this hook. Limit levels now compare at the fill.
-    void order_same_bar_limit_levels() noexcept {}
     void clear_live() noexcept;
     void erase_placement(std::uint64_t);
     void count_live(const PlacementSnapshot&, bool adding) noexcept;
@@ -3430,27 +2855,6 @@ private:
     bool has_live_family(PineOrderFamily) const noexcept;
     bool has_live_exit_policy() const noexcept;
     bool has_live_trail_policy() const noexcept;
-    // The configuration's part of the margin and admission scopes, which the
-    // per-bar path asks several times a bar: each a conjunction of reads of
-    // config_ and staged_ alone, formed again whenever either is set
-    // (set_configuration, set_staged_configuration), the only way either
-    // changes. Not state: a function of config_ and staged_. A run outside a
-    // scope answers it here without the call; inside, the scope's own tests
-    // run as before.
-    struct StagedScopeFacts {
-        bool positive_grid = false;     // a lot step above 0
-        bool unit_grid = false;         // reserved for layout compatibility
-        bool unit_point_money = false;  // point value 1, no FX series
-        bool unit_money = false;        // and an account FX rate of 1
-        bool mintick = false;           // a finite positive mintick
-    };
-    StagedScopeFacts staged_scopes_{};
-    bool lot_grid_pinned_ = false;          // pinned_lot_grid()
-    [[maybe_unused]] bool slipped_long_configured_ = false;  // retained layout slot
-    bool unified_configured_ = false;       // unified_admission_scope()'s
-    bool ledger_records_configured_ = false;  // the pyramiding records'
-    bool pooc_fee_configured_ = false;      // pooc_fee_units()'s
-    void refresh_configuration_scopes(const PineStrategyConfig& config) noexcept;
     bool bind_bracket_to_market_turn();
     void release_market_turn_brackets(const NativeDecisionContext&);
     void order_same_point_entries(); // Finish bracket binding.
@@ -3556,32 +2960,6 @@ private:
         std::int64_t broker_expiry = std::numeric_limits<std::int64_t>::max();
     };
     RetirementGate retirement_gate_;
-    // Append derived cache storage so existing member offsets remain stable.
-    mutable std::array<CohortHandleCacheEntry, 8> cohort_handle_cache_{};
-    mutable std::size_t cohort_handle_cache_next_ = 0;
-    // The lot of a qualifying full-margin long as its script bar opened (or
-    // as its own fill opened it there): the bar, the lot's opening request,
-    // its units and the extremes the kernel had sampled for it by then. The
-    // long-tick walk books the calls of a bar's intrabar waypoints from that
-    // bar's calculation, after the kernel has walked the whole path, when the
-    // lot has also sampled the prices printed after the call; the closing row
-    // is booked from these and the path up to its own waypoint instead
-    // (submit_long_tick_margin_units). Not state: read only by a call of the
-    // bar and lot it names, so it is dead at every bar boundary. Appended so
-    // existing member offsets remain stable.
-    struct LongTickOpenLot {
-        std::int64_t bar = std::numeric_limits<std::int64_t>::min();
-        std::uint64_t incarnation = 0;
-        double units = 0.0;
-        double favorable = 0.0;
-        double adverse = 0.0;
-        // The lot's never re-expressed copy of the same extremes
-        // (PyramidEntry::sampled_max_runup and sampled_max_drawdown); NaN while
-        // the lot carries none, which means the copy equals the pair above.
-        double sampled_favorable = std::numeric_limits<double>::quiet_NaN();
-        double sampled_adverse = std::numeric_limits<double>::quiet_NaN();
-    };
-    LongTickOpenLot long_tick_open_lot_{};
     void note_long_tick_open_lot(const Bar&);
     bool submit_long_tick_margin_units(const Bar&, const double* path, int point, double mark,
                                        const NativeDecisionContext&, double units);

@@ -2,7 +2,6 @@
 
 #include <pineforge/order_action.hpp>
 
-#include <cmath>
 #include <cstddef>
 #include <string>
 
@@ -10,17 +9,6 @@ namespace pineforge::source {
 
 inline double tv_money_round(double value) {
     return order_action::money_round(value);
-}
-
-inline double tv_money_floor_lot(double qty, double step) {
-    if (!(step > 0.0) || !std::isfinite(qty) || qty <= 0.0) return qty;
-    double floored = std::floor(qty / step) * step;
-    if (step == 0.01) {
-        const double cent_candidate = std::floor(qty * 100.0) * step;
-        if (cent_candidate > floored && cent_candidate <= qty)
-            floored = cent_candidate;
-    }
-    return floored < qty ? floored : qty;
 }
 
 inline const std::string& pine_enum_str_at(const std::string* table, std::size_t n,

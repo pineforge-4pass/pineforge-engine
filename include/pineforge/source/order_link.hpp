@@ -21,10 +21,6 @@ namespace pineforge::source {
 class PineStrategyHost;
 enum class PineOrderFamily : std::uint8_t;
 
-// One switch for the whole build: the order machine decides every order,
-// and the adapter's own order path isn't asked.
-inline constexpr bool order_machine_decides = true;
-
 // One strategy run on the order machine. The script's calls go in, the
 // bars' prices go through, and every fill the machine reports is settled
 // on the host's account at once. So the position, the equity and the list

@@ -1,8 +1,8 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/checked_settings.hpp>
+#include <pineforge/order_action.hpp>
 #include <pineforge/query_refusal.hpp>
 #include <pineforge/source/exit_scratch.hpp>
-#include <pineforge/source/pine_policy_support.hpp>
 #include <pineforge/ta.hpp>
 #include <pineforge/timeframe.hpp>
 #include "multi_day_periods.hpp"
@@ -31,14 +31,12 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <cstdlib>
 #include <ctime>
 #include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -113,9 +111,8 @@ struct SourceExitScratchRun {
 };
 
 using TradeScratchKey = std::array<std::uint64_t, 4>;
-using TradeScratchHeader = std::array<std::uint64_t, 23>;
 enum : std::uint64_t {
-    scratch_incarnation, scratch_row, scratch_sort, scratch_permutation
+    scratch_sort = 2, scratch_permutation
 };
 
 ::pineforge::detail::ScratchBytes scratch_bytes(const void* data, std::size_t size) noexcept {
@@ -199,7 +196,7 @@ void scratch_put(::pineforge::detail::CommandScratchStore& store, const TradeScr
 }
 
 void scratch_put(::pineforge::detail::CommandScratchStore& store, const TradeScratchKey& key,
-                 ::pineforge::detail::ScratchBytes value = {}) {
+                 ::pineforge::detail::ScratchBytes value) {
     ::pineforge::detail::ScratchSpanSource source(value);
     scratch_put(store, key, source);
 }
@@ -215,112 +212,6 @@ void scratch_walk(const ::pineforge::detail::CommandScratchStore& store, std::ui
         const auto status = store.next(handle, next);
         if (status != ::pineforge::detail::ScratchStatus::end) require_trade_scratch(status, store);
         handle = next;
-    }
-}
-
-template<class T>
-std::uint64_t scratch_word(const T& value) noexcept {
-    static_assert(sizeof(T) <= sizeof(std::uint64_t), "trade scratch scalar");
-    std::uint64_t word = 0;
-    std::memcpy(&word, &value, sizeof value);
-    return word;
-}
-
-template<class T>
-void scratch_scalar(std::uint64_t word, T& value) noexcept {
-    static_assert(sizeof(T) <= sizeof word, "trade scratch scalar");
-    std::memcpy(&value, &word, sizeof value);
-}
-
-TradeScratchHeader scratch_trade_header(const Trade& row, std::size_t source,
-                                       std::uint8_t phase) noexcept {
-    return {source, phase, scratch_word(row.entry_time), scratch_word(row.exit_time),
-            scratch_word(row.entry_price), scratch_word(row.exit_price), scratch_word(row.qty),
-            scratch_word(row.pnl), scratch_word(row.pnl_pct), scratch_word(row.is_long),
-            scratch_word(row.entry_bar_index), scratch_word(row.exit_bar_index),
-            scratch_word(row.exit_from_bracket), scratch_word(row.max_runup),
-            scratch_word(row.max_drawdown), scratch_word(row.commission),
-            row.entry_incarnation, scratch_word(row.open_at_end), scratch_word(row.close_cause),
-            row.entry_id.size(), row.entry_comment.size(), row.exit_comment.size(),
-            row.exit_id.size()};
-}
-
-void scratch_trade_scalars(const TradeScratchHeader& header, Trade& row) noexcept {
-    scratch_scalar(header[2], row.entry_time);
-    scratch_scalar(header[3], row.exit_time);
-    scratch_scalar(header[4], row.entry_price);
-    scratch_scalar(header[5], row.exit_price);
-    scratch_scalar(header[6], row.qty);
-    scratch_scalar(header[7], row.pnl);
-    scratch_scalar(header[8], row.pnl_pct);
-    scratch_scalar(header[9], row.is_long);
-    scratch_scalar(header[10], row.entry_bar_index);
-    scratch_scalar(header[11], row.exit_bar_index);
-    scratch_scalar(header[12], row.exit_from_bracket);
-    scratch_scalar(header[13], row.max_runup);
-    scratch_scalar(header[14], row.max_drawdown);
-    scratch_scalar(header[15], row.commission);
-    row.entry_incarnation = header[16];
-    scratch_scalar(header[17], row.open_at_end);
-    scratch_scalar(header[18], row.close_cause);
-}
-
-// Scalar amendments plus text borrowed from one ledger value. put streams
-// all five spans without retaining the replacement population in RAM.
-class TradeScratchSource final : public ::pineforge::detail::ScratchByteSource {
-public:
-    TradeScratchSource(TradeScratchHeader header, const Trade& text) noexcept
-        : header_(header), parts_{scratch_bytes(header_.data(), sizeof header_),
-            scratch_bytes(text.entry_id.data(), text.entry_id.size()),
-            scratch_bytes(text.entry_comment.data(), text.entry_comment.size()),
-            scratch_bytes(text.exit_comment.data(), text.exit_comment.size()),
-            scratch_bytes(text.exit_id.data(), text.exit_id.size())} {}
-    std::uint64_t size() const noexcept override {
-        std::uint64_t result = 0;
-        for (const auto part : parts_) result += part.size;
-        return result;
-    }
-    ::pineforge::detail::ScratchStatus read(std::uint64_t offset,
-                              ::pineforge::detail::ScratchBuffer destination) const noexcept override {
-        if (offset > size() || destination.size > size() - offset
-            || (destination.size && !destination.data))
-            return ::pineforge::detail::ScratchStatus::programming_error;
-        if (!destination.size) return ::pineforge::detail::ScratchStatus::ok;
-        for (const auto part : parts_) {
-            if (offset >= part.size) { offset -= part.size; continue; }
-            const auto count = std::min(destination.size,
-                                        part.size - static_cast<std::size_t>(offset));
-            if (count) std::memcpy(destination.data, part.data + offset, count);
-            destination.data += count;
-            destination.size -= count;
-            offset = 0;
-            if (!destination.size) break;
-        }
-        return ::pineforge::detail::ScratchStatus::ok;
-    }
-private:
-    const TradeScratchHeader header_;
-    const std::array<::pineforge::detail::ScratchBytes, 5> parts_;
-};
-
-TradeScratchHeader scratch_read_trade(const ::pineforge::detail::ScratchReadback& store,
-                                     ::pineforge::detail::ScratchHandle handle) {
-    TradeScratchHeader header{};
-    require_trade_scratch(store.read(handle, ::pineforge::detail::ScratchField::value, 0,
-                                     scratch_buffer(header.data(), sizeof header)), store);
-    return header;
-}
-
-void scratch_trade_text(const ::pineforge::detail::ScratchReadback& store, ::pineforge::detail::ScratchHandle handle,
-                        const TradeScratchHeader& header, Trade& row) {
-    const std::array<std::string*, 4> text{
-        &row.entry_id, &row.entry_comment, &row.exit_comment, &row.exit_id};
-    std::uint64_t offset = sizeof header;
-    for (std::size_t index = 0; index < text.size(); ++index) {
-        text[index]->resize(static_cast<std::size_t>(header[19 + index]));
-        require_trade_scratch(store.read(handle, ::pineforge::detail::ScratchField::value, offset,
-            scratch_buffer(text[index]->data(), text[index]->size())), store);
-        offset += text[index]->size();
     }
 }
 
@@ -496,8 +387,7 @@ std::uint64_t source::PineStrategyHost::broker_state_hash_projection() const {
 }
 
 std::optional<double> source::PineStrategyHost::native_liquidation_price() const {
-    if constexpr (order_machine_decides) return link_.liquidation_price();
-    return NativeStrategyHost::native_liquidation_price();
+    return link_.liquidation_price();
 }
 
 double source::PineStrategyHost::margin_liquidation_price() const {
@@ -677,12 +567,6 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
     auto command_scratch = std::make_shared<SourceExitScratchRun>(cache_policy_for_run().exit_pages);
     auto& consumer = NativeExecutionConsumer::bound(*this);
     using ScratchBinding = NativeExecutionConsumer::CommandScratchBinding;
-    // Reserve placement evidence by incarnation once for the disclosed batch:
-    // two legs per bar, including re-issued brackets' historical projections.
-    if (args.n > 0 && static_cast<std::size_t>(args.n)
-        <= adapter_.placement_.max_size() / 2U) {
-        adapter_.placement_.reserve(static_cast<std::size_t>(args.n) * 2U);
-    }
     adapter_.set_configuration(effective);
     adapter_.set_staged_configuration(staged);
     adapter_.set_begin_mode(args.is_stream, args.bar_magnifier);
@@ -861,14 +745,9 @@ void source::PineStrategyHost::on_native_run_begin() {
     NativeExecutionConsumer::bound(*this).provision_run_command_scratch(
         NativeExecutionConsumer::CommandScratchBinding::Trade,
         trade_scratch_order(), trade_scratch_);
-    // The adapter reads the command journal with its receipt cursor and
-    // acknowledges it as it moves (observe_terminal_receipts); acknowledging
-    // "nothing read yet" here marks this host as one that polls, so the
-    // kernel keeps every event above the cursor until the adapter has seen it.
+    // Keep the journal window and the driver's chart timing. The driver
+    // advances its clock at each stretch instead of at input completion.
     native_acknowledge_events(0);
-    // The order machine already calculates at the end of each stretch.
-    if (!order_machine_decides && scheduler_coof_enabled() && !scheduler_.bar_magnifier_enabled())
-        collect_fill_stretches(detail::run_consumer(*this));
     // The spec facts the per-bar callbacks read, once for the run (the
     // per-pump state cache, pine_host_reads.hpp).
     detail::take_run_facts(detail::run_consumer(*this), adapter_, adapter_.run_counter_);
@@ -923,11 +802,9 @@ void source::PineStrategyHost::on_native_run_begin() {
         note_run_failure(*this, "unknown error during Pine script preparation",
                          RunFailureCode::engine_unclassified_error);
     }
-    if constexpr (order_machine_decides) {
-        if (source_prepare_failed_) return;
-        link_.begin();
-        apply_link_risk(link_, adapter_.capture_replay_risk_config());
-    }
+    if (source_prepare_failed_) return;
+    link_.begin();
+    apply_link_risk(link_, adapter_.capture_replay_risk_config());
 }
 
 namespace {
@@ -1124,19 +1001,12 @@ void source::PineStrategyHost::on_native_tick(
     scheduler_.tick(tick, context, *this);
     // The request feed takes only the first trade of an input interval.
     // Orders see every trade, even when the feed has nothing more to do.
-    if constexpr (order_machine_decides) {
-        if (realtime) scheduler_.trade(tick.close, context.decision, *this);
-    } else {
-        adapter_.on_tick(tick, context);
-    }
+    if (realtime) scheduler_.trade(tick.close, context.decision, *this);
 }
 
 void source::PineStrategyHost::on_native_bar_open(
         const Bar& bar, const NativeDecisionContext& context) {
     if (source_prepare_failed_) return;
-    // Before anything fills or samples at this open. The order machine's
-    // account converts each price at its own bar's rate anyway.
-    if constexpr (!order_machine_decides) carry_lot_excursions_to_bar_factor(context);
     // A price-banded tick table stages this bar's tick before anything reads
     // it; with no table this is one branch.
     stage_tick_band(bar);
@@ -1157,40 +1027,7 @@ void source::PineStrategyHost::on_native_bar_open(
         ? static_cast<std::int64_t>(context.driver_statistics.sample_ticks_processed) : 0;
     // Replay the last pre-roll orders once, before the first open in the window.
     selected_replay_at_open(bar, context);
-    if constexpr (!order_machine_decides) adapter_.on_bar_open(bar, context);
     scheduler_.bar_open(bar, context, *this);
-}
-
-// Each bar's excursion of an open lot converts at that bar's factor, and the
-// lot's row reports the largest of them. The kernel carries a lot's extremes
-// in quote units and converts them once, at the rate of the fill that closes
-// the lot (or of the range-end mark). So when a bar opens at another factor
-// while lots are open, their carried extremes are re-expressed in the new
-// factor's units: an extreme reached under the old factor keeps the account
-// value it had there, and the closing conversion yields the largest per-bar
-// value. Nothing moves on a run whose factor never changes under an open lot.
-//
-// The percent reads keep the ratio of a lot's extreme, as the kernel sampled
-// it, to its entry cost. So before a lot's first re-expression, its never
-// re-expressed copy (PyramidEntry::sampled_max_runup and sampled_max_drawdown)
-// is taken from the pair as it stands; from then on the kernel samples, scales
-// and closes the copy beside the pair, and only the pair is re-expressed.
-void source::PineStrategyHost::carry_lot_excursions_to_bar_factor(
-        const NativeDecisionContext& context) {
-    if (account_fx_identity_ || account_currency_fx_timestamps_.empty()) return;
-    const double factor = account_currency_fx_at(context.sub_bar_open_ms);
-    const double carried = lot_excursion_fx_;
-    lot_excursion_fx_ = factor;
-    if (!std::isfinite(carried) || !std::isfinite(factor) || !(factor > 0.0)
-        || carried == factor)
-        return;
-    const double scale = carried / factor;
-    for (auto& lot : pyramid_entries_) {
-        if (std::isnan(lot.sampled_max_runup)) lot.sampled_max_runup = lot.max_runup;
-        if (std::isnan(lot.sampled_max_drawdown)) lot.sampled_max_drawdown = lot.max_drawdown;
-        lot.max_runup *= scale;
-        lot.max_drawdown *= scale;
-    }
 }
 
 // The kernel's percent reads, taken on the never re-expressed copy of the
@@ -1238,12 +1075,6 @@ double source::PineStrategyHost::closed_trade_max_drawdown_percent(int idx) cons
     return (cost > 0.0) ? (sampled / cost) * 100.0 : 0.0;
 }
 
-void source::PineStrategyHost::on_native_sub_bar(
-        const Bar&, const NativeDecisionContext&) {
-    if (source_prepare_failed_) return;
-    scheduler_.sub_bar_complete();
-}
-
 void source::PineStrategyHost::on_native_bar(
         const Bar& bar, const NativeDecisionContext& context) {
     if (source_prepare_failed_) return;
@@ -1254,12 +1085,7 @@ void source::PineStrategyHost::on_native_bar(
         ? static_cast<std::int64_t>(context.driver_statistics.sub_bars_processed) : 0;
     diag_magnifier_sample_ticks_processed_ = bar_magnifier_enabled_
         ? static_cast<std::int64_t>(context.driver_statistics.sample_ticks_processed) : 0;
-    if constexpr (!order_machine_decides) {
-        adapter_.observe_terminal_receipts();
-        adapter_.on_bar_close_before_script(bar, context);
-    }
     scheduler_.bar(bar, context, *this);
-    if constexpr (!order_machine_decides) adapter_.on_bar_close(bar, context);
     const int chart_index = context.coordinate.interval_index - scheduler_.chart_prefix_bars();
     if (context.is_terminal_sub_bar
         && chart_index == source_last_bar_index_) {
@@ -1295,194 +1121,19 @@ void source::PineStrategyHost::on_native_applied(
         const native_order::ExecutionAppliedEvent& event,
         const NativeDecisionContext& context) {
     if (source_prepare_failed_) return;
-    if constexpr (order_machine_decides) {
-        // A flat, fresh opening or reversal ends the preceding position's
-        // spill, even if the next opening has the same chart timestamp.
-        if (event.cycle_before != event.cycle_after) adapter_.position_tail_spill_.reset();
-        // The link already counted the fill and named its rows at settlement.
-        if (event.closed_trade_count) {
-            const auto phase = static_cast<std::uint8_t>(event.cursor.point.path_phase);
-            for (std::size_t i = 0; i < event.closed_trade_count; ++i)
-                adapter_.set_exit_phase(event.first_trade_index + i, phase);
-            adapter_.finish_retirement_phases();
-        }
-    } else {
-        apply_adapter_execution(event, context);
+    // A flat, fresh opening or reversal ends the preceding position's
+    // spill, even if the next opening has the same chart timestamp.
+    if (event.cycle_before != event.cycle_after) adapter_.position_tail_spill_.reset();
+    // The link already counted the fill and named its rows at settlement.
+    if (event.closed_trade_count) {
+        const auto phase = static_cast<std::uint8_t>(event.cursor.point.path_phase);
+        for (std::size_t i = 0; i < event.closed_trade_count; ++i)
+            adapter_.set_exit_phase(event.first_trade_index + i, phase);
+        adapter_.finish_retirement_phases();
     }
-    scheduler_.applied(event);
-    if constexpr (!order_machine_decides) finish_applied_admission(event, context);
+    // The outlet that hands each applied event to an observing host.
     on_native_applied_event(event, context);
-    if constexpr (order_machine_decides) native_acknowledge_events(event.ordinal);
-}
-
-void source::PineStrategyHost::apply_adapter_execution(
-        const native_order::ExecutionAppliedEvent& event,
-        const NativeDecisionContext& context) {
-    adapter_.invalidate_exit_group(event.first_trade_index, event.closed_trade_count); // Covers later close_cause, exit_time and exit_id writes; no exit-group sort intervenes.
-    // The host excursion and bracket-cause integration: the kernel records CloseCause::Bracket for a close its
-    // owner's fill armed (WaitForApplied). A Pine row keeps the cause this host
-    // has always given it -- a strategy.exit leg by its order family
-    // (exit_from_bracket), a strategy.close armed on a reversal parent as a
-    // script close -- so the kernel's reading is not taken on these rows.
-    for (std::size_t i = 0; i < event.closed_trade_count; ++i) {
-        const std::size_t index = event.first_trade_index + i;
-        if (index < trades_.size()
-            && trades_[index].close_cause == execution::CloseCause::Bracket) {
-            trades_.modify(index, [](Trade& row) {
-                row.close_cause = execution::CloseCause::Unspecified;
-            });
-        }
-    }
-    const bool aggregated = detail::run_aggregates_input_bars(
-        detail::run_consumer(*this), &adapter_, adapter_.run_counter_);
-    // TradingView dates every fill of a chart bar at the bar's open, a
-    // process_orders_on_close fill included (the e25-f-islastbar tape, lane
-    // E27). The chart timeframe's zero-width interval gives exactly that:
-    // every point of a confirmed bar's modeled path (its open, the segments,
-    // the calculation, the close after it) sits at the bar's label. On an
-    // aggregated chart the kernel dates a close point at the bucket's close,
-    // and books a fill the host executes at such a point (a
-    // calc_on_order_fills first-open chain, a same-bar cover) at its decision
-    // floor, which the bucket's inputs have already carried to the close on
-    // the no-path route. The adapter dates the rows it presents at the chart
-    // bar's open: every modeled point of an aggregated chart, as ab9714be's
-    // aggregation loop did, and under the magnifier too -- each sub-bar's
-    // open, path and close (ModeledOHLCClose, which only a magnified run
-    // presents). TradingView dates every magnified fill at its chart bar's
-    // open, 218 of 218 on H-MEASURE's sixteen tapes; ab9714be kept a sub-bar
-    // fill's own instant, and so did this adapter for all but the close
-    // points until the order-schedule correction. A completed bar's closing
-    // match can also fall after its label on the chart timeframe. Use the
-    // same chart date there. Actual prints and carried opens keep their
-    // own instants, as does the kernel for matching and conversion.
-    const auto provenance = context.coordinate.provenance;
-    const bool modeled_point = provenance == NativePriceProvenance::Confirmed
-        || provenance == NativePriceProvenance::ModeledOHLCOpen
-        || provenance == NativePriceProvenance::ModeledOHLCClose
-        || provenance == NativePriceProvenance::Calculation
-        || provenance == NativePriceProvenance::AfterCalculationClose;
-    if ((aggregated && modeled_point) || (provenance == NativePriceProvenance::AfterCalculationClose
-        && context.coordinate.completion == NativeCompletionKind::Confirmed
-        && context.coordinate.effective_time_ms != context.script_bar_open_ms)) {
-        const std::int64_t script_open = context.script_bar_open_ms;
-        if (event.opened_units != 0.0) {
-            for (auto& lot : pyramid_entries_) {
-                if (lot.entry_incarnation == event.handle().incarnation)
-                    lot.time = script_open;
-            }
-            // A later execution of the same pass can close this fill's lot
-            // before this notification arrives (the reversing second call
-            // of a process_orders_on_close pair): the rows it booked after
-            // this event's own still carry the kernel's instant (lane
-            // FIX-E1E2, tests/fixtures/aggregated_admission_receipt).
-            for (std::size_t index = event.first_trade_index + event.closed_trade_count;
-                 index < trades_.size(); ++index) {
-                if (trades_[index].entry_incarnation == event.handle().incarnation)
-                    { adapter_.invalidate_exit_group(index); trades_.modify(index, [&](Trade& row) { row.entry_time = script_open; }); }
-            }
-        }
-        for (std::size_t i = 0; i < event.closed_trade_count; ++i) {
-            const std::size_t index = event.first_trade_index + i;
-            if (index >= trades_.size()) continue;
-            trades_.modify(index, [&](Trade& row) { row.exit_time = script_open; });
-        }
-    }
-    const auto p = adapter_.placement_.find(event.handle().incarnation);
-    const bool pine_priced = p != adapter_.placement_.end()
-        && ((std::isfinite(p->second.exit_levels.stop) && p->second.exit_levels.stop > 0.0)
-            || (std::isfinite(p->second.exit_levels.limit) && p->second.exit_levels.limit > 0.0));
-    if (event.opened_units != 0.0) {
-        // ab9714be pine_orders.cpp:750-753 and pine_fills.cpp:7189-7193
-        // A MARKET entry that adds to a live same-side position is
-        // flagged so a same-bar from_entry bracket exit covers it.
-        const bool market_add = !pine_priced && event.closed_units == 0.0
-            && p != adapter_.placement_.end()
-            && (p->second.family == PineOrderFamily::Entry
-                || p->second.family == PineOrderFamily::Order)
-            && std::any_of(pyramid_entries_.begin(), pyramid_entries_.end(),
-                [&](const PyramidEntry& lot) {
-                    return lot.entry_incarnation != event.handle().incarnation;
-                });
-        if (market_add) adapter_.mark_market_pyramid_add(event.handle().incarnation);
-    }
-    count_broker_fill();
-    if (position_side_ != PositionSide::FLAT) {
-        // ab9714be engine_orders.cpp:531-541: settle_position_after_partial_exit resets to flat when position_qty_ <= kQtyEpsilon or empty
-        bool changed = false;
-        for (auto it = pyramid_entries_.begin(); it != pyramid_entries_.end(); ) {
-            if (it->qty <= internal::kQtyEpsilon) {
-                detail::run_consumer(*this).forget_fee_marks(
-                    static_cast<std::size_t>(it - pyramid_entries_.begin()));
-                it = pyramid_entries_.erase(it);
-                changed = true;
-            } else {
-                ++it;
-            }
-        }
-        if (pyramid_entries_.empty() || position_qty_ <= internal::kQtyEpsilon) {
-            reset_position_state_to_flat();
-        } else if (changed) {
-            double total_qty = 0.0;
-            double weighted_price = 0.0;
-            for (const auto& pe : pyramid_entries_) {
-                total_qty += pe.qty;
-                weighted_price += pe.price * pe.qty;
-            }
-            position_qty_ = total_qty;
-            position_entry_price_ = weighted_price / total_qty;
-            position_entry_count_ = static_cast<int>(pyramid_entries_.size());
-        }
-    }
-    // Read before the adapter retires the legs this fill leaves without a lot.
-    bool other_exit_here = false;
-    if (event.closed_trade_count >= 2 && event.first_trade_index < trades_.size()) {
-        const auto own = adapter_.placement_.find(event.handle().incarnation);
-        other_exit_here = own == adapter_.placement_.end()
-            || adapter_.other_exit_reaches(trades_[event.first_trade_index].exit_price,
-                                           trades_[event.first_trade_index].is_long,
-                                           own->second.source_id, event.handle());
-    }
-    adapter_.on_applied(event, context);
-    precommit_held_units_ = std::numeric_limits<double>::quiet_NaN();
-    if (adapter_.take_intraday_loss_relabel(event.ordinal)) {
-        for (std::size_t i = 0; i < event.closed_trade_count; ++i) {
-            const std::size_t index = event.first_trade_index + i;
-            if (index >= trades_.size()) continue;
-            trades_.modify(index, [](Trade& row) {
-                row.exit_id.clear();
-                row.exit_comment = source::kIntradayLossComment;
-            });
-        }
-    }
-    // The kernel/source boundary extraction (2.ii l): the kernel used to read these strings back out of
-    // the row to answer strategy_closed_trade_close_cause. They are the
-    // adapter's, so the adapter's host states the cause instead, on the rows
-    // this event produced and after the relabel above has settled them. The
-    // predicates are the retired kernel branches verbatim, including the
-    // empty-exit-id gate and the filled-orders PREFIX match.
-    for (std::size_t i = 0; i < event.closed_trade_count; ++i) {
-        const std::size_t index = event.first_trade_index + i;
-        if (index >= trades_.size()) continue;
-        Trade row = trades_[index]; const auto previous_cause = row.close_cause;
-        if (row.exit_id == source::kMarginCallLabel) {
-            row.close_cause = execution::CloseCause::Liquidation;
-        } else if (row.exit_id.empty()) {
-            if (row.exit_comment.rfind(source::kFillCapCommentPrefix, 0) == 0)
-                row.close_cause = execution::CloseCause::FillCap;
-            else if (row.exit_comment.rfind(source::kIntradayLossComment, 0) == 0)
-                row.close_cause = execution::CloseCause::RiskLimit;
-            else if (row.exit_comment.rfind(source::kMaxDrawdownComment, 0) == 0)
-                row.close_cause = execution::CloseCause::RiskLimit;
-        }
-        adapter_.invalidate_exit_group(index); if (row.close_cause != previous_cause || index < trades_.base()) trades_.replace(index, row);
-    }
-    project_short_seed_report_rows(event);
-    if (!other_exit_here) order_global_exit_children(event);
-}
-
-void source::PineStrategyHost::on_native_print_end(const NativeDecisionContext& context) {
-    if constexpr (!order_machine_decides)
-        if (!source_prepare_failed_) adapter_.on_print_end(context);
+    native_acknowledge_events(event.ordinal);
 }
 
 ClosedLotExcursion source::PineStrategyHost::closed_lot_excursion(
@@ -1490,18 +1141,10 @@ ClosedLotExcursion source::PineStrategyHost::closed_lot_excursion(
     return link_.excursion(facts.entry_incarnation, facts.closed_qty, facts.entry_commission);
 }
 
-void source::PineStrategyHost::record_applied_range_end() {
-    if (scheduler_.terminal_source_bar() || barstate_islast_) {
-        const Bar terminal = scheduler_.current_script_bar()
-            ? *scheduler_.current_script_bar() : current_bar_;
-        scheduler_record_range_end(terminal);
-    }
-}
-
 void source::PineStrategyHost::on_native_recalculate(
         const Bar& bar, const NativeDecisionContext& context,
         NativeCalculationReason reason,
-        const native_order::ExecutionAppliedEvent* cause) {
+        const native_order::ExecutionAppliedEvent*) {
     if (reason == NativeCalculationReason::Tick && config_.calc_on_every_history_tick) {
         if (source_prepare_failed_) return;
         const auto body_caller = request_body_caller(context);
@@ -1509,44 +1152,7 @@ void source::PineStrategyHost::on_native_recalculate(
         scheduler_.history_tick(context, *this);
         return;
     }
-    if (reason != NativeCalculationReason::OrderFill) {
-        on_native_bar(bar, context);
-        return;
-    }
-    if (source_prepare_failed_ || cause == nullptr) return;
-    // The cause is the last receipt. The decision frame carries the quote.
-    if (!scheduler_.coof_recalculation_due(*cause, context, *this)) return;
-    const std::uint64_t body_caller = request_body_caller(context);
-    PineRequestCallerScope caller_scope(*this, body_caller, body_caller);
-    scheduler_.recalculate(*cause, context, *this);
-    record_applied_range_end();
-}
-
-native_order::ExecutionTerms source::PineStrategyHost::resolve_execution_terms(
-        const NativeExecutionTermsFacts& facts) const {
-    return adapter_.resolve_terms(facts);
-}
-
-bool source::PineStrategyHost::margin_check_allowed(
-        const NativeMarginCheckPoint& point) const {
-    return adapter_.margin_check_allowed(point);
-}
-
-std::optional<NativeMarginDecision> source::PineStrategyHost::resolve_margin_requirement(
-        const NativeMarginRequirementView& view) const {
-    return adapter_.resolve_margin_requirement(view);
-}
-
-std::optional<double> source::PineStrategyHost::resolve_anchored_level(
-        const NativeAnchoredLevelView& view) const {
-    return adapter_.resolve_anchored_level(view);
-}
-
-NativePrecommitVerdict source::PineStrategyHost::validate_execution_precommit(
-        const NativePrecommitView& view) const {
-    const auto verdict = adapter_.validate_precommit(view);
-    precommit_held_units_ = std::abs(detail::run_position(*this).signed_units);
-    return verdict;
+    if (reason != NativeCalculationReason::OrderFill) on_native_bar(bar, context);
 }
 
 void source::PineStrategyHost::configure_pine_strategy(const PineStrategyConfig& config) {
@@ -1584,18 +1190,18 @@ void source::PineStrategyHost::set_syminfo_session(const std::string& session) {
 
 // Keep the configuration for declarations before begin and for the two
 // snapshots around a selected window's pre-roll. Only the order machine
-// applies the limits to orders when it owns the book.
+// applies the limits to orders.
 void source::PineStrategyHost::set_pine_risk_direction(int direction) {
     detail::capture_risk_row(*this, config_, detail::IntentRiskDirection{direction});
     adapter_.set_risk_direction(direction);
-    if (order_machine_decides && detail::live_callback_point(*this))
+    if (detail::live_callback_point(*this))
         link_.allow(direction >= 0, direction <= 0);
 }
 
 void source::PineStrategyHost::set_pine_risk_max_cons_loss_days(int value) {
     detail::capture_risk_row(*this, config_, detail::IntentRiskMaxConsLossDays{value});
     adapter_.set_risk_max_cons_loss_days(value);
-    if (order_machine_decides && detail::live_callback_point(*this))
+    if (detail::live_callback_point(*this))
         link_.most_losing_days(value);
 }
 
@@ -1603,7 +1209,7 @@ void source::PineStrategyHost::set_pine_risk_max_drawdown(double value, bool per
     admit_pine_risk_max_drawdown(value, percent);
     detail::capture_risk_row(*this, config_, detail::IntentRiskMaxDrawdown{value, percent});
     adapter_.set_risk_max_drawdown(value, percent);
-    if (order_machine_decides && detail::live_callback_point(*this))
+    if (detail::live_callback_point(*this))
         link_.most_drawdown(value, percent);
 }
 
@@ -1611,7 +1217,7 @@ void source::PineStrategyHost::set_pine_risk_max_intraday_loss(double value, boo
     admit_pine_risk_max_intraday_loss(value, percent);
     detail::capture_risk_row(*this, config_, detail::IntentRiskMaxIntradayLoss{value, percent});
     adapter_.set_risk_max_intraday_loss(value, percent);
-    if (order_machine_decides && detail::live_callback_point(*this))
+    if (detail::live_callback_point(*this))
         link_.most_loss_per_day(value, percent);
 }
 
@@ -1619,7 +1225,7 @@ void source::PineStrategyHost::set_pine_risk_max_intraday_filled_orders(int limi
     detail::capture_risk_row(*this, config_, detail::IntentRiskMaxIntradayFilledOrders{limit});
     if (limit > 0) adapter_.cap.adopt_script_count();
     adapter_.cap = limit;
-    if (order_machine_decides && detail::live_callback_point(*this))
+    if (detail::live_callback_point(*this))
         link_.most_fills_per_day(limit);
 }
 
@@ -1627,7 +1233,7 @@ void source::PineStrategyHost::set_pine_risk_max_position_size(double value) {
     admit_pine_risk_max_position_size(value);
     detail::capture_risk_row(*this, config_, detail::IntentRiskMaxPositionSize{value});
     adapter_.set_risk_max_position_size(value);
-    if (order_machine_decides && detail::live_callback_point(*this))
+    if (detail::live_callback_point(*this))
         link_.most_units(value);
 }
 
@@ -1735,10 +1341,7 @@ void source::PineStrategyHost::fixture_retain_all_events() {
 }
 
 std::uint64_t source::PineStrategyHost::fixture_applied_receipt_count() const {
-    // Every ExecutionAppliedEvent the run committed. The adapter acknowledges
-    // the journal as it reads it, so the window no longer holds the whole
-    // run; the kernel's own count of the events it committed is the same
-    // number the journal scan made when it did.
+    // Count committed native events independently of the journal window.
     return as_native_consumer(execution_consumer()).applied_event_count();
 }
 
@@ -1780,13 +1383,7 @@ double source::PineStrategyHost::open_entry_fees_paid() const {
 }
 
 double source::PineStrategyHost::signed_position_size() const {
-    // A close that fills at its call can keep the script's view of the position
-    // at its value from before the close for the rest of that bar's calculation.
-    // That view is for the run's own calculations. Once the run has finished,
-    // none of them is left to read it, so a read then gets the real book.
-    if (order_machine_decides || detail::run_kind(*this) == NativeLifecycleKind::Completed)
-        return BacktestEngine::live_position_size();
-    return scheduler_.script_position_view(bar_index_, position_side_, position_qty_);
+    return BacktestEngine::live_position_size();
 }
 
 double source::PineStrategyHost::script_mark_price(double price) const {
@@ -1820,33 +1417,6 @@ void source::PineStrategyHost::stage_tick_band(const Bar& bar) {
     syminfo_.mintick = tick;
     syminfo_mintick_ = tick;
     adapter_.set_staged_configuration(staged_configuration());
-}
-
-void source::PineStrategyHost::freeze_script_position_view() {
-    if constexpr (order_machine_decides) return;
-    scheduler_.freeze_script_position_view(
-        bar_index_, position_side_, position_qty_, pyramid_entries_);
-}
-
-void source::PineStrategyHost::clear_script_position_view() {
-    scheduler_.clear_script_position_view();
-}
-
-void source::PineStrategyHost::hold_script_average_price(double average) {
-    if constexpr (order_machine_decides) return;
-    // Only a book the call left flat: any open lot keeps its own average.
-    if (position_side_ != PositionSide::FLAT || !std::isfinite(average) || !(average > 0.0))
-        return;
-    position_entry_price_ = average;
-    script_average_held_ = true;
-}
-
-void source::PineStrategyHost::release_script_average_price() noexcept {
-    if (!script_average_held_) return;
-    script_average_held_ = false;
-    // reset_position_state_to_flat's value; a fill since the hold that
-    // opened a position set its own average.
-    if (position_side_ == PositionSide::FLAT) position_entry_price_ = 0.0;
 }
 
 const Series<double>& source::PineStrategyHost::source_series(const std::string& key) const {
@@ -2098,24 +1668,6 @@ double source::PineStrategyHost::observe_trail_best_price_v1() const {
     return pending_intent_view().trail_best_price();
 }
 
-void source::PineStrategyHost::adapter_label_bracket_trades(
-        const native_order::ExecutionAppliedEvent& event, bool from_bracket) {
-    // ab9714be pine_fills.cpp:6232-6252: every trade row emitted by a real
-    // strategy.exit leg carries the bracket cause; strategy.close and
-    // close_all requests remain script closes.
-    for (std::size_t offset = 0; offset < event.closed_trade_count; ++offset) {
-        const std::size_t index = event.first_trade_index + offset;
-        if (index >= trades_.size()) continue;
-        adapter_.invalidate_exit_group(index); trades_.modify(index, [&](Trade& trade) { trade.exit_from_bracket = from_bracket; });
-    }
-}
-
-bool source::PineStrategyHost::adapter_has_open_entry_id(
-        const std::string& id) const {
-    return std::any_of(pyramid_entries_.begin(), pyramid_entries_.end(),
-        [&](const PyramidEntry& row) { return row.entry_id == id && row.qty > 0.0; });
-}
-
 const std::vector<source::PineStrategyHost::FixtureIntentRow>&
 source::PineStrategyHost::source_pending_view() const {
     source_pending_view_cache_.clear();
@@ -2142,44 +1694,6 @@ source::PineStrategyHost::source_pending_view() const {
 
 void source::PineStrategyHost::source_stream_entry_comment(
         const PyramidEntry&, std::string&) const {}
-
-void source::PineStrategyHost::project_short_seed_report_rows(
-        const native_order::ExecutionAppliedEvent& event) {
-    const ShortSeedPlan plan = adapter_.short_seed_;
-    if (!plan.report_swap_pending || event.closed_trade_count == 0
-        || event.handle() == plan.final_short) {
-        return;
-    }
-    std::optional<PlacementSnapshot> placement_snapshot;
-    if (const auto placement = adapter_.placement_.find(event.handle().incarnation);
-        placement != adapter_.placement_.end()) {
-        placement_snapshot = placement->second;
-    }
-    if (!placement_snapshot || placement_snapshot->family != PineOrderFamily::Close
-        || (placement_snapshot->from_entry != plan.seed_id
-            && placement_snapshot->source_id != plan.seed_id)) {
-        return;
-    }
-    for (std::size_t index = trades_.base(); index < trades_.size(); ++index) {
-        Trade trade = trades_[index];
-        if (trade.entry_incarnation == plan.materialize_long.incarnation
-            && trade.entry_id == plan.materialize_label) {
-            trade.entry_incarnation = plan.final_short.incarnation;
-            adapter_.invalidate_exit_group(index); trades_.replace(index, trade);
-        }
-    }
-    const std::size_t begin = event.first_trade_index;
-    const std::size_t end = begin + event.closed_trade_count;
-    for (std::size_t index = begin; index < end && index < trades_.size(); ++index) {
-        if (trades_[index].entry_incarnation == plan.final_short.incarnation
-            && trades_[index].entry_id == plan.final_short_id) {
-            adapter_.invalidate_exit_group(index); trades_.modify(index, [&](Trade& row) {
-                row.entry_incarnation = plan.materialize_long.incarnation;
-            });
-        }
-    }
-    adapter_.short_seed_.report_swap_pending = false;
-}
 
 void source::PineStrategyHost::scheduler_prepare_script_run(
         PineScheduler::InputView bars, bool static_eligible,
@@ -3423,12 +2937,8 @@ void source::PineStrategyHost::scheduler_finish_security_sequence() {
 #endif
 }
 
-// sort_same_bar_exit_trades' first test, asked before the call (the UTC chart-day memo):
-// its group grows past the last row only when the row before it is a bracket
-// exit of the same entry at the same exit time, as the last row is. Otherwise
-// the group is one row, the sort moves nothing and the call answers nullopt.
-// A quiet-bar gate (pine_quiet_bar.hpp): the ungated reference calls the sort
-// at every publication.
+// A range-end sort needs at least two bracket exits for the same entry
+// at the same time.
 static bool same_bar_exit_group_possible(const TradeLedger& trades) {
 #if PINEFORGE_PINE_QUIET_BAR_GATES
     if (trades.size() < 2) return false;
@@ -3568,306 +3078,7 @@ void source::PineStrategyHost::scheduler_record_range_end(const Bar& terminal_ba
     }
 }
 
-// TradingView keeps one child of a strategy.exit that names no entry for every
-// open entry. When one path point triggers several, it fills them one at a
-// time: the children of the entry id that comes first in its entry-id table
-// first (PineExecutionAdapter::global_exit_child_ranks), and an older entry's
-// child before a newer one's of the same id. Each child is a transaction of
-// its entry's quantity, settled against its own entry under
-// close_entries_rule = "ANY" and against the oldest lots first otherwise. Each
-// settled slice is a row of its own, and its fee is its share of its lot's
-// entry fee plus its share of its transaction's exit fee, each on
-// TradingView's ten-significant-digit money (127 TradingView tapes,
-// tests/fixtures/global_exit_children).
-// The kernel fills such a leg once for the whole position, oldest lots first,
-// one row per lot. Its rows are still the last ones and not final until this
-// notification returns, so they are re-cut here into the children's rows.
-// Every shape the pin does not reach keeps the kernel's rows:
-//   - a fill that leaves part of the position open;
-//   - a trailing leg;
-//   - an exit filled at the same point before it, or a leg of any other
-//     exit live at the fill that its price also reaches (the order of a
-//     named child, or another exit's, against these; on_native_applied reads
-//     it before the adapter retires that leg);
-//   - a table the pin does not size (global_exit_child_ranks);
-//   - calc_on_order_fills, process_orders_on_close or an intrabar feed;
-//   - a non-unit account rate, a cash-per-order fee or a negative fee;
-//   - a lot quantity off TradingView's ten significant digits.
-void source::PineStrategyHost::order_global_exit_children(
-        const native_order::ExecutionAppliedEvent& event) {
-    const std::size_t first = event.first_trade_index;
-    const std::size_t count = event.closed_trade_count;
-    if (count < 2 || event.opened_units != 0.0 || first + count != trades_.size()
-        || !pyramid_entries_.empty()) {
-        return;
-    }
-    const auto& run = adapter_.config_;
-    if (run.calc_on_order_fills || run.process_orders_on_close || bar_magnifier_enabled_
-        || active_account_currency_fx() != 1.0 || commission_value_ < 0.0
-        || (commission_value_ != 0.0 && commission_type_ == CommissionType::CASH_PER_ORDER)) {
-        return;
-    }
-    const auto placement = adapter_.placement_.find(event.handle().incarnation);
-    if (placement == adapter_.placement_.end()) return;
-    const auto& cause = placement->second;
-    if ((cause.family != PineOrderFamily::ExitLimit && cause.family != PineOrderFamily::ExitStop)
-        || !cause.from_entry.empty()) {
-        return;
-    }
-    // Ledger reads own their strings. Retain only the group keys so a wide
-    // comment does not stay resident while another row is being read.
-    Trade head{};
-    {
-        Trade row = trades_[first];
-        head.exit_time = row.exit_time;
-        head.exit_price = row.exit_price;
-        head.exit_id = std::move(row.exit_id);
-        head.is_long = row.is_long;
-        head.entry_id = std::move(row.entry_id);
-    }
-    auto& scratch = trade_scratch();
-    TradeScratchTransaction transaction(scratch);
-    bool different_ids = false;
-    for (std::size_t index = first; index < first + count; ++index) {
-        const Trade& row = trades_[index];
-        if (row.exit_time != head.exit_time || row.exit_price != head.exit_price
-            || row.exit_id != head.exit_id || row.is_long != head.is_long
-            || !(row.qty > 0.0) || row.open_at_end) {
-            return;
-        }
-        const TradeScratchKey incarnation{scratch_incarnation, row.entry_incarnation, 0, 0};
-        if (scratch_find(scratch, incarnation) != ::pineforge::detail::scratch_no_handle) return;
-        scratch_put(scratch, incarnation);
-        different_ids = different_ids || row.entry_id != head.entry_id;
-    }
-    if (!different_ids) return;
-    if (first > 0 && trades_[first - 1].exit_time == head.exit_time
-        && trades_[first - 1].exit_price == head.exit_price) {
-        return;
-    }
-    // Validate one id and each distinct pair through the existing table rule:
-    // a grown table rejects shared buckets, while the original table does
-    // not. Each query owns at most two ids, irrespective of the lot count.
-    // note_exit_rank_key retains at most 27 keys (the existing parity pin),
-    // so distinct-id work is fixed even when one id owns arbitrarily many lots.
-    std::array<std::size_t, 27> ages{};
-    std::array<std::uint32_t, 27> ranks{};
-    std::size_t age_count = 0;
-    const auto age_of = [&](std::size_t lot) {
-        const auto& keys = adapter_.exit_rank_keys_;
-        const auto found = keys.find(trades_[first + lot].entry_id);
-        return found ? static_cast<std::size_t>(keys.get(*found))
-                     : static_cast<std::size_t>(keys.size());
-    };
-    const auto key_of = [&](std::size_t age) {
-        SourceId id;
-        adapter_.exit_rank_keys_.for_each_inserted([&](SourceId key, std::uint32_t key_age) {
-            if (key_age == age) id = std::move(key);
-        });
-        return id;
-    };
-    std::vector<SourceId> ids;
-    for (std::size_t lot = 0; lot < count; ++lot) {
-        const auto age = age_of(lot);
-        if (age == adapter_.exit_rank_keys_.size()) return;
-        if (std::find(ages.begin(), ages.begin() + age_count, age) != ages.begin() + age_count)
-            continue;
-        ids.assign(1, trades_[first + lot].entry_id);
-        const auto rank = adapter_.global_exit_child_ranks(ids);
-        if (!rank) return;
-        ranks[age] = rank->front();
-        for (std::size_t earlier = 0; earlier < age_count; ++earlier) {
-            ids.resize(1);
-            ids.push_back(key_of(ages[earlier]));
-            if (!adapter_.global_exit_child_ranks(ids)) return;
-        }
-        ages[age_count++] = age;
-    }
-    const auto rank_of = [&](std::size_t lot) {
-        return ranks[age_of(lot)];
-    };
-    // Children in lot order settle exactly as the kernel's one fill did.
-    bool ordered = true;
-    auto previous_rank = rank_of(0);
-    for (std::size_t lot = 1; lot < count; ++lot) {
-        const auto rank = rank_of(lot);
-        if (rank < previous_rank) ordered = false;
-        previous_rank = rank;
-    }
-    if (ordered) return;
-    auto* const replay = report_replay_state();
-    std::unique_ptr<::pineforge::detail::ScratchSequence<report::ReplayTrade>> replay_rows;
-    if (replay) {
-        replay_rows = std::make_unique<::pineforge::detail::ScratchSequence<report::ReplayTrade>>();
-        replay_rows->set_directory(replay->scratch_directory());
-    }
-    const auto visit_children = [&](const auto& visit) {
-        for (std::size_t rank = 0; rank < adapter_.exit_rank_keys_.size(); ++rank)
-            for (std::size_t child = 0; child < count; ++child)
-                if (rank_of(child) == rank && !visit(child)) return false;
-        return true;
-    };
-    std::size_t row_count = 0;
-    const auto emit_row = [&](TradeScratchHeader header, const Trade& text) {
-        const TradeScratchSource row(header, text);
-        scratch_put(scratch, {scratch_row, row_count++, 0, 0}, row);
-    };
-    const auto header_for = [&](std::size_t source, const Trade& row) {
-        const auto phase = adapter_.exit_phase_value(source);
-        return scratch_trade_header(row, source, phase);
-    };
-    const auto annotate = [&](std::size_t lot, std::size_t child, double transaction_qty,
-                              bool fifo, bool fees, double exit_fee, double transaction_fee) {
-        if (!replay) return;
-        const Trade whole = trades_.numeric_at(first + lot);
-        auto row = replay->trade(first + lot);
-        row.parent = event.ordinal;
-        row.slice = row_count - 1;
-        row.child = child;
-        row.transaction_qty = transaction_qty;
-        row.whole_qty = whole.qty;
-        row.whole_pnl = whole.pnl;
-        row.whole_commission = whole.commission;
-        row.whole_runup = whole.max_runup;
-        row.whole_drawdown = whole.max_drawdown;
-        row.whole_exit_fee = exit_fee;
-        row.transaction_fee = transaction_fee;
-        row.marked = true;
-        row.fifo = fifo;
-        row.fees = fees;
-        replay_rows->push_back(row);
-    };
-    // The rule the adapter runs under, not the host's live copy a body writes.
-    if (run.close_entries_rule_any) {
-        visit_children([&](std::size_t lot) {
-            const Trade row = trades_[first + lot];
-            emit_row(header_for(first + lot, row), row);
-            if (replay) annotate(lot, lot, row.qty, false, false, 0.0, 0.0);
-            return true;
-        });
-    } else {
-        const bool fees = commission_value_ != 0.0;
-        for (std::size_t lot = 0; lot < count; ++lot) {
-            const double qty = trades_[first + lot].qty;
-            if (tv_money_round(qty) != qty) return;
-        }
-        const auto visit_slices = [&](const auto& visit) {
-            std::size_t lot = 0;
-            double left = trades_[first].qty;
-            if (!visit_children([&](std::size_t child) {
-                    const double transaction = trades_[first + child].qty;
-                    double wanted = transaction;
-                    while (wanted > internal::kQtyEpsilon && lot < count) {
-                        const double taken = std::min(left, wanted);
-                        visit(lot, child, taken, transaction);
-                        left = tv_money_round(left - taken);
-                        wanted = tv_money_round(wanted - taken);
-                        if (left <= internal::kQtyEpsilon) {
-                            ++lot;
-                            if (lot < count) left = trades_[first + lot].qty;
-                        }
-                    }
-                    return !(wanted > internal::kQtyEpsilon);
-                })) return false;
-            return lot == count;
-        };
-        // Complete the exact quantity pass before calculating any replacement
-        // money, as the old slice-vector pass did.
-        if (!visit_slices([](std::size_t, std::size_t, double, double) {})) return;
-        visit_slices([&](std::size_t lot, std::size_t child, double qty, double transaction) {
-            const Trade& whole = trades_[first + lot];
-            const double share = qty / whole.qty;
-            double commission = 0.0;
-            double replay_exit_fee = 0.0, replay_transaction_fee = 0.0;
-            if (fees) {
-                const double exit_fee = calc_commission_at(whole.exit_price, whole.qty, 1.0);
-                const double entry_part =
-                    tv_money_round(std::max(0.0, whole.commission - exit_fee) * share);
-                const double transaction_fee =
-                    tv_money_round(calc_commission_at(whole.exit_price, transaction, 1.0));
-                const double exit_part = tv_money_round(transaction_fee * qty / transaction);
-                commission = tv_money_round(entry_part + exit_part);
-                if (replay) {
-                    replay_exit_fee = exit_fee;
-                    replay_transaction_fee = transaction_fee;
-                }
-            }
-            auto header = header_for(first + lot, whole);
-            Trade row{};
-            scratch_trade_scalars(header, row);
-            row.qty = qty;
-            row.commission = commission;
-            row.pnl = tv_money_round((whole.pnl + whole.commission) * share) - commission;
-            const double cost = whole.entry_price * qty * syminfo_.pointvalue;
-            row.pnl_pct = cost > 0.0 ? row.pnl / cost * 100.0 : 0.0;
-            // The lot's excursions taken by share: an approximation where the
-            // slice's lot is not its child's own (excursions are not graded).
-            row.max_runup = whole.max_runup * share;
-            row.max_drawdown = whole.max_drawdown * share;
-            header[6] = scratch_word(row.qty);
-            header[7] = scratch_word(row.pnl);
-            header[8] = scratch_word(row.pnl_pct);
-            header[13] = scratch_word(row.max_runup);
-            header[14] = scratch_word(row.max_drawdown);
-            header[15] = scratch_word(row.commission);
-            emit_row(header, whole);
-            if (replay) annotate(lot, child, transaction, true, fees,
-                                 replay_exit_fee, replay_transaction_fee);
-        });
-    }
-    // settlement safety guard (an invariant), not Pine parity. Validate all
-    // replacements before changing the committed rows or their tallies.
-    scratch_walk(scratch, scratch_row, [&](::pineforge::detail::ScratchHandle handle, const TradeScratchKey&) {
-        Trade row{};
-        scratch_trade_scalars(scratch_read_trade(scratch, handle), row);
-        if (!internal::closed_row_all_finite(row))
-            throw std::logic_error("non-finite amended trade row");
-    });
-    // Only integer counts are reversible. The kernel refolds the money
-    // from the final rows when notified of the amendment below.
-    const auto tally = [this](double pnl, int sign) {
-        if (pnl > 0.0) { win_trades_count_ += sign; }
-        else if (pnl < 0.0) { loss_trades_count_ += sign; }
-        else { eventrades_count_ += sign; }
-    };
-    if (replay) {
-        if (replay_rows->size() != row_count)
-            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                          "recut replay rows differ from replacement rows");
-        replay->resize_trades(first + row_count);
-        for (std::size_t i = 0; i < row_count; ++i) {
-            auto annotation = replay_rows->at(i);
-            annotation.slices = row_count;
-            replay->replace(first + i, annotation);
-        }
-    }
-    for (std::size_t index = first; index < first + count; ++index) tally(trades_.pnl_at(index), -1);
-    adapter_.invalidate_exit_group(first, trades_.size() - first); trades_.resize(first);
-    scratch_walk(scratch, scratch_row, [&](::pineforge::detail::ScratchHandle handle, const TradeScratchKey&) {
-        const auto header = scratch_read_trade(scratch, handle);
-        Trade row{};
-        scratch_trade_scalars(header, row);
-        scratch_trade_text(scratch, handle, header, row);
-        tally(row.pnl, 1);
-        trades_.push_back(std::move(row));
-    });
-    const auto none = static_cast<std::uint8_t>(NativePathPhase::None);
-    scratch_walk(scratch, scratch_row, [&](::pineforge::detail::ScratchHandle handle, const TradeScratchKey& key) {
-        const auto header = scratch_read_trade(scratch, handle);
-        const auto target = first + static_cast<std::size_t>(key[1]);
-        const auto phase = static_cast<std::uint8_t>(header[1]);
-        if (phase == none && adapter_.exit_phase_value(target) == none) return;
-        adapter_.set_exit_phase(target, phase);
-    });
-    transaction.finish();
-    native_closed_rows_amended(first);
-}
-
-// ab9714be pine_fills.cpp:664-670: same-bar bracket exit trades sort by script command sequence created_seq
-// The rows are final kernel rows by now (their applied notifications have
-// returned), so a sort that moves one answers the first row it moved, which
-// the caller hands to the kernel before the next hash read
-// (NativeStrategyHost::native_closed_rows_amended).
+// Report the first row moved so the kernel can refresh its hash.
 std::optional<std::size_t> source::PineStrategyHost::sort_same_bar_exit_trades(
         TradeLedger& trades, source::PineExecutionAdapter& adapter) {
     ++adapter.exit_group_work_.publications; if (adapter.exit_group_certified(trades) || trades.size() < 2) return std::nullopt;
@@ -4265,10 +3476,8 @@ void source::PineStrategyHost::scheduler_seal_closed_rows(
 }
 
 void source::PineStrategyHost::scheduler_publish_source_bar(
-        const Bar& bar, bool, bool advance_source_index) {
+        const Bar& bar, bool advance_source_index) {
     current_bar_ = bar;
-    const bool chart_commit = config_.calc_on_every_history_tick
-        ? scheduler_.is_last_tick() : advance_source_index;
     const bool temporary_index = !advance_source_index
         && (!scheduler_.current_script_bar()
             || scheduler_.current_script_bar()->timestamp != bar.timestamp);
@@ -4300,52 +3509,17 @@ void source::PineStrategyHost::scheduler_publish_source_bar(
     internal::RuntimeAmbient* const ambient = NativeExecutionConsumer::bound(*this).pump_ambient();
     internal::AmbientDayPartitionScope chart_day_partition(
         ambient, chart_day_partition_.empty() ? nullptr : &chart_day_partition_);
-    // A named-entry cancellation token has source-evaluation scope.  Clear a
-    // prior callback before publishing receipts and entering this body.
-    adapter_.begin_source_evaluation();
     // A selected window's pre-roll evaluation records its commands and risk
     // statements instead of placing them: the buffer is this evaluation's alone,
     // reset here even if the body calls nothing, and the scope closes the bracket
     // on every exit (pine_intent_state.hpp).
     const bool capturing = selected_begin_evaluation(bar.timestamp);
     const detail::IntentCaptureScope capture_scope(*this, capturing);
-    // Publish terminal and group-adjustment receipts before the source body
-    // reads its public pending projection at this decision boundary.
-    if (same_bar_exit_group_possible(trades_)) {
-        if (const auto moved = sort_same_bar_exit_trades(trades_, adapter_))
-            native_closed_rows_amended(*moved);
-    }
-    scheduler_seal_closed_rows(bar.timestamp, adapter_.position_open_script_bar_);
-    adapter_.observe_terminal_receipts();
-    // ab9714be src/source/pine_scheduler.cpp:242,258: under
-    // process_orders_on_close the orders that were already resting fill at step 1
-    // (process_pending_orders(before_pooc_script=true)) BEFORE the strategy body
-    // runs at step 3, so a bracket leg this route parked while its parent entry
-    // was pending settles on the touch bar ahead of this bar's source
-    // evaluation. Draining it here keeps the body's position state, and the
-    // levels it re-prices, on the same side of the fill as the owner; a leg that
-    // carries a predecessor receipt stays staged for the flush below the body.
-    // Quiet-bar gates (pine_quiet_bar.hpp): a drain with nothing staged or
-    // queued is not called.
-    using detail::QuietHook;
-    using detail::skip_quiet;
-    if (!skip_quiet(QuietHook::BracketLegs, adapter_.pending_bracket_legs_.empty())) {
-        adapter_.flush_pending_bracket_legs({}, /*post_calculation=*/false,
-                                           /*pre_script_drain=*/true);
-    }
     internal::AmbientEmaSeedingScope ema_scope(ambient, chart_ema_na_warmup_);
     internal::AmbientBarContextScope bar_scope(ambient, pine_bar_index(),
                                                scheduler_.bar_index_offset());
-    position_entry_count_ = live_position_size() == 0.0
-        ? 0 : adapter_.source_entry_slot_count();
     on_source_bar(bar);
-    // The pass is over: a pre-fill average it held for the script goes
-    // before the orders it placed settle (hold_script_average_price).
-    release_script_average_price();
-    // Handwritten/source-generated callbacks historically read and could
-    // update the live Pine configuration fields directly.  Keep the adapter's
-    // source policy view synchronized at the callback boundary; the generic
-    // NativeRunSpec remains immutable for the run.
+    // A script callback can update the settings directly.
     adapter_.set_configuration(config_);
     if (capturing) selected_finish_evaluation();
     if (temporary_index) {
@@ -4353,68 +3527,6 @@ void source::PineStrategyHost::scheduler_publish_source_bar(
         bar_index_ = previous_bar_index;
         barstate_islast_ = previous_barstate_islast;
     }
-    finish_adapter_evaluation();
-    if (chart_commit) {
-        scheduler_mark_report_point(bar.timestamp);
-        prev_bar_timestamp_ = bar.timestamp;
-    }
-}
-
-// The drains that close one source evaluation once its body has run, in the
-// order they always ran in. The replay of a selected window's pre-roll rows ends
-// its evaluation with this same list (selected_replay_at_open).
-void source::PineStrategyHost::finish_adapter_evaluation() {
-    // Quiet-bar gates (pine_quiet_bar.hpp), as at the publication.
-    using detail::QuietHook;
-    using detail::skip_quiet;
-    if (!skip_quiet(QuietHook::PendingCloses, adapter_.close_batch_callsites_.empty()))
-        adapter_.flush_pending_closes();
-#if PINEFORGE_PINE_QUIET_BAR_GATES
-    // flush_pending_entries' own quiet gate, asked here instead of behind the
-    // call (the UTC chart-day memo): with nothing delayed, batched or held, the flush
-    // only resets the batch's close total. The gate is asked once either way,
-    // so the probe counts what it always counted.
-    if (adapter_.host_ != nullptr && adapter_.delayed_market_orders_.empty()
-        && adapter_.pending_same_bar_commands_.empty() && adapter_.pending_entries_.empty()) {
-        (void)skip_quiet(QuietHook::PendingEntries, true);
-        adapter_.pending_same_bar_close_qty_ = 0.0;
-    } else {
-        adapter_.flush_pending_entries();
-    }
-#else
-    adapter_.flush_pending_entries();
-#endif
-    if (!skip_quiet(QuietHook::BracketLegs, adapter_.pending_bracket_legs_.empty()))
-        adapter_.flush_pending_bracket_legs();
-    // After every command of this evaluation is in the kernel: a queued
-    // relative strategy.exit whose parent entry is now a live request becomes
-    // that parent's anchored bracket child.
-    if (!skip_quiet(QuietHook::RelativeExits, adapter_.anchored_relative_legs_.empty()
-                                              && adapter_.pending_relative_exits_.empty())) {
-        adapter_.anchor_relative_exits();
-    }
-    adapter_.order_same_point_entries();
-    adapter_.order_same_bar_limit_levels();
-}
-
-void source::PineStrategyHost::scheduler_publish_suppressed_tail(const Bar& bar) {
-    // ab9714be pine_scheduler.cpp:222-231: the forming probe tail advances
-    // source history and settles the already-matched broker book, but does
-    // not invoke generated code or synthesize a range-end close.
-    current_bar_ = bar;
-    ++source_bar_index_;
-    bar_index_ = source_bar_index_;
-    barstate_islast_ = false;
-    internal::AmbientDayPartitionScope chart_day_partition(
-        NativeExecutionConsumer::bound(*this).pump_ambient(),
-        chart_day_partition_.empty() ? nullptr : &chart_day_partition_);
-    adapter_.begin_source_evaluation();
-    // A selected pre-roll tail runs no body: it leaves an empty last-present
-    // evaluation, so no earlier bar's signal outlives it.
-    selected_clear_suppressed_evaluation(bar.timestamp);
-    adapter_.observe_terminal_receipts();
-    scheduler_mark_report_point(bar.timestamp);
-    prev_bar_timestamp_ = bar.timestamp;
 }
 
 // The selected window's pre-roll capture hooks (pine_intent_state.hpp).
@@ -4528,30 +3640,21 @@ namespace {
 }
 
 // Restore the live point and configuration even if a saved call throws.
-// Only orders in the native book need a grant to trade at this open.
 class ReplayBracket {
 public:
-    ReplayBracket(source::detail::PineIntentState& state, source::PineStrategyHost& host,
+    ReplayBracket(source::detail::PineIntentState& state,
                   source::PineExecutionAdapter& adapter,
-                  const source::PineStrategyConfig& config)
-        : state_(&state), adapter_(&adapter), config_(&config) {
-        if constexpr (!order_machine_decides) {
-            consumer_ = &NativeExecutionConsumer::bound(host);
-            if (!consumer_->begin_open_activation(host))
-                replay_invariant("selected replay without an open activation scope");
-        }
-    }
+                  const source::PineStrategyConfig& config) noexcept
+        : state_(&state), adapter_(&adapter), config_(&config) {}
     ReplayBracket(const ReplayBracket&) = delete;
     ReplayBracket& operator=(const ReplayBracket&) = delete;
     ~ReplayBracket() noexcept {
         state_->replay_point = nullptr;
-        if (consumer_) consumer_->end_open_activation();
         adapter_->set_configuration(*config_);
     }
 
 private:
     source::detail::PineIntentState* state_;
-    NativeExecutionConsumer* consumer_ = nullptr;
     source::PineExecutionAdapter* adapter_;
     const source::PineStrategyConfig* config_;
 };
@@ -4574,48 +3677,26 @@ void source::PineStrategyHost::selected_replay_at_open(const Bar& bar,
         state->replayed = true;
         return;
     }
-    // The bar before the window left the book as it was: nothing held, nothing
-    // working or queued in the source layer, no recalculation open.
+    // The bar before the window left the book flat.
     if (state->capturing) replay_invariant("selected replay inside a pre-roll capture bracket");
     if (state->label_ms >= window.start_ms)
         replay_invariant("selected replay of an evaluation labelled inside the window");
     if (live_position_size() != 0.0)
         replay_invariant("selected replay over a held position");
-    if (adapter_.coof_recalc_active_)
-        replay_invariant("selected replay inside a calc_on_order_fills recalculation");
-    if (!adapter_.live_handles_.empty() || !adapter_.delayed_market_orders_.empty()
-        || !adapter_.pending_same_bar_commands_.empty() || !adapter_.pending_entries_.empty()
-        || !adapter_.close_batch_callsites_.empty() || !adapter_.pending_bracket_legs_.empty()
-        || !adapter_.anchored_relative_legs_.empty()
-        || !adapter_.pending_relative_exits_.empty()) {
-        replay_invariant("selected replay over live requests or queued source commands");
-    }
     // Marked before the bracket opens: a failure inside it never retries.
     state->replayed = true;
-    const ReplayBracket bracket(*state, *this, adapter_, config_);
+    const ReplayBracket bracket(*state, adapter_, config_);
     const auto stop_if_failed = [this] {
         if (detail::run_kind(*this) == NativeLifecycleKind::Failed)
             replay_invariant("selected replay stopped by a native failure");
     };
-    using detail::QuietHook;
-    using detail::skip_quiet;
 
     // Restore the starting settings before sending the saved calls.
     state->replay_point = &state->terminal_point;
     assert_admitted_pine_replay_risk_config(state->start_risk);
     adapter_.restore_replay_risk_config(state->start_risk);
     adapter_.set_configuration(state->start_config);
-    if constexpr (order_machine_decides) {
-        apply_link_risk(link_, state->start_risk, state->end_risk);
-    } else {
-        adapter_.begin_source_evaluation();
-        adapter_.observe_terminal_receipts();
-        stop_if_failed();
-        if (!skip_quiet(QuietHook::BracketLegs, adapter_.pending_bracket_legs_.empty())) {
-            adapter_.flush_pending_bracket_legs({}, /*post_calculation=*/false,
-                                               /*pre_script_drain=*/true);
-        }
-    }
+    apply_link_risk(link_, state->start_risk, state->end_risk);
     stop_if_failed();
 
     // Its statements, in the order the script made them.
@@ -4631,42 +3712,7 @@ void source::PineStrategyHost::selected_replay_at_open(const Bar& bar,
     adapter_.set_configuration(state->end_config);
     assert_admitted_pine_replay_risk_config(state->end_risk);
     adapter_.restore_replay_risk_config(state->end_risk);
-    if constexpr (order_machine_decides) {
-        // The link has already received each call, including the final limits.
-        state->rows.clear();
-        return;
-    }
-    finish_adapter_evaluation();
-    stop_if_failed();
-
-    // The terminal explicit-market policy of a process_orders_on_close pass,
-    // which the close of that bar would have run: submit-only here, so the
-    // reconciled entries stay working for the open matcher. The caller's own
-    // quiet and count gate, as PineExecutionAdapter::on_bar_close asks it; the
-    // policy keeps its own filters.
-    const NativeDecisionContext& terminal = state->terminal_point.decision;
-    const bool bound = adapter_.host_ != nullptr;
-    const int bar_index = adapter_.projection_bar_index(terminal);
-    std::size_t explicit_entries = 0;
-    if (adapter_.config_.process_orders_on_close && adapter_.config_.pyramiding == 0
-        && adapter_.modeled_input()) {
-        for (const auto& handle : adapter_.live_handles_) {
-            const auto found = adapter_.placement_.find(handle.incarnation);
-            if (found != adapter_.placement_.end() && found->second.opening
-                && found->second.family == PineOrderFamily::Entry
-                && found->second.projection_created_bar == bar_index
-                && std::isfinite(found->second.requested_qty)
-                && found->second.requested_qty > 0.0) {
-                ++explicit_entries;
-            }
-        }
-    }
-    if (!skip_quiet(QuietHook::TerminalExplicitMarket, bound && explicit_entries < 2))
-        adapter_.apply_terminal_explicit_market_policy(terminal, false);
-    stop_if_failed();
-
-    // Spent only once it all succeeded. The retained configurations, the terminal
-    // point and the replayed flag stay as the hash reads them.
+    // The link has already received each call, including the final limits.
     state->rows.clear();
 }
 
@@ -5068,23 +4114,6 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     }
     if (is_na(open)) return na<int64_t>();
     return close ? tf_close_of(open) : open;
-}
-
-void source::PineStrategyHost::finish_applied_admission(
-        const native_order::ExecutionAppliedEvent& event,
-        const NativeDecisionContext& context) {
-    const bool recalculation_due = scheduler_.coof_recalculation_due(event, context, *this);
-    if (!recalculation_due && !config_.calc_on_every_history_tick) record_applied_range_end();
-    // A process-on-close fill can append admission events after on_native_bar.
-    // Retire that completed tail without recapturing the broker-state row:
-    // F0a preserves the existing recording and continuation boundaries.
-    // A synchronous fill inside an unfinished command is folded by the
-    // enclosing on_bar_close instead.
-    if (!recalculation_due && context.is_terminal_sub_bar
-        && context.coordinate.provenance == NativePriceProvenance::AfterCalculationClose
-        && !adapter_.admission_journal.has_unfinished_events()) {
-        adapter_.finish_admission_bar();
-    }
 }
 
 } // namespace pineforge
