@@ -78,6 +78,7 @@ struct OrderLink::Run final : order_machine::Host {
     const std::function<void(bool closing)>* script = nullptr;
     double here = 0;      // the point's price as the chart gives it
     bool closing = false; // the calculation at the bar's close
+    bool to_close = false; // the next look is the one at the bar's close
     double rate = 1;      // account currency for one unit of the symbol's
     bool first_bar = true;
     std::size_t limit_ref = 0; // the note of a close a risk limit sends

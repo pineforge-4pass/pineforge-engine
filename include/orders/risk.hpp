@@ -56,7 +56,10 @@ public:
         }
     }
 
-    bool passed(om::Machine& machine, const Settings& settings, double equity, std::size_t ref) {
+    // closing: the price of this look is the bar's close. Nothing of the bar
+    // is left behind it, so the close trades there and not at the next open.
+    bool passed(om::Machine& machine, const Settings& settings, double equity, std::size_t ref,
+                bool closing = false) {
         // A calculation may have set the cap after the fills it counts.
         if (at_cap()) reach(Reason::FillsPerDay, fills_reached_);
         const bool held = machine.held() != 0;
@@ -75,7 +78,8 @@ public:
         machine.start();
         CloseCall call{};
         call.ref = ref;
-        detail::send_close(machine, settings, {machine.state().here, equity, 1, false},
+        call.immediately = closing;
+        detail::send_close(machine, settings, {machine.state().here, equity, 1, closing},
                            call, keys_[static_cast<std::size_t>(due) - 1], {},
                            pineforge::QuantityIntent::all());
         last_ = due;

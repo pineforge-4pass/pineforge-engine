@@ -402,6 +402,92 @@ void daily_fills(int d) {
     s.link.end();
 }
 
+// A bar that opens at 40. The distances are counted on the order's side:
+// up is where it earns.
+ChartBar from_40(int d, double up, double down, double close) {
+    return d > 0 ? bar(1, 40, 40 + up, 40 - down, 40 + close)
+                 : bar(1, 40, 40 + down, 40 - up, 40 - close);
+}
+
+void cap_close(const Trade& trade, double price) {
+    check("close by the cap", price, trade.exit_price);
+    check("its bar", 1, trade.exit_bar_index);
+    check("its comment", "Close Position (Max number of filled orders in one day)",
+          trade.exit_comment);
+}
+
+// Recorded on TradingView: the close of a reached cap goes out with the fill
+// that reaches it and trades where the next stretch of the path starts. For
+// an order that waits for the open that is the open (daily_fills).
+void cap_inside_bar(int d) {
+    for (const bool first_stretch : {true, false}) {
+        // The stop fills one above the open, on the way to the bar's top.
+        const double top = first_stretch ? 2 : 3;
+        const auto path = first_stretch ? from_40(d, top, 3, 1) : from_40(d, top, 2, 1);
+        for (const bool add : {false, true}) {
+            Strategy s;
+            s.declaration().pyramiding = 2;
+            s.declaration().calc_on_order_fills = add;
+            s.begin();
+            s.play(flat(0, 40), [&](bool) {
+                s.link.most_fills_per_day(add ? 2 : 1);
+                s.enter("stop", d, 1, none, 40 + d);
+            });
+            s.play(path, [&](bool closing) {
+                // Only a calculation after a fill comes before the close. This
+                // order fills at the top itself.
+                if (!closing) s.enter("add", d, 1);
+            });
+            check("flat", 0, s.signed_position_size());
+            if (check("closed trades", add ? 2u : 1u, s.closed_trade_count())) {
+                // After the top comes the bottom, or the close one above 40.
+                const double next = first_stretch ? -3 : 1;
+                for (int i = 0; i <= add; ++i)
+                    cap_close(s.closed_trade(i), 40 + d * (add ? next : top));
+            }
+            s.link.end();
+        }
+    }
+}
+
+void cap_before_close(int d) {
+    Strategy s;
+    s.begin();
+    s.play(flat(0, 40), [&](bool) {
+        s.link.most_fills_per_day(2);
+        s.enter("dip", d, 2, 40 - d * 3);
+        auto half = whole_exit("half", "dip");
+        half.qty = 1;
+        half.limit = 40 - d;
+        s.link.exit(half);
+    });
+    // The entry fills on the way to the bottom, four below the open, and its
+    // exit on the way from there to the close. No stretch is left for the
+    // other unit: it goes at this bar's close.
+    s.play(from_40(d, 1, 4, 0));
+    check("flat", 0, s.signed_position_size());
+    if (check("two halves", 2u, s.closed_trade_count())) {
+        check("own exit", 40 - d, s.closed_trade(0).exit_price);
+        cap_close(s.closed_trade(1), 40);
+    }
+    s.link.end();
+}
+
+void cap_at_close(int d) {
+    Strategy s;
+    s.declaration().process_orders_on_close = true;
+    s.begin();
+    s.play(flat(0, 40), [&](bool) {
+        s.link.most_fills_per_day(1);
+        s.enter("late", d, 1);
+    });
+    // This fill comes after the closing look. The next open is the next point.
+    check("held over the gap", d, s.signed_position_size());
+    s.play(flat(1, 42));
+    if (check("one trade", 1u, s.closed_trade_count())) cap_close(s.closed_trade(0), 42);
+    s.link.end();
+}
+
 void opening_fee(int d, bool on_close) {
     Strategy s;
     s.declaration().process_orders_on_close = on_close;
@@ -529,6 +615,9 @@ int main() {
         run("orders on close", orders_on_close, d);
         run("calculations", calculations, d);
         run("daily fills", daily_fills, d);
+        run("cap reached inside a bar", cap_inside_bar, d);
+        run("cap reached before the close", cap_before_close, d);
+        run("cap reached at the close", cap_at_close, d);
         run("fee at open", [](int dir) { opening_fee(dir, false); }, d);
         run("fee at close", [](int dir) { opening_fee(dir, true); }, d);
         run("losing day", losing_day, d);

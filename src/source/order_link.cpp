@@ -9,6 +9,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 namespace pineforge::source {
 namespace {
@@ -129,6 +130,7 @@ void OrderLink::bar(const ChartBar& bar, const std::function<void(bool)>& calcul
     const bool low_first = bar.open - bar.low <= bar.high - bar.open;
     run.walk.move(low_first ? bar.low : bar.high);
     run.walk.move(low_first ? bar.high : bar.low);
+    run.to_close = true;
     run.walk.close(bar.close);
     run.script = nullptr;
 
@@ -172,7 +174,8 @@ bool OrderLink::Run::passed(double price) {
         if (std::find(fresh.begin(), fresh.end(), lot.number) != fresh.end()) equity += lot.fee;
     fresh.clear();
     at_point = false;
-    if (!risk.passed(machine, settings, equity, limit_ref)) return false;
+    if (!risk.passed(machine, settings, equity, limit_ref, std::exchange(to_close, false)))
+        return false;
     notes[limit_ref].comment = limit_comment(risk.reason());
     return true;
 }
