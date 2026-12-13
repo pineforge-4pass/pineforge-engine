@@ -228,8 +228,10 @@ void repeated_extreme() {
     w.script = [&] { if (++calls == 1) w.trail(11, 2); };
     w.run.open(12.25);
     w.run.move(12.25);
-    require(calls == 2 && w.looks.size() == 2 && w.exit().trail.best == 12,
-            "the repeated extreme was a new print");
+    // The rule is recorded on TradingView: an extreme is a price for the
+    // trails also when the bar opened at that very price.
+    require(calls == 2 && w.looks.size() == 2 && w.exit().trail.best == 12.25,
+            "the extreme at the opening price was no print");
     w.run.move(12.375);
     require(w.exit().trail.best == 12.375, "a different print on the same tick was lost");
 }
