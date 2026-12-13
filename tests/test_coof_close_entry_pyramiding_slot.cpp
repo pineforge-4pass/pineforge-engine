@@ -188,8 +188,7 @@ public:
         cfg.pyramiding = cap;
         cfg.calc_on_order_fills = true;
         cfg.process_orders_on_close = on_close;
-        // Keep admission on cohort/origin counting: the FIFO ledger's
-        // separate record count would mask a wrongly counted pending entry.
+        // A close sends a separate order for each matching lot.
         cfg.close_entries_rule_any = true;
         cfg.commission_value = 0.0;
         cfg.slippage = 0;
@@ -346,14 +345,17 @@ void check_settled_slot(const char* name, bool on_close, bool limit,
     if (p.trade_count() == expected_trades) {
         check_priced_trade(p.get_trade(0), "initial", true, 1.0,
                            initial_bar, initial_price, short_bar, short_price);
-        check_priced_trade(p.get_trade(1), "short", false, 2.0,
+        // ANY visits "additional" before "short" (slots 7 and 9).
+        // Two openings of the same id close oldest first.
+        const int add_before_short = expected_short_lots == 2 && !same_id;
+        check_priced_trade(p.get_trade(1 + add_before_short), "short", false, 2.0,
                            short_bar, short_price, exit_bar, exit_price);
         if (!on_close && cap == 2) {
             // The next-open callback's market add fills at O21.
             // A resting limit instead waits for k.
             const int added_bar = limit ? limit_bar : 21;
             const double added_price = limit ? second_limit : bars[added_bar].open;
-            check_priced_trade(p.get_trade(2), same_id ? "short" : "additional",
+            check_priced_trade(p.get_trade(2 - add_before_short), same_id ? "short" : "additional",
                                false, 3.0, added_bar, added_price, exit_bar, exit_price);
         }
     }
@@ -603,10 +605,12 @@ void check_pooc_intrabar_slot(bool same_id, int cap, int limit_bar = 24) {
     if (p.trade_count() == expected_trades) {
         check_priced_trade(p.get_trade(0), "initial", true, 1.0,
                            11, first_stop, 11, bars[11].open);
-        check_priced_trade(p.get_trade(1), "short", false, 2.0,
+        // The close at the print uses the same lot order as the next open.
+        const int add_before_short = cap == 2 && !same_id;
+        check_priced_trade(p.get_trade(1 + add_before_short), "short", false, 2.0,
                            11, bars[11].open, 30, bars[30].close);
         if (cap == 2)
-            check_priced_trade(p.get_trade(2), same_id ? "short" : "additional",
+            check_priced_trade(p.get_trade(2 - add_before_short), same_id ? "short" : "additional",
                                false, 3.0, limit_bar, second_limit, 30, bars[30].close);
     }
     const bool added_by_25 = cap == 2 && limit_bar <= 25;
