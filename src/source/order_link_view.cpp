@@ -161,7 +161,7 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
                 row.plan = exit.plan * step;
                 row.basis = lot.size * step;
                 const auto& leg = exit.legs[work.leg];
-                row.comment = run.texts[leg.text];
+                row.comment = run.texts[work.text];
                 Levels levels;
                 if (leg.from_opening) levels.read(leg, tick);
                 levels.price[work.kind] = work.level;

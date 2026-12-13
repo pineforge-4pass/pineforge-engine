@@ -59,6 +59,7 @@ struct Book {
     Call call(Note::Kind kind, const std::string& id, const std::string& comment) {
         Call result;
         result.ref = run.note(kind, id, comment);
+        result.text = run.text(comment);
         return result;
     }
 

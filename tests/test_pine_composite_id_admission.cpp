@@ -188,7 +188,8 @@ private:
 };
 
 void valid_trade(const std::string& entry, const std::string& exit,
-                 const std::string& oca, const std::string& comment = {}) {
+                 const std::string& oca, const std::string& comment,
+                 const std::string& expected_exit_comment) {
     ValidIds host(entry, exit, oca, comment);
     run(host);
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
@@ -203,7 +204,7 @@ void valid_trade(const std::string& entry, const std::string& exit,
     CHECK(trade.entry_id == entry);
     CHECK(trade.exit_id == exit);
     CHECK(trade.entry_comment == comment);
-    CHECK(trade.exit_comment == comment);
+    CHECK(trade.exit_comment == expected_exit_comment);
     CHECK(trade.entry_time == kT0 + kMinute);
     CHECK(trade.exit_time == kT0 + 2 * kMinute);
     CHECK(trade.entry_price == 100.0);
@@ -253,13 +254,15 @@ int main() {
             }
         }
     }
+    // Recorded on TradingView 2026-12-13: an empty comment gives the full exit id.
     row = "plain_ids";
-    valid_trade("Long", "TP", "Group");
+    valid_trade("Long", "TP", "Group", "", "TP");
     row = "spaces_utf8_quotes_punctuation";
-    valid_trade(u8"Long α / \"quoted\" !", u8"TP β : 'quoted' ?",
-                u8"Group γ , [one]");
+    const std::string exit_id = u8"TP β : 'quoted' ?";
+    valid_trade(u8"Long α / \"quoted\" !", exit_id, u8"Group γ , [one]", "", exit_id);
     row = "comment_bytes_are_not_ids";
-    valid_trade("Long", "TP", "Group", std::string("note") + '\0' + '\x1f' + "end");
+    const std::string note = std::string("note") + '\0' + '\x1f' + "end";
+    valid_trade("Long", "TP", "Group", note, note);
     std::printf("test_pine_composite_id_admission: %d checks, %d failures\n",
                 checks, failures);
     return failures == 0 ? 0 : 1;

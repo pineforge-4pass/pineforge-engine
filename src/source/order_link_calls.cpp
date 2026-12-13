@@ -239,14 +239,16 @@ void OrderLink::exit(const Exit& call) {
                          || !run.machine.cover().empty();
     check_distances(call, run.settings, has_target);
     if (!has_target) return;
-    const auto text = [&](const std::optional<std::string>& comment) {
-        return run.text(comment ? *comment : call.comment);
+    const auto leg_text = [&](const std::optional<std::string>& leg) {
+        return run.text(leg && !leg->empty() ? *leg
+                        : !call.comment.empty() ? call.comment
+                        : call.id);
     };
     const pine::orders::ExitCall exit_call{
         call.id, call.from_entry, reduction_size(call.qty), reduction_size(call.percent),
         call.limit, call.stop, call.trail_price,
         call.profit, call.loss, call.trail_points, call.trail_offset, call.group,
-        text(call.comment_profit), text(call.comment_loss), text(call.comment_trailing),
+        leg_text(call.comment_profit), leg_text(call.comment_loss), leg_text(call.comment_trailing),
         run.note(Run::Note::Exit, call.id, call.comment)};
     pine::orders::exit(run.machine, run.settings, exit_call);
 }

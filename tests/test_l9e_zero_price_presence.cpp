@@ -120,7 +120,8 @@ void expect_exit(const char* tag, int variant, int trades, double pos,
         CHECK(t.exit_id == row.exit);
         CHECK(near(t.qty, row.qty));
         CHECK(near(t.exit_price, row.exit_price));
-        CHECK(t.exit_comment.empty());
+        // Recorded on TradingView 2026-12-13: with no comment, the filled leg uses the exit id.
+        CHECK(t.exit_comment == row.exit);
     }
 }
 

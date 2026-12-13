@@ -186,7 +186,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         part.id = "__close__";
         break;
     case Note::Exit:
-        if (fill.call.text) part.comment = texts.at(fill.call.text);
+        part.comment = texts.at(fill.call.text);
         break;
     case Note::MarginCall:
         part.id = kMarginCallLabel;
