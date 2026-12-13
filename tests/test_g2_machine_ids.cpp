@@ -21,7 +21,6 @@ struct Strategy final : source::PineStrategyHost {
     Script script;
 
     explicit Strategy(int cap = 1) {
-        static_assert(source::order_machine_decides);
         source::PineStrategyConfig config;
         config.initial_capital = 100'000;
         config.pyramiding = cap;

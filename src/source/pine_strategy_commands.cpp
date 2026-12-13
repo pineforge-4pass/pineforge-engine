@@ -90,10 +90,7 @@ void PineStrategyHost::strategy_close_all(const std::string& comment) {
         return;
     adapter_.set_configuration(config_);
     admit_strategy_close_all();
-    if constexpr (order_machine_decides)
-        link_.close_all(comment);
-    else
-        adapter_.close_all();
+    link_.close_all(comment);
 }
 
 void PineStrategyHost::strategy_exit(const std::string& id, const std::string& from_entry,

@@ -43,7 +43,6 @@ public:
 };
 
 void closed_report_reader() {
-    static_assert(pineforge::source::order_machine_decides);
     Socket sink;
     Writer host(sink);
     install_fd(host, sink.writer.value);

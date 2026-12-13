@@ -31,7 +31,6 @@ struct Script final : source::PineStrategyHost {
     std::vector<double> positions;
 
     Script() {
-        static_assert(source::order_machine_decides);
         configure_pine_strategy(source::PineStrategyConfig{});
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");

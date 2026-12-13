@@ -1435,16 +1435,13 @@ const Series<double>& source::PineStrategyHost::source_input_series(
 }
 
 double source::PineStrategyHost::live_position_size() const {
-    if constexpr (order_machine_decides) return BacktestEngine::live_position_size();
-    return detail::run_position(*this).signed_units;
+    return BacktestEngine::live_position_size();
 }
 
 NativePhysicalPosition source::PineStrategyHost::physical_position() const {
     // The link has already priced and counted the position. Summing the
     // displayed lot sizes here would give the script a second balance.
-    if constexpr (order_machine_decides)
-        return {BacktestEngine::live_position_size(), position_entry_price_, pyramid_entries_.size()};
-    return NativeStrategyHost::physical_position();
+    return {BacktestEngine::live_position_size(), position_entry_price_, pyramid_entries_.size()};
 }
 
 int source::PineStrategyHost::pending_order_count() const {
