@@ -712,10 +712,10 @@ int main() {
         if (i == 0) {
             s.strategy_entry("a", true, market, market, 6);
             s.strategy_entry("b", true, market, market, 6);
-            s.strategy_order("take", false, 12, 101);
+            s.strategy_exit("take", "", 101, market);
         }
     });
     ok &= flat_look.play("flat at look", {flat(100), flat(101), flat(101)},
-                         {6, 6}, {12}, 0);
+                         {6, 6}, {6, 6}, 0);
     return ok ? 0 : 1;
 }
