@@ -96,8 +96,20 @@ Allowed Account::asked(const Asked& call) {
     return {units, false, ceiling};
 }
 
+void Account::count(double price) {
+    for (auto& lot : state_.lots) {
+        const double units = std::abs(lot.steps) * market_.step;
+        const double value = result(lot.price, price, lot.steps > 0 ? 1 : -1, terms_, rate_)
+                           - lot.fee / units;
+        lot.best = std::max(lot.best, value);
+        lot.worst = std::min(lot.worst, value);
+    }
+    state_.last = price;
+}
+
 Due Account::booked(const Booked& lot, Steps waiting) {
     const double price = mark(lot.price, market_);
+    if (price != state_.last) count(price);
     const double fee = commission(terms_, market_, rate_, price, lot.whole);
     const auto share = [&](Steps units) {
         return fee * (static_cast<double>(units) / lot.whole);
@@ -115,6 +127,11 @@ Due Account::booked(const Booked& lot, Steps waiting) {
         const Steps steps = lot.steps > 0 ? units : -units;
         const double paid = held->fee * (static_cast<double>(steps) / held->steps);
         const double profit = result(held->price, price, steps * market_.step, terms_, rate_);
+        const double exit_fee = share(units);
+        const double net = profit - paid - exit_fee;
+        const double size = units * market_.step;
+        closed_.push_back({held->number, steps, held->price, price, paid, exit_fee, net,
+                           held->best * size, held->worst * size});
         held->steps -= steps;
         held->fee -= paid;
         if (!held->steps) lots.erase(held);
@@ -123,7 +140,6 @@ Due Account::booked(const Booked& lot, Steps waiting) {
         auto next = assess(*this, market_, terms_, rate_, price, due.steps, paid);
         next.sent |= due.sent;
         due = next;
-        const double net = profit - paid - share(units);
         if (net > 0) state_.gain += net;
         else state_.loss -= net;
     };
@@ -145,8 +161,10 @@ Due Account::booked(const Booked& lot, Steps waiting) {
 }
 
 Due Account::look(double price, Steps waiting) {
+    price = mark(price, market_);
+    count(price);
     if (state_.lots.empty()) return {};
-    return assess(*this, market_, terms_, rate_, mark(price, market_), waiting, 0);
+    return assess(*this, market_, terms_, rate_, price, waiting, 0);
 }
 
 } // namespace pineforge::order_machine
