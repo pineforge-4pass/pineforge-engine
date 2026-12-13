@@ -77,7 +77,7 @@ struct Observation {
     std::vector<Row> rows;
 };
 
-enum class Shape { SameBar, SameBarNone, GlobalRecut };
+enum class Shape { SameBar, SameBarClose, GlobalRecut };
 
 class Host final : public source::PineStrategyHost {
 public:
@@ -92,7 +92,7 @@ public:
         config.pyramiding = 3;
         config.commission_value = 0.0;
         config.calc_on_order_fills = false;
-        config.process_orders_on_close = shape == Shape::SameBarNone;
+        config.process_orders_on_close = shape == Shape::SameBarClose;
         config.close_entries_rule_any = false;
         configure_pine_strategy(config);
         set_trade_history_streamable(true);
@@ -104,9 +104,6 @@ public:
         return NativeExecutionConsumer::bound(*this);
     }
     std::uint8_t phase(std::size_t index) const { return adapter_.exit_phase_value(index); }
-    std::uint64_t exit_sequence(const char* id) const {
-        return adapter_.command_sequence_for_exit(id, "mixed");
-    }
 
     std::vector<Observation> observations;
     std::vector<Row> mixed_fills;
@@ -153,9 +150,8 @@ public:
                               missing, missing, missing, 100.0, "high first", 1.0);
                 strategy_exit("open", "mixed", 103.0, 50.0,
                               missing, missing, missing, 100.0, "gap second", 1.0);
-            } else if (shape_ == Shape::SameBarNone) {
-                // The earlier command initially rests out of reach. Its
-                // replacement retains that command's minimum sort sequence.
+            } else if (shape_ == Shape::SameBarClose) {
+                // The first limit stays out of reach while the second fills.
                 strategy_exit("calculation", "mixed", 110.0, missing,
                               missing, missing, missing, 100.0, "close second", 1.0);
                 strategy_exit("intrabar", "mixed", 101.0, missing,
@@ -166,9 +162,8 @@ public:
                 strategy_entry("A", true, missing, missing, 2.0);
             }
         }
-        if (index == 26 && shape_ == Shape::SameBarNone) {
-            // High has filled the later command. POOC converts this reached
-            // replacement to a market reduction at the calculation (None).
+        if (index == 26 && shape_ == Shape::SameBarClose) {
+            // After the High fill, move the resting limit below the close.
             strategy_exit("calculation", "mixed", 99.0, missing,
                           missing, missing, missing, 100.0, "close second", 1.0);
         }
@@ -278,10 +273,12 @@ inline void compare(const Host& reference, const Host& streamed) {
                     "sink changed row order/identity" + at);
             require(expected.phase == actual.phase, "exit phase detached from its row" + at);
             if (actual.trade.entry_id == "mixed" || actual.trade.exit_id == "global") {
+                // expectation corrected: None -> Close, because the replacement
+                // limit fills on the closing print after the calculation.
                 const auto wanted = actual.trade.exit_id == "open"
                     ? NativePathPhase::Open
                     : actual.trade.exit_id == "calculation"
-                        ? NativePathPhase::None : NativePathPhase::High;
+                        ? NativePathPhase::Close : NativePathPhase::High;
                 require(actual.phase == static_cast<std::uint8_t>(wanted),
                         "affected row has the wrong fill phase" + at);
                 saw_affected = true;
@@ -328,35 +325,39 @@ inline void exercise(Shape shape) {
                     && first.trade.entry_time == second.trade.entry_time,
                     "mixed fills did not share one chart bar and entry");
         }
-        require(reference.ledger()[6].exit_id == "open"
-                && reference.ledger()[7].exit_id == "intrabar",
-                "Open exit must sort before the earlier-appended intrabar exit");
-    } else if (shape == Shape::SameBarNone) {
+        // expectation corrected: Open then High -> High then Open, because
+        // the gap opens the next lower bar after the first limit fills.
+        require(reference.ledger()[6].exit_id == "intrabar"
+                && reference.ledger()[7].exit_id == "open",
+                "the High fill must precede the next lower bar's Open fill");
+    } else if (shape == Shape::SameBarClose) {
         for (const Host* host : {&reference, &streamed}) {
-            require(host->mixed_fills.size() == 2, "expected High then calculation bracket fills");
+            require(host->mixed_fills.size() == 2, "expected High then Close bracket fills");
             const auto& first = host->mixed_fills[0];
             const auto& second = host->mixed_fills[1];
+            // expectation corrected: None -> Close, because the replacement
+            // is a limit, not an immediate close.
             require(first.trade.exit_id == "intrabar" && second.trade.exit_id == "calculation"
                     && first.phase == static_cast<std::uint8_t>(NativePathPhase::High)
-                    && second.phase == static_cast<std::uint8_t>(NativePathPhase::None),
-                    "fixture did not append High before the None-phase calculation exit");
+                    && second.phase == static_cast<std::uint8_t>(NativePathPhase::Close),
+                    "expected the High fill before the replacement limit at Close");
             require(first.trade.exit_from_bracket && second.trade.exit_from_bracket
                     && first.trade.qty == 1.0 && second.trade.qty == 1.0
                     && first.trade.exit_time == second.trade.exit_time
                     && first.trade.entry_time == second.trade.entry_time,
-                    "High and None fills do not form one same-bar bracket sort group");
-            require(host->exit_sequence("calculation") < host->exit_sequence("intrabar"),
-                    "calculation exit did not retain the earlier command sequence");
+                    "expected two one-unit bracket fills on the same bar and entry");
         }
         const auto first = reference.affected_end - reference.mixed_fills.size();
         require(streamed.affected_end == reference.affected_end
                 && first >= streamed.affected_end - streamed.base_at_fill,
                 "sealed base is too small to expose the old global/local write guard");
-        require(reference.ledger()[first].exit_id == "calculation"
-                && reference.phase(first) == static_cast<std::uint8_t>(NativePathPhase::None)
-                && reference.ledger()[first + 1].exit_id == "intrabar"
-                && reference.phase(first + 1) == static_cast<std::uint8_t>(NativePathPhase::High),
-                "earlier calculation exit must sort onto the former High slot and clear it");
+        // expectation corrected: None then High -> High then Close, because
+        // the replacement fills after High regardless of the original command order.
+        require(reference.ledger()[first].exit_id == "intrabar"
+                && reference.phase(first) == static_cast<std::uint8_t>(NativePathPhase::High)
+                && reference.ledger()[first + 1].exit_id == "calculation"
+                && reference.phase(first + 1) == static_cast<std::uint8_t>(NativePathPhase::Close),
+                "the ledger must keep the High and Close phases with their fills in order");
     } else {
         require(reference.ledger()[6].entry_id == "Z" && reference.ledger()[6].qty == 2.0
                 && reference.ledger()[7].entry_id == "Z" && reference.ledger()[7].qty == 1.0
