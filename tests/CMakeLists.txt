@@ -9360,6 +9360,17 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
 endif()
 # --- lane open-buy-before-sell end ---
 
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    pineforge_add_unit_test(test_order_link_place_lot_floor)
+    pineforge_add_unit_test(test_order_link_place_fee)
+    pineforge_add_unit_test(test_order_link_place_named_ticks)
+    pineforge_add_unit_test(test_order_link_place_pair)
+    pineforge_add_unit_test(test_order_link_place_batch)
+    pineforge_add_unit_test(test_order_link_place_cancel_open)
+    pineforge_add_unit_test(test_order_link_place_cancel_close)
+    pineforge_add_unit_test(test_order_link_place_close_turn)
+endif()
+
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))
         message(FATAL_ERROR "PR fast row or executable is missing: ${_pf_fast_test}")
