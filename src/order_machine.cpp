@@ -433,11 +433,14 @@ void Machine::number(Order& order) {
 void Machine::look(double price) {
     check_finite("price", price);
     if (!money_) return;
-    // A shortage between fills can outlast the lots that caused it.
-    // At the halt both the size and the side come from what is held now.
+    // A call that lost its place can still join the next round.
+    // If the account looks first, only a fresh shortage can send it.
+    Steps pending = 0;
+    for (const auto& order : orders())
+        if (order.margin && order.place) pending += order.steps;
     const Steps position = held();
     const Steps available = std::abs(position);
-    const auto due = money_->look(mark(price), std::min(waiting(), available));
+    const auto due = money_->look(mark(price), std::min(pending, available));
     update(due, position, available);
     if (due.steps) {
         for (auto& order : state_.orders) {
