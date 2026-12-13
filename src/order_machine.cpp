@@ -224,6 +224,11 @@ bool same_price(Terms before, Terms next) {
         && before.price.level == next.price.level && before.price.limit == next.price.limit;
 }
 
+// A margin call takes its terms until it gets its number (rule 21c).
+bool awaiting_number(const Order& order) {
+    return !order.close && order.call.lot_id.empty();
+}
+
 auto priority(const Order& order) {
     const Price price = order.working_price();
     const bool limit = price.kind == Price::Limit;
@@ -546,7 +551,7 @@ void Machine::update(Due due, Steps direction, Steps available) {
         for (auto& order : orders) {
             if (!order.margin) continue;
             order.steps = reserve(left, order.steps);
-            if (order.call.highest) order.call.highest = due.highest;
+            if (awaiting_number(order)) order.call.highest = due.highest;
         }
         if (!left) {
             erase_if(orders, [](const Order& o) { return o.margin && !o.steps; });
@@ -588,7 +593,7 @@ void Machine::booked(const Booked& lot) {
 // At most one call waits. Its lots share a name from the halt look
 // or, for a shortage first found while booking, from collection.
 void Machine::number(Order& order, std::string& call_name) {
-    if (order.close || !order.call.lot_id.empty()) return;
+    if (!awaiting_number(order)) return;
     if (call_name.empty()) call_name = "Margin call " + std::to_string(state_.margin_calls++);
     order.call.lot_id = call_name;
 }

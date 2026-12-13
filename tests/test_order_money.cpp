@@ -256,14 +256,17 @@ void size_of_call(Side side) {
         d.m.look(100);
         // Each step costs 50. Below 50 take one unit, then 4 steps, then cap 8 at 6.
         const Steps cut = fee == 1 ? 2 : fee == 51 ? 4 : 6;
-        CHECK(waiting(d.m).steps == cut);
-        const auto place = waiting(d.m).place;
+        const auto issued = waiting(d.m);
+        CHECK(issued.steps == cut);
+        if (cut == 6) CHECK(std::isinf(issued.call.highest.value()));
+        else CHECK(issued.call.highest == (300 - fee) / ((6 - cut) * 0.5));
         d.account.rate(0.5);
         d.m.look(100); // need 150: even 300 - 101 covers it
         const auto& kept = waiting(d.m);
-        CHECK(kept.place == place && kept.steps == cut);
-        if (cut == 6) CHECK(std::isinf(*kept.call.highest));
-        else CHECK(kept.call.highest == (300 - fee) / 0.5 / ((6 - cut) * 0.5));
+        CHECK(kept.place == issued.place && kept.steps == cut);
+        // Under rule 21e, expectation corrected: 299 -> 149.5 and 498 -> 249,
+        // because the issued call keeps its original rate after recovery.
+        CHECK(kept.call.highest == issued.call.highest);
         fills(d.m.margin_call(100), {{"", opposite(side), cut, 100}});
         CHECK(d.m.held() == sign(side) * (6 - cut));
     }

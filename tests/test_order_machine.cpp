@@ -3065,8 +3065,7 @@ void market_turns(Side side) {
     expect(std::abs(m.held()) == 81, "wrong balance after three market orders");
 }
 
-// Derived, not measured: a move leaves the call alone. A later look
-// can change its ceiling without changing its age or its size.
+// Derived, not measured: neither a move nor a solvent look replaces the call.
 void waiting_between_points(Side side) {
     Account money({1, 1}, 5000, 0.5, 2);
     auto m = full_account(money, side);
@@ -3076,8 +3075,10 @@ void waiting_between_points(Side side) {
     expect(waiting_call(m).call.highest == old.call.highest, "move repriced the call");
     m.look(better);
     const auto& kept = waiting_call(m);
-    expect(kept.steps == 16 && kept.place == old.place && kept.call.highest == 138.0952381,
-           "covered look did not renew just the ceiling");
+    // Under rule 21e, expectation corrected: 138.0952381 -> 114.2857143,
+    // because the ceiling uses the equity that sent the call.
+    expect(kept.steps == 16 && kept.place == old.place && kept.call.highest == old.call.highest,
+           "covered look changed the issued call");
     m.start();
     m.close({"C", "C", 3, 2, From::ThisPoint}, {}, QuantityIntent::all());
     expect_fills(m.this_point(), {{"C", opposite(side), 100, better}});
