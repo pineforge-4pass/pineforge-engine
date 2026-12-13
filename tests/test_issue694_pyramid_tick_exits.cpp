@@ -34,6 +34,7 @@
 #include <cstdio>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -164,20 +165,28 @@ bool near(double left, double right) {
 
 const char* side_name(bool is_long) { return is_long ? "long" : "short"; }
 
-// The report lists closed trades in fill order, followed by any open lots
-// marked at the final close.
+// The report lists closed trades in fill order, followed by the open lot
+// if one remains. Its mark at the final close is not a fill.
 void check_trades(const char* row, const char* kind, const Script& script,
-                  const std::vector<Bar>& bars, const std::vector<Row>& want) {
+                  const std::vector<Bar>& bars, std::vector<Row> want,
+                  std::optional<Row> want_open = std::nullopt) {
     PyramidHost host(script);
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
     const std::string error = host.last_error();
+    if (want_open) want.push_back(*want_open);
     std::vector<Row> got;
+    bool open_matches = true;
     for (int index = 0; index < host.report_trade_count(); ++index) {
         const Trade trade = host.get_report_trade(index);
+        if (trade.open_at_end) {
+            open_matches = want_open && trade.entry_bar_index == want_open->entry_bar
+                && trade.entry_price == want_open->entry && trade.qty == want_open->quantity
+                && trade.is_long == want_open->is_long;
+        }
         got.push_back({trade.entry_price, trade.exit_price, trade.qty, trade.is_long,
                        trade.entry_bar_index, trade.exit_bar_index, trade.open_at_end});
     }
-    bool pass = error.empty() && got.size() == want.size();
+    bool pass = error.empty() && open_matches && got.size() == want.size();
     for (std::size_t index = 0; pass && index < want.size(); ++index) {
         pass = got[index].is_long == want[index].is_long
             && got[index].open_at_end == want[index].open_at_end
@@ -577,12 +586,14 @@ int main() {
         script.after_orders = [](PyramidHost& host, int bar) {
             if (bar == 3) host.strategy_close("L", "", 1);
         };
-        // The close suspends both targets. Only the first lot loses a unit,
-        // so only its target returns. The second lot stays open.
+        // Derived from rule 7, not measured
+        // expectation corrected: 3 closes -> 2 closes and 1 open lot, because
+        // the close puts both exits to sleep. Only the first lot loses units
+        // at the fill, so only its target wakes up (rules 10 and 15).
         check_trades("long.profit-on-remaining-units", "red-on-base", script, bars,
                      {expect(first, bars[4].open, 1.0, true, 1, 4),
-                      expect(first, first + 1000.0 * kTick, 1.0, true, 1, 5),
-                      expect(second, bars.back().close, 1.0, true, 3, 6, true)});
+                      expect(first, first + 1000.0 * kTick, 1.0, true, 1, 5)},
+                     expect(second, bars.back().close, 1.0, true, 3, 6, true));
     }
 
     // The standing exit covers the second entry as soon as it fills.

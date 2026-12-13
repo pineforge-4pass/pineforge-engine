@@ -85,6 +85,12 @@ public:
 
     double remaining() const { return live_position_size(); }
 
+    void replay(const std::vector<Bar>& input) {
+        run(input.data(), static_cast<int>(input.size()), "60", "60", false);
+        require(last_error().empty(), "run error: " + last_error());
+        require(last_run_status() == 0, "run status must be successful");
+    }
+
 private:
     bool is_long_;
     double stop_level_;
@@ -96,9 +102,7 @@ Trade run_single_trade(bool is_long, double stop_level, double limit_level,
                        int slippage, const std::vector<Bar>& input,
                        int expected_exit_bar, double protective_stop = kNa) {
     StopLimitProbe probe(is_long, stop_level, limit_level, slippage, protective_stop);
-    probe.run(input.data(), static_cast<int>(input.size()), "60", "60", false);
-    require(probe.last_error().empty(), "run error: " + probe.last_error());
-    require(probe.last_run_status() == 0, "run status must be successful");
+    probe.replay(input);
     require(probe.trade_count() == 1, "expected exactly one closed trade");
     require(probe.remaining() == 0.0, "expected a flat final book");
     const Trade trade = probe.get_trade(0);
@@ -114,9 +118,8 @@ Trade run_single_trade(bool is_long, double stop_level, double limit_level,
 void check_waiting_limit(bool is_long, double stop, double limit, const std::vector<Bar>& bars) {
     for (int slippage : {0, 2}) {
         StopLimitProbe probe(is_long, stop, limit, slippage);
-        probe.run(bars.data(), static_cast<int>(bars.size()), "60", "60", false);
-        require(probe.last_error().empty(), "run error: " + probe.last_error());
-        require(probe.last_run_status() == 0, "run status must be successful");
+        probe.replay(bars);
+        require(probe.report_trade_count() == 0, "expected no closed or open trade");
         require(probe.trade_count() == 0 && probe.remaining() == 0.0,
                 "activation alone must not open or close a trade");
         pf_pending_order_v1_t order{};
@@ -226,7 +229,9 @@ void row3_short_off_grid_rounds_down() {
 
 void row4_long_stop_and_limit_inside_one_tick_interval() {
     std::printf("row4_long_stop_and_limit_inside_one_tick_interval\n");
-    // Buy stop 100.01, limit 100.00. The low comes before activation.
+    // Derived from rule 13, not measured. The low comes before activation.
+    // expectation corrected: buy at 100.00 -> no fill, because the stop
+    // activates at 100.01 and price never returns to the 100.00 buy limit.
     check_waiting_limit(true, 100.003, 100.006, long_crossing_bars());
 }
 
@@ -260,7 +265,9 @@ void row6_short_on_grid_stop_control() {
 
 void row7_short_stop_and_limit_inside_one_tick_interval() {
     std::printf("row7_short_stop_and_limit_inside_one_tick_interval\n");
-    // Sell stop 99.99, limit 100.00. The high comes before activation.
+    // Derived from rule 13, not measured. The high comes before activation.
+    // expectation corrected: sell at 100.00 -> no fill, because the stop
+    // activates at 99.99 and price never returns to the 100.00 sell limit.
     check_waiting_limit(false, 99.997, 99.994, short_crossing_bars());
 }
 } // namespace
