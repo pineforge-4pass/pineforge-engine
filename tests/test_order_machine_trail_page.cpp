@@ -1,5 +1,6 @@
 #include <pineforge/order_run.hpp>
 
+#include <cmath>
 #include <cstddef>
 #include <exception>
 #include <functional>
@@ -281,16 +282,75 @@ void closing_booking() {
     require(w.exit().trail.best == 10.25, "the next opening was not a new print");
 }
 
-// Point 9. The decimal spelling of the booked tick is not an improvement.
+// Rule 12d. The last bit improves the booking without moving the stop.
 void equal_booking() {
     Walk w({}, {1, 0.1, 0.1});
     w.machine.start();
     w.machine.order({"lot", "lot"}, Side::Sell, 1);
     w.trail(0.4, 0.3);
     w.run.open(0.4);
+    const auto place = w.exit().work.at(0).place;
     w.run.move(0.3);
     require(w.exit().trail.best == 3 * 0.1 && w.exit().work.at(0).level == 6 * 0.1,
             "equal print replaced the slipped booking");
+    require(w.exit().work.at(0).place == place, "the last bit moved the stop in the queue");
+}
+
+// Rule 12d. The first trail starts at its call, the next two at their fills.
+void born_trail_last_bit(Side side) {
+    // The rule is recorded on TradingView; the prices here are our own.
+    const bool buy = side == Side::Buy;
+    const int direction = buy ? 1 : -1;
+    const double tick = buy ? 0.6 : 0.2;
+    const double best = 24 * tick;
+    const double extreme = std::nextafter(best, best + direction);
+    const double stop = (24 - direction * 3) * tick;
+    require(extreme == (buy ? 14.4 : 4.8), "expected the chart one bit beyond the tick");
+
+    Walk w({true}, {1, tick});
+    w.machine.start();
+    w.machine.order({"first", "first"}, side, 1);
+    const auto first = w.machine.jump(best).at(0).lot;
+    w.machine.start();
+    w.trail((24 - direction * 6) * tick, 3 * tick);
+    w.machine.order({"second", "second"}, side, 1);
+    w.machine.order({"third", "third"}, side, 1);
+    // Rule 7. A close for no units puts the exits to sleep. Only a
+    // better price can wake them on the way to the extreme.
+    w.script = [&] { w.machine.close({"cut", "cut"}, {}, QuantityIntent::units(0)); };
+    w.run.open(best);
+    w.script = {};
+    require(w.fills.size() == 2 && w.machine.lots().size() == 3, "expected two new lots");
+    for (const auto& lot : w.machine.lots()) {
+        const auto& exit = lot.exits.at(0);
+        require(exit.asleep && exit.trail.best == best && exit.work.at(0).level == stop,
+                "expected each trail to start at the tick and then sleep");
+    }
+
+    w.run.move(extreme);
+    w.run.move((24 - direction * 4) * tick);
+    require(w.fills.size() == 5 && w.machine.lots().empty(),
+            "the last bit did not wake all three stops on the return");
+    require(w.fills[2].owner == first && w.fills[3].owner == w.fills[0].lot
+            && w.fills[4].owner == w.fills[1].lot, "stops traded out of order");
+    for (std::size_t i = 2; i < w.fills.size(); ++i)
+        require(w.fills[i].price == stop && w.fills[i].steps == 1, "wrong return fill");
+}
+
+// Rule 12d. Repeating a best that includes part of a tick cannot wake an exit.
+void equal_chart_best() {
+    // The rule is recorded on TradingView; the prices here are our own.
+    Walk w;
+    w.hold(36);
+    w.trail(31, 3);
+    w.run.open(36.25);
+    w.run.close(36);
+    w.machine.close({"cut", "cut"}, {}, QuantityIntent::units(0));
+    require(w.exit().asleep && w.exit().trail.best == 36.25, "lost the fractional best");
+    w.run.open(36);
+    w.run.move(36.25);
+    w.run.move(32);
+    require(w.fills.empty() && w.exit().asleep, "the same chart price woke the stop");
 }
 
 // Rule 12c. Releasing a reservation during the calculation starts the
@@ -436,6 +496,9 @@ int main() {
         {"repeated extreme", repeated_extreme}, {"called past start", called_past_start},
         {"booked first", booked_first}, {"closing booking", closing_booking},
         {"equal booking", equal_booking},
+        {"born trail last bit long", [] { born_trail_last_bit(Side::Buy); }},
+        {"born trail last bit short", [] { born_trail_last_bit(Side::Sell); }},
+        {"equal chart best", equal_chart_best},
         {"remade exit", remade_exit},
         {"calculation remake long", [] { calculation_remake(Side::Buy); }},
         {"calculation remake short", [] { calculation_remake(Side::Sell); }},
