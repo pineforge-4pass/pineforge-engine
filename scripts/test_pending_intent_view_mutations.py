@@ -43,7 +43,10 @@ class ProjectionCoverage(unittest.TestCase):
         # counts the leading writes of chained assignments as dynamic.
         # Derived from the rule; the old value had no TradingView reading.
         self.assertEqual(result["dynamic"], 85)
-        self.assertEqual(result["debt"], 321)
+        # expectation corrected: 321 -> 319, because the cap rule accounts
+        # for two constant fields that were counted as missing facts.
+        self.assertEqual(result["debt"], 319)
+        self.assertEqual(result["rule_constants"], 2)
 
     def test_arbitrary_field_cannot_be_folded_to_zero(self):
         result, diagnostic = self.check(((
@@ -86,6 +89,14 @@ class ProjectionCoverage(unittest.TestCase):
             "out->is_long = row.buy;\n    out->legs_last_bind_owner = row.buy;"),))
         self.assertIsNone(result)
         self.assertIn("legs_last_bind_owner", diagnostic)
+
+    def test_rule_constant_rejects_a_live_projection(self):
+        result, diagnostic = self.check(((
+            "src/source/pine_adapter.cpp",
+            "out->is_long = row.buy;",
+            "out->is_long = row.buy;\n    out->sbmt_kept_over_cap = row.buy;"),))
+        self.assertIsNone(result)
+        self.assertIn("live_rule_constants=['sbmt_kept_over_cap']", diagnostic)
 
     def test_nonexistent_schema_provenance_is_rejected(self):
         position_side = (

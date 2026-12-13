@@ -1,13 +1,6 @@
-# Fields of the public pending-order record that always report the same value.
-# The checker requires this set to be exact: a new constant field fails, and a
-# row whose field reports a live fact again is stale and must be deleted.
-#
-# Both fields told whether a waiting order stood above the entry cap. The cap
-# is now counted once, when the entry is called, and an entry without room is
-# never placed. No waiting order can stand above the cap, so both report 0.
-# They remain because the public record keeps its layout.
-over_pyramiding_cap_at_placement
-sbmt_kept_over_cap
+# Fixed fields of the public pending-order record that lack a live fact.
+# The checker requires every constant here unless its view entry names
+# the rule that fixes its value in constant_rule.
 
 # The pending-order reader moved onto the order link. The link does not hold
 # the facts behind the fields below (placement receipts, order history and

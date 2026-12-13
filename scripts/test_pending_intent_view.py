@@ -180,9 +180,18 @@ def check(root: Path = ROOT) -> dict[str, int]:
     expected_prefix = {
         name: typ for typ, name in json.loads(prefix_path.read_text())["members"]}
     if set(prefix) != set(expected_prefix): die("public prefix coverage is incomplete")
+    rule_constants = set()
     for name, typ in expected_prefix.items():
-        if prefix[name].get("cpp_type") != typ: die("public field type drift: " + name)
-        check_row(prefix[name], name)
+        row = prefix[name]
+        if row.get("cpp_type") != typ: die("public field type drift: " + name)
+        check_row(row, name)
+        if "constant_rule" in row:
+            rule = row["constant_rule"]
+            if row["kind"] != "derived" or not row["derivation"].strip():
+                die(f"{name} needs a derivation for its constant rule")
+            if not isinstance(rule, str) or not rule.strip():
+                die(f"{name} must name its constant rule")
+            rule_constants.add(name)
 
     projection_text = (root / "src/source/pine_adapter.cpp").read_text()
     body = remove_false_blocks(function_body(
@@ -196,11 +205,14 @@ def check(root: Path = ROOT) -> dict[str, int]:
                 if projection_kind(body, field, constants) == "constant"}
     debt = load_debt(root)
     unknown = sorted(debt - set(fields))
-    unexpected = sorted(constant - debt)
-    stale = sorted(debt - constant)
-    if unknown or unexpected or stale:
+    expected_debt = constant - rule_constants
+    unexpected = sorted(expected_debt - debt)
+    stale = sorted(debt - expected_debt)
+    live_rules = sorted(rule_constants - constant)
+    if unknown or unexpected or stale or live_rules:
         die(f"constant projection mismatch: unexpected={unexpected}, "
-            f"stale_debt={stale}, unknown_debt={unknown}")
+            f"stale_debt={stale}, unknown_debt={unknown}, "
+            f"live_rule_constants={live_rules}")
 
     validate_provenance_tokens(schema, source_corpus(root))
 
@@ -219,6 +231,7 @@ def check(root: Path = ROOT) -> dict[str, int]:
 
     return {"captured": len(inventory), "prefix": len(prefix),
             "mirror": len(fields), "dynamic": len(fields) - len(constant),
+            "rule_constants": len(rule_constants),
             "debt": len(debt), "probes": len(probes)}
 
 
@@ -228,8 +241,8 @@ def main() -> int:
     except (OSError, json.JSONDecodeError, ValueError) as error:
         raise SystemExit(str(error))
     print("pending_intent_view: {captured} captured members, {prefix} schema fields, "
-          "{mirror} C fields, {dynamic} live projections, {debt} pinned sibling-lane "
-          "debts, {probes} probes, 0 OPEN".format(**result))
+          "{mirror} C fields, {dynamic} live projections, {rule_constants} rule "
+          "constants, {debt} debt fields, {probes} probes, 0 OPEN".format(**result))
     return 0
 
 

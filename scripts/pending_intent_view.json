@@ -10,7 +10,7 @@
   "conventions": {
     "allocation": "The reader borrows names and wishes from the link while copying a row.",
     "no_write": "Reading a pending row never changes the standing orders.",
-    "no_constant": "Each fixed field names its value and reason. Derived from the rule; the old value had no TradingView reading.",
+    "no_constant": "Each fixed field names its value and reason. A derived field uses constant_rule to name the rule that fixes its value. Other fixed fields are debt.",
     "nan": "Absent prices and quantities use quiet NaN. An absent receipt has zeroed fields unless a different sentinel is specified.",
     "minus_one": "Invalid indices return -1 without writing output. Missing bar indices and the quantity type use -1 in a valid row.",
     "booleans": "Boolean fields are 0 or 1.",
@@ -818,7 +818,8 @@
       "cpp_type": "bool",
       "kind": "derived",
       "source": "order_machine::Machine::entry",
-      "derivation": "always 0: an entry without room under the cap is refused at its call and never placed",
+      "constant_rule": "pyramiding cap at the entry call",
+      "derivation": "always 0, derived from the cap rule (an entry without room under the cap is refused at its call and never placed), not measured",
       "no_write": true
     },
     {
@@ -1193,7 +1194,8 @@
       "cpp_type": "bool",
       "kind": "derived",
       "source": "order_machine::Machine::entry",
-      "derivation": "always 0: an entry without room under the cap is refused at its call and never placed",
+      "constant_rule": "pyramiding cap at the entry call",
+      "derivation": "always 0, derived from the cap rule (an entry without room under the cap is refused at its call and never placed), not measured",
       "no_write": true
     },
     {
