@@ -11352,9 +11352,7 @@ void PineExecutionAdapter::stash_id_bound_exits(const SourceId& entry_id) {
 // void_global_issue). A market entry's fill, which the tapes pin, withdraws
 // them: none binds to the lot it opens, whatever its id. Only the legs still
 // working are cancelled. The kernel already ended a leg it reached while the
-// book was flat, and the opening check skips that leg
-// (priced_exit_precedes_opening). A stop or limit entry's fill, which no tape
-// covers, clears the flag instead and leaves the legs their former course.
+// book was flat. A stop or limit entry's fill clears the flag instead.
 void PineExecutionAdapter::settle_void_global_exits(bool market_entry) {
     const auto voided = [](const PlacementSnapshot& row) { return row.void_global_issue; };
     if (!market_entry) {
@@ -22778,102 +22776,6 @@ bool exit_leg_marketable_at(const PineExitLevels& legs, bool short_book, double 
         && (short_book ? open_tick <= legs.limit : open_tick >= legs.limit);
 }
 } // namespace
-
-// An exit leg (request `leg`) the fill of the entry request `opening` (id
-// `id`) released onto its new book: bound to that request, bound to the id
-// and materialized at that fill on the book's side, or a strategy.exit
-// without from_entry placed while the book was flat after that entry, which
-// the kernel reaches after the entry's fill at one point and so closes the
-// book it opens. TradingView orders such a global exit at the open as a bound
-// one: a short's call before its stop on the path, a long's open-marketable
-// stop before any call (lab tv tapes tests/fixtures/margin_open_rules
-// exit-order/global-*). A leg left from an earlier lot of the id -- another
-// side's, or one placed before this fill's bar -- is not, nor is a global
-// exit placed before the entry, which the open reaches while still flat.
-bool PineExecutionAdapter::opening_released_leg(
-        const PlacementSnapshot& row, std::uint64_t leg, std::uint64_t opening,
-        const SourceId& id, bool short_book, const NativeDecisionContext& context) const {
-    if (row.bracket_origin.incarnation == opening) return true;
-    if (row.bracket_origin.incarnation != 0) return false;
-    if (row.from_entry.empty())
-        return leg > opening
-            && row.projection_position_side == static_cast<std::int32_t>(PositionSide::FLAT);
-    return row.from_entry == id
-        && row.projection_created_bar == projection_bar_index(context)
-        && row.projection_position_side
-            == static_cast<std::int32_t>(short_book ? PositionSide::SHORT : PositionSide::LONG);
-}
-
-// Whether an exit leg of the book fills ahead of the opening checkpoint
-// (on_applied): a strategy.exit stop or limit placed by this bar whose
-// from_entry is in the live cycle. ab9714be pine_fills.cpp:2150-2169: a 1x
-// short gives way to any leg its bar touches. The legs an entry's fill
-// at the bar's open releases (opening_released_leg), a long's as a short's,
-// precede the check only when they are already marketable at that open -- a
-// short's stop at or below the open's tick or its limit at or above it, a
-// long's mirror -- and the check's call is booked at the fill ahead of a leg
-// the bar reaches only after the open, one tick after it included (lab tv
-// tapes tests/fixtures/margin_open_rules exit-order/: a short of 3.5 ETH
-// filled off the 2483.19 open calls 0.0048 there before its 2485.69 stop
-// fills 3.4952, and calls nothing before a stop 3 ticks below the open; lane
-// PX-PIN-16B); `at_open` says such a leg precedes it. The book's other legs,
-// which may be bound to an earlier lot of the id, keep ab9714be's rule.
-// `filled`, an exit leg filling now, does not count, nor do the other legs of
-// its strategy.exit call, and with it only the released legs are asked.
-bool PineExecutionAdapter::priced_exit_precedes_opening(
-        bool short_book, std::uint64_t opening, const SourceId& opening_id,
-        const NativeDecisionContext& context, const PlacementSnapshot* filled,
-        bool* at_open) const {
-    const double open_tick = opening != 0
-        ? nearest_tick(policy_script_bar_.open, staged_.syminfo.mintick) : kNaN;
-    bool marketable_at_open = false;
-    for (const auto& handle : live_handles_) {
-        const auto found = placement_.find(handle.incarnation);
-        if (found == placement_.end()) continue;
-        const auto& row = found->second;
-        if (row.family != PineOrderFamily::ExitLimit
-            && row.family != PineOrderFamily::ExitStop) {
-            continue;
-        }
-        if (filled && row.command_sequence == filled->command_sequence
-            && row.bracket_origin == filled->bracket_origin) {
-            continue;
-        }
-        // A void global exit's leg is no leg for TradingView: it never
-        // precedes the check, released or touched (void_global_issue).
-        if (row.void_global_issue) continue;
-        if (row.projection_created_bar < 0
-            || row.projection_created_bar > projection_bar_index(context)) {
-            continue;
-        }
-        // ab9714be pine_fills.cpp:7671-7674 removes an exit
-        // whose from_entry has not filled in the live cycle
-        // (the long a direct reversal just closed), so it
-        // cannot fill and must not preempt the opening
-        // checkpoint (pine_fills.cpp:6069-6102, 1386-1482).
-        if (!row.from_entry.empty()
-            && !from_entry_filled_this_cycle(row.from_entry)) {
-            continue;
-        }
-        if (opening != 0
-            && opening_released_leg(row, handle.incarnation, opening, opening_id, short_book,
-                                    context)) {
-            marketable_at_open = marketable_at_open
-                || exit_leg_marketable_at(row.exit_levels, short_book, open_tick);
-            continue;
-        }
-        if (filled || !short_book) continue;
-        if ((std::isfinite(row.exit_levels.stop)
-             && policy_script_bar_.high >= row.exit_levels.stop)
-            || (std::isfinite(row.exit_levels.limit)
-                && policy_script_bar_.low <= row.exit_levels.limit)) {
-            if (at_open) *at_open = false;
-            return true;
-        }
-    }
-    if (at_open) *at_open = marketable_at_open;
-    return marketable_at_open;
-}
 
 namespace {
 const native_order::WaitForApplied* market_turn_arm(const native_order::Request& request) {

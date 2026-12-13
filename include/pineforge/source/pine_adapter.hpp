@@ -2437,14 +2437,6 @@ private:
                                   std::int64_t sub_bar_open_ms) const;
     bool run_close_sized_open_calls(double units, double opening_mark,
                                     const NativeDecisionContext&);
-    // The opening checkpoint at the fill that opened or grew a full-margin
-    // book (on_applied): the exit legs that fill ahead of it, and its call.
-    bool opening_released_leg(const PlacementSnapshot& row, std::uint64_t leg,
-                              std::uint64_t opening, const SourceId& id, bool short_book,
-                              const NativeDecisionContext&) const;
-    bool priced_exit_precedes_opening(bool short_book, std::uint64_t opening,
-                                      const SourceId& opening_id, const NativeDecisionContext&,
-                                      const PlacementSnapshot* filled, bool* at_open) const;
     double open_print_follow_up_units(double held_before, double equity_before, double entry,
                                       double called, double fill, bool short_book,
                                       std::int64_t sub_bar_open_ms) const;
