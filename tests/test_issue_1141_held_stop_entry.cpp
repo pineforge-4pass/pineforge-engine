@@ -938,8 +938,9 @@ int main() {
          true, true, false, false, 1, 100000.0, 2.0, 0.1, 25.0, 100.0,
          2316.00, 0.0, 2318.03, 2320.07, 2321.81, 2321.00, -2.0},
 
-        // M0: margins 0. The market entry A fills its side in the book before S is called,
-        // so S is refused, and the close of A leaves the book flat. Derived, not measured.
+        // Recorded on TradingView, 2026-12-13 (M0): with zero margins, market entry A
+        // takes the only entry slot. Closing A on the next bar leaves the position
+        // flat. S never opens, even when the following bar reaches its stop.
         {"m0", "margin0-coplaced-close-then-stop", Shape::Margin0CoplacedCloseThenStop,
          true, true, false, true, 1, kCapital, 1.0, 0.0, 0.0, 0.0,
          2046.0, kStopDistance, kNaN, kNaN, kNaN, kNaN, 0.0},
