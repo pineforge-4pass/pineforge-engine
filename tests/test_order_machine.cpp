@@ -1747,6 +1747,17 @@ void market_correction(Side side) {
     m.entry(member("A", separate, 1), side, 2, 1);
     expect(m.orders().empty() && std::abs(m.projected()) == 3,
            "another name bypassed the entry limit or undid the first play");
+
+    // The name of the last call counts, even if that call changed nothing.
+    auto renamed = empty_machine();
+    renamed.start();
+    renamed.order(member("M", reduce), side, 2);
+    renamed.order(member("M", separate), side, 2);
+    expect(std::abs(renamed.projected()) == 4, "another name did not play its full size");
+    renamed.order(member("M", separate), side, 3);
+    expect(renamed.projected() == (side == Side::Buy ? 5 : -3),
+           "third call missed the name of the second");
+    expect_fills(renamed.jump(12), {{"M", side, 3, 12}});
 }
 
 void market_place(Side side) {

@@ -331,7 +331,6 @@ void Machine::place(Order next, std::optional<std::size_t> cap) {
         if (next.steps && old->steps == next.steps && same_price(terms(*old), terms(next))) {
             next.place = old->place;
             next.armed = old->armed;
-            next.call.group = std::move(old->call.group);
             *old = std::move(next);
             return;
         }
