@@ -705,11 +705,31 @@ Result half_close_turn_transaction(bool any) {
 Result fifo_half_close_turn_transaction() { return half_close_turn_transaction(false); }
 Result any_half_close_turn_transaction() { return half_close_turn_transaction(true); }
 
+template<class Visit>
+bool read_pending(const Book& s, int bar, Visit visit) {
+    const int count = s.pending_order_count();
+    for (int j = 0; j < count; ++j) {
+        pf_pending_order_v1_t order{};
+        const int status = s.pending_intent_view().copy_v1(j, &order);
+        if (status != 0) {
+            std::fprintf(stderr, "NOT COMPARED: bar %d pending row %d of %d: copy_v1 returned %d expected 0\n",
+                         bar, j, count, status);
+            return false;
+        }
+        visit(order);
+    }
+    return true;
+}
+
 // The sell stop has never opened a lot. A fill on another label cannot
 // end the relative exit waiting for the stop's first lot (K5, P5).
 Result resting_entry_keeps_relative_exit_across_turns() {
     double after_sell = missing, after_buy = missing;
-    std::uint64_t first_handle = 0, last_handle = 0;
+    struct Pending {
+        bool readable = false;
+        int stops = 0, exits = 0;
+        pf_pending_order_v1_t stop{}, exit{};
+    } before, after;
     Book b(settings(2, true), [&](Book& s, int i) {
         if (i == 0) s.entry("initial", true, 1);
         if (i == 1) {
@@ -719,11 +739,12 @@ Result resting_entry_keeps_relative_exit_across_turns() {
                             missing, missing, 100, "", missing, "", 2);
         }
         if (i == 2 || i == 4) {
-            auto& handle = i == 2 ? first_handle : last_handle;
-            for (const auto& order : s.native_working_requests()) {
-                if (order.definition->request.label == "resting")
-                    handle = order.definition->handle.incarnation;
-            }
+            auto& pending = i == 2 ? before : after;
+            pending.readable = read_pending(s, i, [&](const pf_pending_order_v1_t& order) {
+                const std::string_view id(order.id);
+                if (id == "resting") { ++pending.stops; pending.stop = order; }
+                if (id == "profit") { ++pending.exits; pending.exit = order; }
+            });
         }
         if (i == 2) s.entry("sell", false, 1);
         if (i == 3) { after_sell = s.live_position_size(); s.entry("buy", true, 1); }
@@ -735,12 +756,35 @@ Result resting_entry_keeps_relative_exit_across_turns() {
     const auto result = compare(b, feed, 1, 1, 0,
         {{"initial", 1, "sell", 0, 2}, {"sell", -1, "buy", 2, 3},
          {"buy", 1, "resting", 3, 5}, {"resting", -1, "profit", 5, 6, level - 4, level - 6}});
-    if (first_handle == 0 || last_handle != first_handle || after_sell != -1 || after_buy != 1) {
-        std::fprintf(stderr, "NOT COMPARED: resting handle %llu (expected nonzero), later %llu"
-                     " (expected %llu); positions %g/%g, expected -1/+1\n",
-                     static_cast<unsigned long long>(first_handle), static_cast<unsigned long long>(last_handle),
-                     static_cast<unsigned long long>(first_handle), after_sell, after_buy);
+    // Rules 4, 15 and 16 (RULES.md:68,147,150): the other entries turn +1 to -1 and back.
+    if (after_sell != -1 || after_buy != 1) {
+        std::fprintf(stderr, "NOT COMPARED: positions %g/%g, expected -1/+1\n", after_sell, after_buy);
         return Result::not_compared;
+    }
+    for (const auto* p : {&before, &after}) {
+        const int bar = p == &before ? 2 : 4;
+        // Rules 9 and 15 (RULES.md:88,147): one named exit waits with its entry across both turns.
+        if (!p->readable || p->stops != 1 || p->exits != 1) {
+            std::fprintf(stderr, "NOT COMPARED: bar %d readable %d expected 1, resting/profit rows %d/%d expected 1/1\n",
+                         bar, int(p->readable), p->stops, p->exits);
+            return Result::not_compared;
+        }
+        const auto& stop = p->stop;
+        const auto& exit = p->exit;
+        // Rule 4 (RULES.md:68): sell the held unit plus one of its own at the submitted stop.
+        if (stop.is_long || stop.qty != 2 || stop.stop_price != level - 4 || !std::isnan(stop.limit_price)) {
+            std::fprintf(stderr, "bar %d resting: %s %g stop %g limit %g, expected sell 2 stop 60 only\n",
+                         bar, stop.is_long ? "buy" : "sell", stop.qty, stop.stop_price, stop.limit_price);
+            return Result::difference;
+        }
+        // Rules 9, 12a and 16 (RULES.md:88,111,150): no lot yet to size or price the two-tick profit.
+        if (std::string_view(exit.from_entry) != "resting" || exit.profit_ticks != 2 ||
+            !std::isnan(exit.qty) || !std::isnan(exit.limit_price)) {
+            std::fprintf(stderr, "bar %d profit: parent %s ticks %g qty %g limit %g, "
+                         "expected resting, 2 ticks, unresolved quantity and limit\n",
+                         bar, exit.from_entry, exit.profit_ticks, exit.qty, exit.limit_price);
+            return Result::difference;
+        }
     }
     return result;
 }
@@ -753,24 +797,32 @@ Result entry_cap_uses_the_projected_side() {
         c.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
         c.default_qty_value = 3.125; // eight units on this flat feed
         int first = 0, second = 0;
+        bool readable = false;
         Book b(c, [&](Book& s, int i) {
             if (i == 0) s.entry("held", true, 5);
             if (i != 2) return;
             s.held();
             s.strategy_entry("first", false);
             s.strategy_entry("second", false);
-            for (const auto& order : s.native_working_requests()) {
-                const auto& label = order.definition->request.label;
-                first += label == "first";
-                second += label == "second";
-            }
+            readable = read_pending(s, i, [&](const pf_pending_order_v1_t& order) {
+                if (order.is_long) return;
+                const std::string_view id(order.id);
+                first += id == "first";
+                second += id == "second";
+            });
         });
         const auto feed = bars();
         const auto result = cap == 1
             ? compare(b, feed, 5, 1, -8, {{"held", 5, "first", 1, 3}, {"first", -8, "", 3}})
             : compare(b, feed, 5, 1, -16, {{"held", 5, "first", 1, 3},
                                             {"first", -8, "", 3}, {"second", -8, "", 3}});
+        if (!readable) {
+            std::fprintf(stderr, "NOT COMPARED: cap %d pending sells unreadable, expected both calls observed\n", cap);
+            return Result::not_compared;
+        }
         if (result != Result::match) return result;
+        // Rules 4, 6 and 18 (RULES.md:68,77,158-161): the first sell projects one
+        // short lot of 8. Only cap 2 admits the second sell in this calculation.
         if (first != 1 || second != cap - 1) {
             std::fprintf(stderr, "cap %d: working sells at the call %d/%d, expected 1/%d\n",
                          cap, first, second, cap - 1);

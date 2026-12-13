@@ -141,12 +141,17 @@ bool stop_keeps_only_close() {
         turn.expect("final position", turn.positions.back(), 0);
 }
 
-// Derived, not measured: the replacement cancels the old stop, but
-// 30 units at 20 cost more than 431, so no order remains.
-// Base: a second stop-limit still rests.
+// expectation corrected: 0 -> 1 working order, because 30 * 20 > 431
+// refuses only the new size. Same function, kind and group: the old order
+// stays (rules 19b and 5a, RULES.md:165,72).
 bool stop_limit_replacement() {
+    // Row::Script is a function pointer. Save the call-time row before it arms.
+    static thread_local pf_pending_order_v1_t survivor;
+    static thread_local int copy_status;
+    copy_status = -1;
     const Row row{"stop_limit_unfunded_replacement", 431, 0, [](Book& b, int i) {
         if (i == 0 || i == 1) b.strategy_order("rest", true, i == 0 ? 2 : 30, 19, 24);
+        if (i == 1) copy_status = b.pending_intent_view().copy_v1(0, &survivor);
     }, {level(20), level(20), {20, 25, 20, 24, 1, 0}, level(18)}, 1, 0};
     Book b(row);
     if (!b.play()) return false;
@@ -155,8 +160,24 @@ bool stop_limit_replacement() {
                      row.name, b.pending[0]);
         return false;
     }
-    return b.expect("working orders after replacement", b.pending[1], 0) &&
-        b.expect_fills({}) && b.expect("final position", b.positions.back(), 0);
+    // Rules 5a and 19b (RULES.md:72,165): one original buy, 2 at stop 24 / limit 19.
+    if (b.pending[1] != 1 || copy_status != 0) {
+        std::fprintf(stderr, "%s NOT COMPARED: working orders after replacement %d expected 1, "
+                     "copy_v1 returned %d expected 0\n", row.name, b.pending[1], copy_status);
+        return false;
+    }
+    if (std::string_view(survivor.id) != "rest" || !survivor.is_long || survivor.qty != 2 ||
+        survivor.stop_price != 24 || survivor.limit_price != 19) {
+        std::fprintf(stderr, "%s FAIL survivor: %s %s %g stop %g limit %g; "
+                     "expected rest buy 2 stop 24 limit 19\n", row.name, survivor.id,
+                     survivor.is_long ? "buy" : "sell", survivor.qty,
+                     survivor.stop_price, survivor.limit_price);
+        return false;
+    }
+    // Rules 13 and 20 (RULES.md:124-131,170): bar 2 arms but never reaches 19.
+    // expectation corrected: no fill, flat -> bar 3 opens 2 at 18 from flat, ending +2.
+    return b.expect_fills({{"rest", 3, 18, 0, 2}}) &&
+        b.expect("final position", b.positions.back(), 2);
 }
 
 // Derived from rules 13 and 19, not measured. The same refusal applies
