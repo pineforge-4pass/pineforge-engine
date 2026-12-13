@@ -91,7 +91,8 @@ std::vector<HistoryTickCoverage> runs_as_served(const char* session, const char*
         const auto& b = bars[i / 4];
         const double points[]{b.open, b.high, b.low, b.close};
         CHECK(r.index == static_cast<int>(i / 4) && r.quote == points[i % 4]);
-        CHECK(r.first == (i % 4 == 0) && r.last == (i % 4 == 3));
+        // Version 5 rules 23 and 24: barstate.isnew and isconfirmed are true on every history run.
+        CHECK(r.first && r.last);
         CHECK(i < 4 ? std::isnan(r.prior) : r.prior == bars[i / 4 - 1].close);
     }
     for (std::size_t k = 0; k < n; ++k) {

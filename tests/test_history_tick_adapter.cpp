@@ -101,7 +101,8 @@ void chart_transaction_and_terminal_market() {
             const double points[]{b.open, b.high, b.low, b.close};
             CHECK(r.index == i / 4 && r.quote == points[i % 4]);
             CHECK(r.ordinary == 11 + i / 4 && r.persistent == 11 + i);
-            CHECK(r.first == (i % 4 == 0) && r.last == (i % 4 == 3) && r.push);
+            // Version 5 rules 23 and 24: barstate.isnew and isconfirmed are true on every history run.
+            CHECK(r.first && r.last && r.push);
             CHECK(i < 4 ? std::isnan(r.prior) : r.prior == chart[i / 4 - 1].close);
             CHECK(r.size == (i < 4 ? 0 : 1));
             if (i >= 4) CHECK(r.average == 104);
@@ -717,7 +718,8 @@ void calendar_chart_executions(const char* session, const char* zone, const char
         // per bar), and `persistent` a varip counter, kept across runs (one
         // step per run): both are instances of the history-tick class.
         CHECK(r.ordinary == 11 + bar && r.persistent == 11 + execution);
-        CHECK(r.first == (i % 4 == 0) && r.last == (i % 4 == 3) && r.push);
+        // Version 5 rules 23 and 24: barstate.isnew and isconfirmed are true on every history run.
+        CHECK(r.first && r.last && r.push);
         CHECK(i < 4 ? std::isnan(r.prior) : r.prior == bars[i / 4 - 1].close);
     }
     // The coverage records: engine records with no TradingView side.

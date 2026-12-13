@@ -1513,7 +1513,12 @@ protected:
     Series<double>& _src_hlc3_;
     Series<double>& _src_ohlc4_;
     Series<double>& _src_hlcc4_;
-    const bool& is_last_tick_;
+    // Scripts that read the field directly see the same barstate.isconfirmed.
+    struct BarConfirmation {
+        const PineStrategyHost& host;
+        operator bool() const noexcept { return host.is_last_tick(); }
+    };
+    const BarConfirmation is_last_tick_{*this};
     int source_bar_index_ = -1;
     int source_last_bar_index_ = -1;
     std::uint64_t source_callback_count_ = 0;

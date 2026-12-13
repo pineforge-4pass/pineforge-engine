@@ -352,8 +352,7 @@ source::PineStrategyHost::PineStrategyHost(compat::pine::CapAttachment cap)
       _src_hl2_(scheduler_.language()._src_hl2_),
       _src_hlc3_(scheduler_.language()._src_hlc3_),
       _src_ohlc4_(scheduler_.language()._src_ohlc4_),
-      _src_hlcc4_(scheduler_.language()._src_hlcc4_),
-      is_last_tick_(scheduler_.language().is_last_tick_) {
+      _src_hlcc4_(scheduler_.language()._src_hlcc4_) {
     // ab9714be LegacyCompatibilityConsumer::refuse was a no-op on this handle.
     host_mutation_guard_inert_ = true;
     NativeExecutionConsumer::bound(*this).set_host_cleanup(
@@ -1259,12 +1258,14 @@ int source::PineStrategyHost::closed_trade_exit_bar_index(int idx) const {
     return is_na(index) ? index : index - scheduler_.chart_prefix_bars();
 }
 
+// Every run on a historical bar sees a new, confirmed bar. Only realtime
+// scripts use the scheduler's tick boundaries for these two values.
 bool source::PineStrategyHost::is_first_tick() const noexcept {
-    return scheduler_.is_first_tick();
+    return !stream_is_realtime() || scheduler_.is_first_tick();
 }
 
 bool source::PineStrategyHost::is_last_tick() const noexcept {
-    return scheduler_.is_last_tick();
+    return !stream_is_realtime() || scheduler_.is_last_tick();
 }
 
 compat::pine::CapClock source::PineStrategyHost::fixture_cap_clock() const {

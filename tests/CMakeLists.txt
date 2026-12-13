@@ -8016,6 +8016,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_adapter_cycle_queued_transitions COMMAND test_adapter_position_cycle queued)
     add_test(NAME test_adapter_cycle_removed_small_lot COMMAND test_adapter_position_cycle small)
 
+    pineforge_add_unit_test(test_history_barstate_runs)
     add_executable(test_history_tick_adapter test_history_tick_adapter.cpp)
     target_link_libraries(test_history_tick_adapter PRIVATE pineforge)
     target_compile_options(test_history_tick_adapter PRIVATE -ffp-contract=off)
