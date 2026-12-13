@@ -289,11 +289,11 @@ int fills(int side) {
     failed += !pine("market entry", side, {Order::Bracket, p(2), 2},
                     {flat(0, 10), path(1, side, 10, p(3), 10, p(3)), flat(2, p(3))},
                     {{p(0.5), p(2), {1.5, 0.5}}});
-    // Derived, not measured: on the way to the best price a stop entry
-    // sees its own crossing, but not the earlier turn.
+    // expectation corrected: 0.5 -> 0, because the crossing is between points;
+    // derived from the rule; the old value had no TradingView reading.
     failed += !pine("stop entry", side, {Order::EnterStop, 10, 2},
                     {flat(0, p(-1)), path(1, side, p(-1), p(3), p(-2), p(3)),
-                     flat(2, p(3)), flat(3, p(3))}, {{p(0.5), p(2.5), {2.5, 0.5}}});
+                     flat(2, p(3)), flat(3, p(3))}, {{p(0.5), p(2.5), {2.5, 0}}});
     // Recorded on TradingView: the limit entry has no slippage loss.
     failed += !pine("limit entry", side, {Order::EnterLimit, 10, 2},
                     {flat(0, p(1)), path(1, side, p(1), p(3), 10, p(3)),

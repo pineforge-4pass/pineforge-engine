@@ -1453,6 +1453,14 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
         if (stage.survivors.empty()) {
             reset_position_state_to_flat();
         } else {
+            if (execution_consumer_slot_.ptr) {
+                auto& consumer = as_native_consumer(*execution_consumer_slot_.ptr);
+                for (std::size_t i = stage.closing_indices.size(); i-- > 0;) {
+                    const auto index = stage.closing_indices[i];
+                    if (stage.closing_quantities[i] == pyramid_entries_[index].qty)
+                        consumer.forget_fee_marks(index);
+                }
+            }
             pyramid_entries_ = std::move(stage.survivors);
             position_qty_ = stage.after_qty;
             position_entry_price_ = stage.after_price;

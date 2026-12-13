@@ -1382,6 +1382,17 @@ struct FillStretches final : NativeHostState {
     std::optional<native_order::ExecutionAppliedEvent> last;
 };
 
+// Keep only the part of the price range lost by flooring gross
+// drawdown at zero. It is needed only for lots with an entry fee.
+struct FeeBook final : NativeHostState {
+    inline static const char tag = 0;
+    FeeBook() : NativeHostState(&tag) {}
+    std::unique_ptr<NativeHostState> host;
+    // A look can retire the marks without removing the lot. Only physical
+    // removal (including dust) shifts later slots to a lower index.
+    std::vector<std::optional<NativeExecutionConsumer::FeeMarks>> lots;
+};
+
 template<class Slot>
 auto& position_payload(Slot& state) noexcept {
     return state && state->kind() == &PositionMarginState::tag
@@ -1392,6 +1403,17 @@ FillStretches* fill_stretches(const std::unique_ptr<NativeHostState>& state) noe
     auto* payload = position_payload(state).get();
     return payload && payload->kind() == &FillStretches::tag
         ? static_cast<FillStretches*>(payload) : nullptr;
+}
+
+template<class Slot>
+Slot& stretch_payload(Slot& state) noexcept {
+    if (auto* stretches = fill_stretches(state)) return stretches->host;
+    return position_payload(state);
+}
+
+FeeBook* fee_book(const std::unique_ptr<NativeHostState>& state) noexcept {
+    auto* payload = stretch_payload(state).get();
+    return payload && payload->kind() == &FeeBook::tag ? static_cast<FeeBook*>(payload) : nullptr;
 }
 
 // The request origin distinguishes these default names from host orders.
@@ -2776,6 +2798,21 @@ uint64_t NativeExecutionConsumer::continuation_hash() const noexcept {
     f.b(has_last_price_);
     f.d(last_price_);
     f.i(last_print_time_ms_);
+    if (const auto* book = fee_book(host_state_); book && !book->lots.empty()) {
+        const auto count = std::count_if(book->lots.begin(), book->lots.end(),
+                                         [](const auto& marks) { return marks.has_value(); });
+        if (count != 0) {
+            f.s("lot-fee-marks/v1");
+            f.u(static_cast<uint64_t>(count));
+            for (std::size_t index = 0; index < book->lots.size(); ++index) {
+                const auto& marks = book->lots[index];
+                if (!marks) continue;
+                f.u(index);
+                f.d(marks->last);
+                f.d(marks->least_gain);
+            }
+        }
+    }
     hash_driver_statistics(f, driver_statistics_);
     f.u(static_cast<uint64_t>(pairing_.pairing));
     f.i(pairing_.group_factor);
@@ -3706,6 +3743,16 @@ bool NativeExecutionConsumer::begin_ready(BacktestEngine& engine, NativeRunPhase
     // ordinary public feed setter, whose in-run mutation refusal is inert for
     // exactly this kernel-owned wiring (refuse_source_mutation).
     if (const auto* running = spec_ptr()) {
+        // Install inside any fill stretches the host requested at run begin.
+        // Prime small books here; larger ones grow before settlement and
+        // retain that capacity even when the position goes flat.
+        if (running->fee_value > 0 && !engine.lot_excursion_hook_) {
+            auto book = std::make_unique<FeeBook>();
+            book->lots.reserve(8);
+            auto& slot = stretch_payload(host_state_);
+            book->host = std::move(slot);
+            slot = std::move(book);
+        }
         if (!begin_timeframe_subscriptions(engine, *running, begin_bars, begin_n,
                                            begin_is_stream)) {
             return false;
@@ -4014,17 +4061,58 @@ void NativeExecutionConsumer::retire_journal() noexcept {
 #endif
 }
 
-void NativeExecutionConsumer::apply_excursion(BacktestEngine& engine, double price) {
+const NativeExecutionConsumer::FeeMarks* NativeExecutionConsumer::fee_marks(
+        std::size_t index) const noexcept {
+    const auto* book = fee_book(host_state_);
+    if (!book || index >= book->lots.size()) return nullptr;
+    const auto& marks = book->lots[index];
+    return marks ? &*marks : nullptr;
+}
+
+void NativeExecutionConsumer::clear_fee_marks() noexcept {
+    if (auto* book = fee_book(host_state_)) book->lots.clear();
+}
+
+void NativeExecutionConsumer::forget_fee_marks(std::size_t index) noexcept {
+    auto* book = fee_book(host_state_);
+    if (book && index < book->lots.size())
+        book->lots.erase(book->lots.begin() + static_cast<std::ptrdiff_t>(index));
+}
+
+void NativeExecutionConsumer::apply_excursion(
+        BacktestEngine& engine, double price, Mark kind) {
     // RULING A48: a host that declared ownership of per-lot excursion
     // accounting samples its own lots, so the kernel keeps no excursion
     // model for this run — neither at a matched trigger price nor at any
     // point of the delivered path.
     if (engine.pyramid_entries_.empty() || engine.lot_excursion_hook_) return;
-    if (whole_tick_fills_) price = engine.round_to_mintick(price);
+    const bool fill = kind == Mark::Fill || kind == Mark::OpeningFill;
+    if (!fill && whole_tick_fills_) price = engine.round_to_mintick(price);
     if (!std::isfinite(price)) return;
     const bool is_long = engine.position_side_ == PositionSide::LONG;
-    for (auto& lot : engine.pyramid_entries_) {
-        const double fav = (is_long ? (price - lot.price) : (lot.price - price)) * lot.qty;
+    auto& lots = engine.pyramid_entries_;
+    auto* book = fee_book(host_state_);
+    const std::size_t end = lots.size() - (kind == Mark::OpeningFill ? 1 : 0);
+    if (book && kind == Mark::OpeningFill && lots.back().entry_commission_account > 0) {
+        book->lots.resize(lots.size());
+        book->lots[end] = FeeMarks{lots.back().price};
+    }
+    for (std::size_t i = kind == Mark::NewestLook ? end - 1 : 0; i < end; ++i) {
+        auto& lot = lots[i];
+        const double move = is_long ? price - lot.price : lot.price - price;
+        if (book && i < book->lots.size() && book->lots[i]) {
+            auto& marks = book->lots[i];
+            if (fill && price == marks->last) continue;
+            if (move > 0.0) {
+                marks->last = price;
+                marks->least_gain = std::min(marks->least_gain, move);
+            } else {
+                // The gross adverse extreme now gives the exact loss
+                // before fees. No positive price floor is needed.
+                marks.reset();
+            }
+        }
+        const double fav = move * lot.qty;
         lot.max_runup = std::max(lot.max_runup, std::max(0.0, fav));
         lot.max_drawdown = std::max(lot.max_drawdown, std::max(0.0, -fav));
         // The sampled copy, kept only once a host has re-expressed the
@@ -4898,14 +4986,14 @@ void collect_fill_stretches(NativeExecutionConsumer& consumer) {
 }
 
 NativeHostState* NativeExecutionConsumer::host_state() const noexcept {
-    if (auto* stretches = fill_stretches(host_state_)) return stretches->host.get();
-    return position_payload(host_state_).get();
+    if (auto* book = fee_book(host_state_)) return book->host.get();
+    return stretch_payload(host_state_).get();
 }
 
 NativeHostState* NativeExecutionConsumer::adopt_host_state(std::unique_ptr<NativeHostState> state) noexcept {
     auto* result = state.get();
-    if (auto* stretches = fill_stretches(host_state_)) stretches->host = std::move(state);
-    else position_payload(host_state_) = std::move(state);
+    if (auto* book = fee_book(host_state_)) book->host = std::move(state);
+    else stretch_payload(host_state_) = std::move(state);
     return result;
 }
 
@@ -7421,6 +7509,11 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         // recopying the complete observation/notification prefix on each fill.
         if (retention() != NativeEventRetention::Window) reserve_next(account_log_);
         reserve_next(applied_notifications_);
+        if (inspect.would_open) {
+            auto* book = fee_book(host_state_);
+            if (book && inspect.resulting_lot_count > book->lots.capacity())
+                book->lots.reserve(std::max(inspect.resulting_lot_count, book->lots.capacity() * 2));
+        }
         AppliedNotification notification;
         notification.history_index = requests_.history_end();
         notification.ordinal = applied_id.ordinal;
@@ -7473,10 +7566,10 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         if (applied.ordinal != applied_id.ordinal || (current && !applied.terminal))
             throw std::logic_error("native execution receipt mismatch");
         NativeCurrentExecutionResult outcome{applied};
-        // Lots left open, including any just opened, see both the print
-        // at this cursor and the price paid. Closed rows have their fill.
-        apply_excursion(engine, raw_price);
-        apply_excursion(engine, resolved_price);
+        // The fill marks earlier lots. Settlement appends a new lot
+        // last; its own price is only the starting comparison.
+        apply_excursion(engine, resolved_price,
+                        applied.opened_units != 0.0 ? Mark::OpeningFill : Mark::Fill);
         if (applied.cycle_before != applied.cycle_after && has_position_margin()) {
             // A sent order belongs to the queue, even when a preceding
             // order has closed the position that caused it.
@@ -7666,6 +7759,7 @@ void NativeExecutionConsumer::match_path(
     MatchBookSpillScope retained_candidates(*this, false);
     MatchDormantPoint dormant(*this, engine, point, driver_class, from_price, to_price);
     double t_cursor = 0.0, cursor_price = from_price;
+    std::optional<double> pending_look = to_price;
     std::optional<uint64_t> first_ordinal_at_endpoint;
     native_order::MatchCursor path_cursor = make_cursor(point, t_cursor);
     dormant.start();
@@ -8386,7 +8480,6 @@ void NativeExecutionConsumer::match_path(
             first_ordinal_at_endpoint = next_timeline_ordinal_;
         const bool cursor_unmoved = native_matching::double_bits(winner->t) == native_matching::double_bits(t_cursor);
         if (continuous && winner->t > t_cursor) {
-            apply_excursion(engine, winner->price);
             path_cursor = make_cursor(point, winner->t);
             const uint64_t book_epoch = requests_.epoch_;
             observe_trails(engine, point, path_cursor, continuous, winner->price);
@@ -8640,6 +8733,14 @@ void NativeExecutionConsumer::match_path(
         consuming_request_ = false;
         if (failed()) return;
         if (!outcome) skip(skip_key(winner->priority, winner->kind));
+        // An individual calculation may have taken the look while a
+        // tied order was still due. Its new lot belongs to the same
+        // round, but lots added by that calculation do not.
+        if (!pending_look && outcome) {
+            const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(&*outcome);
+            if (fill && fill->opened_units != 0.0)
+                apply_excursion(engine, to_price, Mark::NewestLook);
+        }
         // A fill never reuses this scan. Release its indices and resident
         // aliases before callbacks may make room by spilling a middle row.
         rows.clear();
@@ -8647,10 +8748,12 @@ void NativeExecutionConsumer::match_path(
         rescanned.reset();
         book_row = live_requests.end();
         live = nullptr;
-        drain_applied_notifications(engine);
+        // Only the destination has a look. Neither a crossing nor the
+        // start of the next leg supplies another one.
+        drain_applied_notifications(engine, !continuous || t_cursor == 1.0 ? &pending_look : nullptr);
     }
     if (failed()) return;
-    apply_excursion(engine, to_price);
+    if (pending_look) apply_excursion(engine, *pending_look);
     if (continuous && t_cursor < 1.0) {
         observe_trails(engine, point, make_cursor(point, 1.0), continuous, to_price);
     }
@@ -9490,7 +9593,8 @@ void NativeExecutionConsumer::invoke_applied_callback(
     }
 }
 
-void NativeExecutionConsumer::drain_queued_notifications(BacktestEngine& engine) {
+void NativeExecutionConsumer::drain_queued_notifications(
+        BacktestEngine& engine, std::optional<double>* pending_look) {
     if (in_callback_ || consuming_request_ || draining_notifications_ || failed()) return;
     MatchBookSpillScope candidate_free(*this, true);
     const bool drained = notification_head_ < applied_notifications_.size();
@@ -9507,6 +9611,12 @@ void NativeExecutionConsumer::drain_queued_notifications(BacktestEngine& engine)
         // through execute_current land at the same cursor, so they spend the
         // same point's budget and the cascade is bounded.
         if (!claim_recalculation()) continue;
+        // A host that calculates on individual fills can trade again
+        // inside the calculation. Take the look before those fills.
+        if (pending_look && *pending_look) {
+            apply_excursion(engine, **pending_look);
+            pending_look->reset();
+        }
         const auto applied = std::get<native_order::ExecutionAppliedEvent>(
             requests_.history_at(notification.history_index));
         enter_point_frame(engine, notification.point, CallbackPhase::Applied);

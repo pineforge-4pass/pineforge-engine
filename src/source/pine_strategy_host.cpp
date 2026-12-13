@@ -1360,6 +1360,8 @@ void source::PineStrategyHost::on_native_applied(
         bool changed = false;
         for (auto it = pyramid_entries_.begin(); it != pyramid_entries_.end(); ) {
             if (it->qty <= internal::kQtyEpsilon) {
+                detail::run_consumer(*this).forget_fee_marks(
+                    static_cast<std::size_t>(it - pyramid_entries_.begin()));
                 it = pyramid_entries_.erase(it);
                 changed = true;
             } else {

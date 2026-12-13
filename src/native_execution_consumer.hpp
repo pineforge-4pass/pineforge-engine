@@ -416,6 +416,15 @@ public:
         return out;
     }
     std::vector<NativeOpenLot> open_lots(const BacktestEngine& engine, double mark) const;
+    // Until a look or a different fill reaches the entry price or worse,
+    // the gross drawdown alone cannot tell how much of the fee was earned.
+    struct FeeMarks {
+        double last;
+        double least_gain = std::numeric_limits<double>::infinity();
+    };
+    const FeeMarks* fee_marks(std::size_t index) const noexcept;
+    void forget_fee_marks(std::size_t index) noexcept;
+    void clear_fee_marks() noexcept;
     double marked(const BacktestEngine& engine, double price) const;
     std::optional<double> host_liquidation_price(const BacktestEngine& engine) const;
     // NativeStrategyHost::native_sized_units: the L3 basis arithmetic under the
@@ -1015,11 +1024,12 @@ private:
     void enqueue_applied_notification(AppliedNotification notification);
     // The last delivered notification holds the current print open until
     // the matcher has exhausted its price, including any tied candidates.
-    void drain_applied_notifications(BacktestEngine& engine) {
+    void drain_applied_notifications(BacktestEngine& engine,
+                                     std::optional<double>* pending_look = nullptr) {
         if (notification_head_ < applied_notifications_.size() || !point_guards_)
-            drain_queued_notifications(engine);
+            drain_queued_notifications(engine, pending_look);
     }
-    void drain_queued_notifications(BacktestEngine& engine);
+    void drain_queued_notifications(BacktestEngine& engine, std::optional<double>* pending_look);
     void finish_fill_print(BacktestEngine& engine);
     void invoke_print_end(BacktestEngine& engine, const NativeCurrentPointView& point);
     void invoke_applied_callback(BacktestEngine& engine, const AppliedNotification& notification);
@@ -1617,7 +1627,8 @@ private:
     }
     void match_path(BacktestEngine& engine, const NativeDriverPoint& point,
                     bool continuous, double from_price, double to_price);
-    void apply_excursion(BacktestEngine& engine, double price);
+    enum class Mark { Look, NewestLook, Fill, OpeningFill };
+    void apply_excursion(BacktestEngine& engine, double price, Mark kind = Mark::Look);
     void invoke_bar_open_callback(BacktestEngine& engine, const Bar& bar,
                                   const NativeDriverPoint& point);
     void deliver_bar_open_checks(BacktestEngine& engine, const Bar& bar,
