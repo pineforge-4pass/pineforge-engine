@@ -2222,51 +2222,51 @@
     "test_cent_lot_decimal_scale": {
       "assertions": [
         {
-          "line": 23,
-          "text": "CHECK(near(tv_money_floor_lot(tv_money_round(e)/tick(1.169),0.01),8595.81))"
-        },
-        {
-          "line": 24,
-          "text": "CHECK(near(tv_money_floor_lot(tv_money_round(e-0.0001)/tick(1.169),0.01),8595.80))"
-        },
-        {
-          "line": 25,
-          "text": "CHECK(near(tv_money_floor_lot(tv_money_round(e+0.0001)/tick(1.169),0.01),8595.81))"
-        },
-        {
-          "line": 27,
-          "text": "CHECK(near(tv_money_floor_lot(q,0.01),918062.29))"
-        },
-        {
           "line": 28,
-          "text": "CHECK(std::floor(q/0.01+1e-6)*0.01>tv_money_floor_lot(q,0.01))"
+          "text": "CHECK(near(ordered_units(money_round(e)/tick(1.169),0.01),8595.81))"
+        },
+        {
+          "line": 29,
+          "text": "CHECK(near(ordered_units(money_round(e-0.0001)/tick(1.169),0.01),8595.80))"
         },
         {
           "line": 30,
-          "text": "CHECK(tv_money_floor_lot(grid,0.01)==grid)"
-        },
-        {
-          "line": 31,
-          "text": "CHECK(near(tv_money_floor_lot(std::nextafter(grid,0.0),0.01),8595.80))"
+          "text": "CHECK(near(ordered_units(money_round(e+0.0001)/tick(1.169),0.01),8595.81))"
         },
         {
           "line": 32,
-          "text": "CHECK(tv_money_floor_lot(std::nextafter(grid,INFINITY),0.01)==grid)"
+          "text": "CHECK(near(ordered_units(q,0.01),918062.29))"
+        },
+        {
+          "line": 33,
+          "text": "CHECK(std::floor(q/0.01+1e-6)*0.01>ordered_units(q,0.01))"
+        },
+        {
+          "line": 35,
+          "text": "CHECK(ordered_units(grid,0.01)==grid)"
         },
         {
           "line": 36,
-          "text": "CHECK(tv_money_floor_lot(x,step)==expected)"
+          "text": "CHECK(near(ordered_units(std::nextafter(grid,0.0),0.01),8595.80))"
         },
         {
-          "line": 65,
+          "line": 37,
+          "text": "CHECK(ordered_units(std::nextafter(grid,INFINITY),0.01)==grid)"
+        },
+        {
+          "line": 44,
+          "text": "CHECK(ordered_units(x, effective_step) == expected)"
+        },
+        {
+          "line": 73,
           "text": "CHECK(r.side_after==static_cast<int>(extra==0?PositionSide::FLAT:PositionSide::LONG))"
         },
         {
-          "line": 66,
+          "line": 74,
           "text": "CHECK(r.exits_at_reversal()==(extra==0?1:0))"
         },
         {
-          "line": 67,
+          "line": 75,
           "text": "CHECK(near(r.frozen,extra<0?8595.8:8595.81))"
         }
       ],
