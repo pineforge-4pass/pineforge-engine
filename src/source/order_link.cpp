@@ -129,7 +129,8 @@ void OrderLink::start(double open, Stamp stamp) {
     run.so_far = {open, open, open, open};
     run.rate = host_.account_currency_fx_at(stamp.time_ms);
     run.account.rate(run.rate);
-    if (new_day) run.risk.day(run.account.equity(open));
+    if (new_day && run.risk.day(run.machine, run.settings, run.account.equity(open), run.limit_ref))
+        run.notes[run.limit_ref].comment = limit_comment(run.risk.reason());
 }
 
 void OrderLink::open(double price, const Calculate& calculate) {

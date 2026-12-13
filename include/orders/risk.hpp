@@ -24,19 +24,31 @@ public:
 
     RiskLimits limits;
 
-    void day(double equity) {
+    bool day(om::Machine& machine, const Settings& settings, double equity, std::size_t ref) {
         fills_ = 0;
         fills_reached_ = loss_reached_ = false;
 
         // Compare opening equities, including the profit on lots still held.
         // The first day has no preceding day's result to judge.
-        if (!std::isnan(day_equity_)) {
-            losing_days_ = equity < day_equity_ ? losing_days_ + 1 : 0;
-            if (limits.losing_days > 0 &&
-                losing_days_ >= static_cast<std::size_t>(limits.losing_days))
-                reach(Reason::LosingDays, streak_reached_);
-        }
+        const double previous = day_equity_;
         day_equity_ = equity;
+        if (std::isnan(previous)) return false;
+        losing_days_ = equity < previous ? losing_days_ + 1 : 0;
+        if (streak_reached_ || limits.losing_days <= 0 ||
+            losing_days_ < static_cast<std::size_t>(limits.losing_days))
+            return false;
+        streak_reached_ = true;
+
+        // TradingView fixes the units after the last closing fills. Queue a
+        // plain market order behind the script's orders (rules 4 and 13 of
+        // order machine 4.4). The Close tag only identifies the risk fill.
+        const auto held = machine.held();
+        if (!held) return false;
+        last_ = Reason::LosingDays;
+        const auto key = keys_[static_cast<std::size_t>(last_) - 1];
+        machine.order({key, key, Function::Close, ref},
+                      held > 0 ? om::Side::Sell : om::Side::Buy, std::abs(held) * settings.step);
+        return true;
     }
 
     void filled(const om::Fill& fill, double equity) {
