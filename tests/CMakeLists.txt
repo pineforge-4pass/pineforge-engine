@@ -872,6 +872,9 @@ list(APPEND TEST_SOURCES
 # the retired owner inventory above remains mechanically intact for merge.
 list(APPEND TEST_SOURCES test_l4b_policy_regressions)
 list(APPEND TEST_SOURCES test_stream_report_equivalence)
+# close_all in the generator's form (an empty-id close) names its fill the
+# close-all id, as TradingView's "Close position order".
+list(APPEND TEST_SOURCES test_close_all_generated_id)
 
 # R5 L3 kernel sizing bases and fractional reduces.  Appended for the same
 # reason: the inventory above stays mechanically intact.
