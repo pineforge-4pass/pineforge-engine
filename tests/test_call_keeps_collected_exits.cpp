@@ -134,8 +134,8 @@ int main() {
     // the rule at an open (2026-12-12, owned scripts): it looks for a shortage
     // after each exit's fill, without the result of that fill. A call it sends
     // there trades after the other exits already passed at that open, and an
-    // exit not passed yet comes back with the call's fill. The same at a
-    // closing print is derived, not measured.
+    // exit not passed yet comes back with the call's fill. A call first
+    // sent in the final closing round waits for the next open.
     int failures = 0;
     for (const int side : {1, -1}) {
         for (const bool on_close : {true, false}) {
@@ -144,10 +144,12 @@ int main() {
             failures += !check({"both stops passed", 385, 102}, side, on_close,
                                {{"first out", 50, exit_bar, print, 10},
                                 {"second out", 110, exit_bar, print, 10},
-                                {"call", 110, exit_bar, print, 4}}, 6);
+                                // Derived, not measured: the margin rule carries a call from the final round to the next open.
+                                {"call", 110, on_close ? exit_bar + 1 : exit_bar, print, 4}}, 6);
             failures += !check({"second stop not reached yet", 385, 95}, side, on_close,
                                {{"first out", 50, exit_bar, print, 10},
-                                {"call", 110, exit_bar, print, 4},
+                                // Derived, not measured: the margin rule carries the same call even when the second stop waits.
+                                {"call", 110, on_close ? exit_bar + 1 : exit_bar, print, 4},
                                 {"second out", 110, exit_bar + 1, 95, 10}}, 6);
             // 300 are left, so nothing is short.
             failures += !check({"both stops passed, no shortage", 500, 102}, side, on_close,
