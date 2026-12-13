@@ -1,0 +1,203 @@
+#include "order_link_run.hpp"
+
+#include <pineforge/order_action.hpp>
+#include <pineforge/run_failure.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+
+namespace pineforge::source {
+namespace {
+
+// TradingView trades whole steps of every symbol. A feed that declares
+// none gets this one, the step in our recorded lists from such feeds.
+constexpr double undeclared_step = 0.0001;
+
+std::size_t rank_id(const std::string& id, const std::vector<std::string>& seen) {
+    std::uint32_t hash = 0;
+    for (unsigned char c : id) hash = 31U * hash + c;
+    const auto slot = (hash ^ (hash >> 16)) & (seen.size() <= 12 ? 15U : 31U);
+    const auto younger = std::find(seen.rbegin(), seen.rend(), id) - seen.rbegin();
+    return slot * seen.size() + younger;
+}
+
+template<class Kind>
+Kind fee_kind(int type) {
+    switch (static_cast<CommissionType>(type)) {
+    case CommissionType::CASH_PER_ORDER: return Kind::PerOrder;
+    case CommissionType::CASH_PER_CONTRACT: return Kind::PerUnit;
+    default: return Kind::Percent;
+    }
+}
+
+pine::orders::Settings order_settings(const PineStrategyConfig& config,
+                                      const order_machine::Market& market, double point_value) {
+    using namespace pine::orders;
+    Settings settings{market.step, market.tick, point_value};
+    settings.entries = std::max(1, config.pyramiding);
+    settings.size_kind = size_kind(config.default_qty_type);
+    settings.size = config.default_qty_value;
+    settings.fee_kind = fee_kind<FeeKind>(config.commission_type);
+    settings.fee = config.commission_value;
+    settings.slippage = config.slippage;
+    settings.margins_off = config.margin_long == 0 && config.margin_short == 0;
+    settings.close_by_id = config.close_entries_rule_any;
+    return settings;
+}
+
+[[noreturn]] void broken(const std::string& what) {
+    throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {}, what);
+}
+
+const char* limit_comment(pine::orders::Risk::Reason reason) {
+    using Reason = pine::orders::Risk::Reason;
+    switch (reason) {
+    case Reason::FillsPerDay: return "Close Position (Max number of filled orders in one day)";
+    case Reason::LossPerDay: return kIntradayLossComment;
+    case Reason::Drawdown: return kMaxDrawdownComment;
+    case Reason::LosingDays: return "Close Position (Max consecutive loss days)";
+    case Reason::None: break;
+    }
+    broken("Risk closed the position without a reason");
+}
+
+} // namespace
+
+OrderLink::OrderLink(PineStrategyHost& host) : host_(host) {}
+OrderLink::~OrderLink() = default;
+
+void OrderLink::begin() {
+    run_ = std::make_unique<Run>(host_);
+}
+
+OrderLink::Run::Run(PineStrategyHost& owner)
+    : host(owner),
+      market{host.qty_step_ > 0 ? host.qty_step_ : undeclared_step, host.syminfo_.mintick,
+             host.config_.slippage * host.syminfo_.mintick,
+             host.config_.backtest_fill_limits_assumption * host.syminfo_.mintick},
+      settings(order_settings(host.config_, market, host.syminfo_.pointvalue)),
+      terms{host.config_.initial_capital, settings.point_value,
+            host.config_.margin_long / 100, host.config_.margin_short / 100,
+            fee_kind<order_machine::Terms::Fee>(host.config_.commission_type), settings.fee,
+            !settings.close_by_id},
+      account(market, terms),
+      machine(market, rank_id, &account),
+      walk(machine, {host.config_.calc_on_order_fills, false, host.config_.process_orders_on_close},
+           *this),
+      risk(terms.capital) {
+    if (!host.syminfo_.tick_table.empty()) missing("a tick that depends on the price");
+    if (host.config_.calc_on_every_history_tick) missing("calculation on every history tick");
+
+    // Risk takes its note before it tells us which limit sent the close.
+    limit_ref = note(Note::Limit, {}, {});
+}
+
+[[noreturn]] void OrderLink::Run::missing(const std::string& name) {
+    throw coded<std::runtime_error>(RunFailureCode::setting_unsupported, {},
+                                    "The order machine can't decide this yet: " + name);
+}
+
+void OrderLink::bar(const ChartBar& bar, const std::function<void(bool)>& calculate) {
+    auto& run = *run_;
+    const bool new_day = run.first_bar || run.bar.day != bar.day;
+    run.first_bar = false;
+    run.bar = bar;
+    run.script = &calculate;
+    run.rate = host_.account_currency_fx_at(bar.time_ms);
+    run.account.rate(run.rate);
+    if (new_day) {
+        const auto& state = run.account.state();
+        double booked = state.gain - state.loss;
+        for (const auto& lot : state.lots) booked -= lot.fee;
+        run.risk.day(run.account.equity(bar.open), booked);
+    }
+
+    run.at_point = true;
+    run.walk.open(bar.open);
+    const bool low_first = bar.open - bar.low <= bar.high - bar.open;
+    run.walk.move(low_first ? bar.low : bar.high);
+    run.walk.move(low_first ? bar.high : bar.low);
+    run.walk.close(bar.close);
+    run.script = nullptr;
+
+    const double actual = host_.signed_position_size();
+    const double expected = run.machine.held() * run.market.step;
+    if (std::abs(actual - expected) > run.market.step / 2) {
+        std::ostringstream message;
+        message << std::setprecision(std::numeric_limits<double>::max_digits10)
+                << "position mismatch: host " << actual << ", order machine " << expected;
+        broken(message.str());
+    }
+}
+
+pine::orders::Moment OrderLink::Run::moment() const {
+    const double price = order_action::nearest_tick(here, market.tick, 0).mark;
+    return {price, account.equity(price), rate, closing};
+}
+
+void OrderLink::Run::calculate(double price, bool at_close) {
+    here = price;
+    closing = at_close;
+    (*script)(closing);
+    closing = false;
+    at_point = at_close;
+}
+
+bool OrderLink::Run::passed(double price) {
+    here = price;
+    double equity = account.equity(price);
+    for (const auto& lot : account.state().lots)
+        if (std::find(fresh.begin(), fresh.end(), lot.number) != fresh.end()) equity += lot.fee;
+    fresh.clear();
+    at_point = false;
+    if (!risk.passed(machine, settings, equity, limit_ref)) return false;
+    notes[limit_ref].comment = limit_comment(risk.reason());
+    return true;
+}
+
+void OrderLink::Run::filled(const order_machine::Fill& fill) {
+    if (fill.refused) return;
+    const auto before = closed;
+    settle(fill);
+    if (fill.opened) {
+        openings[fill.lot] = last_opening;
+        if (at_point) fresh.push_back(fill.lot);
+    }
+
+    // The account closes the same trades in the same order. It hands out
+    // those of a whole round, the host books them fill by fill.
+    for (const auto& row : account.closed()) rows.push_back(row);
+    const auto end = host.closed_trade_count();
+    for (auto i = end - (closed - before); i < end; ++i) {
+        if (rows.empty()) broken("The trade list closed a trade the account still holds");
+        host.trades_.modify(i, [row = rows.front()](Trade& trade) {
+            trade.max_runup = row.run_up;
+            trade.max_drawdown = std::abs(row.drawdown);
+        });
+        rows.pop_front();
+    }
+    risk.filled(fill, account.equity(fill.price));
+}
+
+void OrderLink::end() {
+    const auto& run = *run_;
+    const auto closed = host_.closed_trade_count();
+    const auto& open = host_.pyramid_entries_;
+    const auto& lots = run.account.state().lots;
+    std::size_t unknown = closed > run.closed ? closed - run.closed : 0;
+    for (std::size_t i = 0; i < open.size(); ++i) {
+        const bool ours = i < lots.size() &&
+            run.openings.at(lots[i].number) == open[i].entry_incarnation &&
+            std::abs(open[i].qty - std::abs(lots[i].steps) * run.market.step) < run.market.step / 2;
+        unknown += !ours;
+    }
+    if (unknown || closed != run.closed || open.size() != lots.size())
+        broken("fills not from the machine: " + std::to_string(unknown) + " of " +
+               std::to_string(closed + open.size()));
+}
+
+} // namespace pineforge::source
