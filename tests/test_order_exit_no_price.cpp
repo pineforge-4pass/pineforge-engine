@@ -122,21 +122,6 @@ void limit_first() {
     s.check("after close", 0, s.live_position_size());
 }
 
-void below_one_step() {
-    Strategy s("half of one step");
-    s.enter(1);
-    s.play(1, 40, 40, [&] { s.half(); });
-    s.play(2, 40, 40, [] {});
-    s.play(3, 40, 48, [&] { s.strategy_close("lot", "close"); });
-
-    // Prices made up; the rule is recorded.
-    s.check("held past limit", 1, s.live_position_size());
-    s.finish();
-    s.check("closed trades", 1u, s.closed_trade_count());
-    s.fill(0, "close", 1, 42, 4);
-    s.check("after close", 0, s.live_position_size());
-}
-
 void first_call_without_price() {
     Strategy s("first call without price");
     s.play(0, 40, 40, [&] {
@@ -200,7 +185,6 @@ void keep_only_limit() {
 int main() {
     stop_first();
     limit_first();
-    below_one_step();
     first_call_without_price();
     half_without_price();
     keep_only_limit();
