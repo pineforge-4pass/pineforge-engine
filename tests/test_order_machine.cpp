@@ -3010,6 +3010,22 @@ Machine full_account(Account& money, Side side) {
     return m;
 }
 
+// Derived from rule 21e. The issuing look leaves 84 units
+// against 4800 of equity. Recovery alone does not send a new call.
+void issued_call_ceiling(Side side) {
+    Account money({1, 1}, 5000, 0.5, 2);
+    auto m = full_account(money, side);
+    const auto issued = waiting_call(m);
+    const auto count = m.state().margin_calls;
+    expect(!issued.call.lot_id.empty(), "issuing look did not number the call");
+    m.look(side == Side::Buy ? 110 : 90);
+    const auto& kept = waiting_call(m);
+    expect(kept.place == issued.place && kept.call.lot_id == issued.call.lot_id
+           && m.state().margin_calls == count && kept.steps == 16,
+           "solvent look replaced or resized the issued call");
+    expect(kept.call.highest == issued.call.highest, "solvent look repriced the issued call");
+}
+
 // Recorded on TradingView: cancel all, close all, then the call opens a lot.
 // Derived, not measured: the sizes and prices.
 void call_after_close(Side side) {
@@ -3611,6 +3627,7 @@ bool calls_and_points() {
         {"ask again", ask_again},
         {"opening balance", opening_balance},
         {"call after turn at halt", call_after_turn_at_halt},
+        {"issued call ceiling", issued_call_ceiling},
         {"call after close", call_after_close},
         {"market turns", market_turns},
         {"waiting between points", waiting_between_points},
