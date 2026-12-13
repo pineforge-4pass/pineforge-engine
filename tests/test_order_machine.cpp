@@ -3493,8 +3493,10 @@ void withdrawn_exit(Side side) {
     auto m = holding(side, 3);
     const auto all = QuantityIntent::all();
     m.exit({"X", "X"}, {"H"}, all, passed_limit(side));
+    // A call without a price keeps the exit and its claim and replaces
+    // its orders with none.
     expect_outcomes(m.exit({"X", "X"}, {"H"}, all, {}),
-                    {{What::Cancelled, "X", 0, 0, Why::Withdrawn, 100}});
+                    {{What::Replaced, "X", 0, 0, Why::None, 100}});
 }
 
 // Derived from the rule; the old value had no TradingView reading.
