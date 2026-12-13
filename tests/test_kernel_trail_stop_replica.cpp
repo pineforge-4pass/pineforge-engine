@@ -1,14 +1,7 @@
-// The carried-trail tick reach's copy of the kernel's trailing-stop level.
-//
-// PineExecutionAdapter::retune_carried_trails_for_tick_reach walks a bar as
-// the kernel will and needs the level the kernel's generic Trail rests at for
-// every best the walk moves to, not only for the carried best it can read back
-// (trail_state's current_level). It computes those levels with
-// compat::pine::kernel_trail_stop_level (pineforge/compat/pine/trail_ticks.hpp),
-// a copy of native_matching::checked_trail_stop: best +/- distance, except that a whole
-// number of ticks from a best on the run's price ladder is that ladder point,
-// spelled on the reachable side (ladder_trail_stop). This unit holds the copy
-// to the kernel, bit for bit, on:
+// Compare the order machine's trailing stop with the kernel's level.
+// The kernel keeps best +/- distance except for whole ticks from a best
+// on the ladder, where it uses the reachable spelling of the ladder point.
+// Check the working stop bit for bit on:
 //
 // - every best a sell trail and a buy trail move to on the bars of the tape
 //   tests/fixtures/callback_lifecycle/carried-trail-14 (NYSE:F 15m, half-cent
@@ -20,11 +13,10 @@
 //   ticks (0.01, 0.001, 1e-5 and 0.05), half-tick bests and off-grid bests;
 // - the zero distance (the "ride the best" spelling).
 //
-// Where the kernel refuses a level (checked_trail_stop false: not strictly
-// past the best), the adapter's walk never reaches the copy with it; the case
-// is counted and skipped.
+// A positive distance that cannot move the stop past the best has no
+// kernel level to compare. Count these refusals separately.
 
-#include <pineforge/compat/pine/trail_ticks.hpp>
+#include <pineforge/order_machine.hpp>
 
 #include "../src/native_matching.hpp"
 
@@ -35,6 +27,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -82,7 +75,30 @@ std::vector<Bar> read_bars(const std::string& path) {
 std::size_t compared = 0;
 std::size_t refused = 0;
 
-// One level, the copy against the kernel, bit for bit.
+std::optional<double> machine_trail_level(double best, double distance, bool is_buy, double tick) {
+    using namespace pineforge::order_machine;
+    Machine machine({1, tick}, [](const std::string&, std::size_t, std::size_t) { return 0u; });
+    machine.start();
+    machine.order({"open", "open"}, is_buy ? Side::Sell : Side::Buy, 1);
+    machine.jump(is_buy ? best + 2 * tick : best - 2 * tick);
+    machine.start();
+    machine.exit({"trail", "trail"}, {}, pineforge::QuantityIntent::all(),
+                 {{Price::Trail, tick, true, distance}});
+
+    // Start one tick from the opening so the extreme supplies the raw best.
+    // A stop reached right there keeps its working level on the fill.
+    const auto fills = machine.extreme(best);
+    if (fills.size() == 1 && fills.front().price_order.kind == Price::Stop)
+        return fills.front().price_order.level;
+    if (!fills.empty() || machine.lots().size() != 1) return std::nullopt;
+    const auto& exits = machine.lots().front().exits;
+    if (exits.size() != 1 || exits.front().work.size() != 1) return std::nullopt;
+    const auto& stop = exits.front().work.front();
+    if (stop.kind != Price::Stop) return std::nullopt;
+    return stop.level;
+}
+
+// One level, the machine against the kernel, bit for bit.
 void agree(double best, double distance, bool is_buy, double tick) {
     double kernel = 0.0;
     const bool representable = pineforge::native_matching::checked_trail_stop(
@@ -91,12 +107,15 @@ void agree(double best, double distance, bool is_buy, double tick) {
         ++refused;
         return;
     }
-    ++compared;
-    const double copy = pineforge::compat::pine::kernel_trail_stop_level(best, distance, is_buy, tick);
-    const bool same = std::memcmp(&copy, &kernel, sizeof(double)) == 0;
-    if (!same) {
-        std::printf("  differs: best=%.17g distance=%.17g %s tick=%.17g kernel=%.17g copy=%.17g\n",
-                    best, distance, is_buy ? "buy" : "sell", tick, kernel, copy);
+    const auto level = machine_trail_level(best, distance, is_buy, tick);
+    const bool same = level && std::memcmp(&*level, &kernel, sizeof(double)) == 0;
+    if (level) ++compared;
+    if (!level) {
+        std::printf("  NOT COMPARED: best=%.17g distance=%.17g %s tick=%.17g kernel=%.17g machine=no single stop\n",
+                    best, distance, is_buy ? "buy" : "sell", tick, kernel);
+    } else if (!same) {
+        std::printf("  differs: best=%.17g distance=%.17g %s tick=%.17g kernel=%.17g machine=%.17g\n",
+                    best, distance, is_buy ? "buy" : "sell", tick, kernel, *level);
     }
     CHECK(same);
 }
@@ -168,10 +187,10 @@ void grid_bests() {
 }  // namespace
 
 int main() {
-    std::printf("=== the carried-trail walk's copy of the kernel's trailing-stop level ===\n");
+    std::printf("=== order machine and kernel trailing-stop levels ===\n");
     walk_tape_bests();
     grid_bests();
-    std::printf("levels compared %zu, refused by the kernel (never read by the walk) %zu\n",
+    std::printf("levels compared %zu, refused by the kernel %zu\n",
                 compared, refused);
     CHECK(compared > 10000u);
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
