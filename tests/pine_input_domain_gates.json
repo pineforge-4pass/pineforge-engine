@@ -1,4 +1,5 @@
-[
+{
+  "former_order_gates": [
   {
     "file": "src/source/pine_adapter.cpp",
     "line": 945,
@@ -474,17 +475,6 @@
   },
   {
     "file": "src/source/pine_adapter.cpp",
-    "line": 2778,
-    "rule": "Same-point pair compatibility admitted only in Batch phase",
-    "class": "D",
-    "evidence": "W6B-ENG-PAIRS; same_point_entries w6-f10c/f/i/j, w6b-p1b/c/d, -p2a/b/c, -p4a/b",
-    "predicate": "Existing paired-command/book/fee qualifications, no NativeRunPhase test",
-    "old": "    return state.phase == NativeRunPhase::Batch && state.spec != nullptr",
-    "new": "    return state.spec != nullptr",
-    "window": "        && !inert->volume_weighted && inert->volume_weighted_min_samples == 2\n        && inert->volume_weighted_max_samples == 64\n        && inert->sample_eligibility == IntrabarPath::SampleEligibility::ContinuousSegments;\n    return state.spec != nullptr\n        && (state.spec->intrabar.is_none() || inactive_sampler_path);\n}\n"
-  },
-  {
-    "file": "src/source/pine_adapter.cpp",
     "line": 3828,
     "rule": "Batch-only source margin-carry recovery",
     "class": "D",
@@ -504,28 +494,6 @@
     "old": "                && state.phase == NativeRunPhase::Batch",
     "new": "               ",
     "window": "                    == pine_host->adapter_broker_fill_event_sequence()\n                && !config_.process_orders_on_close && !config_.calc_on_order_fills\n                && !coof_recalc_active_ && !magnifier\n                && std::holds_alternative<native_order::Market>(trigger)\n                && !source.is_long && !std::isfinite(source.requested_qty)\n                && !source.projection_after_close && !source.birth.from_fill()"
-  },
-  {
-    "file": "src/source/pine_adapter.cpp",
-    "line": 15397,
-    "rule": "Cap calculation warmup phase bit",
-    "class": "T",
-    "evidence": "R4; cap_calculation; cap-bisect receipts",
-    "predicate": "Historical confirmed-bar replay including warmup; not generic lifecycle warmup",
-    "old": "            state.phase == NativeRunPhase::Warmup,",
-    "new": "            !modeled_input() && state.phase == NativeRunPhase::Warmup,",
-    "window": "        : context.sub_count > 1;\n    return {config_.process_orders_on_close, config_.calc_on_order_fills,\n            coof_recalc_active_, magnifier,\n            !modeled_input() && state.phase == NativeRunPhase::Warmup,\n            modeled_input(),\n            !config_.close_entries_rule_any,\n            context.coordinate.interval_index};"
-  },
-  {
-    "file": "src/source/pine_adapter.cpp",
-    "line": 15398,
-    "rule": "Cap calculation stream_idle phase bit",
-    "class": "T",
-    "evidence": "R4; compat::pine::Calculation; same-point reservation/activation policies",
-    "predicate": "Modeled confirmed-bar calculation, not ObservedPrint; same domain as 882",
-    "old": "            state.phase != NativeRunPhase::Realtime,",
-    "new": "            modeled_input(),",
-    "window": "    return {config_.process_orders_on_close, config_.calc_on_order_fills,\n            coof_recalc_active_, magnifier,\n            !modeled_input() && state.phase == NativeRunPhase::Warmup,\n            modeled_input(),\n            !config_.close_entries_rule_any,\n            context.coordinate.interval_index};\n}"
   },
   {
     "file": "src/source/pine_adapter.cpp",
@@ -582,4 +550,40 @@
     "new": "            && modeled_input()) {",
     "window": "        if (source.family == PineOrderFamily::Entry\n            && view.account.would_open\n            && physical.signed_units == 0.0\n            && leftover_flat_stop\n            && policy_script_bar_valid_\n            && !config_.calc_on_order_fills\n            && modeled_input()) {"
   }
-]
+  ],
+  "adapter": [
+  {
+    "file": "src/source/pine_adapter.cpp",
+    "line": 2778,
+    "rule": "Same-point pair compatibility admitted only in Batch phase",
+    "class": "D",
+    "evidence": "W6B-ENG-PAIRS; same_point_entries w6-f10c/f/i/j, w6b-p1b/c/d, -p2a/b/c, -p4a/b",
+    "predicate": "Existing paired-command/book/fee qualifications, no NativeRunPhase test",
+    "old": "    return state.phase == NativeRunPhase::Batch && state.spec != nullptr",
+    "new": "    return state.spec != nullptr",
+    "window": "        && !inert->volume_weighted && inert->volume_weighted_min_samples == 2\n        && inert->volume_weighted_max_samples == 64\n        && inert->sample_eligibility == IntrabarPath::SampleEligibility::ContinuousSegments;\n    return state.spec != nullptr\n        && (state.spec->intrabar.is_none() || inactive_sampler_path);\n}\n"
+  },
+  {
+    "file": "src/source/pine_adapter.cpp",
+    "line": 15397,
+    "rule": "Cap calculation warmup phase bit",
+    "class": "T",
+    "evidence": "R4; cap_calculation; cap-bisect receipts",
+    "predicate": "Historical confirmed-bar replay including warmup; not generic lifecycle warmup",
+    "old": "            state.phase == NativeRunPhase::Warmup,",
+    "new": "            !modeled_input() && state.phase == NativeRunPhase::Warmup,",
+    "window": "        : context.sub_count > 1;\n    return {config_.process_orders_on_close, config_.calc_on_order_fills,\n            coof_recalc_active_, magnifier,\n            !modeled_input() && state.phase == NativeRunPhase::Warmup,\n            modeled_input(),\n            !config_.close_entries_rule_any,\n            context.coordinate.interval_index};"
+  },
+  {
+    "file": "src/source/pine_adapter.cpp",
+    "line": 15398,
+    "rule": "Cap calculation stream_idle phase bit",
+    "class": "T",
+    "evidence": "R4; compat::pine::Calculation; same-point reservation/activation policies",
+    "predicate": "Modeled confirmed-bar calculation, not ObservedPrint; same domain as 882",
+    "old": "            state.phase != NativeRunPhase::Realtime,",
+    "new": "            modeled_input(),",
+    "window": "    return {config_.process_orders_on_close, config_.calc_on_order_fills,\n            coof_recalc_active_, magnifier,\n            !modeled_input() && state.phase == NativeRunPhase::Warmup,\n            modeled_input(),\n            !config_.close_entries_rule_any,\n            context.coordinate.interval_index};\n}"
+  }
+  ]
+}
