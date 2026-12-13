@@ -713,8 +713,11 @@ namespace {
 void apply_link_risk(OrderLink& link, const PineReplayRiskConfig& risk) {
     link.allow(risk.direction >= 0, risk.direction <= 0);
     link.most_losing_days(risk.max_cons_loss_days);
-    link.most_drawdown(risk.max_drawdown, risk.max_drawdown_percent);
-    link.most_loss_per_day(risk.max_intraday_loss, risk.max_intraday_loss_percent);
+    constexpr double absent = std::numeric_limits<double>::quiet_NaN();
+    for (bool percent : {false, true}) {
+        link.most_drawdown(risk.drawdown.amounts[percent].value_or(absent), percent);
+        link.most_loss_per_day(risk.intraday_loss.amounts[percent].value_or(absent), percent);
+    }
     link.most_fills_per_day(risk.cap_configuration.limit);
     link.most_units(risk.max_position_size);
 }

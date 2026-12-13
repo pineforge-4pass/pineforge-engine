@@ -2875,22 +2875,22 @@ PineExecutionAdapter::fixture_mutable_cancellation(int index) noexcept {
 void PineExecutionAdapter::set_risk_direction(int direction) noexcept { risk_.direction = direction; }
 void PineExecutionAdapter::set_risk_max_cons_loss_days(int value) noexcept { risk_.max_cons_loss_days = value; }
 void PineExecutionAdapter::set_risk_max_drawdown(double value, bool percent) noexcept {
-    risk_.max_drawdown = value;
-    if (percent) risk_.max_drawdown_percent = true;
+    risk_.drawdown.amounts[percent] = value;
 }
 void PineExecutionAdapter::set_risk_max_intraday_loss(double value, bool percent) noexcept {
-    risk_.max_intraday_loss = value;
-    if (percent) risk_.max_intraday_loss_percent = true;
+    risk_.intraday_loss.amounts[percent] = value;
 }
 void PineExecutionAdapter::set_risk_max_position_size(double value) noexcept { risk_.max_position_size = value; }
 PineReplayRiskConfig PineExecutionAdapter::capture_replay_risk_config() const noexcept {
     PineReplayRiskConfig snapshot;
     snapshot.direction = risk_.direction;
     snapshot.max_cons_loss_days = risk_.max_cons_loss_days;
-    snapshot.max_drawdown = risk_.max_drawdown;
-    snapshot.max_drawdown_percent = risk_.max_drawdown_percent;
-    snapshot.max_intraday_loss = risk_.max_intraday_loss;
-    snapshot.max_intraday_loss_percent = risk_.max_intraday_loss_percent;
+    snapshot.drawdown = risk_.drawdown;
+    snapshot.intraday_loss = risk_.intraday_loss;
+    snapshot.max_drawdown = risk_.drawdown.amount();
+    snapshot.max_drawdown_percent = risk_.drawdown.amounts[1].value_or(0.0);
+    snapshot.max_intraday_loss = risk_.intraday_loss.amount();
+    snapshot.max_intraday_loss_percent = risk_.intraday_loss.amounts[1].value_or(0.0);
     snapshot.max_position_size = risk_.max_position_size;
     snapshot.cap_attachment = cap.attachment();
     snapshot.cap_configuration = cap.configuration();
@@ -2901,10 +2901,8 @@ void PineExecutionAdapter::restore_replay_risk_config(
     const PineReplayRiskConfig& snapshot) noexcept {
     risk_.direction = snapshot.direction;
     risk_.max_cons_loss_days = snapshot.max_cons_loss_days;
-    risk_.max_drawdown = snapshot.max_drawdown;
-    risk_.max_drawdown_percent = snapshot.max_drawdown_percent;
-    risk_.max_intraday_loss = snapshot.max_intraday_loss;
-    risk_.max_intraday_loss_percent = snapshot.max_intraday_loss_percent;
+    risk_.drawdown = snapshot.drawdown;
+    risk_.intraday_loss = snapshot.intraday_loss;
     risk_.max_position_size = snapshot.max_position_size;
     cap.restore_replay_configuration(snapshot.cap_attachment, snapshot.cap_configuration,
                                      snapshot.cap_declared);

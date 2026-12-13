@@ -1486,13 +1486,22 @@ struct SourceDayLedger {
     double day_open_net = 0.0;  // Closed profit less the entry fees already paid at day open.
 };
 
+// Indexed by the setter's percent argument. Keep even a disabled value
+// for a configuration read; an empty slot means no declaration.
+struct PineLossLimit {
+    std::array<std::optional<double>, 2> amounts{};
+
+    double amount() const noexcept {
+        return amounts[0].value_or(amounts[1].value_or(0.0));
+    }
+    bool active() const noexcept { return amounts[0] > 0.0 || amounts[1] > 0.0; }
+};
+
 struct PineRiskState {
     int direction = 0; // 0 both, >0 long, <0 short
     int max_cons_loss_days = 0;
-    double max_drawdown = 0.0;
-    bool max_drawdown_percent = false;
-    double max_intraday_loss = 0.0;
-    bool max_intraday_loss_percent = false;
+    PineLossLimit drawdown;
+    PineLossLimit intraday_loss;
     double max_position_size = 0.0;
     bool halted = false;
     // Runtime facts belong to the source policy, not to the generic
@@ -1509,15 +1518,18 @@ struct PineRiskState {
 // (PineExecutionAdapter::capture_replay_risk_config and
 // restore_replay_risk_config). It holds no runtime fact of PineRiskState
 // (halted, observed peak or drawdown, intraday block, cancel latch) and none
-// of the cap's consumed state. The percent flags are kept exactly because the
-// setters make them sticky.
+// of the cap's consumed state.
 struct PineReplayRiskConfig {
     int direction = 0; // 0 both, >0 long, <0 short
     int max_cons_loss_days = 0;
+    PineLossLimit drawdown;
+    PineLossLimit intraday_loss;
+    // Scalar reads show the sole amount, or cash when both are present.
+    // Restore and hashing use the declarations above, never these views.
     double max_drawdown = 0.0;
-    bool max_drawdown_percent = false;
+    double max_drawdown_percent = 0.0;
     double max_intraday_loss = 0.0;
-    bool max_intraday_loss_percent = false;
+    double max_intraday_loss_percent = 0.0;
     double max_position_size = 0.0;
     compat::pine::CapAttachment cap_attachment = compat::pine::CapAttachment::None;
     compat::pine::CapConfiguration cap_configuration{};
@@ -1689,8 +1701,7 @@ public:
     // Ownership boundary control: bypass source admission for a stored limit.
     // Inline, no new state; absent from ordinary builds.
     void fixture_value_invalid_drawdown_limit(double value, bool percent) noexcept {
-        risk_.max_drawdown = value;
-        risk_.max_drawdown_percent = percent;
+        set_risk_max_drawdown(value, percent);
     }
 #endif
     // Fixture-only read of the source cohort's currently live quantity. It
@@ -1718,15 +1729,13 @@ public:
     void set_risk_max_intraday_loss(double value, bool percent) noexcept;
     void set_risk_max_position_size(double value) noexcept;
     // Exact capture/restore of the source-risk configuration (replay seam).
-    // Restore writes the seven risk fields directly, because the setters above
-    // keep percent flags sticky, and restores the cap's three configuration
-    // fields through IntradayCap::restore_replay_configuration. No risk runtime
-    // fact and no cap accounting is read or written.
+    // Restore replaces the declarations, including empty slots, without
+    // rewinding risk or cap accounting.
     PineReplayRiskConfig capture_replay_risk_config() const noexcept;
     void restore_replay_risk_config(const PineReplayRiskConfig&) noexcept;
-    bool max_drawdown_is_percent() const noexcept { return risk_.max_drawdown_percent; }
+    bool max_drawdown_is_percent() const noexcept { return risk_.drawdown.amounts[1].has_value(); }
     bool max_intraday_loss_is_percent() const noexcept {
-        return risk_.max_intraday_loss_percent;
+        return risk_.intraday_loss.amounts[1].has_value();
     }
     void set_margin_call_enabled(bool enabled) noexcept;
     void enable_intraday_cap() noexcept;

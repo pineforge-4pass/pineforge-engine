@@ -19,12 +19,13 @@
 #include <unordered_set>
 #include <utility>
 
-double pine::orders::Risk::threshold(double basis, double amount, bool percent) {
-    const double value = percent ? basis * amount / 100 : amount;
-    if (std::isfinite(basis) && std::isfinite(amount) && !std::isfinite(value))
+double pine::orders::LossLimit::threshold(double basis) const {
+    const auto [cash, percent] = amounts;
+    const double relative = percent > 0 ? basis * percent / 100 : infinity;
+    if (percent > 0 && std::isfinite(basis) && std::isfinite(percent) && !std::isfinite(relative))
         pineforge::engine_command_value_invalid_or_count("risk.threshold",
             pineforge::EngineValueStage::risk, pineforge::EngineValueReason::numeric_overflow);
-    return value;
+    return std::min(cash > 0 ? cash : infinity, relative);
 }
 
 namespace pineforge::source {
@@ -275,15 +276,11 @@ void OrderLink::most_units(double units) {
 }
 
 void OrderLink::most_loss_per_day(double loss, bool percent) {
-    auto& run = *run_;
-    run.risk.limits.loss_per_day = loss;
-    run.risk.limits.loss_in_percent = percent;
+    run_->risk.limits.loss_per_day.amounts[percent] = loss;
 }
 
 void OrderLink::most_drawdown(double loss, bool percent) {
-    auto& run = *run_;
-    run.risk.limits.drawdown = loss;
-    run.risk.limits.drawdown_in_percent = percent;
+    run_->risk.limits.drawdown.amounts[percent] = loss;
 }
 
 void OrderLink::most_fills_per_day(int fills) {

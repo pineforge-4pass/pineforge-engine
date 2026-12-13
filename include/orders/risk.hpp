@@ -4,16 +4,24 @@
 #include <orders/closes.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 
 namespace pine::orders {
 
+// Index by the declaration's percent bit: cash and percent each have
+// their own last amount. Only positive amounts constrain the account.
+struct LossLimit {
+    std::array<double, 2> amounts{none, none};
+
+    bool active() const { return amounts[0] > 0 || amounts[1] > 0; }
+    double threshold(double basis) const;
+};
+
 struct RiskLimits {
-    double loss_per_day = none;
-    bool loss_in_percent = false;
-    double drawdown = none;
-    bool drawdown_in_percent = false;
+    LossLimit loss_per_day;
+    LossLimit drawdown;
     int fills_per_day = 0;
     int losing_days = 0;
 };
@@ -65,13 +73,13 @@ public:
         if (closed == closed_at_look_) return;
         closed_at_look_ = closed;
         peak_ = std::max(peak_, equity);
-        if (limits.drawdown > 0) {
-            const double limit = threshold(peak_, limits.drawdown, limits.drawdown_in_percent);
+        if (limits.drawdown.active()) {
+            const double limit = limits.drawdown.threshold(peak_);
             if (peak_ - equity >= limit) reach(Reason::Drawdown, drawdown_reached_);
         }
         // The last cut can leave no position for the next marked loss check.
-        if (limits.loss_per_day > 0 && !loss_reached_)
-            threshold(day_equity_, limits.loss_per_day, limits.loss_in_percent);
+        if (limits.loss_per_day.active() && !loss_reached_)
+            limits.loss_per_day.threshold(day_equity_);
     }
 
     enum class Look { Point, ClosingPrint, AfterClose };
@@ -82,11 +90,11 @@ public:
         if (at_cap()) reach(Reason::FillsPerDay, fills_reached_);
         // A mark can overflow the threshold even with no trade. Only closing
         // fills change the peak used to decide whether to close a position.
-        if (limits.drawdown > 0 && !drawdown_reached_)
-            threshold(std::max(peak_, equity), limits.drawdown, limits.drawdown_in_percent);
+        if (limits.drawdown.active() && !drawdown_reached_)
+            limits.drawdown.threshold(std::max(peak_, equity));
         const bool held = machine.held() != 0;
-        if (limits.loss_per_day > 0 && !loss_reached_) {
-            const double limit = threshold(day_equity_, limits.loss_per_day, limits.loss_in_percent);
+        if (limits.loss_per_day.active() && !loss_reached_) {
+            const double limit = limits.loss_per_day.threshold(day_equity_);
             if (held && day_equity_ - equity >= limit - 1e-9 * limit)
                 reach(Reason::LossPerDay, loss_reached_);
         }
@@ -126,8 +134,6 @@ public:
     Reason reason() const { return last_; }
 
 private:
-    static double threshold(double basis, double amount, bool percent);
-
     // In Reason order, excluding None. Script closes use different keys.
     static constexpr const char* keys_[] = {
         "strategy.risk.max_intraday_filled_orders",

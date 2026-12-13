@@ -241,8 +241,10 @@ void six_setters_control(bool selected) {
             check_six_valid(self.risk());
             self.set_pine_risk_max_drawdown(25.0, false);
             self.set_pine_risk_max_intraday_loss(15.0, false);
-            CHECK(self.risk().max_drawdown_percent);
-            CHECK(self.risk().max_intraday_loss_percent);
+            // Both drawdown orders keep the percent amount beside the cash amount.
+            CHECK(self.risk().max_drawdown == 25.0 && self.risk().max_drawdown_percent == 20.0);
+            // The daily loss that switches units across days keeps both amounts.
+            CHECK(self.risk().max_intraday_loss == 15.0 && self.risk().max_intraday_loss_percent == 10.0);
         }
     });
     if (selected) select_from(host, 2);
@@ -255,8 +257,10 @@ void six_setters_control(bool selected) {
     CHECK(risk.max_cons_loss_days == 3);
     CHECK(risk.cap_configuration.limit == 4);
     CHECK(risk.max_position_size == 7.0);
-    CHECK(risk.max_drawdown == 25.0 && risk.max_drawdown_percent);
-    CHECK(risk.max_intraday_loss == 15.0 && risk.max_intraday_loss_percent);
+    // Both drawdown orders keep the same pair through replay.
+    CHECK(risk.max_drawdown == 25.0 && risk.max_drawdown_percent == 20.0);
+    // The daily loss that switches units across days needs both amounts after replay.
+    CHECK(risk.max_intraday_loss == 15.0 && risk.max_intraday_loss_percent == 10.0);
 }
 
 void integer_domain_control() {

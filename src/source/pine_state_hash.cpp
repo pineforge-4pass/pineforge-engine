@@ -367,6 +367,19 @@ void hash_native_intent(BrokerStateHashSink& f, const native_order::OrderIntent&
     }
 }
 
+// Keep the original amount and unit bytes for an empty or single limit.
+// Hash declarations in unit order, independently of when they arrived.
+void hash_loss_limit(BrokerStateHashSink& f, const source::PineLossLimit& limit) {
+    if (!limit.amounts[0] && !limit.amounts[1]) {
+        f.d(0.0); f.b(false);
+    }
+    for (bool percent : {false, true}) {
+        if (const auto& amount = limit.amounts[percent]) {
+            f.d(*amount); f.b(percent);
+        }
+    }
+}
+
 void hash_native_request(BrokerStateHashSink& f, const native_order::Request& request) {
     hash_native_intent(f, request.intent);
     f.s(request.label); f.s(request.comment);
@@ -910,16 +923,17 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.d(day_ledger_.day_open_net);
     // Decision state only under an intraday loss rule (lane W8A-SIGSTATE-1
     // R4); folded only then, so every run without one keeps its digest.
-    if (risk_.max_intraday_loss > 0.0) f.i(day_ledger_.intraday_start_script_bar);
-    f.i(risk_.direction); f.i(risk_.max_cons_loss_days); f.d(risk_.max_drawdown);
-    f.b(risk_.max_drawdown_percent); f.d(risk_.max_intraday_loss);
-    f.b(risk_.max_intraday_loss_percent); f.d(risk_.max_position_size); f.b(risk_.halted);
+    if (risk_.intraday_loss.active()) f.i(day_ledger_.intraday_start_script_bar);
+    f.i(risk_.direction); f.i(risk_.max_cons_loss_days);
+    hash_loss_limit(f, risk_.drawdown);
+    hash_loss_limit(f, risk_.intraday_loss);
+    f.d(risk_.max_position_size); f.b(risk_.halted);
     f.d(risk_.observed_peak_equity); f.d(risk_.observed_max_drawdown);
     // The byte of a retired field: without it every stored digest would move.
     f.i(risk_.intraday_block_day); f.b(false);
     // Decision state of the max-drawdown rule, folded only under a drawdown
     // limit, so every run without one keeps its digest.
-    if (risk_.max_drawdown > 0.0) f.d(risk_.fill_peak_equity);
+    if (risk_.drawdown.active()) f.d(risk_.fill_peak_equity);
     hash_short_seed_plan(f, short_seed_);
     hash_short_seed_plan(f, pending_short_seed_.plan);
     f.u(pending_short_seed_.expected_open_epoch); f.b(pending_short_seed_.ready);
@@ -1142,12 +1156,12 @@ void hash_intent_config(BrokerStateHashSink& f, const source::PineStrategyConfig
     if (config.backtest_fill_limits_assumption > 0) f.i(config.backtest_fill_limits_assumption);
 }
 
-// The saved risk configuration alone: the seven setter fields with their
-// sticky percent flags, and the cap's three configuration fields.
+// The saved declarations and cap configuration, without running balances.
 void hash_intent_risk(BrokerStateHashSink& f, const source::PineReplayRiskConfig& risk) {
-    f.i(risk.direction); f.i(risk.max_cons_loss_days); f.d(risk.max_drawdown);
-    f.b(risk.max_drawdown_percent); f.d(risk.max_intraday_loss);
-    f.b(risk.max_intraday_loss_percent); f.d(risk.max_position_size);
+    f.i(risk.direction); f.i(risk.max_cons_loss_days);
+    hash_loss_limit(f, risk.drawdown);
+    hash_loss_limit(f, risk.intraday_loss);
+    f.d(risk.max_position_size);
     f.i(static_cast<std::int64_t>(risk.cap_attachment)); f.i(risk.cap_configuration.limit);
     f.b(risk.cap_configuration.skip_noop_market); f.b(risk.cap_configuration.defer_pooc_close);
     f.b(risk.cap_configuration.count_pooc_full_close); f.u(risk.cap_declared);

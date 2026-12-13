@@ -74,8 +74,8 @@ public:
     void cancel(const std::string& id);
     void cancel_all();
 
-    // strategy.risk. The script may call these in every calculation; the
-    // last value counts.
+    // strategy.risk. Each unit keeps its last declaration. The account
+    // compares cash and percent at the point where it checks the loss.
     void allow(bool longs, bool shorts);
     void most_units(double units);
     void most_loss_per_day(double loss, bool percent);

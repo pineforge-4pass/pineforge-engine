@@ -1958,6 +1958,7 @@ list(APPEND TEST_SOURCES
     test_order_link_value_overflow
     test_value_admission_decl
     test_value_admission_risk
+    test_risk_limit_tightest
     # EN-132 source command admission: public host, synthetic feed, no fixtures.
     test_value_admission_doors
     test_pine_composite_id_admission
