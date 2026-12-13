@@ -1,5 +1,6 @@
 // The bracket belongs to an opening fill, even when FIFO closes another lot
 // and the script immediately calls the exit again.
+#include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -67,26 +69,27 @@ public:
         // open. The other rows place the add at the ordinary close.
         if (i == 1 && calls[i] == (calc_on_fills_ && !refill_ ? 2 : 1))
             strategy_entry("E", buy_, na, na, 1);
-        const auto upper_leg = [&]() -> std::uint64_t {
-            for (const auto& w : native_working_requests()) {
-                const auto& req = w.definition->request;
-                const bool right_trigger = buy_
-                    ? std::holds_alternative<native_order::Limit>(req.trigger)
-                    : std::holds_alternative<native_order::Stop>(req.trigger);
-                if (req.label == "X" && right_trigger)
-                    return w.definition->handle.incarnation;
+        const auto upper_leg = [&]() {
+            const auto& view = pending_intent_view();
+            for (int j = 0; j < view.size(); ++j) {
+                pf_pending_order_v1_t row{};
+                if (view.copy_v1(j, &row) != 0) return na;
+                const double upper = buy_ ? row.limit_price : row.stop_price;
+                if (std::strcmp(row.id, "X") == 0 && std::strcmp(row.from_entry, "E") == 0
+                    && row.is_long == !buy_ && row.qty == 2 && std::isfinite(upper))
+                    return upper;
             }
-            return 0;
+            return na;
         };
         const bool edit_now = edit_ && i == edit_index;
-        const auto before = edit_now ? upper_leg() : 0;
+        if (edit_now) upper_before = upper_leg();
         const double lower_ticks = edit_ && i >= edit_index ? 60000 : 50000;
         strategy_exit("X", "E", na, na, na, na, na, 100, "", na, "",
                       buy_ ? 50000 : lower_ticks, buy_ ? lower_ticks : 50000);
-        if (edit_now) kept_upper = before != 0 && before == upper_leg();
+        if (edit_now) upper_after = upper_leg();
     }
     std::array<int, bar_count> calls{};
-    bool kept_upper = false;
+    double upper_before = na, upper_after = na;
 private:
     bool buy_, calc_on_fills_, edit_, third_, refill_;
 };
@@ -155,11 +158,14 @@ bool check(const std::vector<Bar>& bars, bool buy, bool recalc, bool edit, bool 
                   << older_touch << ", expected 5/" << edit_index << '\n';
         return false;
     }
-    // The upper handle can survive an edit only while the bracket is live.
+    // The remaining two-unit bracket uses the first opening's price.
+    const double upper = bars[1].open + 500.0;
     if (edit && !touches_on_edit) {
-        std::cerr << (host.kept_upper ? "  " : "  NOT COMPARED: ")
-                  << "edited upper handle kept " << host.kept_upper << ", expected 1\n";
-        ok &= host.kept_upper;
+        const bool kept = host.upper_before == upper && host.upper_after == upper;
+        std::cerr << (kept ? "  " : "  NOT COMPARED: ")
+                  << "upper price before and after " << host.upper_before << '/'
+                  << host.upper_after << ", expected " << upper << '/' << upper << '\n';
+        ok &= kept;
     }
     for (int i = 0; i < static_cast<int>(slices.size()); ++i) {
         const auto [entry, origin] = slices[i];
@@ -229,7 +235,7 @@ bool check(const std::vector<Bar>& bars, bool buy, bool recalc, bool edit, bool 
     if (edit) {
         std::printf(" edit-bar=%d calls-on-edit-bar=%d/%d",
                     edit_index, host.calls[edit_index], want_edit_calls);
-        if (!touches_on_edit) std::printf(" upper-handle-kept=%d/1", host.kept_upper);
+        if (!touches_on_edit) std::printf(" upper-price=%.2f/%.2f", host.upper_after, upper);
         for (std::size_t i = 0; i < slices.size(); ++i) {
             const int origin = slices[i].bracket;
             if (origin != 1 && origin != 2) continue;
