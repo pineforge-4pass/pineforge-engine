@@ -1886,6 +1886,46 @@ void test_intraday_loss_first_breached_extreme() {
     }
 }
 
+void test_intraday_loss_counts_entry_fee_at_next_point() {
+    // One point lost and two fees of 4 book 9 against a limit of 10.
+    // The second entry's fee makes it 13. Even a two-point gain leaves
+    // a loss of 11, but without that fee no price on the entry bar trips it.
+    struct Case { const char* name; bool is_long; Bar entry; int exit_bar; double exit_price; };
+    const auto time = kT0_UTC + 3 * kHour_ms;
+    const Case cases[] = {
+        {"long, open at low", true, bar(time, 100.0, 102.0, 100.0, 101.0), 3, 102.0},
+        {"long, flat entry bar", true, flat_risk_bar(3, 100.0), 4, 100.0},
+        {"short, open at high", false, bar(time, 100.0, 100.0, 98.0, 99.0), 3, 98.0},
+    };
+    for (const auto& row : cases) {
+        std::printf("intraday loss on entry fee: %s\n", row.name);
+        const Bar bars[] = {
+            flat_risk_bar(0, 100.0), flat_risk_bar(1, 100.0),
+            flat_risk_bar(2, row.is_long ? 99.0 : 101.0), row.entry,
+            // A new open is a new point even at the previous close's price.
+            bar(kT0_UTC + 4 * kHour_ms, 100.0, 104.0, 99.0, 103.0),
+        };
+        RiskBoundaryStrat s(row.is_long, "24x7", "UTC", false, 4.0, "UTC");
+        s.set_pine_risk_max_intraday_loss(10.0, false);
+        s.entries = {{0, 1, "first", 1.0}, {2, -1, "second", 1.0}};
+        s.run(bars, 5, "60", "60");
+
+        if (!compare_risk_trade_count(s, 2)) continue;
+        CHECK(near(s.row(0).pnl, -9.0));
+        const Trade trade = s.row(1);
+        CHECK(trade.entry_id == "second");
+        CHECK(trade.is_long == row.is_long);
+        CHECK(trade.entry_time == bars[3].timestamp);
+        CHECK(near(trade.entry_price, 100.0));
+        CHECK(trade.close_cause == execution::CloseCause::RiskLimit);
+        CHECK(trade.exit_comment == "Close Position (Max intraday Loss)");
+        CHECK(trade.exit_time == bars[row.exit_bar].timestamp);
+        CHECK(near(trade.exit_price, row.exit_price));
+        CHECK(near(trade.commission, 8.0));
+        CHECK(near(s.position(), 0.0));
+    }
+}
+
 void test_intraday_loss_block_expires_across_years() {
     // Both dates are May 10 on each exchange clock, with no bars between them.
     constexpr int later = 40 * 24 + 12;
@@ -2179,6 +2219,7 @@ int main() {
     test_position_cap_at_fill();
     test_losing_day_ending_in_a_win_blocks_later_entries();
     test_intraday_loss_first_breached_extreme();
+    test_intraday_loss_counts_entry_fee_at_next_point();
     test_intraday_loss_block_expires_across_years();
     test_nonfinite_day_results();
     test_loss_streak_resets_in_empty_regular_sessions();
