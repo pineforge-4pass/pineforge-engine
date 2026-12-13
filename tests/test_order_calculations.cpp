@@ -97,7 +97,7 @@ Setup read_account(const std::string& text, const MoneySettings& settings) {
     auto& market = setup.market;
     market.step = number<double>(value(5, "step="));
     market.tick = number<double>(value(6, "tick="));
-    if (!market.step || !market.tick) invalid("positive step and tick", text);
+    if (!market.step || !market.tick) recording_fault("the recorded step or tick is zero", text);
     market.slippage = slippage * market.tick;
     market.through = settings.through * market.tick;
     terms.point_value = number<double>(value(7, "point="));
@@ -164,7 +164,8 @@ class Player : public Host {
         const auto& market = setup_.market;
         const bool immediate = take_immediate(word);
         auto w = split(word, ':');
-        if (std::find(w.begin(), w.end(), "") != w.end()) invalid("call", word);
+        if (std::find(w.begin(), w.end(), "") != w.end())
+            recording_fault("the recorded call has an empty field", word);
         if (word == "cancel_all") return [this](const auto&) { machine_.cancel_all(); };
         if (w.size() == 2 && (w[0] == "cancel" || w[0] == "cancel_close")) {
             const auto id = w[0] == "cancel" ? lot_id(w[1]) : close_key(w[1]);
@@ -368,10 +369,11 @@ Result expected(const Program& p, bool has_open) {
             invalid("bar:call:units@tick:kind", fill);
         const auto bar = number<int>(fields[0]);
         const auto trade = split(fields[2], '@');
-        if (bar > static_cast<int>(p.closes()) || trade.size() != 2 || trade[0].find_first_of("+-") != 0)
+        if (trade.size() != 2 || trade[0].find_first_of("+-") != 0)
             invalid("signed units at a tick", fill);
-        if (bar == static_cast<int>(p.closes()) && (p.money.has_readings() || !has_open))
-            invalid("fill on a recorded bar", fill);
+        if (bar > static_cast<int>(p.closes()) ||
+            (bar == static_cast<int>(p.closes()) && (p.money.has_readings() || !has_open)))
+            recording_fault("recorded fill outside the window", fill);
         number<double>(trade[0].substr(1));
         number<Steps>(trade[1]);
         fills.push_back(fill);
@@ -390,7 +392,7 @@ Result expected(const Program& p, bool has_open) {
     }
     const auto positions = split(p.positions, ',');
     if (positions.size() != p.closes())
-        invalid(p.with_money() ? "ten positions" : "nine positions", p.positions);
+        recording_fault("position count differs from the number of closes", p.positions);
     for (const auto& value : positions) signed_number(value);
     return {join(fills), p.calculations, p.positions, {}, p.money.expected};
 }
@@ -445,26 +447,17 @@ struct Counts : TableCounts {
     std::size_t equity = 0, trades = 0;
     Words details;
 
-    void compare(const Program& p, const std::string& label, const std::string& column = {}) {
+    void compare(const Program& p, const std::string& path, const std::string& label,
+                 const std::string& column = {}) {
         const auto bars = words(p.bars);
         if (bars.size() != p.closes() && bars.size() != p.closes() + 1)
-            invalid(p.with_money() ? "ten bars and optional open" : "nine bars and optional open", p.bars);
+            recording_fault("the chart does not span the recorded window", p.bars);
         if (!p.first.empty() && p.first.size() < p.closes() - 1)
-            invalid("first extreme for each bar after the first", p.first);
+            recording_fault("the recording lacks a first extreme after the first bar", p.first);
         const auto want = expected(p, bars.size() > p.closes() && bars.back() != "?");
         auto setup = read_account(p.account, p.money);
-        Result got;
-        std::string mismatch;
-        try {
-            got = Player(setup).play(p, bars);
-            if (!column.empty()) mismatch = trade_difference(column, setup, got.closed);
-        } catch (const InvalidRecording&) {
-            throw;
-        } catch (const std::exception& error) {
-            ++different;
-            details.push_back("FAIL " + label + ": expected a completed replay, got " + error.what());
-            return;
-        }
+        const auto got = Player(setup).play(p, bars);
+        const auto mismatch = column.empty() ? std::string{} : trade_difference(column, setup, got.closed);
         Words differences;
         std::string first;
         const auto check = [&](const char* name, const std::string& a, const std::string& b,
@@ -485,6 +478,7 @@ struct Counts : TableCounts {
             ++trades;
             differences.push_back("trades");
         }
+        compared(path, label);
         if (differences.empty()) {
             ++equal;
             return;
@@ -508,8 +502,7 @@ struct Counts : TableCounts {
         if (with_trades) std::cout << ", trades differ " << trades;
         std::cout << '\n';
         for (const auto& detail : details) std::cout << detail << '\n';
-        summary(path);
-        return read == equal;
+        return summary(path) && read == equal;
     }
 };
 
@@ -529,17 +522,20 @@ bool table(std::istream& input, const std::string& path) {
     const bool extended = prefix == std::string(money_header) + money_columns;
     const bool with_money = extended || prefix == money_header;
     if (!with_money && line != header) {
-        std::cout << "NOT COMPARED " << path << ":1: expected plain or money header '" << header
+        std::cout << (line.empty() ? "NOT COMPARED " : "FAIL ") << path
+                  << ":1: expected plain or money header '" << header
                   << "', got '" << line << "'\n";
         return false;
     }
     Counts counts;
+    if (!counts.load_ceiling(path)) return false;
     while (read_line()) {
         ++counts.read;
+        const auto row = split(line, '\t');
+        const auto label = recording_name(row, counts.read + 1);
+        const auto where = path + ":" + std::to_string(counts.read + 1);
         try {
-            const auto row = split(line, '\t');
-            if (row.size() != fields.size() || std::find(row.begin(), row.end(), "") != row.end())
-                invalid(std::to_string(fields.size()) + " nonempty fields", line);
+            check_fields(row, fields);
             if (row[1] != "fit" && row[1] != "blind" && row[1] != "recorded")
                 invalid("fit, blind or recorded", row[1]);
             number<std::size_t>(row[2]);
@@ -547,9 +543,11 @@ bool table(std::istream& input, const std::string& path) {
                 ? Program{row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10], row[11], row[15]}
                 : Program{row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10]};
             if (extended) program.money.read(row, program.closes());
-            counts.compare(program, row[0] + " n=" + row[2], with_trades ? row.back() : "");
+            counts.compare(program, path, label, with_trades ? row.back() : "");
+        } catch (const InvalidRecording& error) {
+            counts.not_compared(where, label, error.what());
         } catch (const std::exception& error) {
-            counts.not_compared(path + ":" + std::to_string(counts.read + 1), error.what());
+            counts.failed(where, label, error);
         }
     }
     if (input.bad() || !input.eof() || !counts.read) {
@@ -564,12 +562,16 @@ bool table(std::istream& input, const std::string& path) {
 int main(int argc, char** argv) {
     if (argc == 1) {
         Counts counts;
+        const std::string path = "calculations";
+        if (!counts.load_ceiling(path)) return 1;
         for (const auto& program : programs) {
             const auto label = "program " + std::to_string(++counts.read);
             try {
-                counts.compare(program, label);
+                counts.compare(program, path, label);
+            } catch (const InvalidRecording& error) {
+                counts.not_compared(path, label, error.what());
             } catch (const std::exception& error) {
-                counts.not_compared(label, error.what());
+                counts.failed(path, label, error);
             }
         }
         std::istringstream sample(money_example);
@@ -577,7 +579,7 @@ int main(int argc, char** argv) {
         std::istringstream trades(money_trade_example);
         const bool settlements = table(trades, "money settlements");
         const bool outcomes = check_money_outcomes(table);
-        return counts.print("calculations") && money && settlements && outcomes ? 0 : 1;
+        return counts.print(path) && money && settlements && outcomes ? 0 : 1;
     }
     bool good = true;
     for (int i = 1; i < argc; ++i) {

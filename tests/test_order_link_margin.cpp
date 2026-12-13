@@ -41,13 +41,14 @@ struct MoneyProgram : Program {
         std::map<std::string, std::string> settings;
         for (const auto& item : split(text, ';')) {
             const auto parts = split(item, '=');
-            if (parts.size() != 2 || parts[1].empty() ||
-                !settings.emplace(parts[0], parts[1]).second)
-                invalid("one value per account field", item);
+            if (parts.size() != 2) invalid("one value per account field", item);
+            if (parts[1].empty()) recording_fault("the recorded account field has no value", item);
+            if (!settings.emplace(parts[0], parts[1]).second)
+                recording_fault("the recording repeats an account field", item);
         }
         const auto get = [&](const std::string& key) -> const std::string& {
             const auto found = settings.find(key);
-            if (found == settings.end()) invalid("account field " + key, text);
+            if (found == settings.end()) recording_fault("the account lacks " + key, text);
             return found->second;
         };
         config.initial_capital = signed_number(get("capital"));
@@ -58,7 +59,7 @@ struct MoneyProgram : Program {
         price_tick = number<double>(get("tick"));
         point_value = number<double>(get("point"));
         if (!quantity_step || !price_tick || !point_value)
-            invalid("positive step, tick and point", text);
+            recording_fault("the recorded step, tick or point value is zero", text);
         scale = order_words::UnitScale(quantity_step);
         const auto fee = words(get("fee"));
         if (fee.size() != 2) invalid("commission kind and amount", get("fee"));
@@ -83,7 +84,7 @@ struct MoneyProgram : Program {
     void before(const std::string& ids, const std::string& lots) {
         if (ids != "-") {
             for (const auto& id : split(ids, ',')) {
-                if (id.empty()) invalid("earlier id", ids);
+                if (id.empty()) recording_fault("the recording has an empty earlier id", ids);
                 seen.push_back(lot_id(id));
             }
         }
@@ -99,7 +100,7 @@ struct MoneyProgram : Program {
                 invalid("nonzero holding on the quantity step", lot);
             const auto steps = std::llround(units / quantity_step);
             if (!held.empty() && (steps > 0) != (held.front().steps > 0))
-                invalid("holdings on one side", lots);
+                recording_fault("the recording carries lots on both sides", lots);
             const auto id = lot_id(pair[0]);
             if (std::find(seen.begin(), seen.end(), id) == seen.end()) seen.push_back(id);
             held.push_back({id, steps, number<double>(trade[1]) * price_tick});
@@ -159,7 +160,10 @@ struct MoneyProgram : Program {
         before(row[6], row[7]);
         calls(row[9]);
         const auto chart = words(row[8]);
+        if (chart.size() < closes) recording_fault("the chart lacks recorded bars", row[8]);
         if (chart.size() != closes + 1) invalid("ten bars and the next open", row[8]);
+        if (row[15].size() < closes - 1)
+            recording_fault("the recording lacks a first extreme after the first bar", row[15]);
         if (row[15].size() != closes - 1 || row[15].find_first_not_of("LlHh") != std::string::npos)
             invalid("first extreme for each bar after the first", row[15]);
         for (int i = 0; i < closes; ++i) {
@@ -277,6 +281,7 @@ public:
 template<std::size_t N>
 std::array<double, N> readings(const std::string& text, const std::string& field) {
     const auto cells = split(text, ',');
+    if (cells.size() < N) recording_fault("the recording lacks " + field + " readings", text);
     if (cells.size() != N) invalid(std::to_string(N) + " " + field + " readings", text);
     std::array<double, N> result{};
     std::transform(cells.begin(), cells.end(), result.begin(), signed_number);
@@ -380,7 +385,7 @@ struct Money {
         const auto calls = std::count_if(fills.begin(), fills.end(),
                                          [](const Fill& f) { return f.name == "Margin"; });
         if (row[12] != "-" && calls != number<int>(row[12]))
-            invalid(std::to_string(calls) + " margin calls from the fills", row[12]);
+            recording_fault("the recorded fills show " + std::to_string(calls) + " margin calls", row[12]);
         Recording result{std::move(fills), readings<closes>(row[11], "position"), {}, {}};
         if (!p.money.has_readings() && row[17] != "-")
             result.equity = readings<equity_bars.size()>(row[17], "equity");
@@ -403,7 +408,7 @@ bool carried_lot_closes_at_open() {
         if (row.size() < 3 || identity(row) != label) continue;
         try {
             if (row.size() < split(Money::header.required, '\t').size())
-                invalid("a complete money program", line);
+                recording_fault("the recorded money program lacks columns", line);
             const MoneyProgram program(row);
             try {
                 MoneyPlayer host(program);
@@ -414,8 +419,10 @@ bool carried_lot_closes_at_open() {
             } catch (const std::exception& error) {
                 std::cout << "FAIL " << label << ": expected a completed replay, got " << error.what() << '\n';
             }
-        } catch (const std::exception& error) {
+        } catch (const order_words::InvalidRecording& error) {
             std::cout << "NOT COMPARED " << label << " not played: " << error.what() << '\n';
+        } catch (const std::exception& error) {
+            std::cout << "FAIL " << label << ": " << error.what() << '\n';
         }
         return false;
     }

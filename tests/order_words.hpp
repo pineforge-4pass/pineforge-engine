@@ -7,6 +7,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -66,22 +67,84 @@ inline constexpr char money_trade_example[] =
     "4.1:5:7377.00 5.1:5:7377.00 6.1:5:7377.00 7.1:5:7377.00 8.1:5:7377.00 9.1:5:7377.00"
     "\t5@67>73:?/?\n";
 
-// The direct reader decodes some fields during replay. The machine can
-// also throw invalid_argument, so only mark errors in recorded fields.
+// Reserve this exception for a missing or contradictory recording.
+// A reader that cannot decode a supplied value has failed the replay.
 struct InvalidRecording : std::invalid_argument {
     using std::invalid_argument::invalid_argument;
 };
 
+[[noreturn]] inline void recording_fault(const std::string& reason, const std::string& value) {
+    throw InvalidRecording(reason + ", got '" + value + "'");
+}
+
 [[noreturn]] inline void invalid(const std::string& field, const std::string& value) {
-    throw InvalidRecording("expected " + field + ", got '" + value + "'");
+    if (value.empty()) recording_fault("the recording is missing " + field, value);
+    throw std::invalid_argument("reader expected " + field + ", got '" + value + "'");
+}
+
+inline Words split(const std::string& text, char delimiter);
+
+inline std::string recording_name(const Words& row, std::size_t line) {
+    if (row.size() < 3 || row[0].empty() || row[1].empty() || row[2].empty())
+        return "line " + std::to_string(line);
+    return row[0] + " " + row[1] + " n=" + row[2];
+}
+
+inline void check_fields(const Words& row, const Words& fields) {
+    if (row.size() < fields.size())
+        recording_fault("the recording is missing the column " + fields[row.size()],
+                        std::to_string(row.size()) + " fields");
+    if (row.size() > fields.size())
+        invalid(std::to_string(fields.size()) + " fields", std::to_string(row.size()));
+    for (std::size_t i = 0; i < row.size(); ++i)
+        if (row[i].empty()) recording_fault("the recording has an empty " + fields[i] + " field", row[i]);
 }
 
 struct TableCounts {
     std::size_t read = 0, equal = 0, different = 0;
     std::map<std::string, std::size_t> reasons;
+    std::map<std::string, std::string> listed;
+    std::size_t unlisted = 0;
 
-    void not_compared(const std::string& where, std::string reason) {
-        std::cout << "NOT COMPARED " << where << ": " << reason << '\n';
+    bool load_ceiling(const std::string& table) {
+        const std::string source = __FILE__;
+        const auto path = source.substr(0, source.find_last_of("/\\") + 1) + "order_not_compared.tsv";
+        std::ifstream input(path);
+        std::string line;
+        std::size_t n = 0;
+        while (std::getline(input, line)) {
+            ++n;
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (n == 1 && line == "table\trecording\treason") continue;
+            const auto fields = split(line, '\t');
+            if (n == 1 || fields.size() != 3 || std::find(fields.begin(), fields.end(), "") != fields.end() ||
+                (fields[0] == table && !listed.emplace(fields[1], fields[2]).second)) {
+                std::cout << "NOT COMPARED " << path << ':' << n
+                          << ": expected table, recording and reason once, got '" << line << "'\n";
+                return false;
+            }
+        }
+        if (!n || input.bad() || !input.eof()) {
+            std::cout << "NOT COMPARED " << path << ": expected complete ceiling with header, got "
+                      << n << " lines, read error=" << (input.bad() || !input.eof()) << '\n';
+            return false;
+        }
+        return true;
+    }
+
+    void compared(const std::string& table, const std::string& recording) const {
+        const auto entry = listed.find(recording);
+        if (entry != listed.end())
+            std::cout << table << ": " << recording << ": now compared, remove from the list ("
+                      << entry->second << ")\n";
+    }
+
+    void not_compared(const std::string& where, const std::string& recording, std::string reason) {
+        std::cout << "NOT COMPARED " << where << ": " << recording << ": " << reason << '\n';
+        if (!listed.count(recording)) {
+            ++unlisted;
+            std::cout << "FAIL unlisted recording " << recording << ": " << reason << " at " << where << '\n';
+        }
         // Keep the offending value on the row, not in the grouping key.
         const auto got = reason.find(", got '");
         if (got != std::string::npos) reason.resize(got);
@@ -89,9 +152,18 @@ struct TableCounts {
         ++reasons[reason];
     }
 
-    void summary(const std::string& path) const {
+    void failed(const std::string& where, const std::string& recording, const std::exception& error) {
+        ++different;
+        std::cout << "FAIL " << where << ": " << recording << ": " << error.what() << '\n';
+    }
+
+    bool summary(const std::string& path) const {
+        const auto skipped = read - equal - different;
+        if (skipped > listed.size())
+            std::cout << "FAIL " << path << ": " << skipped << " not compared exceeds ceiling "
+                      << listed.size() << '\n';
         std::cout << "table " << path << ": " << read << " programs, " << equal << " equal, "
-                  << different << " different, " << read - equal - different << " not compared (";
+                  << different << " different, " << skipped << " not compared (";
         if (reasons.empty()) std::cout << "none";
         const char* separator = "";
         for (const auto& reason : reasons) {
@@ -99,6 +171,7 @@ struct TableCounts {
             separator = "; ";
         }
         std::cout << ")\n";
+        return !unlisted && skipped <= listed.size();
     }
 };
 
@@ -141,8 +214,11 @@ bool check_money_outcomes(Replay replay, bool expect_extra_fill_success = false)
     std::getline(sample, line);
     const auto original = split(line, '\t');
     const auto check = [&](const Words& row, const std::string& name, bool success,
-                           const std::string& totals, const std::string& detail) {
-        std::istringstream input(header + "\n" + join(row, "\t") + "\n");
+                           const std::string& totals, const std::string& detail,
+                           const std::string& diagnostic = "", std::size_t copies = 1) {
+        std::string text = header + "\n";
+        for (std::size_t i = 0; i < copies; ++i) text += join(row, "\t") + "\n";
+        std::istringstream input(text);
         std::ostringstream output;
         const auto passed = [&] {
             struct Restore {
@@ -151,12 +227,12 @@ bool check_money_outcomes(Replay replay, bool expect_extra_fill_success = false)
             } restore{std::cout.rdbuf(output.rdbuf())};
             return replay(input, name);
         }();
-        const auto summary = "table " + name + ": 1 programs, 0 equal, " + totals;
+        const auto summary = "table " + name + ": " + std::to_string(copies) + " programs, 0 equal, " + totals;
         const auto report = output.str();
         if (passed == success && report.find(summary) != std::string::npos &&
-            report.find(detail) != std::string::npos) return true;
+            report.find(detail) != std::string::npos && report.find(diagnostic) != std::string::npos) return true;
         std::cout << "FAIL " << name << ": expected success=" << success << ", " << summary << " and " << detail
-                  << "; got success=" << passed << "\n" << report;
+                  << " " << diagnostic << "; got success=" << passed << "\n" << report;
         return false;
     };
 
@@ -174,9 +250,20 @@ bool check_money_outcomes(Replay replay, bool expect_extra_fill_success = false)
     auto outside = original;
     const auto bars = split(outside.at(11), ',').size();
     outside.at(10).replace(0, outside.at(10).find(':'), std::to_string(bars));
+    const auto recording = original.at(0) + " " + original.at(1) + " n=" + original.at(2);
     const bool window = check(outside, "recorded fill outside window", false,
-                              "0 different, 1 not compared", "NOT COMPARED recorded fill outside window:2");
-    return balance && extra && window;
+                              "0 different, 1 not compared", "NOT COMPARED recorded fill outside window:2",
+                              "FAIL unlisted recording " + recording + ": recorded fill outside the window");
+    const bool ceiling = check(outside, "repeated recording", false,
+                               "0 different, 2 not compared", "NOT COMPARED repeated recording:3",
+                               "FAIL repeated recording: 2 not compared exceeds ceiling 0", 2);
+
+    // A leading plus is a valid number even though from_chars rejects it.
+    auto positive = original;
+    positive.at(4).insert(0, "+");
+    const bool parser = check(positive, "signed cap", false, "1 different, 0 not compared",
+                              positive.at(4));
+    return balance && extra && window && ceiling && parser;
 }
 
 template<class T>
@@ -209,7 +296,8 @@ inline Moment moment(const std::string& text, std::size_t bars) {
     const auto parts = split(text, '.');
     if (parts.size() != 2) invalid("bar.calculation", text);
     Moment at{number<std::size_t>(parts[0]), number<std::size_t>(parts[1])};
-    if (at.first >= bars || !at.second) invalid("bar.calculation", text);
+    if (at.first >= bars || !at.second)
+        recording_fault("the calculation is outside the recorded bars or starts at zero", text);
     return at;
 }
 
@@ -223,15 +311,15 @@ void read_calls(const std::string& text, std::size_t bars, const Words& calculat
     for (const auto& list : split(text, '|')) {
         std::istringstream input(list);
         std::string token;
-        if (!(input >> token)) invalid("bar.calculation", list);
+        if (!(input >> token)) recording_fault("the call list has no calculation stamp", list);
         const auto at = moment(token, bars);
         const auto prefix = stamp(at) + ":";
         if (!calculations.empty() &&
             std::none_of(calculations.begin(), calculations.end(), [&](const std::string& reading) {
                 return reading.compare(0, prefix.size(), prefix) == 0;
             }))
-            invalid("a recorded calculation for the calls", token);
-        if (!(input >> token)) invalid("calculation and calls", list);
+            recording_fault("the calls have no corresponding recorded calculation", token);
+        if (!(input >> token)) recording_fault("the calculation has an empty call list", list);
         do {
             // A group adds a second '=' to a named call.
             const auto end = token.find('=');
@@ -240,7 +328,8 @@ void read_calls(const std::string& text, std::size_t bars, const Words& calculat
                     token.find("cancel_close:") != 0) invalid("name=call or cancellation", token);
                 send(at, "-", token);
             } else {
-                if (!end || end + 1 == token.size()) invalid("name=call", token);
+                if (!end || end + 1 == token.size())
+                    recording_fault("the recorded call is missing its name or body", token);
                 send(at, token.substr(0, end), token.substr(end + 1));
             }
         } while (input >> token);
@@ -264,7 +353,8 @@ void read_size(Call& call, const std::string& size) {
 inline pineforge::order_machine::Group group_of(const std::string& word, bool exit) {
     using pineforge::order_machine::Group;
     const auto pair = split(word, '=');
-    if (pair.size() != 2 || pair[1].empty()) invalid("group", word);
+    if (pair.size() != 2) invalid("group", word);
+    if (pair[1].empty()) recording_fault("the recorded group name is empty", word);
     if (pair[0] == "reduce") return {Group::Reduce, pair[1]};
     if (!exit && pair[0] == "cancel") return {Group::Cancel, pair[1]};
     invalid(exit ? "reduce group" : "cancel or reduce group", word);
@@ -285,7 +375,7 @@ struct Levels {
             if (end == std::string::npos) invalid("price or distance", term);
             const auto count = number<Steps>(term.substr(end));
             const auto set = [&](double& field, double value) {
-                if (!std::isnan(field)) invalid("one value per price or distance", spec);
+                if (!std::isnan(field)) recording_fault("the recording repeats a price or distance", spec);
                 field = value;
             };
             if (key == "lim") set(limit, count * tick);
@@ -298,7 +388,7 @@ struct Levels {
             else invalid("known price or distance", term);
         }
         if ((std::isfinite(trail_price) || std::isfinite(trail_points)) != std::isfinite(offset))
-            invalid("trail start and offset", spec);
+            recording_fault("the recorded trail lacks its start or offset", spec);
     }
 };
 
@@ -351,16 +441,17 @@ struct MoneySettings {
             if (parts.size() != 3) invalid("bar.calculation:position:equity", reading);
             const auto at = moment(parts[0], bars);
             if (!has_readings()) {
-                if (at.first != 0) invalid("first closing calculation", reading);
+                if (at.first != 0) recording_fault("the first bar has no recorded calculation", reading);
                 first = at.second;
             }
             expected.calculations.push_back(stamp(at) + ":" + decimal(signed_value(parts[1]))
                                             + ":" + decimal(signed_value(parts[2])));
         }
-        if (!has_readings()) invalid("calculation readings", row[21]);
+        if (!has_readings()) recording_fault("the calculation readings are absent", row[21]);
         if (row[17] != "-") {
             const auto values = split(row[17], ',');
-            if (values.size() != bars) invalid("equity at each close", row[17]);
+            if (values.size() != bars)
+                recording_fault("the number of closing balances differs from the recorded bars", row[17]);
             for (const auto& value : values) expected.equity.push_back(decimal(signed_value(value)));
         }
     }
@@ -388,7 +479,7 @@ inline std::string close_key(std::size_t index) {
 inline std::size_t close_index(const std::string& line) {
     if (line.compare(0, 4, "line") != 0) invalid("close line", line);
     const auto n = number<int>(line.substr(4));
-    if (!n) invalid("line starting at one", line);
+    if (!n) recording_fault("the recorded close line is zero", line);
     return n - 1;
 }
 

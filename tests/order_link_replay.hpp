@@ -41,6 +41,7 @@ using order_words::Words;
 using order_words::close_key;
 using order_words::invalid;
 using order_words::number;
+using order_words::recording_fault;
 using order_words::split;
 using order_words::words;
 using pineforge::Bar;
@@ -125,7 +126,7 @@ struct Prices {
         const bool stop = word.compare(0, 3, "stp") == 0;
         if (!stop && word.compare(0, 3, "lim") != 0) invalid("limit or stop", word);
         auto& price = stop ? call.stop : call.limit;
-        if (!std::isnan(price)) invalid("one price per leg", word);
+        if (!std::isnan(price)) recording_fault("the recording repeats a price leg", word);
         const auto distance = word.substr(3);
         const double base = std::isfinite(level) ? level : fixed ? first : close;
         const double past = distance == "far" ? -base * (fixed ? 0.04 : 0.05)
@@ -155,7 +156,7 @@ inline Call seed(const std::string& lot, const std::string& name) {
     Call call{Kind::Order, name, lot_id(lot.substr(0, sign))};
     call.buy = lot[sign] == '+';
     call.qty = number<double>(lot.substr(sign + 1));
-    if (!call.qty) invalid("positive lot", lot);
+    if (!call.qty) recording_fault("the recorded lot has zero units", lot);
     return call;
 }
 
@@ -168,7 +169,7 @@ struct Reader {
         if (line.compare(0, 4, "line") == 0 && line.size() > 4 &&
             line.find_first_not_of("0123456789", 4) == std::string::npos) {
             const int n = number<int>(line.substr(4));
-            if (n == 0) invalid("close line starting at one", line);
+            if (n == 0) recording_fault("the recorded close line is zero", line);
             last_line = std::max(last_line, n);
             return n;
         }
@@ -181,7 +182,8 @@ struct Reader {
                bool named = false) {
         const bool immediate = order_words::take_immediate(word);
         const auto w = split(word, ':');
-        if (std::find(w.begin(), w.end(), "") != w.end()) invalid("call", word);
+        if (std::find(w.begin(), w.end(), "") != w.end())
+            recording_fault("the recorded call has an empty field", word);
         if (word == "cancel_all") return {Kind::CancelAll, name, {}};
         if (word == "close_all") {
             Call call{Kind::CloseAll, name, close_key("all")};
@@ -295,7 +297,7 @@ struct Program {
         // Remember earlier ids by trading one step round trip for each.
         if (has_bars && row[13] != "-") {
             for (const auto& id : split(row[13], ',')) {
-                if (id.empty()) invalid("earlier id", row[13]);
+                if (id.empty()) recording_fault("the recording has an empty earlier id", row[13]);
                 remember(lot_id(id));
             }
         }
@@ -504,10 +506,11 @@ inline std::vector<Fill> read_fills(const std::string& text, int bars) {
             invalid("bar:call:units@tick:kind", token);
         const auto bar = number<int>(f[0]);
         const auto trade = split(f[2], '@');
-        if (bar >= bars || trade.size() != 2 || trade[0].find_first_of("+-") != 0)
+        if (bar >= bars) recording_fault("recorded fill outside the window", token);
+        if (trade.size() != 2 || trade[0].find_first_of("+-") != 0)
             invalid("signed fill on a chart bar", token);
         const auto units = signed_number(trade[0]);
-        if (!units) invalid("nonzero fill", token);
+        if (!units) recording_fault("the recorded fill has zero units", token);
         fills.push_back({bar, f[1], units, number<double>(trade[1]), f[3]});
     }
     return fills;
@@ -631,7 +634,7 @@ inline Result recorded(const Program& p, const std::string& text) {
             (pair[1] != "Z" && (!sides.count(pair[1]) || pair[1].front() == 'S')))
             invalid("opener>closer:units", trade);
         const double qty = number<double>(parts[1]);
-        if (!qty) invalid("positive trade", trade);
+        if (!qty) recording_fault("the recorded trade has zero units", trade);
         result.add(pair[0], pair[1], qty, sides.at(pair[0]));
     }
     return result;
@@ -736,8 +739,8 @@ bool table(std::istream& input, const std::string& name, bool required) {
     std::string line;
     read_line(input, line);
     const auto& header = Format::header;
-    auto fields = split(line, '\t');
-    const auto columns = fields.size();
+    const auto columns = split(line, '\t');
+    auto fields = columns;
     const char* fallback = nullptr;
     if (header.after_last && fields.size() >= 2 && fields.back() == header.after_last &&
         fields[fields.size() - 2] == header.last)
@@ -746,22 +749,24 @@ bool table(std::istream& input, const std::string& name, bool required) {
     else fallback = header.fallback;
     const auto prefix = order_words::join(fields, "\t");
     if (prefix != header.required && prefix != std::string(header.required) + header.extension) {
-        std::cout << "NOT COMPARED " << name << ":1: expected " << header.required
+        std::cout << (line.empty() ? "NOT COMPARED " : "FAIL ") << name << ":1: expected " << header.required
                   << " with optional '" << header.last << "'"
                   << ", got '" << line << "'\n";
         return false;
     }
     order_words::TableCounts counts;
+    if (!counts.load_ceiling(name)) return false;
     std::size_t completed = 0;
     Pairs pairs;
     while (read_line(input, line)) {
         ++counts.read;
         auto row = split(line, '\t');
         const auto width = row.size();
+        const auto recording = order_words::recording_name(row, counts.read + 1);
+        const auto where = name + ":" + std::to_string(counts.read + 1);
         std::string verdict = "not played";
         try {
-            if (width != columns || std::find(row.begin(), row.end(), "") != row.end())
-                invalid(std::to_string(columns) + " nonempty fields", line);
+            order_words::check_fields(row, columns);
             if (fallback) row.emplace_back(fallback);
             const auto p = Format::program(row);
             auto expected = Format::recording(p, row);
@@ -771,11 +776,11 @@ bool table(std::istream& input, const std::string& name, bool required) {
                 host.play();
                 diff = compare(p, host, std::move(expected));
                 ++completed;
+                counts.compared(name, recording);
             } catch (const std::exception& error) {
                 // The recording was readable. A failed play is a difference
                 // and still leaves the external table incomplete.
-                diff = {"replay " + name + ":" + std::to_string(counts.read + 1),
-                        "complete result", error.what()};
+                diff = {"replay " + where, "complete result", error.what()};
             }
             if (diff.column.empty()) {
                 ++counts.equal;
@@ -787,11 +792,14 @@ bool table(std::istream& input, const std::string& name, bool required) {
                           << " | recorded " << diff.recorded << " | played " << diff.played
                           << diff.counts << '\n';
             }
+        } catch (const order_words::InvalidRecording& error) {
+            counts.not_compared(where, recording, error.what());
         } catch (const std::exception& error) {
-            counts.not_compared(name + ":" + std::to_string(counts.read + 1), error.what());
+            verdict = "different";
+            counts.failed(where, recording, error);
         }
         if constexpr (Format::has_close_rule) {
-            if (width == columns) Format::pair(pairs, row, verdict);
+            if (width == columns.size()) Format::pair(pairs, row, verdict);
         }
     }
     if (input.bad() || !input.eof() || !counts.read) {
@@ -801,8 +809,7 @@ bool table(std::istream& input, const std::string& name, bool required) {
     }
     if constexpr (Format::has_close_rule)
         std::cout << name << ": close-rule pairs " << pairs.count() << '\n';
-    counts.summary(name);
-    return completed == counts.read && (!required || counts.equal == counts.read);
+    return counts.summary(name) && completed == counts.read && (!required || counts.equal == counts.read);
 }
 
 template<class Format, std::size_t N>
