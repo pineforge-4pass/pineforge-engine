@@ -42,7 +42,8 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     const auto& consumer = NativeExecutionConsumer::bound(host);
     if (!consumer.running()) return event; // A standalone book has no run journal.
     const auto* current = consumer.current_point();
-    if (!current) throw std::logic_error("order fill outside the current bar");
+    if (!current)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {}, "order fill outside the current bar");
 
     // A correction keeps its place. Reusing a name and comment for a new
     // order does not reuse that place.
