@@ -1083,21 +1083,25 @@ void trail_last_bit(Side side) {
     expect_fills(m.point(stop), {{"S", other, 1, stop}, {"T", other, 1, stop}});
 }
 
-// A call leaves the trail asleep at a better price. It must wake
-// before the immediate orders are collected, even without a fill.
+// The immediate limit can reduce the stop only if the closing look
+// wakes the trail before the limit trades.
 void closing_look(Side side) {
     const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
     auto m = holding(side, 3);
-    m.exit({"T", "T", 4, 0, From::ThisPoint}, {}, QuantityIntent::all(),
+    const Group group{Group::Reduce, "pair"};
+    m.exit({"T", "T", 4, 0, From::NextPoint, group}, {}, QuantityIntent::units(2),
            {{Price::Trail, 2, true, 2}});
     expect_fills(m.point(price(2)), {});
     expect_fills(m.point(price(6), true), {});
     m.start();
     m.order({"Q", "Q", 2}, opposite(side), 1);
-    expect_fills(m.this_point(), {});
+    m.order({"L", "L", 2, 0, From::ThisPoint, group}, opposite(side), 1, {Price::Limit, price(6)});
+    expect_fills(m.this_point(), {{"L", opposite(side), 1, price(6)}});
     const auto& x = m.lots().at(0).exits.at(0);
-    expect(!x.asleep && x.trail.best == price(6) && x.work.at(0).steps == 2,
-           "missed the look after the closing calls");
+    expect(!x.asleep && x.trail.best == price(6) && x.work.at(0).steps == 1,
+           "the trail woke after the limit");
+    m.cancel("Q");
+    expect_fills(m.point(price(4)), {{"T", opposite(side), 1, price(4)}});
 }
 
 // Recorded on TradingView: an armed trail follows each better point.
@@ -2261,6 +2265,27 @@ void cut_after_zero(Side side) {
     }
 }
 
+// The first cut leaves four on each price. Moving just the limit
+// restores seven there. The next cut takes only the stop to zero.
+void cut_one_price(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    const auto other = opposite(side);
+    auto m = holding(side, 10);
+    const auto bracket = [&](double gain) {
+        m.exit(member("Y", reduce, 4), {}, QuantityIntent::units(7),
+               {{Price::Limit, price(gain)}, {Price::Stop, price(-2)}});
+    };
+    bracket(5);
+    m.order(member("A", reduce), other, 3, {Price::Limit, price(1)});
+    expect_fills(m.point(price(1)), {{"A", other, 3, price(1)}});
+    m.start();
+    bracket(6);
+    m.order(member("B", reduce), other, 4, {Price::Limit, price(2)});
+    expect_fills(m.point(price(2)), {{"B", other, 4, price(2)}});
+    expect_fills(m.point(price(-2)), {});
+    expect_fills(m.point(price(6)), {{"Y", other, 3, price(6)}});
+}
+
 // Recorded: a working exit spends its own reservation.
 // The other exit keeps the units the group left, even after a miss.
 void same_lot(Side side) {
@@ -2459,8 +2484,8 @@ void refused_member(Side side) {
 }
 
 // Recorded on TradingView in December 2026 with other numbers:
-// the better price restores the five units. They exhaust the other
-// group member. Derived: resume with a market leg due now.
+// the better price restores five units on the stop but leaves the
+// limit reduced. Derived: resume with a market leg due now.
 void resume_group(Side side) {
     const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
     const auto other = opposite(side);
@@ -2469,7 +2494,7 @@ void resume_group(Side side) {
     const auto j = add_lot(m, side, "J", 3);
     m.exit(member("X", reduce, 4), {"H"}, QuantityIntent::units(3), {{Price::Limit, price(6)}});
     m.exit(member("Y", reduce, 4), {"H"}, QuantityIntent::all(),
-           {{Price::Trail, price(6), false, 4, 11}});
+           {{Price::Trail, price(6), false, 4, 11}, {Price::Limit, price(15)}});
     expect_fills(m.point(price(6)), {{"X", other, 3, price(6)}});
     expect_fills(m.point(price(12)), {});
     expect_fills(m.point(price(11)), {});
@@ -2483,7 +2508,7 @@ void resume_group(Side side) {
     const auto resume = [&](Machine& machine) {
         const auto& y = machine.lots().at(0).exits.at(0);
         expect(y.call.group == reduce && y.trail.best == price(12)
-               && y.made == 5 && y.work.at(0).steps == 5
+               && y.made == 5 && y.work.at(0).steps == 2 && y.work.at(1).steps == 5
                && std::abs(machine.held()) == 8 && std::abs(machine.projected()) == 7,
                "lost the remade trail or the pending market leg");
         const auto now = machine.this_point();
@@ -3183,6 +3208,7 @@ bool calls_and_points() {
         {"finished exit", finished_exit},
         {"zero claim", zero_claim},
         {"cut after zero", cut_after_zero},
+        {"cut one price", cut_one_price},
         {"same lot", same_lot},
         {"grouped trail", grouped_trail},
         {"lowered stop-limit", lowered_stop_limit},
