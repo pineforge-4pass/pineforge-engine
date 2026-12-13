@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the resident map's standalone put ranges and single full scan."""
+"""Check the resident map's standalone put ranges and each part's scan."""
 from pathlib import Path
 import re
 import unittest
@@ -34,7 +34,7 @@ class ResidentMapSlicesCover(unittest.TestCase):
         counts = re.findall(r'constexpr int kSliceCount = (\d+);', code)
         self.assertEqual(counts, ['2'])
         count = int(counts[0])
-        # The helper registers the no-argument run, which owns the final part.
+        # The helper passes the final part explicitly under the original name.
         parts = [(f'{PREFIX}_slice_{i}', [PREFIX, '--slice', f'{i}/{count}'])
                  for i in range(1, count)]
         cover = (f'{PREFIX}_slices_cover', [
@@ -47,8 +47,9 @@ class ResidentMapSlicesCover(unittest.TestCase):
         self.assertEqual(fragment.count(f'pineforge_add_unit_test({PREFIX})'), 1)
         helper, = re.findall(r'function\(pineforge_add_unit_test test_name\)(.*?)endfunction\(\)',
                              cmake, re.S)
-        self.assertIn('add_test(NAME ${test_name} COMMAND ${test_name})', helper)
-        self.assertNotIn(f'test_name STREQUAL "{PREFIX}"', helper)
+        self.assertIn(f'elseif(test_name STREQUAL "{PREFIX}") '
+                      'add_test(NAME ${test_name} COMMAND ${test_name} '
+                      f'--slice {count}/{count})', ' '.join(helper.split()))
         self.assertNotRegex(cmake, rf'add_test\(\s*NAME\s+{PREFIX}\w*\b')
         properties = re.findall(r'set_tests_properties\(([^)]*?)\bPROPERTIES\s+([^)]*)\)',
                                 fragment, re.S)
@@ -71,7 +72,7 @@ class ResidentMapSlicesCover(unittest.TestCase):
         self.assertEqual(end, 1000000)
         self.assertGreater(ranges[0][2], 120000)
         code = ' '.join(code.split())
-        self.assertIn('if (slice == 0) slice = kSliceCount;', code)
+        self.assertIn('if (slice == 0) return run({0, 0, kParts[kSliceCount - 1].end});', code)
         self.assertIn('for (const auto& part : kParts) { '
                       'if (slice != 0 && part.slice != slice) continue; '
                       'return run(part);', code)
@@ -80,11 +81,13 @@ class ResidentMapSlicesCover(unittest.TestCase):
                       'if (inserted < part.first) { auto batch = session.store.scope(); '
                       'fill_to(std::min(wanted, part.first)); batch.commit(); } '
                       'fill_to(wanted);', code)
-        self.assertIn('if (part.slice == kSliceCount) { '
-                      'const auto reads_before = session.store.read_calls; '
-                      'for (cr559::Scalar index = 0; index < inserted; ++index)', code)
+        self.assertNotIn('if (part.slice == kSliceCount)', code)
+        self.assertIn('const auto reads_before = session.store.read_calls; '
+                      'for (cr559::Scalar index = 0; index < inserted; ++index) '
+                      'cr559::require(map.get(cr559::key_for(index)) == cr559::value_for(index),',
+                      code)
         print(f'Resident-map cover: {count} slices, {end} standalone puts, '
-              'one million-pair scan', flush=True)
+              'each part scans its map', flush=True)
 
 
 if __name__ == '__main__':

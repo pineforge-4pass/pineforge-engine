@@ -4,7 +4,7 @@ if(UNIX)
     pineforge_add_unit_test(test_cr559_map_capacity_default)
     list(APPEND TEST_SOURCES test_cr559_map_capacity_resident)
     pineforge_add_unit_test(test_cr559_map_capacity_resident)
-    # The helper's no-argument row owns part 2 and the only million-pair scan.
+    # The original name owns part 2. Each part reads back its own map.
     add_test(NAME test_cr559_map_capacity_resident_slice_1
         COMMAND test_cr559_map_capacity_resident --slice 1/2)
     add_test(NAME test_cr559_map_capacity_resident_slices_cover

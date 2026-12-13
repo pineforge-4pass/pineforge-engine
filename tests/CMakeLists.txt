@@ -3776,6 +3776,8 @@ function(pineforge_add_unit_test test_name)
     elseif(test_name STREQUAL "test_exit_group_reorder_scaling")
         add_test(NAME test_exit_group_reorder_scaling_slice_1 COMMAND ${test_name} scaling)
         add_test(NAME test_exit_group_reorder_scaling_slice_2 COMMAND ${test_name} publication)
+    elseif(test_name STREQUAL "test_cr559_map_capacity_resident")
+        add_test(NAME ${test_name} COMMAND ${test_name} --slice 2/2)
     elseif(NOT test_name STREQUAL "test_l4g_runtime_budget"
             AND NOT test_name STREQUAL "test_l8a_adapter_policy_delta"
             AND NOT test_name STREQUAL "test_feed_projection_security"

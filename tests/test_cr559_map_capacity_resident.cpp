@@ -96,25 +96,23 @@ int run(const Part& part) {
             const auto stats = session.store.stats();
             cr559::require(stats.bytes_backing > stats.bytes_resident,
                            "resident row did not spill beyond its fixed working set");
-            // Only the full row sees every key after the last rehash.
-            if (part.slice == kSliceCount) {
-                const auto reads_before = session.store.read_calls;
-                for (cr559::Scalar index = 0; index < inserted; ++index)
-                    cr559::require(map.get(cr559::key_for(index)) == cr559::value_for(index),
-                                   "million-pair rehash changed a stored value");
-                // For this distributed integer population, uncached get reads a
-                // header, a bucket, a short chain, a key and a value. Count Store
-                // reads instead of timing: allocating unused extra buckets while
-                // still hashing into the old 16-bit domain must fail too.
-                cr559::require(session.store.read_calls - reads_before <=
-                                   8 * static_cast<std::uint64_t>(inserted),
-                               "million-pair lookup chains still grow with population");
-                cr559::require(a5_heap::growth(a5_heap::live.load(), heap_before) <=
-                                   a5_fixture::operation_ceiling &&
-                                   a5_heap::growth(a5_heap::peak.load(), heap_before) <=
-                                   a5_fixture::operation_ceiling,
-                               "map lookups retained or materialized population-sized C++ heap");
-            }
+            // Check the map built by this run, including every standalone put.
+            const auto reads_before = session.store.read_calls;
+            for (cr559::Scalar index = 0; index < inserted; ++index)
+                cr559::require(map.get(cr559::key_for(index)) == cr559::value_for(index),
+                               "resident map rehash changed a stored value");
+            // For this distributed integer population, uncached get reads a
+            // header, a bucket, a short chain, a key and a value. Count Store
+            // reads instead of timing: allocating unused extra buckets while
+            // still hashing into the old 16-bit domain must fail too.
+            cr559::require(session.store.read_calls - reads_before <=
+                               8 * static_cast<std::uint64_t>(inserted),
+                           "resident map lookup chains still grow with population");
+            cr559::require(a5_heap::growth(a5_heap::live.load(), heap_before) <=
+                               a5_fixture::operation_ceiling &&
+                               a5_heap::growth(a5_heap::peak.load(), heap_before) <=
+                               a5_fixture::operation_ceiling,
+                           "map lookups retained or materialized population-sized C++ heap");
         }
         cr559::require(session.store.stats().bytes_live == baseline.bytes_live,
                        "resident row retained dead map roots");
@@ -140,8 +138,8 @@ int main(int argc, char** argv) {
         slice = argv[2][0] - '0';
     }
 
-    // The original CTest name runs all seven checkpoints on one map.
-    if (slice == 0) slice = kSliceCount;
+    // Without a slice, put every pair individually on one map.
+    if (slice == 0) return run({0, 0, kParts[kSliceCount - 1].end});
     for (const auto& part : kParts) {
         if (slice != 0 && part.slice != slice) continue;
         return run(part);
