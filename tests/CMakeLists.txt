@@ -9383,6 +9383,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     pineforge_add_unit_test(test_order_link_place_close_turn)
     pineforge_add_unit_test(test_cover_lots)
     pineforge_add_unit_test(test_cover_groups)
+    pineforge_add_unit_test(test_cover_resume)
 endif()
 
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
