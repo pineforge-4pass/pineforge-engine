@@ -403,10 +403,12 @@ void twin_forced_execution_price() {
     CHECK(rows[0].price == 94.98);
 }
 
-// MG-A + MG-D. A cash-per-order commission: TradingView does not charge it
-// against the margin equity, and does not net it out of the liquidation
-// level either. The kernel's own numbers do both, so on THIS tape the L4
-// model liquidates and TradingView does not.
+// MG-A + MG-D. A cash-per-order commission. TradingView's recordings with a
+// fee per order and margin calls show that the fee an open lot has paid IS in
+// the equity of the margin look: 2,628 programs that play differently under
+// the two readings all follow this one. So the entry sized to the margin
+// limit is called at the fill bar's open: 990 against 1000 needed, 10
+// missing, 4 x 10 / (100 x 50%) = 0.8 units at 100, leaving 19.2.
 void twin_cash_commission_equity_and_level() {
     TvConfig config;
     config.capital = 1000.0;
@@ -428,8 +430,12 @@ void twin_cash_commission_equity_and_level() {
     kernel.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(kernel.last_error().empty());
 
-    CHECK(adapter.margin_rows().empty());
-    CHECK(adapter.position() == 20.0);
+    const auto calls = adapter.margin_rows();
+    CHECK(calls.size() == 1);
+    CHECK(!calls.empty() && std::abs(calls.front().qty - 0.8) < 1e-9);
+    CHECK(!calls.empty() && std::abs(calls.front().exit_price - 100.0) < 1e-9);
+    CHECK(!calls.empty() && calls.front().exit_time == bars[1].timestamp);
+    CHECK(std::abs(adapter.position() - 19.2) < 1e-9);
 
     // The same kernel on its own money DOES liquidate here: marked equity is
     // 990 against a requirement of 1000 at the entry mark itself.
