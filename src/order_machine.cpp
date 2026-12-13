@@ -107,8 +107,22 @@ Side exit_side(const Lot& lot) {
     return lot.steps > 0 ? Side::Sell : Side::Buy;
 }
 
-void remember(std::vector<std::string>& seen, const std::string& id) {
-    if (std::find(seen.begin(), seen.end(), id) == seen.end()) seen.push_back(id);
+void remember(State& state, const std::string& id) {
+    const auto [at, added] = state.seen_at.try_emplace(id, state.seen.size());
+    if (!added) return;
+    try {
+        state.seen.push_back(id);
+    } catch (...) {
+        state.seen_at.erase(at);
+        throw;
+    }
+}
+
+// A caller can supply earlier ids when building a starting position.
+// A snapshot from the machine already has every position.
+void remember(State& state) {
+    for (auto i = state.seen_at.size(); i < state.seen.size(); ++i)
+        state.seen_at.insert_or_assign(state.seen[i], i);
 }
 
 bool at_market(const std::vector<Leg>& legs) {
@@ -252,6 +266,11 @@ Machine::Machine(Market market, Rank rank, Money* money)
     distance("Market::slippage", market.slippage);
     distance("Market::through", market.through);
     check(static_cast<bool>(rank_), "Rank", "a callable function", static_cast<bool>(rank_));
+}
+
+void Machine::restore(State state) {
+    remember(state);
+    state_ = std::move(state);
 }
 
 double Machine::mark(double price) const {
@@ -611,9 +630,18 @@ std::vector<Lot*> Machine::ranked(const Scope& scope) {
     for (auto& lot : state_.lots)
         if (scope.includes(lot.id)) selected.push_back(&lot);
     if (scope.id.empty() && selected.size() > 1) {
-        std::stable_sort(selected.begin(), selected.end(), [&](const Lot* a, const Lot* b) {
-            return rank_(a->id, state_.seen) < rank_(b->id, state_.seen);
+        const auto count = state_.seen.size();
+        std::vector<std::pair<std::size_t, Lot*>> ranks;
+        ranks.reserve(selected.size());
+        for (auto* lot : selected) {
+            const auto at = state_.seen_at.find(lot->id);
+            const auto younger = at == state_.seen_at.end() ? count : count - 1 - at->second;
+            ranks.emplace_back(rank_(lot->id, count, younger), lot);
+        }
+        std::stable_sort(ranks.begin(), ranks.end(), [](const auto& a, const auto& b) {
+            return a.first < b.first;
         });
+        for (std::size_t i = 0; i < ranks.size(); ++i) selected[i] = ranks[i].second;
     }
     return selected;
 }
@@ -739,7 +767,7 @@ std::vector<Outcome> Machine::exit(Call call, Scope scope, QuantityIntent wish,
     if (!legs.empty() && mine.empty() && std::none_of(orders().begin(), orders().end(),
         [&](const Order& o) { return !o.margin && !o.close && scope.includes(o.call.lot_id); }))
         return result;
-    if (!legs.empty() && !scope.id.empty()) remember(state_.seen, scope.id);
+    if (!legs.empty() && !scope.id.empty()) remember(state_, scope.id);
     const auto old = std::find_if(state_.cover.begin(), state_.cover.end(), [&](const Cover& c) {
         return c.call.key == call.key && c.scope.id == scope.id;
     });
@@ -769,7 +797,7 @@ void Machine::open(const Fill& fill, Round& round) {
             fill.opened, fill.price, {}, {}};
     reset_book();
     state_.book.push_back({lot.id, lot.steps, lot.number});
-    remember(state_.seen, lot.id);
+    remember(state_, lot.id);
     // At birth a play can spend the lot without putting its neighbours to sleep.
     for (bool general : {false, true}) {
         for (bool market : {true, false}) {

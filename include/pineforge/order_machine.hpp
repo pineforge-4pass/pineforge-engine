@@ -9,6 +9,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -172,6 +173,7 @@ struct State {
     std::vector<BookLot> book;
     std::vector<Cover> cover;
     std::vector<std::string> seen; // first lot or first accepted exit naming it, whichever came first
+    std::unordered_map<std::string, std::size_t> seen_at; // position of each id in seen
     Ticket tail = 0; // last ticket given
     double here = 0; // chart price, before conversion to ticks
 };
@@ -219,8 +221,10 @@ struct Market {
     double slack = 1e-9;
 };
 
-using Rank = std::function<std::size_t(const std::string& id,
-                                       const std::vector<std::string>& seen)>;
+// count is the number of distinct ids seen. younger is how many came
+// after this id, or count if the id has not been seen.
+using Rank = std::function<std::size_t(const std::string& id, std::size_t count,
+                                       std::size_t younger)>;
 
 // booked comes once for what a fill closes: steps is the total with
 // the sign of the lots, lot is the first taken. It comes once for what
@@ -300,7 +304,7 @@ public:
     std::vector<Fill> margin_call(double price);
 
     const State& state() const { return state_; }
-    void restore(State state) { state_ = std::move(state); }
+    void restore(State state);
     const std::vector<Lot>& lots() const { return state_.lots; }
     const std::vector<Order>& orders() const { return state_.orders; }
     const std::vector<BookLot>& book() const { return state_.book; }

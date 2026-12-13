@@ -25,12 +25,11 @@ double tick_slack(int decimals, double band) {
     return decimals < 0 ? order_machine::Market{}.slack : band / std::pow(10.0, 2 * decimals);
 }
 
-std::size_t rank_id(const std::string& id, const std::vector<std::string>& seen) {
+std::size_t rank_id(const std::string& id, std::size_t count, std::size_t younger) {
     std::uint32_t hash = 0;
     for (unsigned char c : id) hash = 31U * hash + c;
-    const auto slot = (hash ^ (hash >> 16)) & (seen.size() <= 12 ? 15U : 31U);
-    const auto younger = std::find(seen.rbegin(), seen.rend(), id) - seen.rbegin();
-    return slot * seen.size() + younger;
+    const auto slot = (hash ^ (hash >> 16)) & (count <= 12 ? 15U : 31U);
+    return slot * count + younger;
 }
 
 template<class Kind>

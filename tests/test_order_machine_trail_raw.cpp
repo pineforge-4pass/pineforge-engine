@@ -15,7 +15,7 @@ void require(bool ok, const char* message) {
 }
 
 struct Walk : Host {
-    Machine machine{{1, tick}, [](const auto&, const auto&) { return std::size_t{0}; }};
+    Machine machine{{1, tick}, [](const auto&, auto, auto) { return std::size_t{0}; }};
     Run run{machine, {}, *this};
     std::vector<Fill> fills;
 

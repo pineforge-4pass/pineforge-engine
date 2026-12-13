@@ -123,12 +123,11 @@ std::string ranked_id(const std::string& id) {
 }
 
 // In one slot the youngest id comes first, but lots of one id keep their order.
-std::size_t lot_rank(const std::string& id, const Words& seen) {
+std::size_t lot_rank(const std::string& id, std::size_t count, std::size_t younger) {
     std::uint32_t hash = 0;
     for (unsigned char c : ranked_id(id)) hash = 31U * hash + c;
-    const auto slot = (hash ^ (hash >> 16)) & (seen.size() <= 12 ? 15U : 31U);
-    const auto younger = std::find(seen.rbegin(), seen.rend(), id) - seen.rbegin();
-    return slot * seen.size() + younger;
+    const auto slot = (hash ^ (hash >> 16)) & (count <= 12 ? 15U : 31U);
+    return slot * count + younger;
 }
 
 class Player {
@@ -1263,6 +1262,7 @@ void resume_machine(Side side) {
     };
     const Ticket ticket = resume(m);
     expect(resume(restored) == ticket && restored.state().seen == m.state().seen
+           && restored.state().seen_at == m.state().seen_at
            && restored.held() == direction && restored.projected() == direction,
            "resumed with different tickets, history or balances");
 }
@@ -1538,10 +1538,8 @@ void rank_before_open(Side side) {
 
 // Derived, not measured: the rank gets even the ids whose lots are gone.
 void rank_history(Side side) {
-    Words history;
-    Machine m({1, 1}, [&](const std::string& id, const Words& seen) -> std::size_t {
-        history = seen;
-        return std::find(seen.rbegin(), seen.rend(), id) - seen.rbegin();
+    Machine m({1, 1}, [](const std::string&, std::size_t, std::size_t younger) {
+        return younger;
     });
     m.start();
     m.order({"A", "A", 2, 0}, side, 1);
@@ -1559,6 +1557,7 @@ void rank_history(Side side) {
     const auto last = m.lots().at(2).number;
     m.start();
     m.exit({"X", "X", 4, 3}, {}, QuantityIntent::all(), passed_limit(side));
+    const auto& history = m.state().seen;
     expect(history == Words{"A", "H", "B"}, "wrong first-lot history: " + join(history));
     const auto fills = m.point(100);
     expect(fills.size() == 3 && fills[0].owner == middle && fills[1].owner == first
@@ -3256,7 +3255,7 @@ void caller_values() {
         const auto& order = s.orders.at(0);
         const auto& book = s.book.at(0);
         const auto& cover = s.cover.at(0);
-        return std::make_tuple(s.here, s.tail, s.seen, s.lots.size(), lot.number, lot.steps,
+        return std::make_tuple(s.here, s.tail, s.seen, s.seen_at, s.lots.size(), lot.number, lot.steps,
             lot.exits.size(), exit.asleep, exit.work.at(0).steps, exit.work.at(0).level,
             s.orders.size(), order.call.key, order.place, order.steps, order.price.level,
             s.book.size(), book.id, book.lot, book.steps, s.cover.size(), cover.call.key,

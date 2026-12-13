@@ -244,8 +244,12 @@ class AllowedTape {
         std::vector<Lot*> result;
         for (auto& lot : lots_)
             if (lot.left && (id.empty() || lot.id == id)) result.push_back(&lot);
+        const auto rank = [&](const std::string& name) {
+            const auto younger = std::find(seen_.rbegin(), seen_.rend(), name) - seen_.rbegin();
+            return order_words::lot_rank(name, seen_.size(), younger);
+        };
         std::stable_sort(result.begin(), result.end(), [&](Lot* a, Lot* b) {
-            return order_words::lot_rank(a->id, seen_) < order_words::lot_rank(b->id, seen_);
+            return rank(a->id) < rank(b->id);
         });
         return result;
     }

@@ -72,7 +72,7 @@ struct Bar : Host {
         : side(initial), opposite(initial == Side::Buy ? Side::Sell : Side::Buy),
           direction(initial == Side::Buy ? 1 : -1),
           machine({1, 1, slippage, through},
-                  [](const std::string&, const std::vector<std::string>&) -> std::size_t {
+                  [](const std::string&, std::size_t, std::size_t) -> std::size_t {
                       return 0;
                   }, money),
           run(machine, when, *this) {}
