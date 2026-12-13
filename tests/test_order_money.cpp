@@ -401,6 +401,47 @@ void shared_fee(Side side) {
     CHECK(d.account.equity(p) == 600 + 3 * 8 - 3 * 8);
 }
 
+void half_limits(Side side) {
+    const auto other = opposite(side);
+    const double limit = 100 + sign(side) * 4;
+    for (bool before : {false, true}) {
+        Desk d({604, 1, 1, 1, Terms::PerOrder, 4});
+        auto& m = d.m;
+        m.order({"first", "pair"}, side, 4);
+        m.order({"next", "pair"}, side, 2);
+        const auto opened = m.jump(100);
+        fills(opened, {{"first", side, 4, 100}, {"next", side, 2, 100}});
+        CHECK(m.orders().empty()); // 604 - 4 covers 600 before the second fee
+        if (!before) m.look(100);
+        m.start();
+        m.exit({"half", "half"}, {"pair"}, QuantityIntent::fraction(1, 2),
+               {{Price::Limit, limit}});
+        const auto& first = m.lots().at(0).exits.at(0);
+        const auto& next = m.lots().at(1).exits.at(0);
+        const auto place = first.work.at(0).place;
+        const auto later = next.work.at(0).place;
+        CHECK(place < later);
+        if (before) m.look(100);
+        CHECK(waiting(m).steps == 1); // 600 - (604 - 8) = 4
+        CHECK(first.asleep == before && next.asleep == before);
+        const auto call = m.margin_call(100);
+        fills(call, {{"", other, 1, 100}});
+        CHECK(call[0].taken.at(0).lot == opened[0].lot && !first.asleep);
+        CHECK(first.work[0].steps == 2 && next.work[0].place == later);
+        if (before) {
+            // Derived, not measured: only the cut lot wakes, at the back.
+            CHECK(next.asleep && first.work[0].place > later);
+            fills(m.point(limit), {{"half", other, 2, limit}});
+        } else {
+            // Recorded on TradingView with other numbers: both limits keep their places.
+            CHECK(!next.asleep && first.work[0].place == place);
+            const auto cuts = m.point(limit);
+            fills(cuts, {{"half", other, 2, limit}, {"half", other, 1, limit}});
+            CHECK(cuts[0].owner == opened[0].lot && cuts[1].owner == opened[1].lot);
+        }
+    }
+}
+
 // Derived, not measured: the opening fee keeps its original conversion.
 void currency(Side side) {
     Desk d({5000, 50, 1, 1, Terms::Percent, 1});
@@ -486,6 +527,7 @@ int main() {
             call_between_trades(side);
             taken_trade(side);
             shared_fee(side);
+            half_limits(side);
             currency(side);
             zero_margin(side);
             resume(side);
