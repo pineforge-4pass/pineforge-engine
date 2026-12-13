@@ -129,7 +129,7 @@ public:
     Probe() {
         initial_capital_ = 1000000000.0;
         syminfo_.pointvalue = 1.0;
-        syminfo_mintick_ = 0.01;
+        syminfo_.mintick = 0.01;
         qty_step_ = 1.0;
         default_qty_type_ = QtyType::FIXED;
         default_qty_value_ = 100.0;
@@ -173,7 +173,7 @@ public:
         }
     }
     using BacktestEngine::position_side_;
-    using BacktestEngine::syminfo_mintick_;
+    using BacktestEngine::syminfo_;
     double grid(double p) const { return tick_grid_price(p); }
 };
 
@@ -221,13 +221,13 @@ void test_tick_grid_price() {
     CHECK(eng.grid(80.005) == 80.00);
     CHECK(eng.grid(80.015) == 80.02);
     // No tick, no quantization.
-    eng.syminfo_mintick_ = 0.0;
+    eng.syminfo_.mintick = 0.0;
     CHECK(eng.grid(80.245) == 80.245);
     // Binary tick: 82.4147 * 128 = 10549.0816 -> k = 10549.
-    eng.syminfo_mintick_ = 0.0078125;
+    eng.syminfo_.mintick = 0.0078125;
     CHECK(eng.grid(82.4147) == 10549.0 * 0.0078125);
     // Non-integral inverse: 82.4147 / 2.5 = 32.96588 -> k = 33.
-    eng.syminfo_mintick_ = 2.5;
+    eng.syminfo_.mintick = 2.5;
     CHECK(eng.grid(82.4147) == 33.0 * 2.5);
     CHECK(eng.grid(83.75) == 34.0 * 2.5);       // 33.5 exact -> half up -> 85
 }
@@ -451,7 +451,7 @@ void test_leg_order_is_the_raw_bars() {
 void test_no_tick_no_quantization() {
     std::printf("-- control: the run stops when the tick is 0 --\n");
     Probe eng;
-    eng.syminfo_mintick_ = 0.0;
+    eng.syminfo_.mintick = 0.0;
     eng.script = "L.....";
     eng.exit_stop_ = 80.2452;
     auto bars = series({kI, kJ, kK, kL, kM, kN});

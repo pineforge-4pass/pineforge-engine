@@ -73,8 +73,9 @@ using Scratch = std::remove_reference_t<
 // expectation corrected: 19 -> 20, because native_calendar::FixedGridLeads keeps the stamp
 // lead the declared day roll removed (#1530).
 // expectation corrected: 21 -> 22, because the order model moves NativeExecutionConsumer's size and its selected epoch by 8 bytes under the engine layout.
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 22u,
-              "the order model's consumer layout requires layout stamp 22");
+// expectation corrected: 22 -> 23, because the engine no longer stores a second tick.
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 23u,
+              "the single tick layout requires layout stamp 23");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif

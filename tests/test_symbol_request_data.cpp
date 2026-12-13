@@ -103,7 +103,7 @@ void prime(BacktestEngine& engine) {
 const char* kEarnings = "earnings|TEST:F|actual|-|gaps_on|lookahead_off";
 
 // A strategy reading one recorded series per chart bar, and (optionally) one
-// foreign site: its close, its column and its syminfo.type.
+// foreign site: its close, its column, its type and its declared tick.
 class Reader final : public source::PineStrategyHost {
 public:
     std::string key = kEarnings;
@@ -111,8 +111,10 @@ public:
     bool foreign = false;
     std::vector<double> series;
     std::vector<double> close, column;
+    std::vector<double> requested_ticks, chart_ticks;
     std::vector<std::string> type;
     double close_ = na<double>(), column_ = na<double>();
+    double requested_tick_ = na<double>();
     std::string type_;
     void configure_security_evaluators() override {
         security_eval_states_.clear();
@@ -122,6 +124,7 @@ public:
         close_ = bar.close;
         column_ = security_column_value(sec_id, "carry");
         type_ = syminfo_.type;
+        requested_tick_ = syminfo_mintick_;
     }
     void clear_security(int) override { close_ = na<double>(); }
     void on_source_bar(const Bar&) override {
@@ -129,6 +132,8 @@ public:
         close.push_back(close_);
         column.push_back(column_);
         type.push_back(type_);
+        requested_ticks.push_back(requested_tick_);
+        chart_ticks.push_back(syminfo_mintick_);
     }
 };
 
@@ -217,6 +222,7 @@ void setters_install_a_foreign_site() {
     prime(reader);
     reader.foreign = true;
     reader.read_series = false;
+    reader.set_syminfo_mintick(0.25);
     const pf_strategy_t s = handle(reader);
     CHECK(strategy_set_symbol_feed(s, "SYN:US10Y", "1D", bars.data(), closes.data(),
                                    static_cast<int>(bars.size())) == 0);
@@ -230,6 +236,7 @@ void setters_install_a_foreign_site() {
     CHECK(reader.last_error().empty());
     CHECK(reader.close.size() == chart.size());
     for (std::size_t j = 0; j < reader.close.size(); ++j) {
+        CHECK(reader.chart_ticks[j] == 0.25);
         if (j == 0) {
             CHECK(std::isnan(reader.close[j]));
             continue;
@@ -237,6 +244,7 @@ void setters_install_a_foreign_site() {
         CHECK(reader.close[j] == bars[j - 1].close);
         CHECK(reader.column[j] == carry[j - 1]);
         CHECK(reader.type[j] == "bond");
+        CHECK(reader.requested_ticks[j] == 0.001);
     }
 
     // A symbol with no bars over the run: a feed of n == 0 is installed (a

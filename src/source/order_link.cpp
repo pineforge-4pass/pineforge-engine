@@ -87,10 +87,11 @@ OrderLink::Run::Run(PineStrategyHost& owner)
     : host(owner),
       market([this] {
           const int decimals = host.price_grid_decimals();
+          const double tick = host.syminfo_.mintick;
           return order_machine::Market{
-              host.qty_step_ > 0 ? host.qty_step_ : undeclared_step, host.syminfo_.mintick,
-              host.config_.slippage * host.syminfo_.mintick,
-              host.config_.backtest_fill_limits_assumption * host.syminfo_.mintick,
+              host.qty_step_ > 0 ? host.qty_step_ : undeclared_step, tick,
+              host.config_.slippage * tick,
+              host.config_.backtest_fill_limits_assumption * tick,
               tick_slack(decimals, host.kLevelGridBandPoints),
               decimals < 0 ? 0 : 1.0 / std::pow(10.0, decimals)};
       }()),
@@ -104,8 +105,6 @@ OrderLink::Run::Run(PineStrategyHost& owner)
       walk(machine, {host.config_.calc_on_order_fills, host.config_.calc_on_every_history_tick,
                      host.config_.process_orders_on_close}, *this),
       risk(terms.capital) {
-    if (!host.syminfo_.tick_table.empty()) missing("a tick that depends on the price");
-
     // Risk takes its note before it tells us which limit sent the close.
     limit_ref = note(Note::Limit, {}, {});
 }

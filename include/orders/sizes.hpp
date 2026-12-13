@@ -25,8 +25,8 @@ inline double size_price(const Settings& settings, const Moment& moment, om::Sid
         const double limit = levels.kind == om::Price::Limit ? levels.level : levels.limit;
         return buy ? std::min(mark, limit) : std::max(mark, limit);
     }
-    const double ticks = std::round(mark / settings.tick);
-    return (ticks + (buy ? settings.slippage : -settings.slippage)) * settings.tick;
+    return pineforge::order_action::nearest_tick(
+        mark, settings.tick, buy ? settings.slippage : -settings.slippage).slipped;
 }
 
 namespace detail {

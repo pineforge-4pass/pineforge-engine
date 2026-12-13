@@ -1285,23 +1285,12 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
     spec.initial_capital = config.initial_capital;
     spec.point_value = staged.syminfo.pointvalue;
     spec.account_fx = staged.account_fx;
-    spec.price_tick = staged.syminfo.finest_tick();
+    // The run and the order book count every distance in the declared tick.
+    spec.price_tick = staged.syminfo.mintick;
     spec.slippage_ticks = config.slippage < 0 ? 0U : static_cast<std::uint32_t>(config.slippage);
     if (config.backtest_fill_limits_assumption > 0) {
-        const auto count = static_cast<std::uint32_t>(config.backtest_fill_limits_assumption);
-        // Tick bands use whole multiples of the finest step. Round the ratio
-        // before multiplying so the distance is exact in native price ticks.
-        const double ticks_per_mintick = staged.syminfo.tick_table.empty()
-            ? 1.0 : std::round(staged.syminfo.tick_scale());
-        if (!(ticks_per_mintick >= 1.0)
-            || ticks_per_mintick > std::numeric_limits<std::uint32_t>::max() / count) {
-            throw coded<std::overflow_error>(
-                RunFailureCode::run_options_rejected,
-                {{"option", "backtest_fill_limits_assumption"}},
-                "backtest_fill_limits_assumption exceeds the native tick count");
-        }
         spec.limit_fill_penetration_ticks =
-            count * static_cast<std::uint32_t>(ticks_per_mintick);
+            static_cast<std::uint32_t>(config.backtest_fill_limits_assumption);
     }
     spec.fee_kind = fee_kind_for(config.commission_type);
     spec.fee_value = config.commission_value;

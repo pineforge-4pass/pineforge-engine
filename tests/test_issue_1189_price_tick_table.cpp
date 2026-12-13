@@ -1,5 +1,4 @@
-// Issue #1189: an optional price-banded tick table (ascending thresholds, the
-// tick below each, the tick at and above the last) beside the run's one tick.
+// An optional table describes price bands beside the run's declared tick.
 //
 // The synthetic table is 0.5 below 500, 1 below 1000 and 5 from 1000 up. The
 // synthetic series visits five sides in turn -- 400, 700, 1200, 800, 440 -- so
@@ -7,43 +6,32 @@
 // script opens one long lot and leaves it through one order type.
 //
 // What each row holds:
-//   k1  the kernel rounds a price with the tick of the band that holds it;
+//   k1  the table answers band queries, while fills use the declared tick;
 //   k2  with no table the kernel reads its one tick at every price;
 //   k3  the kernel refuses a table it cannot read, and keeps the one it has;
-//   a1  syminfo.mintick is the tick of the band of the reference price, the
-//       chart bar's open (a bridge bar opens on one side and closes on the
-//       next, so it tells the open from the close);
-//   o1  a stop given in ticks (loss) lies that side's ticks from the entry;
-//   o2  a limit given in ticks (profit) lies that side's ticks from the entry;
-//   o3  a trail given in ticks (trail_points, trail_offset) follows that
-//       side's tick;
-//   p1  market fills at off-grid opens book on that side's grid, and the
+//   a1  syminfo.mintick keeps the declared tick across every band;
+//   o1  a stop given in ticks (loss) counts the declared tick from the entry;
+//   o2  a limit given in ticks (profit) counts the same tick;
+//   o3  trail_points and trail_offset count the same tick;
+//   p1  market fills at off-grid opens book on the declared grid, and the
 //       run's net profit is the money those fills make;
 //   h1  the adapter's state hash folds the table;
-//   r1  the Pine host refuses a table whose ticks do not share its finest
-//       grid;
+//   r1  table ticks need not share a grid;
 //   b1  a stop bracket in ticks, placed in the same call as its stop entry,
-//       lies that side's ticks from the entry's fill (the adapter hands the
-//       kernel a tick count for a fill it has no price for yet);
+//       counts the declared tick from the entry's fill;
 //   b2  the same for a limit bracket;
-//   b3  both legs of a bracket placed beside its entry are adopted on a
-//       coarser band and book that band's tick distances;
-//   s1  a series that begins on the coarsest band still runs on the table's
-//       finest grid, and its first bar reads the band it opens on;
+//   b3  both legs of a bracket placed beside its entry count the same tick;
+//   s1  a series that begins on the coarsest band reads and trades on the
+//       declared grid from the first bar;
 //   o4  the same trail issued again while it rides keeps its ride;
 //   l1  the stream engine layout stamp is pinned across the header,
 //       runtime export and measured pin table.
 //
-// expectation corrected: b1, b2 -> b1, b2, b3, because fills alone can hide
-// an incorrect anchor when the adapter submits a fresh exit at the fill.
+// The stop fills first on both bracket charts. Read both working prices
+// at the entry fill so a wrong limit cannot hide behind the stop.
 //
-// Rows o1, o2, o3 and p1 compare each side of the banded run with the same
-// side of a run that has no table and that side's tick as its one tick: the
-// trade must be the same trade. They first check that the three constant-tick
-// runs disagree on that side; when they agree, the row prints NOT COMPARED.
-// TradingView was not read for this file: the reference price is the choice
-// of this change, held by row a1 until a recorded crossing confirms or
-// changes it.
+// The reference is the same run without the table. The three band ticks
+// still serve as controls: their exits must differ on every side.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/pineforge.h>
@@ -55,6 +43,7 @@
 #include <exception>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -64,6 +53,10 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 constexpr double kCapital = 1000000.0;
 constexpr double kPointValue = 2.0;
 constexpr double kQty = 1.0;
+// expectation corrected: the tick of each band -> 0.01 throughout, because
+// the table no longer sets order prices.
+// The symbol declares one syminfo.mintick for the entire history.
+constexpr double kOrderTick = 0.01;
 constexpr double kLossTicks = 6.0;
 constexpr double kProfitTicks = 6.0;
 constexpr double kTrailTicks = 4.0;
@@ -176,10 +169,17 @@ struct Setup {
     bool two_sided_bracket = false;
 };
 
+struct BracketFill {
+    std::string id;
+    int bar;
+    double price, opened, closed;
+    int pending;
+    std::vector<pf_pending_order_v1_t> orders;
+};
+
 class Host final : public source::PineStrategyHost {
 public:
-    explicit Host(const Setup& setup)
-        : setup_(setup), seen_ticks(static_cast<std::size_t>(kBarCount), kNaN) {
+    explicit Host(const Setup& setup) : setup_(setup) {
         source::PineStrategyConfig config;
         config.initial_capital = kCapital;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
@@ -206,7 +206,7 @@ public:
         const int i = pine_bar_index();
         if (i == previous_) return;
         previous_ = i;
-        if (i >= 0 && i < kBarCount) seen_ticks[static_cast<std::size_t>(i)] = syminfo_.mintick;
+        seen_ticks.emplace_back(i, syminfo_.mintick);
         if (setup_.kind == Kind::Idle || i < 0 || i >= kBarCount) return;
         const int side = i / kBarsPerSide;
         const int step = i % kBarsPerSide;
@@ -246,13 +246,24 @@ public:
         }
     }
 
-    // The kernel's own rounding and band reads, on this host.
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
+                                 const NativeDecisionContext&) override {
+        if (!setup_.two_sided_bracket) return;
+        fills.push_back({event.request().label, event.interval_index(), event.resolved_price,
+                         event.opened_units, event.closed_units, pending_order_count(), {}});
+        auto& fill = fills.back();
+        for (int i = 0; i < fill.pending; ++i) {
+            pf_pending_order_v1_t order{};
+            if (observe_pending_copy_v1(i, &order) != 0) break;
+            fill.orders.push_back(order);
+        }
+    }
+
+    // The kernel's own rounding, on this host.
     double kernel_round(double price) const { return round_to_mintick(price); }
     double kernel_grid(double price) const { return tick_grid_price(price); }
-    double kernel_tick_at(double price) const { return price_tick_at(price); }
     std::uint64_t hash_now() { return static_cast<std::uint64_t>(broker_state_hash()); }
     double profit_now() const { return net_profit(); }
-    std::uint64_t adopted_anchors() const { return adapter_.anchored_relative_stats().adopted; }
     // Installs a table; false and the refusal's text when the kernel refuses.
     bool install(const double* thresholds, const double* ticks, int threshold_count) {
         try {
@@ -267,7 +278,8 @@ public:
 
     Setup setup_;
     int previous_ = -1;
-    std::vector<double> seen_ticks;
+    std::vector<std::pair<int, double>> seen_ticks;
+    std::vector<BracketFill> fills;
     std::string refusal;
 };
 
@@ -277,8 +289,10 @@ struct Outcome {
     std::string error;
     std::vector<Trade> trades;
     double net_profit = kNaN;
-    std::vector<double> seen_ticks;
-    std::uint64_t adopted_anchors = 0;
+    std::vector<std::pair<int, double>> seen_ticks;
+    std::vector<BracketFill> fills;
+    double position = kNaN;
+    int pending = -1;
 };
 
 Outcome run_setup(const Setup& setup, int side_count = kSides) {
@@ -294,8 +308,10 @@ Outcome run_setup(const Setup& setup, int side_count = kSides) {
             out.trades.push_back(host.get_trade(static_cast<int>(idx)));
         }
         out.net_profit = host.profit_now();
-        out.seen_ticks = host.seen_ticks;
-        out.adopted_anchors = host.adopted_anchors();
+        out.seen_ticks = std::move(host.seen_ticks);
+        out.fills = std::move(host.fills);
+        out.position = host.live_position_size();
+        out.pending = host.pending_order_count();
     } catch (const std::exception& error) {
         out.error = error.what();
     }
@@ -339,9 +355,10 @@ int report(const char* tag, const char* name, int status) {
     return status;
 }
 
-// The three constant-tick runs of a scenario, by the table's ticks.
+// Run the same chart without a table at each band tick and the declared tick.
 struct Twins {
     Outcome by_tick[3];
+    Outcome declared;
 };
 
 Twins run_twins(Kind kind, int first = 0) {
@@ -351,21 +368,19 @@ Twins run_twins(Kind kind, int first = 0) {
         setup.first = first;
         twins.by_tick[t] = run_setup(setup);
     }
+    Setup reference{kind, false, kOrderTick};
+    reference.first = first;
+    twins.declared = run_setup(reference);
     return twins;
 }
 
-int tick_slot(double tick) {
-    for (int t = 0; t < 3; ++t) {
-        if (kTicks[t] == tick) return t;
+int compare_with_twins(const char* tag, const Outcome& banded, const Twins& twins) {
+    if (!clean(twins.declared)) {
+        std::printf("NOT COMPARED %s: expected %d trades at tick %g, got %zu, status %d/0\n",
+                    tag, kSides, kOrderTick, twins.declared.trades.size(), twins.declared.status);
+        print_trades("declared", twins.declared);
+        return 2;
     }
-    return -1;
-}
-
-// 0 when every side of the banded run is that side of the constant-tick run
-// of the side's own tick; 2 when the twins cannot tell the ticks apart.
-// `first` is the side the series begins on.
-int compare_with_twins(const char* tag, const Outcome& banded, const Twins& twins,
-                       int first = 0) {
     for (int t = 0; t < 3; ++t) {
         if (!clean(twins.by_tick[t])) {
             std::printf("NOT COMPARED %s: the constant-tick run at tick %g is not clean "
@@ -388,19 +403,18 @@ int compare_with_twins(const char* tag, const Outcome& banded, const Twins& twin
         }
     }
     if (!clean(banded)) {
-        std::printf("FAIL %s: the banded run is not clean\n", tag);
-        return 1;
+        std::printf("NOT COMPARED %s: expected %d trades with a table, got %zu, status %d/0\n",
+                    tag, kSides, banded.trades.size(), banded.status);
+        return 2;
     }
     int status = 0;
     for (int side = 0; side < kSides; ++side) {
         const auto index = static_cast<std::size_t>(side);
-        const double side_tick = kSideTicks[side_at(first, side)];
-        const int slot = tick_slot(side_tick);
-        const Trade& want = twins.by_tick[slot].trades[index];
+        const Trade& want = twins.declared.trades[index];
         const Trade& got = banded.trades[index];
         if (!same_trade(got, want)) {
             std::printf("FAIL %s: side %d (tick %g) entry %.10g exit %.10g, the constant-tick "
-                        "run has entry %.10g exit %.10g\n", tag, side, side_tick,
+                        "run has entry %.10g exit %.10g\n", tag, side, kOrderTick,
                         got.entry_price, got.exit_price, want.entry_price, want.exit_price);
             status = 1;
         }
@@ -408,21 +422,23 @@ int compare_with_twins(const char* tag, const Outcome& banded, const Twins& twin
     return status;
 }
 
-// k1: the band lookup for rounding.
-int row_kernel_rounding_by_band() {
-    Host host(Setup{Kind::Idle, true, 0.01});
+// The lookup still describes the table. Order prices use the declared cent.
+int row_kernel_rounding_with_table() {
+    Host host(Setup{Kind::Idle, true, kOrderTick});
     struct TickAt { double price; double tick; };
     const TickAt ticks[] = {
         {1.0, 0.5}, {499.99, 0.5}, {500.0, 1.0}, {999.5, 1.0}, {1000.0, 5.0}, {2500.0, 5.0},
     };
-    struct Rounded { double price; double rounded; };
+    // expectation corrected: band prices -> cent prices, because each
+    // input already lies on a cent. The grid helper spells it as a decimal.
+    struct Rounded { double price; double ticks; };
     const Rounded rounded[] = {
-        {499.7, 499.5}, {499.8, 500.0}, {500.4, 500.0}, {750.4, 750.0}, {750.6, 751.0},
-        {999.6, 1000.0}, {1202.0, 1200.0}, {1203.0, 1205.0},
+        {499.7, 49970}, {499.8, 49980}, {500.4, 50040}, {750.4, 75040}, {750.6, 75060},
+        {999.6, 99960}, {1202.0, 120200}, {1203.0, 120300},
     };
     int status = 0;
     for (const auto& want : ticks) {
-        const double got = host.kernel_tick_at(want.price);
+        const double got = host.price_tick_table().tick_at(want.price);
         if (got != want.tick) {
             std::printf("FAIL k1: tick at %.10g is %.10g, expected %.10g\n", want.price, got,
                         want.tick);
@@ -432,9 +448,9 @@ int row_kernel_rounding_by_band() {
     for (const auto& want : rounded) {
         const double got = host.kernel_round(want.price);
         const double grid = host.kernel_grid(want.price);
-        if (got != want.rounded || grid != want.rounded) {
+        if (got != want.ticks * kOrderTick || grid != want.price) {
             std::printf("FAIL k1: %.10g rounds to %.10g (grid %.10g), expected %.10g\n",
-                        want.price, got, grid, want.rounded);
+                        want.price, got, grid, want.ticks * kOrderTick);
             status = 1;
         }
     }
@@ -442,7 +458,7 @@ int row_kernel_rounding_by_band() {
         std::printf("FAIL k1: a NaN price did not stay NaN\n");
         status = 1;
     }
-    return report("k1", "kernel-rounds-with-the-band-of-the-price", status);
+    return report("k1", "kernel-rounds-with-the-declared-tick", status);
 }
 
 // k2: no table, one tick at every price; a removed table reads the same.
@@ -451,11 +467,17 @@ int row_kernel_single_tick_without_table() {
     const double prices[] = {1.0, 499.99, 500.0, 999.5, 1000.0, 2500.0};
     int status = 0;
     for (int pass = 0; pass < 2; ++pass) {
+        if (!host.price_tick_table().empty()) {
+            std::printf("FAIL k2: pass %d expected an empty table, got %zu ticks\n",
+                        pass, host.price_tick_table().ticks.size());
+            status = 1;
+        }
         for (const double price : prices) {
-            const double got = host.kernel_tick_at(price);
-            if (got != 0.25) {
-                std::printf("FAIL k2: pass %d tick at %.10g is %.10g, expected 0.25\n", pass,
-                            price, got);
+            const double got = host.kernel_round(price);
+            const double want = std::round(price / host.setup_.tick) * host.setup_.tick;
+            if (got != want) {
+                std::printf("FAIL k2: pass %d %.10g rounds to %.10g, expected %.10g\n", pass,
+                            price, got, want);
                 status = 1;
             }
         }
@@ -466,9 +488,9 @@ int row_kernel_single_tick_without_table() {
             status = 1;
         }
         if (pass == 0) {
-            // Install the table, see it act, then remove it again.
+            // expectation corrected: 1205 -> 1203, because the quarter tick stays.
             if (!host.install(kThresholds, kTicks, kThresholdCount)
-                || host.kernel_round(1203.1) != 1205.0 || !host.install(nullptr, nullptr, 0)) {
+                || host.kernel_round(1203.1) != 1203.0 || !host.install(nullptr, nullptr, 0)) {
                 std::printf("NOT COMPARED k2: the table could not be installed and removed "
                             "(refusal '%s', 1203.1 rounds to %.10g)\n", host.refusal.c_str(),
                             host.kernel_round(1203.1));
@@ -511,7 +533,8 @@ int row_kernel_refuses_unreadable_tables() {
                                             row.count);
         const bool named = host.refusal.find("price tick table") != std::string::npos;
         // The table the host already holds must still answer.
-        const bool kept = host.kernel_tick_at(1200.0) == 5.0 && host.kernel_tick_at(100.0) == 0.5;
+        const auto& table = host.price_tick_table();
+        const bool kept = table.tick_at(1200.0) == 5.0 && table.tick_at(100.0) == 0.5;
         if (installed || !named || !kept) {
             std::printf("FAIL k3: %s: installed=%d refusal='%s' kept=%d\n", row.name,
                         installed ? 1 : 0, host.refusal.c_str(), kept ? 1 : 0);
@@ -521,39 +544,39 @@ int row_kernel_refuses_unreadable_tables() {
     return report("k3", "kernel-refuses-an-unreadable-table", status);
 }
 
-// a1: the reference price of syminfo.mintick.
-int row_mintick_reads_the_reference_band() {
-    const Outcome banded = run_setup(Setup{Kind::Idle, true, 0.01});
-    if (!banded.ran || banded.status != 0 || !banded.error.empty()
-        || banded.seen_ticks.size() != static_cast<std::size_t>(kBarCount)) {
-        std::printf("FAIL a1: the banded run is not clean (ran=%d status=%d error='%s')\n",
-                    banded.ran ? 1 : 0, banded.status, banded.error.c_str());
-        return report("a1", "mintick-reads-the-band-of-the-bar-open", 1);
+// expectation corrected: 0.5, 1 or 5 -> 0.01, because a band never sets the script tick.
+// Derived from the recorded rule (one declared tick per run), not measured.
+int check_script_ticks(const char* tag, const Outcome& out, double declared) {
+    if (!out.ran || out.status != 0 || !out.error.empty()
+        || out.seen_ticks.size() != static_cast<std::size_t>(kBarCount)) {
+        std::printf("NOT COMPARED %s: expected ran=1 status=0 error='' bars=%d, "
+                    "got ran=%d status=%d error='%s' bars=%zu\n", tag, kBarCount,
+                    out.ran ? 1 : 0, out.status, out.error.c_str(), out.seen_ticks.size());
+        return 2;
     }
     int status = 0;
     for (int i = 0; i < kBarCount; ++i) {
-        // Every bar opens on its own side, the bridge bar included: its close
-        // is the next side's base.
-        const double want = kSideTicks[i / kBarsPerSide];
-        const double got = banded.seen_ticks[static_cast<std::size_t>(i)];
-        if (got != want) {
-            std::printf("FAIL a1: bar %d (step %d) reads mintick %.10g, expected %.10g\n", i,
-                        i % kBarsPerSide, got, want);
+        const auto [bar, got] = out.seen_ticks[static_cast<std::size_t>(i)];
+        if (bar != i) {
+            std::printf("NOT COMPARED %s: expected bar %d, got %d\n", tag, i, bar);
+            return 2;
+        }
+        if (got != declared) {
+            std::printf("FAIL %s: bar %d reads mintick %.10g, expected %.10g\n",
+                        tag, i, got, declared);
             status = 1;
         }
     }
-    // The control: with no table every bar reads the one tick.
-    const Outcome constant = run_setup(Setup{Kind::Idle, false, 0.25});
-    for (int i = 0; i < kBarCount && constant.ran; ++i) {
-        const double got = constant.seen_ticks[static_cast<std::size_t>(i)];
-        if (got != 0.25) {
-            std::printf("FAIL a1: without a table bar %d reads mintick %.10g, expected 0.25\n",
-                        i, got);
-            status = 1;
-        }
+    return status;
+}
+
+int row_mintick_reads_the_declared_tick() {
+    int status = 0;
+    for (const Setup& setup : {Setup{Kind::Idle, true, kOrderTick}, Setup{Kind::Idle, false, 0.25}}) {
+        const int result = check_script_ticks("a1", run_setup(setup), setup.tick);
+        if (result > status) status = result;
     }
-    if (!constant.ran || constant.status != 0) status = 1;
-    return report("a1", "mintick-reads-the-band-of-the-bar-open", status);
+    return report("a1", "mintick-keeps-the-declared-tick", status);
 }
 
 // o1 / o2: a stop and a limit given in ticks, placed after the entry filled.
@@ -561,23 +584,27 @@ int row_mintick_reads_the_reference_band() {
 // adapter hands the kernel the distance as a tick count for the entry's fill.
 // The entry fills at the same open on the same bar in both forms.
 int row_tick_offset(Kind kind, const char* tag, const char* name, double signed_ticks) {
-    const Outcome banded = run_setup(Setup{kind, true, 0.01});
+    const Outcome banded = run_setup(Setup{kind, true, kOrderTick});
     const Twins twins = run_twins(kind);
     int status = compare_with_twins(tag, banded, twins);
     if (status == 0) {
         for (int side = 0; side < kSides; ++side) {
             const Trade& got = banded.trades[static_cast<std::size_t>(side)];
             const double want_entry = kBases[side] + 5.0;
-            const double want_exit = want_entry + signed_ticks * kSideTicks[side];
+            // expectation corrected: 3, 6 or 30 -> 0.06, because six ticks are six cents.
+            const double want_exit = want_entry + signed_ticks * kOrderTick;
             const int at = side * kBarsPerSide;
+            // expectation corrected: bar 2 -> 1 for a bracket sent with the
+            // entry, because the first bar already crosses its six-cent level.
+            const int exit_bar = at + (kind == Kind::BracketStop || kind == Kind::BracketLimit ? 1 : 2);
             if (got.entry_id != "e" + std::to_string(side)
                 || got.exit_id != "x" + std::to_string(side) || !got.is_long
                 || !near(got.qty, kQty) || got.entry_bar_index != at + 1
-                || got.exit_bar_index != at + 2 || !near(got.entry_price, want_entry)
+                || got.exit_bar_index != exit_bar || !near(got.entry_price, want_entry)
                 || !near(got.exit_price, want_exit) || !got.exit_from_bracket
                 || got.open_at_end) {
                 std::printf("FAIL %s: side %d (tick %g) expected entry %.10g and exit %.10g\n",
-                            tag, side, kSideTicks[side], want_entry, want_exit);
+                            tag, side, kOrderTick, want_entry, want_exit);
                 status = 1;
             }
         }
@@ -589,11 +616,11 @@ int row_tick_offset(Kind kind, const char* tag, const char* name, double signed_
     return report(tag, name, status);
 }
 
-// b3: reuse the stop and limit tapes, each on just the coarsest side. Both
-// children must be adopted even though the tape reaches only one of them.
-int row_anchored_bracket_uses_the_coarser_band_tick() {
+// Both charts now reach the stop first on the entry bar: both extremes
+// are two points away from the open, so the low comes first.
+int row_anchored_bracket_uses_the_declared_tick() {
     constexpr int kFirst = 2; // 1200, tick 5
-    const char* name = "anchored-bracket-uses-the-coarser-band-tick";
+    const char* name = "anchored-bracket-uses-the-declared-tick";
     const double tick = kSideTicks[kFirst];
     if (!(tick > kTicks[0])) {
         std::printf("NOT COMPARED b3: band tick %g must exceed finest tick %g\n",
@@ -601,34 +628,73 @@ int row_anchored_bracket_uses_the_coarser_band_tick() {
         return report("b3", name, 2);
     }
     const double want_entry = kBases[kFirst] + 5.0;
+    const double entry_ticks = std::round(want_entry / kOrderTick);
+    // These prices follow from the declared tick and the low-first path.
+    // They are derived, not measured.
+    // expectation corrected: 1175 or 1235 on bar 2 -> 1204.94 on bar 1,
+    // because the six-cent stop is inside the first downward move.
+    const double want_stop = (entry_ticks - kLossTicks) * kOrderTick;
+    const double want_limit = (entry_ticks + kProfitTicks) * kOrderTick;
     int status = 0;
     for (const auto kind : {Kind::BracketStop, Kind::BracketLimit}) {
         const bool profit = kind == Kind::BracketLimit;
         const char* leg = profit ? "profit" : "loss";
-        Setup setup{kind, true, 0.01};
+        Setup setup{kind, true, kOrderTick};
         setup.first = kFirst;
         setup.two_sided_bracket = true;
         const Outcome out = run_setup(setup, 1);
-        if (!out.ran || out.status != 0 || !out.error.empty() || out.trades.size() != 1) {
-            std::printf("NOT COMPARED b3: %s tape expected ran=1 status=0 error='' trades=1\n",
-                        leg);
+        if (!out.ran || out.status != 0 || !out.error.empty() || out.trades.size() != 1
+            || out.fills.size() != 2) {
+            std::printf("NOT COMPARED b3: %s tape expected ran=1 status=0 error='' trades=1 "
+                        "fills=2, got %zu fills\n", leg, out.fills.size());
             print_trades(leg, out);
             return report("b3", name, 2);
         }
+        const auto& entry = out.fills.front();
+        const auto& exit = out.fills.back();
+        if (entry.pending != 2 || entry.orders.size() != 2) {
+            std::printf("NOT COMPARED b3: %s tape expected two working prices at entry, "
+                        "got %d orders and read %zu\n", leg, entry.pending, entry.orders.size());
+            return report("b3", name, 2);
+        }
         const Trade& got = out.trades.front();
-        const double want_exit = want_entry + (profit ? kProfitTicks : -kLossTicks) * tick;
-        if (got.entry_id != "e0" || got.exit_id != "x0" || !got.is_long || !near(got.qty, kQty)
-            || got.entry_bar_index != 1 || got.exit_bar_index != 2
-            || !near(got.entry_price, want_entry) || !near(got.exit_price, want_exit)
+        if (got.entry_id != "e0" || got.exit_id != "x0" || !got.is_long || got.qty != kQty
+            || got.entry_bar_index != 1 || got.exit_bar_index != 1
+            || got.entry_price != want_entry || got.exit_price != want_stop
             || !got.exit_from_bracket || got.open_at_end) {
-            std::printf("FAIL b3: %s tape expected entry %.10g at bar 1 and exit %.10g at bar 2\n",
-                        leg, want_entry, want_exit);
+            std::printf("FAIL b3: %s tape expected entry %.10g at bar 1 and exit %.10g at bar 1\n",
+                        leg, want_entry, want_stop);
             print_trades(leg, out);
             status = 1;
         }
-        if (out.adopted_anchors != 2) {
-            std::printf("FAIL b3: %s tape adopted %llu anchored legs, expected 2\n",
-                        leg, static_cast<unsigned long long>(out.adopted_anchors));
+        // Both legs must work before either fills, in either book order.
+        bool stop = false, limit = false;
+        for (const auto& order : entry.orders) {
+            if (order.id != got.exit_id || order.from_entry != got.entry_id
+                || order.is_long || order.qty != kQty) continue;
+            if (order.stop_price == want_stop && std::isnan(order.limit_price)) stop = true;
+            if (order.limit_price == want_limit && std::isnan(order.stop_price)) limit = true;
+        }
+        if (!stop || !limit) {
+            std::printf("FAIL b3: %s tape expected x0 sells for e0, qty %g, stop %.17g "
+                        "and limit %.17g\n", leg, kQty, want_stop, want_limit);
+            for (const auto& order : entry.orders)
+                std::printf("  %s for %s buy=%d qty=%g stop=%.17g limit=%.17g\n",
+                            order.id, order.from_entry, order.is_long, order.qty,
+                            order.stop_price, order.limit_price);
+            status = 1;
+        }
+        if (entry.id != got.entry_id || entry.bar != got.entry_bar_index
+            || entry.price != got.entry_price || entry.opened != kQty || entry.closed != 0
+            || exit.id != got.exit_id || exit.bar != got.exit_bar_index
+            || exit.price != got.exit_price || exit.closed != kQty || exit.opened != 0
+            || exit.pending != 0 || out.position != 0 || out.pending != 0) {
+            std::printf("FAIL b3: %s tape expected the two trade fills, then flat with no "
+                        "orders; final position=%g pending=%d\n", leg, out.position, out.pending);
+            for (const auto& fill : out.fills)
+                std::printf("  %s@bar%d:%.17g opened=%g closed=%g pending=%d\n", fill.id.c_str(),
+                            fill.bar, fill.price, fill.opened, fill.closed, fill.pending);
+            print_trades(leg, out);
             status = 1;
         }
     }
@@ -636,45 +702,32 @@ int row_anchored_bracket_uses_the_coarser_band_tick() {
 }
 
 // o3: a trail given in ticks.
-int row_trail_follows_the_side_tick() {
-    const Outcome banded = run_setup(Setup{Kind::Trail, true, 0.01});
+int row_trail_follows_the_declared_tick() {
+    const Outcome banded = run_setup(Setup{Kind::Trail, true, kOrderTick});
     const Twins twins = run_twins(Kind::Trail);
     const int status = compare_with_twins("o3", banded, twins);
     if (status != 0) {
         print_trades("banded", banded);
         for (int t = 0; t < 3; ++t) print_trades("constant", twins.by_tick[t]);
     }
-    return report("o3", "trail-in-ticks-follows-the-side-tick", status);
+    return report("o3", "trail-in-ticks-follows-the-declared-tick", status);
 }
 
-// s1: a series that begins on the coarsest band. The run's one kernel grid is
-// the table's finest tick whatever band the first bar opens on, so every side
-// still trails as its constant-tick run does, and the first bar already reads
-// the band it opens on.
+// The opening band sets neither the script tick nor the order tick.
 int row_series_beginning_on_a_coarser_band() {
     constexpr int kFirst = 2; // the sides in turn: 1200, 800, 440, 400, 700
-    const char* name = "series-beginning-on-a-coarser-band-keeps-the-finest-grid";
+    const char* name = "series-beginning-on-a-coarser-band-keeps-the-declared-grid";
     if (kSideTicks[side_at(kFirst, 0)] == kTicks[0]) {
         std::printf("NOT COMPARED s1: the series begins on the finest band (side tick %g, "
                     "finest tick %g)\n", kSideTicks[side_at(kFirst, 0)], kTicks[0]);
         return report("s1", name, 2);
     }
-    Setup setup{Kind::Trail, true, 0.01};
+    Setup setup{Kind::Trail, true, kOrderTick};
     setup.first = kFirst;
     const Outcome banded = run_setup(setup);
     const Twins twins = run_twins(Kind::Trail, kFirst);
-    int status = compare_with_twins("s1", banded, twins, kFirst);
-    if (status == 0) {
-        for (int i = 0; i < kBarCount; ++i) {
-            const double want = kSideTicks[side_at(kFirst, i / kBarsPerSide)];
-            const double got = banded.seen_ticks[static_cast<std::size_t>(i)];
-            if (got != want) {
-                std::printf("FAIL s1: bar %d reads mintick %.10g, expected %.10g\n", i, got,
-                            want);
-                status = 1;
-            }
-        }
-    }
+    int status = compare_with_twins("s1", banded, twins);
+    if (status == 0) status = check_script_ticks("s1", banded, setup.tick);
     if (status != 0) {
         print_trades("banded", banded);
         for (int t = 0; t < 3; ++t) print_trades("constant", twins.by_tick[t]);
@@ -688,7 +741,7 @@ int row_series_beginning_on_a_coarser_band() {
 // and begin its ride again at the next open, one point under the high.
 int row_trail_issued_again_keeps_its_ride() {
     const char* name = "trail-issued-again-keeps-its-ride";
-    const Outcome banded = run_setup(Setup{Kind::TrailAgain, true, 0.01});
+    const Outcome banded = run_setup(Setup{Kind::TrailAgain, true, kOrderTick});
     const Twins twins = run_twins(Kind::TrailAgain);
     int status = compare_with_twins("o4", banded, twins);
     // The bars tell a kept ride from a new one only while the constant-tick
@@ -715,33 +768,32 @@ int row_trail_issued_again_keeps_its_ride() {
 }
 
 // p1: fills at off-grid opens and the money they make.
-int row_fills_and_net_profit_follow_the_side_tick() {
-    const Outcome banded = run_setup(Setup{Kind::Market, true, 0.01});
+int row_fills_and_net_profit_follow_the_declared_tick() {
+    const Outcome banded = run_setup(Setup{Kind::Market, true, kOrderTick});
     const Twins twins = run_twins(Kind::Market);
     int status = compare_with_twins("p1", banded, twins);
     if (status == 0) {
-        // The opens are base + 1.3 and base + 7.6: on a 0.5 grid they book at
-        // +1.5 and +7.5, on a 1 grid at +1 and +8, on a 5 grid at +0 and +10.
-        const double entry_offset[] = {1.5, 1.0, 0.0, 1.0, 1.5};
-        const double exit_offset[] = {7.5, 8.0, 10.0, 8.0, 7.5};
+        // expectation corrected: band offsets -> 1.3 and 7.6, because
+        // the two opens already lie on the declared cent.
+        constexpr double entry_offset = 1.3, exit_offset = 7.6;
         double money = 0.0;
         for (int side = 0; side < kSides; ++side) {
             const Trade& got = banded.trades[static_cast<std::size_t>(side)];
             const int at = side * kBarsPerSide;
             if (got.entry_bar_index != at + 1 || got.exit_bar_index != at + 3
-                || !near(got.entry_price, kBases[side] + entry_offset[side])
-                || !near(got.exit_price, kBases[side] + exit_offset[side])
+                || !near(got.entry_price, kBases[side] + entry_offset)
+                || !near(got.exit_price, kBases[side] + exit_offset)
                 || got.exit_from_bracket || got.open_at_end) {
                 std::printf("FAIL p1: side %d (tick %g) expected entry %.10g and exit %.10g\n",
-                            side, kSideTicks[side], kBases[side] + entry_offset[side],
-                            kBases[side] + exit_offset[side]);
+                            side, kOrderTick, kBases[side] + entry_offset,
+                            kBases[side] + exit_offset);
                 status = 1;
             }
             money += trade_money(got);
         }
-        // 12 + 14 + 20 + 14 + 12 at point value 2.
-        if (!near(banded.net_profit, 72.0) || !near(money, 72.0)) {
-            std::printf("FAIL p1: net profit %.10g and trade money %.10g, expected 72\n",
+        // expectation corrected: 72 -> 63, because five trades make 6.3 each at point value 2.
+        if (!near(banded.net_profit, 63.0) || !near(money, 63.0)) {
+            std::printf("FAIL p1: net profit %.10g and trade money %.10g, expected 63\n",
                         banded.net_profit, money);
             status = 1;
         }
@@ -758,11 +810,10 @@ int row_fills_and_net_profit_follow_the_side_tick() {
         print_trades("banded", banded);
         for (int t = 0; t < 3; ++t) print_trades("constant", twins.by_tick[t]);
     }
-    return report("p1", "fills-and-net-profit-follow-the-side-tick", status);
+    return report("p1", "fills-and-net-profit-follow-the-declared-tick", status);
 }
 
-// h1: the state-hash fold. Three runs stage the same tick, 0.5, on every bar
-// (every price is under both tables' only threshold); only the table differs.
+// h1: the runs declare the same tick, 0.5; only the table differs.
 int row_state_hash_folds_the_table() {
     std::vector<Bar> bars;
     for (int i = 0; i < 8; ++i) bars.push_back(mk(i, 300.0, 302.0, 298.0, 300.0));
@@ -801,27 +852,24 @@ int row_state_hash_folds_the_table() {
     return report("h1", "state-hash-folds-the-table", status);
 }
 
-// r1: the Pine host's own rule: every tick a whole multiple of the finest.
-int row_host_refuses_a_table_off_its_finest_grid() {
+// expectation corrected: refusal -> success, because no order uses the table's grid.
+int row_host_accepts_a_table_off_its_finest_grid() {
     const double thresholds[] = {10.0};
     const double ticks[] = {0.02, 0.05};
-    Setup setup{Kind::Idle, true, 0.01};
+    Setup setup{Kind::Idle, true, kOrderTick};
     setup.thresholds = thresholds;
     setup.ticks = ticks;
     setup.threshold_count = 1;
     const Outcome out = run_setup(setup);
-    const bool refused = !out.ran || out.status != 0;
-    const bool named = out.error.find("price tick table") != std::string::npos;
-    if (!refused || !named) {
+    const bool accepted = out.ran && out.status == 0 && out.error.empty();
+    if (!accepted) {
         std::printf("FAIL r1: ran=%d status=%d error='%s'\n", out.ran ? 1 : 0, out.status,
                     out.error.c_str());
     }
-    return report("r1", "pine-host-refuses-a-table-off-its-finest-grid",
-                  refused && named ? 0 : 1);
+    return report("r1", "pine-host-accepts-a-table-off-its-finest-grid", accepted ? 0 : 1);
 }
 
-// l1: the stream engine layout stamp is pinned at 21u across the header, runtime export
-// and measured pin table (expectation corrected: 13u -> 14u -> 15u -> 16u -> 17u -> 18u -> 19u -> 20u -> 21u).
+// l1: pin the stream engine layout across the header, runtime export and measured table.
 // expectation corrected: 14u -> 15u, because BacktestEngine gains the virtual
 // set_aux_security_finer_feed (#1339), and independently because NativeCoordinate
 // gains distribution_point (#1262).
@@ -835,8 +883,11 @@ int row_host_refuses_a_table_off_its_finest_grid() {
 // expectation corrected: 19u -> 20u, because native_calendar::FixedGridLeads keeps the stamp
 // lead the declared day roll removed (#1530).
 // expectation corrected: 20u -> 21u, because T1 changes the stream engine layout.
+// expectation corrected: 21u -> 22u, because the header and measured table now use 22u.
+// expectation corrected: 22u -> 23u, because the engine no longer stores a second tick.
 int row_layout_stamp_matches_pinned_table() {
-    constexpr std::uint32_t kExpectedStamp = 21u;
+    // Derived from the header's layout stamp (include/pineforge/pineforge.h); not a TradingView value
+    constexpr std::uint32_t kExpectedStamp = 23u;
     const std::uint32_t header_stamp = PF_STREAM_ENGINE_LAYOUT_VERSION;
     const std::uint32_t runtime_stamp = strategy_stream_engine_layout_version();
     std::uint32_t pin_stamp = 0u;
@@ -867,24 +918,24 @@ int row_layout_stamp_matches_pinned_table() {
 int main() {
     int status = 0;
     const auto take = [&](int rc) { if (rc > status) status = rc; };
-    take(row_kernel_rounding_by_band());
+    take(row_kernel_rounding_with_table());
     take(row_kernel_single_tick_without_table());
     take(row_kernel_refuses_unreadable_tables());
-    take(row_mintick_reads_the_reference_band());
-    take(row_tick_offset(Kind::Stop, "o1", "stop-in-ticks-follows-the-side-tick", -kLossTicks));
-    take(row_tick_offset(Kind::Limit, "o2", "limit-in-ticks-follows-the-side-tick",
+    take(row_mintick_reads_the_declared_tick());
+    take(row_tick_offset(Kind::Stop, "o1", "stop-in-ticks-follows-the-declared-tick", -kLossTicks));
+    take(row_tick_offset(Kind::Limit, "o2", "limit-in-ticks-follows-the-declared-tick",
                          kProfitTicks));
-    take(row_trail_follows_the_side_tick());
-    take(row_fills_and_net_profit_follow_the_side_tick());
+    take(row_trail_follows_the_declared_tick());
+    take(row_fills_and_net_profit_follow_the_declared_tick());
     take(row_state_hash_folds_the_table());
-    take(row_host_refuses_a_table_off_its_finest_grid());
+    take(row_host_accepts_a_table_off_its_finest_grid());
     take(row_tick_offset(Kind::BracketStop, "b1",
-                         "stop-bracket-placed-with-its-entry-follows-the-side-tick",
+                         "stop-bracket-placed-with-its-entry-follows-the-declared-tick",
                          -kLossTicks));
     take(row_tick_offset(Kind::BracketLimit, "b2",
-                         "limit-bracket-placed-with-its-entry-follows-the-side-tick",
+                         "limit-bracket-placed-with-its-entry-follows-the-declared-tick",
                          kProfitTicks));
-    take(row_anchored_bracket_uses_the_coarser_band_tick());
+    take(row_anchored_bracket_uses_the_declared_tick());
     take(row_series_beginning_on_a_coarser_band());
     take(row_trail_issued_again_keeps_its_ride());
     take(row_layout_stamp_matches_pinned_table());

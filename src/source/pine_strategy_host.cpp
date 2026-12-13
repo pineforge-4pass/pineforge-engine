@@ -392,10 +392,11 @@ double source::PineStrategyHost::margin_liquidation_price() const {
     const std::optional<double> level = native_liquidation_price();
     if (!level) return na<double>();
     double liquidation = *level;
-    if (syminfo_mintick_ > 0.0) {
+    const double tick = syminfo_.mintick;
+    if (tick > 0.0) {
         liquidation = position_side_ == PositionSide::SHORT
-            ? std::ceil(liquidation / syminfo_mintick_) * syminfo_mintick_
-            : std::floor(liquidation / syminfo_mintick_) * syminfo_mintick_;
+            ? std::ceil(liquidation / tick) * tick
+            : std::floor(liquidation / tick) * tick;
     }
     return liquidation;
 }
@@ -428,7 +429,6 @@ PineStrategyConfig source::PineStrategyHost::apply_overrides(
 StagedConfiguration source::PineStrategyHost::staged_configuration() const {
     StagedConfiguration staged;
     staged.syminfo = syminfo_;
-    staged.syminfo.mintick = syminfo_mintick_;
     staged.inputs = inputs_;
     staged.chart_timezone = chart_timezone_;
     if (!account_fx_identity_) {
@@ -462,18 +462,8 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
     restore_caller_fx_series();
     if (args.syminfo) {
         syminfo_ = *args.syminfo;
-        syminfo_mintick_ = syminfo_.mintick;
         if (std::isfinite(syminfo_.qty_step) && syminfo_.qty_step > 0.0)
             qty_step_ = syminfo_.qty_step;
-    }
-    if (!syminfo_.tick_table.empty()) {
-        // The tick the run begins with is the first bar's band when the bars
-        // are known here, else the finest tick: never the last run's.
-        const double begin_tick = args.bars != nullptr && args.n > 0
-            ? syminfo_.tick_table.tick_at(tick_band_reference_price(args.bars[0]))
-            : syminfo_.tick_table.finest_tick();
-        syminfo_.mintick = begin_tick;
-        syminfo_mintick_ = begin_tick;
     }
     if (args.inputs) inputs_ = *args.inputs;
     if (args.is_stream && native_security_feed_enabled()) {
@@ -724,14 +714,6 @@ void apply_link_risk(OrderLink& link, const PineReplayRiskConfig& risk) {
 } // namespace
 
 void source::PineStrategyHost::on_native_run_begin() {
-    // The projected run has one price grid, the table's finest tick
-    // (PineExecutionAdapter::project), so every band's tick must be a whole
-    // multiple of it; throwing here lets begin_ready latch status 1 before any bar.
-    if (!syminfo_.tick_table.empty() && !syminfo_.tick_table.on_finest_grid()) {
-        throw coded<std::runtime_error>(
-            RunFailureCode::symbol_metadata_rejected, {{"field", "price_tick_table"}},
-            "price tick table: every tick must be a whole multiple of the smallest one");
-    }
     NativeExecutionConsumer::bound(*this).provision_run_command_scratch(
         NativeExecutionConsumer::CommandScratchBinding::Trade,
         trade_scratch_order(), trade_scratch_);
@@ -997,9 +979,6 @@ void source::PineStrategyHost::on_native_tick(
 void source::PineStrategyHost::on_native_bar_open(
         const Bar& bar, const NativeDecisionContext& context) {
     if (source_prepare_failed_) return;
-    // A price-banded tick table stages this bar's tick before anything reads
-    // it; with no table this is one branch.
-    stage_tick_band(bar);
     // Foreign sites, after the input's deliveries and before the bar's
     // calc_on_order_fills checkpoint (PineScheduler::bar_open), so every
     // calculation of the bar reads the same values: on a calendar chart the
@@ -1385,7 +1364,7 @@ double source::PineStrategyHost::signed_position_size() const {
 }
 
 double source::PineStrategyHost::script_mark_price(double price) const {
-    const double tick = syminfo_mintick_;
+    const double tick = syminfo_.mintick;
     if (!std::isfinite(price) || !std::isfinite(tick) || !(tick > 0.0)) {
         return price;
     }
@@ -1394,27 +1373,6 @@ double source::PineStrategyHost::script_mark_price(double price) const {
     // On the grid up to the quotient's own rounding: the close itself.
     if (std::abs(ticks - nearest) <= 1e-9 * std::max(1.0, std::abs(ticks))) return price;
     return nearest * tick;
-}
-
-// The ONE reference price of a price-banded tick table (issue #1189): the
-// price whose band gives a chart bar its syminfo.mintick and the tick of its
-// tick-denominated offsets. It is the chart bar's open: the first price of the
-// bar, the one its market orders fill at, and known at the bar's first
-// callback in a batch run and in a stream alike. Change the choice here and
-// nowhere else.
-double source::PineStrategyHost::tick_band_reference_price(const Bar& bar) noexcept {
-    return bar.open;
-}
-
-void source::PineStrategyHost::stage_tick_band(const Bar& bar) {
-    if (syminfo_.tick_table.empty()) return;
-    const double tick = syminfo_.tick_table.tick_at(tick_band_reference_price(bar));
-    if (!(tick > 0.0) || tick == syminfo_mintick_) return;
-    // The band moved: the one tick follows it, in the host and in the copy
-    // the adapter's tick arithmetic reads.
-    syminfo_.mintick = tick;
-    syminfo_mintick_ = tick;
-    adapter_.set_staged_configuration(staged_configuration());
 }
 
 const Series<double>& source::PineStrategyHost::source_series(const std::string& key) const {
@@ -2970,7 +2928,7 @@ bool source::PineStrategyHost::report_terminal_quote_applied(const ReportC& repo
     for (int index = 0; index < report.trades_len; ++index) {
         const auto& row = report.trades[index];
         if (!row.open_at_end) continue;
-        if (row.exit_time != report_quote_time_ms_ || row.exit_price != bar_fill_price(report_quote_close_))
+        if (row.exit_time != report_quote_time_ms_ || row.exit_price != round_to_mintick(report_quote_close_))
             return false;
         ++rows;
     }
@@ -2997,7 +2955,7 @@ void source::PineStrategyHost::present_report(ReportC* out) const {
         }
     }
     if (!report_terminal_quote_eligible()) return;
-    const double price = bar_fill_price(report_quote_close_);
+    const double price = round_to_mintick(report_quote_close_);
     const double fx = account_currency_fx_at(report_quote_time_ms_);
     std::size_t lot_index = 0;
     for (int index = 0; index < out->trades_len; ++index) {
@@ -3046,7 +3004,7 @@ void source::PineStrategyHost::scheduler_record_range_end(const Bar& terminal_ba
         || (probe_suppress_tail_logic_ && native_aggregates_input_bars())
         || position_side_ == PositionSide::FLAT || !last_equity_point()
         || !std::isfinite(terminal_bar.close)) return;
-    const double fill_price = bar_fill_price(terminal_bar.close);
+    const double fill_price = round_to_mintick(terminal_bar.close);
     // R5 audit lane Q6 (duplicate D5): the row loop itself is the kernel's
     // generic producer, called here at TradingView's own mark instead of
     // being restated. What stays below is the part that is report SHAPE and

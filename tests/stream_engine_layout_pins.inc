@@ -13,7 +13,8 @@
 // and replace every row below with the table the test prints for the new
 // stamp. The preflight stage abi-pin-guard refuses a change of these rows that
 // does not raise the stamp.
-PF_STREAM_LAYOUT_STAMP(22u)
+// expectation corrected: 22u -> 23u, because the engine tick copy became layout padding.
+PF_STREAM_LAYOUT_STAMP(23u)
 PF_STREAM_LAYOUT_SIZE(BacktestEngine, 6480)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 1344, 4)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 3080, 1)

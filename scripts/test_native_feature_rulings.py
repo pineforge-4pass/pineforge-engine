@@ -55,7 +55,7 @@ def drop_row(adr: str, first_cell_prefix: str) -> str:
 
 # project()'s price-tick assignment: every adapter mutation below inserts after
 # it. If it moves, the mutations must fail here instead of passing unchanged.
-ADAPTER_ANCHOR = "    spec.price_tick = staged.syminfo.finest_tick();"
+ADAPTER_ANCHOR = "    spec.price_tick = staged.syminfo.mintick;"
 
 
 def mutate_adapter(addition: str) -> str:

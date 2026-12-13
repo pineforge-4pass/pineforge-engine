@@ -3131,7 +3131,6 @@ bool NativeExecutionConsumer::apply_spec(BacktestEngine& engine, const NativeRun
         }
     }
     engine.syminfo_.mintick = spec.price_tick;
-    engine.syminfo_mintick_ = spec.price_tick;
     engine.commission_type_ = fee_to_commission(spec.fee_kind);
     engine.commission_value_ = spec.fee_value;
     engine.native_quantity_tolerance_ = spec.quantity_tolerance ? *spec.quantity_tolerance : 0.0;
@@ -3234,7 +3233,7 @@ bool NativeExecutionConsumer::projection_ok(const BacktestEngine& engine) const 
         return false;
     }
 
-    if (engine.syminfo_.mintick != spec->price_tick && engine.syminfo_.tick_table.empty()) return false;
+    if (engine.syminfo_.mintick != spec->price_tick) return false;
     if (engine.commission_type_ != fee_to_commission(spec->fee_kind)) return false;
     if (engine.commission_value_ != spec->fee_value) return false;
     // The ten strings, in the order they have always been compared.
@@ -10917,7 +10916,7 @@ bool NativeExecutionConsumer::script_bucket_completions(
 // above, once, after the last point of the run. Reporting only: the live book,
 // the realized sums, the equity curve and every hash are left exactly as the
 // run left them, so enabling this cannot move a fill or a continuation.
-// The mark is the raw close on the price grid (bar_fill_price) with no
+// The mark is the raw close rounded to the declared tick with no
 // slippage: slippage models a market order's fill uncertainty, and this row is
 // a mark, not an order. The exit is dated on the script bar's own label.
 void NativeExecutionConsumer::record_open_position_report_rows(BacktestEngine& engine) const {
@@ -10928,7 +10927,7 @@ void NativeExecutionConsumer::record_open_position_report_rows(BacktestEngine& e
     if (engine.position_side_ == PositionSide::FLAT || engine.pyramid_entries_.empty()) return;
     if (!std::isfinite(engine.current_bar_.close)) return;
     (void)append_open_position_report_rows(
-        engine, engine.bar_fill_price(engine.current_bar_.close),
+        engine, engine.round_to_mintick(engine.current_bar_.close),
         engine.last_equity_point() ? engine.last_equity_point()->time_ms
                                    : engine.current_bar_.timestamp,
         engine.bar_index_, engine.active_account_currency_fx());

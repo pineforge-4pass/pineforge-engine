@@ -1728,13 +1728,9 @@ PF_API void strategy_set_syminfo_mintick(pf_strategy_t s, double mintick);
  *  positive, finite thresholds and @p n_thresholds + 1 positive, finite ticks,
  *  the tick below each threshold and then the tick at and above the last. A
  *  price equal to a threshold belongs to the band above it. Arrays are copied.
- *  With a table, a price is rounded with the tick of the band that holds it,
- *  and the Pine host reads ``syminfo.mintick`` and every tick-denominated
- *  offset (``profit``, ``loss``, ``trail_points``, ``trail_offset``) with the
- *  tick of the band of the chart bar's open; each tick must then be a whole
- *  multiple of the smallest one, or the run is refused at its begin.
- *  @p n_thresholds 0 removes the table. Without a table (the default) every
- *  run is unchanged and #strategy_set_syminfo_mintick stays the one tick.
+ *  The table is metadata. The script, orders, margin and report marks use
+ *  the tick declared by #strategy_set_syminfo_mintick throughout the run.
+ *  @p n_thresholds 0 removes the table.
  *  Returns 0 when installed or removed; -1 for a `NULL` handle or a table that
  *  cannot be read, which records a typed refusal (symbol_metadata_rejected,
  *  field price_tick_table) and keeps the table already held. Call before
@@ -2261,7 +2257,7 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
 
 /** Exact C++ engine layout accepted by the live report accumulator.
  *  Bump whenever that layout changes, independently of #PF_ABI_VERSION. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 22u
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 23u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a BacktestEngine with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.

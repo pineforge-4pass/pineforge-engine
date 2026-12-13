@@ -135,7 +135,7 @@ public:
     explicit Probe(double mintick, double qty = 100.0) {
         initial_capital_ = 1000000000.0;
         syminfo_.pointvalue = 1.0;
-        syminfo_mintick_ = mintick;
+        syminfo_.mintick = mintick;
         qty_step_ = 1.0;
         default_qty_type_ = QtyType::FIXED;
         default_qty_value_ = qty;
@@ -165,7 +165,6 @@ public:
         }
     }
     using BacktestEngine::position_side_;
-    using BacktestEngine::syminfo_mintick_;
     double grid(double p) const { return level_on_price_grid(p); }
     int decimals() const { return price_grid_decimals(); }
 };

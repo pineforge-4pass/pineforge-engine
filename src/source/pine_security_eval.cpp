@@ -2019,17 +2019,13 @@ void source::PineStrategyHost::run_foreign_site_bar(
         PineStrategyHost& host;
         ForeignSecuritySite& site;
         const ForeignSecuritySite* previous_context;
-        double previous_mintick;
         ContextScope(PineStrategyHost& h, ForeignSecuritySite& s)
-            : host(h), site(s), previous_context(h.foreign_context_),
-              previous_mintick(h.syminfo_mintick_) {
+            : host(h), site(s), previous_context(h.foreign_context_) {
             std::swap(host.syminfo_, site.syminfo);
-            host.syminfo_mintick_ = host.syminfo_.mintick;
             host.foreign_context_ = &site;
         }
         ~ContextScope() {
             host.foreign_context_ = previous_context;
-            host.syminfo_mintick_ = previous_mintick;
             std::swap(host.syminfo_, site.syminfo);
         }
     } scope(*this, site); const internal::DayRollScope requested_day_roll(internal::kDayRollUnset);

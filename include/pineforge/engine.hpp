@@ -30,6 +30,7 @@
 #include "execution_projection.hpp"
 #include "execution_reverse_to.hpp"
 #include "position_close_obligation.hpp"
+#include "order_action.hpp"
 #include "order_cancellation.hpp"
 #include "leg_activation.hpp"
 #include "exit_leg_lifecycle.hpp"
@@ -530,9 +531,8 @@ enum class CommissionType { PERCENT = 0, CASH_PER_ORDER = 1, CASH_PER_CONTRACT =
 // the last. `ticks` holds one entry more than `thresholds`. Band i is every
 // price below thresholds[i] that no earlier band holds, and the last band is
 // every price at or above the last threshold, so a price equal to a threshold
-// belongs to the band above it. Empty (the default) means no table: the
-// instrument has its one tick, as before. Source-blind: which price picks the
-// band a script reads is a front end's rule, never this struct's.
+// belongs to the band above it. The table describes the instrument. It
+// does not select the run's price increment.
 struct PriceTickTable {
     std::vector<double> thresholds;
     std::vector<double> ticks;
@@ -594,7 +594,7 @@ struct SymInfo {
     std::string session = "24x7";
     std::string volumetype = "base";
     std::string description = "";
-    double mintick = 0.01;
+    double mintick = 0.01; // Declared price increment for the entire run.
     double pointvalue = 1.0;
     // Per-instrument quantity step (syminfo.* "qty_step", the smallest tradable
     // lot increment, e.g. 0.0004 for BINANCE:ETHUSDT.P). A declared qty_step, or
@@ -604,28 +604,8 @@ struct SymInfo {
     // spec's quantity_grid, where admission requires on-grid units and the
     // kernel's liquidation floors an off-grid slice onto it.
     double qty_step = 0.0;
-    // The instrument's price-banded tick table (issue #1189). Empty (the
-    // default) means none: `mintick` is the instrument's one tick and every
-    // run is the run it was before this member existed. With a table, the
-    // kernel rounds a price with the tick of the band that holds it
-    // (BacktestEngine::round_to_mintick), and `mintick` is the one tick a
-    // front end stages for its own single-value readers. Last member, so the
-    // offsets of the members above are the ones they had.
+    // Optional price bands for explicit metadata queries.
     PriceTickTable tick_table;
-    // The finest price increment of the instrument: `mintick` without a
-    // table, the table's smallest tick with one.
-    double finest_tick() const noexcept {
-        return tick_table.empty() ? mintick : tick_table.finest_tick();
-    }
-    // How many finest increments `mintick` spans: exactly 1 without a table.
-    double tick_scale() const noexcept {
-        if (tick_table.empty()) return 1.0;
-        const double finest = tick_table.finest_tick();
-        if (!(finest > 0.0) || !(mintick > 0.0)) return 1.0;
-        const double ratio = mintick / finest;
-        const double whole = std::floor(ratio + 0.5);
-        return whole >= 1.0 && std::abs(ratio - whole) <= 1e-9 * whole ? whole : ratio;
-    }
 };
 
 // Value-owned runtime input transport shared by the public rich run overload
@@ -744,7 +724,8 @@ protected:
     CommissionType commission_type_ = CommissionType::PERCENT;
     double commission_value_ = 0.0;
     int slippage_ = 0;              // slippage in ticks
-    double syminfo_mintick_ = 0.01; // tick size for slippage calculation
+    // Preserve the live reader's member offsets after removing the tick copy.
+    alignas(double) std::byte stream_layout_padding_[sizeof(double)]{};
     // Per-instrument lot-size step (the instrument's quantity increment).
     // 0 = disabled (default; corpus no-op). Fed via the syminfo_metadata channel
     // ("qty_step", or a finite "mincontract" > 0 while no qty_step is declared)
@@ -1185,20 +1166,11 @@ protected:
     // the code reads as the census formula it was fitted to.
     // Money is not rounded here at all: ten-significant-digit money is the
     // source adapter's own arithmetic, and the kernel's money is exact.
-    // With a price-banded tick table (SymInfo::tick_table, issue #1189) the
-    // tick is the one of the band that holds the price being rounded; with
-    // none it is the run's one tick and the arithmetic is the line it was.
-    double price_tick_at(double price) const {
-        return syminfo_.tick_table.empty() ? syminfo_mintick_
-                                           : syminfo_.tick_table.tick_at(price);
-    }
     double accounting_price(double price) const {
-        return internal::accounting_price(price, price_tick_at(price));
+        return internal::accounting_price(price, syminfo_.mintick);
     }
     double round_to_mintick(double price) const {
-        const double tick = price_tick_at(price);
-        if (std::isnan(price) || tick <= 0.0) return price;
-        return std::floor(price / tick + 0.5) * tick;
+        return order_action::nearest_tick(price, syminfo_.mintick, 0).mark;
     }
 
     // A fill taken AT A RAW BAR PRICE — a market fill at a bar point (the
@@ -1243,7 +1215,7 @@ protected:
     // quantization is the broker's. Trail legs, stop-limit entries and the
     // after-close / fill-recalculation cursors were not pinned and stay raw.
     double tick_grid_price(double price) const {
-        const double tick = price_tick_at(price);
+        const double tick = syminfo_.mintick;
         if (std::isnan(price) || tick <= 0.0) return price;
         return internal::decimal_tick_price(std::floor(price / tick + 0.5), tick);
     }
@@ -1269,8 +1241,8 @@ protected:
     // the F@15 lane.
     static constexpr double kLevelGridBandPoints = 0.01;  // x 1/pricescale
     int price_grid_decimals() const {
-        if (syminfo_mintick_ <= 0.0) return -1;
-        double scaled = syminfo_mintick_;
+        if (syminfo_.mintick <= 0.0) return -1;
+        double scaled = syminfo_.mintick;
         for (int n = 0; n <= 10; ++n) {
             const double k = std::floor(scaled + 0.5);
             if (k >= 1.0 && std::abs(scaled - k) <= 1e-6 * k) return n;
@@ -2607,15 +2579,13 @@ public:
                 {{"field", "price_tick"}},
                 "price tick must be positive, got " + std::to_string(m));
         syminfo_.mintick = m;
-        syminfo_mintick_ = m;
     }
     // An optional price-banded tick table (issue #1189), for any market:
     // `threshold_count` ascending thresholds and `threshold_count + 1` ticks,
     // the tick below each threshold and then the tick at and above the last
-    // (PriceTickTable). round_to_mintick and tick_grid_price then round a
-    // price with the tick of the band that holds it; every other reader of
-    // the one tick keeps it. A count of zero removes the table. A table that
-    // cannot be read is refused whole and the one already held stays.
+    // (PriceTickTable). Installing it does not change the declared tick.
+    // A count of zero removes the table. An invalid table is refused whole
+    // and the one already held stays.
     [[noreturn]] static void refuse_price_tick_table(const std::string& why) {
         throw coded<std::invalid_argument>(RunFailureCode::symbol_metadata_rejected,
             {{"field", "price_tick_table"}}, "price tick table: " + why);

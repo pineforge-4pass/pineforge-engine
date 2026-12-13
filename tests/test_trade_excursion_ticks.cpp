@@ -220,8 +220,8 @@ int prints(int side) {
     // The low divides to an exact half. No decimal correction on either.
     failed += !held("cent halves", 10.165, 9.875, 1016 * 0.01, 988 * 0.01,
                     {Order::Hold, missing, 0, false, 0.01});
-    // Derived, not measured: the high is in a coarser band than the open.
-    failed += !held("tick bands", 11.25, 9.6875, 11.5, 9.75, {Order::Bands});
+    // expectation corrected: 11.5 -> 11.25, because the high keeps the quarter tick.
+    failed += !held("tick bands", 11.25, 9.6875, 11.25, 9.75, {Order::Bands});
 
     const auto p = [side](double move) { return 10 + side * move; };
     const auto leg = [&](double best, double worst) {

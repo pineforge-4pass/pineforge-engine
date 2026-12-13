@@ -60,7 +60,7 @@ struct Host final : NativeStrategyHost {
         if (facts.price_kind == no::NativeCandidatePriceKind::TriggerLevel
             && facts.trigger_level) {
             resolved = native_matching::grid_round_directional(
-                level_on_price_grid(*facts.trigger_level), syminfo_mintick_,
+                level_on_price_grid(*facts.trigger_level), syminfo_.mintick,
                 /*up=*/facts.is_buy);
         }
         return {resolved, std::nullopt, no::OpeningShape::Transact};

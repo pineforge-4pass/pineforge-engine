@@ -861,28 +861,14 @@ protected:
     // mintick, not at an off-grid close: NYSE:F 15m closes on half cents
     // (synthetic 35.035 marks 35.03, 25.005 marks 25.01;
     // tests/fixtures/explicit_qty_floor). An on-grid close is read as it is.
-    // The kernel's own marks (equity extremes, reports, sizing) keep
-    // BacktestEngine::open_profit. The tick is syminfo_mintick_: a host that
-    // sets no mintick marks on the engine's 0.01 default, the tick its fills
-    // already round to, and a close within 1e-9 of a tick (relative to the
-    // tick count) counts as on the grid.
+    // A close within 1e-9 of a tick (relative to the tick count) counts as
+    // on the grid. The grid uses the symbol's declared tick.
     double open_profit(double current_price) const {
         return BacktestEngine::open_profit(script_mark_price(current_price));
     }
     // The price open_profit marks the position at: `price` itself, or its
     // tick when it lies off the mintick grid.
     double script_mark_price(double price) const;
-    // The price-banded tick table (BacktestEngine::set_price_tick_table,
-    // issue #1189) as this host reads it. A script's syminfo.mintick and every
-    // tick-denominated offset (profit, loss, trail_points, trail_offset) take
-    // the tick of the band of ONE reference price per chart bar, and
-    // tick_band_reference_price is the only place that names it: the chart
-    // bar's open. stage_tick_band writes that band's tick where the one tick
-    // lives (syminfo_.mintick, syminfo_mintick_ and the adapter's staged copy)
-    // before the bar's first adapter callback. With no table both do nothing
-    // and the run is the run it was.
-    static double tick_band_reference_price(const Bar& bar) noexcept;
-    void stage_tick_band(const Bar& bar);
     // Initial capital plus the closed trades' net profit: current_equity()
     // before the open lots' paid entry fees are charged.
     double closed_trade_equity() const { return BacktestEngine::current_equity(); }
@@ -1501,6 +1487,9 @@ protected:
     PineStrategyConfig config_{};
     StrategyOverrides override_{};
     PineScheduler scheduler_{};
+    // Generated strategies use this spelling. The noncopyable host binds
+    // it to the symbol itself, including while a requested symbol is active.
+    double& syminfo_mintick_ = syminfo_.mintick;
     // Generated strategies still use this source-series spelling directly.
     // The state remains scheduler-owned and is hashed by PineScheduler.
     bool& _src_series_active_;

@@ -601,12 +601,12 @@ void foreign_position(int d) {
           ", order machine 0", message);
 }
 
-void unsupported() {
+void tick_table() {
     Strategy s;
-    const std::string prefix = "The order machine can't decide this yet: ";
     const auto start = [&] { s.begin(); };
     s.symbol().tick_table = {{40}, {0.25, 0.5}};
-    check("tick table", prefix + "a tick that depends on the price", error(start));
+    // expectation corrected: refusal -> no error, because orders use the declared tick.
+    check("tick table", "no error", error(start));
 }
 
 template<class Test>
@@ -738,7 +738,7 @@ int main() {
     exact_quotient_sizes();
     run("exact quotient from flat", exact_quotient_entry, 1);
     run("exact quotient turning long to short", exact_quotient_entry, -1);
-    run("unsupported settings", [](int) { unsupported(); }, 1);
+    run("declared tick with price bands", [](int) { tick_table(); }, 1);
     for (int d : {1, -1}) {
         run("market and reuse", market_and_reuse, d);
         run("resting orders", resting_orders, d);
