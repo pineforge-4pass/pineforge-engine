@@ -709,8 +709,8 @@ void test_pooc_close_coqueued_with_reversal_counts_once(bool starts_long) {
 }
 
 // A close that fills is one fill, however many lots it closes. Recorded on
-// TradingView (2026-09-29) for one lot; with two lots it is derived from the
-// rule that each filled order counts once. The old switch changes nothing.
+// TradingView (2026-09-29) for one lot and (2026-12-13) for two trades closed
+// whole under FIFO. The old switch changes nothing.
 void test_pooc_full_close_counts_one_fill_for_two_fifo_rows(bool is_long) {
     class Strat : public pineforge::source::PineStrategyHost {
     public:
@@ -977,11 +977,11 @@ void test_intervening_fill_expires_pooc_close_inheritance(bool starts_long) {
     CHECK(strat.cap_hit());
 }
 
-// Derived, not measured, from here to the live stream: the recordings (a close
-// that fills is one fill, 2026-09-29; the limit's close after a closing print
-// trades at the next open, 2026-12-12) come from plain bars. With the bar
-// magnifier, recalculation after fills, the any-entry close rule and a live
-// stream the same two rules hold here, because the count reads fills only.
+// Recorded on TradingView (2026-12-13) from here to the live stream, with the
+// bar magnifier, recalculation after fills and the any-entry close rule: a
+// close of one trade that fills is one fill, and the limit's own close after a
+// closing print trades at the next open. The live stream below is derived, not
+// measured: a running bar cannot be recorded.
 void test_pooc_close_count_covers_magnifier() {
     std::printf("test_pooc_close_count_covers_magnifier\n");
 
@@ -1207,8 +1207,9 @@ void test_pooc_close_count_covers_stream_realtime() {
         bool cap_hit() const { return adapter_.cap.budget().latched(); }
     };
 
-    // The close fills at its own bar's close, with a limit or without one,
-    // whether the bar arrives whole or as single trades.
+    // Derived, not measured (a running bar cannot be recorded): the close fills
+    // at its own bar's close, with a limit or without one, whether the bar
+    // arrives whole or as single trades.
     for (int limit : {0, 3}) {
         for (bool ticks : {false, true}) {
             std::printf("  limit %d, %s\n", limit, ticks ? "ticks" : "bars");
