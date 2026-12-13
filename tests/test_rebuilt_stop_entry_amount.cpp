@@ -1,6 +1,8 @@
 // A stop keeps its original order and amount until its turn to fill.
 #include "entry_amount_fixture.hpp"
 
+#include <variant>
+
 namespace {
 using namespace entry_amount;
 enum class Schedule { OpeningSell, BuyAfterExit };
@@ -20,11 +22,34 @@ public:
             strategy_exit("protect", "seed", missing, 96);
             entry("stop", true, missing, 120);
         }
-        for (const auto& p : adapter_.fixture_pending_snapshots())
-            if (!p.staged && p.snapshot.source_id == "stop") original = p.incarnation;
+        const auto& view = pending_intent_view();
+        for (int i = 0; i < view.size(); ++i) {
+            pf_pending_order_v1_t row{};
+            if (view.copy_v1(i, &row) != 0) {
+                ++copy_errors;
+                continue;
+            }
+            if (std::string(row.id) != "stop") continue;
+            ++stops;
+            if (row.type == 1 && std::isnan(row.limit_price)) {
+                level = row.stop_price;
+                units = row.is_long ? row.qty : -row.qty;
+            }
+        }
+    }
+    void on_native_applied_event(const no::ExecutionAppliedEvent& event,
+                                 const NativeDecisionContext& context) override {
+        Host::on_native_applied_event(event, context);
+        const auto& request = event.request();
+        if (request.label != "stop") return;
+        const auto* stop = std::get_if<no::Stop>(&request.trigger);
+        const auto* transaction = std::get_if<no::Transact>(&request.intent);
+        same_stop = stop && stop->price == level && transaction && transaction->signed_units == units;
     }
     const Schedule schedule;
-    std::uint64_t original = 0;
+    int stops = 0, copy_errors = 0;
+    double level = missing, units = missing;
+    bool same_stop = false;
 };
 
 bool check(Amount a, Schedule s) {
@@ -34,14 +59,16 @@ bool check(Amount a, Schedule s) {
     const std::vector<Bar> bars = sell
         ? std::vector<Bar>{flat(0, 120), flat(1, 80), flat(2, 80)}
         : std::vector<Bar>{flat(0, 100), bar(1, 100, 126, 95, 110), flat(2, 140), flat(3, 140)};
-    if (!p.completed(bars) || !p.original) {
-        std::fprintf(stderr, "expected last bar %zu and a live stop; got bar %d, stop %s, error '%s'\n",
-                     bars.size() - 1, p.last_bar, p.original ? "present" : "absent", p.last_error().c_str());
-        return report("NOT COMPARED", label, a);
+    const bool complete = p.completed(bars);
+    if (!complete || p.copy_errors || p.stops != 1) {
+        std::fprintf(stderr, "NOT COMPARED %s / %s: complete=%d/1 last bar=%d/%zu "
+                     "copy errors=%d/0 stop rows=%d/1 error='%s'\n", label, name(a),
+                     complete, p.last_bar, bars.size() - 1, p.copy_errors, p.stops, p.last_error().c_str());
+        return false;
     }
     const auto* seed = p.only_fill("seed");
     const auto* protect = p.only_fill("protect");
-    // Derived from the rule; no TradingView recording.
+    // Rule 18, derived, not measured: size once at the call.
     // The sell is already through at the signal close. The buy waits for 120.
     const double price = 120.0;
     const double money = a == Amount::Cash ? 825.0 : 20'000.0 * 0.0425;
@@ -50,7 +77,8 @@ bool check(Amount a, Schedule s) {
     const auto* fill = p.only_fill("stop");
     // expectation corrected: buy on bar 2 at 140 -> bar 1 at 120, because the exit frees the book first.
     const bool ok = seed && seed->bar == 1 && seed->opened == 1 && seed->price == (sell ? 80 : 100)
-        && fill && fill->incarnation == p.original && fill->ordinal > seed->ordinal
+        && p.level == (sell ? 124 : 120) && p.units == (sell ? -contracts : contracts)
+        && fill && p.same_stop && fill->ordinal > seed->ordinal
         && fill->bar == 1 && fill->price == (sell ? 80 : 120)
         && (sell ? fill->phase == NativePathPhase::Open
                  : protect && protect->bar == 1 && protect->price == 96 && protect->closed == 1
