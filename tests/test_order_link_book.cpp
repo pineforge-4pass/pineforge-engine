@@ -1,0 +1,290 @@
+#include "../src/source/order_link_run.hpp"
+
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <utility>
+
+namespace pineforge::source {
+
+struct OrderLinkTest {
+    static auto& run(OrderLink& link) {
+        link.begin();
+        return *link.run_;
+    }
+};
+
+} // namespace pineforge::source
+
+namespace {
+using namespace pineforge;
+using RunRef = decltype(source::OrderLinkTest::run(std::declval<source::OrderLink&>()));
+using Note = std::remove_reference_t<RunRef>::Note;
+using execution::CloseCause;
+using order_machine::Call;
+using order_machine::Fill;
+using order_machine::Side;
+
+struct Host final : source::PineStrategyHost {
+    Host(CommissionType type, double fee, double step) {
+        syminfo_.tickerid = "paper:spindle";
+        syminfo_.pointvalue = 1;
+        syminfo_.mintick = syminfo_mintick_ = 0.25;
+        syminfo_.qty_step = qty_step_ = step;
+        commission_type_ = type;
+        commission_value_ = fee;
+    }
+    void on_source_bar(const Bar&) override {}
+    const auto& lots() const { return pyramid_entries_; }
+    std::uint64_t fills() const { return broker_fill_event_seq_; }
+};
+
+struct Book {
+    Host host;
+    source::OrderLink link;
+    RunRef run;
+
+    Book(CommissionType type, double fee, bool close_by_id, double step = 1)
+        : host(type, fee, step), link(host), run(source::OrderLinkTest::run(link)) {
+        run.settings.close_by_id = close_by_id;
+        run.market.step = step;
+        run.bar.time_ms = 7000;
+        run.bar.index = 7;
+    }
+
+    Call call(Note::Kind kind, const std::string& id, const std::string& comment) {
+        Call result;
+        result.ref = run.note(kind, id, comment);
+        return result;
+    }
+
+    void position(double units, double average, std::size_t lots, std::size_t rows,
+                  std::uint64_t fills) const {
+        assert(host.BacktestEngine::live_position_size() == units);
+        assert(host.position_avg_price() == average);
+        assert(host.lots().size() == lots);
+        if (run.settings.close_by_id) assert(run.held.size() == lots);
+        assert(host.closed_trade_count() == rows);
+        assert(run.closed == rows);
+        assert(host.fills() == fills);
+        assert(run.last_opening == fills);
+    }
+
+    void lot(std::size_t index, order_machine::Ticket ticket, std::uint64_t opening,
+             const char* id, const char* comment, double price, double units, double fee) const {
+        const auto& entry = host.lots().at(index);
+        if (run.settings.close_by_id) assert(run.held.at(ticket).opening == opening);
+        assert(entry.entry_incarnation == opening);
+        assert(entry.entry_id == id && entry.entry_comment == comment);
+        assert(entry.price == price && entry.qty == units);
+        assert(entry.entry_commission_account == fee);
+    }
+
+    void row(std::size_t index, const char* entry, const char* entry_comment, double from,
+             const char* exit, const char* exit_comment, double to, double units, double fee,
+             CloseCause cause = CloseCause::Unspecified, bool bracket = false) const {
+        const Trade trade = host.closed_trade(index);
+        assert(trade.entry_id == entry && trade.entry_comment == entry_comment);
+        assert(trade.exit_id == exit && trade.exit_comment == exit_comment);
+        assert(trade.entry_price == from && trade.exit_price == to);
+        assert((trade.is_long ? trade.qty : -trade.qty) == units);
+        assert(trade.commission == fee);
+        assert(trade.close_cause == cause && trade.exit_from_bracket == bracket);
+    }
+};
+
+// Derived from the book's rule, not measured.
+void exit_names_younger_lot(bool close_by_id) {
+    Book b(CommissionType::CASH_PER_CONTRACT, 1, close_by_id);
+    b.run.settle({b.call(Note::Entry, "older", "first"), Side::Buy, 2, 10, {}, 2, 17});
+    b.run.settle({b.call(Note::Entry, "younger", "next"), Side::Buy, 2, 14, {}, 2, 23});
+    b.position(4, 12, 2, 0, 2);
+    Fill exit{b.call(Note::Exit, "out", "take"), Side::Sell, 2, 18, {{23, 2}}};
+    exit.owner = 23;
+    b.run.settle(exit);
+    if (close_by_id) {
+        b.position(2, 10, 1, 1, 3);
+        b.row(0, "younger", "next", 14, "out", "take", 18, 2, 4, CloseCause::Unspecified, true);
+        b.lot(0, 17, 1, "older", "first", 10, 2, 2);
+    } else {
+        b.position(2, 14, 1, 1, 3);
+        b.row(0, "older", "first", 10, "out", "take", 18, 2, 4, CloseCause::Unspecified, true);
+        b.lot(0, 23, 2, "younger", "next", 14, 2, 2);
+    }
+}
+
+void one_taken_lot_closes_two_trades() {
+    Book b(CommissionType::CASH_PER_ORDER, 6, false);
+    b.run.settle({b.call(Note::Entry, "older", ""), Side::Buy, 1, 8, {}, 1, 13});
+    b.run.settle({b.call(Note::Entry, "younger", ""), Side::Buy, 3, 12, {}, 3, 29});
+    b.position(4, 11, 2, 0, 2);
+    Fill exit{b.call(Note::Exit, "out", "take"), Side::Sell, 3, 16, {{29, 3}}};
+    exit.owner = 29;
+    b.run.settle(exit);
+    b.position(1, 12, 1, 2, 3);
+    b.row(0, "older", "", 8, "out", "take", 16, 1, 8, CloseCause::Unspecified, true);
+    b.row(1, "younger", "", 12, "out", "take", 16, 2, 8, CloseCause::Unspecified, true);
+    b.lot(0, 29, 2, "younger", "", 12, 1, 2);
+}
+
+void selected_lots_and_turn() {
+    Book b(CommissionType::CASH_PER_CONTRACT, 2, true);
+    b.run.settle({b.call(Note::Entry, "first", "start"), Side::Buy, 4, 10, {}, 4, 31});
+    b.position(4, 10, 1, 0, 1);
+    b.lot(0, 31, 1, "first", "start", 10, 4, 8);
+
+    b.run.settle({b.call(Note::Order, "second", "add"), Side::Buy, 2, 16, {}, 2, 45});
+    b.position(6, 12, 2, 0, 2);
+    b.lot(1, 45, 2, "second", "add", 16, 2, 4);
+
+    Fill refused{};
+    refused.refused = true;
+    b.run.settle(refused);
+    b.position(6, 12, 2, 0, 2);
+
+    b.run.bar.time_ms = 9000;
+    b.run.bar.index = 9;
+    b.run.settle({b.call(Note::Close, "second", "take"), Side::Sell, 2, 17, {{45, 2}}});
+    b.position(4, 10, 1, 1, 3);
+    b.row(0, "second", "add", 16, "__close__second", "take", 17, 2, 8);
+    const auto second = b.host.closed_trade(0);
+    assert(second.entry_incarnation == 2);
+    assert(second.entry_time == 7000 && second.exit_time == 9000);
+    assert(second.entry_bar_index == 7 && second.exit_bar_index == 9);
+
+    b.run.settle({b.call(Note::Order, "less", "trim"), Side::Sell, 1, 14, {{31, 1}}});
+    b.position(3, 10, 1, 2, 4);
+    b.row(1, "first", "start", 10, "less", "trim", 14, 1, 4);
+    b.lot(0, 31, 1, "first", "start", 10, 3, 6);
+    assert(b.run.held.at(31).steps == 3);
+
+    b.run.settle({b.call(Note::Entry, "short", "turn"), Side::Sell, 5, 9, {{31, 3}}, 2, 71});
+    b.position(-2, 9, 1, 3, 5);
+    b.row(2, "first", "start", 10, "short", "turn", 9, 3, 12);
+    b.lot(0, 71, 5, "short", "turn", 9, 2, 4);
+
+    Fill margin{{}, Side::Buy, 2, 8, {{71, 2}}};
+    margin.margin = true;
+    b.run.settle(margin);
+    b.position(0, 0, 0, 4, 6);
+    b.row(3, "short", "turn", 9, "__margin_call__", "Margin call", 8, -2, 8,
+          CloseCause::Liquidation);
+}
+
+void one_exit_over_three_lots() {
+    Book b(CommissionType::PERCENT, 12.5, false);
+    b.run.rate = 2;
+    b.run.settle({b.call(Note::Entry, "a", "low"), Side::Buy, 1, 8, {}, 1, 19});
+    b.run.settle({b.call(Note::Entry, "b", "middle"), Side::Buy, 2, 12, {}, 2, 14});
+    b.run.settle({b.call(Note::Entry, "c", "high"), Side::Buy, 1, 16, {}, 1, 23});
+    b.position(4, 12, 3, 0, 3);
+    b.lot(0, 19, 1, "a", "low", 8, 1, 2);
+    b.lot(1, 14, 2, "b", "middle", 12, 2, 6);
+    b.lot(2, 23, 3, "c", "high", 16, 1, 4);
+
+    b.run.rate = 1;
+    auto exit = b.call(Note::Exit, "out", "common");
+    exit.text = b.run.text("upper leg");
+    b.run.settle({exit, Side::Sell, 4, 20, {{19, 1}, {14, 2}, {23, 1}}});
+    b.position(0, 0, 0, 3, 4);
+    b.row(0, "a", "low", 8, "out", "upper leg", 20, 1, 4.5, CloseCause::Unspecified, true);
+    b.row(1, "b", "middle", 12, "out", "upper leg", 20, 2, 11, CloseCause::Unspecified, true);
+    b.row(2, "c", "high", 16, "out", "upper leg", 20, 1, 6.5, CloseCause::Unspecified, true);
+}
+
+void one_fee_across_a_turn(bool close_by_id) {
+    Book b(CommissionType::CASH_PER_ORDER, 16, close_by_id);
+    b.run.settle({b.call(Note::Entry, "one", "start"), Side::Sell, 1, 24, {}, 1, 5});
+    b.run.settle({b.call(Note::Entry, "two", "add"), Side::Sell, 3, 20, {}, 3, 7});
+    b.position(-4, 21, 2, 0, 2);
+    b.lot(0, 5, 1, "one", "start", 24, 1, 16);
+    b.lot(1, 7, 2, "two", "add", 20, 3, 16);
+
+    b.run.settle({b.call(Note::Exit, "leave", "common"), Side::Buy, 8, 22,
+                  {{5, 1}, {7, 3}}, 4, 9});
+    b.position(4, 22, 1, 2, 3);
+    b.row(0, "one", "start", 24, "leave", "common", 22, -1, 18, CloseCause::Unspecified, true);
+    b.row(1, "two", "add", 20, "leave", "common", 22, -3, 22, CloseCause::Unspecified, true);
+    b.lot(0, 9, 3, "leave", "common", 22, 4, 8);
+    const double first = b.host.closed_trade(0).commission - 16;
+    const double second = b.host.closed_trade(1).commission - 16;
+    assert(first + second + b.host.lots().front().entry_commission_account == 16);
+}
+
+void last_step(bool close_by_id) {
+    Book b(CommissionType::PERCENT, 0, close_by_id, 0.001);
+    b.run.settle({b.call(Note::Entry, "small", ""), Side::Buy, 10, 8, {}, 10, 37});
+    b.position(0.010, 8, 1, 0, 1);
+    const auto cut = b.call(Note::Close, "small", "part");
+    b.run.settle({cut, Side::Sell, 1, 9, {{37, 1}}});
+    b.position(0.010 - 0.001, 8, 1, 1, 2);
+    b.row(0, "small", "", 8, "__close__small", "part", 9, 0.001, 0);
+    b.run.settle({cut, Side::Sell, 8, 10, {{37, 8}}});
+    const double rest = b.host.lots().at(0).qty;
+    assert(rest > 0.001);
+    assert(b.run.held.at(37).steps == 1);
+    b.position(0.010 - 0.001 - 0.008, 8, 1, 2, 3);
+    b.row(1, "small", "", 8, "__close__small", "part", 10, 0.008, 0);
+    b.run.settle({b.call(Note::CloseAll, "", ""), Side::Sell, 1, 11, {{37, 1}}});
+    b.position(0, 0, 0, 3, 4);
+    assert(b.run.held.empty());
+    b.row(2, "small", "", 8, "__close__", "", 11, rest, 0);
+}
+
+void close_surplus_and_limits() {
+    Book b(CommissionType::PERCENT, 0, false);
+    b.run.settle({b.call(Note::Entry, "seed", ""), Side::Buy, 1, 6, {}, 1, 6});
+    b.run.settle({b.call(Note::Close, "seed", "return"), Side::Sell, 3, 7, {{6, 1}}, 2, 8});
+    b.position(-2, 7, 1, 1, 2);
+    b.row(0, "seed", "", 6, "__close__seed", "return", 7, 1, 0);
+    b.lot(0, 8, 2, "__close__seed", "return", 7, 2, 0);
+
+    const char* loss = "Close Position (Max intraday Loss)";
+    b.run.settle({b.call(Note::Limit, "loss", loss), Side::Buy, 2, 8, {{8, 2}}});
+    b.position(0, 0, 0, 2, 3);
+    b.row(1, "__close__seed", "return", 7, "", loss, 8, -2, 0, CloseCause::RiskLimit);
+
+    const char* cap = "Close Position (Max number of filled orders in one day)";
+    b.run.settle({b.call(Note::Order, "next", ""), Side::Buy, 1, 9, {}, 1, 12});
+    b.run.settle({b.call(Note::Limit, "cap", cap), Side::Sell, 1, 10, {{12, 1}}});
+    b.position(0, 0, 0, 3, 5);
+    b.row(2, "next", "", 9, "", cap, 10, 1, 0, CloseCause::FillCap);
+}
+
+void failed_part_ends_the_fill() {
+    Book b(CommissionType::CASH_PER_ORDER, 1, true);
+    b.run.settle({b.call(Note::Entry, "start", ""), Side::Buy, 2, 12, {}, 2, 33});
+    const auto turn = b.call(Note::Order, "turn", "");
+    try {
+        b.run.settle({turn, Side::Sell, 3, std::numeric_limits<double>::quiet_NaN(),
+                      {{33, 2}}, 1, 44});
+        assert(false);
+    } catch (const std::logic_error& error) {
+        const std::string text = error.what();
+        assert(text.find("close") != std::string::npos);
+        assert(text.find("InvalidPrice") != std::string::npos);
+    }
+    assert(b.host.fills() == 1 && b.host.closed_trade_count() == 0);
+    assert(b.run.closed == 0);
+    b.lot(0, 33, 1, "start", "", 12, 2, 1);
+}
+
+} // namespace
+
+int main() {
+    exit_names_younger_lot(false);
+    exit_names_younger_lot(true);
+    one_taken_lot_closes_two_trades();
+    selected_lots_and_turn();
+    one_exit_over_three_lots();
+    one_fee_across_a_turn(false);
+    one_fee_across_a_turn(true);
+    last_step(false);
+    last_step(true);
+    close_surplus_and_limits();
+    failed_part_ends_the_fill();
+}
