@@ -6,27 +6,6 @@
 
 namespace pineforge::order_machine {
 
-// A bar is its opening and the stretches from there to each turning
-// point, the last one to its closing print. With smaller bars inside,
-// each brings its own opening, extremes and close. If the closing print
-// differs from the last smaller close, the price jumps to it. At every point:
-//   1. the look for a margin call;
-//   2. Host::passed();
-//   3. a calculation, if one is due.
-// What waits then trades when the next stretch begins:
-//   - A move begins here: first the margin call, then the orders.
-//   - A jump trades them at the new price in one round, at an opening
-//     or before the steps of a separate closing print.
-//   - Behind the closing print no stretch begins. At the print itself:
-//     the margin call, another look, the trails, the immediate closes
-//     and, with orders on close, all others and one more look. Then Host::passed()
-//     once more. What is left waits for the next opening, and so does
-//     what that last passed() sends.
-//
-// A stretch may have no length. The end of a bar is a point of its own
-// even when the price is there already. The caller decides whether to
-// put back the orders between prices of a live bar, with restore().
-
 // When the script calculates, beside the closing print of every bar.
 struct When {
     bool after_fills = false;  // once at the end of a stretch with a trade, margin calls included
@@ -48,6 +27,26 @@ public:
     virtual void filled(const Fill& fill) = 0;
 };
 
+// A bar is its opening and the stretches from there to each turning
+// point, the last one to its closing print. With smaller bars inside,
+// each brings its own opening, extremes and close. If the closing print
+// differs from the last smaller close, the price jumps to it. At every point:
+//   1. the look for a margin call;
+//   2. Host::passed();
+//   3. a calculation, if one is due.
+// What waits then trades when the next stretch begins:
+//   - A move begins here: first the margin call, then the orders.
+//   - A jump trades them at the new price in one round, at an opening
+//     or before the steps of a separate closing print.
+//   - Behind the closing print no stretch begins. At the print itself:
+//     the margin call, another look, the trails, the immediate closes
+//     and, with orders on close, all others and one more look. Then Host::passed()
+//     once more. What is left waits for the next opening, and so does
+//     what that last passed() sends.
+//
+// A stretch may have no length. The end of a bar is a point of its own
+// even when the price is there already. The caller decides whether to
+// put back the orders between prices of a live bar, with restore().
 class Run {
 public:
     Run(Machine& machine, When when, Host& host);
