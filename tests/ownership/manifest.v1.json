@@ -314,7 +314,7 @@
     {"id": "src/source/pine_strategy_commands.cpp:strategy_entry/9", "calls": ["admit_strategy_entry"]},
     {"id": "src/source/pine_strategy_commands.cpp:strategy_close/5", "calls": ["admit_strategy_close"]},
     {"id": "src/source/pine_strategy_commands.cpp:strategy_close/6", "calls": ["admit_strategy_close_token"]},
-    {"id": "src/source/pine_strategy_commands.cpp:strategy_close_all/0", "calls": ["admit_strategy_close_all"]},
+    {"id": "src/source/pine_strategy_commands.cpp:strategy_close_all/1", "calls": ["admit_strategy_close_all"]},
     {"id": "src/source/pine_strategy_commands.cpp:strategy_exit/13", "calls": []},
     {"id": "src/source/pine_strategy_commands.cpp:strategy_exit_with_leg_comments/16", "calls": ["admit_strategy_exit"]},
     {"id": "src/source/pine_strategy_commands.cpp:strategy_exit_cancel_bracket/3", "calls": ["admit_strategy_exit_cancel_bracket"]},
