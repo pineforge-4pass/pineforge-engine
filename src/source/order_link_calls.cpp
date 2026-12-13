@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "order_link_run.hpp"
+#include "pine_value_admission.hpp"
+#include "../engine_value_invalid.hpp"
 
 #include <orders/closes.hpp>
 #include <orders/entries.hpp>
@@ -22,6 +24,45 @@ order_machine::Group order_group(const std::string& name, int kind) {
     if (kind == 1) return {Group::Cancel, name};
     if (kind == 2) return {Group::Reduce, name};
     return {};
+}
+
+void numeric_overflow(const char* field) {
+    throw_strategy_value_invalid(field, StrategyValueReason::numeric_overflow);
+}
+
+struct RelativePrice {};
+
+void numeric_overflow(RelativePrice) {
+    engine_command_value_invalid_or_count("relative_price.level", EngineValueStage::relative_price,
+                                          EngineValueReason::numeric_overflow);
+}
+
+// Check the conversion, but keep the original input for the order library.
+// In particular, never send a rounded price back through the grid.
+template<class Field, class Scale>
+void admit_scaled(double value, Field field, Scale scale) {
+    if (std::isfinite(value) && !std::isfinite(scale(value))) numeric_overflow(field);
+}
+
+struct Prices {
+    order_machine::Side side{};
+    double limit = pine::orders::none, stop = pine::orders::none;
+};
+
+void admit_strategy_order_levels(const pine::orders::Settings& settings, Prices entry,
+                                 Prices order, double trail_points = pine::orders::none) {
+    using order_machine::Price;
+    const auto level = [&](order_machine::Side side, Price::Kind kind) {
+        return [&, side, kind](double price) {
+            return order_machine::on_tick({kind, price}, side, settings.tick, settings.slack).level;
+        };
+    };
+    admit_scaled(entry.limit, value_field::entry_limit_price, level(entry.side, Price::Limit));
+    admit_scaled(entry.stop, value_field::entry_stop_price, level(entry.side, Price::Stop));
+    admit_scaled(order.limit, value_field::order_limit_price, level(order.side, Price::Limit));
+    admit_scaled(order.stop, value_field::order_stop_price, level(order.side, Price::Stop));
+    admit_scaled(trail_points, value_field::exit_trail_points,
+                 [&](double ticks) { return ticks * settings.tick; });
 }
 
 } // namespace
@@ -56,8 +97,10 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
         settings.size = qty;
         qty = std::numeric_limits<double>::quiet_NaN();
     }
+    const auto side = order_side(is_long);
+    admit_strategy_order_levels(settings, {side, limit, stop}, {});
     const pine::orders::OrderCall call{
-        id, order_side(is_long), qty, limit, stop, order_group(group, group_kind),
+        id, side, qty, limit, stop, order_group(group, group_kind),
         run.text(comment), run.note(Run::Note::Entry, id, comment)};
     pine::orders::entry(run.machine, settings, run.moment(), call);
 }
@@ -66,8 +109,10 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
                       const std::string& comment, const std::string& group, int group_kind) {
     auto& run = *run_;
     if (run.risk.refuses()) return;
+    const auto side = order_side(is_long);
+    admit_strategy_order_levels(run.settings, {}, {side, limit, stop});
     const pine::orders::OrderCall call{
-        id, order_side(is_long), qty, limit, stop, order_group(group, group_kind),
+        id, side, qty, limit, stop, order_group(group, group_kind),
         run.text(comment), run.note(Run::Note::Order, id, comment)};
     pine::orders::order(run.machine, run.settings, run.moment(), call);
 }
@@ -97,6 +142,12 @@ void OrderLink::close_all(const std::string& comment) {
 void OrderLink::exit(const Exit& call) {
     auto& run = *run_;
     if (run.risk.refuses()) return;
+    const auto distance = [&](double ticks) { return ticks * run.settings.tick; };
+    admit_scaled(call.profit, RelativePrice{}, distance);
+    admit_scaled(call.loss, RelativePrice{}, distance);
+    admit_strategy_order_levels(run.settings, {}, {}, call.trail_points);
+    if (!std::isnan(call.trail_points) || !std::isnan(call.trail_price))
+        admit_scaled(std::floor(call.trail_offset), RelativePrice{}, distance);
     const auto text = [&](const std::optional<std::string>& comment) {
         return run.text(comment ? *comment : call.comment);
     };
