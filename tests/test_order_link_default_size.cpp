@@ -51,6 +51,12 @@ struct Recording {
 };
 
 const Recording recordings[] = {
+    // Recorded on TradingView: 839420 / ((41971 * 0.1) * 100) is just
+    // below two. Open one tick lower so either size could fill.
+    {"price before point value",
+     {QtyType::PERCENT_OF_EQUITY, 100, 1, 100, 100, 0, CommissionType::PERCENT, 0, 0.1, 1, 100},
+     839420, {{41971,41971,41971,41971}, {41970,41970,41970,41970}},
+     "A", true, 839420, 1, 41970},
     // order_link_margin.inc:258, bnr1 n=0, 0.0
     {"bnr1 0", bnr1, 1000000,
      {{333658,334847,333476,334740}, {334741,335300,334599,334862}},

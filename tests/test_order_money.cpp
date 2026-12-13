@@ -231,6 +231,21 @@ const Order& waiting(const Machine& m) {
     return m.orders().front();
 }
 
+// Recorded on TradingView with other numbers: form the price before
+// applying point value. The two lots need 2400 against equity of 1800.
+void margin_call_unit_value() {
+    Desk d({1800, 3}, {1, 0.1});
+    d.m.order({"first", "first"}, Side::Buy, 4);
+    d.m.order({"next", "next"}, Side::Buy, 4);
+    d.run.open(100);
+    // 600 / ((1000 * 0.1) * 3) gives two steps. Multiplying 0.1 by 3
+    // first puts the quotient below two and sells only four of eight.
+    d.run.move(101);
+    fills(d.trades, {{"first", Side::Buy, 4, 100}, {"next", Side::Buy, 4, 100},
+                     {"", Side::Sell, 8, 100}});
+    CHECK(d.m.held() == 0);
+}
+
 // Derived, not measured: a whole unit is two steps here.
 void size_of_call(Side side) {
     for (double fee : {1, 51, 101}) {
@@ -672,6 +687,7 @@ int main() {
     try {
         quoted_levels();
         inside_limit();
+        margin_call_unit_value();
         for (const auto side : {Side::Buy, Side::Sell}) {
             equal_fits(side);
             reduction(side);
