@@ -447,18 +447,18 @@ void test_leg_order_is_the_raw_bars() {
     expect_single_trade(eng, true, 1, 82.43, 1, 82.41);
 }
 
-// --- control: the quantization is the tick's doing --------------------------
+// Derived: TradingView has no chart without a tick; the order machine refuses a tick of 0 by name.
 void test_no_tick_no_quantization() {
-    std::printf("-- control: mintick 0 keeps the raw compare (80.2452 fires on the 80.245 low) --\n");
+    std::printf("-- control: the run stops when the tick is 0 --\n");
     Probe eng;
     eng.syminfo_mintick_ = 0.0;
     eng.script = "L.....";
     eng.exit_stop_ = 80.2452;
     auto bars = series({kI, kJ, kK, kL, kM, kN});
     eng.run(bars.data(), (int)bars.size());
-    // No tick: raw compare AND raw fill (no snap either).
-    // J.open = 80.52; M.raw_low = 80.245 < raw stop; no tick means unsnapped fill 80.2452.
-    expect_single_trade(eng, true, 1, 80.52, 4, 80.2452);
+    CHECK(eng.last_run_status() == 1);
+    CHECK(eng.last_error().find("Market::tick") != std::string::npos);
+    CHECK(eng.trade_count() == 0);
 }
 
 }  // namespace
