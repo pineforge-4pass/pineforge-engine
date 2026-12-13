@@ -200,8 +200,8 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
 void OrderLink::finish_bar() {
     auto& run = *run_;
     const double actual = host_.signed_position_size();
-    const double expected = run.machine.held() * run.market.step;
-    if (std::abs(actual - expected) > run.market.step / 2) {
+    const double expected = order_action::step_units(run.machine.held(), run.market.step);
+    if (actual != expected) {
         std::ostringstream message;
         message << std::setprecision(std::numeric_limits<double>::max_digits10)
                 << "position mismatch: host " << actual << ", order machine " << expected;
@@ -322,7 +322,7 @@ void OrderLink::end() {
     for (std::size_t i = 0; i < open.size(); ++i) {
         const bool ours = i < lots.size() &&
             run.openings.at(lots[i].number) == open[i].entry_incarnation &&
-            std::abs(open[i].qty - std::abs(lots[i].steps) * run.market.step) < run.market.step / 2;
+            open[i].qty == order_action::step_units(std::abs(lots[i].steps), run.market.step);
         unknown += !ours;
     }
     if (unknown || closed != run.closed || open.size() != lots.size())

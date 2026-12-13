@@ -115,15 +115,15 @@ struct OrderLink::Run final : order_machine::Host {
     void calculate(double price, bool closing) override;
     void filled(const order_machine::Fill& fill) override;
 
-    // The host's lot for each open lot of the machine, with the steps the
-    // machine still has in it. The trade list closes its oldest lots unless
-    // the strategy closes any, so the host's own lots can be others. They
-    // are those of the account.
+    // The trade list in opening order. Only a close by id spends the
+    // same lots as the machine; FIFO spends these oldest first.
     struct Held {
         std::uint64_t opening = 0; // the host lot's entry_incarnation
         order_machine::Steps steps = 0;
+        std::size_t index = 0; // in the trade list and the host's entries
     };
     std::unordered_map<order_machine::Ticket, Held> held;
+    std::vector<order_machine::Ticket> entry_lots;
     std::uint64_t last_opening = 0;
     std::size_t closed = 0; // rows written to the trade list so far
     // Writes one fill: first a row for each trade it closes, then the new lot.

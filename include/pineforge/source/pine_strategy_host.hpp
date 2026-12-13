@@ -580,6 +580,7 @@ public:
     std::string runtime_security_timeframe(const std::string& selected) const;
     int last_bar_dual_entry_path() const;
     double live_position_size() const override;
+    NativePhysicalPosition physical_position() const;
     int pending_order_count() const;
     MarketAdmissionJournal& market_admission_journal();
     const MarketAdmissionJournal& market_admission_journal() const;

@@ -1781,11 +1781,8 @@ double source::PineStrategyHost::signed_position_size() const {
     // at its value from before the close for the rest of that bar's calculation.
     // That view is for the run's own calculations. Once the run has finished,
     // none of them is left to read it, so a read then gets the real book.
-    if (order_machine_decides || detail::run_kind(*this) == NativeLifecycleKind::Completed) {
-        if (position_side_ == PositionSide::LONG) return position_qty_;
-        if (position_side_ == PositionSide::SHORT) return -position_qty_;
-        return 0.0;
-    }
+    if (order_machine_decides || detail::run_kind(*this) == NativeLifecycleKind::Completed)
+        return BacktestEngine::live_position_size();
     return scheduler_.script_position_view(bar_index_, position_side_, position_qty_);
 }
 
@@ -1865,7 +1862,16 @@ const Series<double>& source::PineStrategyHost::source_input_series(
 }
 
 double source::PineStrategyHost::live_position_size() const {
+    if constexpr (order_machine_decides) return BacktestEngine::live_position_size();
     return detail::run_position(*this).signed_units;
+}
+
+NativePhysicalPosition source::PineStrategyHost::physical_position() const {
+    // The link has already priced and counted the position. Summing the
+    // displayed lot sizes here would give the script a second balance.
+    if constexpr (order_machine_decides)
+        return {BacktestEngine::live_position_size(), position_entry_price_, pyramid_entries_.size()};
+    return NativeStrategyHost::physical_position();
 }
 
 int source::PineStrategyHost::pending_order_count() const {
@@ -3597,7 +3603,7 @@ void source::PineStrategyHost::present_report(ReportC* out) const {
     const auto state = as_native_consumer(execution_consumer()).view();
     if (!state.spec
         || state.spec->report_policy != NativeReportPolicy::KernelRecordedAtHostMarks) return;
-    const auto position = as_native_consumer(execution_consumer()).position(*this);
+    const auto position = physical_position();
     auto& last = out->equity_curve[out->equity_curve_len - 1];
     if ((stream_phase_ == StreamPhase::REALTIME
          || state.completion == NativeCompletion::StreamEnded)
@@ -4438,7 +4444,7 @@ void source::PineStrategyHost::scheduler_publish_source_bar(
     internal::AmbientEmaSeedingScope ema_scope(ambient, chart_ema_na_warmup_);
     internal::AmbientBarContextScope bar_scope(ambient, pine_bar_index(),
                                                scheduler_.bar_index_offset());
-    position_entry_count_ = detail::run_position(*this).signed_units == 0.0
+    position_entry_count_ = live_position_size() == 0.0
         ? 0 : adapter_.source_entry_slot_count();
     on_source_bar(bar);
     // The pass is over: a pre-fill average it held for the script goes
@@ -4681,7 +4687,7 @@ void source::PineStrategyHost::selected_replay_at_open(const Bar& bar,
     if (state->capturing) replay_invariant("selected replay inside a pre-roll capture bracket");
     if (state->label_ms >= window.start_ms)
         replay_invariant("selected replay of an evaluation labelled inside the window");
-    if (detail::run_position(*this).signed_units != 0.0)
+    if (live_position_size() != 0.0)
         replay_invariant("selected replay over a held position");
     if (adapter_.coof_recalc_active_)
         replay_invariant("selected replay inside a calc_on_order_fills recalculation");
