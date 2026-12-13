@@ -2258,6 +2258,146 @@ void test_intraday_loss_long_low_rounds_up() {
     CHECK(intraday_loss_exit_price(true, low) == upper_tick);
 }
 
+class StreakCloseHost final : public RiskHost {
+public:
+    struct Order {
+        const char* id;
+        bool buy;
+        double units;
+        double limit = kNaN;
+    };
+
+    explicit StreakCloseHost(bool is_long, bool on_close = false)
+        : side(is_long), last_close(is_long ? 96.0 : 104.0), next_open(is_long ? 90.0 : 110.0) {
+        source::PineStrategyConfig cfg{};
+        cfg.process_orders_on_close = on_close;
+        configure_pine_strategy(cfg);
+        set_syminfo_string("tickerid", "AAA:XXX");
+        set_syminfo_session("24x7");
+        set_syminfo_timezone("UTC");
+        set_pine_risk_max_cons_loss_days(1);
+    }
+
+    void on_source_bar(const Bar&) override {
+        const int i = pine_bar_index();
+        if (i == 0) strategy_order("held", side, 3.0);
+        if (i == 2) {
+            for (const auto& order : evening)
+                strategy_order(order.id, order.buy, order.units, order.limit);
+        }
+    }
+
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext&) override {
+        if (fill.interval_index() == 3) fills.push_back(fill);
+    }
+
+    bool play(std::size_t expected) {
+        const Bar bars[] = {
+            flat_risk_bar(21, 100.0),
+            flat_risk_bar(22, 100.0),
+            bar(kT0_UTC + 23 * kHour_ms, 100.0, 105.0, 95.0, last_close),
+            make_bar(next_open, kT0_UTC + kDay_ms),
+            flat_risk_bar(48, side ? 89.0 : 111.0),
+        };
+        run(bars, 5, "60", "60");
+        CHECK(last_error().empty());
+        CHECK(fills.size() == expected);
+        if (!last_error().empty() || fills.size() != expected) {
+            std::printf("NOT COMPARED: expected %zu fills and no error, got %zu and '%s'\n",
+                        expected, fills.size(), last_error().c_str());
+            return false;
+        }
+        for (const auto& fill : fills) {
+            CHECK(fill.cursor.point.path_phase == NativePathPhase::Open);
+            CHECK(near(fill.resolved_price, next_open));
+        }
+        return true;
+    }
+
+    const bool side;
+    const double last_close, next_open;
+    std::vector<Order> evening;
+    std::vector<native_order::ExecutionAppliedEvent> fills;
+};
+
+constexpr const char* kStreakClose = "Close Position (Max consecutive loss days)";
+
+// Rule recorded on TradingView 2026-12-13 (readoff-halts-1213-add1.md, inp43); this tape is synthetic.
+void test_losing_day_close_turns_position() {
+    for (bool is_long : {true, false}) {
+        StreakCloseHost s(is_long);
+        s.evening = {{"trim", !is_long, 1.0}};
+        if (!s.play(2)) continue;
+        CHECK(s.fills[0].request().label == "trim");
+        CHECK(near(s.fills[0].closed_units, 1.0));
+        const auto& close = s.fills[1];
+        CHECK(close.request().comment == kStreakClose);
+        CHECK(near(close.filled_working, 3.0));
+        CHECK(near(close.closed_units, 2.0));
+        CHECK(near(close.opened_units, is_long ? -1.0 : 1.0));
+        CHECK(near(s.position(), is_long ? -1.0 : 1.0));
+    }
+}
+
+// Rule recorded on TradingView 2026-12-13 (readoff-halts-1213-add1.md, inp43 and inp44); this tape is synthetic.
+void test_losing_day_close_in_opening_round() {
+    for (bool is_long : {true, false}) for (bool trim : {true, false}) {
+        StreakCloseHost s(is_long);
+        s.evening = {{"limit", is_long, 4.0, is_long ? 93.0 : 107.0},
+                     {"add", is_long, 2.0}};
+        if (trim) s.evening.push_back({"trim", !is_long, 1.0});
+        if (!s.play(trim ? 4 : 3)) continue;
+
+        const std::size_t close = (is_long ? 1 : 0) + (trim ? 1 : 0);
+        const std::size_t add = is_long ? 0 : close + 1;
+        if (trim) CHECK(s.fills[close - 1].request().label == "trim");
+        CHECK(s.fills[close].request().comment == kStreakClose);
+        CHECK(near(s.fills[close].filled_working, 3.0));
+        CHECK(s.fills[add].request().label == "add");
+        CHECK(s.fills.back().request().label == "limit");
+
+        const auto lots = s.native_open_lots(kNaN);
+        CHECK(lots.size() == 2);
+        if (lots.size() != 2) {
+            std::printf("NOT COMPARED: expected 2 open lots, got %zu\n", lots.size());
+            continue;
+        }
+        const double sign = is_long ? 1.0 : -1.0;
+        CHECK(lots[0].entry_label == "add");
+        CHECK(near(lots[0].signed_units, sign * (trim ? 1.0 : 2.0)));
+        CHECK(lots[1].entry_label == "limit");
+        CHECK(near(lots[1].signed_units, sign * 4.0));
+        CHECK(near(s.position(), sign * (trim ? 5.0 : 6.0)));
+    }
+}
+
+// Rule recorded on TradingView 2026-12-13 (readoff-halts-1213-add1.md, inp45 and inp46); this tape is synthetic.
+void test_losing_day_close_includes_last_close_fills() {
+    for (bool is_long : {true, false}) {
+        StreakCloseHost s(is_long, true);
+        s.evening = {{"late", is_long, 2.0}};
+        if (!s.play(1) || !compare_risk_trade_count(s, 2)) continue;
+        CHECK(s.fills[0].request().comment == kStreakClose);
+        CHECK(near(s.fills[0].closed_units, 5.0));
+        CHECK(s.row(0).entry_id == "held");
+        CHECK(near(s.row(0).qty, 3.0));
+        const Trade late = s.row(1);
+        CHECK(late.entry_id == "late");
+        CHECK(near(late.qty, 2.0));
+        CHECK(late.entry_time == kT0_UTC + 23 * kHour_ms);
+        CHECK(near(late.entry_price, s.last_close));
+        for (int i = 0; i < 2; ++i) {
+            const Trade trade = s.row(i);
+            CHECK(trade.is_long == is_long);
+            CHECK(trade.exit_time == kT0_UTC + kDay_ms);
+            CHECK(near(trade.exit_price, s.next_open));
+            CHECK(trade.exit_comment == kStreakClose);
+        }
+        CHECK(near(s.position(), 0.0));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2271,6 +2411,9 @@ int main() {
     test_intraday_filled_orders_cap_close_bar_and_block();
     test_intraday_filled_orders_cap_counts_close_all_at_open();
     test_pine_max_cons_loss_days_counts_at_day_end();
+    test_losing_day_close_turns_position();
+    test_losing_day_close_in_opening_round();
+    test_losing_day_close_includes_last_close_fills();
     test_pine_max_cons_loss_days_includes_open_profit();
     test_pine_max_cons_loss_days_positive_net_day_admits_day3();
     test_pine_max_cons_loss_days_negative_net_day_refuses_day3();
