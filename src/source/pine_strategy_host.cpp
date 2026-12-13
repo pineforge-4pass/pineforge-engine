@@ -1749,7 +1749,7 @@ double source::PineStrategyHost::prev_chart_close() const {
 }
 
 int source::PineStrategyHost::last_bar_dual_entry_path() const {
-    return adapter_.pending_intent_view().last_bar_dual_entry_path();
+    return pending_intent_view().last_bar_dual_entry_path();
 }
 
 std::string source::PineStrategyHost::closed_trade_exit_id(int idx) const {
@@ -1909,12 +1909,13 @@ int source::PineStrategyHost::pending_order_effective_levels(
 }
 
 const PendingIntentView& source::PineStrategyHost::pending_intent_view() const noexcept {
+    // The facade borrows this host's link on each read, including during a call.
     return adapter_.pending_intent_view();
 }
 
 int source::PineStrategyHost::short_seed_collision_role_v1(
-        native_order::RequestHandle handle) const noexcept {
-    return adapter_.short_seed_collision_role_v1(std::move(handle));
+        native_order::RequestHandle) const noexcept {
+    return 0; // The machine has no native request roles.
 }
 
 void source::PineStrategyHost::enable_pine_intraday_cap() {
@@ -2091,7 +2092,7 @@ int source::PineStrategyHost::observe_pending_effective_levels(
 }
 
 double source::PineStrategyHost::observe_trail_best_price_v1() const {
-    return adapter_.pending_intent_view().trail_best_price();
+    return pending_intent_view().trail_best_price();
 }
 
 void source::PineStrategyHost::adapter_label_bracket_trades(
@@ -2115,149 +2116,24 @@ bool source::PineStrategyHost::adapter_has_open_entry_id(
 const std::vector<source::PineStrategyHost::FixtureIntentRow>&
 source::PineStrategyHost::source_pending_view() const {
     source_pending_view_cache_.clear();
-    source_pending_view_cache_.reserve(adapter_.pending_same_bar_commands_.size()
-        + adapter_.pending_entries_.size() + adapter_.pending_bracket_legs_.size()
-        + adapter_.pending_coof_requests_.size()
-        + adapter_.delayed_market_orders_.size()
-        + adapter_.source_shadow_pending_.size() + adapter_.live_handles_.size());
-    const auto append = [&](const PlacementSnapshot& snapshot, const std::string& label) {
-        FixtureIntentKind type = FixtureIntentKind::MARKET;
-        switch (snapshot.family) {
-        case PineOrderFamily::Close:
-        case PineOrderFamily::CloseAll:
-        case PineOrderFamily::ExitLimit:
-        case PineOrderFamily::ExitStop:
-        case PineOrderFamily::ExitTrail:
-        case PineOrderFamily::Margin:
-        case PineOrderFamily::Risk:
-            type = FixtureIntentKind::EXIT;
-            break;
-        case PineOrderFamily::Order:
-            type = FixtureIntentKind::RAW_ORDER;
-            break;
-        case PineOrderFamily::Entry:
-            break;
-        }
-        FixtureIntentRow row;
-        row.id = snapshot.family == PineOrderFamily::Close
-            ? "__close__" + snapshot.source_id
-            : (snapshot.frozen_market_targeted_close ? label : snapshot.source_id);
-        row.type = type;
-        const bool default_stop = snapshot.family == PineOrderFamily::Entry
-            && !std::isfinite(snapshot.exit_levels.limit)
-            && std::isfinite(snapshot.exit_levels.stop)
-            && std::isnan(snapshot.requested_qty)
-            && config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
-            && config_.default_qty_value <= 100.0;
-        const double absent = std::numeric_limits<double>::quiet_NaN();
-        row.default_stop_placement_qty = default_stop ? snapshot.sizing.frozen_units : absent;
-        row.default_stop_sizing_price = snapshot.sizing.price;
-        row.frozen_market_own_units = snapshot.frozen_market_own_units;
-        row.frozen_market_transaction_units = snapshot.frozen_market_transaction_units;
-        row.from_entry = snapshot.from_entry;
-        row.is_long = snapshot.is_long;
-        row.qty = snapshot.family == PineOrderFamily::Close
-            ? snapshot.requested_qty
-            : (std::isfinite(snapshot.projection_remaining_qty)
-                ? snapshot.projection_remaining_qty : snapshot.requested_qty);
-        row.qty_percent = snapshot.qty_percent;
-        row.created_bar = snapshot.projection_created_bar;
-        row.created_seq = static_cast<std::int64_t>(snapshot.source_sequence);
-        row.incarnation = snapshot.source_sequence;
-        row.over_pyramiding_cap_at_placement = snapshot.projection_over_pyramiding;
-        row.paired_flat_market_peer_seq = 0;
-        row.paired_flat_market_transaction_qty = std::numeric_limits<double>::quiet_NaN();
-        row.frozen_default_qty = default_stop ? absent : snapshot.sizing.frozen_units;
-        row.default_stop_placement_equity = default_stop
-            ? snapshot.projection_default_stop_equity : absent;
-        row.default_stop_placement_signal_close = default_stop
-            ? snapshot.projection_default_stop_signal_close : absent;
-        row.affordability_placement_equity = snapshot.projection_affordability_equity;
-        row.market_admission = snapshot.market_admission;
-        if (!row.market_admission.observation()
-            && snapshot.family == PineOrderFamily::Entry
-            && snapshot.frozen_market_instruction
-            && std::isfinite(snapshot.requested_qty)) {
-            auto observation = std::make_shared<admission::CommandObservation>();
-            observation->command = snapshot.command_ordinal;
-            observation->kind = admission::CommandKind::Entry;
-            observation->birth = snapshot.birth.cause() == OrderBirthCause::Unattributed
-                ? OrderBirth::chart_evaluation(source_bar_index_, current_bar_.timestamp)
-                : snapshot.birth;
-            observation->id = snapshot.source_id;
-            observation->requested_quantity = snapshot.requested_qty;
-            observation->quantity_type = snapshot.qty_type;
-            observation->buy = snapshot.is_long;
-            observation->prices = {snapshot.exit_levels.limit, snapshot.exit_levels.stop};
-            observation->oca_name = snapshot.oca_name;
-            observation->oca_type = snapshot.oca_type;
-            auto& configuration = observation->configuration;
-            configuration.process_on_close = config_.process_orders_on_close;
-            configuration.calc_on_fills = config_.calc_on_order_fills;
-            configuration.slippage = config_.slippage;
-            configuration.pyramiding = config_.pyramiding;
-            configuration.default_quantity_type = config_.default_qty_type;
-            configuration.default_quantity_value = config_.default_qty_value;
-            configuration.long_margin = config_.margin_long;
-            configuration.short_margin = config_.margin_short;
-            configuration.commission_value = config_.commission_value;
-            configuration.commission_type = config_.commission_type;
-            configuration.pointvalue = staged_configuration().syminfo.pointvalue;
-            configuration.fx = snapshot.sizing.fx;
-            configuration.quantity_step = staged_configuration().quantity_grid
-                ? *staged_configuration().quantity_grid : 0.0;
-            configuration.mintick = staged_configuration().syminfo.mintick;
-            observation->bar = source_bar_index_;
-            observation->placement_side = static_cast<int>(PositionSide::FLAT);
-            observation->placement_cycle = snapshot.placement_cycle();
-            observation->held_quantity = 0.0;
-            observation->held_entries = 0;
-            observation->realized_equity = snapshot.sizing.equity;
-            observation->placement_equity = snapshot.sizing.equity;
-            observation->signal_close = snapshot.sizing.price;
-            observation->quantized_fixed_quantity =
-                snapshot.frozen_market_own_units;
-            observation->original_sizing = admission::SizingObservation{
-                snapshot.requested_qty, snapshot.sizing.equity,
-                snapshot.sizing.price, snapshot.sizing.mark, snapshot.sizing.fx};
-            row.market_admission.bind(std::move(observation));
-        }
-        source_pending_view_cache_.push_back(std::move(row));
-    };
-    for (const auto& command : adapter_.pending_same_bar_commands_) {
-        // ab9714be strategy.close under process_orders_on_close is held in the
-        // same-bar close accumulator until the callback returns; the legacy
-        // pending_orders_ observer therefore sees the two entry commands but
-        // not that staged close during the source body.
-        if (adapter_.process_orders_on_close()
-            && command.snapshot.family == PineOrderFamily::Close
-            && !command.snapshot.birth.at_terminal_fill()) {
-            continue;
-        }
-        append(command.snapshot, command.request.label);
-    }
-    for (const auto& pending : adapter_.pending_entries_)
-        append(pending.snapshot, pending.request.label);
-    for (const auto& delayed : adapter_.delayed_market_orders_)
-        append(delayed.snapshot, delayed.request.label);
-    for (const auto& leg : adapter_.pending_bracket_legs_)
-        append(leg.snapshot, leg.request.label);
-    for (const auto& pending : adapter_.pending_coof_requests_)
-        append(pending.snapshot, pending.request.label);
-    for (const auto& shadow : adapter_.source_shadow_pending_)
-        append(shadow.snapshot, shadow.label);
-    for (const auto& handle : adapter_.live_handles_) {
-        const auto found = adapter_.placement_.find(handle.incarnation);
-        if (found == adapter_.placement_.end()) continue;
-        if (adapter_.process_orders_on_close()
-            && found->second.family == PineOrderFamily::Close
-            && found->second.projection_created_bar
-                == source_bar_index_ + scheduler_.chart_prefix_bars()
-            && !found->second.birth.at_terminal_fill()) {
-            continue;
-        }
-        append(found->second, found->second.source_id);
-    }
+    // The reference return needs a buffer. Only the caller reads it; even
+    // another read within this calculation starts again from the link.
+    link_.standing_orders([&](const OrderLink::StandingOrder& order) {
+        auto& row = source_pending_view_cache_.emplace_back();
+        row.id.assign(order.prefix);
+        row.id.append(order.id);
+        row.from_entry = order.from_entry;
+        row.is_long = order.buy;
+        row.qty = order.units;
+        row.qty_percent = order.percent;
+        row.frozen_market_transaction_units = order.market_units;
+        row.type = FixtureIntentKind::EXIT;
+        if (order.family == PineOrderFamily::Entry)
+            row.type = std::isfinite(order.market_units)
+                ? FixtureIntentKind::MARKET : FixtureIntentKind::ENTRY;
+        if (order.family == PineOrderFamily::Order) row.type = FixtureIntentKind::RAW_ORDER;
+        return true;
+    });
     return source_pending_view_cache_;
 }
 

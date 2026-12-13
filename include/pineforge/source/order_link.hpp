@@ -2,18 +2,22 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace pineforge {
 struct ClosedLotExcursion; // engine.hpp
+class QuantityIntent;
 }
 
 namespace pineforge::source {
 
 class PineStrategyHost;
+enum class PineOrderFamily : std::uint8_t;
 
 // One switch for the whole build: the order machine decides every order,
 // and the adapter's own order path isn't asked.
@@ -123,6 +127,25 @@ public:
     // host's lot. Both are zero for a trade the machine has already closed;
     // its row gets its own figures together with the fill.
     ClosedLotExcursion excursion(std::uint64_t opening, double units, double fee) const;
+
+    // Names and wishes borrow from the run until its next change. A caller
+    // can stop at one row without copying the book or allocating strings.
+    struct StandingOrder {
+        static constexpr double absent = std::numeric_limits<double>::quiet_NaN();
+        std::string_view prefix = "", id, from_entry, comment, group;
+        PineOrderFamily family{};
+        int group_kind = 0;
+        bool buy = false;
+        bool armed = false;
+        double units = absent, opening = absent, market_units = absent;
+        double limit = absent, stop = absent;
+        double profit_ticks = absent, loss_ticks = absent;
+        double trail_points = absent, trail_price = absent, trail_offset = absent;
+        double activation = absent, best = absent;
+        const QuantityIntent* wish = nullptr;
+        double percent = absent, plan = absent, basis = absent;
+    };
+    int standing_orders(const std::function<bool(const StandingOrder&)>& visit) const;
 
 private:
     friend struct OrderLinkTest; // tests hand fills to the run directly

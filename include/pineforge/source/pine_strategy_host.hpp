@@ -1105,6 +1105,7 @@ protected:
 private:
     friend class PineScheduler;
     friend class PineExecutionAdapter;
+    friend class PendingIntentView;
     friend class OrderLink;
     friend class PineRequestCallerScope;
     friend class PineRequestDeliveryScope;

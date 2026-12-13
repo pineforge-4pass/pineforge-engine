@@ -13,6 +13,7 @@
 #include <pineforge/compat/pine/reservation_expansion.hpp>
 #include <pineforge/source/market_admission.hpp>
 #include <pineforge/source/magnifier_intrabars.hpp>
+#include <pineforge/source/order_link.hpp>
 #include <pineforge/detail/disk_resident_id_table.hpp>
 #include <pineforge/detail/id_pair_store.hpp>
 #include <pineforge/detail/adapter_exposure_storage.hpp>
@@ -1682,7 +1683,8 @@ public:
     double trail_best_price() const noexcept;
 private:
     friend class PineExecutionAdapter;
-    double position_before_order(const PlacementSnapshot&, const native_order::RequestHandle&, double held) const;
+    const OrderLink* link() const noexcept;
+    bool at(int index, OrderLink::StandingOrder& row) const noexcept;
     const PineExecutionAdapter* owner_ = nullptr;
 };
 

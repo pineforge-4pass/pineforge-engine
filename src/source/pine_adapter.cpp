@@ -4,6 +4,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/compat/pine/market_admission.hpp>
 #include <pineforge/pending_order_mirror.hpp>
+#include <pineforge/quantity_intent.hpp>
 #include "pine_cohort_exposure.hpp"
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/timeframe.hpp>
@@ -25013,670 +25014,145 @@ bool PineExecutionAdapter::ensure_projected_pending_index() const try {
     projected_pending_valid_ = true; return true;
 } catch (const std::bad_alloc&) { projected_pending_valid_ = false; return false; }
 
+const OrderLink* PendingIntentView::link() const noexcept {
+    const auto* host = owner_ ? dynamic_cast<const PineStrategyHost*>(owner_->host_) : nullptr;
+    return host ? &host->link_ : nullptr;
+}
+
 int PendingIntentView::size() const noexcept {
-    return owner_ ? owner_->projected_pending_size() : 0;
+    const auto* orders = link();
+    return orders ? orders->standing_orders({}) : 0;
 }
 
-namespace {
-// A percentage close with no fixed units is sized on its live scope.
-double placed_close_units(const PlacementSnapshot& close) noexcept {
-    double units = close.projection_remaining_qty;
-    if (!std::isfinite(units)) units = close.requested_qty;
-    if (!std::isfinite(units)) units = close.frozen_market_transaction_units;
-    return units;
+bool PendingIntentView::at(int index, OrderLink::StandingOrder& row) const noexcept {
+    const auto* orders = link();
+    if (!orders || index < 0) return false;
+    const auto select = [&](const auto& current) {
+        if (index-- != 0) return true;
+        row = current;
+        return false;
+    };
+    orders->standing_orders(std::cref(select));
+    return index < 0;
 }
-} // namespace
 
-int PendingIntentView::probe_fill_qty(int index, double fill_price, double* qty,
+int PendingIntentView::probe_fill_qty(int index, double, double* qty,
                                       int* close_only, int* partition) const noexcept {
-    if (!owner_ || !qty || !close_only || !partition) return -1;
-    const PlacementSnapshot* row = nullptr;
-    native_order::RequestHandle handle;
-    if (!owner_->projected_pending_at(index, row, handle) || !row) return -1;
-    const auto& snapshot = *row;
-    *qty = kNaN;
-    *close_only = 0;
-    *partition = -1;
-    if (!snapshot.opening) return 1;
-
-    const auto physical = detail::run_position(owner_->require_host());
-    // An explicit transaction already owns its units. Read the same slice
-    // that would match, including a working group's deduction.
-    std::optional<native_order::Transact> submitted;
-    bool market_trigger = false;
-    bool host_resolved = false;
-    const auto read_amount = [&](const native_order::Request& request,
-                                 const native_order::RemainingUnits* left = nullptr) {
-        market_trigger = std::holds_alternative<native_order::Market>(request.trigger);
-        host_resolved = std::holds_alternative<native_order::HostSized>(request.intent)
-            || std::holds_alternative<native_order::Sized>(request.intent);
-        if (const auto* action = std::get_if<native_order::Transact>(&request.intent))
-            submitted = left ? left->slice(left->q, action->signed_units > 0.0) : *action;
-    };
-    try {
-        if (handle.incarnation != 0) {
-            if (auto* consumer = owner_->bound_consumer()) {
-                if (const auto* live = as_native_consumer(*consumer).request_core().find_live(handle)) {
-                    read_amount(live->request(), std::get_if<native_order::RemainingUnits>(&live->remaining));
-                    if (host_resolved && source_stop_entry(snapshot)) {
-                        submitted = working_stop_amount(*live, snapshot, physical.signed_units,
-                            owner_->risk_.max_position_size, owner_->staged_.quantity_grid);
-                        if (!submitted) return -1;
-                    }
-                }
-            }
-        } else {
-            const auto queued_amount = [&](const auto& rows) {
-                for (const auto& item : rows)
-                    if (&item.snapshot == row) read_amount(item.request);
-            };
-            queued_amount(owner_->pending_entries_);
-            queued_amount(owner_->pending_same_bar_commands_);
-            queued_amount(owner_->pending_coof_requests_);
-            queued_amount(owner_->delayed_market_orders_);
-        }
-        if (submitted) {
-            const double before = snapshot.family == PineOrderFamily::Order
-                ? position_before_order(snapshot, handle, physical.signed_units) : physical.signed_units;
-            const auto book = NativeExecutionConsumer::book_steps(
-                owner_->require_host(), owner_->staged_.quantity_grid, physical.signed_units);
-            if (const auto booked = order_action::plan(before, *submitted,
-                    book.projected(physical.signed_units, before))) {
-                *qty = std::abs(booked->open_units());
-                *close_only = (*qty == 0.0 && booked->close_units() > 0.0) ? 1 : 0;
-                const bool combined = snapshot.frozen_market_instruction
-                    && snapshot.frozen_market_transaction_units != snapshot.frozen_market_own_units;
-                *partition = std::isfinite(snapshot.requested_qty) && !combined ? 0 : 1;
-                return 0;
-            }
-        }
-    } catch (...) {
-        // Unpublished and retired rows can still have a sizing snapshot.
-        submitted.reset();
-        host_resolved = false;
-    }
-    const bool opposite = physical.signed_units != 0.0
-        && ((physical.signed_units > 0.0) != snapshot.is_long);
-    bool kernel_close_only = false;
-    bool sized = false;
-    if (snapshot.frozen_market_instruction
-        && finite_positive(snapshot.frozen_market_transaction_units)) {
-        if (opposite) {
-            *qty = std::max(0.0, snapshot.frozen_market_transaction_units
-                                  - std::abs(physical.signed_units));
-            *partition = 1;
-            kernel_close_only = !(*qty > 1e-10);
-            sized = true;
-        } else if (owner_->fixed_unmargined_market_batch_scope()) {
-            // Match precommit's batch boundary without an unpersisted scope flag.
-            *qty = snapshot.frozen_market_transaction_units;
-            *partition = 1;
-            sized = true;
-        } else if (physical.signed_units == 0.0
-                   && finite_positive(snapshot.frozen_market_own_units)
-                   && snapshot.frozen_market_transaction_units
-                        > snapshot.frozen_market_own_units + 1e-10) {
-            *qty = snapshot.frozen_market_transaction_units;
-            *partition = 1;
-            sized = true;
-        }
-    }
-    if (!sized && std::isfinite(snapshot.sizing.frozen_units)) {
-        *qty = snapshot.sizing.frozen_units;
-        *partition = std::isfinite(snapshot.requested_qty) ? 0 : 1;
-        sized = true;
-    } else if (!sized && has_requested_units(snapshot)) {
-        *qty = snapshot.requested_qty;
-        *partition = 0;
-        sized = true;
-    }
-    if (!sized) {
-        // An inspection before the run has no placement or call quote.
-        const int type = owner_->config_.default_qty_type;
-        if (type == static_cast<int>(QtyType::CASH)
-            || type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)) {
-            PineSizingSnapshot sizing = owner_->sizing_snapshot();
-            const auto quote = submission_quote(fill_price, snapshot.is_long,
-                snapshot.exit_levels.stop, snapshot.exit_levels.limit,
-                owner_->staged_.syminfo.mintick, owner_->config_.slippage);
-            sizing.price = quote.slipped;
-            sizing.mark = quote.mark;
-            owner_->mark_sizing_equity(sizing, quote.mark);
-            *qty = owner_->default_sizing_units(sizing);
-        } else {
-            *qty = floor_quantity_grid(owner_->config_.default_qty_value,
-                                       owner_->staged_.quantity_grid);
-        }
-        *partition = 3;
-    }
-
-    // The fill's shapes this probe models (resolve_source_terms), through the
-    // same helpers; the fill's earlier Entry-block returns (money guards,
-    // fill-time affordability, margin-call surplus, refused signal price,
-    // unified admission) are not modelled. A queued row is stamped at its
-    // flush (submit_or_replace) with the live side and any same-bar close;
-    // the probe takes both as of now.
-    const bool queued = handle.incarnation == 0;
-    const std::int32_t live_side = physical.signed_units > 0.0
-        ? static_cast<std::int32_t>(PositionSide::LONG)
-        : (physical.signed_units < 0.0 ? static_cast<std::int32_t>(PositionSide::SHORT)
-                                       : static_cast<std::int32_t>(PositionSide::FLAT));
-    const std::int32_t created_side = queued ? live_side : snapshot.projection_position_side;
-    const bool after_close = snapshot.projection_after_close
-        || (queued && owner_->pending_same_bar_close_qty_ > 0.0);
-    // The prior-cycle predicate alone: the answer for an explicit intent, a
-    // row whose request was not read, and the fallback below.
-    const auto prior_cycle_only = [&]() noexcept {
-        return snapshot.family == PineOrderFamily::Entry
-            && PineExecutionAdapter::prior_cycle_close_only(
-                snapshot, physical.signed_units, created_side);
-    };
-    bool fill_close_only = false;
-    // The shape helpers can throw (a PINEFORGE_PLACEMENT_AUDIT build copies
-    // the placement container in its scan); this function is noexcept, so an
-    // exception falls back to the prior-cycle predicate instead of
-    // std::terminate. Nothing in the try changes an answer when nothing throws.
-    try {
-        if (!host_resolved) {
-            // An explicit intent books its own transaction; the fill takes no
-            // shape decision, so the prior-cycle predicate alone is reported
-            // here. An own-quantity strategy.order is answered below.
-            fill_close_only = prior_cycle_only();
-        } else if (snapshot.family == PineOrderFamily::Order) {
-            // Refine this against the book left by preceding closes below.
-            fill_close_only = opposite;
-        } else if (snapshot.family != PineOrderFamily::Entry) {
-            fill_close_only = false;
-        } else if (snapshot.terms_priced_reverse) {
-            fill_close_only = opposite
-                && owner_->frozen_reversal_closes(snapshot, physical.signed_units);
-            // Its fill books CloseOpposite of the frozen transaction
-            // (resolve_source_terms), not the requested quantity.
-            if (fill_close_only) {
-                *qty = snapshot.frozen_reversal_transaction;
-                *partition = 1;
-            }
-        } else if (!owner_->sequential_pair_member(snapshot)) {
-            const auto shape = owner_->opposite_opening_shape(snapshot, handle.incarnation,
-                physical.signed_units, market_trigger, created_side, after_close);
-            fill_close_only = shape && *shape == native_order::OpeningShape::CloseOpposite;
-        }
-    } catch (...) {
-        fill_close_only = prior_cycle_only();
-    }
-    // A raw order transacts the units left on its native request. A host-sized
-    // raw order (an OCA cancel order or one without an explicit qty) instead
-    // reduces up to its own size against an opposite book, or opens from flat.
-    if (opposite && snapshot.family == PineOrderFamily::Order && host_resolved) {
-        try {
-            const double before = position_before_order(
-                snapshot, handle, physical.signed_units);
-            double units = *qty;
-            if (std::isfinite(snapshot.requested_qty)) {
-                units = snapshot.oca_type == 1
-                    ? explicit_entry_quantity_floor(std::abs(snapshot.requested_qty),
-                                                    owner_->staged_.quantity_grid)
-                    : std::max(0.0, snapshot.requested_qty);
-            }
-            const bool reduce = before != 0.0;
-            const double signed_units = snapshot.is_long ? units : -units;
-            const auto book = NativeExecutionConsumer::book_steps(
-                owner_->require_host(), owner_->staged_.quantity_grid, physical.signed_units)
-                .projected(physical.signed_units, before);
-            const auto booked = reduce
-                ? order_action::plan(before, order_action::Reduce{units}, book)
-                : order_action::plan(before, order_action::Transact{signed_units}, book);
-            if (booked) {
-                *qty = std::abs(booked->open_units());
-                fill_close_only = booked->open_units() == 0.0;
-            }
-        } catch (...) {
-            // As for a request that could not be read above, retain the
-            // original sizing partition and flag if the book read failed.
-        }
-    }
-    *close_only = (snapshot.affordability_close_only || fill_close_only
-                   || kernel_close_only) ? 1 : 0;
-    return 0;
+    OrderLink::StandingOrder row;
+    if (!qty || !close_only || !partition || !at(index, row)) return -1;
+    // The machine fixed the transaction at the call. A quote cannot
+    // resize it. Exits have no opening quantity or sizing partition.
+    *qty = row.opening;
+    *close_only = row.opening == 0.0;
+    *partition = std::isnan(row.opening) ? -1 : 1;
+    return std::isnan(row.opening) ? 1 : 0;
 }
 
 int PendingIntentView::level_resolved(int index) const noexcept {
-    if (!owner_) return -1;
-    const PlacementSnapshot* snapshot = nullptr;
-    native_order::RequestHandle handle;
-    if (!owner_->projected_pending_at(index, snapshot, handle) || !snapshot) return -1;
-    // Share the row lookup with effective_levels, which already has it.
-    // Cohort state remains a current read, outside the position index.
-    return owner_->projected_level_resolved(*snapshot);
+    OrderLink::StandingOrder row;
+    if (!at(index, row)) return -1;
+    return std::isfinite(row.units);
 }
 
 int PendingIntentView::effective_levels(int index, double* stop, double* limit,
                                         double* trail_activation) const noexcept {
-    if (!owner_ || !stop || !limit || !trail_activation) return -1;
-    const PlacementSnapshot* row = nullptr;
-    native_order::RequestHandle handle;
-    if (!owner_->projected_pending_at(index, row, handle) || !row) return -1;
-    const auto& snapshot = *row;
-    const double tick = owner_->staged_.syminfo.mintick;
-    const auto physical = detail::run_position(owner_->require_host());
-    const bool long_side = physical.signed_units > 0.0;
-    const double entry = owner_->require_host().position_avg_price();
-    *stop = snapshot.exit_levels.stop;
-    *limit = snapshot.exit_levels.limit;
-    double trail_points = snapshot.exit_levels.trail_points;
-    double trail_price = snapshot.exit_levels.trail_price;
-    double profit_ticks = snapshot.exit_levels.profit_ticks;
-    double loss_ticks = snapshot.exit_levels.loss_ticks;
-    if (snapshot.family == PineOrderFamily::ExitLimit
-        || snapshot.family == PineOrderFamily::ExitStop
-        || snapshot.family == PineOrderFamily::ExitTrail) {
-        for (int raw = owner_->projected_pending_next(index); raw >= 0; raw = owner_->projected_raw_pending_next(raw)) {
-            const PlacementSnapshot* sibling = nullptr;
-            native_order::RequestHandle sibling_handle;
-            if (!owner_->projected_raw_pending_at(raw, sibling, sibling_handle)
-                || !sibling || !PineExecutionAdapter::same_projected_order(snapshot, *sibling)) {
-                continue;
-            }
-            if (!std::isnan(sibling->exit_levels.stop)) *stop = sibling->exit_levels.stop;
-            if (!std::isnan(sibling->exit_levels.limit)) *limit = sibling->exit_levels.limit;
-            if (!std::isnan(sibling->exit_levels.trail_points))
-                trail_points = sibling->exit_levels.trail_points;
-            if (!std::isnan(sibling->exit_levels.trail_price))
-                trail_price = sibling->exit_levels.trail_price;
-            if (!std::isnan(sibling->exit_levels.profit_ticks))
-                profit_ticks = sibling->exit_levels.profit_ticks;
-            if (!std::isnan(sibling->exit_levels.loss_ticks))
-                loss_ticks = sibling->exit_levels.loss_ticks;
-        }
-    }
-    // The legacy C observer reports the executable levels, not merely the
-    // raw tick offsets retained at the command.  Keep the source tick
-    // derivation at the projection boundary where it is observable.
-    const bool position_live = physical.signed_units != 0.0 && std::isfinite(entry);
-    const bool resolved = position_live && owner_->projected_level_resolved(snapshot) == 1;
-    const double direction = long_side ? 1.0 : -1.0;
-    if ((snapshot.family == PineOrderFamily::ExitLimit
-         || snapshot.family == PineOrderFamily::ExitStop
-         || snapshot.family == PineOrderFamily::ExitTrail)
-        && resolved) {
-        if (std::isnan(*limit) && !std::isnan(profit_ticks)) {
-            *limit = source_level_on_price_grid(
-                entry + direction * profit_ticks * tick, tick);
-        }
-        if (std::isnan(*stop) && !std::isnan(loss_ticks)) {
-            *stop = source_level_on_price_grid(
-                entry - direction * loss_ticks * tick, tick);
-        }
-    }
-    *trail_activation = kNaN;
-    if (!std::isnan(trail_points)) {
-        if (resolved) {
-            const double ticks = source_trail_points_ticks(trail_points, tick);
-            *trail_activation = compat::pine::snap_trail_level_to_tick_grid(
-                entry + direction * ticks * tick, tick);
-        }
-    } else {
-        *trail_activation = trail_price;
-    }
+    OrderLink::StandingOrder row;
+    if (!stop || !limit || !trail_activation || !at(index, row)) return -1;
+    *stop = row.stop;
+    *limit = row.limit;
+    *trail_activation = row.activation;
     return 0;
 }
 
 int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noexcept {
-    if (!owner_ || !out) return -1;
-    const PlacementSnapshot* row = nullptr;
-    native_order::RequestHandle handle;
-    if (!owner_->projected_pending_at(index, row, handle) || !row) return -1;
-    const PlacementSnapshot& snapshot = *row;
-
+    OrderLink::StandingOrder row;
+    if (!out || !at(index, row)) return -1;
     std::memset(out, 0, sizeof(*out));
-    out->struct_version = 1;
-    out->size = static_cast<std::uint32_t>(sizeof(*out));
-    if (snapshot.family == PineOrderFamily::Close) {
-        copy_pending_prefixed_string("__close__", snapshot.source_id,
-                                     out->id, &out->id_truncated,
-                                     &out->id_hash64);
-    } else {
-        copy_pending_string(snapshot.source_id, out->id,
-                            &out->id_truncated, &out->id_hash64);
-    }
-    copy_pending_string(snapshot.from_entry, out->from_entry, &out->from_entry_truncated,
+    out->struct_version = PF_PENDING_ORDER_STRUCT_VERSION;
+    out->size = sizeof(*out);
+    copy_pending_prefixed_string(row.prefix, row.id, out->id,
+                                 &out->id_truncated, &out->id_hash64);
+    copy_pending_string(row.from_entry, out->from_entry, &out->from_entry_truncated,
                         &out->from_entry_hash64);
-    copy_pending_string(snapshot.oca_name, out->oca_name, &out->oca_name_truncated,
-                        &out->oca_name_hash64);
-    copy_pending_string(snapshot.comment, out->comment, &out->comment_truncated,
-                        &out->comment_hash64);
-    out->type = mirror_order_type(snapshot.family);
-    out->is_long = snapshot.is_long ? 1U : 0U;
-    out->limit_price = snapshot.exit_levels.limit;
-    out->stop_price = snapshot.exit_levels.stop;
-    out->trail_points = snapshot.exit_levels.trail_points;
-    out->trail_price = snapshot.exit_levels.trail_price;
-    out->trail_offset = snapshot.exit_levels.trail_offset;
-    out->profit_ticks = snapshot.exit_levels.profit_ticks;
-    out->loss_ticks = snapshot.exit_levels.loss_ticks;
-    if (snapshot.family == PineOrderFamily::ExitLimit
-        || snapshot.family == PineOrderFamily::ExitStop
-        || snapshot.family == PineOrderFamily::ExitTrail) {
-        for (int raw = owner_->projected_pending_next(index); raw >= 0; raw = owner_->projected_raw_pending_next(raw)) {
-            const PlacementSnapshot* sibling = nullptr;
-            native_order::RequestHandle sibling_handle;
-            if (!owner_->projected_raw_pending_at(raw, sibling, sibling_handle)
-                || !sibling || !PineExecutionAdapter::same_projected_order(snapshot, *sibling)) {
-                continue;
-            }
-            if (!std::isnan(sibling->exit_levels.limit))
-                out->limit_price = sibling->exit_levels.limit;
-            if (!std::isnan(sibling->exit_levels.stop))
-                out->stop_price = sibling->exit_levels.stop;
-            if (!std::isnan(sibling->exit_levels.trail_points))
-                out->trail_points = sibling->exit_levels.trail_points;
-            if (!std::isnan(sibling->exit_levels.trail_price))
-                out->trail_price = sibling->exit_levels.trail_price;
-            if (!std::isnan(sibling->exit_levels.trail_offset))
-                out->trail_offset = sibling->exit_levels.trail_offset;
-            if (!std::isnan(sibling->exit_levels.profit_ticks))
-                out->profit_ticks = sibling->exit_levels.profit_ticks;
-            if (!std::isnan(sibling->exit_levels.loss_ticks))
-                out->loss_ticks = sibling->exit_levels.loss_ticks;
+    copy_pending_string(row.group, out->oca_name, &out->oca_name_truncated, &out->oca_name_hash64);
+    copy_pending_string(row.comment, out->comment, &out->comment_truncated, &out->comment_hash64);
+    out->type = mirror_order_type(row.family);
+    out->is_long = row.buy;
+    out->oca_type = row.group_kind;
+    out->stop_limit_activated = row.armed;
+    out->limit_price = row.limit;
+    out->stop_price = row.stop;
+    out->profit_ticks = row.profit_ticks;
+    out->loss_ticks = row.loss_ticks;
+    out->trail_points = row.trail_points;
+    out->trail_price = row.trail_price;
+    out->trail_offset = row.trail_offset;
+    out->qty = row.units;
+    out->qty_type = -1;
+    out->qty_percent = row.percent;
+    // A group can reduce one price without changing the exit's plan.
+    // A waiting call only has its request, not a lot to compare it with.
+    out->requested_partial = std::isfinite(row.basis)
+        ? row.plan < row.basis : row.percent < 100.0;
+    if (row.wish) {
+        using Kind = QuantityIntent::Kind;
+        switch (row.wish->kind()) {
+        case Kind::All:
+            out->quantity_intent_kind = 1;
+            out->full_percent_exit_request = 1;
+            break;
+        case Kind::Units:
+            out->quantity_intent_kind = 2;
+            out->quantity_intent_units = row.wish->units();
+            break;
+        case Kind::Fraction:
+            out->quantity_intent_kind = 3;
+            out->quantity_intent_numerator = row.wish->numerator();
+            out->quantity_intent_denominator = row.wish->denominator();
+            out->full_percent_exit_request = row.wish->numerator() == row.wish->denominator();
+            break;
         }
     }
-    // A budget is not a number of contracts. For a unit-sized entry the
-    // legacy qty is the working balance, while its intent is the request.
-    const bool budget_entry = snapshot.family == PineOrderFamily::Entry && !has_requested_units(snapshot);
-    out->qty = snapshot.family == PineOrderFamily::Close || budget_entry
-        ? snapshot.requested_qty
-        : (std::isfinite(snapshot.projection_remaining_qty)
-            ? snapshot.projection_remaining_qty : snapshot.requested_qty);
-    out->qty_type = snapshot.qty_type;
-    out->qty_percent = snapshot.qty_percent;
-    out->oca_type = snapshot.oca_type;
-    out->created_bar = snapshot.projection_created_bar;
-    out->created_seq = static_cast<std::int64_t>(snapshot.source_sequence);
-    out->incarnation = handle.incarnation;
-    out->created_by_same_id_replacement = snapshot.projection_predecessor != 0
-        && snapshot.family != PineOrderFamily::Order ? 1U : 0U;
-    out->replaced_default_market_incarnation = snapshot.projection_predecessor_market
-        ? snapshot.projection_predecessor : 0;
-    out->declined_by_replaced_short_market = snapshot.cancellation.cause
-        == PineCancellationCause::Replacement ? 1U : 0U;
-    out->replaced_exit_order_incarnation = snapshot.projection_predecessor_exit
-        ? snapshot.projection_predecessor : 0;
-    out->recreated_after_named_cancelled_entry_incarnation =
-        snapshot.recreated_after_named_cancelled_entry_incarnation;
-    out->named_cancel_surviving_exit_incarnation = snapshot.named_cancel_surviving_exit_incarnation;
-    out->stop_limit_activated = snapshot.stop_limit_activated ? 1U : 0U;
-    out->coof_suppress_stop_on_entry_bar = snapshot.exit_activation.holds_stop() ? 1U : 0U;
-    out->coof_suppress_limit_on_entry_bar = snapshot.exit_activation.holds_limit() ? 1U : 0U;
-    out->created_during_coof_recalc = snapshot.birth.from_fill() ? 1U : 0U;
-    out->coof_born_at_close_recalc = snapshot.birth.at_terminal_fill() ? 1U : 0U;
-    out->coof_born_mid_bar = compat::pine::historical_cascade_reach(snapshot.birth_reach) ? 1U : 0U;
-    out->coof_cascade_seg_i = snapshot.coof_cascade_seg_i;
-    out->coof_cascade_inflight_fires = snapshot.coof_cascade_inflight_fires ? 1U : 0U;
-    out->created_position_side = snapshot.projection_position_side;
-    out->created_position_cycle_seq = snapshot.placement_cycle();
-    out->created_after_position_close_in_bar = snapshot.projection_after_close ? 1U : 0U;
-    out->over_pyramiding_cap_at_placement = 0U;
-    out->same_id_stop_deferred_close_all_bar = snapshot.cancellation.cause
-        == PineCancellationCause::Dependency ? snapshot.projection_created_bar : -1;
-    out->same_id_stop_deferred_close_all_incarnation = snapshot.cancellation.cause
-        == PineCancellationCause::Dependency ? snapshot.cancellation.target_incarnation : 0;
-    out->reverses_same_bar_market_from_flat =
-        snapshot.projection_opposite_market_predecessor ? 1U : 0U;
-    out->paired_flat_market_candidate = snapshot.paired_flat_market_candidate ? 1U : 0U;
-    out->paired_flat_market_own_qty = snapshot.paired_flat_market_own_qty;
-    out->paired_flat_market_signal_close = snapshot.paired_flat_market_signal_close;
-    out->paired_flat_market_signal_equity = snapshot.paired_flat_market_signal_equity;
-    out->paired_flat_market_signal_margin_pct = snapshot.paired_flat_market_signal_margin_pct;
-    out->paired_flat_market_signal_pointvalue = snapshot.paired_flat_market_signal_pointvalue;
-    out->paired_flat_market_signal_fx = snapshot.paired_flat_market_signal_fx;
-    out->paired_flat_market_peer_seq = snapshot.paired_flat_market_peer_seq;
-    out->paired_flat_market_transaction_qty = snapshot.paired_flat_market_transaction_qty;
-    out->default_flat_market_gross_candidate = snapshot.paired_flat_market_candidate
-        && !std::isfinite(snapshot.requested_qty) ? 1U : 0U;
-    out->tv_carry_qty = snapshot.projection_tv_carry_qty;
-    out->frozen_default_qty = snapshot.sizing.frozen_units;
-    out->default_stop_placement_qty = snapshot.sizing.frozen_units;
-    out->default_stop_placement_equity = snapshot.projection_default_stop_equity;
-    out->default_stop_placement_signal_close = snapshot.projection_default_stop_signal_close;
-    out->default_stop_sizing_price = snapshot.sizing.price;
-    out->sizing_equity = snapshot.sizing.equity;
-    out->sizing_price = snapshot.sizing.price;
-    out->sizing_fx = snapshot.sizing.fx;
-    out->sizing_mark = snapshot.sizing.mark;
-    out->opening_affordability_exemption_candidate = snapshot.opening
-        && !std::isfinite(snapshot.requested_qty)
-        && snapshot.projection_position_side == static_cast<std::int32_t>(PositionSide::FLAT) ? 1U : 0U;
-    out->explicit_flat_admission_candidate = snapshot.opening
-        && std::isfinite(snapshot.requested_qty)
-        && snapshot.projection_position_side == static_cast<std::int32_t>(PositionSide::FLAT) ? 1U : 0U;
-    out->explicit_placement_equity = snapshot.projection_explicit_equity;
-    out->explicit_slipped_signal_close = snapshot.projection_explicit_signal_close;
-    out->affordability_placement_equity = snapshot.projection_affordability_equity;
-    out->affordability_signal_price = snapshot.projection_affordability_signal_price;
-    out->affordability_held_qty = snapshot.projection_affordability_held_qty;
-    out->affordability_close_only = snapshot.affordability_close_only ? 1U : 0U;
-    out->rounded_signal_cost_close_only = snapshot.rounded_signal_cost_close_only ? 1U : 0U;
-    // The source command boundary itself is the truthful placement
-    // observation after the legacy admission draft owner was retired.  Its
-    // original sizing tuple is the immutable adapter snapshot captured by
-    // entry()/order(); no allocation or reconstructed executable book is
-    // involved in this projection.
-    out->market_admission_observation_present = snapshot.opening ? 1U : 0U;
-    out->market_admission_observation_original_sizing_present =
-        snapshot.opening ? 1U : 0U;
-    out->market_admission_observation_requested_quantity = snapshot.requested_qty;
-    out->market_admission_observation_quantity_type = snapshot.qty_type;
-    out->market_admission_observation_buy = snapshot.is_long ? 1U : 0U;
-    out->market_admission_observation_prices_limit = snapshot.exit_levels.limit;
-    out->market_admission_observation_prices_stop = snapshot.exit_levels.stop;
-    copy_pending_string(snapshot.source_id,
-                        out->market_admission_observation_id,
-                        &out->market_admission_observation_id_truncated,
-                        &out->market_admission_observation_id_hash64);
-    copy_pending_string(snapshot.oca_name,
-                        out->market_admission_observation_oca_name,
-                        &out->market_admission_observation_oca_name_truncated,
-                        &out->market_admission_observation_oca_name_hash64);
-    out->market_admission_observation_placement_equity = snapshot.sizing.equity;
-    out->market_admission_observation_signal_close = snapshot.sizing.price;
-    out->market_admission_observation_original_sizing_quantity =
-        snapshot.requested_qty;
-    out->market_admission_observation_original_sizing_equity = snapshot.sizing.equity;
-    out->market_admission_observation_original_sizing_price = snapshot.sizing.price;
-    out->market_admission_observation_original_sizing_mark = snapshot.sizing.mark;
-    out->market_admission_observation_original_sizing_fx = snapshot.sizing.fx;
-    out->signal_close_mc_bar = snapshot.signal_close_mc_bar;
-    out->signal_close_mc_entry_incarnation = snapshot.signal_close_mc_entry_incarnation;
-    out->signal_close_mc_fill_seq = snapshot.signal_close_mc_fill_seq;
-    out->signal_close_mc_remaining_qty = snapshot.signal_close_mc_remaining_qty;
-    // Partial means the order's own share covers less than its basis: the
-    // stored share is the reservation once a basis exists, else the request.
-    // Requested units alone do not make a request partial.
-    out->requested_partial = !snapshot.opening && std::isfinite(snapshot.qty_percent)
-        && snapshot.qty_percent < 100.0 ? 1U : 0U;
-    out->full_percent_exit_request = !snapshot.opening && !std::isfinite(snapshot.requested_qty)
-        && (!std::isfinite(snapshot.qty_percent) || snapshot.qty_percent == 100.0) ? 1U : 0U;
-    out->pooc_global_full_exit_dynamic_qty = snapshot.pooc_global_full_exit_dynamic_qty ? 1U : 0U;
-    out->pooc_global_full_exit_tracks_bound_adds = snapshot.pooc_global_full_exit_tracks_bound_adds ? 1U : 0U;
-    out->pooc_global_full_exit_bound_add = snapshot.pooc_global_full_exit_bound_add ? 1U : 0U;
-    out->created_while_in_position = !snapshot.opening
-        && snapshot.projection_position_side != static_cast<std::int32_t>(PositionSide::FLAT)
-        ? 1U : 0U;
-    out->sbmt_member = snapshot.frozen_market_instruction ? 1U : 0U;
-    out->sbmt_own_qty = snapshot.frozen_market_instruction
-        ? snapshot.frozen_market_own_units : kNaN;
-    out->sbmt_tx_qty = snapshot.frozen_market_instruction
-        ? snapshot.frozen_market_transaction_units : kNaN;
-    out->sbmt_kept_over_cap = 0U;
-    out->sbmt_close_qty = snapshot.frozen_market_targeted_close
-        ? snapshot.requested_qty : kNaN;
-    out->sbmt_close_buy = snapshot.frozen_market_targeted_close
-        && snapshot.projection_position_side == static_cast<std::int32_t>(PositionSide::SHORT)
-        ? 1U : 0U;
-    out->suppress_as_declined_reversal_close = snapshot.cancellation.cause
-        == PineCancellationCause::Dependency ? 1U : 0U;
-    out->dormant_bracket = snapshot.legs.dormant() ? 1U : 0U;
-    out->dormant_reissue_pending = snapshot.legs.pending_replacement() ? 1U : 0U;
-    out->dormant_original_stop_price = snapshot.legs.original_stop();
-    out->dormant_hold_bar = snapshot.legs.hold_bar();
-    out->dormant_reversal_kill_bar = snapshot.legs.excluded_bar();
-    out->dormant_trail_best = snapshot.legs.trail_best();
-    out->dormant_trail_best_start = snapshot.legs.trail_prefix();
-    out->dormant_trail_leg_dead = snapshot.legs.retired(exit_legs::Leg::Trail) ? 1U : 0U;
-    out->suppressed_close_consumed_ledger_qty = snapshot.cancellation.close_claim_consumed;
-    out->suppressed_close_retired_ledger_qty = snapshot.cancellation.close_claim_retired;
-    out->short_seed_collision_role = owner_->short_seed_.active ? owner_->short_seed_collision_role_v1(handle) : 0;
-    out->replaced_order_incarnation = snapshot.projection_predecessor;
-    out->birth_timestamp = snapshot.birth.timestamp();
-    out->birth_cause = static_cast<std::int32_t>(snapshot.birth.cause());
-    out->birth_bar = snapshot.birth.bar();
-    out->birth_cursor_domain = static_cast<std::int32_t>(snapshot.birth.cursor().domain());
-    out->birth_cursor_position = static_cast<std::int32_t>(snapshot.birth.cursor().position());
-    out->birth_cursor_index = snapshot.birth.cursor().index();
-    out->birth_cursor_count = snapshot.birth.cursor().count();
-    out->birth_cursor_price = snapshot.birth.cursor_price();
-    out->birth_first_fill = snapshot.birth.first_fill();
-    out->birth_last_fill = snapshot.birth.last_fill();
-    out->birth_evaluation_ordinal = snapshot.birth.evaluation_ordinal();
-    out->pine_birth_reach = static_cast<std::int32_t>(snapshot.birth_reach);
-    // The active instruction's own role: TargetedClose (2) or Transaction (1).
-    out->pine_frozen_market_instruction_kind = snapshot.frozen_market_instruction
-        ? (snapshot.frozen_market_targeted_close ? 2U : 1U) : 0U;
-    out->pine_frozen_market_instruction_own_units = snapshot.frozen_market_own_units;
-    out->pine_frozen_market_instruction_transaction_units =
-        snapshot.frozen_market_transaction_units;
-    copy_pending_string(snapshot.frozen_market_targeted_close
-                            ? std::string_view(snapshot.source_id) : std::string_view{},
+
+    // A working market transaction and a close target survive the call.
+    // Its original own amount, before a possible turn, does not.
+    const bool targeted = row.family == PineOrderFamily::Close;
+    out->pine_frozen_market_instruction_kind = targeted ? 2U : std::isfinite(row.market_units);
+    out->pine_frozen_market_instruction_transaction_units = row.market_units;
+    out->sbmt_tx_qty = row.market_units;
+    out->sbmt_close_qty = targeted ? row.units : kNaN;
+    out->sbmt_close_buy = targeted && row.buy;
+    copy_pending_string(targeted ? row.from_entry : std::string_view{},
                         out->pine_frozen_market_instruction_target_id,
                         &out->pine_frozen_market_instruction_target_id_truncated,
                         &out->pine_frozen_market_instruction_target_id_hash64);
-    const bool has_percent_request = std::isfinite(snapshot.requested_qty_percent);
-    const bool converted_budget = budget_entry && std::isfinite(snapshot.projection_remaining_qty);
-    const bool explicit_units = !has_percent_request && (converted_budget || has_requested_units(snapshot));
-    const double percent = has_percent_request ? snapshot.requested_qty_percent : snapshot.qty_percent;
-    // A recorded 100 asks for all; a legacy stored 100 reported a fraction.
-    const bool percentage = !explicit_units
-        && (has_percent_request ? percent != 100.0 : std::isfinite(percent));
-    out->quantity_intent_kind = explicit_units ? 2U : (percentage ? 3U : 1U);
-    out->quantity_intent_units = converted_budget ? snapshot.projection_remaining_qty
-        : explicit_units ? snapshot.requested_qty : 0.0;
-    out->quantity_intent_numerator = percentage ? percent : 0.0;
-    out->quantity_intent_denominator = percentage ? 100.0 : 0.0;
-    const double exposure = snapshot.from_entry.empty() ? 0.0
-        : owner_->cohort_exposure_for(snapshot.from_entry);
-    out->quantity_reservation_present = snapshot.deferred_cohort && exposure > 0.0 ? 1U : 0U;
-    // The units this order reserved itself against the entry's exposure. A full
-    // exit not yet given a quantity of its own owns the whole exposure.
-    const double own_reserved = std::isfinite(snapshot.projection_remaining_qty)
-        ? snapshot.projection_remaining_qty : exposure;
-    out->quantity_reservation_units = out->quantity_reservation_present ? own_reserved : 0.0;
-    out->quantity_reservation_basis_units = out->quantity_reservation_present ? exposure : 0.0;
-    out->leg_activation_present = snapshot.leg_activation.bounds() ? 1U : 0U;
-    out->leg_activation_owner_cycle = snapshot.leg_activation.bounds()
-        ? snapshot.leg_activation.bounds()->position_cycle : 0;
-    out->leg_activation_stop_first_bar = snapshot.leg_activation.bounds()
-        ? snapshot.leg_activation.bounds()->stop_first_bar : 0;
-    out->leg_activation_limit_first_bar = snapshot.leg_activation.bounds()
-        ? snapshot.leg_activation.bounds()->limit_first_bar : 0;
-    const auto& activation = snapshot.exit_activation.evidence();
-    out->pine_exit_activation_present = activation ? 1U : 0U;
-    out->pine_exit_activation_owner_cycle_at_birth = activation ? activation->position_cycle : 0;
-    out->pine_exit_activation_entry_bar_at_birth = activation ? activation->entry_bar : 0;
-    out->pine_exit_activation_direction_at_birth = activation ? activation->direction : 0;
-    out->pine_exit_activation_cursor_price_at_birth = activation ? activation->cursor_price : 0.0;
-    out->pine_exit_activation_stop_level_at_birth = activation ? activation->stop_level : 0.0;
-    out->pine_exit_activation_limit_level_at_birth = activation ? activation->limit_level : 0.0;
-    out->pine_exit_activation_limit_continuation_present = activation
-        && activation->limit_continuation ? 1U : 0U;
-    out->pine_exit_activation_limit_continuation_cause = activation
-        && activation->limit_continuation
-        ? static_cast<std::int32_t>(activation->limit_continuation->cause) : 0;
-    out->pine_exit_activation_limit_continuation_fill = activation
-        && activation->limit_continuation
-        ? activation->limit_continuation->observed_fill_sequence : 0;
-    const auto& expansion = snapshot.reservation_expansion.capture();
-    out->reservation_expansion_present = expansion ? 1U : 0U;
-    out->reservation_expansion_position_cycle = expansion ? expansion->position_cycle : 0;
-    out->reservation_expansion_side = expansion ? static_cast<std::int32_t>(expansion->side) : 0;
-    out->reservation_expansion_first_later_admission_present = expansion
-        && expansion->first_later_admission ? 1U : 0U;
-    out->reservation_expansion_first_later_admission = expansion
-        && expansion->first_later_admission ? *expansion->first_later_admission : 0;
-    out->reservation_growth_source_present = snapshot.reservation_growth_source.reservation_owner()
-        ? 1U : 0U;
-    out->reservation_growth_source_reservation_owner = snapshot.reservation_growth_source.reservation_owner()
-        ? *snapshot.reservation_growth_source.reservation_owner() : 0;
 
-    const auto target = snapshot.legs.target();
-    const auto& definition = snapshot.legs.current_definition();
-    out->legs_target_incarnation = target.incarnation;
-    out->legs_target_owner = target.owner;
-    out->legs_revision = snapshot.legs.revision();
-    out->legs_definition_incarnation = definition.incarnation();
-    out->legs_definition_revision = definition.revision();
-    out->legs_definition_value_present = definition.has_value() ? 1U : 0U;
-    out->legs_definition_limit_price = definition.has_value() ? definition.prices().limit_price : kNaN;
-    out->legs_definition_stop_price = definition.has_value() ? definition.prices().stop_price : kNaN;
-    out->legs_definition_trail_points = definition.has_value() ? definition.prices().trail_points : kNaN;
-    out->legs_definition_trail_price = definition.has_value() ? definition.prices().trail_price : kNaN;
-    out->legs_definition_trail_offset = definition.has_value() ? definition.prices().trail_offset : kNaN;
-    out->legs_definition_profit_ticks = definition.has_value() ? definition.prices().profit_ticks : kNaN;
-    out->legs_definition_loss_ticks = definition.has_value() ? definition.prices().loss_ticks : kNaN;
-    const auto& retirements = snapshot.legs.retirements();
-    const auto copy_retirement = [&](std::size_t number, std::uint64_t& generation,
-                                     std::uint8_t& present, std::uint64_t& receipt_generation,
-                                     std::uint64_t& event, std::int64_t& bar,
-                                     std::uint32_t& domain, std::uint32_t& phase) {
-        const auto leg = static_cast<exit_legs::Leg>(number);
-        generation = snapshot.legs.generation(leg);
-        const auto& receipt = retirements[number];
-        present = receipt ? 1U : 0U;
-        receipt_generation = receipt ? receipt->generation : 0;
-        event = receipt ? receipt->cause.event : 0;
-        bar = receipt ? receipt->cause.bar : 0;
-        domain = receipt ? static_cast<std::uint32_t>(receipt->cause.domain) : 0U;
-        phase = receipt ? static_cast<std::uint32_t>(receipt->cause.phase) : 0U;
-    };
-    copy_retirement(0, out->legs_generation0, out->legs_retirement0_present,
-                    out->legs_retirement0_generation, out->legs_retirement0_cause_event,
-                    out->legs_retirement0_cause_bar, out->legs_retirement0_cause_domain,
-                    out->legs_retirement0_cause_phase);
-    copy_retirement(1, out->legs_generation1, out->legs_retirement1_present,
-                    out->legs_retirement1_generation, out->legs_retirement1_cause_event,
-                    out->legs_retirement1_cause_bar, out->legs_retirement1_cause_domain,
-                    out->legs_retirement1_cause_phase);
-    copy_retirement(2, out->legs_generation2, out->legs_retirement2_present,
-                    out->legs_retirement2_generation, out->legs_retirement2_cause_event,
-                    out->legs_retirement2_cause_bar, out->legs_retirement2_cause_domain,
-                    out->legs_retirement2_cause_phase);
-    const auto& suspension = snapshot.legs.suspension();
-    out->legs_suspension_present = suspension ? 1U : 0U;
-    out->legs_suspension_cause_event = suspension ? suspension->cause.event : 0;
-    out->legs_suspension_cause_bar = suspension ? suspension->cause.bar : 0;
-    out->legs_suspension_cause_domain = suspension
-        ? static_cast<std::uint32_t>(suspension->cause.domain) : 0U;
-    out->legs_suspension_cause_phase = suspension
-        ? static_cast<std::uint32_t>(suspension->cause.phase) : 0U;
-    out->legs_suspension_legs_count = suspension
-        ? static_cast<std::uint32_t>(suspension->legs.size()) : 0U;
-    const auto suspended_leg = [&](std::size_t number) -> std::uint32_t {
-        return suspension && suspension->legs.size() > number
-            ? static_cast<std::uint32_t>(suspension->legs[number]) : UINT32_MAX;
-    };
-    out->legs_suspension_legs_item0 = suspended_leg(0);
-    out->legs_suspension_legs_item1 = suspended_leg(1);
-    out->legs_suspension_legs_item2 = suspended_leg(2);
-    out->legs_suspension_hold_present = suspension && suspension->hold ? 1U : 0U;
-    if (suspension && suspension->hold) {
-        const auto& hold = *suspension->hold;
-        out->legs_suspension_hold_requested_event = hold.requested.event;
-        out->legs_suspension_hold_requested_bar = hold.requested.bar;
-        out->legs_suspension_hold_requested_domain = static_cast<std::uint32_t>(hold.requested.domain);
-        out->legs_suspension_hold_requested_phase = static_cast<std::uint32_t>(hold.requested.phase);
-        out->legs_suspension_hold_target_incarnation = hold.target.incarnation;
-        out->legs_suspension_hold_target_owner = hold.target.owner;
-        out->legs_suspension_hold_revision = hold.revision;
-    }
+    // Queue places move. They cannot stand in for a birth, a source
+    // sequence or an incarnation. Leave receipt presence bits clear.
+    out->created_bar = out->birth_bar = out->birth_cursor_index = -1;
+    out->coof_cascade_seg_i = out->same_id_stop_deferred_close_all_bar = -1;
+    out->signal_close_mc_bar = out->dormant_hold_bar = out->dormant_reversal_kill_bar = -1;
+    out->birth_cursor_price = out->signal_close_mc_remaining_qty = kNaN;
+    out->frozen_default_qty = out->default_stop_placement_qty = kNaN;
+    out->default_stop_placement_equity = out->default_stop_placement_signal_close = kNaN;
+    out->default_stop_sizing_price = out->sizing_price = out->sizing_equity = kNaN;
+    out->sizing_mark = out->sizing_fx = out->tv_carry_qty = kNaN;
+    out->explicit_placement_equity = out->explicit_slipped_signal_close = kNaN;
+    out->affordability_placement_equity = out->affordability_signal_price = kNaN;
+    out->affordability_held_qty = out->pine_frozen_market_instruction_own_units = kNaN;
+    out->sbmt_own_qty = out->paired_flat_market_transaction_qty = kNaN;
+    out->paired_flat_market_own_qty = out->paired_flat_market_signal_close = kNaN;
+    out->paired_flat_market_signal_equity = out->paired_flat_market_signal_margin_pct = kNaN;
+    out->paired_flat_market_signal_pointvalue = out->paired_flat_market_signal_fx = kNaN;
+    out->dormant_original_stop_price = out->dormant_trail_best = out->dormant_trail_best_start = kNaN;
+    out->suppressed_close_consumed_ledger_qty = out->suppressed_close_retired_ledger_qty = kNaN;
+    out->cancellation_close_claim_consumed = out->cancellation_close_claim_retired = kNaN;
+    // Preserve the mirror's empty price and leg slots even for callers
+    // that read the values before checking the presence bits.
+    out->legs_definition_limit_price = out->legs_definition_stop_price = kNaN;
+    out->legs_definition_trail_points = out->legs_definition_trail_price = kNaN;
+    out->legs_definition_trail_offset = kNaN;
+    out->legs_definition_profit_ticks = out->legs_definition_loss_ticks = kNaN;
     out->legs_suspension_revival_definition_limit_price = kNaN;
     out->legs_suspension_revival_definition_stop_price = kNaN;
     out->legs_suspension_revival_definition_trail_points = kNaN;
@@ -25684,24 +25160,6 @@ int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noex
     out->legs_suspension_revival_definition_trail_offset = kNaN;
     out->legs_suspension_revival_definition_profit_ticks = kNaN;
     out->legs_suspension_revival_definition_loss_ticks = kNaN;
-    const auto* revival = suspension && suspension->revival_definition
-        ? &*suspension->revival_definition : nullptr;
-    out->legs_suspension_revival_definition_present = revival ? 1U : 0U;
-    if (revival) {
-        out->legs_suspension_revival_definition_incarnation = revival->incarnation();
-        out->legs_suspension_revival_definition_revision = revival->revision();
-        out->legs_suspension_revival_definition_value_present = revival->has_value() ? 1U : 0U;
-        if (revival->has_value()) {
-            const auto& prices = revival->prices();
-            out->legs_suspension_revival_definition_limit_price = prices.limit_price;
-            out->legs_suspension_revival_definition_stop_price = prices.stop_price;
-            out->legs_suspension_revival_definition_trail_points = prices.trail_points;
-            out->legs_suspension_revival_definition_trail_price = prices.trail_price;
-            out->legs_suspension_revival_definition_trail_offset = prices.trail_offset;
-            out->legs_suspension_revival_definition_profit_ticks = prices.profit_ticks;
-            out->legs_suspension_revival_definition_loss_ticks = prices.loss_ticks;
-        }
-    }
     out->legs_suspension_replacement_revival_definition_limit_price = kNaN;
     out->legs_suspension_replacement_revival_definition_stop_price = kNaN;
     out->legs_suspension_replacement_revival_definition_trail_points = kNaN;
@@ -25709,59 +25167,6 @@ int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noex
     out->legs_suspension_replacement_revival_definition_trail_offset = kNaN;
     out->legs_suspension_replacement_revival_definition_profit_ticks = kNaN;
     out->legs_suspension_replacement_revival_definition_loss_ticks = kNaN;
-    const auto* replacement = suspension && suspension->replacement
-        ? &*suspension->replacement : nullptr;
-    out->legs_suspension_replacement_present = replacement ? 1U : 0U;
-    if (replacement) {
-        out->legs_suspension_replacement_queue_predecessor = replacement->queue_predecessor;
-        const auto& definition = replacement->revival_definition;
-        out->legs_suspension_replacement_revival_definition_incarnation = definition.incarnation();
-        out->legs_suspension_replacement_revival_definition_revision = definition.revision();
-        out->legs_suspension_replacement_revival_definition_value_present =
-            definition.has_value() ? 1U : 0U;
-        if (definition.has_value()) {
-            const auto& prices = definition.prices();
-            out->legs_suspension_replacement_revival_definition_limit_price = prices.limit_price;
-            out->legs_suspension_replacement_revival_definition_stop_price = prices.stop_price;
-            out->legs_suspension_replacement_revival_definition_trail_points = prices.trail_points;
-            out->legs_suspension_replacement_revival_definition_trail_price = prices.trail_price;
-            out->legs_suspension_replacement_revival_definition_trail_offset = prices.trail_offset;
-            out->legs_suspension_replacement_revival_definition_profit_ticks = prices.profit_ticks;
-            out->legs_suspension_replacement_revival_definition_loss_ticks = prices.loss_ticks;
-        }
-        const auto& release = replacement->release;
-        out->legs_suspension_replacement_release_requested_event = release.requested.event;
-        out->legs_suspension_replacement_release_requested_bar = release.requested.bar;
-        out->legs_suspension_replacement_release_requested_domain =
-            static_cast<std::uint32_t>(release.requested.domain);
-        out->legs_suspension_replacement_release_requested_phase =
-            static_cast<std::uint32_t>(release.requested.phase);
-        out->legs_suspension_replacement_release_target_incarnation = release.target.incarnation;
-        out->legs_suspension_replacement_release_target_owner = release.target.owner;
-        out->legs_suspension_replacement_release_revision = release.revision;
-    }
-    out->legs_suspension_window_present = suspension && suspension->window ? 1U : 0U;
-    out->legs_suspension_window_best = kNaN;
-    out->legs_suspension_window_prefix = kNaN;
-    if (suspension && suspension->window) {
-        const auto& window = *suspension->window;
-        out->legs_suspension_window_excluded_event = window.excluded.event;
-        out->legs_suspension_window_excluded_bar = window.excluded.bar;
-        out->legs_suspension_window_excluded_domain = static_cast<std::uint32_t>(window.excluded.domain);
-        out->legs_suspension_window_excluded_phase = static_cast<std::uint32_t>(window.excluded.phase);
-        out->legs_suspension_window_best = window.best;
-        out->legs_suspension_window_prefix = window.prefix;
-    }
-    const auto& last = snapshot.legs.last_action();
-    out->legs_last_present = last ? 1U : 0U;
-    out->legs_last_suspend_legs_item0 = UINT32_MAX;
-    out->legs_last_suspend_legs_item1 = UINT32_MAX;
-    out->legs_last_suspend_legs_item2 = UINT32_MAX;
-    out->legs_last_suspend_window_best = kNaN;
-    out->legs_last_suspend_window_prefix = kNaN;
-    out->legs_last_suspend_retire_item0 = UINT32_MAX;
-    out->legs_last_suspend_retire_item1 = UINT32_MAX;
-    out->legs_last_suspend_retire_item2 = UINT32_MAX;
     out->legs_last_stage_revival_definition_limit_price = kNaN;
     out->legs_last_stage_revival_definition_stop_price = kNaN;
     out->legs_last_stage_revival_definition_trail_points = kNaN;
@@ -25769,289 +25174,45 @@ int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noex
     out->legs_last_stage_revival_definition_trail_offset = kNaN;
     out->legs_last_stage_revival_definition_profit_ticks = kNaN;
     out->legs_last_stage_revival_definition_loss_ticks = kNaN;
-    out->legs_last_restore_legs_item0 = UINT32_MAX;
-    out->legs_last_restore_legs_item1 = UINT32_MAX;
-    out->legs_last_restore_legs_item2 = UINT32_MAX;
-    out->legs_last_observe_high = kNaN;
-    out->legs_last_observe_low = kNaN;
-    out->legs_last_cancel_legs_item0 = UINT32_MAX;
-    out->legs_last_cancel_legs_item1 = UINT32_MAX;
-    out->legs_last_cancel_legs_item2 = UINT32_MAX;
-    if (last) {
-        out->legs_last_target_incarnation = last->target.incarnation;
-        out->legs_last_target_owner = last->target.owner;
-        out->legs_last_expected_revision = last->expected_revision;
-        out->legs_last_cause_event = last->cause.event;
-        out->legs_last_cause_bar = last->cause.bar;
-        out->legs_last_cause_domain = static_cast<std::uint32_t>(last->cause.domain);
-        out->legs_last_cause_phase = static_cast<std::uint32_t>(last->cause.phase);
-        out->legs_last_operation = static_cast<std::uint32_t>(last->operation.index());
-        if (const auto* bind = std::get_if<exit_legs::BindOwner>(&last->operation)) {
-            out->legs_last_bind_owner = bind->owner;
-        } else if (const auto* suspended = std::get_if<exit_legs::Suspend>(&last->operation)) {
-            const auto copy_leg = [](const std::vector<exit_legs::Leg>& legs,
-                                     std::size_t index) -> std::uint32_t {
-                return index < legs.size() ? static_cast<std::uint32_t>(legs[index])
-                                           : UINT32_MAX;
-            };
-            out->legs_last_suspend_legs_count =
-                static_cast<std::uint32_t>(suspended->legs.size());
-            out->legs_last_suspend_legs_item0 = copy_leg(suspended->legs, 0);
-            out->legs_last_suspend_legs_item1 = copy_leg(suspended->legs, 1);
-            out->legs_last_suspend_legs_item2 = copy_leg(suspended->legs, 2);
-            out->legs_last_suspend_hold_present = suspended->hold ? 1U : 0U;
-            if (suspended->hold) {
-                const auto& hold = *suspended->hold;
-                out->legs_last_suspend_hold_requested_event = hold.requested.event;
-                out->legs_last_suspend_hold_requested_bar = hold.requested.bar;
-                out->legs_last_suspend_hold_requested_domain =
-                    static_cast<std::uint32_t>(hold.requested.domain);
-                out->legs_last_suspend_hold_requested_phase =
-                    static_cast<std::uint32_t>(hold.requested.phase);
-                out->legs_last_suspend_hold_target_incarnation = hold.target.incarnation;
-                out->legs_last_suspend_hold_target_owner = hold.target.owner;
-                out->legs_last_suspend_hold_revision = hold.revision;
-            }
-            out->legs_last_suspend_window_present = suspended->window ? 1U : 0U;
-            if (suspended->window) {
-                const auto& window = *suspended->window;
-                out->legs_last_suspend_window_excluded_event = window.excluded.event;
-                out->legs_last_suspend_window_excluded_bar = window.excluded.bar;
-                out->legs_last_suspend_window_excluded_domain =
-                    static_cast<std::uint32_t>(window.excluded.domain);
-                out->legs_last_suspend_window_excluded_phase =
-                    static_cast<std::uint32_t>(window.excluded.phase);
-                out->legs_last_suspend_window_best = window.best;
-                out->legs_last_suspend_window_prefix = window.prefix;
-            }
-            out->legs_last_suspend_retire_count =
-                static_cast<std::uint32_t>(suspended->retire.size());
-            out->legs_last_suspend_retire_item0 = copy_leg(suspended->retire, 0);
-            out->legs_last_suspend_retire_item1 = copy_leg(suspended->retire, 1);
-            out->legs_last_suspend_retire_item2 = copy_leg(suspended->retire, 2);
-        } else if (const auto* stage =
-                       std::get_if<exit_legs::StageReplacement>(&last->operation)) {
-            const auto& relation = stage->relation;
-            out->legs_last_stage_queue_predecessor = relation.queue_predecessor;
-            const auto& definition = relation.revival_definition;
-            out->legs_last_stage_revival_definition_incarnation = definition.incarnation();
-            out->legs_last_stage_revival_definition_revision = definition.revision();
-            out->legs_last_stage_revival_definition_value_present =
-                definition.has_value() ? 1U : 0U;
-            if (definition.has_value()) {
-                const auto& prices = definition.prices();
-                out->legs_last_stage_revival_definition_limit_price = prices.limit_price;
-                out->legs_last_stage_revival_definition_stop_price = prices.stop_price;
-                out->legs_last_stage_revival_definition_trail_points = prices.trail_points;
-                out->legs_last_stage_revival_definition_trail_price = prices.trail_price;
-                out->legs_last_stage_revival_definition_trail_offset = prices.trail_offset;
-                out->legs_last_stage_revival_definition_profit_ticks = prices.profit_ticks;
-                out->legs_last_stage_revival_definition_loss_ticks = prices.loss_ticks;
-            }
-            const auto& release = relation.release;
-            out->legs_last_stage_release_requested_event = release.requested.event;
-            out->legs_last_stage_release_requested_bar = release.requested.bar;
-            out->legs_last_stage_release_requested_domain =
-                static_cast<std::uint32_t>(release.requested.domain);
-            out->legs_last_stage_release_requested_phase =
-                static_cast<std::uint32_t>(release.requested.phase);
-            out->legs_last_stage_release_target_incarnation = release.target.incarnation;
-            out->legs_last_stage_release_target_owner = release.target.owner;
-            out->legs_last_stage_release_revision = release.revision;
-        } else if (const auto* restore = std::get_if<exit_legs::Restore>(&last->operation)) {
-            out->legs_last_restore_legs_count =
-                static_cast<std::uint32_t>(restore->legs.size());
-            const auto copy_leg = [&](std::size_t index) -> std::uint32_t {
-                return index < restore->legs.size()
-                    ? static_cast<std::uint32_t>(restore->legs[index]) : UINT32_MAX;
-            };
-            out->legs_last_restore_legs_item0 = copy_leg(0);
-            out->legs_last_restore_legs_item1 = copy_leg(1);
-            out->legs_last_restore_legs_item2 = copy_leg(2);
-        } else if (const auto* complete =
-                       std::get_if<exit_legs::CompleteBarrier>(&last->operation)) {
-            out->legs_last_complete_completed_event = complete->completed.event;
-            out->legs_last_complete_completed_bar = complete->completed.bar;
-            out->legs_last_complete_completed_domain =
-                static_cast<std::uint32_t>(complete->completed.domain);
-            out->legs_last_complete_completed_phase =
-                static_cast<std::uint32_t>(complete->completed.phase);
-            out->legs_last_complete_requested_present = complete->requested ? 1U : 0U;
-            if (complete->requested) {
-                const auto& requested = *complete->requested;
-                out->legs_last_complete_requested_requested_event = requested.requested.event;
-                out->legs_last_complete_requested_requested_bar = requested.requested.bar;
-                out->legs_last_complete_requested_requested_domain =
-                    static_cast<std::uint32_t>(requested.requested.domain);
-                out->legs_last_complete_requested_requested_phase =
-                    static_cast<std::uint32_t>(requested.requested.phase);
-                out->legs_last_complete_requested_target_incarnation =
-                    requested.target.incarnation;
-                out->legs_last_complete_requested_target_owner = requested.target.owner;
-                out->legs_last_complete_requested_revision = requested.revision;
-            }
-        } else if (const auto* observe = std::get_if<exit_legs::Observe>(&last->operation)) {
-            out->legs_last_observe_high = observe->high;
-            out->legs_last_observe_low = observe->low;
-            out->legs_last_observe_direction = observe->direction;
-            out->legs_last_observe_fold = static_cast<std::uint32_t>(observe->fold);
-        } else if (const auto* cancel = std::get_if<exit_legs::Cancel>(&last->operation)) {
-            out->legs_last_cancel_legs_count =
-                static_cast<std::uint32_t>(cancel->legs.size());
-            const auto copy_leg = [&](std::size_t index) -> std::uint32_t {
-                return index < cancel->legs.size()
-                    ? static_cast<std::uint32_t>(cancel->legs[index]) : UINT32_MAX;
-            };
-            out->legs_last_cancel_legs_item0 = copy_leg(0);
-            out->legs_last_cancel_legs_item1 = copy_leg(1);
-            out->legs_last_cancel_legs_item2 = copy_leg(2);
-        }
-    }
-    const auto& admission = snapshot.market_admission;
-    const auto& observation = admission.observation();
-    if (observation) out->market_admission_observation_present = 1U;
-    if (observation) {
-        out->market_admission_observation_command = observation->command;
-        out->market_admission_observation_kind = static_cast<std::int64_t>(observation->kind);
-        out->market_admission_observation_birth_cause =
-            static_cast<std::int64_t>(observation->birth.cause());
-        out->market_admission_observation_birth_bar = observation->birth.bar();
-        out->market_admission_observation_birth_timestamp = observation->birth.timestamp();
-        out->market_admission_observation_birth_cursor_domain =
-            static_cast<std::int64_t>(observation->birth.cursor().domain());
-        out->market_admission_observation_birth_cursor_position =
-            static_cast<std::int64_t>(observation->birth.cursor().position());
-        out->market_admission_observation_birth_cursor_index = observation->birth.cursor().index();
-        out->market_admission_observation_birth_cursor_count = observation->birth.cursor().count();
-        out->market_admission_observation_birth_cursor_price = observation->birth.cursor_price();
-        out->market_admission_observation_birth_first_fill = observation->birth.first_fill();
-        out->market_admission_observation_birth_last_fill = observation->birth.last_fill();
-        out->market_admission_observation_birth_evaluation_ordinal =
-            observation->birth.evaluation_ordinal();
-        copy_pending_string(observation->id, out->market_admission_observation_id,
-            &out->market_admission_observation_id_truncated,
-            &out->market_admission_observation_id_hash64);
-        out->market_admission_observation_requested_quantity = observation->requested_quantity;
-        out->market_admission_observation_quantity_type = observation->quantity_type;
-        out->market_admission_observation_buy = observation->buy ? 1U : 0U;
-        out->market_admission_observation_prices_limit = observation->prices.limit;
-        out->market_admission_observation_prices_stop = observation->prices.stop;
-        copy_pending_string(observation->oca_name, out->market_admission_observation_oca_name,
-            &out->market_admission_observation_oca_name_truncated,
-            &out->market_admission_observation_oca_name_hash64);
-        out->market_admission_observation_oca_type = observation->oca_type;
-        const auto& configuration = observation->configuration;
-        out->market_admission_observation_configuration_process_on_close =
-            configuration.process_on_close ? 1U : 0U;
-        out->market_admission_observation_configuration_calc_on_fills =
-            configuration.calc_on_fills ? 1U : 0U;
-        out->market_admission_observation_configuration_magnifier =
-            configuration.magnifier ? 1U : 0U;
-        out->market_admission_observation_configuration_fill_recalculation =
-            configuration.fill_recalculation ? 1U : 0U;
-        out->market_admission_observation_configuration_scheduler =
-            configuration.scheduler ? 1U : 0U;
-        out->market_admission_observation_configuration_slippage = configuration.slippage;
-        out->market_admission_observation_configuration_pyramiding = configuration.pyramiding;
-        out->market_admission_observation_configuration_default_quantity_type =
-            configuration.default_quantity_type;
-        out->market_admission_observation_configuration_default_quantity_value =
-            configuration.default_quantity_value;
-        out->market_admission_observation_configuration_long_margin = configuration.long_margin;
-        out->market_admission_observation_configuration_short_margin = configuration.short_margin;
-        out->market_admission_observation_configuration_commission_value =
-            configuration.commission_value;
-        out->market_admission_observation_configuration_commission_type =
-            configuration.commission_type;
-        out->market_admission_observation_configuration_pointvalue = configuration.pointvalue;
-        out->market_admission_observation_configuration_fx = configuration.fx;
-        out->market_admission_observation_configuration_quantity_step =
-            configuration.quantity_step;
-        out->market_admission_observation_configuration_mintick = configuration.mintick;
-        out->market_admission_observation_configuration_risk_direction =
-            configuration.risk_direction;
-        out->market_admission_observation_configuration_loss_days_limit =
-            configuration.loss_days_limit;
-        out->market_admission_observation_configuration_drawdown_limit =
-            configuration.drawdown_limit;
-        out->market_admission_observation_configuration_intraday_loss_limit =
-            configuration.intraday_loss_limit;
-        out->market_admission_observation_configuration_position_limit =
-            configuration.position_limit;
-        out->market_admission_observation_configuration_fill_cap_active =
-            configuration.fill_cap_active ? 1U : 0U;
-        out->market_admission_observation_configuration_risk_halted =
-            configuration.risk_halted ? 1U : 0U;
-        out->market_admission_observation_bar = observation->bar;
-        out->market_admission_observation_placement_side = observation->placement_side;
-        out->market_admission_observation_placement_cycle = observation->placement_cycle;
-        out->market_admission_observation_prior_close_quantity =
-            observation->prior_close_quantity;
-        out->market_admission_observation_held_quantity = observation->held_quantity;
-        out->market_admission_observation_held_entries = observation->held_entries;
-        out->market_admission_observation_realized_equity = observation->realized_equity;
-        out->market_admission_observation_placement_equity = observation->placement_equity;
-        out->market_admission_observation_signal_close = observation->signal_close;
-        out->market_admission_observation_quantized_fixed_quantity =
-            observation->quantized_fixed_quantity;
-        out->market_admission_observation_original_sizing_present =
-            observation->original_sizing ? 1U : 0U;
-        if (observation->original_sizing) {
-            out->market_admission_observation_original_sizing_quantity =
-                observation->original_sizing->quantity;
-            out->market_admission_observation_original_sizing_equity =
-                observation->original_sizing->equity;
-            out->market_admission_observation_original_sizing_price =
-                observation->original_sizing->price;
-            out->market_admission_observation_original_sizing_mark =
-                observation->original_sizing->mark;
-            out->market_admission_observation_original_sizing_fx =
-                observation->original_sizing->fx;
-        }
-        out->market_admission_observation_explicit_equity = observation->explicit_equity;
-        out->market_admission_observation_explicit_price = observation->explicit_price;
-    }
-    out->market_admission_review_present = admission.review() ? 1U : 0U;
-    if (admission.review()) {
-        out->market_admission_review_sequence = admission.review()->sequence;
-        out->market_admission_review_checkpoint =
-            static_cast<std::int64_t>(admission.review()->checkpoint);
-        out->market_admission_review_bar = admission.review()->bar;
-        out->market_admission_review_target_command = admission.review()->target_command;
-    }
-    out->market_admission_sizing_revision_present = admission.sizing_revision() ? 1U : 0U;
-    if (admission.sizing_revision()) {
-        out->market_admission_sizing_revision_sequence = admission.sizing_revision()->sequence;
-        out->market_admission_sizing_revision_cause_fill =
-            admission.sizing_revision()->cause_fill;
-        out->market_admission_sizing_revision_bar = admission.sizing_revision()->bar;
-        out->market_admission_sizing_revision_target_command =
-            admission.sizing_revision()->target_command;
-    }
-    out->cancellation_cause = static_cast<std::int32_t>(snapshot.cancellation.cause);
-    out->cancellation_state = snapshot.cancellation.state;
-    out->cancellation_close_claim_release = snapshot.cancellation.close_claim_release;
-    out->cancellation_source_incarnation = snapshot.cancellation.source_incarnation;
-    out->cancellation_source_sequence = snapshot.cancellation.source_sequence;
-    out->cancellation_target_incarnation = snapshot.cancellation.target_incarnation;
-    out->cancellation_target_owner = snapshot.cancellation.target_owner;
-    out->cancellation_target_revision = snapshot.cancellation.target_revision;
-    out->cancellation_close_claim_consumed = snapshot.cancellation.close_claim_consumed;
-    out->cancellation_close_claim_retired = snapshot.cancellation.close_claim_retired;
+    out->legs_suspension_window_best = out->legs_suspension_window_prefix = kNaN;
+    out->legs_last_suspend_window_best = out->legs_last_suspend_window_prefix = kNaN;
+    out->legs_last_observe_high = out->legs_last_observe_low = kNaN;
+    out->legs_suspension_legs_item0 = out->legs_suspension_legs_item1 =
+        out->legs_suspension_legs_item2 = UINT32_MAX;
+    out->legs_last_suspend_legs_item0 = out->legs_last_suspend_legs_item1 =
+        out->legs_last_suspend_legs_item2 = UINT32_MAX;
+    out->legs_last_suspend_retire_item0 = out->legs_last_suspend_retire_item1 =
+        out->legs_last_suspend_retire_item2 = UINT32_MAX;
+    out->legs_last_restore_legs_item0 = out->legs_last_restore_legs_item1 =
+        out->legs_last_restore_legs_item2 = UINT32_MAX;
+    out->legs_last_cancel_legs_item0 = out->legs_last_cancel_legs_item1 =
+        out->legs_last_cancel_legs_item2 = UINT32_MAX;
     return 0;
 }
 
 int PendingIntentView::short_seed_collision_role(int index) const noexcept {
-    if (!owner_) return -1;
-    const PlacementSnapshot* snapshot = nullptr;
-    native_order::RequestHandle handle;
-    if (!owner_->projected_pending_at(index, snapshot, handle) || !snapshot) return -1;
-    if (!owner_->short_seed_.active) return 0;
-    return owner_->short_seed_collision_role_v1(handle);
+    OrderLink::StandingOrder row;
+    return at(index, row) ? 0 : -1;
 }
-int PendingIntentView::last_bar_dual_entry_path() const noexcept { return owner_ ? owner_->last_bar_dual_entry_path_ : 0; }
+
+int PendingIntentView::last_bar_dual_entry_path() const noexcept { return 0; }
+
 double PendingIntentView::trail_best_price() const noexcept {
-    return owner_ && owner_->host_ ? owner_->host_->trail_best_price() : kNaN;
+    double best = kNaN;
+    if (const auto* orders = link()) {
+        const auto read = [&](const auto& row) {
+            if (std::isnan(row.best)) return true;
+            // One scalar cannot report two different lot extremes.
+            if (std::isfinite(best) && best != row.best) {
+                best = kNaN;
+                return false;
+            }
+            best = row.best;
+            return true;
+        };
+        orders->standing_orders(std::cref(read));
+    }
+    return best;
 }
 
 void PineExecutionAdapter::release_market_turn_brackets(const NativeDecisionContext& context) {
@@ -28468,137 +27629,6 @@ void visit_bound_openings(const native_order::BindOpenings& owner, const Visit& 
 }
 
 } // namespace
-
-// The market closes that fill before the target. At an open every market order
-// fills before a limit or a stop, whichever call came first. Between two market
-// orders the call order decides. A close that waits for the next open comes
-// first only if the target can't trade before that.
-double PendingIntentView::position_before_order(const PlacementSnapshot& target,
-        const native_order::RequestHandle& handle, double signed_position) const {
-    // An immediate close can leave a fragment until on_native_applied settles it.
-    if (std::abs(signed_position) <= internal::kQtyEpsilon) return 0.0;
-    const auto& counts = owner_->retired_row_scratch_.live_families;
-    const bool working = counts[static_cast<std::size_t>(PineOrderFamily::Close)]
-                      || counts[static_cast<std::size_t>(PineOrderFamily::CloseAll)];
-    const auto& tail = owner_->pending_coof_requests_;
-    const auto staged_close = [&](const auto& cmd) {
-        const auto& close = cmd.snapshot;
-        return cmd.next_open && close.family == PineOrderFamily::Close
-            && close.command_ordinal != 0 && close.command_ordinal < target.command_ordinal
-            && !close.immediately && !close.crosses_zero
-            && std::holds_alternative<native_order::Market>(cmd.request.trigger)
-            && !std::holds_alternative<native_order::WaitForApplied>(cmd.request.owner);
-    };
-    const bool staged = !tail.empty() && owner_->coof_script_bar_valid_
-        && target.placement_script_open_ms == owner_->coof_script_bar_.timestamp
-        && std::isfinite(target.exit_levels.limit) && !std::isfinite(target.exit_levels.stop)
-        && std::any_of(tail.begin(), tail.end(), staged_close);
-    const auto& queue = owner_->pending_same_bar_commands_;
-    const bool queued = std::any_of(queue.begin(), queue.end(), [](const auto& command) {
-        return command.snapshot.frozen_market_targeted_close;
-    });
-    if (!working && !staged && !queued) return signed_position;
-    auto* consumer = owner_->bound_consumer();
-    if (!consumer || handle.incarnation == 0) return signed_position;
-    const auto& core = as_native_consumer(*consumer).request_core();
-    const auto* order = core.find_live(handle);
-    if (!order) return signed_position;
-    const bool priced = !std::holds_alternative<native_order::Market>(order->request().trigger);
-    // The limit's native threshold includes tick rounding.
-    const auto limit_waits = [&] {
-        const auto* limit = std::get_if<native_order::Limit>(&order->request().trigger);
-        if (!limit) return false;
-        const auto& bar = owner_->coof_script_bar_;
-        const double extreme = owner_->source_path_uses_high_first(bar) ? bar.low : bar.high;
-        const auto missed = [&](double price) { return target.is_long ? price > limit->price : price < limit->price; };
-        return missed(target.is_long ? std::min(extreme, bar.close) : std::max(extreme, bar.close));
-    };
-    const bool include_staged = staged && limit_waits();
-    const bool include_queued = queued && priced;
-    if (!working && !include_staged && !include_queued) return signed_position;
-    const auto book = core.live();
-    const auto prior_close = [&](const native_order::LiveRequest& live) -> const PlacementSnapshot* {
-        const auto& request = live.request();
-        if (!std::holds_alternative<native_order::Market>(request.trigger)
-            || std::holds_alternative<native_order::WaitForApplied>(request.owner)) return nullptr;
-        const auto it = owner_->placement_.find(live.handle().incarnation);
-        if (it == owner_->placement_.end()) return nullptr;
-        const auto& close = it->second;
-        if ((close.family != PineOrderFamily::Close && close.family != PineOrderFamily::CloseAll)
-            || close.immediately || close.crosses_zero) return nullptr;
-        if (!priced && (close.placement_script_open_ms != target.placement_script_open_ms
-                        || close.command_sequence >= target.command_sequence)) return nullptr;
-        return &close;
-    };
-    const auto close_units = [&](const PlacementSnapshot& close, double available) {
-        const double units = placed_close_units(close);
-        if (std::isfinite(units)) return std::clamp(units, 0.0, available);
-        if (!std::isfinite(close.qty_percent) || close.qty_percent >= 100.0) return available;
-        const double part = owner_->quantize_close_units(available, close.qty_percent);
-        return part >= available - internal::kQtyEpsilon ? available : part;
-    };
-    // The queue is flushed in command order. Merge by the ordinal assigned
-    // at the script call: a staged close has no submission sequence yet.
-    const auto predecessors = [&](const auto& visit) {
-        auto it = tail.cbegin();
-        const auto advance_staged = [&]() -> const PlacementSnapshot* {
-            while (include_staged && it != tail.cend()) {
-                const auto& cmd = *it++;
-                if (staged_close(cmd)) return &cmd.snapshot;
-            }
-            return nullptr;
-        };
-        const auto* staged_row = advance_staged();
-        if (working) {
-            for (const auto& live : book) {
-                if (!priced && live.handle() == handle) break;
-                if (const auto* close = prior_close(live)) {
-                    while (staged_row && staged_row->command_ordinal < close->command_ordinal) {
-                        if (!visit(*staged_row)) return;
-                        staged_row = advance_staged();
-                    }
-                    if (!visit(*close)) return;
-                }
-            }
-        }
-        for (; staged_row; staged_row = advance_staged())
-            if (!visit(*staged_row)) return;
-        if (!include_queued) return;
-        for (const auto& command : queue)
-            if (command.snapshot.frozen_market_targeted_close && !visit(command.snapshot)) return;
-    };
-    double remaining = std::abs(signed_position);
-    // Consecutive closes of a name consume its remaining lots. Keep one
-    // balance; if names interleave, recover that name's balance from the
-    // earlier market closes without building a second order or lot book.
-    const SourceId* name = nullptr;
-    double named_remaining = 0.0;
-    predecessors([&](const PlacementSnapshot& close) {
-        double available = remaining;
-        const bool named = owner_->config_.close_entries_rule_any && !close.from_entry.empty();
-        if (named) {
-            if (!name || *name != close.from_entry) {
-                named_remaining = owner_->cohort_exposure_for(close.from_entry);
-                if (name) {
-                    predecessors([&](const PlacementSnapshot& prior) {
-                        if (&prior == &close) return false;
-                        if (prior.from_entry == close.from_entry)
-                            named_remaining -= close_units(prior, named_remaining);
-                        return true;
-                    });
-                }
-                name = &close.from_entry;
-            }
-            available = std::min(remaining, named_remaining);
-        }
-        const double closed = close_units(close, available);
-        remaining -= closed;
-        if (named) named_remaining -= closed;
-        return remaining > internal::kQtyEpsilon;
-    });
-    if (remaining <= internal::kQtyEpsilon) return 0.0;
-    return std::copysign(remaining, signed_position);
-}
 
 bool PineExecutionAdapter::another_child_fills_on_leg(
         const PlacementSnapshot& filled, const native_order::ExecutionAppliedEvent& event,
