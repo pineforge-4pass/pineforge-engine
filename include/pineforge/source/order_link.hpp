@@ -93,9 +93,10 @@ public:
         std::int64_t day;     // another value when another day of the risk limits begins
         std::vector<Piece> pieces{{open, high, low, close}};
     };
-    // Plays one bar. calculate(closing) runs the whole script once; closing
-    // is true for the calculation at the close, the last one of the bar.
-    void bar(const ChartBar& bar, const std::function<void(bool closing)>& calculate);
+    // Each calculation sees only the prices reached so far. The last
+    // calculation of the bar is the one at its close.
+    void bar(const ChartBar& bar,
+             const std::function<void(const Piece& so_far, bool closing)>& calculate);
 
     // How far an open trade has run up and drawn down by now: for so many
     // of its units, less their fee. opening is the entry_incarnation of the

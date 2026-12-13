@@ -50,7 +50,7 @@ struct Strategy final : source::PineStrategyHost {
     using PineStrategyHost::signed_position_size;
 
     void play(const ChartBar& day, int units_at_close, int expected_after_fills) {
-        link.bar({100, 100, 100, 100, 86'400'000, 1, 0}, [&](bool) {
+        link.bar({100, 100, 100, 100, 86'400'000, 1, 0}, [&](const OrderLink::Piece&, bool) {
             link.order("waiting", true, none, none, 1, {}, {}, 0);
             // Only the first of these two prices can trade.
             link.order("above", true, none, 107, 1, {}, "pair", 1);
@@ -61,7 +61,7 @@ struct Strategy final : source::PineStrategyHost {
         });
         int after_fills = 0, closes = 0;
         double at_close = 0;
-        link.bar(day, [&](bool closing) {
+        link.bar(day, [&](const OrderLink::Piece&, bool closing) {
             if (closing) {
                 ++closes;
                 at_close = signed_position_size();
@@ -97,7 +97,7 @@ void small_bars(const ChartBar& day) {
 void small_close_and_gap() {
     Strategy s;
     s.begin(true);
-    s.link.bar({100, 100, 100, 100, 86'400'000, 0, 0}, [&](bool) {
+    s.link.bar({100, 100, 100, 100, 86'400'000, 0, 0}, [&](const OrderLink::Piece&, bool) {
         // The sell stop only starts working when the buy reaches the high.
         s.link.order("first", true, none, 108, 1, {}, {}, 0);
         OrderLink::Exit exit{};
@@ -113,7 +113,7 @@ void small_close_and_gap() {
     });
     const ChartBar day{100, 117, 98, 114, 172'800'000, 1, 1,
                        {{100, 108, 98, 105}, {115, 117, 112, 114}}};
-    s.link.bar(day, [](bool) {});
+    s.link.bar(day, [](const OrderLink::Piece&, bool) {});
     s.link.end();
     // The rule is recorded on TradingView; the prices here are our own.
     check("two closed trades", 2u, s.closed_trade_count());
@@ -150,14 +150,14 @@ void one_piece(const ChartBar& day) {
 void fill_limit_at_second_extreme(double stop, const char* where, double expected_close) {
     Strategy s;
     s.begin(true);
-    s.link.bar({100, 100, 100, 100, 86'400'000, 0, 0}, [&](bool) {
+    s.link.bar({100, 100, 100, 100, 86'400'000, 0, 0}, [&](const OrderLink::Piece&, bool) {
         s.link.most_fills_per_day(1);
         s.link.order("buy", true, none, stop, 1, {}, {}, 0);
     });
     // Both lows come first. The chosen high triggers the only order.
     const ChartBar day{100, 114, 98, 109, 172'800'000, 1, 1,
                        {{100, 108, 98, 105}, {103, 112, 101, 109}}};
-    s.link.bar(day, [](bool) {});
+    s.link.bar(day, [](const OrderLink::Piece&, bool) {});
     s.link.end();
     // The rule is recorded on TradingView; the prices here are our own.
     check("flat after the daily limit", 0, s.signed_position_size());
@@ -187,11 +187,11 @@ void expect_missing(const char* reason, Action action) {
 void margin_fill(const ChartBar& day) {
     Strategy s(555, 50);
     s.begin(true);
-    s.link.bar({106, 106, 106, 106, 86'400'000, 0, 0}, [&](bool) {
+    s.link.bar({106, 106, 106, 106, 86'400'000, 0, 0}, [&](const OrderLink::Piece&, bool) {
         s.link.order("held", true, none, none, 10, {}, {}, 0);
     });
     // At the low of 100 the ten units need 500 and have 495.
-    s.link.bar(day, [](bool) {});
+    s.link.bar(day, [](const OrderLink::Piece&, bool) {});
     s.link.end();
     check("one margin call", 1u, s.closed_trade_count());
     if (s.closed_trade_count() == 1)
@@ -201,13 +201,13 @@ void margin_fill(const ChartBar& day) {
 void separate_open(ChartBar day) {
     Strategy s;
     s.begin(true);
-    s.link.bar({98, 98, 98, 98, 86'400'000, 1, 0}, [&](bool) {
+    s.link.bar({98, 98, 98, 98, 86'400'000, 1, 0}, [&](const OrderLink::Piece&, bool) {
         s.link.order("waiting", true, none, none, 1, {}, {}, 0);
         s.link.order("next", true, none, 101, 1, {}, {}, 0);
     });
     day.open = 100;
     int calculations = 0;
-    s.link.bar(day, [&](bool) { ++calculations; });
+    s.link.bar(day, [&](const OrderLink::Piece&, bool) { ++calculations; });
     s.link.end();
     const auto lots = s.native_open_lots(day.close);
     // The rule is recorded on TradingView; the prices here are our own.
@@ -221,13 +221,13 @@ void separate_open(ChartBar day) {
 void separate_close(ChartBar day) {
     Strategy s;
     s.begin(true, false, true);
-    s.link.bar({100, 100, 100, 100, 86'400'000, 1, 0}, [&](bool) {
+    s.link.bar({100, 100, 100, 100, 86'400'000, 1, 0}, [&](const OrderLink::Piece&, bool) {
         s.link.order("stop", true, none, 112, 1, {}, {}, 0);
     });
     // Every piece stays below the stop. The final piece closes at 106.
     day.close = 114;
     int calculations = 0;
-    s.link.bar(day, [&](bool closing) {
+    s.link.bar(day, [&](const OrderLink::Piece&, bool closing) {
         ++calculations;
         // The rule is recorded on TradingView; the prices here are our own.
         check("chart closing calculation", true, closing);

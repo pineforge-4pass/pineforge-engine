@@ -296,6 +296,8 @@ private:
     bool keep_fill_at_close(const native_order::ExecutionAppliedEvent&,
                             const NativeDecisionContext&, const PineStrategyHost&) const;
     void history_body(const Bar&, const NativeDecisionContext&, bool terminal, PineStrategyHost&);
+    void begin_history_calculation(const Bar&, bool first, bool closing, PineStrategyHost&);
+    void finish_history_calculation(const Bar&, bool closing, PineStrategyHost&);
 
     struct DeferredBoundaryInput {
         Bar bar{};

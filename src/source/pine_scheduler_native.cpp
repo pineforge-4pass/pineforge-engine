@@ -767,6 +767,7 @@ void PineScheduler::bar_open(const Bar& value, const NativeDecisionContext& cont
 }
 
 void PineScheduler::history_tick(const NativeDecisionContext& context, PineStrategyHost& host) {
+    if constexpr (order_machine_decides) return; // The link walks the whole bar at BarClose.
     if (!evaluates_chart_at(context.script_bar_open_ms)) return;
     if (!history_checkpoint_valid_ || current_script_open_ms_ != context.script_bar_open_ms
         || context.coordinate.ordinal <= history_point_ordinal_)
@@ -791,27 +792,34 @@ void PineScheduler::history_tick(const NativeDecisionContext& context, PineStrat
     history_body(working, context, false, host);
 }
 
-void PineScheduler::history_body(const Bar& working, const NativeDecisionContext& context,
-                                bool terminal, PineStrategyHost& host) {
+void PineScheduler::begin_history_calculation(const Bar& working, bool first, bool closing,
+                                              PineStrategyHost& host) {
     if (!history_checkpoint_valid_ || history_point_ordinal_ == 0
         || source_bar_count_ < 0
         || static_cast<std::size_t>(source_bar_count_) >= host.adapter_.history_coverage_.size())
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                        "history body has no chart coverage");
     auto& coverage = host.adapter_.history_coverage_[static_cast<std::size_t>(source_bar_count_)];
-    if (coverage.chart_open_ms != context.script_bar_open_ms)
+    if (coverage.chart_open_ms != working.timestamp)
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                        "history body and input coverage identify different chart bars");
-    const bool first = history_bodies_ == 0;
-    restore_coof_script_state(host);
+    // The link starts on the opening snapshot. Between points put back
+    // only the script; the book keeps the fills since the open.
+    if (!order_machine_decides || !first) restore_coof_script_state(host);
     language_.history_slot_is_new_ = true; // restored series ends at the preceding chart bar
     language_.is_first_tick_ = first;
-    language_.is_last_tick_ = terminal;
+    language_.is_last_tick_ = closing;
     host.clear_script_position_view();
     host.release_script_average_price();
     publish_series(working, host);
-    if (terminal) host.scheduler_finish_native_fixed_security(working);
+    if (closing) host.scheduler_finish_native_fixed_security(working);
     if (first) host.scheduler_update_session_state();
+}
+
+void PineScheduler::history_body(const Bar& working, const NativeDecisionContext& context,
+                                bool terminal, PineStrategyHost& host) {
+    const bool first = history_bodies_ == 0;
+    begin_history_calculation(working, first, terminal, host);
     host.adapter_.begin_history_evaluation(context.coordinate.ordinal);
     {
         struct EndHistoryEvaluation {
@@ -823,18 +831,24 @@ void PineScheduler::history_body(const Bar& working, const NativeDecisionContext
         // at its own point.
         if (!terminal) host.adapter_.execute_history_point_markets(context);
     }
+    finish_history_calculation(working, terminal, host);
+}
+
+void PineScheduler::finish_history_calculation(const Bar& working, bool closing,
+                                               PineStrategyHost& host) {
+    auto& coverage = host.adapter_.history_coverage_[static_cast<std::size_t>(source_bar_count_)];
     coverage.observations.push_back({history_point_ordinal_, working.close});
     coverage.bodies = ++history_bodies_;
     BrokerStateHashSink fold;
     fold.h = host.adapter_.history_observations_digest_;
-    if (first) {
-        fold.i(context.script_bar_open_ms); fold.i(*coverage.chart_end_ms);
+    if (history_bodies_ == 1) {
+        fold.i(working.timestamp); fold.i(*coverage.chart_end_ms);
         fold.s(coverage.required_input_clock); fold.s(coverage.actual_input_clock);
         fold.s(coverage.path_kind); fold.i(coverage.actual_slots); fold.i(coverage.actual_points);
     }
     fold.u(history_point_ordinal_); fold.d(working.close);
     host.adapter_.history_observations_digest_ = fold.h;
-    if (terminal) {
+    if (closing) {
         commit_coof_script_state(host);
         history_checkpoint_valid_ = false;
     }
@@ -884,34 +898,44 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
 
     const bool coof = host.scheduler_coof_enabled();
     bool first = true;
-    host.link_.bar(chart_bar, [&](bool closing) {
-        if (coof) {
-            restore_coof_script_state(host);
-            language_.is_first_tick_ = true;
-            language_.is_last_tick_ = true;
-            language_.history_slot_is_new_ = !language_.coof_checkpoint_contains_current_bar_;
+    host.link_.bar(chart_bar, [&](const OrderLink::Piece& so_far, bool closing) {
+        // A fill calculation still sees the complete chart bar. History
+        // ticks see only the prices that the walk has reached.
+        Bar working = bar;
+        if (history_mode_) {
+            working = {so_far.open, so_far.high, so_far.low, so_far.close, bar.volume, bar.timestamp};
+            // One native callback holds the whole walk. Its ordinal
+            // cannot tell the script's calculations apart.
+            history_point_ordinal_ = host.source_callback_count_ + 1;
+            begin_history_calculation(working, first, closing, host);
+        } else {
+            if (coof) {
+                restore_coof_script_state(host);
+                language_.is_first_tick_ = true;
+                language_.is_last_tick_ = true;
+                language_.history_slot_is_new_ = !language_.coof_checkpoint_contains_current_bar_;
+            }
+            publish_series(working, host);
+            if (first) {
+                host.scheduler_finish_native_fixed_security(working);
+                if (const auto* spec = detail::run_spec(host); spec && !spec->timeframe_undetected)
+                    host.scheduler_update_session_state();
+            }
         }
-        publish_series(bar, host);
-        if (first) {
-            host.scheduler_finish_native_fixed_security(bar);
-            if (const auto* spec = detail::run_spec(host); spec && !spec->timeframe_undetected)
-                host.scheduler_update_session_state();
-            ++host.source_bar_index_;
-        }
-        host.current_bar_ = bar;
+        if (first) ++host.source_bar_index_;
+        host.current_bar_ = working;
         host.bar_index_ = host.source_bar_index_;
         host.barstate_islast_ = host.source_bar_index_ == host.source_last_bar_index_;
         if (suppress_close && closing) {
             host.barstate_islast_ = false;
             host.selected_clear_suppressed_evaluation(bar.timestamp);
         } else {
-            publish_calculation(bar, host);
+            publish_calculation(working, host);
             last_published_script_open_ms_ = bar.timestamp;
+            if (history_mode_) finish_history_calculation(working, closing, host);
         }
-        if (first) {
-            host.scheduler_mark_report_point(bar.timestamp);
-            first = false;
-        }
+        if (history_mode_ ? closing : first) host.scheduler_mark_report_point(bar.timestamp);
+        first = false;
         if (coof && !closing) restore_coof_script_state(host);
     });
     // Every calculation compares with the same preceding chart bar.

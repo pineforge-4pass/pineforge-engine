@@ -95,11 +95,10 @@ OrderLink::Run::Run(PineStrategyHost& owner)
             !settings.close_by_id},
       account(market, terms),
       machine(market, rank_id, &account),
-      walk(machine, {host.config_.calc_on_order_fills, false, host.config_.process_orders_on_close},
-           *this),
+      walk(machine, {host.config_.calc_on_order_fills, host.config_.calc_on_every_history_tick,
+                     host.config_.process_orders_on_close}, *this),
       risk(terms.capital) {
     if (!host.syminfo_.tick_table.empty()) missing("a tick that depends on the price");
-    if (host.config_.calc_on_every_history_tick) missing("calculation on every history tick");
     if (host.scheduler_.bar_magnifier_enabled() && host.config_.calc_on_order_fills)
         missing("bar magnifier with calculation after fills");
 
@@ -112,11 +111,13 @@ OrderLink::Run::Run(PineStrategyHost& owner)
                                     "The order machine can't decide this yet: " + name);
 }
 
-void OrderLink::bar(const ChartBar& bar, const std::function<void(bool)>& calculate) {
+void OrderLink::bar(const ChartBar& bar,
+                    const std::function<void(const Piece&, bool)>& calculate) {
     auto& run = *run_;
     const bool new_day = run.first_bar || run.bar.day != bar.day;
     run.first_bar = false;
     run.bar = {bar.time_ms, bar.index, bar.day, bar.pieces.size()};
+    run.so_far = {bar.open, bar.open, bar.open, bar.open};
     run.script = &calculate;
     run.rate = host_.account_currency_fx_at(bar.time_ms);
     run.account.rate(run.rate);
@@ -187,7 +188,7 @@ void OrderLink::Run::calculate(double price, bool at_close) {
         entry.max_runup = lots[i].best * units;
         entry.max_drawdown = std::max(0.0, -lots[i].worst * units);
     }
-    (*script)(closing);
+    (*script)(so_far, closing);
     closing = false;
     at_point = at_close;
 }
@@ -197,6 +198,9 @@ bool OrderLink::Run::passed(double price) {
     // opening fees only once the path leaves that point.
     if (!at_point && price != here) fresh.clear();
     here = price;
+    so_far.high = std::max(so_far.high, price);
+    so_far.low = std::min(so_far.low, price);
+    so_far.close = price;
     double equity = account.equity(price);
     for (const auto& lot : account.state().lots)
         if (std::find(fresh.begin(), fresh.end(), lot.number) != fresh.end()) equity += lot.fee;

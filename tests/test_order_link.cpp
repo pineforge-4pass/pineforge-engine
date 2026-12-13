@@ -14,6 +14,7 @@ namespace {
 using namespace pineforge;
 using source::OrderLink;
 using ChartBar = OrderLink::ChartBar;
+using Piece = OrderLink::Piece;
 
 constexpr double none = std::numeric_limits<double>::quiet_NaN();
 int checks = 0, failures = 0;
@@ -77,7 +78,8 @@ struct Strategy final : source::PineStrategyHost {
         link.begin();
     }
 
-    void play(const ChartBar& b, const std::function<void(bool)>& script = [](bool) {}) {
+    void play(const ChartBar& b,
+              const std::function<void(const Piece&, bool)>& script = [](const Piece&, bool) {}) {
         link.bar(b, script);
     }
 
@@ -103,10 +105,10 @@ void market_and_reuse(int d) {
     config.commission_value = 0.5;
     for (int run = 0; run < 2; ++run) {
         s.begin();
-        s.play(flat(0, 43), [&](bool) { s.enter("first", d); });
+        s.play(flat(0, 43), [&](const Piece&, bool) { s.enter("first", d); });
         // The close queues five half units; even on reuse nothing traded yet.
         check("before next open", 0, s.signed_position_size());
-        s.play(flat(1, 48), [&](bool) {
+        s.play(flat(1, 48), [&](const Piece&, bool) {
             check("default quantity", d * 2.5, s.signed_position_size());
             s.link.close_all();
         });
@@ -117,7 +119,7 @@ void market_and_reuse(int d) {
             check("opening fee", 1.25, lots[0].entry_commission);
             check("opening minute", 86'460'000, lots[0].entry_time_ms);
         }
-        s.play(flat(2, 48 + d * 4), [&](bool) {
+        s.play(flat(2, 48 + d * 4), [&](const Piece&, bool) {
             // This order must not reach the first open of the next run.
             s.enter("waiting", -d);
         });
@@ -145,7 +147,7 @@ void resting_orders(int d) {
     s.declaration().pyramiding = 2;
     s.declaration().backtest_fill_limits_assumption = 2;
     s.begin();
-    s.play(flat(0, 40), [&](bool) {
+    s.play(flat(0, 40), [&](const Piece&, bool) {
         s.enter("stop", d, 1, none, 40 + d * 3);
         s.enter("limit", d, 2, 40 - d * 2);
     });
@@ -176,9 +178,9 @@ void named_close(int d) {
     s.declaration().pyramiding = 2;
     s.declaration().close_entries_rule_any = true;
     s.begin();
-    s.play(flat(0, 49), [&](bool) { s.enter("first", d, 2); });
-    s.play(flat(1, 50), [&](bool) { s.enter("add", d, 1.5); });
-    s.play(flat(2, 52), [&](bool) {
+    s.play(flat(0, 49), [&](const Piece&, bool) { s.enter("first", d, 2); });
+    s.play(flat(1, 50), [&](const Piece&, bool) { s.enter("add", d, 1.5); });
+    s.play(flat(2, 52), [&](const Piece&, bool) {
         // Four steps plus three steps. Close only the first four.
         check("with add", d * 3.5, s.signed_position_size());
         s.link.close("first", {}, none, 100, false, 1);
@@ -210,9 +212,9 @@ void younger_exit(int d) {
     Strategy s;
     s.declaration().pyramiding = 2;
     s.begin();
-    s.play(flat(0, 50), [&](bool) { s.enter("old", d, 1); });
-    s.play(flat(1, 50), [&](bool) { s.enter("young", d, 2); });
-    s.play(flat(2, 52), [&](bool) {
+    s.play(flat(0, 50), [&](const Piece&, bool) { s.enter("old", d, 1); });
+    s.play(flat(1, 50), [&](const Piece&, bool) { s.enter("young", d, 2); });
+    s.play(flat(2, 52), [&](const Piece&, bool) {
         auto exit = whole_exit("out", "young");
         exit.limit = 52 + d * 2;
         s.link.exit(exit);
@@ -240,7 +242,7 @@ void sized_calls(int d) {
         s.symbol().pointvalue = 2;
         s.begin();
         const bool cash = kind == QtyType::CASH;
-        s.play(flat(0, 25), [&](bool) {
+        s.play(flat(0, 25), [&](const Piece&, bool) {
             s.link.entry("sized", d > 0, none, none, cash ? 250 : 5, {}, {}, 0,
                          static_cast<int>(kind));
         });
@@ -256,7 +258,7 @@ void undeclared_step(int d) {
     // The symbol's descriptive step is still present; the host has no grid.
     s.step(0);
     s.begin();
-    s.play(flat(0, 40), [&](bool) { s.enter("cut", d, 0.50007); });
+    s.play(flat(0, 40), [&](const Piece&, bool) { s.enter("cut", d, 0.50007); });
     s.play(flat(1, 40));
     // 5,000.7 steps of 0.0001: the order trades 5,000 of them.
     check("whole steps", true, std::abs(s.signed_position_size() - d * 0.5) < 1e-9);
@@ -266,8 +268,8 @@ void undeclared_step(int d) {
 void bracket(int d, bool tie) {
     Strategy s;
     s.begin();
-    s.play(flat(0, 60), [&](bool) { s.enter("lot", d, 1); });
-    s.play(flat(1, 60), [&](bool) {
+    s.play(flat(0, 60), [&](const Piece&, bool) { s.enter("lot", d, 1); });
+    s.play(flat(1, 60), [&](const Piece&, bool) {
         auto exit = whole_exit("pair", "lot");
         exit.limit = 60 + d * 3;
         exit.stop = 60 - d * 2;
@@ -292,8 +294,8 @@ void bracket(int d, bool tie) {
 void turn(int d) {
     Strategy s;
     s.begin();
-    s.play(flat(0, 70), [&](bool) { s.enter("out", d, 2); });
-    s.play(flat(1, 71), [&](bool) { s.enter("back", -d, 3); });
+    s.play(flat(0, 70), [&](const Piece&, bool) { s.enter("out", d, 2); });
+    s.play(flat(1, 71), [&](const Piece&, bool) { s.enter("back", -d, 3); });
     s.play(flat(2, 73));
     // The order trades five units at 73: two close and three open.
     check("opposite position", -d * 3, s.signed_position_size());
@@ -322,14 +324,14 @@ void orders_on_close(int d) {
     const double rates[] = {2, 3};
     check("install rates", true, s.set_account_currency_fx_series(times, rates, 2));
     s.begin();
-    s.play(bar(0, 23, 26, 22, 25), [&](bool closing) {
+    s.play(bar(0, 23, 26, 22, 25), [&](const Piece&, bool closing) {
         check("closing calculation", true, closing);
         s.enter("cash", d);
         check("before closing round", 0, s.signed_position_size());
     });
     // 250 / (25 × point value 2 × opening rate 2) = 2.5 units.
     check("after closing round", d * 2.5, s.signed_position_size());
-    s.play(bar(1, 25, 28, 22, 25 + d * 2), [&](bool) { s.link.close_all(); });
+    s.play(bar(1, 25, 28, 22, 25 + d * 2), [&](const Piece&, bool) { s.link.close_all(); });
     if (check("closed at second print", 1u, s.closed_trade_count())) {
         const auto trade = s.closed_trade(0);
         check("first print", 25, trade.entry_price);
@@ -346,7 +348,7 @@ void calculations(int d) {
     s.declaration().pyramiding = 4;
     s.begin();
     int calls = 0;
-    const auto script = [&](bool closing) {
+    const auto script = [&](const Piece&, bool closing) {
         // First close: flat. Then the open, low, high and close see
         // 1, 2, 3 and 4 units. The final fill earns no second close.
         check("visible units", calls * d, s.signed_position_size());
@@ -372,15 +374,15 @@ void calculations(int d) {
 void daily_fills(int d) {
     Strategy s;
     s.begin();
-    s.play(flat(0, 31), [&](bool) {
+    s.play(flat(0, 31), [&](const Piece&, bool) {
         s.link.most_fills_per_day(1);
         s.enter("day one", d, 1);
     });
-    s.play(flat(1, 32), [&](bool) { s.enter("blocked", d, 1); });
+    s.play(flat(1, 32), [&](const Piece&, bool) { s.enter("blocked", d, 1); });
     // A cap of one closes the first fill at its own open. The next
     // order was called on day one and cannot reach the next day's open.
     check("first day flat", 0, s.signed_position_size());
-    s.play(flat(2, 34, 1), [&](bool) {
+    s.play(flat(2, 34, 1), [&](const Piece&, bool) {
         check("no order carried", 1u, s.closed_trade_count());
         check("new day flat", 0, s.signed_position_size());
         s.enter("day two", d, 1);
@@ -429,11 +431,11 @@ void cap_inside_bar(int d) {
             s.declaration().pyramiding = 2;
             s.declaration().calc_on_order_fills = add;
             s.begin();
-            s.play(flat(0, 40), [&](bool) {
+            s.play(flat(0, 40), [&](const Piece&, bool) {
                 s.link.most_fills_per_day(add ? 2 : 1);
                 s.enter("stop", d, 1, none, 40 + d);
             });
-            s.play(path, [&](bool closing) {
+            s.play(path, [&](const Piece&, bool closing) {
                 // Only a calculation after a fill comes before the close. This
                 // order fills at the top itself.
                 if (!closing) s.enter("add", d, 1);
@@ -453,7 +455,7 @@ void cap_inside_bar(int d) {
 void cap_before_close(int d) {
     Strategy s;
     s.begin();
-    s.play(flat(0, 40), [&](bool) {
+    s.play(flat(0, 40), [&](const Piece&, bool) {
         s.link.most_fills_per_day(2);
         s.enter("dip", d, 2, 40 - d * 3);
         auto half = whole_exit("half", "dip");
@@ -477,7 +479,7 @@ void cap_at_close(int d) {
     Strategy s;
     s.declaration().process_orders_on_close = true;
     s.begin();
-    s.play(flat(0, 40), [&](bool) {
+    s.play(flat(0, 40), [&](const Piece&, bool) {
         s.link.most_fills_per_day(1);
         s.enter("late", d, 1);
     });
@@ -494,7 +496,7 @@ void opening_fee(int d, bool on_close) {
     s.declaration().commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
     s.declaration().commission_value = 2;
     s.begin();
-    s.play(flat(0, 75), [&](bool) {
+    s.play(flat(0, 75), [&](const Piece&, bool) {
         s.link.most_loss_per_day(2, false);
         s.enter("fee", d, 1);
     });
@@ -517,7 +519,7 @@ void losing_day(int d) {
     s.declaration().commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
     s.declaration().commission_value = 1;
     s.begin();
-    s.play(flat(0, 51), [&](bool) {
+    s.play(flat(0, 51), [&](const Piece&, bool) {
         s.link.most_losing_days(1);
         s.enter("held", d, 1);
     });
@@ -537,7 +539,7 @@ void losing_day(int d) {
 void untracked_trade(int d) {
     Strategy s;
     s.begin();
-    s.play(flat(0, 41), [&](bool) { s.enter("same", d, 1); });
+    s.play(flat(0, 41), [&](const Piece&, bool) { s.enter("same", d, 1); });
     s.play(flat(1, 41));
     // Close and reopen one unit directly at the host. The position and
     // name agree, but neither the closed row nor the new opening is known.
@@ -551,8 +553,8 @@ void untracked_trade(int d) {
 void extra_trade(int d) {
     Strategy s;
     s.begin();
-    s.play(flat(0, 41), [&](bool) { s.enter("known", d, 1); });
-    s.play(flat(1, 41), [&](bool) { s.link.close_all(); });
+    s.play(flat(0, 41), [&](const Piece&, bool) { s.enter("known", d, 1); });
+    s.play(flat(1, 41), [&](const Piece&, bool) { s.link.close_all(); });
     s.play(flat(2, 41));
     // The first round trip belongs to the machine. The second is
     // entirely the host's, so one of the two closed rows is unknown.
@@ -568,7 +570,7 @@ void foreign_position(int d) {
     // The host alone has two half steps. A bar cannot finish with the
     // machine flat and a whole unit on the host.
     const auto message = error([&] {
-        s.play(flat(4, 41), [&](bool) {
+        s.play(flat(4, 41), [&](const Piece&, bool) {
             s.outside(order_action::Transact{static_cast<double>(d)}, 93);
         });
     });
@@ -582,9 +584,6 @@ void unsupported() {
     const auto start = [&] { s.begin(); };
     s.symbol().tick_table = {{40}, {0.25, 0.5}};
     check("tick table", prefix + "a tick that depends on the price", error(start));
-    s.symbol().tick_table = {};
-    s.declaration().calc_on_every_history_tick = true;
-    check("history ticks", prefix + "calculation on every history tick", error(start));
 }
 
 template<class Test>

@@ -80,7 +80,9 @@ struct OrderLink::Run final : order_machine::Host {
         std::int64_t day;
         std::size_t piece_count;
     } bar{};
-    const std::function<void(bool closing)>* script = nullptr;
+    // The point where the script stands: the prices reached so far.
+    Piece so_far{};
+    const std::function<void(const Piece& so_far, bool closing)>* script = nullptr;
     double here = 0;      // the point's price as the chart gives it
     bool closing = false; // the calculation at the bar's close
     bool to_close = false; // the next look is the one at the bar's close
