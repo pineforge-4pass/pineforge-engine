@@ -184,10 +184,10 @@ struct Taken {
 };
 
 struct Fill {
-    Call call;
+    Call call; // of an exit: with the text of the leg that filled
     Side side = Side::Buy;
     Steps steps = 0;
-    double price = 0; // market orders and stops with slippage, a limit without
+    double price = 0; // on the tick; market orders and stops with slippage, a limit without
     std::vector<Taken> taken;
     Steps opened = 0;
     Ticket lot = 0; // zero if nothing opened
@@ -266,11 +266,14 @@ public:
     void entry(Call call, Side side, double units, std::size_t cap, Price price = {});
     void order(Call call, Side side, double units, Price price = {});
     void close(Call call, Scope scope, QuantityIntent wish);
+    // Two legs of one kind give one thing twice, as a price and as a
+    // distance: the one reached first counts. Without legs the call
+    // withdraws the exit of its key and scope.
     void exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg> legs);
     void refuse(const std::string& key);
     void cancel(const std::string& id);
     void cancel_all();
-    double mark(double price) const;
+    double mark(double price) const; // the nearest tick
     std::optional<double> next(double from, double to) const; // exclude from, include to
     std::vector<Fill> jump(double price);  // first price after a gap
     std::vector<Fill> point(double price, bool on_the_way = false);
