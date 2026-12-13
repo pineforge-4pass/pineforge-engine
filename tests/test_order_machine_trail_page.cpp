@@ -412,12 +412,13 @@ void margin_numbers() {
     w.hold(10, 3);
     w.send_at = 1;
     w.machine.look(10);
-    require(w.machine.orders().at(0).call.lot_id == "Margin call 00", "first margin id");
+    // The rule is recorded on TradingView: numbers start at 0, no padding.
+    require(w.machine.orders().at(0).call.lot_id == "Margin call 0", "first margin id");
     w.machine.cancel_all();
     w.send_at = 2;
     w.machine.look(10);
     const auto fills = w.machine.margin_call(10);
-    require(fills.size() == 1 && fills[0].margin && fills[0].call.lot_id == "Margin call 01",
+    require(fills.size() == 1 && fills[0].margin && fills[0].call.lot_id == "Margin call 1",
             "cancelled order did not take its number");
 }
 } // namespace

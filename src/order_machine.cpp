@@ -5,12 +5,12 @@
 
 #include <algorithm>
 #include <cmath>
-#include <iomanip>
 #include <limits>
 #include <map>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <utility>
 
@@ -425,9 +425,7 @@ void Machine::booked(const Booked& lot) {
 
 void Machine::number(Order& order) {
     if (order.close || !order.call.lot_id.empty()) return;
-    std::ostringstream id;
-    id << "Margin call " << std::setfill('0') << std::setw(2) << state_.margin_calls++;
-    order.call.lot_id = id.str();
+    order.call.lot_id = "Margin call " + std::to_string(state_.margin_calls++);
 }
 
 void Machine::look(double price) {

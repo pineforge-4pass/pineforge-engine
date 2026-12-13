@@ -96,6 +96,27 @@ void closing_queue(bool fifo) {
     CHECK(!close.margin && close.call.key == "close" && close.steps == 16 && close.price == 131);
     CHECK(fifo ? call.place == d.waiting : call.place > d.waiting);
     CHECK(d.machine.held() == 4);
+    if (!fifo) {
+        CHECK(call.owner == close.owner && call.taken.empty() && call.opened == 4);
+        CHECK(d.machine.lots().size() == 1 && d.machine.lots().front().id == "Margin call 0");
+        CHECK(d.machine.state().seen.back() == "Margin call 0");
+    }
+}
+
+// The rule is recorded on TradingView; the prices here are our own.
+void call_names() {
+    Desk d(false);
+    auto& m = d.machine;
+    m.look(131);
+    const auto first = m.margin_call(131);
+    CHECK(first.size() == 1 && first.front().margin && first.front().steps == 4);
+    CHECK(first.front().call.lot_id == "Margin call 0");
+    // The twelve still short need 876 against equity of 796.
+    m.look(146);
+    const auto second = m.margin_call(146);
+    CHECK(second.size() == 1 && second.front().margin && second.front().steps == 4);
+    CHECK(second.front().call.lot_id == "Margin call 1");
+    CHECK(m.state().seen.size() == 1); // Neither fill opened a lot.
 }
 } // namespace
 
@@ -104,6 +125,7 @@ int main() {
         {"ANY after the last cut", unpriced_after_last_cut},
         {"slipped call ANY", [] { slipped_call(false); }},
         {"slipped call FIFO", [] { slipped_call(true); }},
+        {"successive call names", call_names},
         {"closing queue ANY", [] { closing_queue(false); }},
         {"closing queue FIFO", [] { closing_queue(true); }},
     };
