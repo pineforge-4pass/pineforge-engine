@@ -19,10 +19,17 @@ namespace {
 // none gets this one, the step in our recorded lists from such feeds.
 constexpr double undeclared_step = 0.0001;
 
-// How far past a tick TradingView still takes a level as lying on it.
-// A tick without a short decimal form has no such band.
-double tick_slack(int decimals, double band) {
-    return decimals < 0 ? order_machine::Market{}.slack : band / std::pow(10.0, 2 * decimals);
+// A declared scale disambiguates fractional and decimal quotes. Otherwise
+// keep quotes in whole hundredths decimal; for finer unit fractions use
+// their own denominator, with minmove one.
+double price_scale(double tick, double declared, int decimals) {
+    if (std::isfinite(declared) && declared >= 1 && declared == std::round(declared)
+        && std::round(tick * declared) / declared == tick)
+        return declared;
+    const double inverse = std::round(1.0 / tick);
+    if (inverse > 0 && 1.0 / inverse == tick && (decimals < 0 || decimals > 2))
+        return inverse;
+    return decimals < 0 ? 0 : std::pow(10.0, decimals);
 }
 
 std::size_t rank_id(const std::string& id, std::size_t count, std::size_t younger) {
@@ -86,14 +93,15 @@ void OrderLink::begin() {
 OrderLink::Run::Run(PineStrategyHost& owner)
     : host(owner),
       market([this] {
-          const int decimals = host.price_grid_decimals();
           const double tick = host.syminfo_.mintick;
+          const double scale = price_scale(tick, host.get_syminfo_metadata("pricescale"),
+                                           host.price_grid_decimals());
           return order_machine::Market{
               host.qty_step_ > 0 ? host.qty_step_ : undeclared_step, tick,
               host.config_.slippage * tick,
               host.config_.backtest_fill_limits_assumption * tick,
-              tick_slack(decimals, host.kLevelGridBandPoints),
-              decimals < 0 ? 0 : 1.0 / std::pow(10.0, decimals)};
+              scale > 0 ? host.kLevelGridBandPoints / (scale * scale) : order_machine::Market{}.slack,
+              scale > 0 ? 1.0 / scale : 0};
       }()),
       settings(order_settings(host.config_, market, host.syminfo_.pointvalue)),
       terms{host.config_.initial_capital, settings.point_value,
