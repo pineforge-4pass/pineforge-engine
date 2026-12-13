@@ -831,8 +831,7 @@ What Machine::make(Lot& lot, Exit& x, Round& round, Steps wanted, Steps units,
         if (units && p.level) {
             p.called_level = *p.level;
             p.called_text = p.text;
-            const auto& trail = p.kind == Price::Stop ? x.trail : TrailState{};
-            if (same && prev->record && prev->record->matches(*p.level, units, p.text, call, trail)) {
+            if (same && prev->record && prev->record->matches(*p.level, units, p.text, call)) {
                 // A repeat keeps the working price even when the record is older.
                 p.place = prev->place;
                 p.steps = prev->steps;
@@ -845,8 +844,7 @@ What Machine::make(Lot& lot, Exit& x, Round& round, Steps wanted, Steps units,
                 }
                 continue;
             }
-            p.record = ExitRecord{*p.level, units, p.text, call.text,
-                                  trail.price, trail.distance, trail.offset};
+            p.record = ExitRecord{*p.level, units, p.text, call.text};
         }
         // A cut cannot restore a price its own fill just took to zero.
         if (!repeated && !x.asleep && round.zeroed.count({x.number, p.kind})) {
@@ -899,8 +897,7 @@ What Machine::review(Lot& lot, Round& round, Exit* called, const Cover* terms, b
         if (!market && x.made == units) // no claim, no trail
             changed = (x.trail.price || x.trail.distance) && (x.trail.place != 0) != (wanted != 0);
         const auto beside_record = [&](const Working& p) {
-            return p.record && !p.record->matches(p.called_level, x.made, p.called_text, x.call,
-                                                  p.kind == Price::Stop ? x.trail : TrailState{});
+            return p.record && !p.record->matches(p.called_level, x.made, p.called_text, x.call);
         };
         if (!fresh && !repeated && !changed
             && std::none_of(x.work.begin(), x.work.end(), beside_record)) continue;

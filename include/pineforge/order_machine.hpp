@@ -120,17 +120,15 @@ struct TrailState {
 };
 
 // What a single price was made with, before the group took any units.
+// The trail's terms count only through the stop they produce.
 struct ExitRecord {
     double level;
     Steps units;
     std::size_t text, call_text;
-    std::optional<double> start, distance;
-    double offset;
 
     bool matches(double price, Steps granted, std::size_t comment,
-                 const Call& call, const TrailState& trail) const {
-        return level == price && units == granted && text == comment && call_text == call.text
-            && start == trail.price && distance == trail.distance && offset == trail.offset;
+                 const Call& call) const {
+        return level == price && units == granted && text == comment && call_text == call.text;
     }
 };
 

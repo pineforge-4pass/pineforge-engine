@@ -95,12 +95,50 @@ void name_order() {
     trade(open("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123"),
           "0123ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
 }
+
+Call grouped(const std::string& key) {
+    Call call{key, key};
+    call.group = {Group::Reduce, "bundle"};
+    return call;
+}
+
+// The rule is recorded on TradingView; the cases here are our own.
+void repeat_stop(double start, double offset) {
+    Machine m({1, 1}, in_order);
+    m.start();
+    m.order({"elm", "elm"}, Side::Buy, 17);
+    m.jump(61);
+    m.start();
+    m.exit(grouped("trim"), {}, QuantityIntent::units(5), {{Price::Limit, 61}});
+    const auto guard = [&](double activation, double distance) {
+        return m.exit(grouped("guard"), {}, QuantityIntent::all(),
+                      {{Price::Stop, 59}, {Price::Trail, activation, false, distance}});
+    };
+    guard(60, 6);
+    m.point(61);
+    const auto before = m.lots().at(0).exits.at(0);
+    require(before.made == 12 && before.work.at(0).steps == 7,
+            "expected a stop reduced from twelve to seven");
+    m.start();
+    const auto outcome = guard(start, offset);
+    const auto& after = m.lots().at(0).exits.at(0);
+    require(outcome.at(0).what == Outcome::What::Kept && after.number == before.number
+            && after.work.at(0).place == before.work.at(0).place
+            && after.work.at(0).level == 59 && after.work.at(0).steps == 7,
+            "trail terms replaced a reduced stop");
+    require(after.trail.start == start && after.trail.offset == offset, "lost the new trail terms");
+    const auto fills = m.point(59);
+    require(fills.size() == 1 && fills.front().place == before.work.at(0).place
+            && fills.front().steps == 7 && m.held() == 5, "wrong stop fill");
+}
 } // namespace
 
 int main() {
     try {
         extreme_at_open();
         name_order();
+        repeat_stop(60, 8);
+        repeat_stop(58, 6);
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;
