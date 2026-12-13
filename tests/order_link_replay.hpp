@@ -152,14 +152,6 @@ inline std::string lot_id(const std::string& id) {
     return id;
 }
 
-// The first numbered close in a table has suffix 0. The link gives
-// that site number 1. Keep the table spelling until sending to the host.
-inline std::string host_id(const std::string& id) {
-    static const std::string prefix = "Close entry(s) order strategy.close_";
-    if (id.compare(0, prefix.size(), prefix) != 0) return id;
-    return pine::orders::close_id(number<std::size_t>(id.substr(prefix.size())) + 1);
-}
-
 inline Call seed(const std::string& lot, const std::string& name) {
     const auto sign = lot.find_first_of("+-");
     if (!sign || sign == std::string::npos) invalid("signed lot", lot);
@@ -388,15 +380,15 @@ class Player : public source::PineStrategyHost {
     void send(const Call& c) {
         switch (c.kind) {
         case Kind::Entry:
-            strategy_entry(host_id(c.id), c.buy, c.limit, c.stop, c.qty, comment(c),
+            strategy_entry(c.id, c.buy, c.limit, c.stop, c.qty, comment(c),
                            c.group, c.group_kind);
             break;
         case Kind::Order:
-            strategy_order(host_id(c.id), c.buy, c.qty, c.limit, c.stop,
+            strategy_order(c.id, c.buy, c.qty, c.limit, c.stop,
                            c.group, c.group_kind, comment(c));
             break;
         case Kind::Close:
-            strategy_close(host_id(c.id), c.name, c.qty, c.percent, false, c.site);
+            strategy_close(c.id, c.name, c.qty, c.percent, false, c.site);
             break;
         case Kind::CloseAll:
             strategy_close_all();
@@ -406,7 +398,7 @@ class Player : public source::PineStrategyHost {
             send_exit(c, std::isnan(c.percent) ? 100 : c.percent);
             break;
         case Kind::Cancel:
-            strategy_cancel(host_id(c.id));
+            strategy_cancel(c.id);
             break;
         case Kind::CancelAll:
             strategy_cancel_all();
@@ -428,10 +420,10 @@ class Player : public source::PineStrategyHost {
             const auto trade = closed_trade(i);
             const auto& entry = p.script[2 * i].front();
             const auto& exit = p.script[2 * i + 1].front();
-            if (!trade.is_long || trade.entry_id != host_id(entry.id) ||
-                trade.exit_id != host_id(exit.id) || trade.entry_comment != comment(entry) ||
+            if (!trade.is_long || trade.entry_id != entry.id ||
+                trade.exit_id != exit.id || trade.entry_comment != comment(entry) ||
                 trade.exit_comment != comment(exit) || !(std::abs(trade.qty - entry.qty) < 1e-9)) {
-                problem_ = "expected earlier round trip " + host_id(entry.id) + " " +
+                problem_ = "expected earlier round trip " + entry.id + " " +
                     value(entry.qty) + ", got " + trade.entry_id + ">" + trade.exit_id + " " +
                     value(trade.is_long ? trade.qty : -trade.qty);
                 return;
@@ -440,7 +432,7 @@ class Player : public source::PineStrategyHost {
         for (std::size_t i = 0; i < open.size(); ++i) {
             const auto& lot = p.script[2 * p.history + i].front();
             const auto qty = lot.buy ? lot.qty : -lot.qty;
-            if (open[i].entry_label != host_id(lot.id) || open[i].entry_comment != comment(lot) ||
+            if (open[i].entry_label != lot.id || open[i].entry_comment != comment(lot) ||
                 !(std::abs(open[i].signed_units - qty) < 1e-9)) {
                 std::ostringstream error;
                 error << "expected lot " << lot.name << ' ' << lot.id << ' ' << qty
@@ -458,7 +450,7 @@ protected:
     virtual void observe_close_all(const std::string&) {}
     virtual std::string comment(const Call& c) const { return c.name; }
     virtual void send_exit(const Call& c, double percent) {
-        strategy_exit(c.id, host_id(c.from), c.limit, c.stop, c.trail_points, c.offset, c.trail_price,
+        strategy_exit(c.id, c.from, c.limit, c.stop, c.trail_points, c.offset, c.trail_price,
                       percent, c.name, c.qty, c.group, c.profit, c.loss);
     }
 
@@ -589,7 +581,7 @@ class FillPlayer : public Player {
     }
 
     void send_exit(const Call& c, double percent) override {
-        strategy_exit_with_leg_comments(c.id, host_id(c.from), c.limit, c.stop, c.trail_points,
+        strategy_exit_with_leg_comments(c.id, c.from, c.limit, c.stop, c.trail_points,
             c.offset, c.trail_price, percent, c.name, c.qty, c.group, c.profit, c.loss,
             c.name + ":lim", c.name + ":stp", c.name + ":stp");
     }

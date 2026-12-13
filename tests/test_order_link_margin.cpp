@@ -66,7 +66,7 @@ struct MoneyProgram : Program {
         if (ids != "-") {
             for (const auto& id : split(ids, ',')) {
                 if (id.empty()) invalid("earlier id", ids);
-                seen.push_back(host_id(lot_id(id)));
+                seen.push_back(lot_id(id));
             }
         }
         if (lots == "-") return;
@@ -82,7 +82,7 @@ struct MoneyProgram : Program {
             const auto steps = std::llround(units / quantity_step);
             if (!held.empty() && (steps > 0) != (held.front().steps > 0))
                 invalid("holdings on one side", lots);
-            const auto id = host_id(lot_id(pair[0]));
+            const auto id = lot_id(pair[0]);
             if (std::find(seen.begin(), seen.end(), id) == seen.end()) seen.push_back(id);
             held.push_back({id, steps, number<double>(trade[1]) * price_tick});
         }
