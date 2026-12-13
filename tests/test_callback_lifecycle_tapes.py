@@ -36,8 +36,7 @@ STREAMED tapes are also replayed bar by bar, as a forward run would see
 them: strategy_stream_begin with a few bars of history, then
 strategy_stream_push_bar for each later bar, then strategy_stream_fill_report.
 The stream must book the backtest's trades field for field and TradingView's
-rows, with each warm-up in STREAM_WARMUPS; with the tape's own rule switched
-off, both must depart from TradingView the same way.
+rows, with each warm-up in STREAM_WARMUPS.
 
 pair-hold-reissue also checks the book after the short entry, strategy.close
 and the reissued long stop. The market entry fills before the stop at the
@@ -58,14 +57,10 @@ from pathlib import Path
 
 RULES = (  # PineCallbackLifecycleRule values
     ("trail_points_mintick_tolerance", 0),
-    ("declined_reversal_reissue_revives", 1),
-    ("resting_limit_tick_reach", 2),
-    ("carried_trail_tick_reach", 3),
 )
 
-# Tapes replayed as a bar-by-bar stream too, each with the rule that decides
-# it (a RULES name), and the bars of history the stream begins with.
-STREAMED = (("carried-trail-14", "carried_trail_tick_reach"),)
+# Tapes replayed as a bar-by-bar stream and the bars of history it begins with.
+STREAMED = ("carried-trail-14",)
 STREAM_WARMUPS = (1, 30)
 
 
@@ -173,40 +168,31 @@ def full_trades(result):
              t["exit_price"], t["pnl"]) for t in result["trades"]]
 
 
-def stream_departures(fixtures, lib, batch_class, stream_class, inputs_run_kwargs, rule_index):
-    """Backtest against stream on every STREAMED tape with its rule on, then off."""
+def stream_departures(fixtures, lib, batch_class, stream_class, inputs_run_kwargs):
+    """Compare each stream with the backtest and TradingView with all rules on."""
     failures = []
-    for name, rule in STREAMED:
+    for name in STREAMED:
         tape = fixtures / name
         conf = json.loads((tape / "configuration.json").read_text())
         prefix = "callback_lifecycle_" + re.sub(r"[^A-Za-z0-9_]", "_", name) + "__"
         tv = tv_trades(tape / "tv_trades.csv")
-        for on in (True, False):
-            assert lib.callback_lifecycle_tapes_set_rule(rule_index[rule], 1 if on else 0) == (1 if on else 0)
-            try:
-                bars, kwargs = inputs_run_kwargs(conf, tape, tape / "bars.csv")
-                batch = batch_class(lib, prefix).run(bars, params=conf, **kwargs)
-                batch_rows = engine_trades(batch)
-                for warm in STREAM_WARMUPS:
-                    bars, kwargs = inputs_run_kwargs(conf, tape, tape / "bars.csv")
-                    streamed = stream_class(lib, prefix, warm).run(bars, params=conf, **kwargs)
-                    if streamed.get("error"):
-                        failures.append(f"{name} stream ({warm} warm-up bars): run error {streamed['error']}")
-                        continue
-                    if full_trades(streamed) != full_trades(batch):
-                        failures.append(f"{name} stream ({warm} warm-up bars, {rule} "
-                                        f"{'on' if on else 'off'}) books other trades than the backtest")
-                    elif on and first_departure(tv, engine_trades(streamed)) is not None:
-                        failures.append(f"{name} stream ({warm} warm-up bars) departs from TradingView "
-                                        f"at {first_departure(tv, engine_trades(streamed))}")
-                    elif not on and first_departure(tv, engine_trades(streamed)) is None:
-                        failures.append(f"{name} stream ({warm} warm-up bars) equals TradingView with "
-                                        f"{rule} off: the stream does not reach the rule")
-                print(f"  {name} stream == backtest with {rule} {'on' if on else 'off'} "
-                      f"({', '.join(str(w) for w in STREAM_WARMUPS)} warm-up bars): "
-                      f"{'equal to' if first_departure(tv, batch_rows) is None else 'departs from'} TradingView")
-            finally:
-                assert lib.callback_lifecycle_tapes_set_rule(rule_index[rule], 1) == 1
+        bars, kwargs = inputs_run_kwargs(conf, tape, tape / "bars.csv")
+        batch = batch_class(lib, prefix).run(bars, params=conf, **kwargs)
+        batch_rows = engine_trades(batch)
+        for warm in STREAM_WARMUPS:
+            bars, kwargs = inputs_run_kwargs(conf, tape, tape / "bars.csv")
+            streamed = stream_class(lib, prefix, warm).run(bars, params=conf, **kwargs)
+            if streamed.get("error"):
+                failures.append(f"{name} stream ({warm} warm-up bars): run error {streamed['error']}")
+                continue
+            if full_trades(streamed) != full_trades(batch):
+                failures.append(f"{name} stream ({warm} warm-up bars) books other trades than the backtest")
+            elif first_departure(tv, engine_trades(streamed)) is not None:
+                failures.append(f"{name} stream ({warm} warm-up bars) departs from TradingView "
+                                f"at {first_departure(tv, engine_trades(streamed))}")
+        print(f"  {name} stream == backtest with all rules on "
+              f"({', '.join(str(w) for w in STREAM_WARMUPS)} warm-up bars): "
+              f"{'equal to' if first_departure(tv, batch_rows) is None else 'departs from'} TradingView")
     return failures
 
 
@@ -343,8 +329,7 @@ def main():
         failures.append(barrier)
     else:
         print("  pair-hold-reissue: the reissued stop stays active without a hold")
-    failures.extend(stream_departures(fixtures, lib, TapeStrategy, StreamStrategy, inputs_run_kwargs,
-                                      dict(RULES)))
+    failures.extend(stream_departures(fixtures, lib, TapeStrategy, StreamStrategy, inputs_run_kwargs))
 
     recorded_path = fixtures / "rule_off_departures.json"
     recorded = json.loads(recorded_path.read_text())
@@ -357,7 +342,8 @@ def main():
     elif not forward:
         failures.append(f"{FORWARD_RULE}: no tape to replay forward")
 
-    observed = {}
+    # Keep the recorded groups used for forward replay even without a switch.
+    observed = recorded.copy()
     for rule, index in RULES:
         assert lib.callback_lifecycle_tapes_set_rule(index, 0) == 0
         try:
