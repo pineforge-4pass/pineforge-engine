@@ -142,6 +142,7 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/native_order.cpp
     src/order_machine.cpp
     src/order_run.cpp
+    src/order_money.cpp
 
     src/native_journal_codec.cpp
     src/engine_consumer.cpp

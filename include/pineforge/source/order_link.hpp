@@ -31,6 +31,12 @@ public:
     // from the host. Nothing of an earlier run stays.
     void begin();
 
+    // The end of a run, before the host adds rows for what is still open.
+    // Every closed trade and every open lot has to come from the machine.
+    // If not, the run ends with the error
+    // "fills not from the machine: <x> of <y>".
+    void end();
+
     // The script's calls, in the order the script makes them, while one
     // of its calculations runs. The numbers are the script's own: NaN
     // where it gave none. group_kind is the script's oca_type.
@@ -79,6 +85,8 @@ public:
     void bar(const ChartBar& bar, const std::function<void(bool closing)>& calculate);
 
 private:
+    friend struct OrderLinkTest; // tests hand fills to the run directly
+
     struct Run; // src/source/order_link_run.hpp
     PineStrategyHost& host_;
     std::unique_ptr<Run> run_;

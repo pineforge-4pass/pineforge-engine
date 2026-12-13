@@ -39,6 +39,7 @@ IDENTIFIER_ROOTS = (
     "src/native_order.cpp",
     "src/order_machine.cpp",
     "src/order_run.cpp",
+    "src/order_money.cpp",
     "src/engine_execution.cpp",
     "src/c_abi.cpp",
     "src/engine_state_hash.cpp",

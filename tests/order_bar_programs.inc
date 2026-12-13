@@ -206,3 +206,13 @@
  "S1=order:P:buy:5:mkt | S2=order:P:buy:5:mkt | - | a1=exit:X:P:all:sell:lim=94735:reduce=H a2=order:D:sell:9:stp=101098:reduce=H a3=order:B:buy:3:stp=100402:reduce=H a4=entry:R:buy:9:mkt | b1=order:R:buy:4:lim=95808:reduce=H b2=entry:S:buy:5:stp=113142:reduce=H | c1=exit:Y:P:5:sell:lim=103482+stp=100482:reduce=H c2=exit:V:P:all:sell:stp=93481+lim=103482:reduce=H | - | - | - | -",
  "100000,102445,99560,100080 100200,101275,97790,98855 98890,100615,95560,96020 96170,100025,94070,99735 99765,105110,96295,101475 101540,104865,100530,101815 101795,105130,101460,103785 103790,104060,97635,98460 98475,100080,96985,99310 99300,102050,98465,101890",
  "1:S1:+5@100200:mkt 2:S2:+5@98890:mkt 4:a4:+9@99765:mkt 4:a2:-9@99765:stp"},
+// The old stop trades neither on the bar of the turn nor when crossed again on the next bar.
+{"3", "FIFO", "C R P E Q O B S D A Close_position_order X Y",
+ "S1=order:P:buy:2:mkt | - | - | a1=exit:X:P:all:sell:stp=97914+lim=111896:reduce=G a2=exit:Y:P:all:sell:lim=110231:reduce=H a3=entry:Q:sell:7:mkt a4=entry:A:sell:2:lim=100910 | b1=entry:E:buy:9:mkt | - | - | - | - | -",
+ "100000,102145,94705,96770 96765,99295,96210,97465 97490,99185,96245,98895 98890,100745,98455,98580 98575,100135,95835,99585 99590,100980,97580,99530 99520,103165,99260,102860 102855,104810,102450,103995 104015,105340,103205,105235 105205,106510,104655,105625",
+ "1:S1:+2@96765:mkt 4:a3:-9@98575:mkt 5:b1:+16@99590:mkt 5:a4:-2@100910:lim"},
+// The exit waits through the turn and takes half of its own lot when that lot opens.
+{"3", "FIFO", "E P S C B A X D R O Q",
+ "S1=entry:B:buy:5:mkt | - | - | a1=entry:A:sell:2:lim=102679+stp=100792 a2=exit:Y:A:half:buy:lim=102679 a3=order:Q:sell:5:lim=97241+stp=97055 a4=entry:D:sell:5:mkt a5=exit:V:B:half:sell:stp=98934 | - | - | - | - | - | -",
+ "100000,101740,96310,96700 96695,99605,93020,95445 95440,101250,92180,96170 96210,100960,95530,100895 100935,111985,100760,108795 108770,115040,107850,112280 112275,115485,111225,113235 113240,119945,112845,119000 118990,119175,108280,109430 109425,114215,109175,114215",
+ "1:S1:+5@96695:mkt 4:a4:-10@100935:mkt 4:a1:-7@102679:sl 4:a2:+3.5@102679:lim"},

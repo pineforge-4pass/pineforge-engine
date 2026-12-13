@@ -12,8 +12,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
+#include <tuple>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace pineforge::source {
@@ -24,14 +27,16 @@ namespace pineforge::source {
 //   order_link_book.cpp   writes each fill into the host's position and trades.
 struct OrderLink::Run final : order_machine::Host {
     explicit Run(PineStrategyHost& host);
+    Run(const Run&) = delete; // machine, account and walk point at each other
+    Run& operator=(const Run&) = delete;
 
     PineStrategyHost& host;
 
     // The run's fixed terms, read once from the strategy's declaration
-    // and the symbol. The machine and the account point at each other's
-    // data, so a Run never moves.
+    // and the symbol.
     order_machine::Market market;
     pine::orders::Settings settings;
+    order_machine::Terms terms;
     order_machine::Account account;
     order_machine::Machine machine;
     order_machine::Run walk;
@@ -46,11 +51,17 @@ struct OrderLink::Run final : order_machine::Host {
         std::string comment; // for Limit the text of the limit
     };
     std::vector<Note> notes;
+    std::map<std::tuple<int, std::string, std::string>, std::size_t> note_numbers;
     std::size_t note(Note::Kind kind, const std::string& id, const std::string& comment);
-    // Comments of an exit's prices, by the number in Leg::text. An exit's
-    // fill brings it back in Fill::call.text. Number 0 is the empty text.
+    // The comments themselves. Two calls differ in their text exactly when
+    // these numbers differ. An exit's fill brings the number of the price
+    // that filled in Fill::call.text. Number 0 is the empty text.
     std::vector<std::string> texts{std::string{}};
+    std::unordered_map<std::string, std::size_t> text_numbers;
     std::size_t text(const std::string& value);
+    // strategy.close calls by their place in the script, counted from 1 as
+    // they first come up. Without a place every entry id is one of its own.
+    std::map<std::pair<std::uint64_t, std::string>, std::size_t> close_numbers;
 
     // The bar being played and the point where the script stands.
     ChartBar bar{};
@@ -75,6 +86,7 @@ struct OrderLink::Run final : order_machine::Host {
     };
     std::unordered_map<order_machine::Ticket, Held> held;
     std::uint64_t last_opening = 0;
+    std::size_t closed = 0; // trades closed so far: one for each lot a fill took
     // Writes one fill: first a row for each lot it took, then the new lot.
     void settle(const order_machine::Fill& fill);
 

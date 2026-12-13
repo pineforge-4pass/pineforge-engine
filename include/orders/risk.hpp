@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <orders/closes.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+
+namespace pine::orders {
+
+struct RiskLimits {
+    double loss_per_day = none;
+    bool loss_in_percent = false;
+    double drawdown = none;
+    bool drawdown_in_percent = false;
+    int fills_per_day = 0;
+    int losing_days = 0;
+};
+
+class Risk {
+public:
+    explicit Risk(double capital) : peak_(capital) {}
+
+    RiskLimits limits;
+
+    void day(double equity, double booked) {
+        fills_ = 0;
+        fills_reached_ = loss_reached_ = false;
+        day_equity_ = equity;
+
+        // The first day has no preceding day's result to judge.
+        if (!std::isnan(day_booked_)) {
+            losing_days_ = booked < day_booked_ ? losing_days_ + 1 : 0;
+            if (limits.losing_days > 0 &&
+                losing_days_ >= static_cast<std::size_t>(limits.losing_days))
+                reach(Reason::LosingDays, streak_reached_);
+        }
+        day_booked_ = booked;
+    }
+
+    void filled(const om::Fill& fill, double equity) {
+        if (fill.refused) return;
+        if (!risk_close(fill.call)) {
+            ++fills_;
+            if (at_cap()) reach(Reason::FillsPerDay, fills_reached_);
+        }
+
+        // Only a trade that took units can set or draw down the peak.
+        if (fill.taken.empty()) return;
+        peak_ = std::max(peak_, equity);
+        if (limits.drawdown > 0) {
+            const double limit = limits.drawdown_in_percent
+                ? peak_ * limits.drawdown / 100 : limits.drawdown;
+            if (peak_ - equity >= limit) reach(Reason::Drawdown, drawdown_reached_);
+        }
+    }
+
+    bool passed(om::Machine& machine, const Settings& settings, double equity, std::size_t ref) {
+        // A calculation may have set the cap after the fills it counts.
+        if (at_cap()) reach(Reason::FillsPerDay, fills_reached_);
+        const bool held = machine.held() != 0;
+        if (held && limits.loss_per_day > 0) {
+            const double limit = limits.loss_in_percent
+                ? day_equity_ * limits.loss_per_day / 100 : limits.loss_per_day;
+            if (day_equity_ - equity >= limit - 1e-9 * limit)
+                reach(Reason::LossPerDay, loss_reached_);
+        }
+
+        // A flat round spends the close too: a later opening must survive.
+        const Reason due = pending_;
+        pending_ = Reason::None;
+        if (due == Reason::None || !held) return false;
+
+        machine.start();
+        CloseCall call{};
+        call.ref = ref;
+        detail::send_close(machine, settings, {machine.state().here, equity, 1, false},
+                           call, keys_[static_cast<std::size_t>(due) - 1], {},
+                           pineforge::QuantityIntent::all());
+        last_ = due;
+        return true;
+    }
+
+    bool refuses() const {
+        return fills_reached_ || loss_reached_ || drawdown_reached_ || streak_reached_ || at_cap();
+    }
+
+    enum class Reason { None, FillsPerDay, LossPerDay, Drawdown, LosingDays };
+
+    Reason reason() const { return last_; }
+
+private:
+    // In Reason order, excluding None. Script closes use different keys.
+    static constexpr const char* keys_[] = {
+        "strategy.risk.max_intraday_filled_orders",
+        "strategy.risk.max_intraday_loss",
+        "strategy.risk.max_drawdown",
+        "strategy.risk.max_cons_loss_days",
+    };
+
+    static bool risk_close(const om::Call& call) {
+        if (call.function != Function::Close) return false;
+        for (const char* key : keys_)
+            if (call.key == key) return true;
+        return false;
+    }
+
+    bool at_cap() const {
+        return limits.fills_per_day > 0 &&
+               fills_ >= static_cast<std::size_t>(limits.fills_per_day);
+    }
+
+    // Finish the whole round before closing. Simultaneous limits share a close.
+    void reach(Reason reason, bool& reached) {
+        if (reached) return;
+        reached = true;
+        if (pending_ == Reason::None) pending_ = reason;
+    }
+
+    double peak_;
+    double day_equity_ = none;
+    double day_booked_ = none;
+    std::size_t fills_ = 0;
+    std::size_t losing_days_ = 0;
+    bool fills_reached_ = false;
+    bool loss_reached_ = false;
+    bool drawdown_reached_ = false;
+    bool streak_reached_ = false;
+    Reason pending_ = Reason::None;
+    Reason last_ = Reason::None;
+};
+
+} // namespace pine::orders

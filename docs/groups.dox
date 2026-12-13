@@ -58,6 +58,7 @@
 /** @file order_action.hpp   @ingroup kernel */
 /** @file order_machine.hpp  @ingroup kernel */
 /** @file order_run.hpp      @ingroup kernel */
+/** @file order_money.hpp    @ingroup kernel */
 /** @file order_cancellation.hpp @ingroup kernel */
 /** @file bar.hpp            @ingroup kernel */
 /** @file metrics.hpp        @ingroup kernel */

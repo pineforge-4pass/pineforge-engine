@@ -164,7 +164,7 @@ auto priority(const Order& order) {
     const bool limit = price.kind == Price::Limit;
     const bool buy = order.side == Side::Buy;
     const double harder = buy == limit ? price.level : -price.level;
-    return std::make_tuple(limit, !buy, price.kind == Price::Stop, order.margin, harder, order.place);
+    return std::make_tuple(limit, !buy, price.kind == Price::Stop, harder, order.place);
 }
 
 } // namespace
@@ -493,9 +493,17 @@ void Machine::set_work(Lot& lot, Exit& x, Steps wanted, const Cover* called) {
     const Call& next = called ? called->call : x.call;
     std::vector<Working> work;
     work.reserve(legs.size());
-    for (const auto& leg : legs) {
-        const auto old = std::find_if(x.legs.begin(), x.legs.end(),
-            [&](const Leg& prev) { return prev.kind == leg.kind; });
+    for (std::size_t i = 0; i < legs.size(); ++i) {
+        const auto& leg = legs[i];
+        // Match in order within each kind, even when other legs come
+        // and go between two of the same kind.
+        const auto same_kind = [&](const Leg& other) { return other.kind == leg.kind; };
+        auto skip = std::count_if(legs.begin(), legs.begin() + i, same_kind);
+        auto old = std::find_if(x.legs.begin(), x.legs.end(), same_kind);
+        while (skip && old != x.legs.end()) {
+            old = std::find_if(old + 1, x.legs.end(), same_kind);
+            --skip;
+        }
         const bool live = !x.asleep && !first && old != x.legs.end();
         const auto prior = live ? x.work[old - x.legs.begin()] : Working{};
         work.push_back(renew(state_.tail, prior, terms(x.call, live ? *old : leg, prior_trail),
@@ -523,10 +531,29 @@ void Machine::set_work(Lot& lot, Exit& x, Steps wanted, const Cover* called) {
 }
 
 void Machine::review(Lot& lot, const Cover* called, const std::vector<Ticket>& zeroed) {
+    Exit* renewed = nullptr;
+    if (called) {
+        // A named call and a call for all lots can leave the same key
+        // here twice. With or without prices, only the first is replaced.
+        auto& exits = lot.exits;
+        auto old = std::find_if(exits.begin(), exits.end(),
+            [&](const Exit& x) { return x.call.key == called->call.key; });
+        if (called->legs.empty()) {
+            if (old == exits.end()) return;
+            exits.erase(old);
+        } else {
+            if (old == exits.end()) {
+                if (at_market(called->legs))
+                    old = std::find_if(exits.begin(), exits.end(),
+                        [](const Exit& x) { return !at_market(x.legs); });
+                old = exits.insert(old, make_exit(lot, *called));
+            }
+            renewed = &*old;
+            renewed->plan = amount(called->wish, lot.size);
+        }
+    }
     Steps left = std::abs(lot.steps);
     for (auto& x : lot.exits) {
-        const bool update = called && x.call.key == called->call.key;
-        if (update) x.plan = amount(called->wish, lot.size);
         const Steps wanted = reserve(left, x.plan);
         // A fill cannot both take an exit to zero and renew it by cutting
         // the lot. The exit has seen this cut; another one or a
@@ -535,9 +562,8 @@ void Machine::review(Lot& lot, const Cover* called, const std::vector<Ticket>& z
             for (auto& work : x.work) work = {0, wanted, 0};
             continue;
         }
-        if (!update && !x.asleep && !x.work.empty() && x.work.front().made == wanted) continue;
-        set_work(lot, x, wanted, update ? called : nullptr);
-        if (update) called = nullptr;
+        if (&x != renewed && !x.asleep && !x.work.empty() && x.work.front().made == wanted) continue;
+        set_work(lot, x, wanted, &x == renewed ? called : nullptr);
     }
 }
 
@@ -548,26 +574,24 @@ void Machine::exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg>
         call.group = {};
         for (auto* lot : mine) sleep_exits(*lot);
     }
-    if (mine.empty() && std::none_of(orders().begin(), orders().end(),
+    if (!legs.empty() && mine.empty() && std::none_of(orders().begin(), orders().end(),
         [&](const Order& o) { return !o.margin && !o.close && scope.includes(o.call.lot_id); })) return;
 
-    auto old = std::find_if(state_.cover.begin(), state_.cover.end(), [&](const Cover& c) {
+    const auto old = std::find_if(state_.cover.begin(), state_.cover.end(), [&](const Cover& c) {
         return c.call.key == call.key && c.scope.id == scope.id;
     });
     Cover next{std::move(call), std::move(scope), wish, std::move(legs), mine.empty()};
-    if (old == state_.cover.end()) old = state_.cover.insert(old, std::move(next));
-    else *old = std::move(next);
-
-    const auto& id = old->call.key;
+    const auto& id = next.call.key;
     for (auto* lot : mine) {
         if (std::find(lot->done.begin(), lot->done.end(), id) != lot->done.end()) continue;
-        auto& exits = lot->exits;
-        if (std::none_of(exits.begin(), exits.end(), [&](const Exit& x) { return x.call.key == id; })) {
-            const auto where = market ? std::find_if(exits.begin(), exits.end(),
-                [](const Exit& x) { return !at_market(x.legs); }) : exits.end();
-            exits.insert(where, make_exit(*lot, *old));
-        }
-        review(*lot, &*old);
+        review(*lot, &next);
+    }
+    if (next.legs.empty()) {
+        if (old != state_.cover.end()) state_.cover.erase(old);
+    } else if (old == state_.cover.end()) {
+        state_.cover.push_back(std::move(next));
+    } else {
+        *old = std::move(next);
     }
 }
 
@@ -614,7 +638,7 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
     }
     // The order is gone. A refusal leaves its play in the book and
     // spends nothing, even when part of the order could have closed a lot.
-    if ((!through || kind == Price::Stop) && order.call.highest && price > *order.call.highest) {
+    if ((!through || kind == Price::Stop) && order.call.highest && order_action::nearest_tick(price, market_.tick, 0).mark > *order.call.highest) {
         result.steps = 0;
         result.refused = true;
         return result;
