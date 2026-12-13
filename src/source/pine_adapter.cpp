@@ -134,19 +134,17 @@ bool same_exit_comments(const PineExitCommentDefinition& a, const PineExitCommen
 }
 
 // Select by the *source* leg: a trailing exit can lower to a native stop,
-// limit or market request. Presence, including an explicitly empty string,
-// is independent of the bytes of the operand.
+// limit or market request. Empty profit/loss text uses the common signal.
 std::string_view exit_leg_comment(const PineExitCommentDefinition& notes, PineOrderFamily leg,
                                   const SourceId& id, std::string_view common, bool has_trail) {
     if (!notes) return common;
-    if (leg == PineOrderFamily::ExitLimit && notes->profit) return *notes->profit;
     if (leg == PineOrderFamily::ExitTrail && notes->trailing) return *notes->trailing;
     // The protective stop beside a trail retains its previous common text.
-    if (leg == PineOrderFamily::ExitStop && !has_trail) {
-        if (notes->loss) return *notes->loss;
-        if (notes->profit && !notes->trailing && notes->common.empty()) return id;
-    }
-    return notes->common;
+    if (leg != PineOrderFamily::ExitLimit && (leg != PineOrderFamily::ExitStop || has_trail))
+        return notes->common;
+    const auto& specific = leg == PineOrderFamily::ExitLimit ? notes->profit : notes->loss;
+    if (specific && !specific->empty()) return *specific;
+    return notes->common.empty() ? id : notes->common;
 }
 
 template<class Visit> void visit_bound_openings(const native_order::BindOpenings&, const Visit&);
