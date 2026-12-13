@@ -2690,8 +2690,7 @@ void PineExecutionAdapter::revive_brackets_after_margin(
                                  domain, exit_legs::Phase::AfterMargin};
     std::optional<PlacementSnapshot> marketable;
     native_order::RequestHandle marketable_handle{};
-    // K1 keeps unwithdrawn lifecycle rows for the whole current cycle,
-    // including global legs and named ids with temporarily zero exposure.
+    // K1 keeps the lifecycles that can still revive in this cycle.
     // Superseded legs can leave: K2 keeps a row naming their predecessor;
     // K3 keeps the first different-stop re-issue. One retained supersessor
     // answers this test; withdrawn and past-cycle legs are never revived.
@@ -2699,7 +2698,8 @@ void PineExecutionAdapter::revive_brackets_after_margin(
         [&](std::uint64_t, const PlacementSnapshot& candidate) {
             return candidate.placement_cycle() == cycle
                 && candidate.legs.dormant() && candidate.legs.target().incarnation != 0
-                && !withdrawn(candidate.legs) && !filled_limit_without_revival(candidate);
+                && !withdrawn(candidate.legs) && !filled_limit_without_revival(candidate)
+                && needs_retired_lifecycle(candidate);
         });
 #if PINEFORGE_PLACEMENT_AUDIT
     for (const auto& retained : placement_) {
@@ -4305,10 +4305,27 @@ bool retain_retired_rows() noexcept { return retain_rows.load(std::memory_order_
 std::uint64_t retired_rows_erased() noexcept { return rows_erased.load(std::memory_order_relaxed); }
 } // namespace detail
 
+// A named child's working request and queued references are roots. Once
+// those go, only a suspension on its own opening can keep the order.
+// FIFO debits that opening even when it reports an older trade. Other legs
+// can still answer consumed-origin or global supersession queries.
+bool PineExecutionAdapter::needs_retired_lifecycle(const PlacementSnapshot& row) const noexcept {
+    if (!named_tick_child(row)) return true;
+    if (!row.legs.dormant()) return false;
+    const auto origin = row.per_entry_origin;
+    if (ledger_records_configured_)
+        return std::any_of(pyramiding_records_.begin(), pyramiding_records_.end(),
+            [&](const auto& lot) { return lot.incarnation == origin; });
+    const auto* pine = pine_view_of(host_);
+    return !pine || std::any_of(pine->pyramid_entries_.begin(), pine->pyramid_entries_.end(),
+        [&](const auto& lot) { return lot.entry_incarnation == origin; });
+}
+
 // Audit mirror of K1's cycle, askable-origin and dormant-representative pins.
 // A named id's momentary exposure does not shorten the cycle pin.
 bool PineExecutionAdapter::lifecycle_readable(const PlacementSnapshot& row) const noexcept {
-    if (row.legs.target().incarnation == 0 || filled_limit_without_revival(row)) return false;
+    if (row.legs.target().incarnation == 0 || filled_limit_without_revival(row)
+        || !needs_retired_lifecycle(row)) return false;
     const std::uint64_t origin = row.bracket_origin.incarnation;
     bool askable = false;
     for (const auto& handle : live_handles_) if (handle.incarnation == origin) askable = true;
@@ -4374,8 +4391,8 @@ bool PineExecutionAdapter::lifecycle_readable(const PlacementSnapshot& row) cons
 // anchored relative legs and the parent being materialized; the short-seed
 // plans.
 // Pins, one per scan that reads rows of requests that are no longer live:
-//   K1 an unwithdrawn lifecycle for the whole current cycle, including global
-//      legs and named ids whose exposure may return; askable origins also keep
+//   K1 an unwithdrawn lifecycle for its owner: a suspended individual order
+//      or a cycle-wide leg whose exposure may return; askable origins also keep
 //      non-dormant rows and one dormant representative per family. Margin revival,
 //      reversal suspension and pair hold read lifecycles; exit() asks whether
 //      an opened origin's leg was consumed;
@@ -4502,12 +4519,13 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
         return false;
     };
     const auto pinned_by_itself = [&](std::uint64_t incarnation, const PlacementSnapshot& value) {
-        // K1: preserve unwithdrawn lifecycle rows for their entire cycle.
+        // K1: a spent child has no cycle-wide claim.
         // Global legs need no named exposure; an empty named cohort may reopen.
         // Exposure at this sweep cannot decide what a later margin call reads.
         // Supersession below still releases legs the revival can no longer use.
         const bool askable = contains(askable_origins, value.bracket_origin.incarnation);
-        if (value.legs.target().incarnation != 0 && !filled_limit_without_revival(value)
+        if (value.legs.target().incarnation != 0 && needs_retired_lifecycle(value)
+            && !filled_limit_without_revival(value)
             && ((value.last_opening_at_placement() >= cycle && !withdrawn(value.legs))
                 || (askable && !value.legs.dormant()
                     && (!withdrawn(value.legs) || !superseded_withdrawal(incarnation, value)))
@@ -4748,7 +4766,8 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
     placement_.visit_rows([&](std::uint64_t incarnation, const PlacementSnapshot& value) { ++work.row_visits; ++work.candidate_rows;
         if (value.legs.target().incarnation == 0 || value.last_opening_at_placement() != cycle
             || !exit_family(value.family) || value.from_entry.empty()
-            || withdrawn(value.legs) || filled_limit_without_revival(value)) {
+            || withdrawn(value.legs) || filled_limit_without_revival(value)
+            || (!needs_retired_lifecycle(value) && !contains(roots, incarnation))) {
             return false;
         }
         if (unpinned) {
@@ -4924,18 +4943,17 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
                 cohort->second.erased_opening_sides |= value.is_long ? 1U : 2U;
             }
         }
-        if (!retain_rows) erase_placement(incarnation);
-        if (!retain_rows) detail::rows_erased.fetch_add(1, std::memory_order_relaxed);
     }
-    // Every family settles the members whose rows would be gone (or are gone),
-    // and keeps a consumed-leg fact only while its origin is live or opened.
+    // Settle while the doomed rows still identify their owners. A spent
+    // child's cancellation needs its place and count, not its handle.
     // A family that nothing but its fill facts kept ends with the last of
     // them; it has no prefix to archive.
     for (auto family = bracket_families_.begin(); family != bracket_families_.end();) {
         ++work.family_visits; PINEFORGE_TAIL_WORK("settle_families", 1);
         family->second.settle([&](std::uint64_t incarnation) {
-            return retain_rows ? contains(doomed, incarnation)
-                               : !placement_.contains(incarnation);
+            return contains(doomed, incarnation);
+        }, [&](std::uint64_t incarnation) {
+            return !named_tick_child(std::as_const(placement_).at(incarnation));
         });
         const bool kept_by_fill_facts = family->second.size() == 0 && !family->second.empty();
         family->second.prune_consumed([&](std::uint64_t origin) {
@@ -4946,8 +4964,14 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
     }
     // The existing every-row-retained reference also keeps family records
     // in their old table; normal runs archive only immutable prefixes.
-    if (!retain_rows) archive_settled_bracket_families();
-    if (!retain_rows) placement_.compact();
+    if (!retain_rows) {
+        for (const auto incarnation : doomed) {
+            erase_placement(incarnation);
+            detail::rows_erased.fetch_add(1, std::memory_order_relaxed);
+        }
+        archive_settled_bracket_families();
+        placement_.compact();
+    }
 }
 
 BracketRoster& PineExecutionAdapter::bracket_family(std::uint64_t key) {
@@ -10377,12 +10401,14 @@ void PineExecutionAdapter::book_pyramiding_records(const SourceId& id, std::uint
         if (!last || &record >= last) break;
         if (record.units > internal::kQtyEpsilon) pyramiding_records_diverged_ = true;
     }
+    const auto before = pyramiding_records_.size();
     pyramiding_records_.erase(
         std::remove_if(pyramiding_records_.begin(), pyramiding_records_.end(),
                        [](const PyramidingRecord& record) {
                            return !(record.units > internal::kQtyEpsilon);
                        }),
         pyramiding_records_.end());
+    if (pyramiding_records_.size() != before) invalidate_retirement();
 }
 
 // The open close-ledger records the pyramiding cap counts, or nullopt where
@@ -12192,12 +12218,7 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
                 return follows(archived->second.run, archived->second.last);
             const auto family = bracket_families_.find(family_key);
             if (family == bracket_families_.end()) return false;
-            const auto prefix = family->second.settled_record();
-            if (follows(prefix.run, prefix.last)) return true;
-            return std::any_of(family->second.begin(), family->second.end(),
-                [&](const native_order::RequestHandle& member) {
-                    return follows(member.run, member.incarnation);
-                });
+            return family->second.precedes(origin);
         };
         const auto cohort = cohorts_by_id_.find(from_entry);
         if (cohort == cohorts_by_id_.end()) return false;
@@ -15735,11 +15756,13 @@ void PineExecutionAdapter::exit_cancel_bracket(const SourceId& exit_id,
     // Cancellation can synchronously change source state. Copy the family
     // roster and release the map iterator before issuing any host operation.
     std::vector<native_order::RequestHandle> handles;
+    std::vector<std::pair<std::size_t, std::size_t>> gaps;
     std::size_t settled = 0;
     native_order::RunIdentity settled_run{};
     bool found_family = false;
     if (const auto found = bracket_families_.find(key); found != bracket_families_.end()) {
-        handles = found->second.members();
+        handles = found->second.working_tail();
+        gaps = found->second.settled_gaps();
         settled = found->second.settled_count();
         settled_run = found->second.run_identity();
         found->second.cancel_members();
@@ -15763,10 +15786,20 @@ void PineExecutionAdapter::exit_cancel_bracket(const SourceId& exit_id,
     // Working members still target their own handles. Pinned by
     // test_bracket_cancel_not_working_target; no hash domain is changed.
     constexpr std::uint64_t kNeverIssued = std::numeric_limits<std::uint64_t>::max();
-    for (std::size_t index = 0; index < settled; ++index)
-        (void)require_host().cancel(native_order::RequestHandle{settled_run, kNeverIssued});
+    const auto cancel_settled = [&](std::size_t count) {
+        for (std::size_t i = 0; i < count; ++i)
+            (void)require_host().cancel(native_order::RequestHandle{settled_run, kNeverIssued});
+    };
+    cancel_settled(settled);
     IExecutionConsumer* consumer = bound_consumer();
-    for (const auto& handle : handles) {
+    auto gap = gaps.begin();
+    for (std::size_t i = 0; i <= handles.size(); ++i) {
+        if (gap != gaps.end() && gap->first == i) {
+            cancel_settled(gap->second);
+            ++gap;
+        }
+        if (i == handles.size()) break;
+        const auto& handle = handles[i];
         const bool working = consumer == nullptr
             || as_native_consumer(*consumer).request_core().find_live(handle) != nullptr;
         const auto target = working ? handle
