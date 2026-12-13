@@ -250,10 +250,22 @@ void OrderLink::Run::calculate(double price, bool at_close) {
     closing = at_close;
     update_open_excursions();
     (*script)(so_far, closing);
+    remember_global_exits();
     at_point = at_close;
 }
 
+void OrderLink::Run::remember_global_exits() {
+    // A live call can also arrive between two prints, outside calculate().
+    global_exits.clear();
+    for (const auto& cover : machine.cover()) {
+        if (cover.scope.id.empty() && cover.call.function == pine::orders::Function::Exit
+            && !cover.legs.empty())
+            global_exits.push_back(cover.call.ref);
+    }
+}
+
 bool OrderLink::Run::passed(double price) {
+    finish_children();
     // An empty stretch can visit the opening price again. Count the
     // opening fees only once the path leaves that point.
     if (!at_point && price != here) fresh.clear();
@@ -279,8 +291,40 @@ bool OrderLink::Run::passed(double price) {
 }
 
 void OrderLink::Run::filled(const order_machine::Fill& fill) {
+    // The account has already booked this visit. Even if the next visit
+    // trades at the same price, it will bring its own batch of rows.
+    for (const auto& row : account.closed()) rows.push_back(row);
+    const bool child = !fill.refused && fill.owner && !fill.opened && fill.taken.size() == 1
+        && fill.taken.front().lot == fill.owner
+        && std::find(global_exits.begin(), global_exits.end(), fill.call.ref) != global_exits.end();
+    if (!children.empty()) {
+        const auto& head = children.front();
+        if (!child || fill.call.ref != head.call.ref || fill.leg != head.leg
+            || fill.price != head.price || fill.side != head.side)
+            finish_children();
+    }
     if (fill.refused) return;
     if (fill.margin && bar.piece_count > 1) missing("bar magnifier: margin call inside the bar");
+    if (!child || held.size() < 2) return book_fill(fill);
+
+    auto left = fill.steps;
+    while (left > 0 && child_rows < rows.size())
+        left -= std::abs(rows[child_rows++].steps);
+    if (left != 0) broken("Exit quantity disagrees with the account's closed rows");
+    children.push_back(fill);
+    if (child_rows == rows.size() || children.size() == held.size()) finish_children();
+}
+
+void OrderLink::Run::finish_children() {
+    if (children.empty()) return;
+    if (!book_children()) {
+        for (const auto& child : children) book_fill(child);
+    }
+    children.clear();
+    child_rows = 0;
+}
+
+void OrderLink::Run::book_fill(const order_machine::Fill& fill) {
     const auto before = closed;
     auto event = settle(fill);
     if (fill.opened) {
@@ -294,9 +338,6 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
         fresh.push_back(fill.lot);
     }
 
-    // The account closes the same trades in the same order. It hands out
-    // those of a whole round, the host books them fill by fill.
-    for (const auto& row : account.closed()) rows.push_back(row);
     const auto end = host.closed_trade_count();
     event.closed_trade_count = closed - before;
     event.first_trade_index = end - event.closed_trade_count;
@@ -316,11 +357,15 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
         });
         rows.pop_front();
     }
+    publish(std::move(event));
+    risk.filled(fill);
+}
+
+void OrderLink::Run::publish(native_order::ExecutionAppliedEvent event) {
     if (event.definition) {
         update_open_excursions();
         detail::run_consumer(host).publish_settled_execution(host, std::move(event), rate);
     }
-    risk.filled(fill);
 }
 
 std::optional<double> OrderLink::liquidation_price() const {

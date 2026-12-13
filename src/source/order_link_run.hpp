@@ -106,6 +106,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     struct ScriptScope {
         Run& run;
         ScriptScope(Run& owner, const Calculate& calculate) : run(owner) {
+            run.remember_global_exits();
             run.script = &calculate;
         }
         ~ScriptScope() { run.script = nullptr; }
@@ -150,7 +151,8 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     std::uint64_t last_opening = 0;
     std::size_t closed = 0; // rows written to the trade list so far
     // Writes one fill: first a row for each trade it closes, then the new lot.
-    native_order::ExecutionAppliedEvent settle(const order_machine::Fill& fill);
+    native_order::ExecutionAppliedEvent settle(const order_machine::Fill& fill,
+                                               bool whole_child = false);
     native_order::ExecutionAppliedEvent execution_event(
         const order_machine::Fill& fill, const execution::Fill& part, Note::Kind kind) const;
     void update_open_excursions();
@@ -159,6 +161,17 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     std::unordered_map<order_machine::Ticket, std::uint64_t> openings;
     // The account's closed trades still to be matched with the host's rows.
     std::deque<order_machine::Account::Closed> rows;
+
+    // The last close removes the cover before the walk delivers its fills.
+    std::vector<std::size_t> global_exits;
+    void remember_global_exits();
+    // Consecutive children of one leg at one point, in execution order.
+    std::vector<order_machine::Fill> children;
+    std::size_t child_rows = 0;
+    void finish_children();
+    bool book_children();
+    void book_fill(const order_machine::Fill& fill);
+    void publish(native_order::ExecutionAppliedEvent event);
 
     // Ends the run: the machine can't decide this yet.
     [[noreturn]] static void missing(const std::string& name);

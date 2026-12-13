@@ -1,11 +1,14 @@
 #include "order_link_run.hpp"
+#include "../engine_internal.hpp"
 #include "../engine_settlement_stage.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../native_matching.hpp"
+#include "../report_replay.hpp"
 
 #include <pineforge/order_action.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_adapter.hpp>
+#include <pineforge/source/pine_policy_support.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -35,6 +38,33 @@ void require_applied(execution::Status status, const char* part, std::uint64_t i
     }
     throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
         std::string("Could not ") + part + " fill " + std::to_string(incarnation) + ": " + name);
+}
+
+double take_flat_fee(double ticket, double& left, order_machine::Steps steps,
+                     order_machine::Steps total, bool last) {
+    const double share = last ? left : ticket * (static_cast<double>(steps) / total);
+    const double cost = std::clamp(share, std::min(0.0, left), std::max(0.0, left));
+    left -= cost;
+    return cost;
+}
+
+report::ReplayTrade original_trade(const Trade& row, std::uint64_t settlement,
+                                   std::uint64_t parent, std::size_t slice,
+                                   std::size_t slices, std::size_t child, double units) {
+    report::ReplayTrade marker;
+    marker.marked = true;
+    marker.settlement = settlement;
+    marker.parent = parent;
+    marker.slice = slice;
+    marker.slices = slices;
+    marker.child = child;
+    marker.transaction_qty = units;
+    marker.whole_qty = row.qty;
+    marker.whole_pnl = row.pnl;
+    marker.whole_commission = row.commission;
+    marker.whole_runup = row.max_runup;
+    marker.whole_drawdown = row.max_drawdown;
+    return marker;
 }
 
 } // namespace
@@ -135,7 +165,8 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     return event;
 }
 
-native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::Fill& fill) {
+native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::Fill& fill,
+                                                           bool whole_child) {
     if (fill.refused) return {};
 
     const execution::PhysicalExecutionContext context{bar.time_ms, bar.index, std::nullopt, rate};
@@ -226,14 +257,13 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
             kept.qty = remaining;
         }
         if (flat_fee) {
-            const double share = due || fill.opened
-                ? host.commission_value_ * (static_cast<double>(count) / fill.steps) : fee_left;
-            const double cost = std::clamp(share, std::min(0.0, fee_left), std::max(0.0, fee_left));
-            stage.current_costs.push_back(cost);
-            fee_left -= cost;
+            stage.current_costs.push_back(take_flat_fee(host.commission_value_, fee_left,
+                                                       count, fill.steps, !due && !fill.opened));
         }
     };
-    if (settings.close_by_id) {
+    // A global exit settles each whole opening once. Under FIFO the
+    // account's cuts decide which rows display that settlement.
+    if (settings.close_by_id || whole_child) {
         for (const auto& taken : fill.taken)
             take(held.at(taken.lot).index, taken.steps);
     } else {
@@ -312,6 +342,208 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     event.cycle_after = host.position_cycle_seq_;
     host.count_broker_fill();
     return event;
+}
+
+bool OrderLink::Run::book_children() {
+    using order_action::step_units;
+    using order_machine::Steps;
+    const auto count = children.size();
+    const auto& lots = host.pyramid_entries_;
+    if (count < 2 || count != held.size() || count != entry_lots.size() || count != lots.size())
+        return false;
+
+    // A prior FIFO close can leave the machine and the account holding
+    // different lots. Match all the children before spending any of them.
+    struct Opening {
+        Steps left = 0;
+        std::size_t turn = 0;
+        ClosedLotExcursion excursion;
+        bool needed_early = false;
+        double exit_fee = 0;
+    };
+    std::vector<Opening> originals(count);
+    std::vector<std::size_t> order;
+    order.reserve(count);
+    for (const auto& child : children) {
+        const auto it = held.find(child.owner);
+        if (it == held.end()) return false;
+        const auto& lot = it->second;
+        if (lot.index >= count || entry_lots[lot.index] != child.owner
+            || lots[lot.index].entry_incarnation != lot.opening
+            || lot.steps != child.steps || child.taken.front().steps != child.steps
+            || lots[lot.index].qty != step_units(lot.steps, market.step)
+            || originals[lot.index].left)
+            return false;
+        originals[lot.index].left = lot.steps;
+        originals[lot.index].turn = order.size();
+        order.push_back(lot.index);
+    }
+
+    const bool reordered = !std::is_sorted(order.begin(), order.end());
+    const bool recut = reordered && !settings.close_by_id;
+    struct Slice { std::size_t lot, child; Steps steps; };
+    std::vector<Slice> slices;
+    slices.reserve(child_rows);
+
+    // Check the account's cuts in whole steps. Convert to units only
+    // for display so rounding cannot move a boundary between lots.
+    std::size_t oldest = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto child = order[i];
+        Steps wanted = children[i].steps;
+        while (wanted > 0) {
+            const auto lot = recut ? oldest : child;
+            if (lot == count || slices.size() == child_rows) return false;
+            const auto& cut = rows[slices.size()];
+            auto& original = originals[lot];
+            const Steps taken = std::min(original.left, wanted);
+            if (cut.lot != entry_lots[lot] || taken <= 0 || taken != std::abs(cut.steps))
+                return false;
+            slices.push_back({lot, child, taken});
+            original.excursion.favorable += cut.run_up;
+            original.excursion.adverse += std::abs(cut.drawdown);
+            if (i < original.turn) original.needed_early = true;
+            wanted -= taken;
+            original.left -= taken;
+            if (recut && !original.left) ++oldest;
+        }
+    }
+    if (slices.size() != child_rows || (recut && oldest != count)) return false;
+
+    // FIFO may show an opening before its own child trades. Quote just
+    // those rows from the original lots, without another settlement or
+    // excursion sample. The leg supplies the exit text at its fill.
+    std::vector<Trade> whole(recut ? count : 0);
+    const execution::PhysicalExecutionContext context{bar.time_ms, bar.index, std::nullopt, rate};
+    for (std::size_t i = 0; i < count; ++i) {
+        auto& original = originals[i];
+        if (!original.needed_early) continue;
+        const auto& lot = lots[i];
+        const auto& child = children[original.turn];
+        original.exit_fee = host.calc_commission_at(std::abs(child.price), lot.qty, rate);
+        whole[i] = host.build_close_trade_with_costs(lot, lot.qty, child.price,
+            child.side == order_machine::Side::Sell, host.open_entry_commission(lot),
+            original.exit_fee, context, &original.excursion, false);
+    }
+
+    const auto first = host.closed_trade_count();
+    auto* replay = host.report_replay_state();
+    std::uint64_t settlement = 0;
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& child = children[i];
+        const auto lot = order[i];
+        const auto start = host.closed_trade_count();
+        const auto sums = host.closed_profit_sums();
+        const auto bound = host.net_profit_roundoff_bound_;
+        const auto wins = host.win_trades_count_, losses = host.loss_trades_count_;
+        const auto even = host.eventrades_count_;
+        auto event = settle(child, true);
+        if (host.closed_trade_count() != start + 1)
+            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                          "Global exit expected one row per opening");
+        if (replay && i == 0) settlement = replay->trade(first).settlement;
+        const auto& excursion = originals[lot].excursion;
+        originals[lot].exit_fee = event.current_ticket;
+        if (!recut) {
+            host.trades_.modify(start, [&](Trade& row) {
+                row.max_runup = excursion.favorable;
+                row.max_drawdown = excursion.adverse;
+            });
+        } else {
+            auto& transaction = whole[lot];
+            transaction = host.trades_[start];
+            transaction.max_runup = excursion.favorable;
+            transaction.max_drawdown = excursion.adverse;
+            const double ticket = tv_money_round(event.current_ticket);
+            double fee_left = ticket;
+
+            // Replace this one close before its account observation. Fold
+            // its slices forward from the exact sums before the close.
+            host.set_closed_profit_sums(sums);
+            host.net_profit_roundoff_bound_ = bound;
+            host.win_trades_count_ = wins;
+            host.loss_trades_count_ = losses;
+            host.eventrades_count_ = even;
+            host.trades_.resize(start);
+            --closed;
+            while (next < slices.size() && slices[next].child == lot) {
+                const auto& slice = slices[next++];
+                const auto& original = whole[slice.lot];
+                Trade row = original;
+                row.exit_id = transaction.exit_id;
+                row.exit_comment = transaction.exit_comment;
+                row.exit_from_bracket = true;
+                row.qty = step_units(slice.steps, market.step);
+                const double share = row.qty / original.qty;
+                row.commission = 0;
+                if (host.commission_value_ != 0) {
+                    const auto entry = std::max(0.0, original.commission - originals[slice.lot].exit_fee);
+                    const double exit = host.commission_type_ == CommissionType::CASH_PER_ORDER
+                        ? take_flat_fee(ticket, fee_left, slice.steps, child.steps,
+                                        next == slices.size() || slices[next].child != lot)
+                        : ticket * row.qty / transaction.qty;
+                    row.commission = tv_money_round(tv_money_round(entry * share) + tv_money_round(exit));
+                }
+                row.pnl = tv_money_round((original.pnl + original.commission) * share) - row.commission;
+                const double cost = row.entry_price * row.qty * settings.point_value * rate;
+                row.pnl_pct = cost > 0 ? row.pnl / cost * 100 : 0;
+                row.max_runup *= share;
+                row.max_drawdown *= share;
+                if (!internal::closed_row_all_finite(row) || !(row.qty > 0))
+                    throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                                  "Invalid global exit slice");
+                host.validate_close_trade_counters(&row, 1);
+                host.add_closed_profit(row.pnl);
+                if (row.pnl > 0) ++host.win_trades_count_;
+                else if (row.pnl < 0) ++host.loss_trades_count_;
+                else ++host.eventrades_count_;
+                host.trades_.push_back(std::move(row));
+                ++closed;
+            }
+            if (replay) replay->resize_trades(first + next);
+        }
+
+        // Each child keeps its own execution and account observation.
+        // A child can cut several rows. Only the last fill names the
+        // whole group, with its original range even if the list grew.
+        event.first_trade_index = start;
+        event.closed_trade_count = 1;
+        if (i + 1 == count) {
+            event.first_trade_index = first;
+            event.closed_trade_count = count;
+            // The callback stamps the original range. The extra slices
+            // share the same point as the first child already reported.
+            if (event.definition && child_rows > count)
+                host.adapter_.permute_exit_phase_rows(first + count, child_rows - count,
+                    [first](std::size_t) { return first; });
+            if (replay && reordered) {
+                // The previous child advanced the journal. No driver point
+                // separates these fills. The broker count is a different clock.
+                const auto& consumer = NativeExecutionConsumer::bound(host);
+                const auto parent = event.definition ? consumer.request_core().last_ordinal() + 1
+                                                     : host.broker_fill_event_seq_;
+                for (std::size_t j = 0; j < slices.size(); ++j) {
+                    const auto& slice = slices[j];
+                    const auto units = recut ? whole[slice.child].qty : step_units(slice.steps, market.step);
+                    auto marker = original_trade(
+                        recut ? whole[slice.lot] : host.trades_.numeric_at(first + j),
+                        settlement + slice.lot, parent, j, slices.size(), slice.child, units);
+                    marker.fifo = recut;
+                    marker.fees = recut && host.commission_value_ != 0;
+                    if (marker.fees) {
+                        marker.whole_exit_fee = originals[slice.lot].exit_fee;
+                        marker.transaction_fee = tv_money_round(originals[slice.child].exit_fee);
+                    }
+                    replay->replace(first + j, marker);
+                }
+            }
+        }
+        publish(std::move(event));
+        risk.filled(child);
+    }
+    for (std::size_t i = 0; i < child_rows; ++i) rows.pop_front();
+    return true;
 }
 
 } // namespace pineforge::source
