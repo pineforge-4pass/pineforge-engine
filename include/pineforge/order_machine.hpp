@@ -199,7 +199,7 @@ struct Market {
     double step = 0; // quantity step
     double tick = 0; // caller supplies minmove / pricescale
     double slippage = 0; // price against the order, for market orders and stops
-    double through = 0;  // distance a move must go past a limit
+    double through = 0;  // distance past a limit required at the open and on a move
     // A level this far past a tick still lies on it. TradingView's is
     // 0.01 / pricescale^2. This one covers no more than a last bit.
     double slack = 1e-9;
@@ -324,10 +324,9 @@ private:
     bool trails(Round& round);
     void open(const Fill& fill, Round& round);
     Fill fill(const Turn& due, Round& round);
-    void collect(const Lot& lot, const Exit& exit, Round& round, bool limits);
-    std::vector<Fill> trade(From from, std::optional<double> through, bool on_the_way,
-                            std::optional<Order> call = {});
-    std::vector<Fill> rounds(Round& round);
+    void collect(const Lot& lot, const Exit& exit, Round& round, bool limits, double through = 0);
+    std::vector<Fill> trade(Round round, double through, std::optional<Order> call = {});
+    std::vector<Fill> rounds(Round& round, double through = 0);
 };
 
 } // namespace pineforge::order_machine

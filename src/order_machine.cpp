@@ -215,7 +215,7 @@ struct Machine::Turn {
 struct Machine::Round {
     double price;
     From from = From::NextPoint;
-    std::optional<double> through = {};
+    std::optional<double> limit_shift = {}; // only a crossing backs out the distance
     Ticket after = 0;
     bool on_the_way = false;
     std::vector<Turn> turn = {}, later = {};
@@ -681,7 +681,7 @@ void Machine::open(const Fill& fill, Round& round) {
 Fill Machine::fill(const Turn& due, Round& round) {
     const auto& order = due.order;
     const auto kind = order.working_price().kind;
-    const double shift = kind == Price::Limit ? round.through.value_or(0) : market_.slippage;
+    const double shift = kind == Price::Limit ? round.limit_shift.value_or(0) : market_.slippage;
     const double price = mark(round.price + sign(order.side) * shift);
     Fill result{order.call, order.side, order.steps, price, {}, 0, 0, due.owner, due.leg, order.margin};
     bool stands = false;
@@ -698,7 +698,7 @@ Fill Machine::fill(const Turn& due, Round& round) {
     }
     // The order is gone. A refusal leaves its play in the book and
     // spends nothing, even when part of the order could have closed a lot.
-    if ((!round.through || kind == Price::Stop) && order.call.highest && price > *order.call.highest) {
+    if ((!round.limit_shift || kind == Price::Stop) && order.call.highest && price > *order.call.highest) {
         result.steps = 0;
         result.refused = true;
         return result;
@@ -771,17 +771,18 @@ std::optional<double> Machine::next(double from, double to) const {
 std::vector<Fill> Machine::jump(double price) {
     check_finite("price", price);
     state_.here = price;
-    return trade(From::NextPoint, std::nullopt, false, take_call());
+    // A jump must reach the same distance as a move, but trades at the opening price.
+    return trade({mark(price)}, market_.through, take_call());
 }
 
 std::vector<Fill> Machine::point(double price, bool on_the_way) {
     check_finite("price", price);
     state_.here = price;
-    return trade(From::NextPoint, market_.through, on_the_way);
+    return trade({mark(price), From::NextPoint, market_.through, 0, on_the_way}, market_.through);
 }
 
 std::vector<Fill> Machine::this_point() {
-    return trade(From::ThisPoint, std::nullopt, false);
+    return trade({mark(state_.here), From::ThisPoint}, 0);
 }
 
 std::vector<Fill> Machine::margin_call(double price) {
@@ -831,27 +832,25 @@ bool Machine::trails(Round& round) {
     return moved;
 }
 
-std::vector<Fill> Machine::trade(From from, std::optional<double> through, bool on_the_way,
-                                 std::optional<Order> call) {
-    Round round{mark(state_.here), from, through, 0, on_the_way};
+std::vector<Fill> Machine::trade(Round round, double through, std::optional<Order> call) {
     if (call) round.later.push_back({std::move(*call), 0, 0});
-    if (from == From::ThisPoint) trails(round);
-    auto fills = rounds(round);
-    if (from == From::ThisPoint && std::none_of(fills.begin(), fills.end(),
+    if (round.from == From::ThisPoint) trails(round);
+    auto fills = rounds(round, through);
+    if (round.from == From::ThisPoint && std::none_of(fills.begin(), fills.end(),
         [](const Fill& fill) { return !fill.refused; })) return fills;
     if (trails(round))
-        for (auto& fill : rounds(round)) fills.push_back(std::move(fill));
+        for (auto& fill : rounds(round, through)) fills.push_back(std::move(fill));
     return fills;
 }
 
-void Machine::collect(const Lot& lot, const Exit& x, Round& round, bool limits) {
+void Machine::collect(const Lot& lot, const Exit& x, Round& round, bool limits, double through) {
     if (x.asleep || !round.eligible(x.call) || round.collected.count(x.number)) return;
     const auto side = exit_side(lot);
     for (const auto& p : x.work) {
         if (!p.steps || !p.level || p.place <= round.after || (p.kind == Price::Limit) != limits)
             continue;
         const Price price{p.kind, *p.level};
-        if (!trigger(price, side, round.through.value_or(0)).reached(side, round.price)) continue;
+        if (!trigger(price, side, through).reached(side, round.price)) continue;
         Order order{x.call, side, p.steps, price, {}, p.place, false};
         order.call.text = x.legs[p.leg].text;
         round.later.push_back({std::move(order), lot.number, x.number, p.leg});
@@ -859,10 +858,9 @@ void Machine::collect(const Lot& lot, const Exit& x, Round& round, bool limits) 
     }
 }
 
-std::vector<Fill> Machine::rounds(Round& round) {
-    // A jump has no through distance. A move can have a distance of zero.
+std::vector<Fill> Machine::rounds(Round& round, double through) {
     const auto reached_at_point = [&](Price price, Side side) {
-        return trigger(price, side, round.through.value_or(0)).reached(side, round.price);
+        return trigger(price, side, through).reached(side, round.price);
     };
     const auto ready = [&](const Order& order) {
         return !order.margin && order.place > round.after && round.eligible(order.call);
@@ -875,7 +873,7 @@ std::vector<Fill> Machine::rounds(Round& round) {
     };
     const auto collect_exits = [&](bool limits) {
         for (const auto& lot : lots())
-            for (const auto& x : lot.exits) collect(lot, x, round, limits);
+            for (const auto& x : lot.exits) collect(lot, x, round, limits, through);
     };
     const auto arm = [&] {
         for (auto& o : state_.orders) {

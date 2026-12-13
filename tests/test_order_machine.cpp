@@ -749,7 +749,7 @@ void entry_against_a_stop(Side side) {
     }
 }
 
-// Derived, not measured: only a move has to go through a limit.
+// Derived, not measured: a move and a jump need the same distance.
 void through_limit(Side side) {
     const double direction = side == Side::Buy ? 1 : -1;
     Machine m({1, 1, 0, 2}, lot_rank);
@@ -759,8 +759,10 @@ void through_limit(Side side) {
     auto past = m;
     expect_fills(m.point(100 - direction), {});
     expect_fills(m.point(100 - direction * 2), {{"L", side, 1, 100}});
-    expect_fills(at.jump(100), {{"L", side, 1, 100}});
-    expect_fills(past.jump(100 - direction), {{"L", side, 1, 100 - direction}});
+    // Derived from the recorded rule (open at the limit needs the required distance), not measured.
+    expect_fills(at.jump(100), {});
+    // Derived from the recorded rule (open at the limit needs the required distance), not measured.
+    expect_fills(past.jump(100 - direction), {});
 
     Machine capped({1, 1, 0, 2}, lot_rank);
     capped.jump(100);

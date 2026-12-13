@@ -1041,7 +1041,8 @@ void only_touched(Side side) {
     b.close(1);
     b.expect(__LINE__, {closing(1, 0, 0)});
     b.open(-3);
-    b.expect(__LINE__, {closing(1, 0, 0), {"resting", -3, 1}, calc(-3, 1, 1)});
+    // Derived from the recorded rule (open at the limit needs the required distance), not measured.
+    b.expect(__LINE__, {closing(1, 0, 0)});
 }
 
 // Derived, not measured. The last extreme and the closing print are
