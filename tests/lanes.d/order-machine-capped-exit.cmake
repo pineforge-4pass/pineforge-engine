@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_order_machine_capped_exit)
+pineforge_add_unit_test(test_order_machine_capped_exit)
