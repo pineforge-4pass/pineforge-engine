@@ -2573,7 +2573,8 @@ void reduced_ceiling(Side side) {
     expect(std::abs(m.held()) == 6 && m.orders().empty(), "refusal left a trade or an order");
 }
 
-// Derived, not measured: a refusal ends the order without a group fill.
+// The rule is recorded on TradingView: a refused order is gone, and its
+// cancel group with it.
 void refused_member(Side side) {
     auto m = empty_machine();
     m.start();
@@ -2583,9 +2584,8 @@ void refused_member(Side side) {
     m.order(a, side, 3, {Price::Stop, 100});
     m.order(member("B", cancel), side, 5, {Price::Stop, later});
     expect_fills(m.jump(100), {{"A", side, 0, 100, true}});
-    expect(m.orders().size() == 1 && m.orders()[0].call.key == "B",
-           "refusal left the wrong member working");
-    expect_fills(m.point(later), {{"B", side, 5, later}});
+    expect(m.orders().empty(), "refusal left a member of its cancel group working");
+    expect(m.point(later).empty(), "a member of the refused group filled");
 }
 
 // Recorded on TradingView in December 2026 with other numbers:
