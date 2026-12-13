@@ -72,21 +72,21 @@ void expect_sales(Machine& m, Sale first, Sale second, Steps left) {
     require(m.held() == left, "wrong units left");
 }
 
-// readoff-nub-1213.md:9 (nub1) — only A is called again.
+// In a TradingView reading, only A is called again.
 void look() {
     auto m = with_group_fill();
     reserve_a(m, 23);
     expect_sales(m, {"rest", 26}, {"M", 3}, 21);
 }
 
-// readoff-nub-1213.md:10 (nub2) — rest is called for its recorded size.
+// In a TradingView reading, rest is called for its recorded size.
 void direct_call() {
     auto m = with_group_fill();
     m.exit(rest, {"lot"}, QuantityIntent::units(14), {{Price::Limit, level}});
     expect_sales(m, {"rest", 26}, {"M", 3}, 21);
 }
 
-// readoff-nub-1213.md:11 (nub3) — both lots open before the exits.
+// In a TradingView reading, both lots open before the exits.
 void no_group_fill() {
     auto m = pending_lot();
     m.order({"add", "add"}, Side::Buy, 13);
@@ -98,7 +98,7 @@ void no_group_fill() {
     expect_sales(m, {"M", 3}, {"rest", 14}, 33);
 }
 
-// readoff-nub-1213.md:12 (nub4) — nothing is called after M.
+// In a TradingView reading, nothing is called after M.
 void hold() {
     auto m = with_group_fill();
     expect_sales(m, {"rest", 26}, {"M", 3}, 21);

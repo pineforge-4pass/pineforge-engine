@@ -771,13 +771,13 @@ Result resting_entry_keeps_relative_exit_across_turns() {
         }
         const auto& stop = p->stop;
         const auto& exit = p->exit;
-        // Rule 4 (RULES.md:68): sell the held unit plus one of its own at the submitted stop.
+        // Rule 4: sell the held unit plus one of its own at the submitted stop.
         if (stop.is_long || stop.qty != 2 || stop.stop_price != level - 4 || !std::isnan(stop.limit_price)) {
             std::fprintf(stderr, "bar %d resting: %s %g stop %g limit %g, expected sell 2 stop 60 only\n",
                          bar, stop.is_long ? "buy" : "sell", stop.qty, stop.stop_price, stop.limit_price);
             return Result::difference;
         }
-        // Rules 9, 12a and 16 (RULES.md:88,111,150): no lot yet to size or price the two-tick profit.
+        // Rules 9, 12a and 16: no lot yet to size or price the two-tick profit.
         if (std::string_view(exit.from_entry) != "resting" || exit.profit_ticks != 2 ||
             !std::isnan(exit.qty) || !std::isnan(exit.limit_price)) {
             std::fprintf(stderr, "bar %d profit: parent %s ticks %g qty %g limit %g, "
@@ -821,7 +821,7 @@ Result entry_cap_uses_the_projected_side() {
             return Result::not_compared;
         }
         if (result != Result::match) return result;
-        // Rules 4, 6 and 18 (RULES.md:68,77,158-161): the first sell projects one
+        // Rules 4, 6 and 18: the first sell projects one
         // short lot of 8. Only cap 2 admits the second sell in this calculation.
         if (first != 1 || second != cap - 1) {
             std::fprintf(stderr, "cap %d: working sells at the call %d/%d, expected 1/%d\n",

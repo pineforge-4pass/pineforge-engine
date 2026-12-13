@@ -282,7 +282,7 @@ int main() try {
                     check("per-leg", leg, "", "TP", "SL", std::nullopt, text);
                     // The filled leg's comment takes precedence over the common one; measured on TradingView with owned scripts (2026-12-04).
                     check("precedence", leg, "X", "TP", "SL", std::nullopt, text);
-                    // recorded (readoff-ilp5b-1213.md): empty specifics fall through.
+                    // In a TradingView reading, empty leg comments fall through to the common comment.
                     // expectation corrected: "" -> "X", because the general comment wins.
                     check("precedence-empty", leg, "X", leg == Leg::Limit ? "" : "TP",
                           leg == Leg::Stop ? "" : "SL", std::nullopt, "X");

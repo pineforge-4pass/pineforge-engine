@@ -155,10 +155,10 @@ bool derived() {
                  "dd PP TT XX LL HH DD JJ NN FF BB", {"TT"});
 }
 
-// Rule 9, readoff-ncz-1213.md:48–52. Setup derived, not measured:
+// Rule 9. Setup derived, not measured:
 // use the recorded remainder as one step and open E6 one tick above
 // trade()'s 71. Fill out 25 ids with one-step lots behind both
-// leaders (RULES-v5.md:91). E11 is at 4 then 36; E25 stays at 9.
+// leaders (rule 9). E11 is at 4 then 36; E25 stays at 9.
 constexpr double step = 0.0001;
 
 void peers(Machine& m) {
@@ -255,7 +255,7 @@ int main() {
     const bool readings = recorded();
     const bool examples = derived();
     // :50 records 0.10 and 0.06. Step counts and widths are derived, not
-    // measured, from the 0.0001 step and the next lookup in RULES-v5.md:93.
+    // measured, from the 0.0001 step and the next lookup in rule 9.
     const bool whole = exit_cut(2 * step, 0, 64, "E25", 1000);
     const bool partial = exit_cut(step, 1, 32, "E11", 600);
     const bool shared = plain_cut();

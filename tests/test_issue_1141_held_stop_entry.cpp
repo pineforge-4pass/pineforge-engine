@@ -938,8 +938,8 @@ int main() {
          true, true, false, false, 1, 100000.0, 2.0, 0.1, 25.0, 100.0,
          2316.00, 0.0, 2318.03, 2320.07, 2321.81, 2321.00, -2.0},
 
-        // Recorded on TradingView: readoff-ijx-1213.md:3-16 (Seed for the next open).
-        // Applying RULES.md:21,68,72,77 to M0: with zero margins, market entry A
+        // A TradingView reading supplies the seed for the next open.
+        // Under rules 4, 5a and 6, with the book in item 3 and zero margins, market entry A
         // takes the only entry slot. Closing A on the next bar leaves the position
         // flat. S never opens, even when the following bar reaches its stop.
         {"m0", "margin0-coplaced-close-then-stop", Shape::Margin0CoplacedCloseThenStop,

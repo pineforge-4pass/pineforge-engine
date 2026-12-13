@@ -344,7 +344,7 @@ int main() {
         failed += !after_fill(side, bar(2, 8, 0, 0));
 
         for (const auto fee : {NativeFeeKind::Percent, NativeFeeKind::CashPerExecution}) {
-            // All expectations below are derived from the recorded rule (readoff-runup-1213.md c271541c), not measured.
+            // All expectations below are derived from a TradingView reading, not measured.
             // Three units cost one each under either fee: 3.125% of 32 or 3 / 3.
             failed += !fees("away", side, fee, FeePath::Away, {{3, p(6), 9, 0}});
             failed += !fees("exit without a mark", side, fee, FeePath::RepeatExit, {{3, level, 0, 0}});

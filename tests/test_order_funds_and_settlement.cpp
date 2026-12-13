@@ -174,7 +174,7 @@ bool stop_limit_replacement() {
                      survivor.stop_price, survivor.limit_price);
         return false;
     }
-    // Rules 13 and 20 (RULES.md:124-131,170): bar 2 arms but never reaches 19.
+    // Rules 13 and 20: bar 2 arms but never reaches 19.
     // expectation corrected: no fill, flat -> bar 3 opens 2 at 18 from flat, ending +2.
     return b.expect_fills({{"rest", 3, 18, 0, 2}}) &&
         b.expect("final position", b.positions.back(), 2);

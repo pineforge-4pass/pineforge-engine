@@ -121,7 +121,7 @@ void session_walk(int open) {
     }
     const auto& rows = reader.history_tick_coverage();
     // expectation corrected: 2 * (32 + 36) -> 2 * (29 + 33), because seven or eight
-    // smaller bars have four halts each, plus one chart halt (RULES.md:37-41,189).
+    // smaller bars have four halts each, plus one chart halt (rules 1 and 24).
     if (!count("measured (N1) chart rows", rows.size(), 5)
         || !count("measured (N1) bodies", reader.reads.size(), 2 * (29 + 33))) return;
     const bool compare_fills = count("measured (N1) fills", reader.fills.size(), reader.reads.size());
@@ -130,12 +130,12 @@ void session_walk(int open) {
         const int begin = chart * quarter, end = begin + quarter;
         std::vector<Point> points;
         // expectation corrected: 4 -> 1, because a distinct chart open has one
-        // halt and no second round (RULES.md:37,189).
+        // halt and no second round (rules 1 and 24).
         if (chart % 2) points.push_back({bars[begin].open, true});
         for (int i = begin - chart % 2; i + 1 < end; i += 2)
             pair(points, bars[i], bars[i + 1]);
         // expectation corrected: 4 -> 1, because only the closing calculation
-        // runs at a distinct chart close (RULES.md:41,189).
+        // runs at a distinct chart close (rules 1 and 24).
         if (chart % 2 == 0) points.push_back({bars[end - 1].close, true});
         const auto& row = rows[chart];
         CHECK(row.reason.empty() && row.required_input_clock == "1m");
@@ -157,14 +157,14 @@ void session_walk(int open) {
                 }
             }
             // expectation corrected: 7 -> 4, because the chart open precedes just
-            // the straddler's open and two extremes here (RULES.md:37-39,189).
+            // the straddler's open and two extremes here (rules 1 and 24).
             if (terminal || chart % 2 == 0 || k < 4)
                 CHECK(read.bar.high == high && read.bar.low == low);
             CHECK(read.lots == index);
             if (!compare_fills) continue;
             const auto& fill = reader.fills[index];
             // expectation corrected: chart open -> first smaller open, because the
-            // order waits for that halt (readoff-w8-1213.md:28-29; RULES.md:37,189).
+            // order waits for that halt (rules 1 and 24).
             const double price = terminal ? bars[end].open
                 : p.waits_for_next ? points[k + 1].quote : p.quote;
             if (fill.price != price || fill.id != std::to_string(index + 1)
@@ -189,7 +189,7 @@ void unmeasured_edges() {
         CHECK(rows[0].required_slots == 8 && rows[0].actual_slots == 8);
         CHECK(rows[0].required_points == 32 && rows[0].actual_points == 32);
         // expectation corrected: 32 -> 29, because seven smaller bars precede
-        // one distinct closing halt (RULES.md:38-41,189).
+        // one distinct closing halt (rules 1 and 24).
         CHECK(rows[1].reason.empty() && rows[1].actual_points == 29);
     }
     // Derived: the last bar of an odd-length leg owns its clipped last group.

@@ -98,7 +98,7 @@ void opening_start() {
 }
 
 // Derived from the rule; the old value had no TradingView reading.
-// RULES-v5.md:49,62-63,173 (2b, 3b-c, 21a). The closing call spends the
+// Rules 2b, 3b-c and 21a. The closing call spends the
 // start's halt. Only the two closing looks follow the look on arrival.
 void closing_start() {
     Walk w({false, false, true});
@@ -146,7 +146,7 @@ void shared_call() {
 }
 
 // Derived from the rule; the old value had no TradingView reading.
-// RULES-v5.md:48 (2b). When the first trail fills, the second takes its
+// Rule 2b. When the first trail fills, the second takes its
 // place, where the halt at 12 has already been spent.
 void closing_claim() {
     Walk w({false, false, true});
@@ -258,7 +258,7 @@ void called_past_start() {
 }
 
 // Derived from the rule; the old value had no TradingView reading.
-// RULES-v5.md:46-50,113-117 (2a-c, 12b-c). No start halted the move at
+// Rules 2a-c and 12b-c. No start halted the move at
 // the low, so the new trail sees the low after its booking.
 void booked_first() {
     Walk w;
@@ -274,7 +274,7 @@ void booked_first() {
 }
 
 // Derived from the rule; the old value had no TradingView reading.
-// RULES-v5.md:50,62-63,113-117 (2c, 3b-c, 12b-c). The new trail sees the
+// Rules 2c, 3b-c and 12b-c. The new trail sees the
 // close before the calculation. The later looks see the same price.
 void closing_booking() {
     Walk w({false, false, true});

@@ -1047,7 +1047,7 @@ void smaller_close(Side side) {
         } else {
             b.run.jump_to_close(b.price(5));
             // expectation corrected: close at 5 -> calculate at 3 then close at 5, because the return fill earns a calculation before the jump.
-            // Derived from RULES-5-ADD4-1213.md:18; the old value had no TradingView reading.
+            // Derived from rules 1 and 2; the old value had no TradingView reading.
             b.expect(__LINE__, {{"lot", 4, 1}, calc(3, 1, 1), closing(5, 1, 1)});
         }
     }

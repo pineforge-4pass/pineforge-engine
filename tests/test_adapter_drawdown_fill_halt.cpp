@@ -621,7 +621,7 @@ void closing_fill_peak_counts_open_profit() {
 }
 
 void refused_entry_withdraws_only_its_waiting_order() {
-    // Rule recorded on TradingView 2026-12-13 (readoff-halts-1213.md, inp22, inp23, inp25, inp26); this tape is synthetic.
+    // A TradingView reading shows how rule 22 handles a refused entry; this tape is synthetic.
     struct RepeatAfterHalt final : Probe {
         RepeatAfterHalt() { process_orders_on_close_ = false; }
         void on_source_bar(const Bar&) override {
@@ -695,7 +695,7 @@ ExpectedRow fill_row(const char* id, bool side, double qty, int entry_bar, doubl
 }
 
 void drawdown_after_opening_round() {
-    // Rule recorded on TradingView 2026-12-13 (readoff-halts-1213-add1.md, inp47 to inp50); this tape is synthetic.
+    // A TradingView reading shows rule 22 after the opening round; this tape is synthetic.
     struct AtOpen final : DrawdownPair {
         explicit AtOpen(bool side) : DrawdownPair(side, false) {}
         void on_source_bar(const Bar&) override {
@@ -721,7 +721,7 @@ void drawdown_after_opening_round() {
 }
 
 void drawdown_after_order_on_close() {
-    // Rule recorded on TradingView 2026-12-13 (readoff-halts-1213-add1.md, inp51, inp52); this tape is synthetic.
+    // A TradingView reading shows rule 22 after a fill at the close; this tape is synthetic.
     struct AtClose final : DrawdownPair {
         explicit AtClose(bool side) : DrawdownPair(side, true) {}
         void on_source_bar(const Bar&) override {
@@ -746,7 +746,7 @@ void drawdown_after_order_on_close() {
 }
 
 void drawdown_after_stop_on_the_way() {
-    // Rule recorded on TradingView 2026-12-13 (readoff-halts-1213-add1.md, inp55 to inp58); this tape is synthetic.
+    // A TradingView reading shows rule 22 after a stop fills between halts; this tape is synthetic.
     struct OnTheWay final : DrawdownPair {
         const double stop;
         explicit OnTheWay(double price) : DrawdownPair(price < 100.0, false), stop(price) {}

@@ -696,7 +696,7 @@ void test_pine_max_cons_loss_days_counts_at_day_end() {
 
 bool compare_risk_trade_count(const RiskHost& s, int expected);
 
-// Rule recorded on TradingView 2026-12-13 (readoff-halts-1213.md, inp30 and inp32); this tape is synthetic.
+// A TradingView reading shows that rule 22 counts open profit; this tape is synthetic.
 void test_pine_max_cons_loss_days_includes_open_profit() {
     class Strategy final : public RiskHost {
     public:
@@ -2323,7 +2323,7 @@ public:
 
 constexpr const char* kStreakClose = "Close Position (Max consecutive loss days)";
 
-// Rule recorded on TradingView 2026-12-13 (readoff-halts-1213-add1.md, inp43); this tape is synthetic.
+// A TradingView reading shows that rule 22 keeps the closing size after a trim; this tape is synthetic.
 void test_losing_day_close_turns_position() {
     for (bool is_long : {true, false}) {
         StreakCloseHost s(is_long);
@@ -2340,7 +2340,7 @@ void test_losing_day_close_turns_position() {
     }
 }
 
-// Rule recorded on TradingView 2026-12-13 (readoff-halts-1213-add1.md, inp43 and inp44); this tape is synthetic.
+// A TradingView reading places the rule 22 close in the opening round; this tape is synthetic.
 void test_losing_day_close_in_opening_round() {
     for (bool is_long : {true, false}) for (bool trim : {true, false}) {
         StreakCloseHost s(is_long);
@@ -2372,7 +2372,7 @@ void test_losing_day_close_in_opening_round() {
     }
 }
 
-// Rule recorded on TradingView 2026-12-13 (readoff-halts-1213-add1.md, inp45 and inp46); this tape is synthetic.
+// A TradingView reading shows that rule 22 counts fills at the last close; this tape is synthetic.
 void test_losing_day_close_includes_last_close_fills() {
     for (bool is_long : {true, false}) {
         StreakCloseHost s(is_long, true);

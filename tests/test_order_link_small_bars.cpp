@@ -123,10 +123,10 @@ void refill_at_small_bars() {
     // Recorded: imr1, ily1, iks, ilu1. The separate chart open has no second round.
     Strategy{}.refill(day,
         // expectation corrected: 9 fills -> 10 fills, because the last buy trades on the jump to 52.
-        // Derived from RULES-5-ADD4-1213.md:18; the old value had no TradingView reading.
+        // Derived from rules 1 and 2; the old value had no TradingView reading.
         {37, 40, 40, 43, 34, 48, 48, 46, 55, 52},
         // expectation corrected: 8 calculations -> 9 calculations, because the fill at 55 earns one at 50.
-        // Derived from RULES-5-ADD4-1213.md:18; the old value had no TradingView reading.
+        // Derived from rules 1 and 2; the old value had no TradingView reading.
         {37, 40, 43, 34, 38, 48, 46, 55, 50});
 }
 

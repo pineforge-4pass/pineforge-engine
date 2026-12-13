@@ -86,12 +86,12 @@ bool check(const char* name, bool after_fills, double chart_close,
 } // namespace
 
 int main() {
-    // Derived from RULES-5-ADD4-1213.md point 2; not measured.
+    // Derived from rules 1 and 2 for the last smaller close; not measured.
     const bool due = check("distinct closes", true, 57,
                            {{Phase::Close, 53, 1, 55}, {Phase::None, 57, 2, 57}});
-    // Derived from RULES-5-ADD4-1213.md point 2; not measured.
+    // Derived from rules 1 and 2 for the last smaller close; not measured.
     const bool quiet = check("no calculation due", false, 57, {{Phase::None, 57, 1, 55}});
-    // Derived from RULES-5-ADD4-1213.md point 2; not measured.
+    // Derived from rules 1 and 2 for the last smaller close; not measured.
     const bool shared = check("equal closes", true, 53, {{Phase::None, 53, 1, 55}});
     return due && quiet && shared ? 0 : 1;
 }
