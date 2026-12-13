@@ -53,6 +53,15 @@ void Run::move(double price) {
 
 void Run::close(double price) {
     advance(price);
+    closing_print(price);
+}
+
+void Run::jump_to_close(double price) {
+    deliver(machine_.jump(price));
+    closing_print(price);
+}
+
+void Run::closing_print(double price) {
     point(price, true);
     deliver(machine_.margin_call(price));
     machine_.look(price);

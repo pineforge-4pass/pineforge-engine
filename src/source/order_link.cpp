@@ -100,6 +100,8 @@ OrderLink::Run::Run(PineStrategyHost& owner)
       risk(terms.capital) {
     if (!host.syminfo_.tick_table.empty()) missing("a tick that depends on the price");
     if (host.config_.calc_on_every_history_tick) missing("calculation on every history tick");
+    if (host.scheduler_.bar_magnifier_enabled() && host.config_.calc_on_order_fills)
+        missing("bar magnifier with calculation after fills");
 
     // Risk takes its note before it tells us which limit sent the close.
     limit_ref = note(Note::Limit, {}, {});
@@ -114,7 +116,7 @@ void OrderLink::bar(const ChartBar& bar, const std::function<void(bool)>& calcul
     auto& run = *run_;
     const bool new_day = run.first_bar || run.bar.day != bar.day;
     run.first_bar = false;
-    run.bar = bar;
+    run.bar = {bar.time_ms, bar.index, bar.day, bar.pieces.size()};
     run.script = &calculate;
     run.rate = host_.account_currency_fx_at(bar.time_ms);
     run.account.rate(run.rate);
@@ -125,15 +127,36 @@ void OrderLink::bar(const ChartBar& bar, const std::function<void(bool)>& calcul
         run.risk.day(run.account.equity(bar.open), booked);
     }
 
-    // A new bar starts a new point even at the previous close's price.
-    run.fresh.clear();
-    run.at_point = true;
-    run.walk.open(bar.open);
-    const bool low_first = bar.open - bar.low <= bar.high - bar.open;
-    run.walk.move(low_first ? bar.low : bar.high);
-    run.walk.move(low_first ? bar.high : bar.low);
-    run.to_close = true;
-    run.walk.close(bar.close);
+    // A jump starts a new point even at the price of the one before it.
+    const auto new_point = [&run] {
+        run.fresh.clear();
+        run.at_point = true;
+    };
+    // Compare the prints before rounding. A separate chart open takes
+    // waiting orders, then the first piece opens with what that look sent.
+    if (bar.open != bar.pieces.front().open) {
+        new_point();
+        run.walk.open(bar.open);
+    }
+    const auto& last = bar.pieces.back();
+    for (const auto& piece : bar.pieces) {
+        new_point();
+        run.walk.open(piece.open);
+        const bool low_first = piece.open - piece.low <= piece.high - piece.open;
+        run.walk.move(low_first ? piece.low : piece.high);
+        run.walk.move(low_first ? piece.high : piece.low);
+        if (&piece != &last) run.walk.move(piece.close);
+    }
+    // A shared close gets one visit. A separate chart print is a jump.
+    if (last.close == bar.close) {
+        run.to_close = true;
+        run.walk.close(bar.close);
+    } else {
+        run.walk.move(last.close);
+        new_point();
+        run.to_close = true;
+        run.walk.jump_to_close(bar.close);
+    }
     run.script = nullptr;
 
     const double actual = host_.signed_position_size();
@@ -186,6 +209,7 @@ bool OrderLink::Run::passed(double price) {
 
 void OrderLink::Run::filled(const order_machine::Fill& fill) {
     if (fill.refused) return;
+    if (fill.margin && bar.piece_count > 1) missing("bar magnifier: margin call inside the bar");
     const auto before = closed;
     settle(fill);
     if (fill.opened) {

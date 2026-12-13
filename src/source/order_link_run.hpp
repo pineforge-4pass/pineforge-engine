@@ -73,8 +73,13 @@ struct OrderLink::Run final : order_machine::Host {
     // they first come up. Without a place every entry id is one of its own.
     std::map<std::pair<std::uint64_t, std::string>, std::size_t> close_numbers;
 
-    // The bar being played and the point where the script stands.
-    ChartBar bar{};
+    // Fills need the chart's stamp and the number of pieces it contains.
+    struct {
+        std::int64_t time_ms;
+        int index;
+        std::int64_t day;
+        std::size_t piece_count;
+    } bar{};
     const std::function<void(bool closing)>* script = nullptr;
     double here = 0;      // the point's price as the chart gives it
     bool closing = false; // the calculation at the bar's close
@@ -83,8 +88,8 @@ struct OrderLink::Run final : order_machine::Host {
     bool first_bar = true;
     std::size_t limit_ref = 0; // the note of a close a risk limit sends
 
-    // A round trades at the very price of the next visit only at the bar's
-    // open and behind its close. These lots opened in such a round; the
+    // A round trades at the very price of the next visit on a jump
+    // and behind the close. These lots opened in such a round; the
     // day's loss doesn't count their fee before the point after.
     bool at_point = false;
     std::vector<order_machine::Ticket> fresh;

@@ -864,9 +864,23 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
     const int first_input = context.coordinate.input_interval_index;
     if (first_input >= 0 && static_cast<std::size_t>(first_input) < retained_.bars.size())
         clock.timestamp = retained_.bars[static_cast<std::size_t>(first_input)].timestamp;
-    const OrderLink::ChartBar chart_bar{
+    OrderLink::ChartBar chart_bar{
         bar.open, bar.high, bar.low, bar.close, bar.timestamp, context.coordinate.interval_index,
         compat::pine::IntradayCap::risk_day(clock).key};
+
+    // At the terminal callback the lower bars of this chart bar are
+    // contiguous and the context names the last one. The lower path
+    // can include the chart's own prints, which the link already has.
+    if (const Bar* last = lower_path_bar_at(host, context)) {
+        const Bar* first = last - context.sub_index;
+        if (first != last && single_print(*first) && first->open == bar.open) ++first;
+        if (first != last && single_print(*last) && last->close == bar.close) --last;
+        auto& pieces = chart_bar.pieces;
+        pieces.clear();
+        pieces.reserve(static_cast<std::size_t>(last - first + 1));
+        for (auto* part = first; part <= last; ++part)
+            pieces.push_back({part->open, part->high, part->low, part->close});
+    }
 
     const bool coof = host.scheduler_coof_enabled();
     bool first = true;

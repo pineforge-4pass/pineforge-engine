@@ -8,13 +8,15 @@ namespace pineforge::order_machine {
 
 // A bar is its opening and the stretches from there to each turning
 // point, the last one to its closing print. With smaller bars inside,
-// each brings its own opening, extremes and close. At every point:
+// each brings its own opening, extremes and close. If the closing print
+// differs from the last smaller close, the price jumps to it. At every point:
 //   1. the look for a margin call;
 //   2. Host::passed();
 //   3. a calculation, if one is due.
 // What waits then trades when the next stretch begins:
 //   - A move begins here: first the margin call, then the orders.
-//   - An opening jumps. They trade there, at its price, in one round.
+//   - A jump trades them at the new price in one round, at an opening
+//     or before the steps of a separate closing print.
 //   - Behind the closing print no stretch begins. At the print itself:
 //     the margin call, another look, the trails, the immediate closes
 //     and, with orders on close, all others and one more look. Then Host::passed()
@@ -53,6 +55,7 @@ public:
     void open(double price);   // a jump to an opening, a smaller bar's too
     void move(double price);   // an extreme, a smaller bar's close or a live price
     void close(double price);  // a move to the bar's closing print
+    void jump_to_close(double price);  // a jump to the bar's closing print
 
     // Save and put back between points, never from inside a Host's
     // function. The machine's State first, then the money side, then
@@ -75,6 +78,7 @@ private:
     void deliver(const std::vector<Fill>& fills);
     void advance(double price);
     void point(double price, bool closing);
+    void closing_print(double price);
 };
 
 } // namespace pineforge::order_machine

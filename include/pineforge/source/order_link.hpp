@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace pineforge {
 struct ClosedLotExcursion; // engine.hpp
@@ -79,12 +80,18 @@ public:
     void most_fills_per_day(int fills);
     void most_losing_days(int days);
 
-    // One bar of the chart, with the chart's own prices.
-    struct ChartBar {
+    struct Piece {
         double open, high, low, close;
+    };
+
+    // The chart supplies the date, number and risk day for every piece.
+    // The path is the chart bar itself unless smaller bars take its place.
+    struct ChartBar {
+        double open{}, high{}, low{}, close{};
         std::int64_t time_ms; // the date every fill of this bar gets
         int index;            // the bar number every fill of this bar gets
         std::int64_t day;     // another value when another day of the risk limits begins
+        std::vector<Piece> pieces{{open, high, low, close}};
     };
     // Plays one bar. calculate(closing) runs the whole script once; closing
     // is true for the calculation at the close, the last one of the bar.
