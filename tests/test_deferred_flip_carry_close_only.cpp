@@ -1,4 +1,7 @@
-// Measured on TradingView (recording date not kept): the old sell stop closed the long without opening a short, and the entry was rearmed.
+// A waiting entry keeps the size set at its call. In the measured case,
+// the sell stop closes the one long unit without opening a short.
+// Derived, not measured: adding units later does not enlarge the stop.
+// It closes only its original size and leaves any excess open.
 
 #include <cmath>
 #include <cstdio>

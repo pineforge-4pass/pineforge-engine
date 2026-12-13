@@ -238,7 +238,7 @@ bool sequence(const char* name, bool is_long, int calls, bool last,
 
 int main() {
     const Row rows[] = {
-        // Measured on TradingView (2026-12-12), our own script: the same entry id called again in one calculation.
+        // Measured on TradingView (2026-12-12), our own script: one call as a control for the repeats below.
         {"H1 once", 5, 0, -5},
         // Measured on TradingView (2026-12-12), our own script: the same entry id called again in one calculation.
         {"H2 twice", 5, 5, -2},

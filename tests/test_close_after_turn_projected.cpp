@@ -208,7 +208,8 @@ int main() {
     // Recorded on TradingView: point 4, same site before and after a turn.
     ok &= check("same site across turn", false, Calls::AcrossTurn, 100,
                 {{"L", 2, 2, 100, "__close__L", "first"}, {"L", 2, 2, 100, "S"}, {"S", -4, 4, 100}});
-    // Recorded on TradingView: new position closed whole at its own open.
+    // Derived, not measured: the entry back to short is refused in full.
+    // Neither close places an order, so the long stays open.
     ok &= check("pending long", true, Calls::BothEntries, 100,
                 {{"S", -1000, 2, 100, "L"}, {"L", 1000, 4, 100}});
     return ok ? 0 : 1;

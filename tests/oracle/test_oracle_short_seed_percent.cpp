@@ -381,10 +381,9 @@ void run_percent_gap_decline_control() {
     CHECK(!probe.has_materialized_close_trade());
 }
 
-// Non-trigger control: a PARTIAL close(held) breaks the exact three-object
-// book under percent sizing exactly as it does for the FIXED cohort — the
-// stale close is removed and the engine keeps its ordinary two-reversal
-// outcome with a full-size short.
+// All three orders fill. The long entry covers S short units and opens L.
+// The half close buys S/2 as a separate long lot. The last entry sells
+// twice the long entry's size, leaving a short of L - S/2.
 class PercentPartialCloseControl final : public pineforge::source::PineStrategyHost {
 public:
     PercentPartialCloseControl() {

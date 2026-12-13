@@ -7,52 +7,15 @@
  */
 
 /*
- * test_same_tick_multi_entry_race.cpp — TradingView same-tick multi-entry
- * fill semantics (audit rule R*, jevondijefferson-big-breakout-strategy).
+ * TradingView reading 2026-12-11: one calculation calls two entries on
+ * the same side. Only one entry is allowed.
  *
- * Shape under test: TWO strategy.entry blocks with DISTINCT ids sharing one
- * gate (3 BOS blocks entering "Long"/"Short" + a Wyckoff block entering
- * "Wyckoff Swing Long"/"Wyckoff Swing Short"), pyramiding=0 (engine
- * pyramiding_=1), percent-of-equity sizing, each entry paired with a
- * strategy.exit(from_entry=<its id>) bracket. When both blocks fire on the
- * SAME bar, both market entries fill at the SAME tick (next bar's open).
+ * The first entry closes the entire opposite lot and opens its full size
+ * under its own id, with its own exits. From flat it just opens. Either
+ * way, the first call reaches the limit, so the second is refused at once.
  *
- * TradingView reading 2026-12-11 (o33, o33b on this harness); the earlier
- * record could not be reproduced. The first entry closes the opposite lot,
- * opens its full quantity and uses its own bracket. The R* description
- * below is the earlier export's interpretation, superseded for B and C:
- *
- *   R*: same-tick entries fill SEQUENTIALLY in script-call order, each at
- *   plain percent-of-equity qty; reversal augmentation (close-opposite-
- *   then-enter extra qty) attaches ONLY to the LAST same-direction entry
- *   of the tick; pyramiding=0 rejects an entry executing while the
- *   position is already in that direction (evaluated at execution time,
- *   against the sequentially-updated position); the fill that crosses
- *   zero / opens from flat owns the entry ID; strategy.exit(from_entry=X)
- *   brackets bind to id X even when X's paired entry call was rejected.
- *
- * Observable TV trade-list rows per race class (this is what the engine
- * must reproduce — TV reports the old lot's close as ONE row at the shared
- * fill price, attributed to the FIRST closing order's signal):
- *
- *   A flat at fill:      first entry opens at q_plain and owns its id;
- *                        the later entry is pyramiding-rejected.
- *   B opposite |pos| > q: old lot exits in ONE row with exit signal =
- *                        FIRST entry id; the new lot opens at q_plain
- *                        under the LAST entry id (total traded |pos|+q).
- *   C opposite |pos| < q: the FIRST entry's single plain fill crosses
- *                        zero: old lot exits (signal = first id), the
- *                        REMAINDER (q - |pos|) opens under the FIRST id;
- *                        the later entry is pyramiding-rejected.
- *   D same direction:    no entry executes; the live lot's bracket is
- *                        refreshed via from_entry binding.
- *
- * Pre-fix engine behaviour (dual-lot desync seeds): the first entry fill
- * took flip_market_position_to — closing the whole opposite position and
- * opening a FULL q_plain lot under the FIRST id. Class B then bound the
- * WRONG bracket (first id instead of last id); class C opened q_plain
- * instead of the remainder (TV: 0.2262 / engine: 7.915 at the 2025-06-17
- * 15:15 race), seeding multi-day tiny-qty stale-remainder chains.
+ * If a lot is already open on that side, neither entry opens. An exit
+ * still applies to the lot whose id it names.
  */
 
 #include <cmath>

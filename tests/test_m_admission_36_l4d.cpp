@@ -21,22 +21,11 @@
  * long controls require the same fill-price trim. A simultaneous pair of
  * signals whose reversal gaps over equity must preserve the existing short.
  *
- * Rule 6 (mechanism 6): the fill-time admission of a STOP entry that
- * REVERSES a position costs qty x tick(fill) against realized equity PLUS
- * the open position marked at the fill it closes at (the family-G sizing
- * equity) — the closing leg is free and is realized at this very fill.
- * jaysharma 2025-08-26 (bar 08-26 00:00Z, L 108666.66): the fixed 1 BTC
- * sell stop at haLow x 0.9995 = 109219.46 is admitted against 100000 +
- * 13972.86 (the 04-27 long 95246.60 closed at the level) = 113972.86 (TV 1
- * exit / TV 2-6 entry), then margin-called as BTC rises (0.05516 @112371 on
- * the entry bar's post-fill high, 0.043 @115488.09, 0.0212 @117900, 0.1198
- * @121022.07) and closed by the 10-02 flip's buy stop 121082.59 (TV 6) —
- * whose opening leg TV never fills: 1 x 120529.35 > 102905.5 + (109219.46
- * - 120529.35) x 0.76084 at the 10-02 close, the family-E placement check,
- * so only the closing leg rests (affordability_close_only). The engine's
- * realized-only basis (100000 < 109219.46) declined the 08-26 reversal and
- * held the long to 01-30 (3 trades vs 8). Flat fills are unchanged (no open
- * position); same-direction adds keep the realized-only basis (unpinned).
+ * For a stop reversal, compare the cost of the new units at the fill
+ * price with equity at the close that sent the order. Closing the old
+ * position costs nothing. Equity is starting capital plus profit or loss
+ * on closed trades and on the open position valued at that close.
+ * Entries from flat and additions on the same side use the same close.
  *
  * The BTC replay remains unchanged. Synthetic controls C1-C4 pin marked
  * reversal equity, flat stop admission and true-flat short gap rejection.

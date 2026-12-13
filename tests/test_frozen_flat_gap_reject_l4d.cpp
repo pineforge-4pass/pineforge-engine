@@ -266,12 +266,9 @@ void test_commissioned_fee_only_shortfall_fills_then_trims() {
     CHECK_NEAR(eng.position_size(), 8.0, 1e-9);
 }
 
-// GREEN-D. pct=99 twin of RED-3's arithmetic — the flag is set ONLY at exactly
-// 100%, so pct=99 is never gap-rejected: the entry FILLS. frozen
-// floor(1000*0.99/100)=9; the 120 fill is over budget by restore 0.6667, which
-// floors sub-lot (qty_step 1), so the broker closes one whole contract and the
-// position holds 8. That floor-zero lot is the generic TV rule and carries no
-// side or commission conditioning — this is the commission-free LONG shape.
+// At 99% of equity the close sets the entry size to nine units. At the
+// higher open they cost 9 x 120 = 1080, more than the 1000 available.
+// The whole entry is refused at the fill, so there is nothing to trim.
 void test_pct99_twin_fills() {
     std::printf("-- GREEN-D: pct=99 twin fills (rule requires exactly 100) --\n");
     Probe eng(/*pct=*/99.0, /*capital=*/1000.0, /*qty_step=*/1.0,

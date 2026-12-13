@@ -1445,9 +1445,9 @@ void compare_close_timing(const CloseSchedule& s) {
     const auto& row = s.order;
     const auto& pre = host.placement;
     const auto& post = host.resting;
-    // Recorded on TradingView 2026-12-12: at the open a market order fills before a limit.
-    // expectation corrected: 0 -> 1
-    // staged close, because a market buy precedes a limit buy at the open.
+    // Recorded on TradingView 2026-12-12: at the same open, market orders
+    // fill before limits. If they cover the whole short, the limit buy
+    // opens its full size.
     const std::size_t nclose = two ? 2 : 1;
     bool reached = host.last_error().empty() && pre.matches == 1 && pre.rc == 0 && pre.group_matches
         && pre.incarnation != 0 && host.targets.size() == 1 && host.closes.size() == nclose
