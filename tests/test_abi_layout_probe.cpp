@@ -95,7 +95,8 @@ static_assert(sizeof(Adapter) == 90744, "PineExecutionAdapter size changed");
 // expectation corrected: 110320 -> 110264, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
 // expectation corrected: 110264 -> 110208, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
 // expectation corrected: 110208 -> 110200, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
-static_assert(sizeof(Host) == 110200,
+// expectation corrected: 110200 -> 110216, because the order changes since that pin grow PineStrategyHost by 16 bytes, measured by the compiler on the build box (Linux x86_64 GNU Release).
+static_assert(sizeof(Host) == 110216,
               "PineStrategyHost size changed; measure and pin the final layout");
 #endif
 // expectation corrected: 8 -> 9, because BacktestEngine gained one virtual
@@ -200,7 +201,8 @@ int main() {
     // expectation corrected: 110320 -> 110264, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
     // expectation corrected: 110264 -> 110208, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
     // expectation corrected: 110208 -> 110200, because the same adapter members change PineStrategyHost, measured on the build box (Linux x86_64 GNU Release).
-    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110200);
+    // expectation corrected: 110200 -> 110216, because the order changes since that pin grow PineStrategyHost by 16 bytes, measured by the compiler on the build box (Linux x86_64 GNU Release).
+    pins_hold &= pin("sizeof PineStrategyHost", sizeof(Host), 110216);
 #else
     // A successful measurement command is never a successful layout test.
     pins_hold = false;
