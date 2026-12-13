@@ -1518,22 +1518,31 @@ void move_one_leg(Side side) {
     expect_fills(m.point(price(6)), {{"Y", opposite(side), 7, price(6)}});
 }
 
-// Derived, not measured: an ordinary order uses the same comparison.
+// Recorded on TradingView with other numbers: a repeat restores the
+// full order. Only a change in working units costs it its place here.
 void repeat_order(Side side) {
-    const double level = side == Side::Buy ? 110 : 90;
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    const Price stop{Price::Stop, price(6)};
     auto m = empty_machine();
     m.start();
-    m.order(member("A", reduce), side, 3, {Price::Stop, 100});
-    m.order(member("B", reduce), side, 7, {Price::Stop, level});
-    expect_fills(m.jump(100), {{"A", side, 3, 100}});
-    expect(m.orders().at(0).asked == 7 && m.orders()[0].steps == 4, "order lost request");
+    const auto b = member("B", reduce);
+    m.order(b, side, 7, stop);
+    const Ticket initial = m.orders().at(0).place;
+    m.start();
+    m.order(b, side, 7, stop);
+    expect(m.orders().at(0).place == initial, "unreduced order moved");
+    m.order(member("A", reduce), side, 3, {Price::Stop, price(2)});
+    expect_fills(m.point(price(2)), {{"A", side, 3, price(2)}});
+    expect(m.orders().at(0).steps == 4, "missed order reduction");
+    const Ticket lowered = m.orders()[0].place;
     for (bool change : {false, true}) {
         auto copy = m;
         copy.start();
-        auto b = member("B", reduce);
-        b.text = change ? 1 : 0;
-        copy.order(b, side, 7, {Price::Stop, level});
-        expect_fills(copy.jump(level), {{"B", side, change ? 7 : 4, level}});
+        auto next = b;
+        next.text = change ? 1 : 0;
+        copy.order(next, side, 7, stop);
+        expect(copy.orders().at(0).place > lowered, "restored order kept its place");
+        expect_fills(copy.jump(price(6)), {{"B", side, 7, price(6)}});
     }
 }
 
@@ -1611,8 +1620,11 @@ void withdraw_member(Side side) {
     }
 }
 
+// Recorded on TradingView with other numbers: moving a price or size
+// keeps the other member. Changing function, group or kind takes it out.
 void replace_member(Side side) {
-    const double later = side == Side::Buy ? 110 : 90;
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    const double later = price(10);
     for (const auto& group : {cancel, reduce}) {
         auto m = empty_machine();
         m.start();
@@ -1624,6 +1636,36 @@ void replace_member(Side side) {
         if (group == cancel) expect_fills(m.jump(later), {});
         else expect_fills(m.jump(later), {{"A", side, 3, later}});
     }
+    auto m = holding(side, 1);
+    const auto a = member("A", cancel);
+    const Price stop{Price::Stop, price(5)};
+    m.order(a, side, 4, stop);
+    m.order(member("B", cancel), side, 2, {Price::Stop, price(6)});
+    m.start();
+    for (const auto quote : {stop, Price{Price::Stop, price(7)}}) {
+        auto copy = m;
+        copy.order(a, side, quote.level == stop.level ? 5 : 4, quote);
+        expect(copy.orders().size() == 2, "price or size withdrew the group");
+    }
+    const auto alone = [](const Machine& copy) {
+        expect(copy.orders().size() == 1 && copy.orders()[0].call.key == "A",
+               "replacement left the other member");
+    };
+    auto function = m;
+    function.entry(member("A", cancel, 1), side, 4, 2, stop);
+    alone(function);
+    auto group = m;
+    group.order(member("A", reduce), side, 4, stop);
+    alone(group);
+    auto kind = m;
+    kind.order(a, side, 4, {Price::Limit, price(5)});
+    alone(kind);
+    auto market = m;
+    market.order(a, side, 4);
+    alone(market);
+    expect(market.orders()[0].call.group == Group{}, "market kept a group");
+    m.entry(member("A", cancel, 1), side, 4, 1, stop);
+    expect(m.orders().empty(), "refused replacement kept the cancel group");
 }
 
 void rejoin_group(Side side) {
@@ -1932,8 +1974,9 @@ void grouped_trail(Side side) {
     expect_fills(changed.point(price(9)), {{"Y", other, 7, price(9)}});
 }
 
-// Derived, not measured: the group can lower the order before or after
-// it arms. A repeat keeps the limit; text alone restores its full size.
+// Recorded on TradingView with other numbers: a repeat restores the
+// full size. Derived, not measured: the stop-limit keeps its arming
+// only when the new units match the units still working.
 void grouped_stop_limit(Side side) {
     const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
     const Price quote{Price::StopLimit, price(5), price(3)};
@@ -1951,19 +1994,68 @@ void grouped_stop_limit(Side side) {
         if (!armed_first) expect_fills(m.point(price(5)), {});
         const auto place = m.orders()[0].place;
         m.start();
-        for (bool change : {false, true}) {
-            auto copy = m;
-            auto next = b;
-            next.text = change ? 1 : 0;
-            copy.order(next, side, 7, quote);
-            const auto& order = copy.orders().at(0);
-            expect(order.armed && order.place == place && order.asked == 7,
-                   "repeat lost the armed limit, its place or its request");
-            const auto fills = copy.point(price(3));
-            expect_fills(fills, {{"B", side, change ? 7 : 4, price(3)}});
-            expect(fills[0].call.text == next.text, "stop-limit lost its latest text");
+        for (Steps units : {4, 7}) {
+            for (bool change : {false, true}) {
+                auto copy = m;
+                auto next = b;
+                next.text = change ? 1 : 0;
+                copy.order(next, side, units, quote);
+                const auto& order = copy.orders().at(0);
+                expect(order.armed == (units == 4) && (order.place == place) == order.armed
+                       && order.steps == units, "repeat used the old request");
+                if (units == 7) {
+                    expect_fills(copy.point(price(3)), {});
+                    expect_fills(copy.point(price(5)), {});
+                }
+                const auto fills = copy.point(price(3));
+                expect_fills(fills, {{"B", side, units, price(3)}});
+                expect(fills[0].call.text == next.text, "stop-limit lost its latest text");
+            }
         }
     }
+}
+
+// Recorded on TradingView with other numbers: a group lowers the
+// surviving orders together. Derived, not measured: use queue order,
+// with the other exits on the filling lot last, to settle a tie.
+void lower_in_order(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    const auto other = opposite(side);
+    const double level = price(6);
+    const Leg limit{Price::Limit, level}, stop{Price::Stop, price(-5)};
+    for (bool order_first : {false, true}) {
+        auto m = holding(side, 15);
+        add_lot(m, side, "J", 10);
+        m.exit(member("X", reduce, 4), {"H"}, QuantityIntent::units(1), {limit});
+        m.exit(member("Y", reduce, 4), {"H"}, QuantityIntent::units(8), {limit});
+        const auto z = member("Z", reduce, 4);
+        const auto size = QuantityIntent::units(order_first ? 5 : 3);
+        if (!order_first) m.exit(z, {"J"}, size, {stop});
+        m.order(member("O", reduce), other, order_first ? 3 : 5, {Price::Limit, level});
+        m.exit(z, {"J"}, size, {limit, stop});
+        const Trade x{"X", other, 1, level}, y{"Y", other, 3, level};
+        const Trade o{"O", other, 2, level}, second{"Z", other, 2, level};
+        const auto fills = m.point(level);
+        if (order_first) expect_fills(fills, {x, o, second, y});
+        else expect_fills(fills, {x, second, o, y});
+    }
+}
+
+// Recorded on TradingView with other numbers: a group cuts the units
+// but leaves the price ceiling. A jump above it refuses the whole rest.
+void reduced_ceiling(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    auto m = empty_machine();
+    m.start();
+    m.order(member("A", reduce), side, 6, {Price::Stop, price(2)});
+    auto b = member("B", reduce);
+    b.highest = price(7) - 1;
+    m.order(b, side, 10, {Price::Stop, price(5)});
+    expect_fills(m.point(price(2)), {{"A", side, 6, price(2)}});
+    expect(m.orders().at(0).steps == 4 && m.orders()[0].call.highest == b.highest,
+           "reduction lost the ceiling");
+    expect_fills(m.jump(price(7)), {{"B", side, 0, price(7), true}});
+    expect(std::abs(m.held()) == 6 && m.orders().empty(), "refusal left a trade or an order");
 }
 
 // Derived, not measured: a refusal ends the order without a group fill.
@@ -2648,6 +2740,8 @@ bool calls_and_points() {
         {"same lot", same_lot},
         {"grouped trail", grouped_trail},
         {"grouped stop-limit", grouped_stop_limit},
+        {"lower in order", lower_in_order},
+        {"reduced ceiling", reduced_ceiling},
         {"refused member", refused_member},
         {"resume group", resume_group},
     };

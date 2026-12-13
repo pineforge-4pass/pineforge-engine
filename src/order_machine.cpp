@@ -140,18 +140,23 @@ Terms terms(const Call& call, const Leg& leg, const TrailState& trail) {
     return {call, {leg.kind, level}, leg.text, leg.kind == Price::Trail && trail.from_opening};
 }
 
-// Only an identical request keeps a reduction. A stop-limit keeps its
-// place and arming by the size called; other places follow the live size.
-Working renew(Ticket& last, Working old, Terms before, Terms next, Steps made) {
-    const bool same = old.place && before.call.function == next.call.function
-        && before.call.group == next.call.group && before.price.kind == next.price.kind
+bool same_member(Terms before, Terms next) {
+    return before.call.function == next.call.function && before.call.group == next.call.group
+        && before.price.kind == next.price.kind;
+}
+
+bool same_price(Terms before, Terms next) {
+    return same_member(before, next)
         && before.price.level == next.price.level && before.price.limit == next.price.limit
         && before.from_opening == next.from_opening;
-    const bool size = old.made == made;
-    const bool repeat = same && size && before.text == next.text;
+}
+
+// An exit leg keeps a reduction only for the same terms and available units.
+Working renew(Ticket& last, Working old, Terms before, Terms next, Steps made) {
+    const bool same = old.place && same_price(before, next);
+    const bool repeat = same && old.made == made && before.text == next.text;
     const Steps steps = repeat ? old.steps : made;
-    const bool keep = next.price.kind == Price::StopLimit ? size : old.steps == steps;
-    return {same && keep ? old.place : ++last, made, steps};
+    return {same && old.steps == steps ? old.place : ++last, made, steps};
 }
 
 auto priority(const Order& order) {
@@ -208,7 +213,7 @@ void Machine::update(std::vector<Order>::iterator old, Due due) {
     if (!due.steps) return;
     Order call;
     call.margin = true;
-    call.asked = call.steps = due.steps;
+    call.steps = due.steps;
     call.call.highest = due.highest;
     call.place = ++state_.tail;
     orders.push_back(std::move(call));
@@ -255,10 +260,22 @@ void Machine::refuse(const std::string& key) {
     if (old != state_.orders.end()) state_.orders.erase(old);
 }
 
-bool Machine::ask(Order& next, bool entry, std::vector<Order>::iterator old) {
+// Replacing a member withdraws its cancel group even if the new
+// order will have no units. A change of price or size alone does not.
+std::vector<Order>::iterator Machine::replace(Order& next) {
+    if (next.price.kind == Price::Market) next.call.group = {};
+    const auto old = previous(next.call.key);
+    if (old == state_.orders.end() || old->call.group.kind != Group::Cancel
+        || same_member(terms(*old), terms(next))) return old;
+    const auto group = old->call.group;
+    act(group);
+    return state_.orders.end();
+}
+
+bool Machine::ask(Order& next, bool entry, Steps own, std::vector<Order>::iterator old) {
     next.price = on_tick(next.price, next.side, market_.tick);
     if (!money_) return true;
-    const auto answer = money_->asked({entry, next.side, next.asked, next.steps, next.price, held()});
+    const auto answer = money_->asked({entry, next.side, own, next.steps, next.price, held()});
     if (answer.refused) {
         if (old != state_.orders.end() && old->price.kind != next.price.kind)
             state_.orders.erase(old);
@@ -270,22 +287,22 @@ bool Machine::ask(Order& next, bool entry, std::vector<Order>::iterator old) {
 }
 
 void Machine::entry(Call call, Side side, double units, std::size_t cap, Price price) {
-    const auto old = previous(call.key);
     const Steps own = cut(units);
-    Order next{std::move(call), side, own, own, price, {}, 0, true};
+    Order next{std::move(call), side, own, price, {}, 0, true};
+    const auto old = replace(next);
     const Steps on_side = projected() * sign(side);
     if (on_side < 0) next.steps -= on_side;
-    if (!ask(next, true, old)) return;
+    if (!ask(next, true, own, old)) return;
     if (on_side > 0 && book().size() >= cap && !(old != state_.orders.end() && corrects(*old, next)))
         next.steps = 0;
     place(std::move(next), old);
 }
 
 void Machine::order(Call call, Side side, double units, Price price) {
-    const auto old = previous(call.key);
     const Steps own = cut(units);
-    Order next{std::move(call), side, own, own, price, {}, 0, true};
-    if (ask(next, false, old)) place(std::move(next), old);
+    Order next{std::move(call), side, own, price, {}, 0, true};
+    const auto old = replace(next);
+    if (ask(next, false, own, old)) place(std::move(next), old);
 }
 
 void Machine::close(Call call, Scope scope, QuantityIntent wish) {
@@ -302,8 +319,9 @@ void Machine::close(Call call, Scope scope, QuantityIntent wish) {
     const Steps have = std::abs(held);
     const Steps steps = std::min({amount(wish, have), have, -sign(side) * projected()});
     if (steps <= 0) return;
-    const auto old = previous(call.key);
-    place({std::move(call), side, 0, steps, {}, std::move(scope), 0, true}, old);
+    Order next{std::move(call), side, steps, {}, std::move(scope), 0, true};
+    const auto old = replace(next);
+    place(std::move(next), old);
 }
 
 void Machine::play(const Order& order, Steps change, Ticket owner) {
@@ -331,7 +349,6 @@ void Machine::place(Order next, std::vector<Order>::iterator old) {
         return;
     }
     if (next.price.kind == Price::Market) {
-        next.call.group = {};
         // A correction changes the magnitude already played, irrespective
         // of side. Replacing an order never undoes its earlier play.
         if (found && corrects(*old, next)) {
@@ -341,29 +358,26 @@ void Machine::place(Order next, std::vector<Order>::iterator old) {
             play(next, sign(next.side) * next.steps);
         }
     }
-    next.asked = next.steps;
     if (found) {
-        const auto work = renew(state_.tail, {old->place, old->asked, old->steps},
-                                terms(*old), terms(next), next.steps);
-        next.place = work.place;
-        next.steps = work.steps;
-        if (old->place == next.place) {
+        if (same_price(terms(*old), terms(next)) && old->steps == next.steps) {
+            next.place = old->place;
             next.armed = old->armed;
             *old = std::move(next);
             return;
         }
         orders.erase(old);
-    } else next.place = ++state_.tail;
+    }
+    next.place = ++state_.tail;
     orders.push_back(std::move(next));
 }
 
 // The filling order has already left the queue. Only working members
 // participate; a call that covers future lots is not itself an order.
-Machine::GroupEffect Machine::act(const Group& group, const Order* filled, Round* round) {
+Machine::GroupEffect Machine::act(const Group& group, const Turn* filled, Round* round) {
     GroupEffect effect;
     if (group.kind == Group::None || (!filled && group.kind == Group::Reduce)) return effect;
     const auto withdraw = [&](Side side) {
-        return group.kind == Group::Cancel || side != filled->side;
+        return group.kind == Group::Cancel || side != filled->order.side;
     };
     if (round) {
         // Stops keep the quantity taken at collection, but a withdrawal
@@ -374,17 +388,20 @@ Machine::GroupEffect Machine::act(const Group& group, const Order* filled, Round
         erase_if(round->turn, gone);
         erase_if(round->later, gone);
     }
-    const auto lower = [&](Steps& steps, Ticket& place) {
-        steps -= std::min(steps, filled->steps);
-        if (steps) place = ++state_.tail;
+    struct Survivor {
+        bool own;
+        Ticket first;
+        Ticket* place;
+    };
+    std::vector<Survivor> queue;
+    const auto lower = [&](Steps& steps, Side side) {
+        steps -= withdraw(side) ? steps : std::min(steps, filled->order.steps);
     };
     for (auto& order : state_.orders) {
-        if (order.call.group == group && !withdraw(order.side))
-            lower(order.steps, order.place);
+        if (!(order.call.group == group)) continue;
+        lower(order.steps, order.side);
+        if (order.steps) queue.push_back({false, order.place, &order.place});
     }
-    effect.removed = erase_if(state_.orders, [&](const Order& order) {
-        return order.call.group == group && (withdraw(order.side) || !order.steps);
-    });
     for (auto& lot : state_.lots) {
         if (group.kind == Group::Cancel) {
             erase_if(lot.exits, [&](const Exit& x) { return x.call.group == group && working(x); });
@@ -392,13 +409,28 @@ Machine::GroupEffect Machine::act(const Group& group, const Order* filled, Round
         }
         for (auto& x : lot.exits) {
             if (!(x.call.group == group) || !working(x)) continue;
+            Ticket first = x.work.front().place;
             for (auto& work : x.work) {
-                if (withdraw(exit_side(lot))) work.steps = 0;
-                else lower(work.steps, work.place);
+                first = std::min(first, work.place);
+                lower(work.steps, exit_side(lot));
             }
-            if (!working(x)) effect.zeroed.push_back(x.number);
+            if (!working(x)) {
+                effect.zeroed.push_back(x.number);
+                continue;
+            }
+            for (auto& work : x.work)
+                queue.push_back({lot.number == filled->owner, first, &work.place});
         }
     }
+    // An exit takes its turn by its oldest leg. Keep its legs together,
+    // and put the neighbours of the filling exit last.
+    std::stable_sort(queue.begin(), queue.end(), [](const Survivor& a, const Survivor& b) {
+        return std::tie(a.own, a.first) < std::tie(b.own, b.first);
+    });
+    for (const auto& member : queue) *member.place = ++state_.tail;
+    effect.removed = erase_if(state_.orders, [&](const Order& order) {
+        return order.call.group == group && !order.steps;
+    });
     return effect;
 }
 
@@ -476,7 +508,7 @@ void Machine::set_work(Lot& lot, Exit& x, Steps wanted, const Cover* called) {
     if (at_market(x.legs) && x.work.front().steps) {
         const auto& part = x.work.front();
         const Steps change = previous ? part.steps - previous : sign(side) * part.steps;
-        play({x.call, side, part.made, part.steps, {}, {}, part.place, false}, change, lot.number);
+        play({x.call, side, part.steps, {}, {}, part.place, false}, change, lot.number);
     }
     x.asleep = false;
     if (called || first) {
@@ -581,7 +613,7 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
         result.refused = true;
         return result;
     }
-    const auto effect = act(order.call.group, &order, &round);
+    const auto effect = act(order.call.group, &due, &round);
     const Steps rest = spend(state_.lots, sign(order.side) * order.steps, [&](const Lot& lot) {
         if (due.owner) return lot.number == due.owner;
         return !order.close || order.close->includes(lot.id);
@@ -727,7 +759,7 @@ std::vector<Fill> Machine::rounds(Round round, From from, std::optional<double> 
                 if (!work.steps || work.place <= after) continue;
                 const auto leg = working_leg(x.legs[i], x.trail, side, market_.tick);
                 if (!leg || !reached_at_point(*leg, side)) continue;
-                Order order{x.call, side, work.made, work.steps, *leg, {}, work.place, false};
+                Order order{x.call, side, work.steps, *leg, {}, work.place, false};
                 order.call.text = x.legs[i].text;
                 if (!reached || priority(order) < priority(reached->order))
                     reached = Turn{std::move(order), lot.number, x.number, x.order, i};

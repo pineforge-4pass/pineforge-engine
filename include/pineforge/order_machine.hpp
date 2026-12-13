@@ -144,8 +144,7 @@ struct BookLot {
 struct Order {
     Call call;
     Side side = Side::Buy;
-    Steps asked = 0; // the units of the call
-    Steps steps = 0; // what its group has left of them
+    Steps steps = 0; // units still working
     Price price;
     // Recorded: a close takes its own id's lots first. Taking the oldest
     // first would miss 57 programs, even though the displayed trade list
@@ -313,9 +312,10 @@ private:
     std::optional<Order> take_call();
     void play(const Order& order, Steps change, Ticket owner = 0);
     std::vector<Order>::iterator previous(const std::string& key);
-    bool ask(Order& next, bool entry, std::vector<Order>::iterator old);
+    std::vector<Order>::iterator replace(Order& next);
+    bool ask(Order& next, bool entry, Steps own, std::vector<Order>::iterator old);
     void place(Order order, std::vector<Order>::iterator old);
-    GroupEffect act(const Group& group, const Order* filled = nullptr, Round* round = nullptr);
+    GroupEffect act(const Group& group, const Turn* filled = nullptr, Round* round = nullptr);
     std::vector<Lot*> ranked(const Scope& scope);
     Exit make_exit(const Lot& lot, const Cover& call);
     void set_work(Lot& lot, Exit& exit, Steps wanted, const Cover* called);
