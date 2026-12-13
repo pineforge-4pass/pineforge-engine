@@ -1,11 +1,12 @@
 #include <pineforge/bar.hpp>
-#include <pineforge/source/pine_adapter.hpp>
+#include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
-#include <variant>
+#include <string>
 
 using namespace pineforge;
 
@@ -25,7 +26,7 @@ public:
         config.process_orders_on_close = false;
         config.calc_on_order_fills = false;
         configure_pine_strategy(config);
-        set_syminfo_string("tickerid", "XEX:ABQ1!");
+        set_syminfo_string("tickerid", "paper:spindle");
         set_syminfo_mintick(1.0);
         set_syminfo_pointvalue(1.0);
         set_syminfo_metadata("qty_step", 1.0);
@@ -113,11 +114,10 @@ public:
         config.margin_long = 100.0;
         config.margin_short = 50.0;
         configure_pine_strategy(config);
-        set_syminfo_string("tickerid", "XEX:ABQ1!");
+        set_syminfo_string("tickerid", "paper:spindle");
         set_syminfo_mintick(1.0);
         set_syminfo_pointvalue(1.0);
         set_syminfo_metadata("qty_step", 1.0);
-        fixture_retain_all_events();
     }
 
     void on_source_bar(const Bar&) override {
@@ -125,10 +125,25 @@ public:
         if (bar == 0) strategy_entry("S", false, kNaN, kNaN, 10.0);
         if (bar == 1) strategy_exit("X", "S", kNaN, stop_);
         // The new long needs 10 * 100 at submission and 10 * 101 at the open.
-        if (bar == 2) strategy_entry("T", true);
-        if (bar == 3) after_refusal = signed_position_size();
+        if (bar == 2) {
+            strategy_entry("T", true);
+            // The buy must actually be waiting: ten to cover and ten to open.
+            pf_pending_order_v1_t order{};
+            submitted = pending_order_count() == 1
+                && pending_intent_view().copy_v1(0, &order) == 0
+                && std::string(order.id) == "T" && order.is_long && order.qty == 20.0
+                && std::isnan(order.limit_price) && std::isnan(order.stop_price);
+        }
+        if (bar == 3) {
+            after_refusal = signed_position_size();
+            pending_after_open = pending_order_count();
+            closed_after_open = trade_count();
+        }
     }
 
+    bool submitted = false;
+    int pending_after_open = -1;
+    int closed_after_open = -1;
     double after_refusal = kNaN;
 
 private:
@@ -146,25 +161,12 @@ void check_refusal(const char* name, double stop, double high, double later_high
     };
     RefusedTurn book(stop);
     book.run(bars, 6, "15", "15");
-    std::uint64_t turn = 0;
-    bool refused = false;
-    for (const auto& event : book.native_events(0)) {
-        if (!event.command) continue;
-        if (const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*event.command)) {
-            if (accepted->request().label == "T") turn = accepted->handle().incarnation;
-        }
-        if (const auto* rejection = std::get_if<native_order::MatchRejectedEvent>(&*event.command)) {
-            if (turn && rejection->handle().incarnation == turn
-                && rejection->cursor.point.interval_index == 3
-                && rejection->cursor.point.path_phase == NativePathPhase::Open
-                && rejection->reason == native_order::MatchRejectReason::HostPrecommit)
-                refused = true;
-        }
-    }
-    if (!book.last_error().empty() || !refused || book.after_refusal != -10.0) {
-        std::fprintf(stderr, "%s: NOT COMPARED: error '%s' expected '', turn accepted %d expected 1, "
-                     "refused at open %d expected 1, position %.17g expected -10\n",
-                     name, book.last_error().c_str(), turn != 0, refused, book.after_refusal);
+    if (!book.last_error().empty() || !book.submitted || book.pending_after_open != 0
+        || book.closed_after_open != 0 || book.after_refusal != -10.0) {
+        std::fprintf(stderr, "%s: NOT COMPARED: error '%s' expected '', buy submitted %d expected 1, "
+                     "pending %d expected 0, closed %d expected 0, position %.17g expected -10\n",
+                     name, book.last_error().c_str(), book.submitted, book.pending_after_open,
+                     book.closed_after_open, book.after_refusal);
         ++failures;
         return;
     }
