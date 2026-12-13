@@ -68,8 +68,13 @@ double RSI::compute(double src) {
         return na<double>();
     }
 
-    if (rma_down_val == 0.0) {
+    // Recorded on TradingView, 2026-12-13: ta.rsi tests each average against 1e-10, loss first.
+    constexpr double kRsiAverageLimit = 1e-10;
+    if (rma_down_val <= kRsiAverageLimit) {
         return 100.0;
+    }
+    if (rma_up_val <= kRsiAverageLimit) {
+        return 0.0;
     }
 
     double rs = rma_up_val / rma_down_val;
