@@ -29,12 +29,9 @@
  * ticks, quantity, net profit at the report's precision and commission at
  * TradingView's ten significant digits.
  *
- * For each remaining switch, only the tapes listed in parts() should
- * depart from TradingView when that switch is disabled.
  * Every tape also runs as a forward stream (stream_begin() over the first
  * bar, stream_push_bar() for every later bar) and must close the same trades
- * as the backtest, bit for bit, with every switch on and with every switch
- * off.
+ * as the backtest, bit for bit.
  *
  * One mechanism case pins the engine's own rows (not TradingView's) on the
  * tapes' bars, for a branch no tape reaches: the cap part judges an add once,
@@ -55,7 +52,6 @@
 #include <fstream>
 #include <limits>
 #include <map>
-#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -348,64 +344,6 @@ std::size_t first_departure(const Tape& tape, bool print) {
     return first_departure(want, "tape", run(tape), print);
 }
 
-using source::detail::ExitBindingRuleSwitches;
-using source::detail::exit_binding_rule_switches;
-
-// Every part's switch set to `on`. A new ExitBindingRuleSwitches field must be
-// set here too: the static_assert stops the build until it is.
-ExitBindingRuleSwitches every_part(bool on) {
-    // expectation corrected: 6 -> 3, because the three binding rules are permanent.
-    static_assert(sizeof(ExitBindingRuleSwitches) == 3,
-                  "ExitBindingRuleSwitches gained a field: set it in every_part()");
-    ExitBindingRuleSwitches switches;
-    switches.resting_stop_entry_survives_close = on;
-    switches.priced_add_at_cap_not_placed = on;
-    switches.global_exit_per_entry_levels = on;
-    return switches;
-}
-
-// The tapes that depart from TradingView with one part's switch off and every
-// other on. A part whose tapes are elsewhere names them in the comment.
-struct Part {
-    const char* name;
-    bool ExitBindingRuleSwitches::*on;
-    std::vector<const char*> tapes;
-};
-
-const std::vector<Part>& parts() {
-    static const std::vector<Part> list = {
-        {"resting_stop_entry_survives_close",
-         &ExitBindingRuleSwitches::resting_stop_entry_survives_close, {"stop-entry-parent"}},
-        {"priced_add_at_cap_not_placed", &ExitBindingRuleSwitches::priced_add_at_cap_not_placed,
-         {}},
-        // Pinned by tests/fixtures/per_entry_exit (test_per_entry_exit_tapes);
-        // no tape here holds two entries under a global exit with a relative
-        // leg.
-        {"global_exit_per_entry_levels",
-         &ExitBindingRuleSwitches::global_exit_per_entry_levels, {}},
-    };
-    return list;
-}
-
-// The departing tapes under the switches set now.
-std::set<std::string> departing() {
-    std::set<std::string> out;
-    for (const Tape& tape : kTapes)
-        if (first_departure(tape, false) != 0) out.insert(tape.name);
-    return out;
-}
-
-void expect_departing(const char* label, const std::vector<const char*>& want) {
-    const std::set<std::string> got = departing();
-    const std::set<std::string> expected(want.begin(), want.end());
-    std::printf("-- %s: %zu tapes depart\n", label, got.size());
-    CHECK(got == expected);
-    for (const auto& name : got)
-        if (!expected.count(name)) std::printf("    departs, not listed: %s\n", name.c_str());
-    for (const auto& name : expected)
-        if (!got.count(name)) std::printf("    listed, reproduces: %s\n", name.c_str());
-}
-
 bool same_bits(double a, double b) { return std::memcmp(&a, &b, sizeof(double)) == 0; }
 
 bool same_trade(const Trade& a, const Trade& b) {
@@ -491,8 +429,7 @@ void backtest_equals_forward(const char* label) {
 // at the cap and then L1 is closed, on the 17:15 bar. At the next opening the
 // position is flat, so the cap part keeps L2. A market L3 refills the cap at
 // 18:00; the cap part judges an add once, at the opening after its call, so
-// L2 still rests and fills at its limit on 2025-11-03 02:30 UTC. With the cap
-// part off the engine books the same rows.
+// L2 still rests and fills at its limit on 2025-11-03 02:30 UTC.
 const Tape kCapAddJudgedOnce = {
     "cap-add-judged-once", 100000.0, 1, 0.0, true, 0, 0.0, {
         {1761871500000LL, {{Kind::Entry, "L1", "", true, 1.5217, kNaN, kNaN, "", 0ULL}}},
@@ -511,8 +448,8 @@ const std::vector<Row> kCapAddJudgedOnceRows = {
      1.5213, -299.330988, 0.0},
 };
 
-// The mechanism case under the switches set now: the engine books its rows,
-// and the forward stream closes the backtest's trades.
+// The engine books the pinned rows, and the forward stream closes the
+// backtest's trades.
 void expect_cap_add_judged_once(const char* label) {
     const std::vector<Trade> got = run(kCapAddJudgedOnce);
     std::printf("-- %s, %s: %zu rows (engine rows, not a tape)\n", kCapAddJudgedOnce.name, label,
@@ -524,33 +461,12 @@ void expect_cap_add_judged_once(const char* label) {
 }  // namespace
 
 int main() {
-    ExitBindingRuleSwitches& switches = exit_binding_rule_switches();
-    switches = every_part(true);
     for (const Tape& tape : kTapes) {
         std::printf("-- %s\n", tape.name);
         CHECK(first_departure(tape, true) == 0);
     }
     backtest_equals_forward("every part on");
-
-    // Each part is live and pinned: with its switch off its tapes depart.
-    for (const Part& part : parts()) {
-        switches = every_part(true);
-        switches.*part.on = false;
-        expect_departing((std::string(part.name) + " off").c_str(), part.tapes);
-    }
-    switches = every_part(false);
-    std::vector<const char*> departures;
-    for (const Part& part : parts())
-        departures.insert(departures.end(), part.tapes.begin(), part.tapes.end());
-    expect_departing("every part off", departures);
-    backtest_equals_forward("every part off");
-
-    // The cap part judges an add once: with it on, and with it off.
-    switches = every_part(true);
     expect_cap_add_judged_once("every part on");
-    switches.priced_add_at_cap_not_placed = false;
-    expect_cap_add_judged_once("cap part off");
-    switches = ExitBindingRuleSwitches{};
 
     std::printf("%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;
