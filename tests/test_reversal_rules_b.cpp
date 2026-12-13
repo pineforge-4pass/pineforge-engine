@@ -249,8 +249,7 @@ Match exit_buys_between_entries() {
                          {"guard", "short", units, 3, 3, above + 1, "guard"}});
 }
 
-// #1225 2026-12-10: the reading leaves a guard short after the entries.
-// Derived, not measured: the return buy adds twice the held units before either sale.
+// The return buy fills first. Both lots have a guard at the gapped open.
 Match exit_opens_short_after_entries() {
     constexpr double share = 10, capital = mid * 160;
     constexpr double units = capital * share / 100 / mid;
@@ -266,11 +265,14 @@ Match exit_opens_short_after_entries() {
     b.play({flat(), flat(), flat(), flat(below - 1), flat(below - 1)});
     if (!starts(b, 2, units)) return Match::not_compared;
     const double gap = below - 1;
-    return trades(b, 0, {{"held", "sell", units, 1, 3, gap, "held", mid},
-                         // Derived, not measured: the sale takes one old and one new unit.
-                         {"held", "sell", units, 3, 3, gap, "held", gap},
-                         // Derived, not measured: the stop sells the remaining new unit.
-                         {"held", "guard", units, 3, 3, gap, "held", gap}});
+    // Recorded on TradingView, 2026-12-10.
+    return trades(b, -2 * units, {{"held", "sell", units, 1, 3, gap, "held", mid},
+                                 // Derived, not measured: rule 15 takes the other half of the sale from the new lot.
+                                 {"held", "sell", units, 3, 3, gap, "held", gap},
+                                 // Derived, not measured: rule 13 keeps the old guard's sale of the last long units.
+                                 {"held", "guard", units, 3, 3, gap, "held", gap},
+                                 // Recorded on TradingView, 2026-12-10.
+                                 {"guard", "", -2 * units, 3, 4, gap, "guard", gap}});
 }
 
 Match single_turn_past_stop() {
