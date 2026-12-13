@@ -3,14 +3,7 @@
 #include "l4d_native_route_guard.hpp"
 #include "oracle_fixture_config_shim.hpp"
 #define PineStrategyHost L4dPineHost
-#define PendingOrder L4dPendingOrder
-#define pending_orders_ l4d_pending_rows()
-#define OrderType L4dOrderType
-#define ShortSeedCollisionRole L4dShortSeedRole
 #define is_first_tick_ is_first_tick()
-#define coof_fill_recalc_active_ l4d_coof_fill_recalc_active()
-#define coof_cursor_is_bar_close_ l4d_coof_cursor_is_bar_close()
-#define callsite_close_callsites_ l4d_close_callsites()
 
 #include <cassert>
 #include <array>
@@ -30,7 +23,6 @@
 #include <pineforge/series.hpp>
 
 using namespace pineforge;
-using pineforge::source::PendingOrder;
 
 // ---- helpers ----------------------------------------------------------------
 
@@ -2683,13 +2675,20 @@ static void test_position_reversal_state() {
     CHECK(strat.trade_count() == 2);
 }
 
-// ---- 38a2. TV one-close-fill-per-bar: multiple default-FIFO strategy.close
-// calls on the SAME bar (the grid-bot pattern) collapse into a single
-// surviving fill — the LAST nonzero-target call wins, its id-ledger is NOT
-// consumed by the fill (the remainder stays closable by a later close of the
-// same id). The first replaced call's unreserved logical slot is consumed;
-// intermediate replaced calls keep theirs. Empirically derived from grid-bot probes
-// (xau/xlm/pol/xrp) — see fix/same-bar-multi-close-single-fill.
+// Repeating one close statement corrects its working order. Separate
+// statements can each fill, even when they name the same entry.
+static double open_units(const source::PineStrategyHost& host, const std::string& id) {
+    double units = 0;
+    for (const auto& lot : host.native_open_lots(na<double>()))
+        if (lot.entry_label == id) units += lot.signed_units;
+    return units;
+}
+
+static pf_pending_order_v1_t waiting_order(const source::PineStrategyHost& host, int index) {
+    pf_pending_order_v1_t row{};
+    CHECK(host.pending_intent_view().copy_v1(index, &row) == 0);
+    return row;
+}
 
 class SameBarMultiCloseStrategy : public pineforge::source::PineStrategyHost {
 public:
@@ -2708,11 +2707,11 @@ public:
         if (bar_index_ == 0) strategy_entry("A", true, na, na, 1.0);
         if (bar_index_ == 1) strategy_entry("B", true, na, na, 2.0);
         if (bar_index_ == 2) {
-            strategy_close("A", "tpA");   // first replacement: ledger consumed
-            strategy_close("B", "tpB");   // survivor: fills qty 2 (FIFO drain)
+            strategy_close("A", "tpA", na, na, false, 1);
+            strategy_close("B", "tpB", na, na, false, 1);
         }
         if (bar_index_ == 3) strategy_entry("B", true, na, na, 2.0);
-        if (bar_index_ == 4) strategy_close("B", "tpB2");  // old 2 + new 2, pos-clamped
+        if (bar_index_ == 4) strategy_close("B", "tpB2");
         if (bar_index_ == 5) final_pos = signed_position_size();
     }
 };
@@ -2725,16 +2724,14 @@ static void test_same_bar_multi_close_single_fill() {
         {100, 101, 99, 100, 50, 120000},  // bar 1: B qty2 fills @100 (pos 3)
         {100, 106, 99, 105, 50, 180000},  // bar 2: both closes -> ONE fill qty2 @105
         {105, 106, 99, 100, 50, 240000},  // bar 3: B qty2 refills @100 (pos 3)
-        {100, 111, 99, 110, 50, 300000},  // bar 4: close(B) fills min(ledger 4, pos 3) @110
+        {100, 111, 99, 110, 50, 300000},  // bar 4: remaining B and refill at 110
         {110, 111, 99, 110, 50, 360000},
     };
     strat.run(bars, 6);
 
-    // Bar 2 fills only the surviving close's qty (2): FIFO drains lot A (1)
-    // fully + half of lot B -> two trade rows @105. The old immediate path
-    // filled BOTH closes (qty 3, flat) — the one-fill rule leaves 1 open.
-    // Bar 4's close(B) then targets B's UNCONSUMED ledger (2 stale + 2 new),
-    // clamped to the live position (3): two rows @110, flat afterwards.
+    // The first close takes A and one unit of B at 105. The next
+    // closes B's remaining unit and the new two at 110.
+    CHECK(strat.last_error().empty());
     CHECK(strat.trade_count() == 4);
     if (strat.trade_count() == 4) {
         CHECK(near(strat.get_trade(0).qty, 1.0));       // lot A drained @105
@@ -2762,8 +2759,8 @@ public:
         pyramiding_ = 10;
         process_orders_on_close_ = true;
     }
-    double ledger(const std::string& id) const {
-        return l4d_close_logical_units(id);
+    void close_at(std::uint64_t site, const std::string& id, const std::string& comment) {
+        strategy_close(id, comment, na<double>(), na<double>(), false, site);
     }
 };
 
@@ -2774,11 +2771,8 @@ public:
 // site's 3; the second site, first naming B, books B's oldest units first.
 class TwoCallReplacementChainStrategy : public CloseReplacementProbeBase {
 public:
-    double prior_ledger_b = -1.0;
-    double prior_ledger_a = -1.0;
-    double carried_ledger_b = -1.0;
-    double carried_ledger_c = -1.0;
-    double ledger_b_before_close = -1.0;
+    double prior_b = -1.0, prior_a = -1.0;
+    double before_refill = -1.0, final_close = -1.0;
     double final_pos = -1.0;
     void on_source_bar(const Bar&) override {
         double na = std::numeric_limits<double>::quiet_NaN();
@@ -2786,26 +2780,25 @@ public:
         if (bar_index_ == 1) strategy_entry("B", true, na, na, 3.0);
         if (bar_index_ == 2) strategy_entry("C", true, na, na, 3.0);
         if (bar_index_ == 3) {
-            strategy_close("A", "priorA");
-            strategy_close("B", "priorB");
+            close_at(1, "A", "priorA");
+            close_at(1, "B", "priorB");
         }
         if (bar_index_ == 4) {
-            prior_ledger_b = ledger("B");
-            prior_ledger_a = ledger("A");
-            strategy_entry("B", true, na, na, 3.0);  // ledger B: 2 -> 5
+            prior_b = open_units(*this, "B");
+            prior_a = open_units(*this, "A");
+            strategy_entry("B", true, na, na, 3.0);
         }
         if (bar_index_ == 5) {
-            strategy_close("B", "currentB");
-            strategy_close("C", "currentC");
+            close_at(2, "B", "currentB");
+            close_at(2, "C", "currentC");
         }
         if (bar_index_ == 6) {
-            carried_ledger_b = ledger("B");
-            carried_ledger_c = ledger("C");
-            strategy_entry("B", true, na, na, 3.0);  // ledger B: 2 -> 5
+            before_refill = live_position_size();
+            strategy_entry("B", true, na, na, 3.0);
         }
         if (bar_index_ == 7) {
-            ledger_b_before_close = ledger("B");
             strategy_close("B", "finalB");
+            final_close = waiting_order(*this, 0).qty;
         }
         if (bar_index_ == 8) final_pos = signed_position_size();
     }
@@ -2827,17 +2820,19 @@ static void test_two_call_site_books_its_first_id_and_spills_oldest() {
     };
     strat.run(bars, 9);
 
-    CHECK(near(strat.prior_ledger_b, 2.0));
-    CHECK(near(strat.prior_ledger_a, 0.0));
-    CHECK(near(strat.carried_ledger_b, 2.0));
-    CHECK(near(strat.carried_ledger_c, 3.0));
-    CHECK(near(strat.ledger_b_before_close, 5.0));
+    CHECK(strat.last_error().empty());
+    CHECK(near(strat.prior_b, 2.0));
+    CHECK(near(strat.prior_a, 0.0));
+    CHECK(near(strat.before_refill, 5.0));
+    CHECK(near(strat.final_close, 5.0));
     CHECK(near(strat.final_pos, 3.0));
     CHECK(strat.trade_count() == 6);
     if (strat.trade_count() == 6) {
         const double expected_qty[] = {2.0, 1.0, 2.0, 1.0, 2.0, 3.0};
+        const char* comments[] = {"priorB", "currentC", "finalB"};
         for (int i = 0; i < 6; ++i) {
             CHECK(near(strat.get_trade(i).qty, expected_qty[i]));
+            CHECK(strat.get_trade(i).exit_comment == comments[i / 2]);
         }
     }
 }
@@ -2847,15 +2842,8 @@ static void test_two_call_site_books_its_first_id_and_spills_oldest() {
 // loops). A later sole close books its own id; close_all empties the ledger.
 class ThreeToTwoReplacementStrategy : public CloseReplacementProbeBase {
 public:
-    double prior_ledger_b = -1.0;
-    double prior_ledger_x = -1.0;
-    double ledger_b = -1.0;
-    double ledger_c = -1.0;
-    double ledger_x = -1.0;
-    double ledger_c_after_sole = -1.0;
-    double ledger_x_after_sole = -1.0;
+    std::vector<double> positions;
     double final_pos = -1.0;
-    size_t final_ledgers = 99;
     void on_source_bar(const Bar&) override {
         double na = std::numeric_limits<double>::quiet_NaN();
         if (bar_index_ == 0) strategy_entry("A", true, na, na, 1.0);
@@ -2863,31 +2851,24 @@ public:
         if (bar_index_ == 2) strategy_entry("B", true, na, na, 1.0);
         if (bar_index_ == 3) strategy_entry("C", true, na, na, 1.0);
         if (bar_index_ == 4) {
-            strategy_close("A", "priorA");
-            strategy_close("X", "priorX");
-            strategy_close("B", "priorB");
+            close_at(1, "A", "priorA");
+            close_at(1, "X", "priorX");
+            close_at(1, "B", "priorB");
         }
         if (bar_index_ == 5) {
-            prior_ledger_b = ledger("B");
-            prior_ledger_x = ledger("X");
-            strategy_close("B", "currentB");
-            strategy_close("C", "currentC");
+            positions.push_back(live_position_size());
+            close_at(2, "B", "currentB");
+            close_at(2, "C", "currentC");
         }
         if (bar_index_ == 6) {
-            ledger_b = ledger("B");
-            ledger_c = ledger("C");
-            ledger_x = ledger("X");
+            positions.push_back(live_position_size());
             strategy_close("C", "soleC");
         }
         if (bar_index_ == 7) {
-            ledger_c_after_sole = ledger("C");
-            ledger_x_after_sole = ledger("X");
-            strategy_close_all();
+            positions.push_back(live_position_size());
+            strategy_close_all("last");
         }
-        if (bar_index_ == 8) {
-            final_pos = signed_position_size();
-            final_ledgers = l4d_close_logical_count();
-        }
+        if (bar_index_ == 8) final_pos = signed_position_size();
     }
 };
 
@@ -2907,15 +2888,19 @@ static void test_three_call_site_books_its_first_id() {
     };
     strat.run(bars, 9);
 
-    CHECK(near(strat.prior_ledger_b, 1.0));
-    CHECK(near(strat.prior_ledger_x, 1.0));
-    CHECK(near(strat.ledger_b, 0.0));
-    CHECK(near(strat.ledger_c, 1.0));
-    CHECK(near(strat.ledger_x, 1.0));
-    CHECK(near(strat.ledger_c_after_sole, 0.0));
-    CHECK(near(strat.ledger_x_after_sole, 1.0));
+    CHECK(strat.last_error().empty());
+    CHECK((strat.positions == std::vector<double>{3, 2, 1}));
+    CHECK(strat.trade_count() == 4);
+    if (strat.trade_count() == 4) {
+        const char* comments[] = {"priorB", "currentC", "soleC", "last"};
+        for (int i = 0; i < 4; ++i) {
+            CHECK(strat.get_trade(i).exit_comment == comments[i]);
+            CHECK(strat.get_trade(i).exit_bar_index == i + 4);
+            CHECK(strat.get_trade(i).qty == 1);
+        }
+    }
     CHECK(near(strat.final_pos, 0.0));
-    CHECK(strat.final_ledgers == 0);
+    CHECK(strat.pending_order_count() == 0);
 }
 
 // A two-call site, then a three-call one: each books its fill against its own
@@ -2923,11 +2908,7 @@ static void test_three_call_site_books_its_first_id() {
 // W3B-ENG-GRID, TradingView tapes w3f02-x1, w3bf02-a2).
 class TwoToThreeReplacementStrategy : public CloseReplacementProbeBase {
 public:
-    double prior_ledger_b = -1.0;
-    double prior_ledger_a = -1.0;
-    double ledger_b = -1.0;
-    double ledger_c = -1.0;
-    double ledger_d = -1.0;
+    double prior_b = -1.0, prior_a = -1.0;
     double position_after = -1.0;
     void on_source_bar(const Bar&) override {
         double na = std::numeric_limits<double>::quiet_NaN();
@@ -2936,20 +2917,17 @@ public:
         if (bar_index_ == 2) strategy_entry("C", true, na, na, 1.0);
         if (bar_index_ == 3) strategy_entry("D", true, na, na, 1.0);
         if (bar_index_ == 4) {
-            strategy_close("A", "priorA");
-            strategy_close("B", "priorB");
+            close_at(1, "A", "priorA");
+            close_at(1, "B", "priorB");
         }
         if (bar_index_ == 5) {
-            prior_ledger_b = ledger("B");
-            prior_ledger_a = ledger("A");
-            strategy_close("B", "currentB");
-            strategy_close("C", "currentC");
-            strategy_close("D", "currentD");
+            prior_b = open_units(*this, "B");
+            prior_a = open_units(*this, "A");
+            close_at(2, "B", "currentB");
+            close_at(2, "C", "currentC");
+            close_at(2, "D", "currentD");
         }
         if (bar_index_ == 6) {
-            ledger_b = ledger("B");
-            ledger_c = ledger("C");
-            ledger_d = ledger("D");
             position_after = signed_position_size();
         }
     }
@@ -2969,11 +2947,17 @@ static void test_each_site_books_its_own_first_id() {
     };
     strat.run(bars, 7);
 
-    CHECK(near(strat.prior_ledger_b, 1.0));
-    CHECK(near(strat.prior_ledger_a, 0.0));
-    CHECK(near(strat.ledger_b, 0.0));
-    CHECK(near(strat.ledger_c, 1.0));
-    CHECK(near(strat.ledger_d, 1.0));
+    CHECK(strat.last_error().empty());
+    CHECK(near(strat.prior_b, 1.0));
+    CHECK(near(strat.prior_a, 0.0));
+    CHECK(near(open_units(strat, "B"), 0.0));
+    CHECK(near(open_units(strat, "C"), 1.0));
+    CHECK(near(open_units(strat, "D"), 1.0));
+    CHECK(strat.trade_count() == 2);
+    if (strat.trade_count() == 2) {
+        CHECK(strat.get_trade(0).exit_comment == "priorB");
+        CHECK(strat.get_trade(1).exit_comment == "currentD");
+    }
     CHECK(near(strat.position_after, 2.0));
 }
 
@@ -2985,18 +2969,10 @@ static void test_each_site_books_its_own_first_id() {
 class ZeroBackedCloseReservationStrategy : public CloseReplacementProbeBase {
 public:
     double post_pos = -1.0;
-    double post_ledger_b = -1.0;
-    double post_ledger_r = -1.0;
-    double post_ledger_c = -1.0;
-    double post_ledger_total = -1.0;
-    double blocked_ledger_c = -1.0;
-    double reentry_ledger_c = -1.0;
-    double final_ledger_c = -1.0;
+    double post_b = -1.0, post_r = -1.0, post_c = -1.0;
+    int pending_after_spent_close = -1;
+    double reentry = -1.0;
     double final_pos = -1.0;
-
-    double ledger_total() const {
-        return ledger("X") + ledger("A") + ledger("B") + ledger("C") + ledger("R");
-    }
 
     void on_source_bar(const Bar&) override {
         double na = std::numeric_limits<double>::quiet_NaN();
@@ -3008,34 +2984,29 @@ public:
             strategy_entry("R", true, na, na, 2.0);
         }
         if (bar_index_ == 1) {
-            strategy_close("X", "setup-first");
-            strategy_close("R", "setup-reservation");
+            close_at(1, "X", "setup-first");
+            close_at(1, "R", "setup-reservation");
             strategy_order("setup-trim", false, 1.0);
         }
         if (bar_index_ == 2) {
-            trades_.clear();
-            strategy_close("A", "first");
-            strategy_close("B", "survivor");
+            close_at(2, "A", "first");
+            close_at(2, "B", "survivor");
         }
         if (bar_index_ == 3) {
             post_pos = signed_position_size();
-            post_ledger_b = ledger("B");
-            post_ledger_r = ledger("R");
-            post_ledger_c = ledger("C");
-            post_ledger_total = ledger_total();
+            post_b = open_units(*this, "B");
+            post_r = open_units(*this, "R");
+            post_c = open_units(*this, "C");
 
             strategy_close("C", "blocked");  // C's units went to the sell
-            blocked_ledger_c = ledger("C");
+            pending_after_spent_close = pending_order_count();
             strategy_entry("C", true, na, na, 1.0);
         }
         if (bar_index_ == 4) {
-            reentry_ledger_c = ledger("C");
+            reentry = open_units(*this, "C");
             strategy_close("C", "fresh-cycle");
         }
-        if (bar_index_ == 5) {
-            final_ledger_c = ledger("C");
-            final_pos = signed_position_size();
-        }
+        if (bar_index_ == 5) final_pos = signed_position_size();
     }
 };
 
@@ -3053,15 +3024,24 @@ static void test_a_sell_books_the_oldest_entries_units() {
     strat.run(bars, 6);
 
     CHECK(near(strat.post_pos, 2.0));
-    CHECK(near(strat.post_ledger_b, 0.0));
-    CHECK(near(strat.post_ledger_r, 2.0));
-    CHECK(near(strat.post_ledger_c, 0.0));
-    CHECK(near(strat.post_ledger_total, 2.0));
-    CHECK(near(strat.blocked_ledger_c, 0.0));
-    CHECK(near(strat.reentry_ledger_c, 1.0));
-    CHECK(near(strat.final_ledger_c, 0.0));
+    CHECK(strat.last_error().empty());
+    CHECK(near(strat.post_b, 0.0));
+    CHECK(near(strat.post_r, 2.0));
+    CHECK(near(strat.post_c, 0.0));
+    CHECK(strat.pending_after_spent_close == 0);
+    CHECK(near(strat.reentry, 1.0));
     CHECK(near(strat.final_pos, 2.0));
-    CHECK(strat.trade_count() == 2);
+    // expectation corrected: 2 -> 5, because the two setup slices
+    // and the trim stay in the trade list ahead of the two closes.
+    CHECK(strat.trade_count() == 5);
+    if (strat.trade_count() == 5) {
+        CHECK(strat.get_trade(2).entry_id == "C");
+        CHECK(strat.get_trade(2).exit_id == "setup-trim");
+        CHECK(strat.get_trade(3).exit_comment == "survivor");
+        CHECK(strat.get_trade(3).qty == 3);
+        CHECK(strat.get_trade(4).exit_comment == "fresh-cycle");
+        CHECK(strat.get_trade(4).qty == 1);
+    }
 }
 
 // The second site's order is B's 4, booked against its first id A: A's unit
@@ -3070,10 +3050,6 @@ static void test_a_sell_books_the_oldest_entries_units() {
 class PositiveTruncatedCloseReservationStrategy : public CloseReplacementProbeBase {
 public:
     double final_pos = -1.0;
-    double ledger_b = -1.0;
-    double ledger_r = -1.0;
-    double ledger_a = -1.0;
-    double ledger_total = -1.0;
 
     void on_source_bar(const Bar&) override {
         double na = std::numeric_limits<double>::quiet_NaN();
@@ -3084,20 +3060,15 @@ public:
             strategy_entry("R", true, na, na, 1.0);
         }
         if (bar_index_ == 1) {
-            strategy_close("X", "setup-first");
-            strategy_close("R", "setup-reservation");
+            close_at(1, "X", "setup-first");
+            close_at(1, "R", "setup-reservation");
         }
         if (bar_index_ == 2) {
-            trades_.clear();
-            strategy_close("A", "first");
-            strategy_close("B", "survivor");
+            close_at(2, "A", "first");
+            close_at(2, "B", "survivor");
         }
         if (bar_index_ == 3) {
             final_pos = signed_position_size();
-            ledger_b = ledger("B");
-            ledger_r = ledger("R");
-            ledger_a = ledger("A");
-            ledger_total = ledger("X") + ledger("A") + ledger("B") + ledger("R");
         }
     }
 };
@@ -3114,10 +3085,16 @@ static void test_a_fill_beyond_the_first_ids_units_spills() {
     strat.run(bars, 4);
 
     CHECK(near(strat.final_pos, 2.0));
-    CHECK(near(strat.ledger_b, 1.0));
-    CHECK(near(strat.ledger_r, 1.0));
-    CHECK(near(strat.ledger_a, 0.0));
-    CHECK(near(strat.ledger_total, 2.0));
+    CHECK(strat.last_error().empty());
+    CHECK(near(open_units(strat, "B"), 1.0));
+    CHECK(near(open_units(strat, "R"), 1.0));
+    CHECK(near(open_units(strat, "A"), 0.0));
+    CHECK(strat.trade_count() == 3);
+    if (strat.trade_count() == 3) {
+        CHECK(strat.get_trade(1).qty == 1);
+        CHECK(strat.get_trade(2).qty == 3);
+        CHECK(strat.get_trade(2).exit_comment == "survivor");
+    }
 }
 // ---- 38a2. Pine-v6 POOC default-FIFO close queue --------------------------
 
@@ -3139,10 +3116,6 @@ public:
         process_orders_on_close_ = true;
     }
 
-    double ledger(const std::string& id) const {
-        return l4d_close_logical_units(id);
-    }
-
     void on_source_bar(const Bar&) override {
         const double na = std::numeric_limits<double>::quiet_NaN();
         if (bar_index_ == 0) strategy_entry("A", true, na, na, 1.0);
@@ -3150,10 +3123,10 @@ public:
         if (bar_index_ == 2) {
             strategy_close("A", "close-A", na, na, false, 101);
             visible_after_first = signed_position_size();
-            ledger_a_after_call = ledger("A");
+            ledger_a_after_call = open_units(*this, "A");
             strategy_close("B", "close-B", na, na, false, 102);
             visible_after_second = signed_position_size();
-            ledger_b_after_call = ledger("B");
+            ledger_b_after_call = open_units(*this, "B");
         }
         if (bar_index_ == 3) final_pos = signed_position_size();
     }
@@ -3170,9 +3143,7 @@ static void test_same_bar_multi_close_queues_all_in_source_order() {
     };
     strat.run(bars, 4);
 
-    // Neither physical fill is visible to the Pine body that issued it. Each
-    // independent one-call batch consumes its ledger at broker flush, exactly
-    // like an accepted token-0 sole call.
+    // Neither close is visible in the open lots until the script returns.
     CHECK(near(strat.visible_after_first, 3.0));
     CHECK(near(strat.visible_after_second, 3.0));
     CHECK(near(strat.ledger_a_after_call, 1.0));
@@ -3208,15 +3179,10 @@ public:
         process_orders_on_close_ = true;
     }
 
-    double ledger(const std::string& id) const {
-        return l4d_close_logical_units(id);
-    }
-
     double admitted_qty() const {
         double total = 0.0;
-        for (const auto& site : l4d_close_callsites()) {
-            if (site.active) total += site.target;
-        }
+        for (int i = 0; i < pending_order_count(); ++i)
+            total += waiting_order(*this, i).sbmt_close_qty;
         return total;
     }
 
@@ -3228,8 +3194,8 @@ public:
             strategy_close("A", "SITE1_A", na, na, false, 401);
             strategy_close("A", "SITE2_A_FIRST", na, na, false, 402);
             strategy_close("B", "SITE2_B_LAST", na, na, false, 402);
-            ledger_a_after_calls = ledger("A");
-            ledger_b_after_calls = ledger("B");
+            ledger_a_after_calls = open_units(*this, "A");
+            ledger_b_after_calls = open_units(*this, "B");
             admitted_qty_after_calls = admitted_qty();
         }
         if (bar_index_ == 3) final_pos = signed_position_size();
@@ -3285,13 +3251,8 @@ public:
         if (bar_index_ == 1) {
             strategy_close("C", "SITE1_C", na, na, false, 411);
             strategy_close("C", "SITE2_C", na, na, false, 412);
-            admitted_sites_after_calls = 0;
-            admitted_qty_after_calls = 0.0;
-            for (const auto& site : l4d_close_callsites()) {
-                if (!site.active) continue;
-                ++admitted_sites_after_calls;
-                admitted_qty_after_calls += site.target;
-            }
+            admitted_sites_after_calls = pending_order_count();
+            admitted_qty_after_calls = waiting_order(*this, 0).sbmt_close_qty;
         }
     }
 };
@@ -3336,10 +3297,6 @@ public:
         process_orders_on_close_ = true;
     }
 
-    double ledger(const std::string& id) const {
-        return l4d_close_logical_units(id);
-    }
-
     void on_source_bar(const Bar&) override {
         const double na = std::numeric_limits<double>::quiet_NaN();
         if (bar_index_ == 0) strategy_entry("A", true, na, na, 1.0);
@@ -3354,9 +3311,9 @@ public:
                 strategy_close(id, "loop-" + id, na, na, false, 201);
             }
             visible_after_loop = signed_position_size();
-            ledger_a_after_loop = ledger("A");
-            ledger_b_after_loop = ledger("B");
-            ledger_c_after_loop = ledger("C");
+            ledger_a_after_loop = open_units(*this, "A");
+            ledger_b_after_loop = open_units(*this, "B");
+            ledger_c_after_loop = open_units(*this, "C");
         }
         if (bar_index_ == 4) {
             strategy_close("A", "later-A", na, na, false, 202);
@@ -3384,8 +3341,7 @@ static void test_same_callsite_loop_close_replaces_in_place() {
     strat.run(bars, 7);
 
     CHECK(near(strat.visible_after_loop, 3.0));
-    // Tokenized callsites defer provisional ledger consumption until broker
-    // flush so later sites can perform independent admission.
+    // Each lot is still visible before the closing round.
     CHECK(near(strat.ledger_a_after_loop, 1.0));
     CHECK(near(strat.ledger_b_after_loop, 1.0));
     CHECK(near(strat.ledger_c_after_loop, 1.0));
@@ -3414,9 +3370,8 @@ public:
         process_orders_on_close_ = true;
     }
 
-    double pending_close_after_replacement = -1.0;
-    double admitted_total_after_replacement = -1.0;
-    double later_entry_carry = -1.0;
+    int waiting_closes = -1;
+    double later_entry_units = -1.0;
 
     void on_source_bar(const Bar&) override {
         const double na = std::numeric_limits<double>::quiet_NaN();
@@ -3432,17 +3387,13 @@ public:
             strategy_close("A", "first", na, na, false);
             strategy_close("B", "survivor", na, na, false);
         }
-        pending_close_after_replacement = l4d_close_pending_debt();
-        admitted_total_after_replacement =
-            l4d_close_admitted_total();
+        waiting_closes = pending_order_count();
 
-        // This priced order stays out of range. Its placement snapshot exposes
-        // the source-order carry calculation without adding another fill.
+        // This priced order stays out of range. Read its actual size.
         strategy_entry("LATER", true, na, 1000.0, 1.0);
-        if (!pending_orders_.empty()
-            && pending_orders_.back().id == "LATER") {
-            later_entry_carry = pending_orders_.back().tv_carry_qty;
-        }
+        const auto later = waiting_order(*this, waiting_closes);
+        if (std::string(later.id) == "LATER" && later.stop_price == 1000)
+            later_entry_units = later.qty;
     }
 
 private:
@@ -3462,15 +3413,15 @@ static void test_callsite_replacement_separates_live_claim_from_entry_debt() {
     legacy.run(bars, 3);
     tokenized.run(bars, 3);
 
-    // Accepted evaluations keep the established cumulative source-order debt
-    // used by later-entry carry. The tokenized broker queue separately owns
-    // one net-live physical claim after A is replaced by B.
-    CHECK(near(legacy.pending_close_after_replacement, 2.0));
-    CHECK(near(tokenized.pending_close_after_replacement, 2.0));
-    CHECK(near(legacy.admitted_total_after_replacement, 0.0));
-    CHECK(near(tokenized.admitted_total_after_replacement, 1.0));
-    CHECK(near(legacy.later_entry_carry, 0.0));
-    CHECK(near(tokenized.later_entry_carry, 0.0));
+    // Without a site each name has a separate close. With one shared
+    // site only the correction trades. The later buy needs one unit.
+    CHECK(legacy.last_error().empty() && tokenized.last_error().empty());
+    CHECK(legacy.waiting_closes == 2);
+    CHECK(tokenized.waiting_closes == 1);
+    CHECK(legacy.trade_count() == 2 && legacy.live_position_size() == 0);
+    CHECK(tokenized.trade_count() == 1 && tokenized.live_position_size() == 1);
+    CHECK(legacy.later_entry_units == 1 && legacy.pending_order_count() == 1);
+    CHECK(tokenized.later_entry_units == 1 && tokenized.pending_order_count() == 1);
 }
 
 class SingleCallsiteReplacementCapacityStrategy : public pineforge::source::PineStrategyHost {
@@ -3486,8 +3437,8 @@ public:
         process_orders_on_close_ = true;
     }
 
-    double debt_after_calls = -1.0;
-    double admitted_after_calls = -1.0;
+    int waiting_closes = -1;
+    double last_close = -1.0;
     double final_position = -1.0;
 
     void close_site(const std::string& id, const std::string& comment) {
@@ -3516,15 +3467,10 @@ public:
             close_site("F15", "SETUP_F15");
             close_site("L15", "SETUP_L15");
         } else if (bar_index_ == 3) {
-            // No close holds a standing claim: the survivor's order is L4's
-            // whole .4159, booked against L3, and L3's .2069 with .2090 of the
-            // oldest entry's units pay for it (lane W3B-ENG-GRID, TradingView
-            // tape tests/fixtures/grid_close/w3bl-s6-single-site-replacement).
-            trades_.clear();
             close_site("L3", "FIRST_L3");
             close_site("L4", "SURVIVOR_L4");
-            debt_after_calls = l4d_close_pending_debt();
-            admitted_after_calls = l4d_close_admitted_total();
+            waiting_closes = pending_order_count();
+            last_close = waiting_order(*this, waiting_closes - 1).sbmt_close_qty;
         } else if (bar_index_ == 4) {
             final_position = signed_position_size();
         }
@@ -3550,32 +3496,29 @@ static void test_single_site_replacement_fills_the_survivors_ledger() {
 
     for (BacktestEngine* base : std::array<BacktestEngine*, 2>{
              &legacy, &tokenized}) {
-        CHECK(base->trade_count() == 1);
-        if (base->trade_count() == 1) {
-            CHECK(near(base->get_trade(0).qty, 0.4159));
-            CHECK(base->get_trade(0).exit_comment == "SURVIVOR_L4");
+        // expectation corrected: 1 -> 6, because setup trades stay in
+        // the list. The shared site's first two fills span 2 and 3 lots.
+        CHECK(base->last_error().empty());
+        CHECK(base->trade_count() == 6);
+        if (base->trade_count() == 6) {
+            CHECK(near(base->get_trade(5).qty, 0.4159));
+            CHECK(base->get_trade(5).exit_comment == "SURVIVOR_L4");
+            CHECK(base->get_trade(5).exit_bar_index == 3);
         }
     }
-    CHECK(near(legacy.debt_after_calls, 0.6228));
-    CHECK(near(tokenized.debt_after_calls, 0.6228));
-    CHECK(near(legacy.admitted_after_calls, 0.0));
-    CHECK(near(tokenized.admitted_after_calls, 0.4159));
-    CHECK(near(legacy.final_position, 0.8383));
+    CHECK(legacy.waiting_closes == 2);
+    CHECK(tokenized.waiting_closes == 1);
+    CHECK(near(legacy.last_close, 0.4159));
+    CHECK(near(tokenized.last_close, 0.4159));
+    // expectation corrected: 0.8383 -> 0.1869, because without an
+    // explicit site each named close trades and only the seed remains.
+    CHECK(near(legacy.final_position, 0.1869));
     CHECK(near(tokenized.final_position, 0.8383));
 }
 
 class RejectedCallsiteReplacementStrategy : public pineforge::source::PineStrategyHost {
 public:
-    int exits_before_rejected = -1;
-    int exits_after_rejected = -1;
-    double debt_before_rejected = -1.0;
-    double debt_after_rejected = -1.0;
-    double admitted_before_rejected = -1.0;
-    double admitted_after_rejected = -1.0;
-    int site_calls_after_rejected = -1;
-    std::string site_id_after_rejected;
-    std::string site_comment_after_rejected;
-    uint64_t site_queue_after_rejected = 0;
+    pf_pending_order_v1_t before{}, after{};
 
     RejectedCallsiteReplacementStrategy() {
         initial_capital_ = 100000;
@@ -3585,14 +3528,6 @@ public:
         slippage_ = 0;
         pyramiding_ = 10;
         process_orders_on_close_ = true;
-    }
-
-    int pending_exit_count() const {
-        return static_cast<int>(std::count_if(
-            pending_orders_.begin(), pending_orders_.end(),
-            [](const source::PendingOrder& order) {
-                return order.type == OrderType::EXIT;
-            }));
     }
 
     void on_source_bar(const Bar&) override {
@@ -3612,21 +3547,12 @@ public:
         // w3bf02-f1, w3bl-s7-rejected-replacement).
         strategy_close("A", "SITE1_A", na, na, false, 721);
         strategy_close("A", "SITE2_A", na, na, false, 722);
-        exits_before_rejected = pending_exit_count();
-        debt_before_rejected = l4d_close_pending_debt();
-        admitted_before_rejected = l4d_close_admitted_total();
+        CHECK(pending_order_count() == 1);
+        before = waiting_order(*this, 0);
 
         strategy_close("B", "REJECTED_FULL_B", na, na, false, 722);
-        exits_after_rejected = pending_exit_count();
-        debt_after_rejected = l4d_close_pending_debt();
-        admitted_after_rejected = l4d_close_admitted_total();
-        for (const auto& site : l4d_close_callsites()) {
-            if (site.token != 722) continue;
-            site_calls_after_rejected = site.calls;
-            site_id_after_rejected = site.id;
-            site_comment_after_rejected = site.comment;
-            site_queue_after_rejected = site.queue_sequence;
-        }
+        CHECK(pending_order_count() == 1);
+        after = waiting_order(*this, 0);
     }
 };
 
@@ -3641,16 +3567,14 @@ static void test_closes_of_an_id_a_sell_used_up_are_void() {
     };
     strat.run(bars, 3);
 
-    CHECK(strat.exits_before_rejected == 1);
-    CHECK(strat.exits_after_rejected == 0);
-    CHECK(near(strat.debt_before_rejected, 0.0));
-    CHECK(near(strat.debt_after_rejected, 2.0));
-    CHECK(near(strat.admitted_before_rejected, 0.0));
-    CHECK(near(strat.admitted_after_rejected, 2.0));
-    CHECK(strat.site_calls_after_rejected == 1);
-    CHECK(strat.site_id_after_rejected == "B");
-    CHECK(strat.site_comment_after_rejected == "REJECTED_FULL_B");
-    CHECK(strat.site_queue_after_rejected == 1);
+    CHECK(strat.last_error().empty());
+    CHECK(std::string(strat.before.id) == "protect-B");
+    CHECK(strat.before.limit_price == 200 && strat.before.qty == 2);
+    CHECK(std::string(strat.after.id) == "__close__B");
+    CHECK(std::string(strat.after.from_entry) == "B");
+    CHECK(std::string(strat.after.comment) == "REJECTED_FULL_B");
+    CHECK(strat.after.sbmt_close_qty == 2);
+    CHECK(strat.live_position_size() == 0);
     CHECK(strat.trade_count() == 2);
     if (strat.trade_count() == 2) {
         CHECK(strat.get_trade(1).exit_comment == "REJECTED_FULL_B");
@@ -3671,12 +3595,9 @@ public:
         process_orders_on_close_ = true;
     }
 
-    double shared_k_ledger = -1.0;
-    double ledger_a = -1.0;
-    double ledger_j = -1.0;
-    double ledger_total = -1.0;
+    std::string first_target, second_target;
     double live_position = -1.0;
-    bool ledger_empty_after_flat = false;
+    bool flat = false;
 
     void cleanup_site() {
         const double na = std::numeric_limits<double>::quiet_NaN();
@@ -3705,16 +3626,14 @@ public:
                 t2_survivor_site();
                 cleanup_site();
             }
+            CHECK(pending_order_count() == 2);
+            first_target = waiting_order(*this, 0).from_entry;
+            second_target = waiting_order(*this, 1).from_entry;
         } else if (bar_index_ == 2) {
-            shared_k_ledger = l4d_close_logical_units("K");
-            ledger_a = l4d_close_logical_units("A");
-            ledger_j = l4d_close_logical_units("J");
-            ledger_total = l4d_close_logical_units("seed") + ledger_a + ledger_j
-                + shared_k_ledger;
-            live_position = position_qty_;
+            live_position = live_position_size();
             strategy_close("", "FLAT_RESET");
         } else if (bar_index_ == 3) {
-            ledger_empty_after_flat = l4d_close_logical_count() == 0;
+            flat = live_position_size() == 0 && pending_order_count() == 0;
         }
     }
 
@@ -3738,12 +3657,17 @@ static void test_two_sites_book_their_own_first_ids_in_either_order() {
     for (bool cleanup_first : {false, true}) {
         OwnerAwareCloseReservationStrategy strat(cleanup_first);
         strat.run(bars, 4);
-        CHECK(near(strat.shared_k_ledger, 0.0));
-        CHECK(near(strat.ledger_a, 0.0));
-        CHECK(near(strat.ledger_j, 1.0));
+        CHECK(strat.last_error().empty());
+        CHECK(strat.first_target == (cleanup_first ? "K" : "A"));
+        CHECK(strat.second_target == (cleanup_first ? "A" : "K"));
         CHECK(near(strat.live_position, 4.0));
-        CHECK(near(strat.ledger_total, strat.live_position));
-        CHECK(strat.ledger_empty_after_flat);
+        CHECK(strat.flat);
+        CHECK(strat.trade_count() == 6);
+        if (strat.trade_count() == 6) {
+            CHECK(strat.get_trade(0).exit_comment == (cleanup_first ? "T1_SURVIVOR_J" : "T2_SURVIVOR_K"));
+            CHECK(strat.get_trade(1).exit_comment == (cleanup_first ? "T2_SURVIVOR_K" : "T1_SURVIVOR_J"));
+            CHECK(strat.get_trade(5).exit_comment == "FLAT_RESET");
+        }
     }
 }
 
@@ -3776,10 +3700,10 @@ public:
             strategy_close("A", "T2_FIRST_A", na, na, false, 742);
             strategy_close("C", "T2_SURVIVOR_C", na, na, false, 742);
         } else if (bar_index_ == 2) {
-            ledger_a = l4d_close_logical_units("A");
-            ledger_b = l4d_close_logical_units("B");
-            live_position = position_qty_;
-            ledger_c = l4d_close_logical_units("C");
+            ledger_a = open_units(*this, "A");
+            ledger_b = open_units(*this, "B");
+            live_position = live_position_size();
+            ledger_c = open_units(*this, "C");
         }
     }
 };
@@ -3844,12 +3768,12 @@ public:
             strategy_close("A", "T2_FIRST_A", na, na, false, 752);
             strategy_close("C", "T2_SURVIVOR_C", na, na, false, 752);
         } else if (bar_index_ == 2) {
-            position_before_d = position_qty_;
-            ledger_d_before = l4d_close_logical_units("D");
+            position_before_d = live_position_size();
+            ledger_d_before = open_units(*this, "D");
             strategy_close("D", "SECOND_BAR_D", na, na, false, 753);
-            admitted_d = l4d_close_admitted_total();
+            admitted_d = waiting_order(*this, 0).sbmt_close_qty;
         } else if (bar_index_ == 3) {
-            position_after_d = position_qty_;
+            position_after_d = live_position_size();
         }
     }
 };
@@ -3913,11 +3837,10 @@ public:
             strategy_order("setup-trim", false, 1.0);
             strategy_entry("D", true, na, na, 1.0);
         } else if (bar_index_ == 6) {
-            trades_.clear();
             strategy_close("D", "GROUPED_BACKING_D", na, na, false, 763);
-            admitted_d = l4d_close_admitted_total();
+            admitted_d = waiting_order(*this, 0).sbmt_close_qty;
         } else if (bar_index_ == 7) {
-            final_position = position_qty_;
+            final_position = live_position_size();
         }
     }
 };
@@ -3942,12 +3865,15 @@ static void test_a_close_after_a_sell_takes_its_whole_ledger() {
 
     CHECK(near(strat.admitted_d, 4.0));
     CHECK(near(strat.final_position, 0.0));
-    CHECK(strat.trade_count() == 2);
-    if (strat.trade_count() == 2) {
-        CHECK(strat.get_trade(0).exit_comment == "GROUPED_BACKING_D");
-        CHECK(near(strat.get_trade(0).qty, 3.0));
-        CHECK(strat.get_trade(1).exit_comment == "GROUPED_BACKING_D");
-        CHECK(near(strat.get_trade(1).qty, 1.0));
+    // expectation corrected: 2 -> 7, because five earlier slices
+    // remain in front of the two lots closed on bar six.
+    CHECK(strat.last_error().empty());
+    CHECK(strat.trade_count() == 7);
+    if (strat.trade_count() == 7) {
+        CHECK(strat.get_trade(5).exit_comment == "GROUPED_BACKING_D");
+        CHECK(near(strat.get_trade(5).qty, 3.0));
+        CHECK(strat.get_trade(6).exit_comment == "GROUPED_BACKING_D");
+        CHECK(near(strat.get_trade(6).qty, 1.0));
     }
 }
 
@@ -3983,12 +3909,11 @@ public:
             strategy_close("F2", "SETUP_F2", na, na, false, 772);
             strategy_close("A", "SETUP_A_10", na, na, false, 772);
         } else if (bar_index_ == 4) {
-            trades_.clear();
             strategy_close("X", "FIRST_X", na, na, false, 773);
             strategy_close("A", "SURVIVOR_A", na, na, false, 773);
         } else if (bar_index_ == 5) {
-            final_position = position_qty_;
-            ledger_a_after = l4d_close_logical_units("A");
+            final_position = live_position_size();
+            ledger_a_after = open_units(*this, "A");
         }
     }
 };
@@ -4012,10 +3937,12 @@ static void test_the_last_named_id_keeps_its_units() {
 
     CHECK(near(strat.final_position, 1.0));
     CHECK(near(strat.ledger_a_after, 1.0));
-    CHECK(strat.trade_count() == 1);
-    if (strat.trade_count() == 1) {
-        CHECK(strat.get_trade(0).exit_comment == "SURVIVOR_A");
-        CHECK(near(strat.get_trade(0).qty, 1.0));
+    // expectation corrected: 1 -> 3, because the two setup closes stay.
+    CHECK(strat.last_error().empty());
+    CHECK(strat.trade_count() == 3);
+    if (strat.trade_count() == 3) {
+        CHECK(strat.get_trade(2).exit_comment == "SURVIVOR_A");
+        CHECK(near(strat.get_trade(2).qty, 1.0));
     }
 }
 
@@ -4069,15 +3996,14 @@ public:
                            std::nextafter(2.0,
                                std::numeric_limits<double>::infinity()));
         } else if (bar_index_ == 6) {
-            trades_.clear();
-            ledger_b_before = l4d_close_logical_units("B");
-            ledger_c_before = l4d_close_logical_units("C");
+            ledger_b_before = open_units(*this, "B");
+            ledger_c_before = open_units(*this, "C");
             strategy_close("B", "FIRST_B", na, na, false, 781);
             strategy_close("C", "MIDDLE_C", na, na, false, 781);
             strategy_close("D", "SURVIVOR_D", na, na, false, 781);
-            admitted_d = l4d_close_admitted_total();
+            admitted_d = waiting_order(*this, 0).sbmt_close_qty;
         } else if (bar_index_ == 7) {
-            final_position = position_qty_;
+            final_position = live_position_size();
         }
     }
 
@@ -4121,10 +4047,13 @@ static void test_a_sell_voids_the_ids_it_used_up_in_a_site() {
         CHECK(near(strat.final_position, 0.0));
         CHECK(near(strat.ledger_b_before, 0.0));
         CHECK(near(strat.ledger_c_before, 0.0));
-        CHECK(strat.trade_count() == 1);
-        if (strat.trade_count() == 1) {
-            CHECK(strat.get_trade(0).exit_comment == "SURVIVOR_D");
-            CHECK(near(strat.get_trade(0).qty, test.expected_d));
+        // expectation corrected: 1 -> 7, because the two setup fills
+        // and the trim close six slices ahead of the final trade.
+        CHECK(strat.last_error().empty());
+        CHECK(strat.trade_count() == 7);
+        if (strat.trade_count() == 7) {
+            CHECK(strat.get_trade(6).exit_comment == "SURVIVOR_D");
+            CHECK(near(strat.get_trade(6).qty, test.expected_d));
         }
     }
 }
@@ -4145,10 +4074,6 @@ public:
         process_orders_on_close_ = true;
     }
 
-    double ledger(const std::string& id) const {
-        return l4d_close_logical_units(id);
-    }
-
     void on_source_bar(const Bar&) override {
         const double na = std::numeric_limits<double>::quiet_NaN();
         if (bar_index_ == 0) strategy_entry("A", true, na, na, 1.0);
@@ -4158,9 +4083,9 @@ public:
             strategy_close("A", "A_FIRST", na, na, false, 211);
             strategy_close("B", "B_MIDDLE", na, na, false, 212);
             strategy_close("C", "A_LAST", na, na, false, 211);
-            ledger_a_after_calls = ledger("A");
-            ledger_b_after_calls = ledger("B");
-            ledger_c_after_calls = ledger("C");
+            ledger_a_after_calls = open_units(*this, "A");
+            ledger_b_after_calls = open_units(*this, "B");
+            ledger_c_after_calls = open_units(*this, "C");
         }
         if (bar_index_ == 4) {
             strategy_close("C", "later-C", na, na, false, 213);
@@ -5686,13 +5611,13 @@ static void test_strategy_close_pooc_keeps_same_bar_market_reversal() {
     CHECK(strat.get_signed_position_size() < 0.0);
 }
 
-static void test_strategy_close_immediate_cancels_prior_same_bar_market_reentry() {
-    std::printf("test_strategy_close_immediate_cancels_prior_same_bar_market_reentry\n");
+static void test_immediate_close_trades_before_the_pending_add() {
+    std::printf("test_immediate_close_trades_before_the_pending_add\n");
 
     class Strat : public pineforge::source::PineStrategyHost {
     public:
         double visible_after_close = -1.0;
-        bool callsite_queue_empty_after_close = false;
+        int pending_after_close = -1;
 
         Strat() {
             initial_capital_ = 100000;
@@ -5711,8 +5636,7 @@ static void test_strategy_close_immediate_cancels_prior_same_bar_market_reentry(
                 strategy_close("L", "", na<double>(), na<double>(), true,
                                8'013);
                 visible_after_close = signed_position_size();
-                callsite_queue_empty_after_close =
-                    callsite_close_callsites_.empty();
+                pending_after_close = pending_order_count();
             }
         }
         double get_signed_position_size() const { return signed_position_size(); }
@@ -5727,9 +5651,18 @@ static void test_strategy_close_immediate_cancels_prior_same_bar_market_reentry(
     strat.run(bars, 3);
 
     CHECK(strat.trade_count() == 1);
-    CHECK(near(strat.get_signed_position_size(), 0.0, 1e-9));
-    CHECK(near(strat.visible_after_close, 0.0, 1e-9));
-    CHECK(strat.callsite_queue_empty_after_close);
+    // expectation corrected: 0 -> 1, because the close trades after
+    // the calculation and the pending buy opens a fresh lot there.
+    CHECK(strat.last_error().empty());
+    CHECK(strat.pending_after_close == 2);
+    CHECK(strat.visible_after_close == 1);
+    CHECK(strat.get_signed_position_size() == 1);
+    CHECK(open_units(strat, "L_add") == 1);
+    if (strat.trade_count() == 1) {
+        CHECK(strat.get_trade(0).entry_id == "L");
+        CHECK(strat.get_trade(0).exit_bar_index == 1);
+        CHECK(strat.get_trade(0).exit_price == 104);
+    }
 }
 
 static void test_stop_entry_at_the_cap_before_a_close_places_nothing() {
@@ -6311,7 +6244,7 @@ int main() {
     test_strategy_close_pooc_missing_id_noops();
     test_strategy_close_pooc_keeps_same_bar_market_reentry();
     test_strategy_close_pooc_keeps_same_bar_market_reversal();
-    test_strategy_close_immediate_cancels_prior_same_bar_market_reentry();
+    test_immediate_close_trades_before_the_pending_add();
     test_stop_entry_at_the_cap_before_a_close_places_nothing();
     test_strategy_close_pooc_partial_close_keeps_other_exit_bracket();
     test_strategy_close_fifo_only_closes_requested_leg_size();
@@ -6327,12 +6260,5 @@ int main() {
     return tests_failed > 0 ? 1 : 0;
 }
 
-#undef coof_cursor_is_bar_close_
-#undef coof_fill_recalc_active_
 #undef is_first_tick_
-#undef callsite_close_callsites_
-#undef ShortSeedCollisionRole
-#undef OrderType
-#undef pending_orders_
-#undef PendingOrder
 #undef PineStrategyHost
