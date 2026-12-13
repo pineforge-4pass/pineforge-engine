@@ -111,15 +111,20 @@ bool whole_book() {
         return false;
     }
     if (!book.result("whole book", lots, lots + 1)) return false;
+    // Recorded on TradingView: a call whose shortage the open's own look finds
+    // trades at the open's price, and an order sent on its fill fills at the
+    // next point of the path. Derived from that rule, not measured: the call's
+    // fill opens the stretch toward the first extreme, here the low, so it
+    // carries the low's phase. The old value, Open, had no TradingView reading.
     const auto& call = book.fills.back();
     if (call.definition->origin != no::RequestOrigin::KernelLiquidation
-        || call.interval_index() != 2 || call.cursor.point.path_phase != NativePathPhase::Open
+        || call.interval_index() != 2 || call.cursor.point.path_phase != NativePathPhase::Low
         || call.closed_units != lots * step || call.opened_units != 0) {
         std::fprintf(stderr, "whole book FAIL: expected one call at the second open, "
                      "bar %d/2, closed %.17g/%.17g, opened %.17g/0, origin %d/%d, phase %d/%d\n",
                      call.interval_index(), call.closed_units, lots * step, call.opened_units,
                      int(call.definition->origin), int(no::RequestOrigin::KernelLiquidation),
-                     int(call.cursor.point.path_phase), int(NativePathPhase::Open));
+                     int(call.cursor.point.path_phase), int(NativePathPhase::Low));
         return false;
     }
     for (int i = 0; i < lots; ++i) {
