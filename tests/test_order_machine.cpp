@@ -2353,23 +2353,32 @@ struct Account : Money {
     Due booked(const Booked& lot, Steps waiting) override {
         postings.push_back(lot);
         waiting_at_fill.push_back(waiting);
-        double result = 0;
+        Due due{waiting};
+        const auto post = [&](Steps units, double result) {
+            // Only the result and fee of this part are still to be booked.
+            auto next = assess(lot.price, due.steps);
+            next.sent |= due.sent;
+            due = next;
+            profit += std::max(0.0, result);
+            loss += std::max(0.0, -result);
+            loss += fee * (units * market.step);
+        };
         if (lot.opened) {
             lots.push_back(lot);
-        } else {
-            auto it = std::find_if(lots.begin(), lots.end(),
-                                   [&](const Booked& held) { return held.lot == lot.lot; });
-            expect(it != lots.end(), "closed an unknown lot");
-            result = (lot.price - it->price) * (lot.steps * market.step);
-            it->steps -= lot.steps;
-            if (!it->steps) lots.erase(it);
+            post(std::abs(lot.steps), 0);
         }
-        // Only the result and fee of this part are still to be booked.
-        after_fill.push_back(assess(lot.price, waiting));
-        profit += std::max(0.0, result);
-        loss += std::max(0.0, -result);
-        loss += fee * (std::abs(lot.steps) * market.step);
-        return after_fill.back();
+        for (const auto& cut : lot.taken) {
+            auto it = std::find_if(lots.begin(), lots.end(),
+                                   [&](const Booked& held) { return held.lot == cut.lot; });
+            expect(it != lots.end(), "closed an unknown lot");
+            const Steps steps = lot.steps > 0 ? cut.steps : -cut.steps;
+            const double result = (lot.price - it->price) * (steps * market.step);
+            it->steps -= steps;
+            if (!it->steps) lots.erase(it);
+            post(cut.steps, result);
+        }
+        after_fill.push_back(due);
+        return due;
     }
 
     Due look(double price, Steps waiting) override {
@@ -2377,7 +2386,7 @@ struct Account : Money {
     }
 };
 
-// Derived, not measured: one fill spends two lots and opens a third.
+// Recorded on TradingView with other numbers: one fill spends two lots and opens a third.
 void booked_lots(Side side) {
     const Steps direction = side == Side::Buy ? 1 : -1;
     Account money({1, 1, 1}, 2000);
@@ -2395,19 +2404,22 @@ void booked_lots(Side side) {
     const double price = 104 - direction;
     expect_fills(last, {{"C", opposite(side), 9, price}});
     const std::vector<Booked> expected{
-        {first[0].lot, 2 * direction, opening, true, 11},
-        {first[1].lot, 3 * direction, opening, true, 12},
-        {first[0].lot, 2 * direction, price, false, 13},
-        {first[1].lot, 3 * direction, price, false, 13},
-        {last[0].lot, -4 * direction, price, true, 13},
+        {first[0].lot, 2 * direction, opening, true, 11, 2, {}},
+        {first[1].lot, 3 * direction, opening, true, 12, 3, {}},
+        {first[0].lot, 5 * direction, price, false, 13, 9, {{first[0].lot, 2}, {first[1].lot, 3}}},
+        {last[0].lot, -4 * direction, price, true, 13, 9, {}},
     };
-    expect(money.postings.size() == expected.size(), "wrong number of lots booked");
+    expect(money.postings.size() == expected.size(), "wrong number of bookings");
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto& a = money.postings[i];
         const auto& b = expected[i];
         expect(a.lot == b.lot && a.steps == b.steps && a.price == b.price
-               && a.opened == b.opened && a.ref == b.ref,
+               && a.opened == b.opened && a.ref == b.ref && a.whole == b.whole
+               && a.taken.size() == b.taken.size(),
                "wrong booking at " + std::to_string(i));
+        for (std::size_t j = 0; j < b.taken.size(); ++j)
+            expect(a.taken[j].lot == b.taken[j].lot && a.taken[j].steps == b.taken[j].steps,
+                   "wrong lot in close");
     }
 }
 

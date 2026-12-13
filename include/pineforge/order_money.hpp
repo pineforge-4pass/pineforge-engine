@@ -17,6 +17,7 @@ struct Terms {
     double long_margin = 1, short_margin = 1; // a share of the value; zero is never tested
     Fee fee_kind = Percent;
     double fee = 0; // Percent: 0.1 is a tenth of a percent of the value
+    bool oldest_first = true; // book a close on the oldest lots, otherwise on those it took
 };
 
 // The account behind the machine. It says what a call may cost, books

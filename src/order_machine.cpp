@@ -191,7 +191,6 @@ Steps Machine::projected() const { return balance(book()); }
 
 void Machine::reset_book() {
     state_.book.clear();
-    // A look can come between two cuts of the same fill.
     for (const auto& lot : lots())
         if (lot.steps) state_.book.push_back({lot.id, lot.steps, lot.number});
 }
@@ -644,13 +643,13 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
         return result;
     }
     const auto effect = act(order.call.group, &due, &round);
-    const Steps rest = spend(state_.lots, sign(order.side) * order.steps, [&](const Lot& lot) {
+    Lot* partial = nullptr; // Only the last cut can leave a lot to review.
+    const Steps change = sign(order.side) * order.steps;
+    const Steps rest = spend(state_.lots, change, [&](const Lot& lot) {
         if (due.owner) return lot.number == due.owner;
         return !order.close || order.close->includes(lot.id);
     }, [&](Lot& lot, Steps steps) {
         result.taken.push_back({lot.number, steps});
-        if (money_) booked({lot.number, -sign(order.side) * steps, price, false,
-                            order.call.ref, order.steps});
         if (!lot.steps) {
             erase_if(state_.cover, [&](const Cover& c) {
                 return !c.scope.id.empty() && c.scope.id == lot.id;
@@ -667,8 +666,12 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
         for (auto& x : lot.exits) x.asleep |= order.margin;
         // A still live exit spent its own reservation. Its neighbours
         // keep theirs. A collected order can also outlive that reservation.
-        if (lot.number != due.owner || !stands) review(lot, nullptr, effect.zeroed);
+        if (lot.number != due.owner || !stands) partial = &lot;
     });
+    if (money_ && !result.taken.empty())
+        booked({result.taken.front().lot, rest - change, price, false,
+                order.call.ref, order.steps, result.taken});
+    if (partial) review(*partial, nullptr, effect.zeroed);
     erase_if(state_.lots, [](const Lot& lot) { return !lot.steps; });
     if (lots().empty() && !result.taken.empty())
         erase_if(state_.cover, [](const Cover& c) { return !c.waiting; });
@@ -676,7 +679,7 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
         result.opened = std::abs(rest);
         result.lot = order.place;
         open(result);
-        if (money_) booked({result.lot, rest, price, true, order.call.ref, order.steps});
+        if (money_) booked({result.lot, rest, price, true, order.call.ref, order.steps, {}});
     }
     return result;
 }
