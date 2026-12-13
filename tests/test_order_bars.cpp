@@ -3,7 +3,6 @@
 #include <pineforge/order_run.hpp>
 
 #include <algorithm>
-#include <charconv>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -18,6 +17,7 @@ using namespace pineforge::order_machine;
 
 struct Program {
     std::string cap, rule, before, calls, bars, fills;
+    std::string trade = "next open"; // or close
 };
 
 const Program programs[] = {
@@ -26,6 +26,11 @@ const Program programs[] = {
 };
 
 constexpr double step = 0.01;
+constexpr double tick = 0.001;
+
+// The tables count prices in ticks. The chart and the script give the
+// decimal number, whose last bit can differ from ticks * tick.
+double price_of(double ticks) { return ticks / 1000; }
 
 Group group_of(const std::string& word) {
     const auto pair = split(word, '=');
@@ -49,29 +54,32 @@ std::vector<Leg> prices(const std::string& word, bool exit, std::size_t text) {
             continue;
         }
         Leg leg;
-        leg.level = value;
+        leg.level = price_of(value);
         leg.text = text;
         if (name == "lim") leg.kind = Price::Limit;
         else if (name == "stp") leg.kind = Price::Stop;
         else if (exit && name == "start") leg.kind = Price::Trail;
         else {
             leg.from_opening = true;
+            leg.level = value * tick;
             if (exit && name == "profit") leg.kind = Price::Limit;
             else if (exit && name == "loss") leg.kind = Price::Stop;
             else if (exit && name == "start_ticks") leg.kind = Price::Trail;
             else invalid("price", term);
         }
         for (const auto& old : legs)
-            if (old.kind == leg.kind) invalid("one price per leg", word);
+            if (old.kind == leg.kind && old.from_opening == leg.from_opening)
+                invalid("one price and one distance per leg", word);
         legs.push_back(leg);
     }
+    bool trail = false;
     for (auto& leg : legs) {
         if (leg.kind != Price::Trail) continue;
         if (!offset) invalid("trail offset", word);
-        leg.offset = *offset;
-        offset.reset();
+        leg.offset = *offset * tick;
+        trail = true;
     }
-    if (offset) invalid("trail start", word);
+    if (offset && !trail) invalid("trail start", word);
     return legs;
 }
 
@@ -91,9 +99,9 @@ class Player : public Host {
         Words kinds;
     };
 
-    Machine machine_{{step, 1}, lot_rank};
+    Machine machine_{{step, tick}, lot_rank};
     std::size_t cap_, bar_ = 0;
-    bool any_;
+    bool any_, on_close_;
     Words calls_, fills_;
     std::vector<Sent> sent_;
     std::map<std::string, std::size_t> texts_;
@@ -105,6 +113,7 @@ class Player : public Host {
         const auto word = token.substr(equal + 1);
         const auto w = split(word, ':');
         if (std::find(w.begin(), w.end(), "") != w.end()) invalid("call", token);
+        if (word == "cancel_all") return machine_.cancel_all();
         if (w[0] == "cancel" && w.size() == 2) return machine_.cancel(w[1]);
         if (w[0] == "cancel_close" && w.size() == 2) return machine_.cancel(close_key(w[1]));
 
@@ -157,16 +166,17 @@ class Player : public Host {
         if (fill.refused) return;
         const auto& call = sent_.at(fill.call.ref);
         const auto sign = fill.side == Side::Buy ? "+" : "-";
-        char tick[64];
-        const auto end = std::to_chars(tick, tick + sizeof tick, fill.price, std::chars_format::fixed);
-        if (end.ec != std::errc{}) invalid("tick", std::to_string(fill.price));
+        const double ticks = std::round(fill.price / tick);
+        if (std::abs(fill.price / tick - ticks) > 1e-6) invalid("price on a tick", std::to_string(fill.price));
         fills_.push_back(std::to_string(bar_) + ":" + call.name + ":" + sign + amount(fill.steps, 2)
-                         + "@" + std::string(tick, end.ptr) + ":" + call.kinds.at(fill.leg));
+                         + "@" + std::to_string(static_cast<Steps>(ticks)) + ":" + call.kinds.at(fill.leg));
     }
 
 public:
     explicit Player(const Program& p)
-        : cap_(number<std::size_t>(p.cap)), any_(p.rule == "ANY"), calls_(split(p.calls, '|')) {
+        : cap_(number<std::size_t>(p.cap)), any_(p.rule == "ANY"), on_close_(p.trade == "close"),
+          calls_(split(p.calls, '|')) {
+        if (!on_close_ && p.trade != "next open") invalid("next open or close", p.trade);
         if (!any_ && p.rule != "FIFO") invalid("FIFO or ANY", p.rule);
         if (calls_.size() != 10) invalid("ten call lists", p.calls);
         for (auto& list : calls_) {
@@ -186,12 +196,14 @@ public:
     Result play(const std::string& bars) {
         const auto path = words(bars);
         if (path.size() != calls_.size()) invalid("ten bars", bars);
-        Run run(machine_, When{}, *this);
+        When when;
+        when.on_close = on_close_;
+        Run run(machine_, when, *this);
         for (; bar_ < path.size(); ++bar_) {
             const auto b = split(path[bar_], ',');
             if (b.size() != 4) invalid("open,high,low,close", path[bar_]);
-            const double open = number<Steps>(b[0]), high = number<Steps>(b[1]);
-            const double low = number<Steps>(b[2]), close = number<Steps>(b[3]);
+            const double open = price_of(number<Steps>(b[0])), high = price_of(number<Steps>(b[1]));
+            const double low = price_of(number<Steps>(b[2])), close = price_of(number<Steps>(b[3]));
             const bool low_first = open - low <= high - open;
             run.open(open);
             run.move(low_first ? low : high);
@@ -204,7 +216,7 @@ public:
 
 struct Counts {
     std::size_t equal = 0, different = 0, either = 0, either_equal = 0, errors = 0;
-    Words details;
+    Words details, names;
     std::map<std::string, std::size_t> reasons;
 
     void unreadable(const std::string& label, const std::exception& error) {
@@ -226,6 +238,7 @@ struct Counts {
             return;
         }
         ++different;
+        names.push_back(label);
         if (details.size() < 25) {
             std::string detail = "FAIL " + label + "\n  expected " + p.fills;
             if (!position.empty()) detail += " | position " + position;
@@ -241,6 +254,11 @@ struct Counts {
         std::cout << path << ": programs " << equal + different + either
                   << ", equal " << equal << ", different " << different
                   << ", either order " << either << " (" << either_equal << " of them equal)\n";
+        if (names.size() > details.size()) {
+            std::cout << "  all that differ:";
+            for (const auto& name : names) std::cout << ' ' << name << ';';
+            std::cout << '\n';
+        }
         for (const auto& detail : details) std::cout << detail << '\n';
         std::vector<std::pair<std::string, std::size_t>> sorted(reasons.begin(), reasons.end());
         std::stable_sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
@@ -263,7 +281,9 @@ bool table(const std::string& path) {
         "set\ttest\tn\tcap\tclose rule\tids before\tcalls\tbars\tfills\tposition at the end\tnote\tdecides";
     std::ifstream input(path);
     std::string line;
-    if (!read_line(input, line) || line != header) {
+    const bool read = read_line(input, line);
+    const bool says_when = line == header + "\torders trade";
+    if (!read || (line != header && !says_when)) {
         std::cout << "NOT COMPARED " << path << ":1: expected header '" << header
                   << "', got '" << line << "'\n";
         return false;
@@ -274,12 +294,12 @@ bool table(const std::string& path) {
         ++lines;
         try {
             const auto row = split(line, '\t');
-            if (row.size() != 12 || std::find(row.begin(), row.end(), "") != row.end())
-                invalid("12 nonempty fields", line);
+            if (row.size() != 12 + says_when || std::find(row.begin(), row.end(), "") != row.end())
+                invalid("12 nonempty fields, 13 with orders trade", line);
             if (row[1] != "fit" && row[1] != "blind") invalid("fit or blind", row[1]);
             number<std::size_t>(row[2]);
             if (row[10] != "-" && row[10] != "either order") invalid("note", row[10]);
-            counts.compare({row[3], row[4], row[5], row[6], row[7], row[8]},
+            counts.compare({row[3], row[4], row[5], row[6], row[7], row[8], says_when ? row[12] : "next open"},
                            row[0] + " n=" + row[2], row[9], row[10] == "either order", row[11]);
         } catch (const std::exception& error) {
             counts.unreadable(path + ":" + std::to_string(lines), error);
