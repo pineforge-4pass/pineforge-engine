@@ -195,8 +195,11 @@ void omit_exit_prices(Side side, bool other_stop) {
     b.move(-6);
     b.close(0);
     b.expect(__LINE__, {closing(0, 6, 1), closing(0, 6, 1), closing(0, 6, 1)});
-    require(b.machine.cover().empty() && b.machine.lots().at(0).exits.empty(),
-            "the missing stop kept a claim on the lot");
+    // The rule is recorded: a call without a price keeps its claim and place and has no orders.
+    require(b.machine.cover().size() == 1 && b.machine.lots().at(0).exits.size() == 1
+            && b.machine.lots().at(0).exits.front().made == 6
+            && b.machine.lots().at(0).exits.front().work.empty(),
+            "the exit should keep all six units without a stop");
 
     b.events.clear();
     b.machine.exit(call("exit"), {"lot"}, half, {limit, stop});
@@ -215,8 +218,9 @@ void omit_exit_prices(Side side, bool other_stop) {
     b.expect(__LINE__, expected);
 }
 
-// Derived, not measured. Both halves are based on the original size.
-// The older exit comes back behind the one that took its units.
+// Prices made up; the rule is recorded. Both halves are based on the
+// original size. Called without a price, the first half keeps its claim
+// and place, so the second works only the units it leaves.
 void release_half(Side side) {
     Bar b(side, {});
     b.hold("lot", 12);
@@ -229,15 +233,18 @@ void release_half(Side side) {
     const auto& exits = b.machine.lots().at(0).exits;
     require(exits.at(1).work.at(0).steps == 2, "the second half did not shrink");
     b.machine.exit(call("first"), {"lot"}, half, {});
-    require(exits.size() == 1 && exits.front().work.at(0).steps == 6,
-            "the second half did not regain its units");
+    // The rule is recorded: a call without a price keeps its claim and place and has no orders.
+    require(exits.size() == 2 && exits[0].made == 6 && exits[0].work.empty()
+            && exits[1].made == 2 && exits[1].work.at(0).steps == 2,
+            "the first half should leave two units for the second limit");
     b.machine.exit(call("first"), {"lot"}, half, {limit});
     b.move(6);
-    b.expect(__LINE__, {{"cut", 0, -4}, {"second", 4, -6}, {"first", 4, -2}});
+    // The rule is recorded: a call without a price keeps its claim and place and has no orders.
+    b.expect(__LINE__, {{"cut", 0, -4}, {"second", 4, -2}, {"first", 4, -6}});
 }
 
-// Derived, not measured. An opening gets the remaining call for all
-// lots, even when the ended call for its name had the same key.
+// Prices made up; the rule is recorded. A named call without a price
+// claims the whole lot at its opening, ahead of the general limit.
 void end_waiting_exit(Side side) {
     Bar b(side, {});
     b.machine.start();
@@ -247,11 +254,12 @@ void end_waiting_exit(Side side) {
     b.machine.exit(call("exit"), {"lot"}, QuantityIntent::all(), {});
     b.open(0);
     b.move(7);
-    b.expect(__LINE__, {{"lot", 2, 7}, {"exit", 5, -7}});
+    // The rule is recorded: a call without a price keeps its claim and place and has no orders.
+    b.expect(__LINE__, {{"lot", 2, 7}});
 }
 
-// Derived, not measured. A waiting call can outlive the order that
-// let it wait. End it before another order opens the lot.
+// Prices made up; the rule is recorded. A waiting call can outlive the
+// order that let it wait; a call without a price cannot end it then.
 void end_after_withdrawal(Side side) {
     Bar b(side, {});
     b.machine.start();
@@ -262,12 +270,13 @@ void end_after_withdrawal(Side side) {
     b.machine.entry(call("lot"), side, 5, 1);
     b.open(0);
     b.move(8);
-    b.expect(__LINE__, {{"lot", 0, 5}});
+    // The rule is recorded: a call without a price keeps its claim and place and has no orders.
+    b.expect(__LINE__, {{"lot", 0, 5}, {"exit", 6, -5}});
 }
 
-// Derived, not measured. Where two calls gave a lot the same key,
-// only the first exit is renewed. Ending it leaves the other lots
-// and the rest of its group alone.
+// Prices made up; the rule is recorded. Where two calls gave a lot the
+// same key, only the first exit is renewed. Called without a price, it
+// keeps its claim and leaves the other lots and its group alone.
 void end_one_claim(Side side) {
     Bar b(side, {});
     b.machine.start();
@@ -282,25 +291,30 @@ void end_one_claim(Side side) {
     b.open(0);
     b.machine.exit(named, {"lot"}, QuantityIntent::all(), {});
     b.move(7);
-    b.expect(__LINE__, {{"lot", 0, 8}, {"next", 0, 4}, {"other", 3, -2},
-                        {"exit", 5, -4}, {"exit", 5, -6}});
+    // The rule is recorded: a call without a price keeps its claim and place and has no orders.
+    b.expect(__LINE__, {{"lot", 0, 8}, {"next", 0, 4}, {"other", 3, -2}, {"exit", 5, -4}});
 }
 
-// Derived, not measured. An empty call with no older exit cannot
-// reserve units ahead of the first priced call.
+// Prices made up; the rule is recorded. A first call without a price
+// claims the lot ahead of the later priced call.
 void no_older_exit(Side side) {
     Bar b(side, {});
     b.hold("lot", 5);
     b.machine.exit(call("exit"), {"lot"}, QuantityIntent::all(), {});
-    require(b.machine.cover().empty() && b.machine.lots().at(0).exits.empty(),
-            "an empty call created an exit");
+    // The rule is recorded: a call without a price keeps its claim and place and has no orders.
+    require(b.machine.cover().size() == 1 && b.machine.lots().at(0).exits.size() == 1
+            && b.machine.lots().at(0).exits.front().made == 5
+            && b.machine.lots().at(0).exits.front().work.empty(),
+            "the first exit should claim all five units without an order");
     b.machine.exit(call("take"), {"lot"}, QuantityIntent::all(), {{Price::Limit, b.price(3)}});
     b.move(5);
-    b.expect(__LINE__, {{"take", 3, -5}});
+    // The rule is recorded: a call without a price keeps its claim and place and has no orders.
+    b.expect(__LINE__, {});
 }
 
-// Derived, not measured. Ending a sleeping exit neither undoes the
-// pending cut nor withdraws another order in its cancel group.
+// Prices made up; the rule is recorded. A sleeping exit called without
+// a price neither undoes the pending cut nor withdraws another order
+// in its cancel group.
 void end_sleeping_exit(Side side) {
     Bar b(side, {});
     b.hold("lot", 9);
@@ -312,13 +326,18 @@ void end_sleeping_exit(Side side) {
     b.machine.order(call("cut"), b.opposite, 3);
     require(b.machine.lots().at(0).exits.at(0).asleep, "cut did not put the stop to sleep");
     b.machine.exit(stop, {"lot"}, QuantityIntent::all(), {});
-    require(b.direction * b.machine.projected() == 6 && b.machine.lots().at(0).exits.empty(),
-            "ending the sleeping stop lost the cut or kept the exit");
+    // The rule is recorded: a call without a price keeps its claim and place and has no orders.
+    require(b.direction * b.machine.projected() == 6 && b.machine.lots().at(0).exits.size() == 1
+            && b.machine.lots().at(0).exits.front().plan == 9
+            && b.machine.lots().at(0).exits.front().made == 6
+            && b.machine.lots().at(0).exits.front().work.empty(),
+            "the pending cut should leave six of the nine planned units and no stop");
     b.cover("lot", {Price::Stop, b.price(-5)});
     b.open(0);
     b.move(6);
     b.move(-7);
-    b.expect(__LINE__, {{"cut", 0, -3}, {"other", 4, -2}, {"exit", -5, -4}});
+    // The rule is recorded: a call without a price keeps its claim and place and has no orders.
+    b.expect(__LINE__, {{"cut", 0, -3}, {"other", 4, -2}});
 }
 
 // Recorded on TradingView in December 2026 with other numbers:
