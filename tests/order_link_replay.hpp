@@ -521,24 +521,25 @@ inline std::vector<Fill> read_fills(const std::string& text, int bars) {
     return fills;
 }
 
-// A link execution has one number, even when settlement takes several
-// lots and then opens a lot the other way. Read the physical actions in
-// booking order. An entry carries that number; a close carries the old
-// lot's number, so save the current one while each closing row is built.
+// An entry's incarnation names a queue place. The link counts a fill
+// after settling all its parts, so every close and the possible opening
+// of a turn see the same next broker number while they are booked.
 class FillPlayer : public Player {
-    std::uint64_t first_ = 0, prior_events_ = 0;
-    mutable std::vector<std::uint64_t> closes_;
+    std::uint64_t prior_events_ = 0;
+    mutable std::vector<std::uint64_t> entries_, closes_;
+
+    void source_stream_entry_comment(const pineforge::PyramidEntry& lot,
+                                     std::string& text) const override {
+        Player::source_stream_entry_comment(lot, text);
+        entries_.push_back(broker_fill_event_seq_ + 1);
+    }
 
     bool owns_lot_excursions() const noexcept override { return true; }
     pineforge::ClosedLotExcursion closed_lot_excursion(
             const pineforge::ClosedLotExcursionFacts&) const override {
-        if (stream_observe_actions_) {
-            const auto serial = source::OrderLinkTest::active(link_).last_opening;
-            // The link increments the event count after booking. A
-            // report-only mark has no execution in progress.
-            if (serial - first_ > broker_fill_event_seq_ - prior_events_)
-                closes_.push_back(serial);
-        }
+        // The terminal report marks open lots after the link ends the bar.
+        if (stream_observe_actions_ && link_.started())
+            closes_.push_back(broker_fill_event_seq_ + 1);
         // The link writes the account's excursions after settlement.
         return {};
     }
@@ -557,7 +558,6 @@ class FillPlayer : public Player {
 protected:
     void calculation(std::size_t index, const Bar&) override {
         if (index != program().start) return;
-        first_ = source::OrderLinkTest::active(link_).last_opening;
         prior_events_ = broker_fill_event_seq_;
         stream_observe_actions_ = true;
     }
@@ -568,13 +568,13 @@ public:
     std::vector<Fill> fills() const {
         const auto& p = program();
         std::vector<Fill> result;
-        auto serial = first_;
-        std::size_t closed = 0;
+        auto serial = prior_events_;
+        std::size_t opened = 0, closed = 0;
         for (const auto& action : stream_order_actions_) {
             if (!action.is_entry && closed == closes_.size())
                 throw NotPlayed("expected a fill number for every closing action, got " +
                                 std::to_string(closed));
-            const auto number = action.is_entry ? action.entry_incarnation : closes_[closed++];
+            const auto number = action.is_entry ? entries_.at(opened++) : closes_[closed++];
             auto name = action.order_id == source::kMarginCallLabel ? "Margin" :
                 label(action.comment, action.order_id);
             std::string kind = "mkt";
