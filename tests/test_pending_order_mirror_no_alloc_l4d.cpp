@@ -13,6 +13,7 @@
 
 // Literal native C-ABI contract: copying a resting-order POD never allocates.
 // Place both orders at the last close so they are still waiting for a price.
+// The copy checks read that book before the separate first-run comparison.
 #include <pineforge/pineforge.h>
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -82,6 +83,68 @@ void verify_copy(LiteralBook& book, int index, std::size_t bytes) {
     for (std::size_t i = bytes; i < sizeof(actual); ++i)
         require(raw[i] == 0xA5, "prefix reader writes no tail bytes");
 }
+
+struct RunBook : pineforge::source::PineStrategyHost {
+    RunBook() {
+        pineforge::source::PineStrategyConfig config;
+        config.default_qty_value = 3;
+        configure_pine_strategy(config);
+    }
+
+    void enter() { strategy_entry("start", true); }
+
+    void on_source_bar(const pineforge::Bar&) override {
+        if (pine_bar_index() == 0) {
+            require(pending_order_count() == 0 && live_position_size() == 0,
+                    "the first bar starts with an empty book");
+            enter();
+        }
+        if (pine_bar_index() == 1) strategy_close("start", {}, 1);
+    }
+};
+
+struct EarlyBook final : RunBook {
+    EarlyBook() {
+        current_bar_ = {};
+        enter();
+    }
+};
+
+void verify_first_run() {
+    EarlyBook early;
+    RunBook control;
+    require(early.pending_order_count() == 1, "the constructor entry is pending before run");
+
+    // Both runs send the same entry and close part of it on the next bar.
+    const pineforge::Bar bars[] = {
+        {40, 40, 40, 40, 1, 0},
+        {42, 42, 42, 42, 1, 60'000},
+        {45, 45, 45, 45, 1, 120'000},
+    };
+    early.run(bars, 3);
+    control.run(bars, 3);
+    if (!early.last_error().empty() || !control.last_error().empty() ||
+        early.trade_count() != 1 || control.trade_count() != 1) {
+        std::fprintf(stderr, "NOT COMPARED: expected one closed trade each; "
+                     "early %d (%s), control %d (%s)\n",
+                     early.trade_count(), early.last_error().c_str(),
+                     control.trade_count(), control.last_error().c_str());
+        ++failures;
+        return;
+    }
+    const auto a = early.get_trade(0);
+    const auto b = control.get_trade(0);
+    require(a.entry_id == b.entry_id && a.exit_id == b.exit_id && a.is_long == b.is_long &&
+            a.entry_time == b.entry_time && a.exit_time == b.exit_time &&
+            a.entry_price == b.entry_price && a.exit_price == b.exit_price &&
+            a.qty == b.qty && a.pnl == b.pnl && a.commission == b.commission,
+            "the constructor entry does not change the closed trade");
+    const auto held = early.physical_position();
+    const auto expected = control.physical_position();
+    require(expected.signed_units == 2 && held.signed_units == expected.signed_units &&
+            held.average_price == expected.average_price && held.lot_count == expected.lot_count,
+            "both runs use the declared size and keep the same position");
+}
 }
 
 int main() {
@@ -106,6 +169,7 @@ int main() {
         verify_copy(book, i, 1272); // complete shipped cc0 public prefix
         verify_copy(book, i, 8);    // minimal supported header reader
     }
+    verify_first_run();
     std::printf("pending-order no-allocation mirror: %d failures, %zu allocation attempts\n",
                 failures, denied_allocations);
     return failures ? 1 : 0;
