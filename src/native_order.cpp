@@ -465,11 +465,15 @@ bool checked_add_positive(double a, double b, double* out) noexcept {
 
 // A complete split spends the accepted slice. Adding the two booked
 // quantities back together can put the charge one ulp on either side.
-bool transact_filled_units(Transact action, double closed, double opened,
+bool transact_filled_units(Transact action, const ExecutionProposal& proposal,
                            double step, double* out) noexcept {
+    const double closed = proposal.inspected_closed_units;
+    const double opened = proposal.inspected_opened_units;
     const double units = std::abs(action.signed_units);
     if (closed > 0.0 && opened != 0.0 && closed <= units) {
-        const auto split = order_action::plan(-std::copysign(closed, action.signed_units), action, step);
+        const auto count = proposal.inspected_book_steps;
+        const order_action::BookSteps book{count ? step : 0.0, count.value_or(0.0)};
+        const auto split = order_action::plan(-std::copysign(closed, action.signed_units), action, book);
         if (split && split->close_units() == closed && std::abs(split->open_units()) == std::abs(opened)) {
             *out = units;
             return true;
@@ -7108,9 +7112,7 @@ Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
     const double step = instance_->quantity_step;
     double filled = proposal.inspected_closed_units;
     if (plan_transact) {
-        if (!transact_filled_units(*plan_transact,
-                                   proposal.inspected_closed_units,
-                                   proposal.inspected_opened_units, step, &filled)) {
+        if (!transact_filled_units(*plan_transact, proposal, step, &filled)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
         }
@@ -7579,9 +7581,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
     const double step = instance_->quantity_step;
     double filled = proposal.inspected_closed_units;
     if (plan_transact) {
-        if (!transact_filled_units(*plan_transact,
-                                   proposal.inspected_closed_units,
-                                   proposal.inspected_opened_units, step, &filled)) {
+        if (!transact_filled_units(*plan_transact, proposal, step, &filled)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
         }

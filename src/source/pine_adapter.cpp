@@ -8758,7 +8758,8 @@ order_action::SubmitFunds PineExecutionAdapter::capture_order_funds(
 PineExecutionAdapter::CallResult PineExecutionAdapter::admit_submit_transaction(
         PlacementSnapshot& row, native_order::Request& request, const order_action::SubmitFunds& funds,
         double projected, double live, native_order::Transact amount) {
-    const auto plan = order_action::plan(projected, amount, staged_.quantity_grid.value_or(0.0));
+    const auto book = NativeExecutionConsumer::book_steps(require_host(), staged_.quantity_grid, live);
+    const auto plan = order_action::plan(projected, amount, book.projected(live, projected));
     if (!plan) return CallResult::Accepted; // the native quantity validator owns invalid operands
     const double opening = plan->open_units();
     const double required = funds.required(live, opening);
@@ -8775,7 +8776,7 @@ PineExecutionAdapter::CallResult PineExecutionAdapter::admit_submit_transaction(
     const auto admitted = funds.admit(*plan, amount, required, staged_.quantity_grid);
     // Split the accepted transaction before a prior fill or a deferred
     // submission can move the physical book. Do not change settlement q.
-    const auto at_send = order_action::plan(live, admitted, staged_.quantity_grid.value_or(0.0));
+    const auto at_send = order_action::plan(live, admitted, book);
     if (!at_send || admitted.signed_units == 0.0) return CallResult::Refused;
     // Price the transaction net of filled units on the opposite side.
     // For a buy, min(q, live + q) = q + min(0, live); a sell mirrors it.
@@ -18457,11 +18458,13 @@ double PineExecutionAdapter::source_margin_units(
     if (!money.valid) return 0.0;
     const auto terms = margin_terms(config_, money);
     const double contract = money.scale / terms.rate;
+    const auto book = NativeExecutionConsumer::book_steps(require_host(), staged_.quantity_grid, money.held);
     const double units = terms.slice(money.held, money.mark, contract, 1.0,
-                                     money.equity, staged_.quantity_grid);
+                                     money.equity, staged_.quantity_grid, book);
     const double price = finite_positive(print) ? print : kernel_margin_fill_price(money.mark, money.short_book);
-    return !gated || terms.fits(money.equity, money.held - units, contract, 1.0,
-                                price, staged_.quantity_grid) ? units : 0.0;
+    return !gated || terms.fits(money.equity,
+                                order_action::StepBalance::difference(money.held, units, book),
+                                contract, 1.0, price, staged_.quantity_grid) ? units : 0.0;
 }
 
 // Compatibility read for callers supplying a historical money snapshot.
@@ -19891,9 +19894,17 @@ bool PineExecutionAdapter::plain_reversal_admitted_at_open(
     if (!target && !amount && (terms.shape != native_order::OpeningShape::ReverseTo
                                || !terms.units || !finite_positive(*terms.units)))
         return false;
-    const execution::ReverseTo reversal{target ? target->signed_units
-                                        : amount ? facts.position.signed_units + amount->signed_units
-                                                 : (facts.is_buy ? *terms.units : -*terms.units)};
+    const auto projected = [&](native_order::Transact flow) -> std::optional<double> {
+        const double held = facts.position.signed_units;
+        const auto change = order_action::plan(held, flow,
+            NativeExecutionConsumer::book_steps(require_host(), staged_.quantity_grid, held));
+        if (!change) return std::nullopt;
+        return change->after();
+    };
+    const std::optional<double> units = target ? target->signed_units
+        : amount ? projected(*amount) : (facts.is_buy ? *terms.units : -*terms.units);
+    if (!units) return false;
+    const execution::ReverseTo reversal{*units};
     const auto* pine = pine_view_of(&require_host());
     if (!pine) return false;
     NativePrecommitView view{};
@@ -25265,7 +25276,10 @@ int PendingIntentView::probe_fill_qty(int index, double fill_price, double* qty,
         if (submitted) {
             const double before = snapshot.family == PineOrderFamily::Order
                 ? position_before_order(snapshot, handle, physical.signed_units) : physical.signed_units;
-            if (const auto booked = order_action::plan(before, *submitted, owner_->staged_.quantity_grid.value_or(0.0))) {
+            const auto book = NativeExecutionConsumer::book_steps(
+                owner_->require_host(), owner_->staged_.quantity_grid, physical.signed_units);
+            if (const auto booked = order_action::plan(before, *submitted,
+                    book.projected(physical.signed_units, before))) {
                 *qty = std::abs(booked->open_units());
                 *close_only = (*qty == 0.0 && booked->close_units() > 0.0) ? 1 : 0;
                 const bool combined = snapshot.frozen_market_instruction
@@ -25404,9 +25418,12 @@ int PendingIntentView::probe_fill_qty(int index, double fill_price, double* qty,
             }
             const bool reduce = before != 0.0;
             const double signed_units = snapshot.is_long ? units : -units;
+            const auto book = NativeExecutionConsumer::book_steps(
+                owner_->require_host(), owner_->staged_.quantity_grid, physical.signed_units)
+                .projected(physical.signed_units, before);
             const auto booked = reduce
-                ? order_action::plan(before, order_action::Reduce{units}, owner_->staged_.quantity_grid.value_or(0.0))
-                : order_action::plan(before, order_action::Transact{signed_units}, owner_->staged_.quantity_grid.value_or(0.0));
+                ? order_action::plan(before, order_action::Reduce{units}, book)
+                : order_action::plan(before, order_action::Transact{signed_units}, book);
             if (booked) {
                 *qty = std::abs(booked->open_units());
                 fill_close_only = booked->open_units() == 0.0;

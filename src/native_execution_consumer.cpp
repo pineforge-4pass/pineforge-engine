@@ -505,12 +505,14 @@ bool valid_execution_grid_policy(native_order::ExecutionGridPolicy policy) noexc
     return false;
 }
 
-bool explicit_reduction_units_representable(double units, double exposure, double step) noexcept {
+bool explicit_reduction_units_representable(double units, double exposure,
+                                            order_action::BookSteps book) noexcept {
     if (!std::isfinite(units) || !std::isfinite(exposure)
-        || !(units > 0.0) || !(exposure > 0.0) || units > exposure) {
+        || !(units > 0.0) || !(exposure > 0.0)) {
         return false;
     }
-    return order_action::plan(exposure, order_action::Reduce{units}, step).has_value();
+    const auto cut = order_action::plan(exposure, order_action::Reduce{units}, book);
+    return cut && cut->close_units() == units;
 }
 
 // A request that settles its units in one fill, all of them: no point budget
@@ -538,15 +540,14 @@ bool execution_terms_grid_representable(
         const native_order::ExecutionTerms& terms,
         const native_order::HostSized* host_sized, bool unresolved,
         double scope_exposure_units, const NativeRunSpec* spec,
-        bool own_quantity) noexcept {
+        bool own_quantity, order_action::BookSteps scope_steps) noexcept {
     if (!valid_execution_grid_policy(terms.grid_policy)) return false;
     if (terms.grid_policy == native_order::ExecutionGridPolicy::ExplicitUnits) {
         return unresolved && host_sized
             && host_sized->kind == native_order::HostSizedKind::Close
             && terms.shape == native_order::OpeningShape::Transact
             && terms.units
-            && explicit_reduction_units_representable(
-                *terms.units, scope_exposure_units, spec ? spec->quantity_grid.value_or(0.0) : 0.0);
+            && explicit_reduction_units_representable(*terms.units, scope_exposure_units, scope_steps);
     }
     if (!terms.units || !(*terms.units > 0.0)) return true;
     return spec && (!spec->quantity_grid
@@ -1328,11 +1329,13 @@ public:
     // Each look prices the waiting order. Only a shortage sends a new
     // amount. Once the round takes the order, later looks cannot price it.
     void check(const NativeRunSpec& spec, std::uint64_t sent, double held, double price,
-               double fx, double funds) {
-        const double units = terms.slice(held, price, spec.point_value, fx, funds, spec.quantity_grid);
+               double fx, double funds, order_action::BookSteps book) {
+        const double units = terms.slice(held, price, spec.point_value, fx, funds,
+                                         spec.quantity_grid, book);
         if (units > 0.0) waiting = {sent, std::copysign(units, -held)};
         if (waiting.units == 0.0) return;
-        const double left = std::abs(held) - std::abs(waiting.units);
+        const double left = order_action::StepBalance::difference(
+            std::abs(held), std::abs(waiting.units), book);
         waiting.price_limit = left > 0.0
             ? order_action::price_budget(funds, left, spec.point_value * fx * terms.rate,
                                          spec.quantity_grid)
@@ -1344,7 +1347,8 @@ public:
                  double fx) {
         const double price = order_action::booked_fill_price(fill);
         check(spec, fill.ordinal, held, price, fx,
-              equity(spec, lots, held, balance, price, fx, fill.opened_lot_incarnation));
+              equity(spec, lots, held, balance, price, fx, fill.opened_lot_incarnation),
+              order_action::BookSteps::from(lots, spec.quantity_grid.value_or(0.0)));
     }
 };
 
@@ -4953,7 +4957,8 @@ void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const 
     // The calculation or the fills at this point may already have sent
     // orders after the driver took its ordinal. The look follows them.
     state.check(spec, next_timeline_ordinal_ - 1, held, mark, fx,
-                state.equity(spec, engine.pyramid_entries_, held, balance, mark, fx));
+                state.equity(spec, engine.pyramid_entries_, held, balance, mark, fx),
+                book_steps(engine, spec.quantity_grid, held));
 }
 
 // The waiting order enters the book as one of its market orders. The
@@ -6286,7 +6291,7 @@ execution::Action NativeExecutionConsumer::narrow_action(
 
 NativeExecutionTermsFacts NativeExecutionConsumer::build_terms_facts(
         const BacktestEngine& engine, const native_order::LiveRequest& live,
-        const native_order::EvaluationContext& evaluation,
+        const native_order::EvaluationContext& evaluation, ExecutionBooks& books,
         native_order::NativeCandidatePriceKind price_kind,
         NativeCurrentPriceRule price_rule, double raw_price,
         double default_resolved_price, bool shared_cursor_collision) const {
@@ -6318,17 +6323,21 @@ NativeExecutionTermsFacts NativeExecutionConsumer::build_terms_facts(
         out.pending_group_deduction = pending->total;
     }
 
+    const double step = requests_.instance_->quantity_step;
+    books.position = {step};
     double roster_units = 0.0;
     for (const auto& lot : engine.pyramid_entries_) {
         roster_units += lot.qty;
+        books.position.add(lot.qty);
         if (!std::isfinite(roster_units)) {
             throw std::logic_error("native terms roster units are not finite");
         }
     }
     const bool opposite = (out.is_buy && engine.position_side_ == PositionSide::SHORT)
         || (!out.is_buy && engine.position_side_ == PositionSide::LONG);
-    out.opposite_book_units = opposite ? roster_units : 0.0;
+    out.opposite_book_units = opposite ? books.position.units(roster_units) : 0.0;
 
+    books.scope = {step};
     const auto target = read_target(engine, &live);
     if (const auto* opening = std::get_if<native_order::OpeningClose>(&live.authority)) {
         const execution::OpeningExposure scope{opening->opening.incarnation, opening->cycle};
@@ -6336,6 +6345,7 @@ NativeExecutionTermsFacts NativeExecutionConsumer::build_terms_facts(
         for (const auto& lot : engine.pyramid_entries_) {
             if (lot.entry_incarnation == opening->opening.incarnation) {
                 out.scope_exposure_units += lot.qty;
+                books.scope.add(lot.qty);
             }
         }
     } else if (const auto* openings = std::get_if<native_order::OpeningsClose>(&live.authority)) {
@@ -6349,6 +6359,7 @@ NativeExecutionTermsFacts NativeExecutionConsumer::build_terms_facts(
             if (std::find(scope.incarnations.begin(), scope.incarnations.end(),
                           lot.entry_incarnation) != scope.incarnations.end()) {
                 out.scope_exposure_units += lot.qty;
+                books.scope.add(lot.qty);
             }
         }
     } else if (std::holds_alternative<native_order::CohortClose>(live.authority)) {
@@ -6365,11 +6376,13 @@ NativeExecutionTermsFacts NativeExecutionConsumer::build_terms_facts(
             if (std::find(scope.incarnations.begin(), scope.incarnations.end(),
                           lot.entry_incarnation) != scope.incarnations.end()) {
                 out.scope_exposure_units += lot.qty;
+                books.scope.add(lot.qty);
             }
         }
     } else {
         out.scope = execution::Book{};
         out.scope_exposure_units = roster_units;
+        books.scope = books.position;
     }
 
     const auto& trigger = live.request().trigger;
@@ -6715,7 +6728,7 @@ bool NativeExecutionConsumer::scope_boundary_units(const BacktestEngine& engine,
 
 std::optional<double> NativeExecutionConsumer::resolve_sized_units(
         const BacktestEngine& engine, const native_order::LiveRequest& live,
-        const NativeExecutionTermsFacts& facts) const {
+        const NativeExecutionTermsFacts& facts, order_action::BookSteps scope_steps) const {
     const auto* spec = spec_ptr();
     if (!spec) return std::nullopt;
     if (const auto* native_sized = sized_intent(live)) {
@@ -6748,8 +6761,10 @@ std::optional<double> NativeExecutionConsumer::resolve_sized_units(
     }
     if (fraction->claim == native_order::ScopeClaim::NetOfSiblings) {
         requests_.rethrow_book_read_failure();
-        scope = order_action::StepBalance::difference(scope, sibling_claimed_units(live),
-                                                      requests_.instance_->quantity_step);
+        const double claimed = sibling_claimed_units(live);
+        if (scope != facts.scope_exposure_units)
+            scope_steps = order_action::BookSteps::single(scope, requests_.instance_->quantity_step);
+        scope = order_action::StepBalance::difference(scope, claimed, scope_steps);
     }
     if (!std::isfinite(scope) || scope <= 0.0) return std::nullopt;
     // The caller converts percent to a fraction; one binary64 multiplication sizes it.
@@ -6908,7 +6923,8 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
             return terminal(std::nullopt);
         }
 
-        auto terms_facts = build_terms_facts(engine, *live, evaluation, price_kind,
+        ExecutionBooks books;
+        auto terms_facts = build_terms_facts(engine, *live, evaluation, books, price_kind,
                                              price_rule, raw_price, default_resolved_price,
                                              shared_cursor_collision);
         // The kernel owns the L3 bases. It resolves them before the host hook
@@ -6916,7 +6932,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         // override of resolve_execution_terms still has the last word.
         std::optional<double> kernel_units;
         if (unresolved && (native_sized || scope_fraction)) {
-            kernel_units = resolve_sized_units(engine, *live, terms_facts);
+            kernel_units = resolve_sized_units(engine, *live, terms_facts, books.scope);
             if (kernel_units) {
                 terms_facts.remaining = native_order::RemainingUnits{*kernel_units};
             }
@@ -6973,7 +6989,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
             && *terms.units == terms_facts.scope_exposure_units;
         if (!execution_terms_grid_representable(
                 terms, host_sized, unresolved, terms_facts.scope_exposure_units,
-                spec_ptr(), own_quantity)) {
+                spec_ptr(), own_quantity, books.scope)) {
             return terminal(native_order::MatchRejectReason::InvalidTerms, terms);
         }
 
@@ -7199,6 +7215,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         proposal.inspected_closed_units = inspect.closed_units;
         proposal.inspected_opened_units = inspect.opened_units;
         proposal.inspected_current_ticket = *candidate.fill.commission_account;
+        if (books.position.step() > 0.0) proposal.inspected_book_steps = books.position.count;
         const int64_t cycle_before = engine.position_cycle_seq_;
         const double signed_units_before = position(engine).signed_units;
         const native_order::EventId applied_id{handle.run, next_timeline_ordinal_};
@@ -7436,24 +7453,29 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
                 // no longer open and is not yet realized.
                 double paid = 0.0;
                 double closed = 0.0;
+                auto& margin_book = books.position;
                 for (std::size_t i = 0; i < applied.closed_trade_count; ++i) {
                     const auto& row = engine.trades_[applied.first_trade_index + i];
                     closed += row.qty;
-                    const double left = i + 1 == applied.closed_trade_count ? std::abs(held)
-                        : std::abs(signed_units_before) - closed;
+                    // Before the last row each cut has taken a whole lot.
+                    // Only the final cut can leave part of a lot behind.
+                    const bool last = i + 1 == applied.closed_trade_count;
+                    if (last) margin_book = book_steps(engine, spec.quantity_grid, held);
+                    else margin_book.remove(row.qty);
+                    const double left = last ? std::abs(held)
+                        : margin_book.units(std::abs(signed_units_before) - closed);
                     const double profit = state.gain(spec, std::copysign(row.qty, signed_units_before),
                                                      row.entry_price, resolved_price, execution_fx);
                     state.check(spec, applied.ordinal, std::copysign(left, held),
-                                resolved_price, execution_fx, before - paid - profit);
+                                resolved_price, execution_fx, before - paid - profit, margin_book);
                     paid += applied.current_ticket * (row.qty / applied.closed_units);
                 }
                 // Cap a call from an earlier lot of this fill at the final
                 // holding. A call from a different fill keeps its quantity.
-                if (state.waiting.sent == applied.ordinal
-                    && std::abs(state.waiting.units) > std::abs(held)) {
-                    const order_action::StepBalance cap(held, spec.quantity_grid.value_or(0.0));
-                    state.waiting.units = cap.counted() ? std::copysign(cap.remaining(), -held) : -held;
-                }
+                const double cap = margin_book.step() > 0.0
+                    ? margin_book.count * margin_book.step() : std::abs(held);
+                if (state.waiting.sent == applied.ordinal && std::abs(state.waiting.units) > cap)
+                    state.waiting.units = std::copysign(cap, -held);
             }
         }
         NativeAccountObservation observation;
@@ -8723,12 +8745,13 @@ NativeCurrentExecutionPreview NativeExecutionConsumer::inspect_current_execution
     }
     const double raw_price = current_frame_->point.price;
     const double default_resolved = current_price(engine, *live, command.price_rule);
-    auto facts = build_terms_facts(engine, *live, evaluation,
+    ExecutionBooks books;
+    auto facts = build_terms_facts(engine, *live, evaluation, books,
         native_order::NativeCandidatePriceKind::CurrentQuote, command.price_rule,
         raw_price, default_resolved);
     std::optional<double> kernel_units;
     if (unresolved && (native_sized || scope_fraction)) {
-        kernel_units = resolve_sized_units(engine, *live, facts);
+        kernel_units = resolve_sized_units(engine, *live, facts, books.scope);
         if (kernel_units) facts.remaining = native_order::RemainingUnits{*kernel_units};
     }
     native_order::ExecutionTerms terms;
@@ -8781,7 +8804,7 @@ NativeCurrentExecutionPreview NativeExecutionConsumer::inspect_current_execution
         && *terms.units == facts.scope_exposure_units;
     if (!execution_terms_grid_representable(
             terms, host_sized, unresolved, facts.scope_exposure_units, spec_ptr(),
-            own_quantity)) {
+            own_quantity, books.scope)) {
         out.terms_rejection = native_order::MatchRejectReason::InvalidTerms;
         return out;
     }

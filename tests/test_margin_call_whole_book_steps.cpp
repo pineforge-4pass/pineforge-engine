@@ -116,8 +116,10 @@ bool whole_book() {
         || call.interval_index() != 2 || call.cursor.point.path_phase != NativePathPhase::Open
         || call.closed_units != lots * step || call.opened_units != 0) {
         std::fprintf(stderr, "whole book FAIL: expected one call at the second open, "
-                     "bar %d/2, closed %.17g/%.17g, opened %.17g/0\n",
-                     call.interval_index(), call.closed_units, lots * step, call.opened_units);
+                     "bar %d/2, closed %.17g/%.17g, opened %.17g/0, origin %d/%d, phase %d/%d\n",
+                     call.interval_index(), call.closed_units, lots * step, call.opened_units,
+                     int(call.definition->origin), int(no::RequestOrigin::KernelLiquidation),
+                     int(call.cursor.point.path_phase), int(NativePathPhase::Open));
         return false;
     }
     for (int i = 0; i < lots; ++i) {

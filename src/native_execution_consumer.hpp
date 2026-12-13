@@ -369,6 +369,15 @@ public:
     static std::int64_t last_opened_cycle(const BacktestEngine& engine) noexcept {
         return engine.next_position_cycle_seq_ - 1;
     }
+    // A caller projecting a different size still starts with these lots.
+    // A standalone holding with no physical roster is one quantity.
+    static order_action::BookSteps book_steps(const BacktestEngine& engine,
+            std::optional<double> grid, double held) {
+        const double step = grid.value_or(0.0);
+        return engine.pyramid_entries_.empty() && held != 0.0
+            ? order_action::BookSteps::single(held, step)
+            : order_action::BookSteps::from(engine.pyramid_entries_, step);
+    }
     // The book as one aggregate, off the engine's lots. Defined here so every
     // host read of it (NativeStrategyHost::physical_position) and every margin
     // check inlines it.
@@ -388,11 +397,15 @@ public:
         }
         double qty = 0.0;
         double weighted = 0.0;
+        const auto* spec = spec_ptr();
+        order_action::BookSteps book{spec ? spec->quantity_grid.value_or(0.0) : 0.0};
         for (const auto& lot : engine.pyramid_entries_) {
             qty += lot.qty;
             weighted += lot.qty * lot.price;
+            book.add(lot.qty);
         }
-        out.signed_units = engine.position_side_ == PositionSide::SHORT ? -qty : qty;
+        const double units = book.units(qty);
+        out.signed_units = engine.position_side_ == PositionSide::SHORT ? -units : units;
         out.average_price = qty > 0.0 ? weighted / qty : 0.0;
         return out;
     }
@@ -926,9 +939,15 @@ private:
         const native_order::LiveRequest& live, const native_order::MatchCursor& cursor,
         double resolved, double fx,
         const native_order::ExecutionPlan* plan_override = nullptr) const;
+    // Only the execution uses these counts. A scoped reduction measures
+    // its members; margin still covers the entire position.
+    struct ExecutionBooks {
+        order_action::BookSteps position;
+        order_action::BookSteps scope;
+    };
     NativeExecutionTermsFacts build_terms_facts(
         const BacktestEngine& engine, const native_order::LiveRequest& live,
-        const native_order::EvaluationContext& evaluation,
+        const native_order::EvaluationContext& evaluation, ExecutionBooks& books,
         native_order::NativeCandidatePriceKind price_kind,
         NativeCurrentPriceRule price_rule, double raw_price,
         double default_resolved_price, bool shared_cursor_collision = false) const;
@@ -941,7 +960,7 @@ private:
     // the nonrepresentable basis the matching path reports as TermsUnresolved.
     std::optional<double> resolve_sized_units(
         const BacktestEngine& engine, const native_order::LiveRequest& live,
-        const NativeExecutionTermsFacts& facts) const;
+        const NativeExecutionTermsFacts& facts, order_action::BookSteps scope_steps) const;
     // Whether `units` is a FIFO boundary of the request's scope -- the binary64
     // sum of the scope's lots, in book order, through one of them: the head
     // lot's own size, a prefix, the whole scope -- or, with `or_whole_scope`,

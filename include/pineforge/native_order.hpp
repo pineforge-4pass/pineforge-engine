@@ -1757,6 +1757,9 @@ struct ExecutionProposal {
     double inspected_opened_units = 0.0;
     double inspected_current_ticket = 0.0;
     TargetObservation pre_target{};
+    // The pre-fill lots are gone by the direct apply. Keep their count
+    // with the inspection, never on the working order or its receipt.
+    std::optional<double> inspected_book_steps{};
 };
 
 struct CommittedExecutionFacts {

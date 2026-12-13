@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -21,6 +22,7 @@ void collect_fill_stretches(NativeExecutionConsumer&);
 namespace pineforge::order_action {
 
 struct Reduce { double units; };
+struct BookSteps;
 
 // One signed amount. Keep the rounding error of an addition so that closing
 // a large position cannot erase the smaller quantity that should open.
@@ -53,8 +55,8 @@ public:
     bool no_effect() const noexcept { return before_ == after_; }
 
 private:
-    friend std::optional<Plan> plan(double, Reduce, double) noexcept;
-    friend std::optional<Plan> plan(double, Transact, double) noexcept;
+    friend std::optional<Plan> plan(double, Reduce, BookSteps) noexcept;
+    friend std::optional<Plan> plan(double, Transact, BookSteps) noexcept;
     Plan(double before, double after, double close_units, double open_units) noexcept
         : before_(before), after_(after), close_units_(close_units),
           open_units_(open_units) {}
@@ -227,6 +229,66 @@ inline bool on_quantity_grid(double q, double step) noexcept {
     return err <= ulp_bound && err < half_step;
 }
 
+// A book has a step count only if every lot has one. This local sum is
+// reversible: a margin check can see a whole-step book again as soon as
+// the last fractional lot leaves, even partway through a single fill.
+struct BookSteps {
+    double grid = 0.0;
+    double count = 0.0;
+    std::size_t fractional = 0;
+
+    double step() const noexcept { return fractional == 0 ? grid : 0.0; }
+
+    static BookSteps single(double units, double step) noexcept {
+        if (!(step > 0.0)) return {};
+        if (!on_quantity_grid(units, step)) return {step, 0.0, 1};
+        return {step, held_step_count(units, step)};
+    }
+
+    void add(double units) noexcept {
+        const auto lot = single(units, grid);
+        count += lot.count;
+        fractional += lot.fractional;
+    }
+
+    void remove(double units) noexcept {
+        const auto lot = single(units, grid);
+        count -= lot.count;
+        fractional -= lot.fractional;
+    }
+
+    template<class Lots, class Member>
+    static BookSteps from(const Lots& lots, double step, Member member) {
+        BookSteps book{step};
+        if (!(step > 0.0)) return {};
+        for (const auto& lot : lots)
+            if (member(lot)) book.add(lot.qty);
+        return book;
+    }
+
+    template<class Lots>
+    static BookSteps from(const Lots& lots, double step) {
+        return from(lots, step, [](const auto&) { return true; });
+    }
+
+    // Preserve the booked spelling when it already denotes this count.
+    // Only a sum that lost the count needs the product instead.
+    double units(double sum) const noexcept {
+        if (!(step() > 0.0) || (on_quantity_grid(sum, grid)
+                               && held_step_count(sum, grid) == count)) return sum;
+        return count * grid;
+    }
+
+    // A projection has movements but no new lots yet. Start from the
+    // live book's signed count, keeping an exact book exact.
+    BookSteps projected(double live, double position) const noexcept {
+        if (!(step() > 0.0) || position == live) return *this;
+        const double change = position - live;
+        return {grid, std::abs(std::copysign(count, live)
+                              + std::copysign(held_step_count(change, grid), change))};
+    }
+};
+
 // A request cannot spend a fractional step. A product already on the
 // grid can divide back to just below its original whole count.
 inline double asked_step_count(double units, double step) noexcept {
@@ -237,8 +299,7 @@ inline double asked_step_count(double units, double step) noexcept {
 // Spend an order against one holding or against successive FIFO lots.
 // Positive steps belong to the order, negative steps to the surviving lot.
 // A whole lot keeps its booked quantity. The cut charges the order exactly.
-// A holding off the grid is never rounded to a step: from there on the
-// order is spent exactly, as the settlement's walk does.
+// A book off the grid supplies a zero step, so the order is spent exactly.
 class StepBalance {
 public:
     StepBalance(double requested, double step) noexcept
@@ -254,11 +315,15 @@ public:
         return left_ < 0.0 ? static_cast<double>(-left_ * decimal_amount(step_)) : 0.0;
     }
 
-    double take(double held, double requested, double& closed) noexcept {
-        spend(held);
+    double take(double held, double steps, double requested, double& closed) noexcept {
+        left_ -= steps;
         const double amount = left_ < 0.0 ? requested - closed : held;
         closed = unspent() ? closed + held : requested;
         return amount;
+    }
+
+    double take(double held, double requested, double& closed) noexcept {
+        return take(held, held_step_count(held, step_), requested, closed);
     }
 
     void spend(double units) noexcept { left_ -= held_step_count(units, step_); }
@@ -269,11 +334,14 @@ public:
         return on_quantity_grid(first, step) && on_quantity_grid(second, step);
     }
 
+    static double difference(double before, double deduct, BookSteps book) noexcept {
+        const double step = book.step();
+        if (!on_quantity_grid(deduct, step)) return before - deduct;
+        return std::max(0.0, book.count - held_step_count(deduct, step)) * step;
+    }
+
     static double difference(double before, double deduct, double step) noexcept {
-        StepBalance balance(before, step);
-        if (!balance.counted() || !on_quantity_grid(deduct, step)) return before - deduct;
-        balance.spend(deduct);
-        return balance.remaining();
+        return difference(before, deduct, BookSteps::single(before, step));
     }
 
     static double sum(double first, double second, double step) noexcept {
@@ -286,7 +354,7 @@ private:
     double step_, left_;
 };
 
-inline std::optional<Plan> plan(double signed_position, Reduce request, double step) noexcept {
+inline std::optional<Plan> plan(double signed_position, Reduce request, BookSteps book) noexcept {
     if (!finite(signed_position) || !finite(request.units) || request.units < 0.0)
         return std::nullopt;
     const double exposure = std::abs(signed_position);
@@ -299,17 +367,16 @@ inline std::optional<Plan> plan(double signed_position, Reduce request, double s
         return std::nullopt;
     if (request.units > 0.0 && signed_position != 0.0 && after == signed_position)
         return std::nullopt;
-    StepBalance balance(request.units, step);
-    if (!on_quantity_grid(exposure, step)) balance.exact();
+    StepBalance balance(request.units, book.step());
     if (balance.counted()) {
         double charged = 0.0;
-        balance.take(exposure, request.units, charged);
+        balance.take(book.units(exposure), book.count, request.units, charged);
         return Plan(signed_position, std::copysign(balance.kept(), signed_position), charged, 0.0);
     }
     return Plan(signed_position, after, close, 0.0);
 }
 
-inline std::optional<Plan> plan(double signed_position, Transact request, double step) noexcept {
+inline std::optional<Plan> plan(double signed_position, Transact request, BookSteps book) noexcept {
     if (!finite(signed_position) || !finite(request.signed_units))
         return std::nullopt;
     const double total = signed_position + request.signed_units;
@@ -323,10 +390,9 @@ inline std::optional<Plan> plan(double signed_position, Transact request, double
     if (signed_position != 0.0 && request.signed_units != 0.0
         && ((signed_position > 0.0) != (request.signed_units > 0.0))) {
         const double units = std::abs(request.signed_units);
-        StepBalance balance(units, step);
-        if (!on_quantity_grid(signed_position, step)) balance.exact();
+        StepBalance balance(units, book.step());
         if (balance.counted()) {
-            balance.take(std::abs(signed_position), units, close);
+            balance.take(book.units(std::abs(signed_position)), book.count, units, close);
             open = std::copysign(balance.remaining(), request.signed_units);
             return Plan(signed_position, open + std::copysign(balance.kept(), signed_position),
                         close, open);
@@ -338,6 +404,14 @@ inline std::optional<Plan> plan(double signed_position, Transact request, double
     }
     if (!finite(close) || close < 0.0 || !finite(open)) return std::nullopt;
     return Plan(signed_position, after, close, open);
+}
+
+inline std::optional<Plan> plan(double position, Reduce request, double step) noexcept {
+    return plan(position, request, BookSteps::single(position, step));
+}
+
+inline std::optional<Plan> plan(double position, Transact request, double step) noexcept {
+    return plan(position, request, BookSteps::single(position, step));
 }
 
 inline double share_step_count(double units, double step) noexcept {
@@ -359,6 +433,12 @@ struct MaintenanceTerms {
 
     double slice(double held, double mark, double point_value, double fx,
                  double equity, std::optional<double> quantity_step) const noexcept {
+        return slice(held, mark, point_value, fx, equity, quantity_step,
+                     BookSteps::single(held, quantity_step.value_or(0.0)));
+    }
+
+    double slice(double held, double mark, double point_value, double fx,
+                 double equity, std::optional<double> quantity_step, BookSteps book) const noexcept {
         const double unit_value = mark * point_value * fx;
         if (!finite(unit_value) || !(unit_value > 0.0) || !finite(held) || !finite(equity))
             return 0.0;
@@ -387,8 +467,8 @@ struct MaintenanceTerms {
         const double count = steps > 0.0 ? multiple * steps : std::max(1.0, std::round(1.0 / step));
         // A book off the grid is not rounded: a capped sale takes the actual
         // book, including any residue of a previous split.
-        if (!on_quantity_grid(held, step)) return std::min(count * step, std::abs(held));
-        return std::min(count, held_step_count(held, step)) * step;
+        if (!(book.step() > 0.0)) return std::min(count * step, std::abs(held));
+        return std::min(count, book.count) * step;
     }
 
     // Older callers can supply equity at a different mark. The execution
