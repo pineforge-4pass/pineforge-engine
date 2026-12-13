@@ -132,7 +132,10 @@
       {"field": "order.limit_price", "reasons": ["numeric_overflow"]}, {"field": "order.stop_price", "reasons": ["numeric_overflow"]},
       {"field": "exit.trail_points", "reasons": ["numeric_overflow"]}
     ]},
+    {"id": "source.src/source/order_link_calls.cpp.check_distances", "file": "src/source/order_link_calls.cpp", "anchor": "check_distances", "producer": "strategy_value_invalid", "stage": null, "fields": [{"field": "exit.trail_points", "reasons": ["numeric_overflow"]}]},
     {"id": "engine.src/source/order_link_calls.cpp.relative_price", "file": "src/source/order_link_calls.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "relative_price", "fields": [{"field": "relative_price.level", "reasons": ["numeric_overflow"]}]},
+    {"id": "engine.src/source/order_link_calls.cpp.risk", "file": "src/source/order_link_calls.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "risk", "fields": [{"field": "risk.threshold", "reasons": ["numeric_overflow"]}]},
+    {"id": "engine.src/order_machine.cpp.relative_price", "file": "src/order_machine.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "relative_price", "fields": [{"field": "relative_price.level", "reasons": ["numeric_overflow"]}]},
     {"id": "engine.src/source/pine_adapter.cpp.sizing", "file": "src/source/pine_adapter.cpp", "anchor": "engine_command_value_invalid_or_count", "producer": "engine_command_value_invalid", "stage": "sizing", "fields": [
       {"field": "sizing.basis", "reasons": ["nonfinite"]}, {"field": "sizing.quantity", "reasons": ["nonfinite"]}
     ]},

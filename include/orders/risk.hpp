@@ -66,10 +66,12 @@ public:
         closed_at_look_ = closed;
         peak_ = std::max(peak_, equity);
         if (limits.drawdown > 0) {
-            const double limit = limits.drawdown_in_percent
-                ? peak_ * limits.drawdown / 100 : limits.drawdown;
+            const double limit = threshold(peak_, limits.drawdown, limits.drawdown_in_percent);
             if (peak_ - equity >= limit) reach(Reason::Drawdown, drawdown_reached_);
         }
+        // The last cut can leave no position for the next marked loss check.
+        if (limits.loss_per_day > 0 && !loss_reached_)
+            threshold(day_equity_, limits.loss_per_day, limits.loss_in_percent);
     }
 
     enum class Look { Point, ClosingPrint, AfterClose };
@@ -78,11 +80,14 @@ public:
                 Look look) {
         // A calculation may have set the cap after the fills it counts.
         if (at_cap()) reach(Reason::FillsPerDay, fills_reached_);
+        // A mark can overflow the threshold even with no trade. Only closing
+        // fills change the peak used to decide whether to close a position.
+        if (limits.drawdown > 0 && !drawdown_reached_)
+            threshold(std::max(peak_, equity), limits.drawdown, limits.drawdown_in_percent);
         const bool held = machine.held() != 0;
-        if (held && limits.loss_per_day > 0) {
-            const double limit = limits.loss_in_percent
-                ? day_equity_ * limits.loss_per_day / 100 : limits.loss_per_day;
-            if (day_equity_ - equity >= limit - 1e-9 * limit)
+        if (limits.loss_per_day > 0 && !loss_reached_) {
+            const double limit = threshold(day_equity_, limits.loss_per_day, limits.loss_in_percent);
+            if (held && day_equity_ - equity >= limit - 1e-9 * limit)
                 reach(Reason::LossPerDay, loss_reached_);
         }
 
@@ -121,6 +126,8 @@ public:
     Reason reason() const { return last_; }
 
 private:
+    static double threshold(double basis, double amount, bool percent);
+
     // In Reason order, excluding None. Script closes use different keys.
     static constexpr const char* keys_[] = {
         "strategy.risk.max_intraday_filled_orders",

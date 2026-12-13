@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "order_link_run.hpp"
 #include "pine_value_admission.hpp"
+#include "../compat/pine/callback_lifecycle_rules.hpp"
 #include "../engine_value_invalid.hpp"
 
 #include <orders/closes.hpp>
 #include <orders/entries.hpp>
 #include <orders/exits.hpp>
 #include <orders/plain.hpp>
+#include <pineforge/compat/pine/trail_ticks.hpp>
 #include <pineforge/detail/scratch_errors.hpp>
 #include <pineforge/detail/scratch_slab.hpp>
 
@@ -16,6 +18,14 @@
 #include <string_view>
 #include <unordered_set>
 #include <utility>
+
+double pine::orders::Risk::threshold(double basis, double amount, bool percent) {
+    const double value = percent ? basis * amount / 100 : amount;
+    if (std::isfinite(basis) && std::isfinite(amount) && !std::isfinite(value))
+        pineforge::engine_command_value_invalid_or_count("risk.threshold",
+            pineforge::EngineValueStage::risk, pineforge::EngineValueReason::numeric_overflow);
+    return value;
+}
 
 namespace pineforge::source {
 namespace {
@@ -30,6 +40,11 @@ order_machine::Group order_group(const std::string& name, int kind) {
     if (kind == 1) return {Group::Cancel, name};
     if (kind == 2) return {Group::Reduce, name};
     return {};
+}
+
+// A reduction without an explicit size uses its percentage or the whole lot.
+double reduction_size(double value) {
+    return std::isfinite(value) ? value : pine::orders::none;
 }
 
 void numeric_overflow(const char* field) {
@@ -69,6 +84,29 @@ void admit_strategy_order_levels(const pine::orders::Settings& settings, Prices 
     admit_scaled(order.stop, value_field::order_stop_price, level(order.side, Price::Stop));
     admit_scaled(trail_points, value_field::exit_trail_points,
                  [&](double ticks) { return ticks * settings.tick; });
+}
+
+void check_distances(const OrderLink::Exit& call, const pine::orders::Settings& settings,
+                     bool has_target) {
+    const double tick = settings.tick;
+    const auto distance = [tick](double ticks) { return ticks * tick; };
+    admit_scaled(call.profit, RelativePrice{}, distance);
+    admit_scaled(call.loss, RelativePrice{}, distance);
+    // Only a live or pending exit derives a distance from the tolerated tick
+    // count. The source owns the tolerance; the engine owns the product.
+    if (has_target && std::isfinite(call.trail_points)) {
+        const bool scaled = detail::pine_callback_lifecycle_rule(
+            detail::PineCallbackLifecycleRule::TrailPointsMintickTolerance);
+        const double ticks = scaled ? compat::pine::trail_points_to_ticks(call.trail_points, tick)
+                                    : compat::pine::trail_points_to_ticks(call.trail_points);
+        if (!std::isfinite(ticks))
+            throw_strategy_value_invalid(value_field::exit_trail_points,
+                                         StrategyValueReason::numeric_overflow);
+        admit_scaled(ticks, RelativePrice{}, distance);
+    }
+    admit_strategy_order_levels(settings, {}, {}, call.trail_points);
+    if (!std::isnan(call.trail_points) || !std::isnan(call.trail_price))
+        admit_scaled(std::floor(call.trail_offset), RelativePrice{}, distance);
 }
 
 } // namespace
@@ -149,6 +187,12 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
     run.require_live_id(id);
     const auto side = order_side(is_long);
     admit_strategy_order_levels(run.settings, {}, {side, limit, stop});
+    // Only a CANCEL call defaults an infinite order size, even without a group name.
+    // Other infinities have no executable units and end the previous order.
+    if (std::isinf(qty) && group_kind != 1) {
+        run.machine.refuse(id);
+        return;
+    }
     const pine::orders::OrderCall call{
         id, side, qty, limit, stop, order_group(group, group_kind),
         run.text(comment), run.note(Run::Note::Order, id, comment)};
@@ -166,7 +210,7 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
     run.require_live_id(pine::orders::close_id(number));
     if (known == numbers.end()) numbers.emplace(std::move(key), number);
     const pine::orders::CloseCall call{
-        entry_id, number, qty, percent, immediately,
+        entry_id, number, reduction_size(qty), reduction_size(percent), immediately,
         run.text(comment), run.note(Run::Note::Close, entry_id, comment)};
     pine::orders::close(run.machine, run.settings, run.moment(), call);
 }
@@ -185,17 +229,16 @@ void OrderLink::exit(const Exit& call) {
     auto& run = *run_;
     if (run.risk.refuses()) return;
     run.require_live_id(call.id);
-    const auto distance = [&](double ticks) { return ticks * run.settings.tick; };
-    admit_scaled(call.profit, RelativePrice{}, distance);
-    admit_scaled(call.loss, RelativePrice{}, distance);
-    admit_strategy_order_levels(run.settings, {}, {}, call.trail_points);
-    if (!std::isnan(call.trail_points) || !std::isnan(call.trail_price))
-        admit_scaled(std::floor(call.trail_offset), RelativePrice{}, distance);
+    // Admit raw distances even when there is no opening or prior exit to update.
+    const bool has_target = !run.machine.lots().empty() || !run.machine.orders().empty()
+                         || !run.machine.cover().empty();
+    check_distances(call, run.settings, has_target);
+    if (!has_target) return;
     const auto text = [&](const std::optional<std::string>& comment) {
         return run.text(comment ? *comment : call.comment);
     };
     const pine::orders::ExitCall exit_call{
-        call.id, call.from_entry, call.qty, call.percent,
+        call.id, call.from_entry, reduction_size(call.qty), reduction_size(call.percent),
         call.limit, call.stop, call.trail_price,
         call.profit, call.loss, call.trail_points, call.trail_offset, call.group,
         text(call.comment_profit), text(call.comment_loss), text(call.comment_trailing),

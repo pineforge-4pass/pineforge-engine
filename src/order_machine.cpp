@@ -1,6 +1,8 @@
 #include <pineforge/order_machine.hpp>
 #include <pineforge/order_action.hpp>
 
+#include "engine_value_invalid.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -151,10 +153,20 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, const
                 next.offset = leg.offset;
             }
             const double value = leg.from_opening ? lot.opened_at + d * leg.level : leg.level;
+            // Check each distance before a nearer absolute price can hide an overflow.
+            if (leg.from_opening && std::isfinite(lot.opened_at) && !std::isfinite(value))
+                engine_command_value_invalid_or_count("relative_price.level",
+                    EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
             if (!p.level || d * (value - *p.level) < 0 || (value == *p.level && !leg.from_opening))
                 p = {kind, value, i};
         }
-        if (p.level) p.level = on_tick({kind, *p.level}, side, market.tick, market.slack, market.unit).level;
+        if (p.level) {
+            const double rounded = on_tick({kind, *p.level}, side, market.tick, market.slack, market.unit).level;
+            if (legs[p.leg].from_opening && std::isfinite(*p.level) && !std::isfinite(rounded))
+                engine_command_value_invalid_or_count("relative_price.level",
+                    EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
+            p.level = rounded;
+        }
         return p;
     };
     std::vector<Working> work;
@@ -278,6 +290,10 @@ Machine::Machine(Market market, Rank rank, Money* money)
           "Market::step", "a finite number above 0", market.step);
     check(std::isfinite(market.tick) && market.tick > 0,
           "Market::tick", "a finite number above 0", market.tick);
+    // On a finer ladder the default absolute allowance can span whole
+    // ticks. Use the exact grid there; still reject invalid custom bands.
+    if (market.slack == Market{}.slack && 2 * market.slack >= market.tick)
+        market_.slack = market.slack = 0;
     check(std::isfinite(market.slack) && market.slack >= 0 && 2 * market.slack < market.tick,
           "Market::slack", "finite, at least 0 and below half a tick", market.slack);
     const auto distance = [&](const char* name, double value) {

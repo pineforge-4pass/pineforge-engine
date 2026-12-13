@@ -14,7 +14,9 @@ namespace pine::orders {
 
 inline double size_price(const Settings& settings, const Moment& moment, om::Side side,
                          const om::Price& price) {
-    const auto levels = om::on_tick(price, side, settings.tick, settings.slack, settings.unit);
+    // Match the machine's exact grid when the default allowance is too large.
+    const double slack = 2 * settings.slack < settings.tick ? settings.slack : 0;
+    const auto levels = om::on_tick(price, side, settings.tick, slack, settings.unit);
     const bool buy = side == om::Side::Buy;
     double mark = moment.price;
     if (levels.kind == om::Price::Stop || levels.kind == om::Price::StopLimit)
@@ -83,7 +85,7 @@ inline double whole_step_units(double units, double step) {
 
 inline double own_units(const Settings& settings, const Moment& moment, om::Side side,
                         const om::Price& price, double qty) {
-    if (!std::isnan(qty)) return qty;
+    if (std::isfinite(qty)) return qty;
     if (settings.size_kind == SizeKind::Units) return settings.size;
 
     using pineforge::order_action::money_round;
