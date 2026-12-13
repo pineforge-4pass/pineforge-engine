@@ -333,7 +333,7 @@ Machine::Machine(Market market, Rank rank, Money* money)
           "Market::slack", "finite, at least 0 and below half a tick", market.slack);
     const auto distance = [&](const char* name, double value) {
         check(std::isfinite(value) && value >= 0
-              && std::abs(value - std::round(value / market.tick) * market.tick) <= market.slack,
+              && value == std::round(value / market.tick) * market.tick,
               name, "a finite, nonnegative whole number of ticks", value);
     };
     distance("Market::slippage", market.slippage);
