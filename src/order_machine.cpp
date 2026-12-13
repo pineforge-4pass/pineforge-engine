@@ -638,7 +638,7 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
     }
     // The order is gone. A refusal leaves its play in the book and
     // spends nothing, even when part of the order could have closed a lot.
-    if ((!through || kind == Price::Stop) && order.call.highest && price > *order.call.highest) {
+    if ((!through || kind == Price::Stop) && order.call.highest && order_action::nearest_tick(price, market_.tick, 0).mark > *order.call.highest) {
         result.steps = 0;
         result.refused = true;
         return result;
