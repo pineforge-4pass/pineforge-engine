@@ -4,6 +4,7 @@
 // Engine guard only: a codec round-trip of the scratch record, with no TradingView side.
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_adapter.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
 #include "../src/source/exit_scratch_versions_production.hpp"
 
 #include <cmath>
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <exception>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -166,18 +168,41 @@ void round_trip(unsigned fields, Checks& check) {
     check.equal(row + " rewritten record bytes", second.bytes == first.bytes, true);
 }
 
-// Give the real mirror a decoded row without placing a new order.
-struct Shadows { friend auto shadow_queue(Shadows); };
-template<auto Member> struct ShadowAccess {
-    friend auto shadow_queue(Shadows) { return Member; }
+// The mirror reads standing orders. Give the decoded exit a held lot
+// so it is the only working order when the second bar is evaluated.
+class RestoredExit final : public source::PineStrategyHost {
+public:
+    explicit RestoredExit(const source::PlacementSnapshot& restored) : exit_(restored) {
+        configure_pine_strategy(source::PineStrategyConfig{});
+        set_syminfo_mintick(0.01);
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) {
+            strategy_entry("held", true, missing, missing, 4.0);
+            return;
+        }
+        const auto& levels = exit_.exit_levels;
+        strategy_exit(exit_.source_id, exit_.from_entry, levels.limit, levels.stop,
+                      levels.trail_points, levels.trail_offset, levels.trail_price,
+                      exit_.qty_percent, exit_.comment, exit_.requested_qty);
+        status = pending_intent_view().copy_v1(0, &row);
+    }
+
+    pf_pending_order_v1_t row{};
+    int status = -1;
+
+private:
+    const source::PlacementSnapshot& exit_;
+    static constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 };
-template struct ShadowAccess<&source::PineExecutionAdapter::source_shadow_pending_>;
 
 int decode_without_requested_percent_flag() {
     Checks check;
     for (double stored_percent : {75.0, 100.0}) {
         source::PlacementSnapshot written;
         written.family = source::PineOrderFamily::ExitLimit;
+        written.exit_levels.limit = 120.0;
         written.qty_percent = stored_percent;
         const auto label = "previous format at " + std::to_string(stored_percent);
         const auto stored = store_and_restore(label, written, check);
@@ -188,10 +213,12 @@ int decode_without_requested_percent_flag() {
         if (!stored.restored) continue;
         const auto* requested = request_field(*stored.restored, 0);
         check.equal(label + " decoded requested percent is NaN", requested && std::isnan(*requested), true);
-        source::PineExecutionAdapter adapter;
-        (adapter.*shadow_queue(Shadows{})).push_back({*stored.restored, {}});
-        pf_pending_order_v1_t row{};
-        same(label + " copy restored exit", adapter.pending_intent_view().copy_v1(0, &row), 0);
+        RestoredExit host(*stored.restored);
+        const Bar bars[] = {{100, 100, 100, 100, 1, 60'000},
+                            {100, 100, 100, 100, 1, 120'000}};
+        host.run(bars, 2, "1", "1");
+        same(label + " copy restored exit", host.last_error().empty() ? host.status : -1, 0);
+        const auto& row = host.row;
         check.equal(label + " stored percent", row.qty_percent, stored_percent);
         check.equal(label + " percent kind", row.quantity_intent_kind, 3U);
         check.equal(label + " numerator", row.quantity_intent_numerator, stored_percent);
