@@ -232,7 +232,7 @@ struct Machine::Turn {
 struct Machine::Round {
     double price;
     From from = From::NextPoint;
-    std::optional<double> limit_shift = {}; // only a crossing backs out the distance
+    std::optional<double> limit_shift = {}; // required distance on a move, absent on a jump
     Ticket after = 0;
     Visit visit = Visit::Point;
     std::vector<Turn> turn = {}, later = {};
@@ -807,8 +807,15 @@ Fill Machine::fill(const Turn& due, Round& round) {
     const auto& order = due.order;
     const auto working = order.working_price();
     const auto kind = working.kind;
-    const double shift = kind == Price::Limit ? round.limit_shift.value_or(0) : market_.slippage;
-    const double price = mark(round.price + sign(order.side) * shift);
+    double price = round.price;
+    if (kind != Price::Limit) {
+        price = mark(round.price + sign(order.side) * market_.slippage);
+    } else if (round.limit_shift &&
+               round.price == trigger(working, order.side, *round.limit_shift).level) {
+        // Rule 13, corrected: only the exact trigger on a move books the
+        // limit, even if the order was made or reduced at this point.
+        price = working.level;
+    }
     // Each turn takes the whole working order, even when it spends several lots.
     Fill result{order.call, order.side, order.steps, price, {}, 0, 0, due.owner, due.leg,
                 order.margin, false, order.place, 0, working};
