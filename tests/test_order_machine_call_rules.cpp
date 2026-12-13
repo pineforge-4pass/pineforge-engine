@@ -118,6 +118,57 @@ void call_names() {
     CHECK(second.front().call.lot_id == "Margin call 1");
     CHECK(m.state().seen.size() == 1); // Neither fill opened a lot.
 }
+
+// The rule is recorded on TradingView; the prices here are our own.
+void split_call_names() {
+    Market market{1, 1};
+    Account account(market, {816, 1, 0.5, 0.5, Terms::Percent, 0, false});
+    Machine m(market, order_words::lot_rank, &account);
+    m.jump(96);
+    m.start();
+    m.entry({"A", "A"}, Side::Sell, 2, 3);
+    m.entry({"B", "B"}, Side::Sell, 5, 3);
+    m.entry({"C", "C"}, Side::Sell, 11, 3);
+    const auto opened = m.jump(96);
+    CHECK(opened.size() == 3 && m.held() == -18);
+    CHECK(m.state().margin_calls == 0);
+
+    // Booking the last lot leaves 48 missing. The call takes two from
+    // each of the first two lots when its turn comes.
+    const auto first = m.margin_call(96);
+    CHECK(first.size() == 2 && m.held() == -14);
+    CHECK(first[0].owner == opened[0].lot && first[1].owner == opened[1].lot);
+    for (const auto& fill : first) {
+        CHECK(fill.margin && fill.steps == 2);
+        CHECK(fill.call.lot_id == "Margin call 0");
+    }
+
+    // At the next halt 742 is needed against 676. Three come from B,
+    // one from C. Both parts already have their name before they trade.
+    m.look(106);
+    CHECK(m.orders().size() == 2);
+    for (const auto& order : m.orders()) CHECK(order.call.lot_id == "Margin call 1");
+    const auto next = m.margin_call(106);
+    CHECK(next.size() == 2 && m.held() == -10);
+    CHECK(next[0].owner == opened[1].lot && next[0].steps == 3);
+    CHECK(next[1].owner == opened[2].lot && next[1].steps == 1);
+    for (const auto& fill : next) CHECK(fill.margin && fill.call.lot_id == "Margin call 1");
+}
+
+// The rule is recorded on TradingView; the prices here are our own.
+void refused_call_name() {
+    Desk d(true);
+    auto& m = d.machine;
+    m.look(132);
+    const auto first = m.jump(161);
+    CHECK(first.size() == 1 && first[0].margin && first[0].refused);
+    CHECK(first[0].call.highest && *first[0].call.highest < first[0].price);
+    CHECK(first[0].call.lot_id == "Margin call 0" && !first[0].steps && m.held() == -16);
+    m.look(161);
+    const auto next = m.margin_call(161);
+    CHECK(next.size() == 1 && next[0].margin && next[0].steps == 16);
+    CHECK(next[0].call.lot_id == "Margin call 1");
+}
 } // namespace
 
 int main() {
@@ -126,6 +177,8 @@ int main() {
         {"slipped call ANY", [] { slipped_call(false); }},
         {"slipped call FIFO", [] { slipped_call(true); }},
         {"successive call names", call_names},
+        {"split call names ANY", split_call_names},
+        {"refused call name FIFO", refused_call_name},
         {"closing queue ANY", [] { closing_queue(false); }},
         {"closing queue FIFO", [] { closing_queue(true); }},
     };

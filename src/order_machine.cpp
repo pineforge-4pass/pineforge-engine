@@ -423,9 +423,12 @@ void Machine::booked(const Booked& lot) {
     update(money_->booked(lot, waiting()), lot.steps);
 }
 
-void Machine::number(Order& order) {
+// At most one call waits. Its lots share a name from the halt look
+// or, for a shortage first found while booking, from collection.
+void Machine::number(Order& order, std::string& call_name) {
     if (order.close || !order.call.lot_id.empty()) return;
-    order.call.lot_id = "Margin call " + std::to_string(state_.margin_calls++);
+    if (call_name.empty()) call_name = "Margin call " + std::to_string(state_.margin_calls++);
+    order.call.lot_id = call_name;
 }
 
 void Machine::look(double price) {
@@ -441,10 +444,11 @@ void Machine::look(double price) {
     const auto due = money_->look(mark(price), std::min(pending, available));
     update(due, position, available);
     if (due.steps) {
+        std::string call_name;
         for (auto& order : state_.orders) {
             if (!order.margin) continue;
             order.side = position > 0 ? Side::Sell : Side::Buy;
-            number(order);
+            number(order, call_name);
         }
     }
     if (due.sent)
@@ -466,6 +470,7 @@ void Machine::account_close(Call call) {
 
 void Machine::take_call(std::vector<Turn>& turns, From from) {
     // Collect the whole call before its first fill can send another.
+    std::string call_name;
     for (auto& order : state_.orders) {
         if (!order.margin) continue;
         if (!order.place) {
@@ -479,7 +484,7 @@ void Machine::take_call(std::vector<Turn>& turns, From from) {
             call.side = exit_side(lots().front());
             call.margin = false; // the caller's close keeps its own fill reason
         } else {
-            number(call);
+            number(call, call_name);
         }
         const Ticket owner = call.owner;
         turns.push_back({std::move(call), owner, 0});

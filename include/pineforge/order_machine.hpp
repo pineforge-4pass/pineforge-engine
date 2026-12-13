@@ -217,7 +217,7 @@ struct State {
     double here = 0; // chart price, before conversion to ticks
     // A name can be free while a previous group still has working members.
     std::map<std::pair<Group::Kind, std::string>, Ticket> groups;
-    Ticket margin_calls = 0; // orders made, including those that never trade
+    Ticket margin_calls = 0; // calls made, including those that never trade
 };
 
 struct Taken {
@@ -380,7 +380,7 @@ private:
     void reset_book();
     Steps waiting() const;
     void update(Due due, Steps direction, Steps available = std::numeric_limits<Steps>::max());
-    void number(Order& order);
+    void number(Order& order, std::string& call_name);
     void booked(const Booked& lot);
     void take_call(std::vector<Turn>& turns, From from = From::NextPoint);
     void play(const Order& order, Steps change, Ticket owner = 0, const Round* round = nullptr);
