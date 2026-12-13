@@ -1,0 +1,70 @@
+#include <pineforge/order_run.hpp>
+
+namespace pineforge::order_machine {
+
+Run::Run(Machine& machine, When when, Host& host)
+    : machine_(machine), when_(when), host_(host) {}
+
+Run::Kept Run::kept() const { return kept_; }
+
+void Run::restore(Kept kept) { kept_ = kept; }
+
+void Run::deliver(const std::vector<Fill>& fills) {
+    for (const auto& fill : fills) {
+        if (!fill.refused) kept_.traded = true;
+        host_.filled(fill);
+    }
+}
+
+void Run::point(double price, bool closing) {
+    machine_.look(price);
+    kept_.called = host_.passed(price);
+    if (closing || when_.every_point || (when_.after_fills && kept_.traded)) {
+        machine_.start();
+        host_.calculate(price, closing);
+        kept_ = {false, true};
+    }
+}
+
+void Run::open(double price) {
+    deliver(machine_.jump(price));
+    point(price, false);
+}
+
+void Run::advance(double price) {
+    const double here = machine_.state().here;
+    deliver(machine_.margin_call(here));
+    // A second round at a quiet point would fill a merely touched limit.
+    if (kept_.called) deliver(machine_.jump(here));
+
+    // Each round can change which level is next. Leave the end for
+    // its own visit, even when it is a level or the stretch is empty.
+    while (const auto level = machine_.next(machine_.state().here, price)) {
+        if (*level == price) break;
+        deliver(machine_.point(*level, true));
+    }
+    deliver(machine_.point(price));
+}
+
+void Run::move(double price) {
+    advance(price);
+    point(price, false);
+}
+
+void Run::close(double price) {
+    advance(price);
+    point(price, true);
+    deliver(machine_.margin_call(price));
+    machine_.look(price);
+    deliver(machine_.this_point());
+    if (when_.on_close) {
+        deliver(machine_.jump(price));
+        machine_.look(price);
+    }
+    // The last orders wait for the next opening. Only trades at that
+    // opening can earn a calculation there.
+    host_.passed(price);
+    kept_ = {};
+}
+
+} // namespace pineforge::order_machine

@@ -56,6 +56,8 @@
 /** @file execution_consumer.hpp @ingroup kernel */
 /** @file market_driver.hpp  @ingroup kernel */
 /** @file order_action.hpp   @ingroup kernel */
+/** @file order_machine.hpp  @ingroup kernel */
+/** @file order_run.hpp      @ingroup kernel */
 /** @file order_cancellation.hpp @ingroup kernel */
 /** @file bar.hpp            @ingroup kernel */
 /** @file metrics.hpp        @ingroup kernel */

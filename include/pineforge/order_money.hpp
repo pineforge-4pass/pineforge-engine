@@ -1,0 +1,62 @@
+#pragma once
+
+#include <pineforge/order_machine.hpp>
+
+#include <utility>
+#include <vector>
+
+namespace pineforge::order_machine {
+
+// What an account starts with, what it charges and which share of a
+// position's value it has to cover itself.
+struct Terms {
+    enum Fee { Percent, PerOrder, PerUnit };
+
+    double capital = 0;
+    double point_value = 1; // money for one point and one unit
+    double long_margin = 1, short_margin = 1; // a share of the value; zero is never tested
+    Fee fee_kind = Percent;
+    double fee = 0; // Percent: 0.1 is a tenth of a percent of the value
+};
+
+// The account behind the machine. It says what a call may cost, books
+// every lot itself, and asks for a margin call when a look finds too
+// little money. The caller gives it nothing but the currency's rate.
+class Account final : public Money {
+public:
+    Account(const Market& market, const Terms& terms) : market_(market), terms_(terms) {}
+
+    // The account's currency for one unit of the symbol's, from here on.
+    void rate(double value) { rate_ = value; }
+
+    // Everything booked so far, with the open lots at this price.
+    double equity(double price) const;
+
+    Allowed asked(const Asked& call) override;
+    Due booked(const Booked& lot, Steps waiting) override;
+    Due look(double price, Steps waiting) override;
+
+    struct Lot {
+        Ticket number = 0;
+        Steps steps = 0; // signed
+        double price = 0;
+        double fee = 0;  // what is left of the fee paid at its opening
+    };
+
+    // Lots: the machine's own know neither their price nor their fee left.
+    // Two sums: one sum of all results ends in other last bits.
+    struct State {
+        std::vector<Lot> lots;
+        double gain = 0, loss = 0;
+    };
+    const State& state() const { return state_; }
+    void restore(State state) { state_ = std::move(state); }
+
+private:
+    Market market_;
+    Terms terms_;
+    double rate_ = 1;
+    State state_;
+};
+
+} // namespace pineforge::order_machine
