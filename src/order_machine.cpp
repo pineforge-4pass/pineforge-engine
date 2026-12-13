@@ -1,0 +1,401 @@
+#include <pineforge/order_machine.hpp>
+#include <pineforge/order_action.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <tuple>
+#include <unordered_set>
+#include <utility>
+
+namespace pineforge::order_machine {
+namespace {
+
+Steps sign(Side side) { return side == Side::Buy ? 1 : -1; }
+
+template<class Items, class Predicate>
+bool erase_if(Items& items, Predicate remove) {
+    const auto end = std::remove_if(items.begin(), items.end(), remove);
+    if (end == items.end()) return false;
+    items.erase(end, items.end());
+    return true;
+}
+
+// Both a play and a fill spend a signed change. Give the selected
+// holdings first claim, then spend the rest from oldest to youngest.
+template<class Lots, class First, class Record>
+Steps spend(Lots& lots, Steps change, First first, Record record) {
+    const auto take = [&](bool preferred) {
+        for (auto& lot : lots) {
+            if (!change) break;
+            if (!lot.steps || (change > 0) == (lot.steps > 0) || first(lot) != preferred)
+                continue;
+            const Steps used = std::min(std::abs(change), std::abs(lot.steps));
+            const Steps move = change > 0 ? used : -used;
+            lot.steps += move;
+            change -= move;
+            record(lot, used);
+        }
+    };
+    take(true);
+    take(false);
+    return change;
+}
+
+bool corrects(const Order& old, const Order& next) {
+    return old.current && old.call.function == next.call.function
+        && old.price.kind == Price::Market && next.price.kind == Price::Market;
+}
+
+void sleep_exits(Lot& lot) {
+    for (auto& exit : lot.exits) exit.asleep = true;
+}
+
+auto priority(const Order& order) {
+    const bool limit = order.price.kind == Price::Limit;
+    const bool buy = order.side == Side::Buy;
+    const double harder = buy == limit ? order.price.level : -order.price.level;
+    return std::make_tuple(limit, !buy, order.price.kind == Price::Stop, harder, order.place);
+}
+
+} // namespace
+
+bool Price::reached(Side side, double price) const {
+    if (kind == Market) return true;
+    return (side == Side::Buy) == (kind == Stop) ? price >= level : price <= level;
+}
+
+Steps Machine::cut(double units) const {
+    return static_cast<Steps>(order_action::asked_step_count(units, step_));
+}
+
+Steps Machine::amount(const QuantityIntent& wish, Steps basis) const {
+    if (wish.kind() == QuantityIntent::Kind::Units) return cut(wish.units());
+    if (wish.kind() == QuantityIntent::Kind::All) return basis;
+    return static_cast<Steps>(static_cast<long double>(basis) * wish.numerator()
+                              / wish.denominator());
+}
+
+Steps Machine::position() const {
+    Steps total = 0;
+    for (const auto& lot : book_) total += lot.steps;
+    return total;
+}
+
+void Machine::reset_book() {
+    book_.clear();
+    for (const auto& lot : lots_) book_.push_back({lot.id, lot.steps, lot.number});
+}
+
+void Machine::start() {
+    for (auto& order : queue_.orders) order.current = false;
+    reset_book();
+}
+
+std::vector<Order>::iterator Machine::previous(const Call& call) {
+    return std::find_if(queue_.orders.begin(), queue_.orders.end(),
+                        [&](const Order& old) { return old.call.key == call.key; });
+}
+
+void Machine::entry(Call call, Side side, double units, std::size_t cap, Price price) {
+    const auto old = previous(call);
+    Order next{std::move(call), side, cut(units), price, {}, 0, true};
+    const Steps held = position() * sign(side);
+    if (held < 0) next.steps -= held;
+    if (held > 0 && book_.size() >= cap && !(old != queue_.orders.end() && corrects(*old, next)))
+        next.steps = 0;
+    place(std::move(next), old);
+}
+
+void Machine::order(Call call, Side side, double units, Price price) {
+    const auto old = previous(call);
+    place({std::move(call), side, cut(units), price, {}, 0, true}, old);
+}
+
+void Machine::close(Call call, Scope scope, QuantityIntent wish) {
+    Steps held = 0;
+    std::size_t count = 0;
+    for (auto& lot : lots_) {
+        if (!scope.includes(lot.id)) continue;
+        sleep_exits(lot);
+        held += lot.steps;
+        ++count;
+    }
+    if (!held || book_.size() < count) return;
+    const auto side = held > 0 ? Side::Sell : Side::Buy;
+    const Steps have = std::abs(held);
+    const Steps steps = std::min({amount(wish, have), have, -sign(side) * position()});
+    if (steps <= 0) return;
+    const auto old = previous(call);
+    place({std::move(call), side, steps, {}, std::move(scope), 0, true}, old);
+}
+
+void Machine::play(const Order& order, Steps change) {
+    const Steps rest = spend(book_, change, [&](const BookLot& lot) {
+        return !order.close || order.close->includes(lot.id);
+    }, [&](const BookLot& spent, Steps) {
+        if (!spent.lot) return;
+        const auto found = std::find_if(lots_.begin(), lots_.end(),
+            [&](const Lot& lot) { return lot.number == spent.lot; });
+        if (found != lots_.end()) sleep_exits(*found);
+    });
+    erase_if(book_, [](const BookLot& lot) { return !lot.steps; });
+    if (rest) {
+        const auto& id = order.close ? order.close->id : order.call.lot_id;
+        book_.push_back({id, rest, 0});
+    }
+}
+
+void Machine::place(Order next, std::vector<Order>::iterator old) {
+    auto& orders = queue_.orders;
+    const bool found = old != orders.end();
+    if (!next.steps) {
+        if (found) orders.erase(old);
+        return;
+    }
+    if (next.price.kind == Price::Market) {
+        // A correction changes the magnitude already played, irrespective
+        // of side. Replacing an order never undoes its earlier play.
+        play(next, found && corrects(*old, next) ? next.steps - old->steps
+                                                : sign(next.side) * next.steps);
+    }
+    if (found) {
+        if (old->call.function == next.call.function && old->steps == next.steps
+            && old->price.kind == next.price.kind && old->price.level == next.price.level) {
+            next.place = old->place;
+            *old = std::move(next);
+            return;
+        }
+        orders.erase(old);
+    }
+    next.place = ++queue_.tail;
+    orders.push_back(std::move(next));
+}
+
+void Machine::cancel(const std::string& id) {
+    const Steps before = position();
+    bool removed = erase_if(queue_.orders, [&](const Order& o) {
+        return !o.close && o.call.key == id;
+    });
+    const auto matches = [&](const auto& item) { return item.call.key == id; };
+    removed |= erase_if(cover_, matches);
+    for (auto* lot : ranked({})) {
+        removed |= erase_if(lot->exits, matches);
+        review(*lot, before);
+    }
+    if (removed) reset_book();
+}
+
+void Machine::cancel_all() {
+    queue_.orders.clear();
+    cover_.clear();
+    for (auto& lot : lots_) lot.exits.clear();
+    reset_book();
+}
+
+std::vector<Lot*> Machine::ranked(const Scope& scope) {
+    std::vector<Lot*> selected;
+    for (auto& lot : lots_)
+        if (scope.includes(lot.id)) selected.push_back(&lot);
+    if (scope.id.empty() && selected.size() > 1) {
+        std::stable_sort(selected.begin(), selected.end(), [&](const Lot* a, const Lot* b) {
+            return rank_(a->id) < rank_(b->id);
+        });
+    }
+    return selected;
+}
+
+void Machine::attach(Lot& lot, const Cover& call) {
+    const auto place = ++queue_.tail;
+    lot.exits.push_back({place, call.call, amount(call.wish, lot.size), 0,
+                         call.levels, place, place, false});
+}
+
+void Machine::review(Lot& lot, Steps projected, const Cover* called) {
+    const Steps available = std::max<Steps>(0, lot.steps > 0 ? projected : -projected);
+    Steps left = std::abs(lot.steps);
+    for (auto& x : lot.exits) {
+        const bool update = called && x.call.key == called->call.key;
+        if (update) x.plan = amount(called->wish, lot.size);
+        const Steps wanted = std::min(left, x.plan);
+        left -= wanted; // older plans reserve even what the book cannot give
+        if (!update && !x.asleep && x.steps == wanted) continue;
+
+        const Steps steps = std::min(wanted, available);
+        const Levels levels = update ? called->levels : x.levels;
+        const bool keep = !x.asleep && steps == x.steps
+            && (!update || x.call.function == called->call.function);
+        if (levels.stop && (!keep || levels.stop != x.levels.stop)) x.stop_place = ++queue_.tail;
+        if (levels.limit && (!keep || levels.limit != x.levels.limit)) x.limit_place = ++queue_.tail;
+        x.steps = steps;
+        x.levels = levels;
+        x.asleep = false;
+        if (update) {
+            x.call = called->call;
+            called = nullptr;
+        }
+    }
+}
+
+void Machine::exit(Call call, Scope scope, QuantityIntent wish, Levels levels) {
+    const auto mine = ranked(scope);
+    if (mine.empty() && std::none_of(queue_.orders.begin(), queue_.orders.end(),
+        [&](const Order& o) { return !o.close && scope.includes(o.call.lot_id); })) return;
+
+    auto old = std::find_if(cover_.begin(), cover_.end(), [&](const Cover& c) {
+        return c.call.key == call.key && c.scope.id == scope.id;
+    });
+    Cover next{std::move(call), std::move(scope), wish, levels, mine.empty()};
+    if (old == cover_.end()) old = cover_.insert(old, std::move(next));
+    else *old = std::move(next);
+
+    const auto& id = old->call.key;
+    const Steps projected = position();
+    for (auto* lot : mine) {
+        if (std::find(lot->done.begin(), lot->done.end(), id) != lot->done.end()) continue;
+        if (std::none_of(lot->exits.begin(), lot->exits.end(),
+            [&](const Exit& x) { return x.call.key == id; })) attach(*lot, *old);
+        review(*lot, projected, &*old);
+    }
+}
+
+void Machine::open(const Fill& fill) {
+    lots_.push_back({fill.lot, fill.call.lot_id, fill.call.ref, sign(fill.side) * fill.opened,
+                     fill.opened, {}, {}});
+    reset_book();
+    auto& lot = lots_.back();
+    // Named cover has first claim at birth. Keep call order within each group.
+    for (bool general : {false, true}) {
+        for (auto& c : cover_) {
+            if (c.scope.id.empty() != general || !c.scope.includes(lot.id)) continue;
+            c.waiting = false;
+            attach(lot, c);
+        }
+    }
+    review(lot, lot.steps);
+}
+
+Fill Machine::fill(const Due& due, double price) {
+    const auto& order = due.order;
+    Fill result{order.call, order.side, order.steps, price, {}, 0, 0, due.owner};
+    const Steps projected = position();
+    bool stands = false;
+    if (due.owner) {
+        for (auto& lot : lots_) {
+            if (lot.number != due.owner) continue;
+            erase_if(lot.exits, [&](const Exit& x) {
+                if (x.number != due.exit) return false;
+                stands = x.steps > 0;
+                return true;
+            });
+            break;
+        }
+    }
+    const Steps rest = spend(lots_, sign(order.side) * order.steps, [&](const Lot& lot) {
+        if (due.owner) return lot.number == due.owner;
+        return !order.close || order.close->includes(lot.id);
+    }, [&](Lot& lot, Steps steps) {
+        result.taken.push_back({lot.number, steps});
+        if (!lot.steps) {
+            erase_if(cover_, [&](const Cover& c) {
+                return !c.scope.id.empty() && c.scope.id == lot.id;
+            });
+            return;
+        }
+        if (due.owner) {
+            lot.done.push_back(order.call.key);
+            if (lot.number != due.owner)
+                erase_if(lot.exits, [&](const Exit& x) { return x.call.key == order.call.key; });
+        }
+        // A still live exit spent its own reservation. Its neighbours
+        // keep theirs. A collected order can also outlive that reservation.
+        if (lot.number != due.owner || !stands) review(lot, projected);
+    });
+    erase_if(lots_, [](const Lot& lot) { return !lot.steps; });
+    if (lots_.empty() && !result.taken.empty())
+        erase_if(cover_, [](const Cover& c) { return !c.waiting; });
+    if (rest) {
+        result.opened = std::abs(rest);
+        result.lot = order.place;
+        open(result);
+    }
+    return result;
+}
+
+std::vector<Fill> Machine::point(double price) {
+    std::vector<Fill> fills;
+    std::vector<Due> turn, later;
+    std::optional<std::unordered_set<Ticket>> collected;
+    const auto earlier = [](const Due& a, const Due& b) {
+        return priority(a.order) < priority(b.order);
+    };
+    const auto collect = [&](const Lot& lot, bool limits, std::vector<Due>& batch) {
+        const auto side = lot.steps > 0 ? Side::Sell : Side::Buy;
+        for (const auto& x : lot.exits) {
+            if (x.asleep || !x.steps) continue;
+            const auto& levels = x.levels;
+            const bool stop = levels.stop && Price{Price::Stop, *levels.stop}.reached(side, price);
+            if (limits == stop) continue;
+            if (!stop && (!levels.limit || !Price{Price::Limit, *levels.limit}.reached(side, price)))
+                continue;
+            if (stop) {
+                if (!collected) collected.emplace();
+                if (!collected->insert(x.number).second) continue;
+            }
+            const Price leg = stop ? Price{Price::Stop, *levels.stop}
+                                   : Price{Price::Limit, *levels.limit};
+            const auto place = stop ? x.stop_place : x.limit_place;
+            batch.push_back({{x.call, side, x.steps, leg, {}, place, false}, lot.number, x.number});
+        }
+    };
+    // No new plain order can be submitted during a point. Move the
+    // reached markets and stops out of the working queue just once.
+    erase_if(queue_.orders, [&](const Order& o) {
+        if (o.price.kind == Price::Limit || !o.price.reached(o.side, price)) return false;
+        later.push_back({o, 0, 0});
+        return true;
+    });
+
+    // A batch owns its quantities. A cut can remove the live exit but
+    // cannot reduce the order already in this list.
+    Side side = Side::Buy;
+    const auto next_on_side = [&] {
+        return std::find_if(turn.begin(), turn.end(),
+                            [&](const Due& due) { return due.order.side == side; });
+    };
+    for (;;) {
+        auto next = next_on_side();
+        if (next == turn.end()) {
+            for (const auto& lot : lots_) collect(lot, false, later);
+            std::sort(later.begin(), later.end(), earlier);
+            for (auto& due : later) turn.push_back(std::move(due));
+            later.clear();
+            if (turn.empty()) {
+                for (const auto& o : queue_.orders)
+                    if (o.price.reached(o.side, price)) later.push_back({o, 0, 0});
+                for (const auto& lot : lots_) collect(lot, true, later);
+                if (later.empty()) break;
+                turn.push_back(std::move(*std::min_element(later.begin(), later.end(), earlier)));
+                later.clear();
+                if (!turn.front().owner) {
+                    const auto place = turn.front().order.place;
+                    erase_if(queue_.orders, [&](const Order& o) { return o.place == place; });
+                }
+            }
+            side = Side::Buy;
+            next = next_on_side();
+            if (next == turn.end()) {
+                side = Side::Sell;
+                next = turn.begin();
+            }
+        }
+        const Due due = std::move(*next);
+        turn.erase(next);
+        fills.push_back(fill(due, price));
+        // A newborn lot's reached stops have their size now, even if
+        // another fill spends the lot before the next collection.
+        if (fills.back().opened) collect(lots_.back(), false, later);
+    }
+    return fills;
+}
+
+} // namespace pineforge::order_machine

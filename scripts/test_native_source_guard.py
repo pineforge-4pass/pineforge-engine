@@ -37,6 +37,7 @@ IDENTIFIER_ROOTS = (
     "include/pineforge/native_host.hpp",
     "src/native_execution_consumer.cpp",
     "src/native_order.cpp",
+    "src/order_machine.cpp",
     "src/engine_execution.cpp",
     "src/c_abi.cpp",
     "src/engine_state_hash.cpp",
