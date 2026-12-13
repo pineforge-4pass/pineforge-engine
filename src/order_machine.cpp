@@ -930,7 +930,8 @@ std::vector<Outcome> Machine::cancel_all() {
     Withdrawals withdrawals{result, state_.here};
     for (const auto& order : orders())
         if (!order.margin) withdrawals.order(order);
-    state_.orders.clear();
+    // Only the account's compulsory close has a scope in the margin slot.
+    erase_if(state_.orders, [](const Order& o) { return !o.margin || !o.close; });
     for (const auto& c : cover()) withdrawals.cover(c.call);
     state_.cover.clear();
     state_.groups.clear();
