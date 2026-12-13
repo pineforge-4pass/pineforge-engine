@@ -6,7 +6,6 @@
 #include <initializer_list>
 #include <limits>
 #include <string>
-#include <variant>
 #include <vector>
 
 namespace {
@@ -32,7 +31,7 @@ public:
         config.pyramiding = 2;
         config.commission_value = 0;
         configure_pine_strategy(config);
-        set_syminfo_string("tickerid", "AAA:XXX");
+        set_syminfo_string("tickerid", "paper:spindle");
         set_syminfo_mintick(1);
         set_syminfo_pointvalue(1);
         set_syminfo_metadata("qty_step", 1);
@@ -57,21 +56,27 @@ public:
         run(bars, 2, "1", "1");
     }
 
-    bool refused(const char* row, std::int64_t open_time) const {
+    bool refused(const char* row, std::int64_t open_time, double price) const {
         if (!ready(row, 1)) return false;
-        int refusals = 0;
+        // The order was working at the call. Verify the opening quote
+        // that made it unaffordable, then check what the script can see.
+        bool reached = false;
         for (const auto& event : native_events(0)) {
-            if (!event.command) continue;
-            const auto* r = std::get_if<native_order::MatchRejectedEvent>(&*event.command);
-            if (r && r->request().label == "entry"
-                && r->reason == native_order::MatchRejectReason::HostPrecommit
-                && r->cursor.point.interval_index == 1 && r->cursor.point.path_phase == Phase::Open
-                && r->cursor.point.source_price_time_ms == open_time) ++refusals;
+            if (!event.driver) continue;
+            const auto& point = event.driver->coordinate;
+            if (point.interval_index == 1 && point.path_phase == Phase::Open
+                && point.source_price_time_ms == open_time && event.driver->raw_price == price)
+                reached = true;
         }
-        if (refusals == 1 && fills_.empty() && trade_count() == 0
+        if (!reached) {
+            std::fprintf(stderr, "%s NOT COMPARED: expected open %g at %lld, no such quote\n",
+                         row, price, static_cast<long long>(open_time));
+            return false;
+        }
+        if (fills_.empty() && trade_count() == 0
             && live_position_size() == 0 && pending_order_count() == 0) return true;
-        std::fprintf(stderr, "%s FAIL: refusals at expected open %d/1 fills %zu/0 "
-                     "closed trades %d/0 position %g/0 pending %d/0\n", row, refusals,
+        std::fprintf(stderr, "%s FAIL: after open %g fills %zu/0 "
+                     "closed trades %d/0 position %g/0 pending %d/0\n", row, price,
                      fills_.size(), trade_count(), live_position_size(), pending_order_count());
         return false;
     }
@@ -129,14 +134,15 @@ private:
 bool small_open() {
     Book b([](Book& book) { book.strategy_entry("entry", false, 11, na, 9); });
     // A ten-minute chart uses one-minute bars. Only the sixth open
-    // of the second chart bar gaps through the limit.
+    // of the second chart bar gaps through the limit. A surviving order
+    // would fill at the affordable limit on the following minute.
     Bar bars[20];
     for (int i = 0; i < 20; ++i) {
-        const double price = i == 15 ? 12 : 10;
+        const double price = i == 15 ? 12 : i == 16 ? 11 : 10;
         bars[i] = {price, price, price, price, 1, (10 + i) * minute};
     }
     b.run(bars, 20, "1", "10", true);
-    return b.refused("small open", bars[15].timestamp);
+    return b.refused("small open", bars[15].timestamp, 12);
 }
 
 void stop_limit(Book& b) { b.strategy_entry("entry", true, 12, 10, 10); }
@@ -146,7 +152,7 @@ void stop_limit(Book& b) { b.strategy_entry("entry", true, 12, 10, 10); }
 bool between() {
     Book b(stop_limit);
     b.play({11, 16, 9, 10, 1, 2 * minute});
-    return b.refused("open between stop and limit", 2 * minute);
+    return b.refused("open between stop and limit", 2 * minute, 11);
 }
 
 // Recorded: on TradingView the same order after an open above the limit
