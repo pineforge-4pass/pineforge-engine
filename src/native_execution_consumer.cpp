@@ -7613,18 +7613,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
                 }
             }
         }
-        NativeAccountObservation observation;
-        observation.ordinal = applied_id.ordinal;
-        observation.effective_time_ms = ctx.effective_time_ms;
-        observation.marked_equity = engine.marked_equity_at(resolved_price, execution_fx);
-        observation.realized_balance = engine.current_equity();
-        for (const auto& lot : engine.pyramid_entries_) observation.signed_units += lot.qty;
-        if (engine.position_side_ == PositionSide::SHORT) observation.signed_units = -observation.signed_units;
-        // The account row is a readback (native_events) kept under Full and
-        // Commands; its ordinal is the stream's high water under all three.
-        last_account_ordinal_ = observation.ordinal;
-        if (retention() != NativeEventRetention::Window) account_log_.push_back(observation);
-        else ++dropped_accounts_;
+        const auto observation = record_execution_account(engine, applied, execution_fx);
         engine.bar_index_ = ctx.interval_index;
         // L9: one applied fill of its risk day. Counting only — settlement is
         // not a decision point, so no limit is evaluated here.
@@ -9493,6 +9482,75 @@ void NativeExecutionConsumer::invoke_sub_bar_callback(
     }
     finish_callback(engine, ordinal);
     if (!applied_notifications_.empty()) finish_fill_print(engine);
+}
+
+NativeAccountObservation NativeExecutionConsumer::record_execution_account(
+        const BacktestEngine& engine, const native_order::ExecutionAppliedEvent& event,
+        double execution_fx) {
+    NativeAccountObservation observation;
+    observation.ordinal = event.ordinal;
+    observation.effective_time_ms = event.effective_time_ms();
+    observation.marked_equity = engine.marked_equity_at(event.resolved_price, execution_fx);
+    observation.realized_balance = engine.current_equity();
+    for (const auto& lot : engine.pyramid_entries_) observation.signed_units += lot.qty;
+    if (engine.position_side_ == PositionSide::SHORT) observation.signed_units = -observation.signed_units;
+    // The account row is kept under Full and Commands. Its ordinal is the
+    // stream's high water even when the window drops the row.
+    last_account_ordinal_ = observation.ordinal;
+    if (retention() != NativeEventRetention::Window) account_log_.push_back(observation);
+    else ++dropped_accounts_;
+    return observation;
+}
+
+void NativeExecutionConsumer::publish_settled_execution(
+        BacktestEngine& engine, native_order::ExecutionAppliedEvent event, double execution_fx) {
+    if (!current_point() || (callback_phase_ != CallbackPhase::Bar && callback_phase_ != CallbackPhase::Tick)
+        || !event.definition || event.handle().run != requests_.identity() || event.handle().incarnation == 0)
+        throw std::logic_error("settled execution requires a current bar or tick and order");
+
+    // The host already changed the physical book and owns the lifetime of
+    // the order that filled. Only the event belongs in the request journal.
+    auto plan = requests_.begin_plan();
+    event.ordinal = requests_.usable_ordinal(next_timeline_ordinal_);
+    AppliedNotification notification;
+    notification.history_index = plan.history_size;
+    notification.ordinal = event.ordinal;
+    if (event.cursor.point.provenance == NativePriceProvenance::CurrentExecution) {
+        notification.point = current_frame_->point;
+    } else {
+        notification.point = execution_anchor(event.cursor, event.resolved_price);
+        notification.point.quote_origin_ordinal = event.ordinal;
+    }
+    if (retention() != NativeEventRetention::Window) reserve_next(account_log_);
+    reserve_next(applied_notifications_);
+    plan.events.emplace_back(std::move(event));
+    if (!install_mutation(engine, requests_.finish_mutation(std::move(plan)),
+                          NativeFailureOperation::Settlement, notification.ordinal))
+        throw std::logic_error("could not record settled execution");
+
+    const auto& applied = std::get<native_order::ExecutionAppliedEvent>(
+        requests_.history_at(notification.history_index));
+    record_execution_account(engine, applied, execution_fx);
+    risk_note_fill(engine, applied.cursor.point, applied.resolved_price, execution_fx);
+    enqueue_applied_notification(std::move(notification));
+
+    // The host may settle another execution before it returns. Notify now
+    // while the observer can still see this execution's rows and lots, then
+    // resume the bar or tick with its original quote and clock.
+    const auto frame = *current_frame_;
+    const auto phase = callback_phase_;
+    const auto time = engine.current_bar_.timestamp;
+    const auto index = engine.bar_index_;
+    engine.bar_index_ = applied.interval_index();
+    in_callback_ = false;
+    drain_applied_notifications(engine);
+    engine.bar_index_ = index;
+    engine.current_bar_.timestamp = time;
+    if (failed()) throw std::runtime_error("settled execution notification failed");
+    current_frame_ = frame;
+    callback_context_ = frame.point.decision;
+    callback_phase_ = phase;
+    in_callback_ = true;
 }
 
 void NativeExecutionConsumer::enqueue_applied_notification(AppliedNotification notification) {

@@ -785,11 +785,8 @@ public:
 protected:
     // The observer seam: on_native_applied is final, so a host that has to
     // observe an applied event after the host itself has settled its rows
-    // overrides THIS instead. Called exactly once per applied event, at the
-    // end of on_native_applied and after finish_applied_admission -- never
-    // per bar. Empty by default, so a host that does not override it behaves
-    // byte for byte as before and folds the same hash. It observes; it does
-    // not admit, price or seal anything.
+    // overrides THIS instead. Called once per execution after its trade
+    // rows are complete. It observes; it does not admit, price or seal anything.
     virtual void on_native_applied_event(const native_order::ExecutionAppliedEvent&,
                                          const NativeDecisionContext&) {}
     // Narrow test-facade configuration slots keep the frozen L0 oracle bodies
@@ -1336,6 +1333,12 @@ private:
                                               const StrategyOverrides&);
     std::uint64_t adapter_broker_fill_event_sequence() const noexcept {
         return broker_fill_event_seq_;
+    }
+    void count_broker_fill();
+    void apply_adapter_execution(const native_order::ExecutionAppliedEvent&,
+                                 const NativeDecisionContext&);
+    native_order::Group execution_group(const std::string& name, int type, bool exit) const {
+        return adapter_.group_for(name, type, 0, exit);
     }
     void scheduler_prepare_script_run(PineScheduler::InputView,
                                       bool static_eligible, int expected_script_bars,

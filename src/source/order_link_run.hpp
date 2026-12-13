@@ -88,7 +88,9 @@ struct OrderLink::Run final : order_machine::Host {
         ~ScriptScope() { run.script = nullptr; }
     };
     double here = 0;      // the point's price as the chart gives it
-    bool closing = false; // the calculation at the bar's close
+    NativePathPhase phase = NativePathPhase::None; // destination of a modeled stretch
+    double destination = 0;
+    bool closing = false; // the closing calculation and its fills
     bool to_close = false; // the next look is the one at the bar's close
     double rate = 1;      // account currency for one unit of the symbol's
     bool first_bar = true;
@@ -125,7 +127,10 @@ struct OrderLink::Run final : order_machine::Host {
     std::uint64_t last_opening = 0;
     std::size_t closed = 0; // rows written to the trade list so far
     // Writes one fill: first a row for each trade it closes, then the new lot.
-    void settle(const order_machine::Fill& fill);
+    native_order::ExecutionAppliedEvent settle(const order_machine::Fill& fill);
+    native_order::ExecutionAppliedEvent execution_event(
+        const order_machine::Fill& fill, const execution::Fill& part, Note::Kind kind) const;
+    void update_open_excursions();
 
     // The same number for every lot ever opened, also behind the machine's.
     std::unordered_map<order_machine::Ticket, std::uint64_t> openings;

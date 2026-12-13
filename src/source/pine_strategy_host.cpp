@@ -866,9 +866,8 @@ void source::PineStrategyHost::on_native_run_begin() {
     // "nothing read yet" here marks this host as one that polls, so the
     // kernel keeps every event above the cursor until the adapter has seen it.
     native_acknowledge_events(0);
-    // On a chart path the kernel publishes the completed stretch.
-    // Sampled paths already carry their own execution points.
-    if (scheduler_coof_enabled() && !scheduler_.bar_magnifier_enabled())
+    // The order machine already calculates at the end of each stretch.
+    if (!order_machine_decides && scheduler_coof_enabled() && !scheduler_.bar_magnifier_enabled())
         collect_fill_stretches(detail::run_consumer(*this));
     // The spec facts the per-bar callbacks read, once for the run (the
     // per-pump state cache, pine_host_reads.hpp).
@@ -1284,9 +1283,39 @@ void source::PineStrategyHost::on_native_bar(
     }
 }
 
+void source::PineStrategyHost::count_broker_fill() {
+    if (broker_fill_event_seq_ == std::numeric_limits<std::uint64_t>::max()) {
+        throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
+                                         "source broker fill sequence exhausted");
+    }
+    ++broker_fill_event_seq_;
+}
+
 void source::PineStrategyHost::on_native_applied(
         const native_order::ExecutionAppliedEvent& event,
-        const NativeDecisionContext& context) { adapter_.invalidate_exit_group(event.first_trade_index, event.closed_trade_count); // Covers later close_cause, exit_time and exit_id writes; no exit-group sort intervenes.
+        const NativeDecisionContext& context) {
+    if (source_prepare_failed_) return;
+    if constexpr (order_machine_decides) {
+        // The link already counted the fill and named its rows at settlement.
+        if (event.closed_trade_count) {
+            const auto phase = static_cast<std::uint8_t>(event.cursor.point.path_phase);
+            for (std::size_t i = 0; i < event.closed_trade_count; ++i)
+                adapter_.set_exit_phase(event.first_trade_index + i, phase);
+            adapter_.finish_retirement_phases();
+        }
+    } else {
+        apply_adapter_execution(event, context);
+    }
+    scheduler_.applied(event);
+    if constexpr (!order_machine_decides) finish_applied_admission(event, context);
+    on_native_applied_event(event, context);
+    if constexpr (order_machine_decides) native_acknowledge_events(event.ordinal);
+}
+
+void source::PineStrategyHost::apply_adapter_execution(
+        const native_order::ExecutionAppliedEvent& event,
+        const NativeDecisionContext& context) {
+    adapter_.invalidate_exit_group(event.first_trade_index, event.closed_trade_count); // Covers later close_cause, exit_time and exit_id writes; no exit-group sort intervenes.
     // The host excursion and bracket-cause integration: the kernel records CloseCause::Bracket for a close its
     // owner's fill armed (WaitForApplied). A Pine row keeps the cause this host
     // has always given it -- a strategy.exit leg by its order family
@@ -1301,7 +1330,6 @@ void source::PineStrategyHost::on_native_applied(
             });
         }
     }
-    if (source_prepare_failed_) return;
     const bool aggregated = detail::run_aggregates_input_bars(
         detail::run_consumer(*this), &adapter_, adapter_.run_counter_);
     // TradingView dates every fill of a chart bar at the bar's open, a
@@ -1374,19 +1402,7 @@ void source::PineStrategyHost::on_native_applied(
                 });
         if (market_add) adapter_.mark_market_pyramid_add(event.handle().incarnation);
     }
-    // The legacy source observer counted one broker fill for every committed
-    // execution event.  The native consumer owns those events now; mirror the
-    // count at its notification boundary so restored source tests and public
-    // source-side policy reads see the same monotone value.
-    // ab9714be pine_fills.cpp:5954/:6300 and the margin/FX sites: one source
-    // broker fill sequence is consumed per applied broker instruction, not
-    // per closed trade row. Native ordinals remain the execution authority;
-    // this is the generated/source-visible diagnostic projection.
-    if (broker_fill_event_seq_ == std::numeric_limits<std::uint64_t>::max()) {
-        throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
-                                         "source broker fill sequence exhausted");
-    }
-    ++broker_fill_event_seq_;
+    count_broker_fill();
     if (position_side_ != PositionSide::FLAT) {
         // ab9714be engine_orders.cpp:531-541: settle_position_after_partial_exit resets to flat when position_qty_ <= kQtyEpsilon or empty
         bool changed = false;
@@ -1459,13 +1475,6 @@ void source::PineStrategyHost::on_native_applied(
     }
     project_short_seed_report_rows(event);
     if (!other_exit_here) order_global_exit_children(event);
-    scheduler_.applied(event);
-    // The book and the receipt cursor advance on every execution, even
-    // when several executions belong to the same calculation.
-    finish_applied_admission(event, context);
-    // The observer seam: once per applied event, after every row this event
-    // produced has settled. Empty unless a host overrides it.
-    on_native_applied_event(event, context);
 }
 
 void source::PineStrategyHost::on_native_print_end(const NativeDecisionContext& context) {

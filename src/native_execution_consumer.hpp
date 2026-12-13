@@ -362,6 +362,10 @@ public:
         const BacktestEngine& engine, const NativeCurrentExecution& command) const;
     NativeCurrentExecutionResult execute_current(
         BacktestEngine& engine, const NativeCurrentExecution& command);
+    // A host that settles its own executions during a bar or tick reports each
+    // one before it changes the book again. No request is matched or settled here.
+    void publish_settled_execution(BacktestEngine& engine,
+                                   native_order::ExecutionAppliedEvent event, double execution_fx);
     // Attach the opening's terms to the physical position until it ends.
     void set_position_margin(BacktestEngine&, order_action::MaintenanceTerms,
                              const native_order::ExecutionAppliedEvent&);
@@ -1021,6 +1025,9 @@ private:
         NativeFailureOperation operation);
     NativeCurrentPointView execution_anchor(const native_order::MatchCursor& cursor,
                                             double resolved) const;
+    NativeAccountObservation record_execution_account(
+        const BacktestEngine& engine, const native_order::ExecutionAppliedEvent& event,
+        double execution_fx);
     void enqueue_applied_notification(AppliedNotification notification);
     // The last delivered notification holds the current print open until
     // the matcher has exhausted its price, including any tied candidates.

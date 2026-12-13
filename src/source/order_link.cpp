@@ -135,12 +135,15 @@ void OrderLink::open(double price, const Calculate& calculate) {
     auto& run = *run_;
     Run::ScriptScope script(run, calculate);
     run.new_point();
+    run.phase = NativePathPhase::Open;
     run.walk.open(price);
+    run.phase = NativePathPhase::None;
 }
 
 void OrderLink::move(double price, const Calculate& calculate) {
     auto& run = *run_;
     Run::ScriptScope script(run, calculate);
+    run.destination = price;
     run.walk.move(price);
 }
 
@@ -148,6 +151,8 @@ void OrderLink::close_bar(double price, const Calculate& calculate) {
     auto& run = *run_;
     Run::ScriptScope script(run, calculate);
     run.to_close = true;
+    run.phase = NativePathPhase::Close;
+    run.destination = price;
     run.walk.close(price);
     finish_bar();
 }
@@ -157,6 +162,7 @@ void OrderLink::jump_to_close(double price, const Calculate& calculate) {
     Run::ScriptScope script(run, calculate);
     run.new_point();
     run.to_close = true;
+    run.phase = NativePathPhase::Close;
     run.walk.jump_to_close(price);
     finish_bar();
 }
@@ -173,8 +179,12 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
         open(piece.open, calculate);
         const Bar prices{piece.open, piece.high, piece.low, piece.close, 0.0, bar.time_ms};
         const bool high_first = detail::run_consumer(host_).path_high_first(prices);
+        // Equal prices still have distinct destinations on the walk.
+        run_->phase = high_first ? NativePathPhase::High : NativePathPhase::Low;
         move(high_first ? piece.high : piece.low, calculate);
+        run_->phase = high_first ? NativePathPhase::Low : NativePathPhase::High;
         move(high_first ? piece.low : piece.high, calculate);
+        run_->phase = NativePathPhase::Close;
         if (&piece != &last) move(piece.close, calculate);
     }
     // A shared close gets one visit. A separate chart print is a jump.
@@ -204,21 +214,29 @@ pine::orders::Moment OrderLink::Run::moment() const {
     return {price, account.equity(price), rate, closing};
 }
 
+void OrderLink::Run::update_open_excursions() {
+    // The account has booked the whole round. Its surviving lots are in
+    // opening order, but the host can still hold a lot a later fill closes.
+    const auto& lots = account.state().lots;
+    auto lot = lots.begin();
+    for (auto& entry : host.pyramid_entries_) {
+        if (lot == lots.end()) break;
+        const auto known = openings.find(lot->number);
+        if (known == openings.end()) break;
+        if (known->second != entry.entry_incarnation) continue;
+        // The host stores points times units, without any fee.
+        const double units = entry.qty / (settings.point_value * rate);
+        entry.max_runup = lot->best * units;
+        entry.max_drawdown = std::max(0.0, -lot->worst * units);
+        ++lot;
+    }
+}
+
 void OrderLink::Run::calculate(double price, bool at_close) {
     here = price;
     closing = at_close;
-
-    // A script reads an open trade's run-up and drawdown from the host's
-    // lots: in points times units, without any fee.
-    const auto& lots = account.state().lots;
-    for (std::size_t i = 0; i < std::min(lots.size(), host.pyramid_entries_.size()); ++i) {
-        auto& entry = host.pyramid_entries_[i];
-        const double units = entry.qty / (settings.point_value * rate);
-        entry.max_runup = lots[i].best * units;
-        entry.max_drawdown = std::max(0.0, -lots[i].worst * units);
-    }
+    update_open_excursions();
     (*script)(so_far, closing);
-    closing = false;
     at_point = at_close;
 }
 
@@ -234,6 +252,7 @@ bool OrderLink::Run::passed(double price) {
     for (const auto& lot : account.state().lots)
         if (std::find(fresh.begin(), fresh.end(), lot.number) != fresh.end()) equity += lot.fee;
     at_point = false;
+    closing = false;
     if (!risk.passed(machine, settings, equity, limit_ref, std::exchange(to_close, false)))
         return false;
     notes[limit_ref].comment = limit_comment(risk.reason());
@@ -244,7 +263,7 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
     if (fill.refused) return;
     if (fill.margin && bar.piece_count > 1) missing("bar magnifier: margin call inside the bar");
     const auto before = closed;
-    settle(fill);
+    auto event = settle(fill);
     if (fill.opened) {
         openings[fill.lot] = last_opening;
         // A move can fill both on the way and at its destination. Use
@@ -260,13 +279,19 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
     // those of a whole round, the host books them fill by fill.
     for (const auto& row : account.closed()) rows.push_back(row);
     const auto end = host.closed_trade_count();
-    for (auto i = end - (closed - before); i < end; ++i) {
+    event.closed_trade_count = closed - before;
+    event.first_trade_index = end - event.closed_trade_count;
+    for (auto i = event.first_trade_index; i < end; ++i) {
         if (rows.empty()) broken("The trade list closed a trade the account still holds");
         host.trades_.modify(i, [row = rows.front()](Trade& trade) {
             trade.max_runup = row.run_up;
             trade.max_drawdown = std::abs(row.drawdown);
         });
         rows.pop_front();
+    }
+    if (event.definition) {
+        update_open_excursions();
+        detail::run_consumer(host).publish_settled_execution(host, std::move(event), rate);
     }
     risk.filled(fill, account.equity(fill.price));
 }
