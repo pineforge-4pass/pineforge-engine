@@ -106,14 +106,6 @@ constexpr std::size_t kTvRows = 283;
 // Tapes the engine does not reproduce yet: path and a one-line reason. A
 // listed tape that starts matching fails the test until it is removed.
 const std::vector<std::pair<std::string, std::string>> kKnownDivergences = {
-    {"exit-order/reversal-short-stop-on-path",
-     "TradingView calls a short reversal's opening check at its open fill before the stop "
-     "reached on the path (0.0048, then 3.4952); the engine keeps ab9714be's rule for a "
-     "reversal and books the stop 3.5 with no call"},
-    {"exit-order/stop-entry-short-stop-on-path",
-     "TradingView calls a short stop entry gapped at the open before the stop reached on the "
-     "path, as a market entry (0.0048, then 3.4952); the engine keeps ab9714be's rule for a "
-     "stop entry and books the stop 3.5 with no call"},
 };
 
 std::string fixture(const std::string& relative) {
