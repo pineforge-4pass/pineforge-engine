@@ -182,3 +182,32 @@
  "4=close:L:all:line2 5=entry:S:sell:50:mkt | 4.1 6=close_all",
  "0:1:-50@10000:mkt 1:2:+50@9900:mkt 1:3:+50@9900:mkt 1:5:-100@9900:mkt 4:6:+50@9950:mkt",
  "0,-50,-50,-50,-50,0,0,0,0,0"},
+// Recorded on TradingView. Units and fills are the recorded ones; prices,
+// fee and capital are one and a half times. A long of two fifths of the
+// equity is closed and a short is opened at the next open. The whole short
+// fills; the fees leave it short of money in its first bar.
+{"capital=29874852000;long=1;short=1;slippage=0;fee=unit 1500;step=1;tick=0.5;point=200",
+ "1", "no", "L", "L:+1952@61200",
+ "61380,61380,61380,61380 61380,61416,61272,61305 "
+ "61305,61305,61305,61305 61305,61305,61305,61305 "
+ "61305,61305,61305,61305 61305,61305,61305,61305 "
+ "61305,61305,61305,61305 61305,61305,61305,61305 "
+ "61305,61305,61305,61305 61305,61305,61305,61305 "
+ "61305",
+ "0.1 1=close:L:all:line1 2=entry:T:sell:4872:mkt",
+ "1:1:-1952@61380:mkt 1:2:-4872@61380:mkt 1:Margin:+1@61380:mkt 1:Margin:+20@61416:mkt",
+ "1952,-4851,-4851,-4851,-4851,-4851,-4851,-4851,-4851,-4851"},
+// Recorded on TradingView. Units and fills are the recorded ones; prices,
+// fee and capital are one and a half times. One stop turns a small long
+// into a short inside the bar, and the calls follow it.
+{"capital=30189266100;long=1;short=1;slippage=0;fee=unit 1500;step=1;tick=0.5;point=200",
+ "1", "no", "L", "L:+498@60558",
+ "60456,60456,60456,60456 60450,60498,60420,60489 "
+ "60489,60669,60489,60594 60594,60594,60594,60594 "
+ "60594,60594,60594,60594 60594,60594,60594,60594 "
+ "60594,60594,60594,60594 60594,60594,60594,60594 "
+ "60594,60594,60594,60594 60594,60594,60594,60594 "
+ "60594",
+ "0.1 2=entry:T:sell:4992:stp60450",
+ "1:2:-5490@60450:stp 1:Margin:+1@60450:mkt 1:Margin:+28@60498:mkt 2:Margin:+28@60669:mkt",
+ "498,-4963,-4935,-4935,-4935,-4935,-4935,-4935,-4935,-4935"},
