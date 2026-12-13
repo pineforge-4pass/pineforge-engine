@@ -1,5 +1,4 @@
 #include <pineforge/bar.hpp>
-#include <pineforge/order_action.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cmath>
@@ -7,11 +6,9 @@
 #include <initializer_list>
 #include <limits>
 #include <string>
-#include <variant>
 
 namespace {
 using namespace pineforge;
-namespace no = pineforge::native_order;
 
 constexpr double market = std::numeric_limits<double>::quiet_NaN();
 constexpr int lots = 100;
@@ -36,7 +33,6 @@ public:
         set_syminfo_mintick(1);
         set_syminfo_pointvalue(1);
         set_syminfo_metadata("qty_step", step_);
-        fixture_retain_all_events();
     }
 
     void on_source_bar(const Bar&) override {
@@ -48,21 +44,22 @@ public:
         }
         if (many_ && bar == 2) strategy_close("seed", "", market, 50, false, 1);
         if (bar == 3) {
-            before_ = physical_position();
+            before_ = signed_position_size();
+            while (open_ <= lots && !std::isnan(open_trade_size(open_))) ++open_;
             closed_ = trade_count();
             if (action_ == Action::Match)
-                strategy_order("match", !buy_, std::abs(before_.signed_units));
+                strategy_order("match", !buy_, std::abs(before_));
             else if (action_ == Action::Turn || action_ == Action::SmallEntry)
                 strategy_entry("turn", !buy_, market, market, 0.5);
             else
                 strategy_order("reduce", !buy_, action_ == Action::SmallOrder ? 0.5 : 2.5);
         }
         if (bar == 4) {
-            after_ = live_position_size();
+            after_ = signed_position_size();
             if (action_ == Action::Turn) strategy_entry("back", buy_, market, market, 1);
         }
         if (bar == 5) {
-            back_ = live_position_size();
+            back_ = signed_position_size();
             if (action_ == Action::Turn) strategy_close("back");
         }
     }
@@ -74,43 +71,52 @@ public:
         run(bars, 7, "1", "1");
         const char* side = buy_ ? "long" : "short";
         const double sign = buy_ ? 1 : -1;
-        const auto events = native_events(0);
+        // Derived from the rule, not measured.
+        // expectation corrected: sum of tenths -> 100 * step, because the
+        // seed's last step and the 99 additions count before conversion.
+        const double expected = sign * (many_ ? lots * step_ : 3);
+        const int count = many_ ? lots : 1;
+        const bool turn = action_ == Action::Turn;
+        const int rows = many_ ? 1 + lots + (turn ? 2 : 0) : int(action_ != Action::SmallOrder);
         if (last_run_status() || !last_error().empty() || script_bars_processed() != 7
-            || events.empty()) {
+            || before_ != expected || open_ != count || closed_ != int(many_) || trade_count() != rows) {
             std::fprintf(stderr, "%s %s NOT COMPARED: status %d/0 error '%s'/'' bars %lld/7 "
-                         "events %zu/>0\n", side, name, last_run_status(), last_error().c_str(),
-                         static_cast<long long>(script_bars_processed()), events.size());
+                         "held %.17g/%.17g lots %d/%d closed %d/%d final trades %d/%d\n",
+                         side, name, last_run_status(), last_error().c_str(),
+                         static_cast<long long>(script_bars_processed()), before_, expected,
+                         open_, count, closed_, int(many_), trade_count(), rows);
             return false;
         }
-        double sum = 0;
-        for (int i = 0; i < lots; ++i) sum += step_;
-        const double expected = sign * (many_ ? sum : 3);
-        const std::size_t count = many_ ? lots : 1;
-        const bool on_grid = order_action::on_quantity_grid(before_.signed_units, step_);
-        const bool raw_turn_on_grid = order_action::on_quantity_grid(
-            std::abs(before_.signed_units) + 0.5, step_);
-        if (before_.signed_units != expected || before_.lot_count != count || closed_ != int(many_)
-            || on_grid != !many_ || (action_ == Action::Turn && raw_turn_on_grid)) {
-            std::fprintf(stderr, "%s %s NOT COMPARED: held %.17g/%.17g lots %zu/%zu closed %d/%d "
-                         "on grid %d/%d raw turn on grid %d/0\n", side, name,
-                         before_.signed_units, expected, before_.lot_count, count, closed_,
-                         int(many_), int(on_grid), int(!many_), int(raw_turn_on_grid));
+        const auto trade = [&](int i, const std::string& entry, const char* exit,
+                               int bar, double units) {
+            const auto t = get_trade(i);
+            const double size = t.is_long ? t.qty : -t.qty;
+            if (t.entry_id == entry && t.exit_id == exit && t.exit_bar_index == bar
+                && size == units && t.entry_price == 100 && t.exit_price == 100) return true;
+            std::fprintf(stderr, "%s %s FAIL: trade %d entry %s/%s exit %s/%s bar %d/%d "
+                         "units %.17g/%.17g prices %.17g/100 %.17g/100\n", side, name, i,
+                         t.entry_id.c_str(), entry.c_str(), t.exit_id.c_str(), exit,
+                         t.exit_bar_index, bar, size, units, t.entry_price, t.exit_price);
             return false;
-        }
-        int off_grid = 0;
-        for (const auto& row : events) {
-            if (!row.command) continue;
-            const auto* rejected = std::get_if<no::RejectedEvent>(&*row.command);
-            if (rejected && rejected->reason == no::RequestRejectReason::OffGrid) ++off_grid;
+        };
+        if (many_) {
+            if (!trade(0, "seed", "__close__seed", 3, sign * step_)) return false;
+            for (int i = 0; i < lots; ++i) {
+                const auto id = i == 0 ? "seed" : std::to_string(i);
+                if (!trade(i + 1, id, turn ? "turn" : "match", 4, sign * step_)) return false;
+            }
+            if (turn && (!trade(lots + 1, "turn", "back", 5, -sign * 0.5)
+                         || !trade(lots + 2, "back", "__close__back", 6, sign))) return false;
+        } else if (rows && !trade(0, "seed", action_ == Action::SmallEntry ? "turn" : "reduce",
+                                  4, sign * (3 - left))) {
+            return false;
         }
         const double after = sign * left;
-        const double back = action_ == Action::Turn ? sign : after;
-        const double final = action_ == Action::Turn ? 0 : after;
-        if (after_ == after && back_ == back && live_position_size() == final && !off_grid)
-            return true;
-        std::fprintf(stderr, "%s %s FAIL: after %.17g/%.17g back %.17g/%.17g final %.17g/%.17g "
-                     "OffGrid %d/0\n", side, name, after_, after, back_, back,
-                     live_position_size(), final, off_grid);
+        const double back = turn ? sign : after;
+        const double final = turn ? 0 : after;
+        if (after_ == after && back_ == back && live_position_size() == final) return true;
+        std::fprintf(stderr, "%s %s FAIL: after %.17g/%.17g back %.17g/%.17g final %.17g/%.17g\n",
+                     side, name, after_, after, back_, back, live_position_size(), final);
         return false;
     }
 
@@ -118,9 +124,8 @@ private:
     Action action_;
     bool buy_, many_;
     double step_;
-    NativePhysicalPosition before_{};
-    int closed_ = 0;
-    double after_ = market, back_ = market;
+    int open_ = 0, closed_ = 0;
+    double before_ = market, after_ = market, back_ = market;
 };
 } // namespace
 
