@@ -39,12 +39,10 @@ The stream must book the backtest's trades field for field and TradingView's
 rows, with each warm-up in STREAM_WARMUPS; with the tape's own rule switched
 off, both must depart from TradingView the same way.
 
-pair-hold-reissue (no quantity grid, so the engine takes the entry/close
-pair-hold path) also has its book read after the pair's calculation: the
-long's stop, re-issued after strategy.close in that calculation, must still
-be held behind the pair's barrier. A re-issue that revived it would leave
-the trades unchanged here (the gapped stop is deferred behind the admitted
-reversal at the open either way), so the book is where the barrier shows.
+pair-hold-reissue also checks the book after the short entry, strategy.close
+and the reissued long stop. The market entry fills before the stop at the
+next open, so the trades alone cannot show whether the stop was still
+active at the end of the calculation.
 
 usage: test_callback_lifecycle_tapes.py <fixtures dir> <module> <scripts dir> [--record]
   --record rewrites rule_off_departures.json from this run instead of
@@ -228,8 +226,7 @@ def run_tapes(fixtures, names, lib, strategy_class, inputs_run_kwargs):
     return outcomes
 
 
-# The pair-hold barrier: tape, the pair's bar (UTC), the held exit's entry
-# id and stop level (tests/fixtures/callback_lifecycle/pair-hold-reissue).
+# Case name, reversal bar (UTC), entry id and stop price.
 PAIR_HOLD = ("pair-hold-reissue", datetime.datetime(2025, 5, 14, 19, 45,
                                                     tzinfo=datetime.timezone.utc), "L", 10.62)
 
@@ -238,7 +235,8 @@ def pair_hold_barrier(fixtures, lib, strategy_class, inputs_run_kwargs):
     name, bar, from_entry, stop = PAIR_HOLD
     tape = fixtures / name
     conf = json.loads((tape / "configuration.json").read_text())
-    assert "qty_step" not in conf["runtime_overrides"], "the pair-hold path needs no grid"
+    assert "qty_step" not in conf["runtime_overrides"], (
+        f"{name}: NOT COMPARED: expected no qty_step, got {conf['runtime_overrides']['qty_step']}")
     bars, kwargs = inputs_run_kwargs(conf, tape, tape / "bars.csv")
     prefix = "callback_lifecycle_" + re.sub(r"[^A-Za-z0-9_]", "_", name) + "__"
     result = strategy_class(lib, prefix).run(
@@ -247,10 +245,13 @@ def pair_hold_barrier(fixtures, lib, strategy_class, inputs_run_kwargs):
     rows = [o for o in result.get("pending_orders", [])
             if o.get("from_entry") == from_entry and o.get("stop_price") == stop]
     if len(rows) != 1:
-        return f"{name}: expected one {from_entry} stop at {stop} after the pair, got {len(rows)}"
+        return f"{name}: NOT COMPARED: expected one {from_entry} stop at {stop}, got {len(rows)}"
     row = rows[0]
-    if not (row.get("dormant_bracket") == 1 and row.get("legs_suspension_hold_present") == 1):
-        return (f"{name}: the stop re-issued in the pair's calculation left the barrier "
+    # Derived, not measured: submitting a reversal does not suspend the stop.
+    # expectation corrected: (1, 1) -> (0, 0), because the reversal leaves no
+    # projected long units for strategy.close, so it places no order or hold.
+    if row.get("dormant_bracket") != 0 or row.get("legs_suspension_hold_present") != 0:
+        return (f"{name}: expected the reissued stop to stay active with both flags clear "
                 f"(dormant_bracket {row.get('dormant_bracket')}, hold "
                 f"{row.get('legs_suspension_hold_present')})")
     return None
@@ -341,7 +342,7 @@ def main():
     if barrier:
         failures.append(barrier)
     else:
-        print("  pair-hold-reissue: the re-issued stop stays behind the pair's barrier")
+        print("  pair-hold-reissue: the reissued stop stays active without a hold")
     failures.extend(stream_departures(fixtures, lib, TapeStrategy, StreamStrategy, inputs_run_kwargs,
                                       dict(RULES)))
 
