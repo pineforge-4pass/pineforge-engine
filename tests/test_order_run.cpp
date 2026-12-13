@@ -860,6 +860,36 @@ void short_at_open(Side side) {
     }
 }
 
+// Synthetic long and short: RULES.md:61,182 and RULES-5-ADD3-1213-d.md:21.
+// With a shortfall at the print, the close displaces the waiting call
+// (RULES-5-ADD3-1213-d.md:25) before the calculation can cancel it.
+void account_close_after_cancel(Side side, Steps shortfall) {
+    Funds funds({0, shortfall});
+    Bar b(side, {}, &funds);
+    b.hold("lot", 3);
+    b.open(0);
+    b.at_point = [&](double) {
+        if (b.calculations) return false; // final visit to the print
+        const auto& orders = b.machine.orders();
+        if (shortfall)
+            require(orders.size() == 1 && orders.front().margin && !orders.front().close
+                    && orders.front().steps == shortfall, "expected a waiting margin call");
+        b.machine.start();
+        b.machine.account_close(call("forced"));
+        return true;
+    };
+    b.script = {[&] {
+        const auto& orders = b.machine.orders();
+        require(orders.size() == 1 && orders.front().margin && orders.front().close,
+                "account close did not take the margin slot");
+        require(b.machine.cancel_all().empty(), "account close reported as withdrawn");
+    }};
+    b.close(-2);
+    b.expect(__LINE__, {closing(-2, 3, 1), {"forced", -2, -3}});
+    require(b.machine.orders().empty(), "order left after the forced close");
+    require(b.machine.held() == 0, "forced close left a position");
+}
+
 // Recorded on TradingView. A waiting call and the order sent at its
 // point trade in one round: buys first, then the older order of a side.
 void reply_beside_call(Side side) {
@@ -1433,6 +1463,9 @@ void closing_only(Side side) {
 
 int main() {
     try {
+        account_close_after_cancel(Side::Buy, 0);
+        account_close_after_cancel(Side::Sell, 0);
+        account_close_after_cancel(Side::Buy, 1);
         for (auto side : {Side::Buy, Side::Sell}) {
             closing_only(side);
             for (bool other : {false, true}) omit_exit_prices(side, other);
