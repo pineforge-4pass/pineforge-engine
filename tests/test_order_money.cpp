@@ -245,6 +245,7 @@ void between_lots(Side side) {
     // Next: the first result and its fees count. The second cut still owes its own.
     CHECK(waiting(d.m).steps == 1);
     CHECK(waiting(d.m).call.highest == (622 + 2 - 110 - 110.0 / 4 + 2 * 2 - 110) / (2 - 1));
+    CHECK(d.m.projected() == sign(side) * (6 - 4)); // the reset sees both cuts
     CHECK(d.account.equity(price) == 622 + 6 * 2 - 3 * 110);
     fills(d.m.margin_call(price), {{"", opposite(side), 1, price}});
     CHECK(d.m.held() == sign(side) * (6 - 4 - 1));
@@ -320,7 +321,67 @@ void fees(Side side, Terms::Fee kind, double fee, double opened, double first, d
     CHECK(d.account.equity(100) == 1000 + (gain - loss));
 }
 
-// Derived, not measured: one fee split over two cuts and a new lot.
+void cut_second(Desk& d, Side side) {
+    d.hold(side, 4);
+    const double entry = 100 + sign(side) * 12;
+    d.m.order({"next", "next"}, side, 2);
+    fills(d.m.jump(entry), {{"next", side, 2, entry}});
+    d.m.start();
+    const double stop = 100 + sign(side) * 8;
+    d.m.exit({"part", "part"}, {"next"}, QuantityIntent::units(1), {{Price::Stop, stop}});
+    const auto cut = d.m.point(stop);
+    fills(cut, {{"part", opposite(side), 1, stop}});
+    const auto& lots = d.m.lots();
+    CHECK(cut[0].taken.size() == 1 && cut[0].taken[0].lot == lots.at(1).number);
+    CHECK(lots[0].steps == sign(side) * 4 && lots[1].steps == sign(side));
+    CHECK(d.account.equity(stop) == 1000 + 4 * 8 - 2 * 4 - 3 * 4);
+}
+
+// Recorded on TradingView with other numbers: book the oldest trade first.
+void oldest_trade(Side side) {
+    Desk d({1000, 1, 1, 1, Terms::PerOrder, 4});
+    cut_second(d, side);
+    const auto& book = d.account.state();
+    CHECK(book.lots.at(0).steps == sign(side) * 3 && book.lots[0].fee == 3);
+    CHECK(book.lots.at(1).steps == sign(side) * 2 && book.lots[1].fee == 4);
+    CHECK(book.gain == 8 - 1 - 4 && book.loss == 0);
+}
+
+// Recorded on TradingView with other numbers: the first trade changes
+// the waiting call, the second changes only its price ceiling.
+void call_between_trades(Side side) {
+    Desk d({800, 1, 1, 1, Terms::PerOrder, 40});
+    auto& m = d.m;
+    m.order({"first", "first"}, side, 2);
+    m.order({"next", "next"}, side, 8);
+    m.exit({"part", "part"}, {"next"}, QuantityIntent::units(4), {{Price::Stop, 100}});
+    const auto trades = m.jump(100);
+    fills(trades, {{"first", side, 2, 100}, {"next", side, 8, 100},
+                   {"part", opposite(side), 4, 100}});
+    CHECK(trades[2].taken.size() == 1 && trades[2].taken[0].lot == trades[1].lot);
+    // Opening: 1000 - 760 sends eight. After two: 800 - 720 sends one.
+    // After four: 600 fits in 700, including the first half of the fee.
+    CHECK(waiting(m).steps == 1 && waiting(m).call.highest == 700 / (6 - 1));
+    CHECK(m.projected() == m.held() && m.held() == sign(side) * 6);
+    CHECK(d.account.state().lots.size() == 1 && d.account.state().lots[0].steps == m.held());
+    m.look(100);
+    CHECK(waiting(m).steps == 1 && waiting(m).call.highest == 680 / (6 - 1));
+    fills(m.margin_call(100), {{"", opposite(side), 1, 100}});
+}
+
+// Derived, not measured: book the lot the exit actually cut.
+void taken_trade(Side side) {
+    Terms terms{1000, 1, 1, 1, Terms::PerOrder, 4};
+    terms.oldest_first = false;
+    Desk d(terms);
+    cut_second(d, side);
+    const auto& book = d.account.state();
+    CHECK(book.lots.at(0).steps == sign(side) * 4 && book.lots[0].fee == 4);
+    CHECK(book.lots.at(1).steps == sign(side) && book.lots[1].fee == 2);
+    CHECK(book.loss == 4 + 2 + 4 && book.gain == 0);
+}
+
+// Recorded on TradingView with other numbers: one fee for a close and an opening.
 void shared_fee(Side side) {
     Desk d({600, 1, 1, 1, Terms::PerOrder, 8});
     d.m.order({"one", "one"}, side, 1);
@@ -329,7 +390,11 @@ void shared_fee(Side side) {
     d.m.start();
     const double p = 100 + sign(side) * 8;
     d.m.order({"four", "four"}, opposite(side), 4);
-    fills(d.m.jump(p), {{"four", opposite(side), 4, p}});
+    const auto trades = d.m.jump(p);
+    fills(trades, {{"four", opposite(side), 4, p}});
+    const auto& fill = trades[0];
+    CHECK(fill.taken.size() == 2 && fill.taken[0].steps == 1 && fill.taken[1].steps == 2);
+    CHECK(fill.opened == 1 && d.account.state().lots.at(0).number == fill.lot);
     CHECK(d.account.state().loss == 8 + 8 / 4 - 8);
     CHECK(d.account.state().gain == 2 * 8 - 8 - 8 * 2 / 4);
     CHECK(d.account.state().lots.at(0).fee == 8 / 4);
@@ -417,6 +482,9 @@ int main() {
                  3 * (100 - sign(side) * 4) / 16.0);
             fees(side, Terms::PerUnit, 2, 4 * 2, 2, 3 * 2);
             fees(side, Terms::PerOrder, 8, 8, 8, 8);
+            oldest_trade(side);
+            call_between_trades(side);
+            taken_trade(side);
             shared_fee(side);
             currency(side);
             zero_margin(side);

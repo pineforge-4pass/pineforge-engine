@@ -204,13 +204,17 @@ struct Market {
 using Rank = std::function<std::size_t(const std::string& id,
                                        const std::vector<std::string>& seen)>;
 
+// booked comes once for what a fill closes: steps is the total with
+// the sign of the lots, lot is the first taken. It comes once for what
+// the fill opens, with taken empty.
 struct Booked {
     Ticket lot;
-    Steps steps; // the part opened or closed, with the sign of the lot
+    Steps steps;
     double price;
     bool opened;
     std::size_t ref; // the call that filled
     Steps whole = 0; // units of the whole fill, over all its lots
+    std::vector<Taken> taken; // lots cut, in the machine's order
 };
 
 struct Asked {

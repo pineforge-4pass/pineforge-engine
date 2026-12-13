@@ -739,7 +739,7 @@ void two_closes(Side side, From from, bool after_fills, bool inside) {
 }
 
 // Derived, not measured. The lists give the size to send at each
-// look or booking. A zero leaves any waiting call alone.
+// point or trade. A zero leaves any waiting call alone.
 struct Funds : Money {
     std::vector<Steps> at_points, at_bookings;
     std::vector<double> looks;
@@ -755,8 +755,15 @@ struct Funds : Money {
 
     Allowed asked(const Asked& call) override { return {call.units}; }
 
-    Due booked(const Booked&, Steps waiting) override {
-        return answer(at_bookings, bookings++, waiting);
+    Due booked(const Booked& lot, Steps waiting) override {
+        Due due{waiting};
+        const auto count = lot.opened ? 1 : lot.taken.size();
+        for (std::size_t i = 0; i < count; ++i) {
+            auto next = answer(at_bookings, bookings++, due.steps);
+            next.sent |= due.sent;
+            due = next;
+        }
+        return due;
     }
 
     Due look(double price, Steps waiting) override {

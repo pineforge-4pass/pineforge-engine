@@ -27,15 +27,14 @@ double result(double entry, double price, double units, const Terms& terms, doub
     return (price - entry) * units * terms.point_value * rate;
 }
 
-// The fee is that of the whole fill. Each lot bears its share of it.
+// The fee is that of the whole fill. Each trade bears its share of it.
 double commission(const Terms& terms, const Market& market, double rate, double price,
-                  const Booked& lot) {
-    const double units = lot.whole * market.step;
-    double fee = terms.fee;
-    if (terms.fee_kind == Terms::PerUnit) fee *= units;
-    else if (terms.fee_kind == Terms::Percent)
-        fee = terms.fee / 100 * units * price * terms.point_value * rate;
-    return fee * (static_cast<double>(std::abs(lot.steps)) / lot.whole);
+                  Steps whole) {
+    const double units = whole * market.step;
+    if (terms.fee_kind == Terms::PerUnit) return terms.fee * units;
+    if (terms.fee_kind == Terms::Percent)
+        return terms.fee / 100 * units * price * terms.point_value * rate;
+    return terms.fee;
 }
 
 // The opening fee of a cut has left the lot but is still paid.
@@ -99,29 +98,48 @@ Allowed Account::asked(const Asked& call) {
 
 Due Account::booked(const Booked& lot, Steps waiting) {
     const double price = mark(lot.price, market_);
-    const double fee = commission(terms_, market_, rate_, price, lot);
+    const double fee = commission(terms_, market_, rate_, price, lot.whole);
+    const auto share = [&](Steps units) {
+        return fee * (static_cast<double>(units) / lot.whole);
+    };
     auto& lots = state_.lots;
-    double paid = 0, profit = 0;
     if (lot.opened) {
         lots.push_back({lot.lot, lot.steps, price, 0});
-    } else {
-        const auto held = std::find_if(lots.begin(), lots.end(),
-            [&](const Lot& item) { return item.number == lot.lot; });
-        paid = held->fee * (static_cast<double>(lot.steps) / held->steps);
-        profit = result(held->price, price, lot.steps * market_.step, terms_, rate_);
-        held->steps -= lot.steps;
-        held->fee -= paid;
-        if (!held->steps) lots.erase(held);
+        const Due due = assess(*this, market_, terms_, rate_, price, waiting, 0);
+        lots.back().fee = share(std::abs(lot.steps));
+        return due;
     }
 
-    // Look between moving this lot's units and posting its own money.
-    const Due due = assess(*this, market_, terms_, rate_, price, waiting, paid);
-    if (lot.opened) {
-        lots.back().fee = fee;
-    } else {
-        const double net = profit - paid - fee;
+    Due due{waiting};
+    const auto close = [&](auto held, Steps units) {
+        const Steps steps = lot.steps > 0 ? units : -units;
+        const double paid = held->fee * (static_cast<double>(steps) / held->steps);
+        const double profit = result(held->price, price, steps * market_.step, terms_, rate_);
+        held->steps -= steps;
+        held->fee -= paid;
+        if (!held->steps) lots.erase(held);
+
+        // Each look sees earlier trades, but not this trade's own result or closing fee.
+        auto next = assess(*this, market_, terms_, rate_, price, due.steps, paid);
+        next.sent |= due.sent;
+        due = next;
+        const double net = profit - paid - share(units);
         if (net > 0) state_.gain += net;
         else state_.loss -= net;
+    };
+    if (terms_.oldest_first) {
+        Steps left = std::abs(lot.steps);
+        while (left) {
+            const Steps units = std::min(left, std::abs(lots.front().steps));
+            close(lots.begin(), units);
+            left -= units;
+        }
+    } else {
+        for (const auto& cut : lot.taken) {
+            const auto held = std::find_if(lots.begin(), lots.end(),
+                [&](const Lot& item) { return item.number == cut.lot; });
+            close(held, cut.steps);
+        }
     }
     return due;
 }
