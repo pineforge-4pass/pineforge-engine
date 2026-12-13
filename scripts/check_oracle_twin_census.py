@@ -44,7 +44,7 @@ EXPECTED_CHECKS = {
     "test_oracle_frozen_size": 23,
     "test_oracle_fx": 127,
     "test_oracle_magnifier_barstate": 9,
-    "test_oracle_magnifier_distribution": 13,
+    "test_oracle_magnifier_distribution": 14,
     "test_oracle_more_than_64_fills": 4,
     "test_oracle_pooc_freeze": 22,
     "test_oracle_pooc_immediate": 16,
