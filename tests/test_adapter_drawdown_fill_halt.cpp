@@ -381,50 +381,78 @@ void run_adapter(const char* name, const Tape& tape, const Input& input,
                  const std::vector<std::pair<int, double>>& positions = {}) {
     Host host(input);
     host.run(tape.bars.data(), static_cast<int>(tape.bars.size()), "60", "60", false);
-    bool ok = host.last_error().empty() && near(host.position(), 0.0)
-        && host.report_trade_count() == static_cast<int>(expected.size());
+    const int count = host.report_trade_count();
+    const bool aligned = host.last_error().empty() && count == static_cast<int>(expected.size());
+    bool ok = aligned;
+    double expected_position = 0.0;
     std::string wanted;
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto& e = expected[i];
+        if (e.trade.open_at_end)
+            expected_position += e.trade.is_long ? e.trade.qty : -e.trade.qty;
         wanted += row_text(e.trade, static_cast<int>(e.cause)) + " | ";
-        if (i >= static_cast<std::size_t>(host.report_trade_count())) continue;
+        if (!aligned) continue;
         const auto a = host.get_report_trade(static_cast<int>(i));
         ok = ok && a.entry_id == e.trade.entry_id && a.is_long == e.trade.is_long
             && near(a.qty, e.trade.qty) && a.entry_time == e.trade.entry_time
             && a.exit_time == e.trade.exit_time && near(a.entry_price, e.trade.entry_price)
             && near(a.exit_price, e.trade.exit_price) && near(a.pnl, e.trade.pnl)
             && a.exit_id == e.trade.exit_id && a.exit_comment == e.trade.exit_comment
-            && !a.open_at_end && near(a.commission, 0.0)
+            && a.open_at_end == e.trade.open_at_end && near(a.commission, 0.0)
             && host.closed_trade_close_cause(static_cast<int>(i)) == static_cast<int>(e.cause);
     }
+    ok = ok && near(host.position(), expected_position);
     for (const auto& checkpoint : positions) {
         const auto i = static_cast<std::size_t>(checkpoint.first);
         ok = ok && i < host.positions.size() && near(host.positions[i], checkpoint.second);
     }
     if (!ok) {
         ++failures;
-        std::printf("FAIL %s\n  observed %s\n  expected %spos=0\n  error %s\n",
-                    name, host.outcome().c_str(), wanted.c_str(), host.last_error().c_str());
+        if (!aligned)
+            std::printf("NOT COMPARED %s: expected %zu report rows and no error, got %d and '%s'\n",
+                        name, expected.size(), count, host.last_error().c_str());
+        std::printf("FAIL %s\n  observed %s\n  expected %spos=%.17g\n  error %s\n",
+                    name, host.outcome().c_str(), wanted.c_str(), expected_position,
+                    host.last_error().c_str());
         for (const auto& checkpoint : positions) {
             const auto i = static_cast<std::size_t>(checkpoint.first);
             if (i < host.positions.size())
                 std::printf("  bar %d position %.17g expected %.17g\n",
                             checkpoint.first, host.positions[i], checkpoint.second);
+            else
+                std::printf("  NOT COMPARED: expected position %.17g on bar %d, got %zu bars\n",
+                            checkpoint.second, checkpoint.first, host.positions.size());
         }
     }
 }
 
 void closing_loss_halts() {
+    // Recorded on TradingView 2026-12-13: waiting orders stay working at the halt; what is held closes right behind the breaking fill at its price; later calls do not trade.
     // TradingView tape sha256:ee278ee1d5069aae226c93ae9287f1b1129a9e6ddb1d8e528f378e9b98260009
     const PairInputs s{30.0, 10.0, 100.0, 98.0};
     Tape tape(s.later_order + 4, s.opening);
-    tape.from(s.close_order, s.closing).at(s.later_order + 2, s.opening - 20.0);
+    const int limit_bar = s.later_order + 2;
+    tape.from(s.close_order, s.closing).at(limit_bar, s.opening - 20.0);
     const auto script = expected_row(tape, "A", true, s.a, s.entry_order,
                                     s.close_order, "__close__A", "");
     const auto rule = expected_row(tape, "B", true, s.b, s.entry_order,
                                   s.close_order, "", kDrawdownText,
                                   execution::CloseCause::RiskLimit);
-    run_adapter<CloseA>("R1 closing loss halts", tape, s, {script, rule});
+    // expectation corrected: 2 rows, flat -> 3 rows, long 1, because P fills and stays open.
+    Trade waiting{};
+    waiting.entry_id = "P";
+    waiting.is_long = true;
+    waiting.qty = 1.0;
+    const auto& fill = tape.bars[static_cast<std::size_t>(limit_bar)];
+    waiting.entry_time = fill.timestamp;
+    waiting.entry_price = fill.open;
+    waiting.open_at_end = true;
+    waiting.exit_time = tape.bars.back().timestamp;
+    waiting.exit_price = tape.bars.back().close;
+    waiting.pnl = waiting.qty * (waiting.exit_price - waiting.entry_price);
+    run_adapter<CloseA>("R1 closing loss halts", tape, s,
+        {script, rule, {waiting, execution::CloseCause::RangeEnd}},
+        {{s.close_order + 1, 0.0}, {s.later_order + 1, 0.0}, {limit_bar, 1.0}});
 }
 
 void marked_book_halts() {

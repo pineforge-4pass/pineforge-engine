@@ -654,8 +654,13 @@ void test_pine_max_cons_loss_days_counts_at_day_end() {
         LossDayStrat s(is_long);
         s.run(bars, 11);
 
-        CHECK(s.closed_trade_count() == 3);
-        if (s.closed_trade_count() == 3) {
+        // Recorded on TradingView 2026-12-13: the waiting entry fills at the halt's own open and stays; with nothing held the rule sends no closing order.
+        // Derived, not measured: strategy.close_all called after the halt does not trade.
+        // expectation corrected: 3 closed trades and flat -> 3 closed trades and CL_D3_OPEN open, because the entry fills at the halt's open and stays.
+        const auto count = s.closed_trade_count();
+        CHECK(s.last_error().empty());
+        CHECK(count == 3);
+        if (s.last_error().empty() && count == 3) {
             CHECK(s.trade_at(0).entry_id == "CL_D1");
             CHECK(s.trade_at(0).is_long == is_long);
             CHECK(s.trade_at(0).pnl < 0.0);
@@ -665,8 +670,24 @@ void test_pine_max_cons_loss_days_counts_at_day_end() {
             CHECK(s.trade_at(2).entry_id == "CL_D2B");
             CHECK(s.trade_at(2).is_long == is_long);
             CHECK(s.trade_at(2).pnl < 0.0);
+        } else {
+            std::printf("NOT COMPARED: expected 3 closed trades and no error, got %zu and '%s'\n",
+                        count, s.last_error().c_str());
+            return;
         }
-        CHECK(std::abs(s.live_position_size()) < 1e-9);
+
+        const auto lots = s.native_open_lots(kNaN);
+        CHECK(lots.size() == 1);
+        if (lots.size() != 1) {
+            std::printf("NOT COMPARED: expected 1 open lot, got %zu\n", lots.size());
+            return;
+        }
+        const double units = is_long ? 1.0 : -1.0;
+        CHECK(lots[0].entry_label == "CL_D3_OPEN");
+        CHECK(lots[0].entry_time_ms == bars[8].timestamp);
+        CHECK(lots[0].entry_price == bars[8].open);
+        CHECK(near(lots[0].signed_units, units));
+        CHECK(near(s.live_position_size(), units));
     };
 
     run_side(true);
