@@ -100,7 +100,7 @@ OrderLink::Run::Run(PineStrategyHost& owner)
             fee_kind<order_machine::Terms::Fee>(host.config_.commission_type), settings.fee,
             !settings.close_by_id},
       account(market, terms),
-      machine(market, rank_id, &account),
+      machine(market, rank_id, money()),
       walk(machine, {host.config_.calc_on_order_fills, host.config_.calc_on_every_history_tick,
                      host.config_.process_orders_on_close}, *this),
       risk(terms.capital) {

@@ -35,7 +35,7 @@ inline pine::orders::SizeKind size_kind(int type) {
 //   order_link.cpp        starts a run and plays the bar through the machine;
 //   order_link_calls.cpp  turns the script's calls into calls of the library;
 //   order_link_book.cpp   writes each fill into the host's position and trades.
-struct OrderLink::Run final : order_machine::Host {
+struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     explicit Run(PineStrategyHost& host);
     Run(const Run&) = delete; // machine, account and walk point at each other
     Run& operator=(const Run&) = delete;
@@ -51,6 +51,26 @@ struct OrderLink::Run final : order_machine::Host {
     order_machine::Machine machine;
     order_machine::Run walk;
     pine::orders::Risk risk;
+
+    // With calls off, still check funds, book every fill and mark every
+    // price. Return no call from either look: sending one would already
+    // reset the book and put exits to sleep.
+    order_machine::Money* money() {
+        if (host.margin_call_enabled()) return &account;
+        return this;
+    }
+    order_machine::Allowed asked(const order_machine::Asked& call) override {
+        return account.asked(call);
+    }
+    order_machine::Due booked(const order_machine::Booked& lot,
+                              order_machine::Steps waiting) override {
+        account.booked(lot, waiting);
+        return {};
+    }
+    order_machine::Due look(double price, order_machine::Steps waiting) override {
+        account.look(price, waiting);
+        return {};
+    }
 
     // Who sent an order and how its fill is named. A call carries the
     // note's number as `ref`, from the call to the fill. Equal notes share
