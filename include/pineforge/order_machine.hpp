@@ -130,6 +130,17 @@ struct Order {
     }
 };
 
+// Give a saved state to a machine with the same market and rank.
+struct State {
+    std::vector<Lot> lots;
+    std::vector<Order> orders;
+    std::vector<BookLot> book;
+    std::vector<Cover> cover;
+    std::vector<std::string> seen; // first lot of each id, including ids no longer held
+    Ticket tail = 0; // last ticket given
+    double here = 0; // last point, before slippage
+};
+
 struct Taken {
     Ticket lot;
     Steps steps;
@@ -174,21 +185,21 @@ public:
     void refuse(const std::string& key);
     void cancel(const std::string& id);
     void cancel_all();
+    std::optional<double> next(double from, double to) const; // exclude from, include to
     std::vector<Fill> jump(double price);  // first price after a gap
     std::vector<Fill> point(double price); // reached on the way
     std::vector<Fill> this_point();
 
-    const std::vector<Lot>& lots() const { return lots_; }
-    const std::vector<Order>& orders() const { return queue_.orders; }
-    const std::vector<BookLot>& book() const { return book_; }
-    const std::vector<Cover>& cover() const { return cover_; }
+    const State& state() const { return state_; }
+    void restore(State state) { state_ = std::move(state); }
+    const std::vector<Lot>& lots() const { return state_.lots; }
+    const std::vector<Order>& orders() const { return state_.orders; }
+    const std::vector<BookLot>& book() const { return state_.book; }
+    const std::vector<Cover>& cover() const { return state_.cover; }
+    Steps held() const;
+    Steps projected() const;
 
 private:
-    struct Queue {
-        std::vector<Order> orders;
-        Ticket tail = 0;
-    };
-
     struct Due {
         Order order;
         Ticket owner, exit;
@@ -196,18 +207,10 @@ private:
 
     Market market_;
     Rank rank_;
-    // Open lots alone cannot tell the order in which a call visits them.
-    // Keep each id from its first lot, even after its last lot is gone.
-    std::vector<std::string> seen_;
-    double last_price_ = 0;
-    std::vector<Lot> lots_;
-    Queue queue_;
-    std::vector<BookLot> book_;
-    std::vector<Cover> cover_;
+    State state_;
 
     Steps cut(double units) const;
     Steps amount(const QuantityIntent& wish, Steps basis) const;
-    Steps position() const;
     void reset_book();
     void play(const Order& order, Steps change);
     std::vector<Order>::iterator previous(const std::string& key);

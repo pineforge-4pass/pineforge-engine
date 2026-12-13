@@ -517,7 +517,9 @@ void trail_prices(Side side) {
     expect_fills(m.point(price(9)), {});
     expect_fills(m.point(price(8)), {{"X", opposite(side), 5, price(8)}});
     expect_fills(better.point(price(15)), {});
-    expect_fills(better.point(price(11)), {{"X", opposite(side), 5, price(11)}});
+    const auto next = better.next(price(15), price(9));
+    expect(next == price(11), "missed improved stop on the way back");
+    expect_fills(better.point(*next), {{"X", opposite(side), 5, price(11)}});
 }
 
 // Recorded on TradingView: a partial close and a new offset keep the best price.
@@ -573,6 +575,75 @@ void trail_stop(Side side) {
     m.exit({"X", "X", 4, 2}, {"H"}, QuantityIntent::units(1),
            {{Price::Limit, 100}, {Price::Trail, 8, true, 3.5}});
     expect_fills(m.point(100 + direction * 6), {{"X", opposite(side), 1, 100 + direction * 4}});
+}
+
+// Derived, not measured: seek only levels crossed in the direction of travel.
+void next_level(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    Machine m({1, 1, 0, 2}, lot_rank);
+    m.start();
+    m.order({"H", "H", 2, 0}, side, 5);
+    m.jump(100);
+    m.start();
+    m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(), {{Price::Trail, 10, true, 4}});
+    expect(!m.next(100, price(12)), "unarmed trail offered a fill");
+    expect_fills(m.point(price(12)), {});
+    m.order({"A", "A", 2, 2}, side, 1, {Price::Stop, price(16)});
+    m.order({"B", "B", 2, 3}, opposite(side), 1, {Price::Stop, price(5)});
+    m.order({"L", "L", 2, 4}, opposite(side), 1, {Price::Limit, price(13)});
+    expect(m.next(price(12), price(18)) == price(15), "limit missed its through distance");
+    expect(m.next(price(15), price(16)) == price(16), "missed stop at the end");
+    expect(m.next(price(12), 100) == price(8), "missed nearer trail");
+    expect(m.next(price(8), 100) == price(5), "returned the starting point");
+    expect(!m.next(price(12), price(14)) && !m.next(price(12), price(9))
+           && !m.next(price(12), price(12)), "found a level outside the move");
+    expect_fills(m.point(price(15)), {{"L", opposite(side), 1, price(13)}});
+}
+
+// Derived, not measured: resume inside a calculation, with a close still to fill.
+void resume_machine(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    const auto other = opposite(side);
+    const Steps direction = side == Side::Buy ? 1 : -1;
+    auto m = holding(side, 5);
+    m.order({"J", "J", 2, 1}, side, 3);
+    m.jump(100);
+    m.start();
+    m.exit({"X", "X", 4, 2}, {"H"}, QuantityIntent::all(), {{Price::Trail, 10, true, 4}});
+    m.order({"A", "A", 2, 3}, side, 2, {Price::StopLimit, price(12), price(9)});
+    m.exit({"Z", "Z", 4, 4}, {"A"}, QuantityIntent::all(), {{Price::Stop, price(7)}});
+    expect(m.next(100, price(14)) == price(12) && !m.orders().at(0).armed,
+           "looking for a stop changed the order");
+    expect_fills(m.point(price(12)), {});
+    expect_fills(m.point(price(11)), {});
+    m.start();
+    m.exit({"Y", "Y", 4, 5}, {"J"}, QuantityIntent::all(), {{Price::Stop, price(10)}});
+    m.close({"C", "C", 3, 6, From::ThisPoint}, {"J"}, QuantityIntent::units(1));
+
+    auto restored = empty_machine();
+    restored.restore(m.state());
+    const auto resume = [&](Machine& machine) {
+        expect(machine.held() == direction * 8 && machine.projected() == direction * 7,
+               "lost the pending close");
+        expect(machine.cover().at(1).waiting && machine.orders().at(0).armed
+               && machine.lots().at(0).exits.at(0).trail.armed
+               && machine.lots().at(1).exits.at(0).asleep, "lost working state");
+        expect(machine.next(price(11), 100) == price(9), "sleeping exit offered a price");
+        expect_fills(machine.this_point(), {{"C", other, 1, price(11)}});
+        expect_fills(machine.point(price(10)), {{"Y", other, 2, price(10)}});
+        expect_fills(machine.point(price(9)), {{"A", side, 2, price(9)}});
+        expect_fills(machine.point(price(8)), {{"X", other, 5, price(8)}});
+        expect_fills(machine.point(price(7)), {{"Z", other, 2, price(7)}});
+        machine.start();
+        machine.order({"N", "N", 2, 7}, side, 1);
+        const auto fills = machine.jump(100);
+        expect_fills(fills, {{"N", side, 1, 100}});
+        return fills.at(0).lot;
+    };
+    const Ticket ticket = resume(m);
+    expect(resume(restored) == ticket && restored.state().seen == m.state().seen
+           && restored.held() == direction && restored.projected() == direction,
+           "resumed with different tickets, history or balances");
 }
 
 // Recorded on TradingView: refusal ends the order but leaves its play.
@@ -845,6 +916,8 @@ bool calls_and_points() {
         {"trail prices", trail_prices},
         {"trail memory", trail_memory},
         {"trail stop", trail_stop},
+        {"next level", next_level},
+        {"resume machine", resume_machine},
         {"refused call", refused_call},
         {"zero own units", zero_own_units},
         {"withdraw a close", withdraw_close},
