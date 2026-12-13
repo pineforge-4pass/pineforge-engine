@@ -5,6 +5,7 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/native_host.hpp>
 #include <pineforge/session_time.hpp>
+#include <pineforge/source/order_link.hpp>
 #include <pineforge/source/pine_adapter.hpp>
 #include <pineforge/source/pine_scheduler.hpp>
 
@@ -1099,6 +1100,7 @@ protected:
 private:
     friend class PineScheduler;
     friend class PineExecutionAdapter;
+    friend class OrderLink;
     friend class PineRequestCallerScope;
     friend class PineRequestDeliveryScope;
     friend struct PineRuntimeSecurityCursor;
@@ -1510,12 +1512,31 @@ private:
     bool selected_begin_evaluation(std::int64_t label_ms);
     void selected_finish_evaluation() noexcept;
     void selected_clear_suppressed_evaluation(std::int64_t label_ms);
+    // Pre-roll capture comes before the time gate. Replay checks the saved
+    // arguments and shares only the final dispatch with live commands.
+    struct ReplayIntent;
+    auto& orders() noexcept {
+        if constexpr (order_machine_decides) return link_;
+        else return adapter_;
+    }
+    void send_entry(const std::string& id, bool is_long, double limit_price, double stop_price,
+                    double qty, const std::string& comment, const std::string& oca_name,
+                    int oca_type, int qty_type);
+    void send_order(const std::string& id, bool is_long, double qty, double limit_price,
+                    double stop_price, const std::string& oca_name, int oca_type,
+                    const std::string& comment);
+    void send_exit(const std::string& id, const std::string& from_entry, double limit_price,
+                   double stop_price, double trail_points, double trail_offset, double trail_price,
+                   double qty_percent, const std::string& comment, double qty,
+                   const std::string& oca_name, double profit_ticks, double loss_ticks,
+                   const std::optional<std::string>& comment_profit,
+                   const std::optional<std::string>& comment_loss,
+                   const std::optional<std::string>& comment_trailing);
+    void withdraw_exit(const std::string& exit_id, const std::string& from_entry,
+                       const std::string& comment);
     // The selected window's replay of that buffer, nonvirtual like the hooks above.
-    // At the first Open labelled inside the window, ahead of adapter_.on_bar_open,
-    // the last pre-roll evaluation's rows go to the adapter's own doors once, in
-    // their original order, each under its own configuration and retained point,
-    // inside the consumer's open activation scope; then the same drains a source
-    // evaluation ends with and the terminal explicit-market policy, submit-only.
+    // At the first open inside the window, send the last pre-roll evaluation's
+    // rows to the same order destination as a live call, in their original order.
     // It does nothing, and allocates nothing, for a run that is not selected and
     // for a label before the window. A broken precondition or a native failure
     // throws engine_invariant: the replay is never skipped quietly.
@@ -1549,6 +1570,7 @@ private:
 protected:
     // @source-state begin
     PineExecutionAdapter adapter_;
+    OrderLink link_{*this};
     class SourceCloseObligationView {
     public:
         explicit SourceCloseObligationView(const PineExecutionAdapter& adapter) noexcept

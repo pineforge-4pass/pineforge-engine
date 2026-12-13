@@ -99,6 +99,9 @@ set(PINEFORGE_SOURCE_LAYER_SOURCES
     src/source/magnifier_intrabars.cpp
     src/source/market_admission.cpp
     src/source/admission_journal_codec.cpp
+    src/source/order_link.cpp
+    src/source/order_link_calls.cpp
+    src/source/order_link_book.cpp
     src/source/pine_adapter.cpp
     src/source/pine_position_tail.cpp
     src/source/pine_path_resolve.cpp

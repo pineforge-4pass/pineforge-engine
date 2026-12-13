@@ -3389,6 +3389,22 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
                                              const NativeBeginArgs& args,
                                              NativePathOrder path_order,
                                              std::vector<NativeInstrumentFeed>* instrument_feeds) const {
+    if constexpr (order_machine_decides) {
+        const auto unsupported = [](const char* feature) {
+            throw coded<std::runtime_error>(RunFailureCode::run_mode_unsupported,
+                {{"feature", feature}},
+                std::string("The order machine can't decide this yet: ") + feature);
+        };
+        if (args.bar_magnifier) unsupported("bar magnifier");
+        if (args.is_stream) unsupported("live stream");
+        // The host may already have lowered a history tick declaration to
+        // a close-only run. Check the original request before accepting it.
+        const auto* pine = pine_view_of(host_);
+        if (declaration.calc_on_every_history_tick
+            || (pine && (pine->config_.calc_on_every_history_tick
+                         || pine->source_configuration_.history_tick_fallback)))
+            unsupported("calc_on_every_history_tick");
+    }
     auto config = declaration;
     if (history_tick_falls_back(config, staged, args, pine_view_of(host_)))
         config.calc_on_every_history_tick = false;
@@ -3493,7 +3509,9 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
             | static_cast<std::uint32_t>(NativeFeedTolerance::WarmupNonNegativeOHLC));
     }
     spec.path_order = path_order;
-    spec.close_execution = config.process_orders_on_close && !config.calc_on_every_history_tick
+    // The link runs both the fill calculations and the orders at the close.
+    spec.close_execution = !order_machine_decides && config.process_orders_on_close
+        && !config.calc_on_every_history_tick
         ? NativeCloseExecution::AfterCalculation : NativeCloseExecution::NextEligiblePoint;
     // The host subscribes to completed stretches at run begin. The
     // calculation sees the complete chart bar at the decision quote.
@@ -3541,7 +3559,7 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
         spec.calculation = NativeCalculationTrigger::EveryModeledPoint;
         spec.max_recalculations_per_point = 0;
         spec.exact_waypoint_execution = true;
-    } else if (config.calc_on_order_fills) {
+    } else if (!order_machine_decides && config.calc_on_order_fills) {
         spec.calculation = NativeCalculationTrigger::BarCloseAndFills;
         spec.max_recalculations_per_point = kCoofLoopGuard;
     }
@@ -3592,7 +3610,7 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
     // declaration. Keep the kernel's default marked equity for all fees.
     const double margin_long_fraction = config.margin_long / 100.0;
     const double margin_short_fraction = config.margin_short / 100.0;
-    if (source_margin_call_enabled_
+    if (!order_machine_decides && source_margin_call_enabled_
         && std::isfinite(margin_long_fraction) && margin_long_fraction > 0.0
         && std::isfinite(margin_short_fraction) && margin_short_fraction > 0.0) {
         NativeMarginModel margin;
