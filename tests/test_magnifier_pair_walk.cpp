@@ -120,17 +120,25 @@ void session_walk(int open) {
         return;
     }
     const auto& rows = reader.history_tick_coverage();
+    // expectation corrected: 2 * (29 + 33) -> 2 * (32 + 36), because a flat smaller bar stops at all four points.
+    // Derived from rules 1 and 12c; the old value had no TradingView reading.
     if (!count("measured (N1) chart rows", rows.size(), 5)
-        || !count("measured (N1) bodies", reader.reads.size(), 2 * (29 + 33))) return;
+        || !count("measured (N1) bodies", reader.reads.size(), 2 * (32 + 36))) return;
     const bool compare_fills = count("measured (N1) fills", reader.fills.size(), reader.reads.size());
     std::size_t index = 0;
     for (int chart = 0; chart < 4; ++chart) {
         const int begin = chart * quarter, end = begin + quarter;
         std::vector<Point> points;
-        if (chart % 2) points.push_back({bars[begin].open, true});
+        // expectation corrected: 1 -> 4, because a flat smaller bar stops at all four points.
+        // Derived from rules 1 and 12c; the old value had no TradingView reading.
+        const auto boundary = [&](double price) {
+            const Bar flat{price, price, price, price, 0, 0};
+            pair(points, flat, flat);
+        };
+        if (chart % 2) boundary(bars[begin].open);
         for (int i = begin - chart % 2; i + 1 < end; i += 2)
             pair(points, bars[i], bars[i + 1]);
-        if (chart % 2 == 0) points.push_back({bars[end - 1].close, true});
+        if (chart % 2 == 0) boundary(bars[end - 1].close);
         const auto& row = rows[chart];
         CHECK(row.reason.empty() && row.required_input_clock == "1m");
         CHECK(row.required_points == static_cast<int>(points.size()) && row.bodies == row.required_points);
@@ -150,9 +158,10 @@ void session_walk(int open) {
                     low = std::min(low, bars[i].low);
                 }
             }
-            // N1 measures the straddler's range at executions two to four,
-            // and the chart's range at the close; it does not date the retreat.
-            if (terminal || chart % 2 == 0 || k < 4)
+            // Check the straddler through its second extreme after the opening bar.
+            // expectation corrected: 4 -> 7, because a flat smaller bar stops at all four points.
+            // Derived from rules 1 and 12c; the old value had no TradingView reading.
+            if (terminal || chart % 2 == 0 || k < 7)
                 CHECK(read.bar.high == high && read.bar.low == low);
             CHECK(read.lots == index);
             if (!compare_fills) continue;
@@ -180,7 +189,9 @@ void unmeasured_edges() {
         CHECK(rows[0].reason == "incomplete lower-timeframe feed");
         CHECK(rows[0].missing_from_ms == (quarter - 1) * minute);
         CHECK(rows[0].missing_to_ms == quarter * minute);
-        CHECK(rows[1].reason.empty() && rows[1].actual_points == 29);
+        // expectation corrected: 29 -> 32, because a flat smaller bar stops at all four points.
+        // Derived from rules 1 and 12c; the old value had no TradingView reading.
+        CHECK(rows[1].reason.empty() && rows[1].actual_points == 32);
     }
     // Derived: the last bar of an odd-length leg owns its clipped last group.
     constexpr char session[] = "0023-0108";

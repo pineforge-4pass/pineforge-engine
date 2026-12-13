@@ -1130,14 +1130,14 @@ void source::PineStrategyHost::on_native_applied(
             adapter_.set_exit_phase(event.first_trade_index + i, phase);
         adapter_.finish_retirement_phases();
     }
-    // The driver is at the end of the chart while the link walks it.
-    // Each fill is published before the link advances to the next bar.
+    // Without a lower path the driver's single bar keeps its own open.
+    Bar chart{};
+    chart.timestamp = context.sub_bar_open_ms;
+    const Bar* first = link_.first_source_bar(context, &chart);
     auto at_fill = context;
-    if (const int index = link_.source_index(); index != context.sub_index) {
-        at_fill.sub_index = index;
-        at_fill.sub_bar_open_ms = event.cursor.point.source_price_time_ms;
-        at_fill.is_terminal_sub_bar = at_fill.sub_index + 1 == context.sub_count;
-    }
+    at_fill.sub_index = link_.source_index();
+    at_fill.sub_bar_open_ms = first[at_fill.sub_index].timestamp;
+    at_fill.is_terminal_sub_bar = at_fill.sub_index + 1 == context.sub_count;
     on_native_applied_event(event, at_fill);
     native_acknowledge_events(event.ordinal);
 }

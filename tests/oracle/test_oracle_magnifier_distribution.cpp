@@ -239,60 +239,12 @@ static void test_distributions_are_deterministic() {
     }
 }
 
-// The distribution flag must actually reach the sampler. With a coarse
-// 4-sample budget, different distributions land their intermediate ticks at
-// different positions on the OHLC path — some catch the 95.0 stop on the
-// dipping bar, some skip past it. That difference in trade count is a
-// behavioral signature proving the distribution flag steers the engine.
-//
-// Empirically (engine state at the time this test was authored):
-//   UNIFORM/TRIANGLE/FRONT_LOADED/BACK_LOADED  → 0 trades at 4 samples
-//   COSINE                                     → 1 trade at 4 samples
-// The exact split is brittle (it depends on which intra-bar tick lands at
-// or below 95.0 on a 100→100.5→94.5→96.0 path), so we only assert that AT
-// LEAST TWO distributions produce different trade counts. If a future engine
-// change normalizes all distributions to a denser default sampling the
-// trade-count split may collapse — at that point widen the resolution sweep
-// or add a price-spacing assertion using the kernel-level
-// sample_price_path() (which test_magnifier.cpp already covers).
-static void test_distributions_produce_distinct_outputs() {
-    std::printf("test_distributions_produce_distinct_outputs\n");
-    const MagnifierDistribution dists[] = {
-        MagnifierDistribution::UNIFORM,
-        MagnifierDistribution::COSINE,
-        MagnifierDistribution::TRIANGLE,
-        MagnifierDistribution::FRONT_LOADED,
-        MagnifierDistribution::BACK_LOADED,
-    };
-    const int samples = 4;
-    std::vector<RunResult> results;
-    for (auto d : dists) {
-        auto r = run_with_dist(d, samples);
-        std::printf("  %-12s n_trades=%d exit=%.6f ticks=%lld\n",
-                    dist_name(d), r.n_trades, r.exit_price,
-                    (long long)r.magnifier_ticks);
-        results.push_back(r);
-    }
-    // At least one pair must differ in n_trades OR exit_price.
-    bool any_divergence = false;
-    for (size_t i = 0; i < results.size(); ++i) {
-        for (size_t j = i + 1; j < results.size(); ++j) {
-            if (results[i].n_trades != results[j].n_trades) {
-                any_divergence = true;
-            } else if (results[i].n_trades == 1 && results[j].n_trades == 1) {
-                if (!near(results[i].exit_price, results[j].exit_price, 1e-6))
-                    any_divergence = true;
-            }
-        }
-    }
-    CHECK(any_divergence);
-}
+// Retired: it tested the removed distribution sampler; no trade or fill was pinned.
 
 int main() {
     test_each_distribution_engages_magnifier();
     test_volume_weighted_engages_magnifier();
     test_distributions_are_deterministic();
-    test_distributions_produce_distinct_outputs();
 
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

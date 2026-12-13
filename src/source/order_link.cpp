@@ -169,14 +169,18 @@ void OrderLink::jump_to_close(double price, const Calculate& calculate) {
     finish_bar();
 }
 
-void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
+const Bar* OrderLink::first_source_bar(const NativeDecisionContext& context, const Bar* fallback) const {
     // At the chart callback the driver names the last smaller bar.
     // Its span includes the boundary prints omitted from chart pieces.
+    const Bar* last = host_.scheduler_.lower_path_bar_at(host_, context);
+    return last ? last - context.sub_index : fallback;
+}
+
+void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
     const auto& driver = detail::run_consumer(host_);
     const auto* point = driver.current_point();
-    const Bar* last = point ? host_.scheduler_.lower_path_bar_at(host_, point->decision) : nullptr;
-    const Bar* first = last ? last - point->decision.sub_index : nullptr;
-    const auto count = first ? static_cast<std::size_t>(last - first + 1) : bar.pieces.size();
+    const Bar* first = point ? first_source_bar(point->decision, nullptr) : nullptr;
+    const auto count = first ? static_cast<std::size_t>(point->decision.sub_index) + 1 : bar.pieces.size();
     const auto prices_at = [&](std::size_t i) {
         if (first) return first[i];
         const auto& p = bar.pieces[i];

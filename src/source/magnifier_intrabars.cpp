@@ -132,6 +132,8 @@ std::string tradingview_intrabar_timeframe(std::string_view chart_tf) {
 std::vector<HistoryTickCoverage> history_tick_window(
         const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
         const std::string& session, const std::string& timezone, bool magnified) {
+    // Every bar visits its open, both extremes and its close, even at one price.
+    constexpr int points_per_bar = 4;
     HistoryTickCoverage prototype;
     prototype.session = session;
     prototype.timezone = timezone;
@@ -206,7 +208,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
                 const auto end = first == input + n ? open + 1 : first->timestamp;
                 row.chart_end_ms = row.available_to_ms = end;
                 row.required_slots = row.actual_slots = 0;
-                row.required_points = row.actual_points = 4;
+                row.required_points = row.actual_points = points_per_bar;
                 row.path_kind = "chart OHLC only";
                 continue;
             }
@@ -261,7 +263,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
         first = next;
         if (!magnified) {
             row.required_slots = row.actual_slots = 0;
-            row.required_points = row.actual_points = 4;
+            row.required_points = row.actual_points = points_per_bar;
             row.path_kind = "chart OHLC only";
             if (source_ms < chart_ms && chart_ms % source_ms == 0) {
                 const Bar* p = chart_first;
@@ -290,7 +292,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
             && (straddler == input + n || straddler->timestamp != first_slot_open
                 || separate_print(chart_first->open, straddler->open));
         row.required_slots = 0;
-        row.required_points = int(leading_print);
+        row.required_points = points_per_bar * leading_print;
         row.actual_slots = row.actual_points = 0;
         const Bar* last_owned_input = nullptr;
         while (slot && slot->eligible_open_ms < end) {
@@ -305,7 +307,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
                 const bool has_close = usable_feed && row.available_to_ms == end;
                 const bool closing_print = !has_close || !last_owned_input
                     || separate_print((next - 1)->close, last_owned_input->close);
-                row.required_points += int(closing_print);
+                row.required_points += points_per_bar * closing_print;
                 if (usable_feed) {
                     const Bar* p = at(from);
                     for (auto t = from; t < end;) {
@@ -314,17 +316,16 @@ std::vector<HistoryTickCoverage> history_tick_window(
                         else missing(row, t, t + step);
                         t += step;
                     }
-                    if (has_close) row.actual_points += int(closing_print);
+                    if (has_close) row.actual_points += points_per_bar * closing_print;
                 }
                 break;
             }
             ++row.required_slots;
-            int points = 4;
+            row.required_points += points_per_bar;
             if (usable_feed) {
                 const auto to = input_cut(*calendar, *source, hi, memo);
                 const Bar* p = at(from);
-                bool complete = from < to, single = true;
-                const double open = p != input + n ? p->open : 0;
+                bool complete = from < to;
                 for (auto t = from; t < to;) {
                     const auto step = std::min(source_ms, to - t);
                     while (p != input + n && p->timestamp < t) { complete = false; ++p; }
@@ -332,8 +333,6 @@ std::vector<HistoryTickCoverage> history_tick_window(
                         missing(row, t, t + step);
                         complete = false;
                     } else {
-                        single = single && p->volume == 0 && p->high == open && p->low == open
-                            && p->open == open && p->close == open;
                         ++p;
                     }
                     t += step;
@@ -341,24 +340,22 @@ std::vector<HistoryTickCoverage> history_tick_window(
                 if (p != at(to)) complete = false;  // extra, off-grid input
                 last_owned_input = complete ? p - 1 : nullptr;
                 if (complete) {
-                    points = single ? 1 : 4;
                     ++row.actual_slots;
-                    row.actual_points += points;
+                    row.actual_points += points_per_bar;
                 }
             }
-            row.required_points += points;
             if (hi >= end) break;
             slot = cal::interval_containing(*calendar, *lower, slot->next_input_open_ms, memo);
         }
         if (!usable_feed) {
             row.path_kind = source_ms == chart_ms ? "chart OHLC only" : "unavailable";
-            row.actual_points = source_ms == chart_ms ? 4 : -1;
+            row.actual_points = source_ms == chart_ms ? points_per_bar : -1;
             row.reason = "missing lower-timeframe feed";
             missing(row, begin, end);
             continue;
         }
         if (straddles_open && row.available_from_ms == begin) {
-            row.actual_points += int(leading_print);
+            row.actual_points += points_per_bar * leading_print;
             if (straddler != input + n) row.available_from_ms = straddler->timestamp;
         }
         if (row.actual_points != row.required_points
