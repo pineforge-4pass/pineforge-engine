@@ -91,14 +91,14 @@ bool check(const char* name, bool flat, bool lower, bool use_order) {
     const Phase second = flat ? Phase::High : Phase::Low;
     const double first_price = flat ? fill_bar.low : fill_bar.high;
     const double second_price = flat ? fill_bar.high : fill_bar.low;
-    // A lower path calculates at the fill itself. A chart path calculates at
-    // the end of the leg, so the order fills at the start of the next one, at
-    // the same price. Derived from that rule, not measured.
+    // expectation corrected: lower endpoint t=1 -> next leg t=0, because
+    // a reply trades at the start of the move from the calculation point.
+    // After a smaller close the next step is an opening jump instead.
     const Fill expected[] = {
         {'E', 1, 0, Phase::Open, 0.0, fill_bar.open},
-        {'C', 1, 0, lower ? Phase::Open : first, 0.0, fill_bar.open},
-        {'E', 1, 0, lower ? first : second, lower ? 1.0 : 0.0, first_price},
-        {'C', 1, 0, lower ? second : Phase::Close, lower ? 1.0 : 0.0, second_price},
+        {'C', 1, 0, first, 0.0, fill_bar.open},
+        {'E', 1, 0, second, 0.0, first_price},
+        {'C', 1, 0, Phase::Close, 0.0, second_price},
         {'E', lower ? 1 : 2, lower ? 1 : 0, Phase::Open, 0.0, 81.0},
     };
     bool ok = true;
