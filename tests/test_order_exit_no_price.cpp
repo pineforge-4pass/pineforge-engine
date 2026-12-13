@@ -36,7 +36,7 @@ struct Strategy final : source::PineStrategyHost {
         const source::OrderLink::ChartBar bar{
             open, high, low, open, 86'400'000LL + index * 60'000LL, index, 0};
         current_bar_.timestamp = bar.time_ms;
-        link_.bar(bar, [&](bool) { script(); });
+        link_.bar(bar, [&](const source::OrderLink::Piece&, bool) { script(); });
     }
 
     template<class Script>
