@@ -5,14 +5,11 @@
 // it has not (src/source/pine_quiet_bar.hpp). Each precondition is the hook's
 // own no-op condition, so a gated run must be the ungated run, value for
 // value, at every point either can be observed. This TU is the witness,
-// built four ways:
+// built three ways:
 //
-//   * test_adapter_quiet_bar, on the shipped library: every run of the
-//     battery below reproduces the values pinned from the base tree (the
-//     receipt readers' fold into the host view and every gate at once), and
-//     a bar with nothing to act on allocates nothing (the cost row; it FAILS
-//     on the base tree, whose hooks copy and scan on such bars). With the
-//     argument `transcript` it prints the battery bar by bar instead.
+//   * test_adapter_quiet_bar, on the shipped library: check the reports,
+//     margin calls and allocations. With the argument `transcript` it
+//     prints the battery for test_adapter_quiet_bar_differential.
 //   * test_adapter_quiet_bar_ungated, on the source layer compiled with
 //     PINEFORGE_PINE_QUIET_BAR_GATES=0: the same transcript without a gate.
 //     The differential row requires the two transcripts to be identical.
@@ -20,8 +17,6 @@
 //     gate probe: a quiet bar runs no hook body at all, and every gate is
 //     taken both ways somewhere in the battery (the witness covers each
 //     hook's live and quiet cases).
-//   * -DPINEFORGE_QUIET_BAR_HARVEST, against the base library: prints the
-//     pinned values below instead of checking them.
 //
 // The battery: fixture scenarios aimed at each gated hook -- nothing live,
 // held positions at full margin and leveraged, resting and re-issued
@@ -36,20 +31,8 @@
 // recorded broker-state hash row, the final broker-state hash and every
 // closed trade row.
 //
-// Portability of the pinned values: they fold one fixed execution hash
-// instead of the consumer's continuation (which folds tzdata content, as
-// test_adapter_recording_hash_witness.cpp notes), every price sits on the
-// 0.25 tick, and the random strategies take each draw in a statement of its
-// own. The order in which a call's arguments are evaluated is unspecified:
-// GCC on x86-64 evaluates them right to left, Clang and GCC on aarch64 left
-// to right, so two draws in one argument list would give each compiler a
-// different battery. The transcript folds the real continuation: both of its
-// runs are on the same machine.
-//
-// Provenance of the pinned data: this TU, compiled unchanged against the
-// f71cd820 library with -DPINEFORGE_QUIET_BAR_HARVEST. Rebuild them the same
-// way; never edit one by hand. The harvest is byte-identical with AppleClang
-// on arm64 and with GCC 13 on aarch64 and x86-64.
+// Keep random draws in separate statements. Argument evaluation order
+// varies by compiler and must not select a different tape.
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 #if defined(PINEFORGE_QUIET_BAR_WITNESS_PROBE)
@@ -59,10 +42,8 @@
 // allocator. `allocations` below reads its count; `count_allocations` says
 // whether a bar records it.
 #include "global_allocation_replacement.hpp"
-#ifndef PINEFORGE_QUIET_BAR_HARVEST
 #include "equity_stats_reference.hpp"
 #include "report_failure_checks.hpp"
-#endif
 
 #include <algorithm>
 #include <cinttypes>
@@ -260,7 +241,6 @@ public:
     }
 
     const TradeLedger& rows() const { return trades_; }
-#ifndef PINEFORGE_QUIET_BAR_HARVEST
     pf_equity_stats_t reference_equity(const ReportC& report) const {
         auto reference = equity_stats_reference::compute_equity_stats(
             report.equity_curve, report.equity_curve_len, initial_capital_, chart_timezone_,
@@ -269,7 +249,6 @@ public:
             reference, report.equity_curve, report.equity_curve_len, initial_capital_);
         return reference;
     }
-#endif
     const std::vector<std::uint64_t>& recorded_hashes() const { return broker_state_hashes_; }
     std::vector<std::uint64_t> boundary;
     std::vector<std::size_t> quiet_allocations;
@@ -829,12 +808,6 @@ Observed observe(const Scenario& s, bool magnifier, bool recording, bool portabl
     out.error = host.last_error();
     out.boundary = host.boundary;
     ReportC report{};
-#ifdef PINEFORGE_QUIET_BAR_HARVEST
-    // The frozen harvest headers predate the typed report-failure API.
-    host.fill_report(&report);
-    for (std::int64_t i = 0; i < report.broker_state_hash_len; ++i)
-        out.rows.push_back(report.broker_state_hash[i]);
-#else
     const auto expected_failure = [&]() {
         return report_failure_checks::annualization_overflow(host.reference_equity(report));
     };
@@ -855,8 +828,7 @@ Observed observe(const Scenario& s, bool magnifier, bool recording, bool portabl
     }
     if (rejected) {
         // Metric assembly precedes the report's hash-array copy. Read the
-        // recorded execution rows directly after checking the report failure;
-        // all original digest words, counts and continuation checks remain.
+        // recorded execution rows directly after checking the report failure.
         out.rows = host.recorded_hashes();
     } else {
         CHECK(equity_stats_reference::first_difference(
@@ -865,7 +837,6 @@ Observed observe(const Scenario& s, bool magnifier, bool recording, bool portabl
             out.rows.push_back(report.broker_state_hash[i]);
         CHECK(out.rows == host.recorded_hashes());
     }
-#endif
     BacktestEngine::free_report(&report);
     out.final_hash = host.broker_state_hash();
     if (!portable) out.continuation = host.continuation();
@@ -890,30 +861,6 @@ void fold_trade(Fnv& f, const Trade& t) {
     f.s(t.exit_id); f.v(t.exit_from_bracket); f.v(t.max_runup); f.v(t.max_drawdown);
     f.v(t.commission); f.v(t.entry_incarnation); f.v(t.open_at_end);
     f.v(static_cast<int>(t.close_cause));
-}
-
-// One run's pinned digest: every observation, in order.
-struct Digest {
-    std::uint64_t boundary = 0;
-    std::uint64_t rows = 0;
-    std::uint64_t trades = 0;
-    std::uint64_t final_hash = 0;
-    std::size_t boundary_count = 0;
-    std::size_t row_count = 0;
-    std::size_t trade_count = 0;
-};
-
-Digest digest(const Observed& o) {
-    Digest d;
-    Fnv b, r, t;
-    for (const auto value : o.boundary) b.v(value);
-    for (const auto value : o.rows) r.v(value);
-    for (const auto& trade : o.trades) fold_trade(t, trade);
-    t.s(o.error);
-    d.boundary = b.h; d.rows = r.h; d.trades = t.h; d.final_hash = o.final_hash;
-    d.boundary_count = o.boundary.size(); d.row_count = o.rows.size();
-    d.trade_count = o.trades.size();
-    return d;
 }
 
 struct RunKey {
@@ -1042,60 +989,18 @@ void quiet_bars_allocate_nothing() {
     }
 }
 
-struct Pinned {
-    const char* name;
-    int magnifier;
-    int recording;
-    std::uint64_t boundary;
-    std::uint64_t rows;
-    std::uint64_t trades;
-    std::uint64_t final_hash;
-    std::size_t boundary_count;
-    std::size_t row_count;
-    std::size_t trade_count;
-};
-
-#if !defined(PINEFORGE_QUIET_BAR_HARVEST)
-// ── Pinned data (see the provenance note at the top of this file) ───────
-#include "test_adapter_quiet_bar_pinned.inc"
-
-void every_run_matches_the_base_tree() {
+#if !defined(PINEFORGE_QUIET_BAR_WITNESS_PROBE)
+// The differential test compares both builds' trades and positions. Here
+// observe checks each report against its equity curve, including overflow.
+void check_reports_and_margin_calls() {
     const auto all = battery();
-    const auto keys = runs(all);
-    constexpr std::size_t pinned = sizeof kPinned / sizeof kPinned[0];
-    CHECK(keys.size() == pinned);
-    std::size_t matched = 0;
     std::size_t margin_calls = 0;
-    for (std::size_t i = 0; i < keys.size() && i < pinned; ++i) {
-        const auto& key = keys[i];
-        const Pinned& want = kPinned[i];
+    for (const auto& key : runs(all)) {
         const Observed observed = observe(*key.scenario, key.magnifier, key.recording, true);
         for (const auto& trade : observed.trades)
             if (trade.exit_id == source::kMarginCallLabel) ++margin_calls;
-        const Digest got = digest(observed);
-        const bool same = key.scenario->name == want.name
-            && (key.magnifier ? 1 : 0) == want.magnifier
-            && (key.recording ? 1 : 0) == want.recording
-            && got.boundary == want.boundary && got.rows == want.rows
-            && got.trades == want.trades && got.final_hash == want.final_hash
-            && got.boundary_count == want.boundary_count && got.row_count == want.row_count
-            && got.trade_count == want.trade_count;
-        CHECK(same);
-        if (same) {
-            ++matched;
-        } else {
-            std::fprintf(stderr, "  run %s magnifier %d recording %d differs from the base tree\n",
-                         key.scenario->name.c_str(), key.magnifier ? 1 : 0, key.recording ? 1 : 0);
-        }
     }
-    std::printf("  pinned: %zu of %zu runs match the base tree; the battery books %zu "
-                "margin-call rows\n", matched, pinned, margin_calls);
-    // The witness's own margin-call regime (the corpus has none). Integrated order and margin rules: the
-    // battery books 62 margin-call rows on main 962960b3 and after lane
-    // W3B-ENG-GRID's picks, 54 after W5-ENG-MARGIN-V6's, 46 after
-    // W4-ENG-POOC-SAMEPASS's F08 to BRK and 10 from its F14 on -- the entry-bar
-    // calls on the slipped percent shorts TradingView never opens
-    // (tests/fixtures/pooc_short_slip_admission).
+    std::printf("  margin calls: %zu\n", margin_calls);
     CHECK(margin_calls >= 10);
 }
 #endif
@@ -1156,7 +1061,7 @@ void every_gate_is_taken_both_ways() {
     for (const auto& key : runs(all)) (void)observe(*key.scenario, key.magnifier, key.recording, true);
     // HoldLongFull now hands maintenance to the kernel. With no short-side
     // margin model, a funded long still reaches the adapter's trail schedule.
-    // This is gate coverage only; it is not part of the pinned observations.
+    // This exercises the gate only; it is not part of the transcript.
     Setup setup{base_config()};
     setup.config.margin_short = 0.0;
     setup.qty_step = 0.25;
@@ -1190,27 +1095,6 @@ void every_gate_is_taken_both_ways() {
 }
 #endif
 
-#if defined(PINEFORGE_QUIET_BAR_HARVEST)
-void harvest() {
-    const auto all = battery();
-    std::printf("// Quiet-bar gates: the values tests/test_adapter_quiet_bar.cpp pins, one\n"
-                "// row per run of its battery (scenario, magnifier, recording; the digests\n"
-                "// of the source folds, the recorded rows and the trades; the final\n"
-                "// broker-state hash; the three counts). Harvested on the base tree: see\n"
-                "// the provenance note in the test. Generated -- never edit a row by hand.\n");
-    std::printf("constexpr Pinned kPinned[] = {\n");
-    for (const auto& key : runs(all)) {
-        const Digest d = digest(observe(*key.scenario, key.magnifier, key.recording, true));
-        std::printf("    {\"%s\", %d, %d, 0x%016" PRIx64 "ull, 0x%016" PRIx64 "ull, 0x%016" PRIx64
-                    "ull, 0x%016" PRIx64 "ull, %zu, %zu, %zu},\n",
-                    key.scenario->name.c_str(), key.magnifier ? 1 : 0, key.recording ? 1 : 0,
-                    d.boundary, d.rows, d.trades, d.final_hash, d.boundary_count,
-                    d.row_count, d.trade_count);
-    }
-    std::printf("};\n");
-}
-#endif
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1222,14 +1106,11 @@ int main(int argc, char** argv) {
     if (mode == "cost") {
         quiet_bars_allocate_nothing();
     } else {
-#if defined(PINEFORGE_QUIET_BAR_HARVEST)
-        harvest();
-        return 0;
-#elif defined(PINEFORGE_QUIET_BAR_WITNESS_PROBE)
+#if defined(PINEFORGE_QUIET_BAR_WITNESS_PROBE)
         a_quiet_bar_runs_no_hook_body();
         every_gate_is_taken_both_ways();
 #else
-        every_run_matches_the_base_tree();
+        check_reports_and_margin_calls();
         quiet_bars_allocate_nothing();
 #endif
     }

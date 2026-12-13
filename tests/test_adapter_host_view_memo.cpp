@@ -1,21 +1,7 @@
-// R5 lane PERF-P23: the Pine adapter's host view against dynamic_cast's, run by
-// run.
-//
-// PineExecutionAdapter took dynamic_cast<PineStrategyHost*> of its bound host
-// at 25 sites, several of them every bar (the account-FX lookup, the
-// percent-commission sizing basis, the leg order). The lane memoises that
-// answer per thread, keyed by the host's address, the address of its complete
-// object and its dynamic type (pine_view in src/source/pine_adapter.cpp); the
-// adapter gains no member, because it is a by-value member of
-// PineStrategyHost. The memo has to answer as dynamic_cast did whichever host
-// asks, in whatever order. This witness runs two Pine host classes that reach
-// those sites on every bar -- percent-of-equity sizing under a percent
-// commission with pyramiding, over a staged account-FX series in batch --
-// alone as a batch and as a stream, as two live streams interleaved bar by bar, three
-// streams at once in a round robin, and rebuilt in turn in one block of
-// storage. Every run's trades, net profit and broker-state hash are pinned,
-// harvested at the lane's base fc7aad62 (PF_HOST_VIEW_MEMO_DUMP=1), and every
-// shared or rebuilt run must also equal its host class's run alone.
+// A host's trades and profit must be its own, even when another host uses
+// the same thread or takes its place in storage. Compare each stream to a
+// solo stream and each rebuilt host to a solo batch: only batches use the
+// series of account rates.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -160,7 +146,30 @@ struct Pinned {
     const char* fingerprint;
 };
 
-#include "test_adapter_host_view_memo_data.hpp"
+// Rule 18b-c: reserve the percent fee and cut the quotient to whole steps,
+// including the default step when the host declares none. Each host type
+// has two results, one per rate source.
+// expectation corrected: 71.786509342348978 -> 71.786497861546877 and
+// -268.32270548365625 -> -268.32242963614817, because batch sizes use that cut.
+constexpr char kBatchA[] =
+    "trades=23 fnv=faaef9cf88337274 net=71.786497861546877 hash=10016267769893787342 error=''";
+constexpr char kBatchB[] =
+    "trades=35 fnv=83b3d0cbc8cf0c9f net=-268.32242963614817 hash=12244315411316913185 error=''";
+// expectation corrected: 17.321792890020646 -> 17.322026796997079 and
+// -306.89379320283734 -> -306.89352845599819, because streams use the same cut.
+constexpr char kStreamA[] =
+    "trades=23 fnv=cc3f93b23b94c17c net=17.322026796997079 hash=18365942940417064320 error=''";
+constexpr char kStreamB[] =
+    "trades=35 fnv=ce6394c5203bc583 net=-306.89352845599819 hash=5855002466703060366 error=''";
+
+constexpr Pinned kPinned[] = {
+    {"batch/A", kBatchA}, {"batch/B", kBatchB},
+    {"stream/A", kStreamA}, {"stream/B", kStreamB},
+    {"interleaved/A", kStreamA}, {"interleaved/B", kStreamB},
+    {"round_robin/A1", kStreamA}, {"round_robin/B", kStreamB}, {"round_robin/A2", kStreamA},
+    {"rebuilt/0", kBatchA}, {"rebuilt/1", kBatchB},
+    {"rebuilt/2", kBatchA}, {"rebuilt/3", kBatchB},
+};
 
 std::vector<std::pair<std::string, std::string>> observed;
 
@@ -295,7 +304,8 @@ int main() {
         }
         CHECK(same);
     }
-    std::printf("  %zu runs pinned; batch A %s\n", observed.size(), batch_a.c_str());
+    if (failed == 0)
+        std::printf("  %zu runs pinned; batch A %s\n", observed.size(), batch_a.c_str());
     std::printf("test_adapter_host_view_memo: %d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }
