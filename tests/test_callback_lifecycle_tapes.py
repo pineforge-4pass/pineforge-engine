@@ -61,9 +61,8 @@ from pathlib import Path
 RULES = (  # PineCallbackLifecycleRule values
     ("trail_points_mintick_tolerance", 0),
     ("declined_reversal_reissue_revives", 1),
-    ("callback_limit_tick_reach", 2),
-    ("resting_limit_tick_reach", 3),
-    ("carried_trail_tick_reach", 4),
+    ("resting_limit_tick_reach", 2),
+    ("carried_trail_tick_reach", 3),
 )
 
 # Tapes replayed as a bar-by-bar stream too, each with the rule that decides

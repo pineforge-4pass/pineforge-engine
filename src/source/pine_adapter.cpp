@@ -931,7 +931,7 @@ bool any_live_row(const std::vector<native_order::RequestHandle>& live,
 namespace detail {
 namespace {
 // The callback-lifecycle switches: process-wide like carry_bindings, and for the same reason.
-std::atomic<bool> callback_lifecycle_rules[kPineCallbackLifecycleRuleCount] = {true, true, true, true, true};
+std::atomic<bool> callback_lifecycle_rules[kPineCallbackLifecycleRuleCount] = {true, true, true, true};
 } // namespace
 void set_pine_callback_lifecycle_rule(PineCallbackLifecycleRule rule, bool on) noexcept {
     const int index = static_cast<int>(rule);
