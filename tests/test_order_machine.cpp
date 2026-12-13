@@ -1983,7 +1983,11 @@ void market_place(Side side) {
     m.start();
     m.entry(member("A", separate, 1), side, 2, 1);
     expect(std::abs(m.projected()) == 2, "later call did not play its full size");
-    expect_fills(m.jump(12), {{"A", side, 2, 12}, {"B", side, 1, 12}});
+    // Recorded on TradingView (rules 4.4, rule 5b renamed_stays): a market
+    // call under a new group name plays at the back, behind the order placed
+    // after its first call (fixtures/order_machine_v44/groups-mixed.tsv:455,
+    // mix-mu n=1). Expectation corrected: A first broke that recording.
+    expect_fills(m.jump(12), {{"B", side, 1, 12}, {"A", side, 2, 12}});
 }
 
 void capped_member(Side side) {
