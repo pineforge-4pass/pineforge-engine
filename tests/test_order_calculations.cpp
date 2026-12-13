@@ -147,6 +147,7 @@ struct Trades {
 
 struct Result {
     std::string fills, calculations, positions;
+    std::vector<Account::Closed> closed = {};
 };
 
 class Player : public Host {
@@ -162,6 +163,7 @@ class Player : public Host {
     std::vector<Sent> sent_;
     std::size_t bar_ = 0, calculation_ = 0;
     Trades trades_;
+    std::vector<Account::Closed> closed_;
     Words fills_, calculations_, positions_;
 
     Action read_call(const std::string& token, std::size_t cap) {
@@ -238,7 +240,10 @@ class Player : public Host {
 
     void filled(const Fill& fill) override {
         if (fill.refused) return;
-        if (!setup_.account) trades_.record(fill);
+        if (setup_.account) {
+            const auto trades = setup_.account->closed();
+            closed_.insert(closed_.end(), trades.begin(), trades.end());
+        } else trades_.record(fill);
         const auto* call = fill.margin ? nullptr : &sent_.at(fill.call.ref);
         const auto sign = fill.side == Side::Buy ? "+" : "-";
         const auto ticks = fixed(std::round(fill.price / setup_.market.tick), "tick");
@@ -330,12 +335,13 @@ public:
         }
         calculation_ = 0;
         if (bars.size() > bar_) run.open(number<Steps>(bars.back()) * tick);
-        return {join(fills_), join(calculations_), join(positions_, ",")};
+        return {join(fills_), join(calculations_), join(positions_, ","), std::move(closed_)};
     }
 };
 
-void read_position(const std::string& value) {
-    number<double>(!value.empty() && value.front() == '-' ? value.substr(1) : value);
+double signed_number(const std::string& value) {
+    return !value.empty() && value.front() == '-' ? -number<double>(value.substr(1))
+                                                   : number<double>(value);
 }
 
 Result expected(const Program& p, bool has_open) {
@@ -365,15 +371,48 @@ Result expected(const Program& p, bool has_open) {
             invalid("bar.calculation:position/open/closed", calculation);
         number<int>(at[0]);
         number<int>(at[1]);
-        read_position(counts[0]);
+        signed_number(counts[0]);
         number<std::size_t>(counts[1]);
         number<std::size_t>(counts[2]);
     }
     const auto positions = split(p.positions, ',');
     if (positions.size() != p.closes())
         invalid(p.with_money() ? "ten positions" : "nine positions", p.positions);
-    for (const auto& value : positions) read_position(value);
+    for (const auto& value : positions) signed_number(value);
     return {join(fills), p.calculations, p.positions};
+}
+
+std::string trade_difference(const std::string& column, const Setup& setup,
+                             const std::vector<Account::Closed>& closed) {
+    const auto want = words(column);
+    const auto ticks = [&](double price) { return std::round(price / setup.market.tick); };
+    const auto equal = [](double expected, double actual) {
+        return std::abs(expected - actual) <= std::max(0.6e-6, 1.2e-7 * std::abs(expected));
+    };
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        const auto parts = split(want[i], ':');
+        const auto trade = split(parts.front(), '@');
+        const auto prices = split(trade.back(), '>');
+        const auto figures = split(parts.back(), '/');
+        if (parts.size() != 2 || trade.size() != 2 || prices.size() != 2 || figures.size() != 2)
+            invalid("units@entry>exit:run-up/drawdown", want[i]);
+        const auto units = number<double>(trade[0]);
+        const auto entry = number<Steps>(prices[0]), exit = number<Steps>(prices[1]);
+        const bool known = parts[1] != "?/?";
+        const double best = known ? number<double>(figures[0]) : 0;
+        const double worst = known ? signed_number(figures[1]) : 0;
+        if (i >= closed.size()) continue;
+        const auto& got = closed[i];
+        const auto size = setup.units(std::abs(got.steps));
+        if (units == number<double>(size) && entry == ticks(got.entry) && exit == ticks(got.exit)
+            && (!known || (equal(best, got.run_up) && equal(worst, got.drawdown)))) continue;
+        return "\n  trade " + std::to_string(i + 1) + ": expected " + want[i] + ", got "
+            + size + "@" + fixed(ticks(got.entry), "entry") + ">" + fixed(ticks(got.exit), "exit")
+            + ":" + fixed(got.run_up, "run-up") + "/" + fixed(got.drawdown, "drawdown");
+    }
+    if (want.size() == closed.size()) return {};
+    return "\n  expected " + std::to_string(want.size()) + " trades, got "
+        + std::to_string(closed.size());
 }
 
 std::string first_difference(const Result& want, const Result& got) {
@@ -390,6 +429,7 @@ std::string first_difference(const Result& want, const Result& got) {
 
 struct Counts {
     std::size_t programs = 0, equal = 0, fills = 0, calculations = 0, positions = 0;
+    std::size_t trades = 0;
     Words details;
     bool errors = false;
 
@@ -398,13 +438,14 @@ struct Counts {
         std::cout << "NOT COMPARED " << label << ": " << error.what() << '\n';
     }
 
-    void compare(const Program& p, const std::string& label) {
+    void compare(const Program& p, const std::string& label, const std::string& column = {}) {
         const auto bars = words(p.bars);
         if (bars.size() != p.closes() && bars.size() != p.closes() + 1)
             invalid(p.with_money() ? "ten bars and optional open" : "nine bars and optional open", p.bars);
         const auto want = expected(p, bars.size() > p.closes());
         auto setup = read_account(p.account);
         const auto got = Player(setup).play(p, bars);
+        const auto mismatch = column.empty() ? std::string{} : trade_difference(column, setup, got.closed);
         ++programs;
         Words differences;
         std::string first;
@@ -418,18 +459,28 @@ struct Counts {
         check("fills", want.fills, got.fills, fills);
         if (!p.with_money()) check("calculations", want.calculations, got.calculations, calculations);
         check("positions", want.positions, got.positions, positions);
+        if (!mismatch.empty()) {
+            ++trades;
+            differences.push_back("trades");
+        }
         if (differences.empty()) ++equal;
-        else if (p.with_money() || details.size() < 25) {
-            if (p.with_money()) first += "\n  account " + p.account + first_difference(want, got);
-            details.push_back("FAIL " + label + ": " + join(differences, ", ") + first);
+        else if (column.empty() ? p.with_money() || details.size() < 25 : details.size() < 5) {
+            if (p.with_money()) {
+                first += "\n  account " + p.account;
+                if (want.fills != got.fills || want.positions != got.positions)
+                    first += first_difference(want, got);
+            }
+            details.push_back("FAIL " + label + ": " + join(differences, ", ") + first + mismatch);
         }
     }
 
-    bool print(const std::string& path, bool with_money = false) const {
+    bool print(const std::string& path, bool with_money = false, bool with_trades = false) const {
         std::cout << path << ": programs " << programs << ", equal " << equal
                   << ", fills differ " << fills;
         if (!with_money) std::cout << ", calculations differ " << calculations;
-        std::cout << ", positions differ " << positions << '\n';
+        std::cout << ", positions differ " << positions;
+        if (with_trades) std::cout << ", trades differ " << trades;
+        std::cout << '\n';
         for (const auto& detail : details) std::cout << detail << '\n';
         return !errors && programs == equal;
     }
@@ -449,27 +500,28 @@ bool table(const std::string& path) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         return true;
     };
-    if (!read_line() || (line != header && line != money_header)) {
+    const bool with_trades = read_line() && line == money_header + "\ttrades";
+    if (!with_trades && line != header && line != money_header) {
         std::cout << "NOT COMPARED " << path << ":1: expected header '" << header
                   << "', got '" << line << "'\n";
         return false;
     }
-    const bool with_money = line == money_header;
+    const bool with_money = with_trades || line == money_header;
+    const auto fields = with_trades ? 19U : with_money ? 18U : 11U;
     Counts counts;
     std::size_t lines = 1;
     while (read_line()) {
         ++lines;
         try {
             const auto row = split(line, '\t');
-            if (row.size() != (with_money ? 18U : 11U)
-                || std::find(row.begin(), row.end(), "") != row.end())
-                invalid(with_money ? "18 nonempty fields" : "11 nonempty fields", line);
+            if (row.size() != fields || std::find(row.begin(), row.end(), "") != row.end())
+                invalid(std::to_string(fields) + " nonempty fields", line);
             if (row[1] != "fit" && row[1] != "blind") invalid("fit or blind", row[1]);
             number<std::size_t>(row[2]);
             const auto program = with_money
                 ? Program{row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10], row[11], row[15]}
                 : Program{row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10]};
-            counts.compare(program, row[0] + " n=" + row[2]);
+            counts.compare(program, row[0] + " n=" + row[2], with_trades ? row.back() : "");
         } catch (const std::exception& error) {
             counts.unreadable(path + ":" + std::to_string(lines), error);
         }
@@ -479,7 +531,7 @@ bool table(const std::string& path) {
                   << lines - 1 << " rows, read error=" << (input.bad() || !input.eof()) << '\n';
         return false;
     }
-    return counts.print(path, with_money);
+    return counts.print(path, with_money, with_trades);
 }
 } // namespace
 

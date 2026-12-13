@@ -2,6 +2,7 @@
 
 #include <pineforge/order_machine.hpp>
 
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -37,11 +38,23 @@ public:
     Due booked(const Booked& lot, Steps waiting) override;
     Due look(double price, Steps waiting) override;
 
+    struct Closed {
+        Ticket lot;
+        Steps steps; // signed as on the open lot
+        double entry, exit;
+        double entry_fee, exit_fee, profit;
+        double run_up, drawdown;
+    };
+
+    // The caller takes the closed trades after each fill. They aren't part of the state.
+    std::vector<Closed> closed() { return std::exchange(closed_, {}); }
+
     struct Lot {
         Ticket number = 0;
         Steps steps = 0; // signed
         double price = 0;
         double fee = 0;  // what is left of the fee paid at its opening
+        double best = 0, worst = 0; // per unit, after the opening fee
     };
 
     // Lots: the machine's own know neither their price nor their fee left.
@@ -49,15 +62,19 @@ public:
     struct State {
         std::vector<Lot> lots;
         double gain = 0, loss = 0;
+        double last = std::numeric_limits<double>::quiet_NaN();
     };
     const State& state() const { return state_; }
     void restore(State state) { state_ = std::move(state); }
 
 private:
+    void count(double price);
+
     Market market_;
     Terms terms_;
     double rate_ = 1;
     State state_;
+    std::vector<Closed> closed_;
 };
 
 } // namespace pineforge::order_machine

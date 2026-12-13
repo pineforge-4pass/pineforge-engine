@@ -499,6 +499,146 @@ void resume(Side side) {
     }
 }
 
+// Recorded on TradingView with other numbers: start at the stop, not at the open.
+void after_entry(Side side) {
+    Desk d({1000});
+    const auto s = sign(side);
+    const double entry = 100 + s * 4;
+    d.m.order({"in", "in"}, side, 2, {Price::Stop, entry});
+    d.run.open(100);
+    d.run.move(100 - s * 6);
+    d.run.move(100 + s * 9);
+    d.run.close(100 + s * 2);
+    fills(d.trades, {{"in", side, 2, entry}});
+    d.m.close({"out", "out"}, {}, QuantityIntent::all());
+    d.run.open(100 + s * 3);
+    const auto trades = d.account.closed();
+    CHECK(trades.size() == 1 && trades[0].entry == entry);
+    CHECK(trades[0].run_up == 2 * 5 && trades[0].drawdown == -2 * 2);
+}
+
+// Recorded on TradingView with other numbers: end at the slipped fill.
+void through_exit(Side side) {
+    Desk d({1000}, {1, 1, 2});
+    const auto s = sign(side);
+    d.hold(side, 1);
+    d.m.exit({"out", "out"}, {}, QuantityIntent::all(), {{Price::Stop, 100.0 - s * 3}});
+    d.run.open(100);
+    d.run.move(100 + s * 4);
+    d.run.move(100 - s * 9);
+    const auto trades = d.account.closed();
+    CHECK(trades.size() == 1 && trades[0].exit == 100 - s * 5);
+    CHECK(trades[0].run_up == 4 && trades[0].drawdown == -5);
+}
+
+// Recorded on TradingView with other numbers: only a look counts the entry again.
+void entry_fee(Side side) {
+    for (bool at_entry : {false, true}) {
+        Desk d({1000, 1, 1, 1, Terms::PerUnit, 2});
+        d.hold(side, 1);
+        if (at_entry) d.m.look(100);
+        d.m.look(100 + sign(side) * 5 + 0.25);
+        d.m.close({"out", "out"}, {}, QuantityIntent::all());
+        d.m.jump(100 + sign(side) * 4);
+        const auto trades = d.account.closed();
+        CHECK(trades.size() == 1 && trades[0].run_up == 5 - 2);
+        CHECK(trades[0].drawdown == (at_entry ? -2 : 0));
+    }
+}
+
+// Recorded on TradingView with other numbers: the other lot sees the call's slippage.
+void other_fill(Side side) {
+    Desk d({202, 1, 1, 1, Terms::PerOrder, 2}, {1, 1, 2});
+    d.m.order({"first", "first"}, side, 1, {Price::Limit, 100});
+    d.m.order({"next", "next"}, side, 1, {Price::Limit, 100});
+    d.run.open(100); // need 200 against 202 - 2 - 2
+    d.run.move(100 + sign(side) * 2);
+    const double slipped = 100 - sign(side) * 2;
+    fills(d.trades, {{"first", side, 1, 100}, {"next", side, 1, 100},
+                     {"", opposite(side), 1, slipped}});
+    CHECK(d.account.closed().at(0).exit == slipped);
+    d.m.start();
+    d.m.close({"out", "out"}, {}, QuantityIntent::all());
+    d.m.jump(100 + sign(side) * 2);
+    const auto trades = d.account.closed();
+    CHECK(trades.size() == 1 && trades[0].exit == 100);
+    CHECK(trades[0].run_up == 0 && trades[0].drawdown == -2 - 2);
+}
+
+// Recorded on TradingView with other numbers: two fills at one price, no look.
+void same_price(Side side) {
+    Desk d({1000, 1, 1, 1, Terms::PerOrder, 3});
+    d.hold(side, 1);
+    d.m.close({"out", "out"}, {}, QuantityIntent::all());
+    d.m.jump(100);
+    const auto trades = d.account.closed();
+    CHECK(trades.size() == 1 && trades[0].profit == -3 - 3);
+    CHECK(trades[0].run_up == 0 && trades[0].drawdown == 0);
+}
+
+// Derived, not measured: split one close across lots with different costs.
+void split_close(Side side) {
+    Desk d({2000, 4, 1, 1, Terms::PerOrder, 6}, {0.5, 1});
+    d.account.rate(0.5); // two steps per unit, two money units per point
+    const auto s = sign(side);
+    d.m.order({"first", "first"}, side, 1);
+    const auto first = d.m.jump(100).at(0).lot;
+    d.m.look(100 - s);
+    d.m.start();
+    const double entry = 100 + s * 8;
+    d.m.order({"next", "next"}, side, 4);
+    const auto next = d.m.jump(entry).at(0).lot;
+    d.m.look(100 + s * 11);
+    d.m.start();
+    const double exit = 100 + s * 5;
+    d.m.close({"part", "part"}, {}, QuantityIntent::units(3));
+    const auto& book = d.account.state();
+    const double before = book.gain - book.loss;
+    d.m.jump(exit);
+    const auto trades = d.account.closed();
+    CHECK(trades.size() == 2 && d.account.closed().empty());
+    const auto& a = trades[0];
+    CHECK(a.lot == first && a.steps == s * 2 && a.entry == 100 && a.exit == exit);
+    CHECK(a.entry_fee == 6 && a.exit_fee == 2 && a.profit == 10 - 6 - 2);
+    CHECK(a.run_up == 22 - 6 && a.drawdown == -2 - 6);
+    const auto& b = trades[1];
+    CHECK(b.lot == next && b.steps == s * 4 && b.entry == entry && b.exit == exit);
+    CHECK(b.entry_fee == 3 && b.exit_fee == 4 && b.profit == -12 - 3 - 4);
+    CHECK(b.run_up == 12 - 3 && b.drawdown == -12 - 3);
+    CHECK(a.profit + b.profit == book.gain - book.loss - before);
+
+    d.m.start();
+    d.m.close({"rest", "rest"}, {}, QuantityIntent::all());
+    d.m.jump(entry);
+    const auto rest = d.account.closed();
+    CHECK(rest.size() == 1 && rest[0].lot == next && rest[0].steps == s * 4);
+    CHECK(rest[0].entry_fee == 3 && rest[0].exit_fee == 6 && rest[0].profit == -3 - 6);
+    CHECK(rest[0].run_up == b.run_up && rest[0].drawdown == b.drawdown);
+}
+
+// Derived, not measured: restore both extremes and the last fill price.
+void resume_prices(Side side) {
+    const Terms terms{1000, 1, 1, 1, Terms::PerUnit, 2};
+    Desk live(terms), saved(terms);
+    live.hold(side, 1);
+    live.m.look(100 + sign(side) * 7);
+    live.m.look(100 - sign(side) * 3);
+    const double entry = 100 + sign(side) * 3;
+    live.m.order({"next", "next"}, side, 1);
+    live.m.jump(entry);
+    live.m.start();
+    live.m.close({"out", "out"}, {}, QuantityIntent::all());
+    saved.m.restore(live.m.state());
+    saved.account.restore(live.account.state());
+    for (auto* d : {&live, &saved}) {
+        d->m.jump(entry);
+        const auto trades = d->account.closed();
+        CHECK(trades.size() == 2);
+        CHECK(trades[0].run_up == 7 - 2 && trades[0].drawdown == -3 - 2);
+        CHECK(trades[1].run_up == 0 && trades[1].drawdown == 0);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -531,6 +671,13 @@ int main() {
             currency(side);
             zero_margin(side);
             resume(side);
+            after_entry(side);
+            through_exit(side);
+            entry_fee(side);
+            other_fill(side);
+            same_price(side);
+            split_close(side);
+            resume_prices(side);
         }
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
