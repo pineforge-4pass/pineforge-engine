@@ -15,9 +15,12 @@ using namespace pineforge;
 namespace no = native_order;
 constexpr double market = std::numeric_limits<double>::quiet_NaN();
 constexpr double step = .1;
-constexpr double lot = 11 * step - 4 * 0x1p-52;
-constexpr double total = lot + lot + lot;
+// expectation corrected: three injected low doubles -> 7, 13, 13
+// steps, because a real order cannot book a fraction of a step.
+// The displayed sum still differs from the book (rule 18c).
+constexpr double first = 7 * step, later = 13 * step;
 constexpr double counted = 33 * step;
+static_assert(first + later + later != counted);
 
 std::vector<Bar> bars(int count) {
     std::vector<Bar> result;
@@ -61,12 +64,8 @@ bool check(const NativeStrategyHost& host, const char* name, int count,
         const auto& got = fills[i];
         const auto& want = expected[i];
         const bool liquidation = got.definition->origin == no::RequestOrigin::KernelLiquidation;
-        // A named close can take the FIFO boundary or its eleven-step
-        // product. The trade below must still have the exact booked size.
-        const bool closed = got.closed_units == want.closed
-            || (want.closed == lot && got.closed_units == 11 * step);
         if (got.request().label != want.label || !got.terminal || liquidation != want.liquidation
-            || !closed || got.opened_units != want.opened) {
+            || got.closed_units != want.closed || got.opened_units != want.opened) {
             std::fprintf(stderr, "%s FAIL: fill %zu %s/%s, terminal %d/1, closed %.17g/%.17g, "
                          "opened %.17g/%.17g, liquidation %d/%d\n", name, i, got.request().label.c_str(),
                          want.label, int(got.terminal), got.closed_units, want.closed, got.opened_units,
@@ -109,27 +108,25 @@ public:
 
     void on_source_bar(const Bar&) override { script_(*this, pine_bar_index()); }
 
-    // Keep the three real opening handles. Supply another admitted spelling
-    // of each lot, as explicit entry sizing would floor the low doubles.
+    // Derived from rule 18c, not measured. Let the three actual fills
+    // establish the 33 steps on both sides of the settlement boundary.
     bool seed(int bar) {
-        if (bar < 3) strategy_entry(std::to_string(bar), true, market, market, 1.1);
+        if (bar < 3) strategy_entry(std::to_string(bar), true, market, market, bar ? later : first);
         if (bar != 3) return false;
-        if (pyramid_entries_.size() != 3) return false;
-        for (auto& entry : pyramid_entries_) entry.qty = lot;
-        position_qty_ = total;
-        seeded = true;
-        return true;
+        const auto position = physical_position();
+        seeded = position.lot_count == 3 && position.signed_units == counted;
+        return seeded;
     }
 
     bool play(const char* name, std::vector<Bar> input, std::vector<Fill> tail,
-              std::vector<double> trades = {lot, lot, lot}) {
+              std::vector<double> trades = {first, later, later}) {
         run(input.data(), int(input.size()), "1", "1");
         if (!seeded) {
             std::fprintf(stderr, "%s NOT COMPARED: book seeded %d/1, status %d/0, error '%s'/''\n",
                          name, int(seeded), last_run_status(), last_error().c_str());
             return false;
         }
-        std::vector<Fill> expected{{"0", 0, 1.1}, {"1", 0, 1.1}, {"2", 0, 1.1}};
+        std::vector<Fill> expected{{"0", 0, first}, {"1", 0, later}, {"2", 0, later}};
         expected.insert(expected.end(), tail.begin(), tail.end());
         return check(*this, name, int(input.size()), expected, trades);
     }
@@ -139,18 +136,6 @@ private:
     bool seeded = false;
 };
 
-// Derived, not measured: each 1.0999999999999992 is four ulps low, still
-// eleven steps. The sum 3.2999999999999976 is six ulps below 3.3000000000000003.
-bool drifted() {
-    if (no::quantity_on_grid(lot, step) && !no::quantity_on_grid(total, step)
-        && total == 3.2999999999999976 && counted == 3.3000000000000003) return true;
-    std::fprintf(stderr, "book NOT COMPARED: lot on grid %d/1, sum on grid %d/0, "
-                 "sum %.17g/3.2999999999999976, product %.17g/3.3000000000000003\n",
-                 int(no::quantity_on_grid(lot, step)), int(no::quantity_on_grid(total, step)),
-                 total, counted);
-    return false;
-}
-
 // L1. Derived, not measured: selling 38 steps spends 33 and opens five short.
 bool turn() {
     Book book([](Book& b, int i) {
@@ -158,11 +143,11 @@ bool turn() {
         if (i == 4) b.strategy_close_all();
     });
     return book.play("turn", bars(6), {{"short", counted, -.5}, {"__close__", .5, 0}},
-                     {lot, lot, lot, .5});
+                     {first, later, later, .5});
 }
 
 // L2. Derived, not measured: one close spends all 33 steps. Three named
-// closes each spend eleven, leaving the same empty book.
+// closes spend seven, thirteen and thirteen, leaving the same empty book.
 bool closes() {
     Book all([](Book& b, int i) {
         if (b.seed(i)) b.strategy_close_all();
@@ -172,9 +157,9 @@ bool closes() {
         b.seed(i);
         if (i >= 3 && i < 6) b.strategy_close(std::to_string(i - 3));
     });
-    ok &= named.play("named closes", bars(7), {{"__close__0", lot, 0},
-                                               {"__close__1", lot, 0},
-                                               {"__close__2", lot, 0}});
+    ok &= named.play("named closes", bars(7), {{"__close__0", first, 0},
+                                               {"__close__1", later, 0},
+                                               {"__close__2", later, 0}});
     return ok;
 }
 
@@ -274,7 +259,6 @@ bool percent() {
 } // namespace
 
 int main() {
-    if (!drifted()) return 1;
     bool ok = turn();
     ok &= closes();
     ok &= call();

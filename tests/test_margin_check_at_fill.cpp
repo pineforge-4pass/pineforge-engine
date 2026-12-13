@@ -77,11 +77,9 @@ public:
                                  const NativeDecisionContext&) override {
         if (fill.opened_units != 0)
             openings.push_back({fill.interval_index(), fill.opened_units, fill.resolved_price});
-    }
-
-    void on_native_margin_call(const native_order::MarginCallEvent& event) override {
-        calls.push_back({event.cursor.point.interval_index, event.cursor.point.path_phase,
-                         event.units, event.mark});
+        if (fill.definition->origin == native_order::RequestOrigin::KernelLiquidation)
+            calls.push_back({fill.interval_index(), fill.cursor.point.path_phase,
+                             fill.closed_units, fill.resolved_price});
     }
 
     std::vector<Entry> openings;
@@ -250,6 +248,9 @@ bool fractional_orders() {
 }
 
 bool split_lots() {
+    // expectation corrected: 1.001 -> 1001 * .001, because fills report
+    // whole steps times the grid (derived from rule 18c, not measured).
+    constexpr double opening = 1001 * .001;
     // Derived from the rule: each half of 1001 steps takes 500.
     // A close of the last step must leave exactly zero.
     Orders halves({1000, 100, 0, 0, .001}, 1, [](Orders& s, int i) {
@@ -262,7 +263,7 @@ bool split_lots() {
     });
     bool ok = halves.play("two halves and a step",
                           {flat(100), flat(100), {100, 103, 100, 103, 1, 0}, flat(103)},
-                          {1.001}, {.5, .5, .001}, 0);
+                          {opening}, {.5, .5, .001}, 0);
 
     // Derived from the rule: the fee leaves a shortage below one step.
     // A whole unit comes off, and the named close takes the last step.
@@ -274,7 +275,7 @@ bool split_lots() {
         });
         const double sign = buy ? 1 : -1;
         ok &= book.play(buy ? "long last step" : "short last step",
-                        std::vector<Bar>(4, flat(100)), {sign * 1.001, -sign * .5},
+                        std::vector<Bar>(4, flat(100)), {sign * opening, -sign * .5},
                         {1, .001}, -sign * .5);
     }
 
@@ -286,7 +287,7 @@ bool split_lots() {
         if (i == 2) s.strategy_exit("last", "lot", 101, market);
     });
     ok &= opposite.play("opposing flow and exit",
-                        {flat(100), flat(100), flat(100), flat(101)}, {1.001}, {1, .001}, 0);
+                        {flat(100), flat(100), flat(100), flat(101)}, {opening}, {1, .001}, 0);
     return ok;
 }
 
@@ -468,10 +469,11 @@ int main() {
     // Derived, not measured: the second extreme's call starts the stretch to the close.
     const std::vector<Bar> rise{flat(100), {100, 104, 100, 100, 1, 0}};
     ok &= check("high", {1000}, {{0, -20, 100}}, rise, {{1, Phase::Close, 8, 104}}, -12, 1);
-    // Derived from the rule: without a step the full restore survives.
-    constexpr double undivided = 4 * (120.0 / 52);
+    // expectation corrected: 4 * (120 / 52) -> 92304 steps, because
+    // the fallback grid is .0001 (derived from rule 21b, not measured).
+    constexpr int cut = 4 * 23076;
     ok &= check("undeclared step", {1000, 50, 0, 0, 0}, {{0, -20, 100}}, rise,
-                {{1, Phase::Close, undivided, 104}}, undivided - 20, 1);
+                {{1, Phase::Close, cut * .0001, 104}}, (cut - 200000) * .0001, 1);
 
     // Derived from the rule: neither deficit buys a quarter of a unit.
     // One whole unit is taken, limited to the position still held.
@@ -657,10 +659,12 @@ int main() {
     // Eleven are still short: replace eight with 4 * (11 - 10) = 4.
     ok &= pending("pending amount replaced", 1, 4, 7);
 
-    // Derived from the rule: with no grid the balance rounds to the
-    // same ten digits as the requirement. No dust order is due.
-    ok &= check("undivided tie", {999.99999999, 100, 0, 0, 0},
-                {{0, 10, 100}}, {flat(100), flat(100)}, {}, 10, 0);
+    // expectation corrected: 10 -> 0, because rounded cost 1000 exceeds
+    // the unrounded equity (derived from rule 19a, not measured).
+    Orders tie_book({999.99999999, 100, 0, 0, 0}, 1, [](Orders& s, int i) {
+        if (i == 0) s.strategy_entry("tie", true, market, market, 10);
+    });
+    ok &= tie_book.play("undivided tie", {flat(100), flat(100)}, {}, {}, 0);
 
     // Derived from the rule: the short sells at 99. Its close mark
     // lacks ten. At the gap, the carried buy takes one at 99 before

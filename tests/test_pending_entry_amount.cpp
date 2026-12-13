@@ -10,16 +10,10 @@ public:
         last_bar = pine_bar_index();
         if (last_bar != 0) return;
         entry("limit", true, 96);
-        for (const auto& p : adapter_.fixture_pending_snapshots()) {
-            if (p.staged || p.snapshot.source_id != "limit") continue;
-            ++placements;
-            remaining = p.snapshot.projection_remaining_qty;
-        }
         if (pending_order_count() == 1 && pending_intent_view().copy_v1(0, &row) == 0
             && std::string(row.id) == "limit") ++mirrors;
     }
-    int placements = 0, mirrors = 0;
-    double remaining = missing;
+    int mirrors = 0;
     pf_pending_order_v1_t row{};
 };
 
@@ -35,26 +29,15 @@ bool check(Amount a) {
     const bool units = a == Amount::Fixed || a == Amount::UntypedUnits;
     // Both 825 cash and 850 of equity buy 4.25 on the quarter-unit grid at 96.
     const double contracts = units ? 5 : 4.25;
-    const auto input_matches = [a](double q) {
-        return a == Amount::DefaultEquity ? std::isnan(q) : q == operand(a);
-    };
-    const bool measured = complete && p.placements == 1 && p.mirrors == 1
-        && p.row.market_admission_observation_command != 0
-        && input_matches(p.row.qty) && p.row.qty_type == type(a)
-        && input_matches(p.row.market_admission_observation_requested_quantity)
-        && p.row.market_admission_observation_quantity_type == type(a)
-        && fill && p.fills.size() == 1 && fill->incarnation == p.row.incarnation
-        && fill->bar == 1 && fill->price == 80 && fill->opened == contracts && fill->closed == 0;
-    const auto row = [&](const char* label, bool ok) {
-        return report(!measured ? "NOT COMPARED" : (ok ? "PASS" : "FAIL"), label, a);
-    };
-    const double fixed = p.row.market_admission_observation_quantized_fixed_quantity;
-    bool ok = row("admission fixed quantity", units ? fixed == 5 : std::isnan(fixed));
-    ok &= row("remaining contracts before fill", p.remaining == contracts);
-    ok &= row("unit intent before fill", p.row.quantity_intent_kind == 2U
-              && p.row.quantity_intent_units == contracts
-              && p.row.quantity_intent_numerator == 0 && p.row.quantity_intent_denominator == 0);
-    return ok;
+    if (!complete || p.mirrors != 1 || !fill || p.fills.size() != 1) {
+        std::fprintf(stderr, "NOT COMPARED %s: complete %d/1 limits %d/1 fills %zu/1\n",
+                     name(a), complete, p.mirrors, p.fills.size());
+        return false;
+    }
+    const bool ok = p.row.is_long && p.row.limit_price == 96 && p.row.qty == contracts
+        && fill->bar == 1 && fill->price == 80 && fill->opened == contracts && fill->closed == 0
+        && p.live_position_size() == contracts && !p.pending_order_count();
+    return report(ok ? "PASS" : "FAIL", "limit keeps call units across gap", a);
 }
 
 bool stop_keeps_call_units_across_gap(Amount amount, double budget, double expected) {

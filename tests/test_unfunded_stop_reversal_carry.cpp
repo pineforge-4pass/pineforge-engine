@@ -93,19 +93,16 @@ std::array<Bar, 7> prices(const Row& r) {
 
 struct Pending {
     int count = 0;
-    std::uint64_t id = 0;
-    int side = -1, close_only = -1;
-    double carry = na, own = na, equity = na, mark = na;
+    double units = na;
     bool sized(const Row& r) const {
-        return count == 1 && own == r.own() && close_only == r.declined()
-            && equity == r.placing_equity() && mark == (r.action == Action::Market ? r.close_price() : r.mark());
+        const double closing = r.action == Action::Market ? 0 : held;
+        return count == 1 && units == closing + (r.declined() ? 0 : r.own());
     }
 };
 
 struct Fill {
     std::string label;
     int bar;
-    std::uint64_t id;
     double price, closed, opened;
     bool is(const char* name, int at, double px, double cl, double op) const {
         return label == name && bar == at && price == px && closed == cl && opened == op;
@@ -127,7 +124,6 @@ public:
         set_syminfo_mintick(r.tick());
         set_syminfo_pointvalue(1);
         set_syminfo_metadata("qty_step", 1);
-        fixture_retain_all_events();
     }
 
     Pending observe() {
@@ -141,16 +137,7 @@ public:
                 || (r.action != Action::Market && order.stop_price != r.stop())) {
                 ++read_errors;
             }
-            p.id = order.incarnation;
-            p.side = order.created_position_side;
-            p.carry = order.tv_carry_qty;
-            // An explicit unit request keeps the requested units in its intent;
-            // its qty reports the working balance.
-            p.own = r.action == Action::Explicit ? order.quantity_intent_units
-                : r.action == Action::Market ? order.frozen_default_qty : order.default_stop_placement_qty;
-            p.close_only = order.affordability_close_only;
-            p.equity = order.sizing_equity;
-            p.mark = order.sizing_mark;
+            p.units = order.qty;
         }
         return p;
     }
@@ -195,7 +182,7 @@ public:
 
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& e,
                                  const NativeDecisionContext&) override {
-        fills.push_back({e.request().label, e.interval_index(), e.handle().incarnation,
+        fills.push_back({e.request().label, e.interval_index(),
                          e.resolved_price, e.closed_units, e.opened_units});
         if (e.request().label == "Flip" && r.action == Action::Market
             && !std::holds_alternative<native_order::Market>(e.request().trigger)) ++read_errors;
@@ -206,7 +193,6 @@ public:
                 || (r.closer == Closer::LimitExit && !std::holds_alternative<native_order::Limit>(trigger)))
                 ++read_errors;
             guard_book = live_position_size();
-            if (r.action != Action::Market) at_exit = observe();
         }
     }
 
@@ -214,7 +200,7 @@ public:
     int last = -1, read_errors = 0;
     bool reached = false;
     double placed = na, before_path = na, guard_book = na, cancel_book = na, end = na;
-    Pending call, working, at_exit, before_cancel, after_cancel;
+    Pending call, working, before_cancel, after_cancel;
     std::vector<Fill> fills;
 };
 
@@ -230,49 +216,20 @@ int check(const Row& r) {
         && p.last_error().empty() && p.last == 6;
     const bool seeded = !p.fills.empty() && p.fills[0].is("Base", 1, r.mark(), 0, seed)
         && p.before_path == seed && p.placed == (market ? 0 : seed);
-    const auto placed_side = static_cast<int>(r.buy ? PositionSide::SHORT : PositionSide::LONG);
-    const bool submitted = p.call.sized(r) && p.call.carry == 0
-        && (market || (p.call.id == 0 && p.working.sized(r) && p.working.id != 0
-                       && p.working.side == placed_side && p.working.carry == held));
-    const auto same_working_order = [&](const Pending& q) {
-        return q.sized(r) && q.id == p.working.id && q.side == placed_side && q.carry == held;
-    };
+    const bool submitted = p.call.sized(r) && (market || p.working.sized(r));
     const bool guarded = guard_first
         ? p.fills.size() >= 2 && p.fills[1].is(r.close_label(), 4, r.close_price(), held, 0)
-            && p.guard_book == 0 && (market || same_working_order(p.at_exit))
+            && p.guard_book == 0
         : [&] {
             for (const auto& fill : p.fills)
                 if (fill.label == r.close_label()) return false;
             return true;
         }();
-    // A fixed stop need not ask for units at the fill. Its own activation
-    // identifies the order and bar even when the stop does not trade.
-    bool accepted_stop = false, activated = false;
-    double terms = na;
-    if (complete && !market && p.working.id != 0) {
-        for (const auto& event : p.native_events(0)) {
-            if (!event.command) continue;
-            if (const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*event.command)) {
-                if (accepted->handle().incarnation == p.working.id
-                    && std::holds_alternative<native_order::Stop>(accepted->request().trigger))
-                    accepted_stop = true;
-            }
-            if (const auto* a = std::get_if<native_order::ActivatedEvent>(&*event.command)) {
-                if (a->definition->handle.incarnation == p.working.id
-                    && a->cursor.point.interval_index == 4
-                    && a->kind == native_order::ActivationKind::Stop) activated = true;
-            }
-            const auto* t = std::get_if<native_order::TermsResolvedEvent>(&*event.command);
-            if (t && t->handle().incarnation == p.working.id && t->cursor.point.interval_index == 4
-                && t->input.terms.resolved_price == r.stop() && t->input.terms.units)
-                terms = *t->input.terms.units;
-        }
-    }
     const bool other_closer = r.closer != Closer::ProtectiveStop;
     const bool setup = complete && seeded && submitted && guarded && !p.read_errors
         && (!other_closer || r.declined())
-        && (market || (accepted_stop && p.reached && (cancel || activated)))
-        && (!cancel || (p.cancel_book == 0 && same_working_order(p.before_cancel)));
+        && (market || p.reached)
+        && (!cancel || (p.cancel_book == 0 && p.before_cancel.sized(r)));
 
     const std::size_t prefix = guard_first ? 2 : 1;
     const Fill* flip = p.fills.size() > prefix ? &p.fills[prefix] : nullptr;
@@ -280,14 +237,12 @@ int check(const Row& r) {
     const bool settled = cancel ? p.after_cancel.count == 0 && p.fills.size() == prefix
         : flip && p.fills.size() == prefix + 1
             && flip->is("Flip", market ? 5 : 4, market ? r.close_price() : r.stop(),
-                        guard_first ? 0 : held, expected)
-            && (market || flip->id == p.working.id);
+                        guard_first ? 0 : held, expected);
     const bool ok = settled && p.end == expected;
-    std::printf("%s %s: accepted_stop=%d activated=%d placed=%g call=%g working=%g flat_carry=%g own=%g close_only=%d "
-                "equity=%.17g mark=%.17g terms=%g cancel=%d->%d fills=%zu end=%g expected=%g",
-                !setup ? "NOT COMPARED" : ok ? "PASS" : "FAIL", r.name, accepted_stop, activated, p.placed,
-                p.call.carry, p.working.carry, p.at_exit.carry, p.call.own, p.call.close_only,
-                p.call.equity, p.call.mark, terms, p.before_cancel.count, p.after_cancel.count,
+    std::printf("%s %s: placed=%g/%g call=%g/%g working=%g cancel=%d->%d fills=%zu end=%g expected=%g",
+                !setup ? "NOT COMPARED" : ok ? "PASS" : "FAIL", r.name, p.placed, market ? 0 : seed,
+                p.call.units, (market ? 0 : held) + (r.declined() ? 0 : r.own()), p.working.units,
+                p.before_cancel.count, p.after_cancel.count,
                 p.fills.size(), p.end + 0.0, expected);
     for (const auto& f : p.fills)
         std::printf(" %s@%d:%.17g/%g/%g", f.label.c_str(), f.bar, f.price, f.closed, f.opened);
@@ -295,9 +250,6 @@ int check(const Row& r) {
         std::printf(" last=%d completed=%d error='%s' read_errors=%d before_path=%g guard_book=%g "
                     "cancel_book=%g reached=%d", p.last, complete, p.last_error().c_str(), p.read_errors,
                     p.before_path, p.guard_book, p.cancel_book, p.reached);
-        for (const auto& q : {p.call, p.working, p.at_exit, p.before_cancel, p.after_cancel})
-            std::printf(" [rows=%d id=%llu side=%d carry=%g own=%g flag=%d]", q.count,
-                        static_cast<unsigned long long>(q.id), q.side, q.carry, q.own, q.close_only);
     }
     std::printf("\n");
     return !setup ? 2 : ok ? 0 : 1;

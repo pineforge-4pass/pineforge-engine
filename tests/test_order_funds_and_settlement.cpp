@@ -117,19 +117,28 @@ private:
     double before = na;
 };
 
-// Derived, not measured: only 3 of the 26 units can close the long.
-// The other 23 cost 460 at submission, more than the 431 available.
-// At 18 they would fit.
-// Base: the signed request keeps all 26. Expected: 3 close at the stop.
+// Derived from rule 19, not measured. A plain order leaving 23 short
+// costs 460 at submission. Only an entry can retain the closing part.
+// expectation corrected: 2 -> 1 fills for the plain order, because
+// 460 exceeds the available 431, even though the stop would fit later.
 bool stop_keeps_only_close() {
     const Row row{"stop_submit_closing_units", 431, 0, [](Book& b, int i) {
         if (i == 0) b.strategy_entry("held", true, na, na, 3);
         if (i == 1) b.strategy_order("sell", false, 26, na, 18);
     }, {level(20), level(20), level(19), {19, 19, 17, 18, 1, 0}}, 1, 3};
     Book b(row);
-    return b.play() && b.expect("still held before reach", b.positions[2], 3) &&
-        b.expect_fills({{"held", 1, 20, 0, 3}, {"sell", 3, 18, 3, 0}}) &&
-        b.expect("final position", b.positions.back(), 0);
+    if (!b.play() || !b.expect("refused at submission", b.pending[1], 0)
+        || !b.expect_fills({{"held", 1, 20, 0, 3}})
+        || !b.expect("held after touch", b.positions.back(), 3)) return false;
+    auto entry = row;
+    entry.script = [](Book& book, int i) {
+        if (i == 0) book.strategy_entry("held", true, na, na, 3);
+        if (i == 1) book.strategy_entry("sell", false, na, 18, 23);
+    };
+    Book turn(entry);
+    return turn.play() && turn.expect("still held before reach", turn.positions[2], 3) &&
+        turn.expect_fills({{"held", 1, 20, 0, 3}, {"sell", 3, 18, 3, 0}}) &&
+        turn.expect("final position", turn.positions.back(), 0);
 }
 
 // Derived, not measured: the replacement cancels the old stop, but
@@ -150,18 +159,28 @@ bool stop_limit_replacement() {
         b.expect_fills({}) && b.expect("final position", b.positions.back(), 0);
 }
 
-// Derived, not measured: the closing part keeps both levels, so the
-// stop at 18 activates the sale but it must wait for the limit at 22.
-// Base: all 26 remain executable.
+// Derived from rules 13 and 19, not measured. The same refusal applies
+// to a stop-limit. The entry's closing part must wait for the limit.
+// expectation corrected: 2 -> 1 fills for the unaffordable plain order.
 bool stop_limit_keeps_both_levels() {
     const Row row{"stop_limit_closing_units_wait_for_limit", 431, 0, [](Book& b, int i) {
         if (i == 0) b.strategy_entry("held", true, na, na, 3);
         if (i == 1) b.strategy_order("sell", false, 26, 22, 18);
     }, {level(20), level(20), {20, 20, 17, 17, 1, 0}, {17, 22, 17, 22, 1, 0}}, 1, 3};
     Book b(row);
-    return b.play() && b.expect("position after activation", b.positions[2], 3) &&
-        b.expect_fills({{"held", 1, 20, 0, 3}, {"sell", 3, 22, 3, 0}}) &&
-        b.expect("final position", b.positions.back(), 0);
+    if (!b.play() || !b.expect("refused at submission", b.pending[1], 0)
+        || !b.expect_fills({{"held", 1, 20, 0, 3}})
+        || !b.expect("held after limit", b.positions.back(), 3)) return false;
+    auto entry = row;
+    entry.script = [](Book& book, int i) {
+        if (i == 0) book.strategy_entry("held", true, na, na, 3);
+        if (i == 1) book.strategy_entry("sell", false, 22, 18, 23);
+    };
+    Book turn(entry);
+    return turn.play() && turn.expect("position after activation", turn.positions[2], 3) &&
+        turn.expect("waiting for limit", turn.pending[2], 1) &&
+        turn.expect_fills({{"held", 1, 20, 0, 3}, {"sell", 3, 22, 3, 0}}) &&
+        turn.expect("final position", turn.positions.back(), 0);
 }
 
 // Derived, not measured: the short's gain raises equity to

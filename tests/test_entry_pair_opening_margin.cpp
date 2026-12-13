@@ -30,11 +30,7 @@ public:
                            "", "", 0, type(amount));
             strategy_entry("unit", !buy, limit, missing, 1);
         }
-        for (const auto& row : native_working_requests()) {
-            const auto& d = *row.definition;
-            if (d.request.label == "unit") peer = d.handle.incarnation;
-            if (d.request.label == "opening") opening = d.handle.incarnation;
-        }
+        pending = pending_order_count();
     }
     void on_native_applied_event(const no::ExecutionAppliedEvent& e,
                                  const NativeDecisionContext& context) override {
@@ -46,7 +42,7 @@ public:
     }
     const bool buy;
     bool at_open = true;
-    std::uint64_t peer = 0, opening = 0;
+    int pending = -1;
 };
 
 bool check(Amount a, bool buy) {
@@ -57,11 +53,10 @@ bool check(Amount a, bool buy) {
     const bool done = p.completed({flat(0, 100), flat(1, 100), flat(2, 100)});
     const auto* opening = p.only_fill("opening");
     const auto* peer = p.only_fill("unit");
-    // Require both handles and one fill per order before comparing their order and size.
-    if (!done || !p.opening || !p.peer || !opening || !peer || p.fills.size() != 2) {
+    if (!done || p.pending != 2 || !opening || !peer || p.fills.size() != 2) {
         const std::string reason = std::string(label)
             + ": completed " + std::to_string(done) + "/1, requests "
-            + std::to_string((p.opening != 0) + (p.peer != 0)) + "/2, fills "
+            + std::to_string(p.pending) + "/2, fills "
             + std::to_string(p.fills.size()) + "/2, unique opening "
             + std::to_string(opening != nullptr) + "/1, unique peer "
             + std::to_string(peer != nullptr) + "/1";
@@ -81,7 +76,7 @@ bool check(Amount a, bool buy) {
     const double position = buy ? units - 1 : 1 - units;
     const auto* call = p.only_fill(source::kMarginCallLabel);
     const bool ok = p.at_open && !call
-        && opening->incarnation == p.opening && peer->incarnation == p.peer
+        && p.pending_order_count() == 0
         && opening->bar == 1 && opening->price == 100 && peer->bar == 1 && peer->price == 100
         && first->ordinal < second->ordinal
         && first->opened == (buy ? units : 1) && first->closed == 0

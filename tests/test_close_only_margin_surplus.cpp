@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <limits>
+#include <string_view>
 
 namespace {
 using namespace pineforge;
@@ -37,24 +38,26 @@ public:
         }
         if (pine_bar_index() == 1) {
             strategy_entry("turn", false, market, stop_);
-            pf_pending_order_v1_t row{};
-            if (pending_order_count() == 1 && pending_intent_view().copy_v1(0, &row) == 0)
-                close_only = row.affordability_close_only;
+            for (int i = 0; i < pending_order_count(); ++i) {
+                pf_pending_order_v1_t row{};
+                if (pending_intent_view().copy_v1(i, &row)) { close_only = -1; break; }
+                if (std::string_view(row.id) == "turn")
+                    close_only = !row.is_long && row.qty == units;
+            }
         }
-    }
-
-    void on_native_margin_call(const native_order::MarginCallEvent& call) override {
-        ++calls;
-        call_bar = call.cursor.point.interval_index;
-        call_phase = call.cursor.point.path_phase;
-        called = call.units;
-        call_price = call.mark;
-        before = call.position_before;
     }
 
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
                                  const NativeDecisionContext&) override {
         if (fill.opened_units > 0) ++openings;
+        if (fill.definition->origin == native_order::RequestOrigin::KernelLiquidation) {
+            ++calls;
+            call_bar = fill.interval_index();
+            call_phase = fill.cursor.point.path_phase;
+            called = fill.closed_units;
+            call_price = fill.resolved_price;
+            before = live_position_size() + called;
+        }
         if (fill.request().label == "turn") {
             ++turns;
             turn_bar = fill.interval_index();

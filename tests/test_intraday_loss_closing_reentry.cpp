@@ -111,14 +111,17 @@ bool check_row(const char* name, double cap, bool expect_loss_close, bool ticks 
                      name, units, host.reentry_units);
         return false;
     }
+    // Rule 22: test the recorded liquidation first. A missing re-entry
+    // later that day must not hide the first wrong fill.
+    if (host.loss_at_open != expect_loss_close) {
+        std::fprintf(stderr, "FAIL %s: loss close at next session open: expected %d, got %d; "
+                     "later trades NOT COMPARED: %d/3\n", name, expect_loss_close,
+                     host.loss_at_open, host.trade_count());
+        return false;
+    }
     if (host.trade_count() != 3 || (!ticks && host.report_trade_count() != 3)) {
         std::fprintf(stderr, "NOT COMPARED %s: expected 3 closed trades and 3 report rows, got %d and %d\n",
                      name, host.trade_count(), host.report_trade_count());
-        return false;
-    }
-    if (host.loss_at_open != expect_loss_close) {
-        std::fprintf(stderr, "FAIL %s: loss close at next session open: expected %d, got %d\n",
-                     name, expect_loss_close, host.loss_at_open);
         return false;
     }
     // Both controls use exactly the same three expected round trips.

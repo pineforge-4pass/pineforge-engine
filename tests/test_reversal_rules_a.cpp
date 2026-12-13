@@ -65,12 +65,6 @@ public:
     void entry(const char* id, bool buy, double qty) {
         strategy_entry(id, buy, missing, missing, qty);
     }
-    int queued_entries() const {
-        const auto rows = adapter_.fixture_pending_snapshots();
-        return static_cast<int>(std::count_if(rows.begin(), rows.end(), [](const auto& row) {
-            return row.staged && row.snapshot.family == source::PineOrderFamily::Entry;
-        }));
-    }
     double before = missing;
     int starting_lots = -1, starting_trades = -1;
 private:
@@ -786,26 +780,25 @@ Result entry_cap_uses_the_projected_side() {
     return Result::match;
 }
 
-// Inspect the working book inside the call: a fabricated limit would never
-// appear in the trade report.
+// Check both the lack of a price at the call and the position at the open.
 Result partial_market_close_has_no_limit() {
     Config c = settings();
     c.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
     c.default_qty_value = 12.5;
-    int entries = 0, limit_closes = 0;
+    int entries = 0, closes = 0;
     Book b(c, [&](Book& s, int i) {
         if (i == 0) s.strategy_entry("held", false);
         if (i != 2) return;
         s.held();
         s.strategy_entry("buy", true);
         s.strategy_entry("held", false);
-        entries = s.queued_entries();
+        entries = s.pending_order_count();
         s.strategy_close("held", "partial", missing, 50);
-        for (const auto& order : s.native_working_requests()) {
-            const auto& request = order.definition->request;
-            if (request.label == "__close__held"
-                && std::holds_alternative<native_order::Limit>(request.trigger))
-                ++limit_closes;
+        for (int j = 0; j < s.pending_order_count(); ++j) {
+            pf_pending_order_v1_t order{};
+            if (s.pending_intent_view().copy_v1(j, &order)) { closes = -1; return; }
+            if (std::string_view(order.id) == "__close__held" && order.qty == 16
+                && std::isnan(order.limit_price) && std::isnan(order.stop_price)) ++closes;
         }
     });
     const auto feed = bars();
@@ -817,8 +810,11 @@ Result partial_market_close_has_no_limit() {
                      b.last_run_status(), b.last_error().c_str(), b.before, b.starting_lots, entries);
         return Result::not_compared;
     }
-    if (limit_closes == 0) return Result::match;
-    std::fprintf(stderr, "partial market close submitted %d limit orders, expected 0\n", limit_closes);
+    // Derived from rules 7 and 13, not measured: the two buys trade
+    // before the 64-unit sale, leaving a short of 16.
+    if (closes == 1 && b.live_position_size() == -16 && !b.pending_order_count()) return Result::match;
+    std::fprintf(stderr, "partial market closes %d/1 position %g/-16 pending %d/0\n",
+                 closes, b.live_position_size(), b.pending_order_count());
     return Result::difference;
 }
 
@@ -914,12 +910,15 @@ Result market_recall_replaces_staged_limit() {
         if (i != 2) return;
         s.held();
         s.strategy_entry("next", false, level + 8, missing, 2);
-        prior = s.queued_entries();
+        pf_pending_order_v1_t order{};
+        prior = s.pending_order_count() == 1 && !s.pending_intent_view().copy_v1(0, &order)
+            && std::string_view(order.id) == "next" && order.limit_price == level + 8
+            && !order.is_long && order.qty == 5;
         s.entry("next", true, 1);
     });
     const auto result = compare(b, bars(), 3, 1, 4, {{"held", 3, "", 1}, {"next", 1, "", 3}});
     if (prior != 1) {
-        std::fprintf(stderr, "NOT COMPARED: %d staged entries before the market recall, expected 1\n", prior);
+        std::fprintf(stderr, "NOT COMPARED: %d sell limits before the market recall, expected 1\n", prior);
         return Result::not_compared;
     }
     return result;

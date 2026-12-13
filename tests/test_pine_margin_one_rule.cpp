@@ -37,13 +37,12 @@ public:
 
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext&) override {
-        if (event.opened_units == 0) return;
+        if (event.definition->origin == native_order::RequestOrigin::KernelLiquidation) {
+            calls.push_back({event.interval_index(), event.resolved_price, event.closed_units});
+            return;
+        }
         ++openings;
         entry = {event.interval_index(), event.resolved_price, event.opened_units};
-    }
-
-    void on_native_margin_call(const native_order::MarginCallEvent& event) override {
-        calls.push_back({event.cursor.point.interval_index, event.mark, event.units});
     }
 
     int openings = 0;
@@ -103,11 +102,12 @@ int main() {
     // Cut before multiplying: the call buys eight steps.
     const bool stepped = check("step boundary", 1104.4, .1, 104, 100, {{2, 104, 8 * .1}});
 
-    // Derived, not measured (K7 fifth edition §5). The first shortage is 30.
-    // Covering 240/101 leaves 1780/101 short. At the next high, need is
-    // 93450/101 and equity is 91860/101. Round each before subtracting:
-    // 925.2475248 - 909.5049505 gives a shortage of 15.7425743.
-    const bool undivided = check("second look without a step", 1000, 0, 101, 105,
-                                 {{2, 101, 240.0 / 101}, {3, 105, 4 * (15.7425743 / 52.5)}});
-    return stepped && undivided ? 0 : 1;
+    // Derived from rule 21b, not measured. The adapter uses .0001 when
+    // the symbol omits its step. The first cut leaves 17.624 short, so
+    // the next shortage is 925.26 - 909.504 = 15.756.
+    // expectation corrected: continuous cuts -> 5940 and 3001 steps
+    // times four, because the floor precedes the multiplier.
+    const bool fallback = check("second look without a declared step", 1000, 0, 101, 105,
+                                {{2, 101, 23760 * .0001}, {3, 105, 12004 * .0001}});
+    return stepped && fallback ? 0 : 1;
 }

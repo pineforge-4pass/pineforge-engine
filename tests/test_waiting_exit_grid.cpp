@@ -3,6 +3,7 @@
 // two (or one) left. Resolving a half cannot cost a resting stop its next bar
 // or make a reissue leave the old price working.
 #include <pineforge/source/pine_native_host.hpp>
+#include <pineforge/pending_order_mirror.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -101,52 +102,37 @@ public:
             if (e_.two_halves()) target("Second", 16);
             stop(1);
             flat_at_signal = physical_position().signed_units == 0.0;
-            for (const auto& item : adapter_.fixture_pending_snapshots()) {
-                const auto& s = item.snapshot;
-                if (s.comment != e_.name) continue;
-                if (!item.staged && s.opening && s.source_id == "Entry"
-                    && s.is_long == e_.buy && s.requested_qty == e_.requested_qty()
-                    && s.qty_type == e_.qty_type()
-                    && (!priced || s.exit_levels.limit == e_.entry_limit())) ++parents;
-                if (s.from_entry != "Entry") continue;
-                if (item.staged && s.qty_percent == 50) {
-                    if (s.source_id == "Half" && s.exit_levels.profit_ticks == 8) ++halves;
-                    if (s.source_id == "Second" && s.exit_levels.profit_ticks == 16) ++seconds;
-                }
-                if (!item.staged && s.source_id == "Stop" && s.exit_levels.stop == e_.stop(1)
-                    && s.requested_qty_percent == e_.stop_percent && s.oca_name == e_.stop_group) ++resting;
-            }
+            waiting = pending_order_count();
         } else if (e_.replace && bar == 1) {
             stop(2);
-            for (const auto& item : adapter_.fixture_pending_snapshots())
-                if (!item.staged && item.snapshot.source_id == "Stop"
-                    && item.snapshot.from_entry == "Entry") ++stops_after_reissue;
-        } else if (e_.check_binding && bar == e_.entry_bar() + 1) {
-            for (const auto& item : adapter_.fixture_pending_snapshots()) {
-                const auto& s = item.snapshot;
-                if (item.staged || s.source_id != "Half" || s.from_entry != "Entry"
-                    || s.comment != e_.name || s.exit_levels.limit != e_.target(1)) continue;
-                ++live_halves;
-                half_qty = s.requested_qty;
-                half_percent = s.requested_qty_percent;
-                half_origin = s.bracket_origin.incarnation;
+        }
+        if ((e_.check_binding || e_.replace) && bar == e_.entry_bar() + 1) {
+            for (int i = 0; i < pending_order_count(); ++i) {
+                pf_pending_order_v1_t row{};
+                if (pending_intent_view().copy_v1(i, &row)) { readable = false; return; }
+                if (std::string(row.from_entry) != "Entry") continue;
+                if (std::string(row.id) == "Stop" && row.stop_price == e_.stop(2))
+                    ++stops_after_reissue;
+                if (std::string(row.id) == "Half" && row.limit_price == e_.target(1)) {
+                    ++live_halves;
+                    half_qty = row.qty;
+                }
             }
         }
     }
 
     void on_native_applied_event(const no::ExecutionAppliedEvent& event,
-                                 const NativeDecisionContext& ctx) override {
+                                 const NativeDecisionContext&) override {
         fills.push_back({event.request().label, event.request().comment,
-                         static_cast<int>(ctx.coordinate.interval_index), ctx.coordinate.path_phase,
+                         event.interval_index(), event.cursor.point.path_phase,
                          event.resolved_price, event.opened_units, event.closed_units,
                          event.handle().incarnation});
     }
 
-    bool flat_at_signal = false;
-    int parents = 0, halves = 0, seconds = 0, resting = 0, last_bar = -1;
+    bool flat_at_signal = false, readable = true;
+    int waiting = -1, last_bar = -1;
     int live_halves = 0, stops_after_reissue = 0;
-    double half_qty = na, half_percent = 0;
-    std::uint64_t half_origin = 0;
+    double half_qty = na;
     std::vector<Fill> fills;
 
 private:
@@ -174,11 +160,11 @@ bool check(Example e) {
         std::printf("last_bar=%d error=%s\n", p.last_bar, p.last_error().c_str());
         return failure("NOT COMPARED", "incomplete run");
     }
-    if (!p.flat_at_signal || p.parents != 1 || p.halves != 1 || p.seconds != int(e.two_halves()))
-        return failure("NOT COMPARED", "working parent and waiting definitions at signal");
-    // In the two-half case admission of the stop is itself under test.
-    if (!e.two_halves() && p.resting != 1)
-        return failure("NOT COMPARED", "resting price stop at signal");
+    if (!p.flat_at_signal || !p.readable || p.waiting != 3 + e.two_halves()) {
+        std::fprintf(stderr, "%s NOT COMPARED: flat %d/1 readable %d/1 pending %d/%d\n",
+                     e.name, p.flat_at_signal, p.readable, p.waiting, 3 + e.two_halves());
+        return false;
+    }
     for (const auto& fill : p.fills)
         std::printf("fill %s %s bar=%d price=%g opened=%g closed=%g\n", fill.id.c_str(),
                     fill.comment.c_str(), fill.bar, fill.price, fill.opened, fill.closed);
@@ -193,12 +179,9 @@ bool check(Example e) {
         return failure("NOT COMPARED", "wrong entry fill");
     bool binding_ok = true;
     if (e.check_binding) {
-        const bool priced = e.parent == Parent::Limit;
         if (p.live_halves != 1)
             return failure("NOT COMPARED", "no unique working half at its fill-relative limit");
-        if (priced ? p.half_percent != 50 : p.half_qty != half || p.half_origin != entry.incarnation)
-            binding_ok = failure("FAIL", priced ? "priced partial lost percentage sizing"
-                                                : "partial not bound to opening units");
+        if (p.half_qty != half) binding_ok = failure("FAIL", "partial not bound to opening units");
     }
     if (e.replace && (p.stops_after_reissue != 1
         || std::any_of(p.fills.begin(), p.fills.end(), [&](const Fill& fill) {

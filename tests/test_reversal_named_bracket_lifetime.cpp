@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -52,7 +53,7 @@ void need(bool value, const char* reason) {
 enum class Route { Attached, Held, Distinct, Fifo, Reissue, Replaced, ReplacedTwice, ReplacedDistinct,
                    ReplacedZero, ReplacedReissue, TwoLots, EndedStop, ReplacedFifo };
 struct Book {
-    int projected = 0, limits = 0, stops = 0, working = 0;
+    int guards = 0, parents = 0;
     std::string from;
     double limit = na, stop = na;
 };
@@ -92,11 +93,8 @@ public:
         }
         if (i == 1) {
             if (replaces_entry()) {
-                for (const auto& w : native_working_requests())
-                    if (w.definition->request.label == "Entry" &&
-                        std::holds_alternative<no::Limit>(w.definition->request.trigger))
-                        resting_entry = w.definition->handle;
-                need(resting_entry.incarnation && books[i].limits == 1 && books[i].stops == 1,
+                need(books[i].parents == 1 && books[i].guards == 1
+                     && books[i].limit == old_limit() && books[i].stop == old_stop(),
                      "missing unfilled parent and its bracket before replacement");
             }
             if (route == Route::ReplacedTwice)
@@ -106,23 +104,15 @@ public:
         if (!replaces_entry() && i == (route == Route::Held ? 3 : 1))
             strategy_exit("Guard", "Entry", 100 - side * 10, 100 + side * 10);
         if (i == flip - 1) {
-            if (replaces_entry()) identify_legs();
             if (route == Route::TwoLots) {
                 const auto lots = native_open_lots(100);
                 need(lots.size() == 2 && lots[0].entry_label == "First" && lots[0].signed_units == -side * 2
-                     && lots[1].entry_incarnation == filled_opener.incarnation
+                     && lots[1].entry_label == "Entry"
                      && lots[1].signed_units == -side * 5, "missing both lots before reversal");
             }
             if (route == Route::EndedStop) {
-                // Cancelling the limit ends the stop in the same call.
-                auto request = native_working_request(old_stop_handle)->definition->request;
-                request.owner = no::WaitForApplied{old_limit_handle, no::NativeArmVisibility::Working,
-                    no::NativeArmFirstMatch::AtArmPrint, no::NativeArmScope::Book};
-                no::ReplaceOptions keep;
-                keep.keep_handle = true;
-                const auto result = replace(old_stop_handle, request, keep);
-                need(result.status == no::ReplaceStatus::Replaced && result.successor == old_stop_handle,
-                     "could not make the original stop wait for its limit");
+                strategy_cancel("Guard");
+                need(book().guards == 0, "both legs must leave on cancellation");
             }
             strategy_entry(next_id, side > 0, na, na, 3);
         }
@@ -137,8 +127,7 @@ public:
         const bool two = route == Route::TwoLots;
         const int opener = two ? 1 : 0;
         const int held = two ? 7 : 5;
-        need(positions[flip - 1] == -side * held && before.limits == 1 && before.stops == 1
-             && before.working == 2 && before.projected == 1
+        need(positions[flip - 1] == -side * held && before.guards == 2
              && before.from == "Entry"
              && before.limit == old_limit() && before.stop == old_stop(),
              "the original lots and their two resting bracket legs are required");
@@ -173,7 +162,8 @@ public:
                 : i >= end ? 0 : i < flip ? -side * held : side * 3;
             c.equal(key + "signed position", positions[i], units);
             if (i < flip) continue;
-            const bool fresh = reissue && i == flip + 1;
+            const bool fresh = reissue && i > flip && i < end;
+            c.equal(key + "guard legs", books[i].guards, fresh ? 2 : 0);
             if (fresh) {
                 c.equal(key + "new owner", books[i].from, next_id);
                 c.equal(key + "new limit", books[i].limit, 100 + side * 14);
@@ -213,41 +203,19 @@ private:
             || route == Route::EndedStop || route == Route::ReplacedFifo;
     }
     bool reissues() const { return route == Route::Reissue || route == Route::ReplacedReissue; }
-    void identify_legs() {
-        for (const auto& w : native_working_requests()) {
-            const auto& r = w.definition->request;
-            if (r.label != "Guard") continue;
-            if (std::holds_alternative<no::Stop>(r.trigger)) old_stop_handle = w.definition->handle;
-            if (std::holds_alternative<no::Limit>(r.trigger)) old_limit_handle = w.definition->handle;
-        }
-        need(old_stop_handle.incarnation && old_limit_handle.incarnation && old_stop_handle != old_limit_handle,
-             "missing original stop or limit handle");
-        int bound = 0;
-        for (const auto& row : adapter_.fixture_pending_snapshots()) {
-            if (row.incarnation == old_limit_handle.incarnation || row.incarnation == old_stop_handle.incarnation)
-                bound += !row.staged && row.snapshot.bracket_origin == resting_entry
-                    && !row.snapshot.pending_bound_exit && !row.snapshot.void_issue;
-        }
-        need(bound == 2, "both legs must still name the replaced entry order");
-    }
     Book book() const {
         Book result;
-        for (const auto& w : native_working_requests()) {
-            const auto& r = w.definition->request;
-            if (r.label != "Guard") continue;
-            ++result.working;
-            result.limits += std::holds_alternative<no::Limit>(r.trigger);
-            result.stops += std::holds_alternative<no::Stop>(r.trigger);
-        }
         const auto& view = pending_intent_view();
         for (int i = 0; i < view.size(); ++i) {
             pf_pending_order_v1_t row{};
             need(view.copy_v1(i, &row) == 0, "unreadable pending order");
+            if (std::string(row.id) == "Entry" && row.limit_price == 100 + side * 6
+                && row.qty == 5) ++result.parents;
             if (std::string(row.id) != "Guard") continue;
-            ++result.projected;
+            ++result.guards;
             result.from = row.from_entry;
-            result.limit = row.limit_price;
-            result.stop = row.stop_price;
+            if (std::isfinite(row.limit_price)) result.limit = row.limit_price;
+            if (std::isfinite(row.stop_price)) result.stop = row.stop_price;
         }
         return result;
     }
@@ -256,10 +224,7 @@ private:
         fills.push_back({e.request().label, e.interval_index(), e.resolved_price,
                          e.closed_units, e.opened_units, e.cursor.point.path_phase == NativePathPhase::Open});
         if (replaces_entry() && e.request().label == "Entry" && e.closed_units == 0) {
-            filled_opener = e.handle();
-            replacement_filled = e.definition->root == resting_entry && e.definition->predecessor
-                && (*e.definition->predecessor != resting_entry) == (route == Route::ReplacedTwice)
-                && e.handle() != resting_entry && std::holds_alternative<no::Market>(e.request().trigger);
+            replacement_filled = std::holds_alternative<no::Market>(e.request().trigger);
         }
         if (e.request().label == next_id && e.closed_units > 0 && e.opened_units * side > 0) {
             saw_reversal = true;
@@ -271,14 +236,13 @@ private:
     int seen = 0;
     bool saw_reversal = false;
     bool replacement_filled = false;
-    no::RequestHandle resting_entry{}, filled_opener{}, old_stop_handle{}, old_limit_handle{};
     std::array<double, bars> positions{};
     std::array<Book, bars> books{};
     std::vector<Fill> fills;
 };
 
-// A host keeps a priced successor working outside the source replacement
-// book. Its two legs wait for it while another chain of the same ID fills.
+// Rule 5 permits only one standing order per id. Keep the waiting
+// bracket on a separate id while a different entry is replaced and turns.
 class OtherChain final : public waiting_exit::Host {
 public:
     explicit OtherChain(int side) : waiting_exit::Host(true), side(side) {}
@@ -286,46 +250,26 @@ public:
         const int i = pine_bar_index();
         need(i == callbacks++, "missing chart bar");
         if (i == 0) {
-            strategy_entry("Entry", side > 0, 100 - side * 35, na, 3);
-            guard_root = working("Entry");
-            strategy_exit("Guard", "Entry", 100 + side * 25, 100 - side * 25);
-            limit = working("Guard");
-            stop = working<no::Stop>("Guard");
+            strategy_entry("Park", side > 0, 100 - side * 35, na, 3);
+            strategy_exit("Guard", "Park", 100 + side * 25, 100 - side * 25);
         }
         if (i == 1) {
-            const auto original = native_working_request(guard_root);
-            need(original.has_value(), "missing original priced entry");
-            const auto result = replace(guard_root, original->definition->request);
-            need(result.status == no::ReplaceStatus::Replaced && result.successor
-                 && *result.successor != guard_root, "missing independent priced successor");
-            guarded = *result.successor;
-            wait_for(limit, guarded, true);
-            wait_for(stop, guarded, true);
+            strategy_entry("Park", side > 0, 100 - side * 34, na, 3);
             strategy_entry("Entry", side < 0, 100 + side * 30, na, 5);
-            for (const auto& w : native_working_requests())
-                if (w.definition->request.label == "Entry" && w.definition->handle != guarded
-                    && !w.definition->predecessor) other_root = w.definition->handle;
-            need(other_root.incarnation && other_root != guard_root, "missing separate same-ID root");
+            need(projected("Park") == 1 && projected("Entry") == 1, "expected two priced entries");
         }
         if (i == 2) {
             strategy_entry("Entry", side < 0, na, na, 5);
-            other_fill = working<no::Market>("Entry");
         }
         if (i == flip - 1) {
             const auto lots = native_open_lots(100);
-            need(lots.size() == 1 && lots[0].entry_incarnation == other_fill.incarnation
-                 && lots[0].entry_label == "Entry" && lots[0].signed_units == -side * 5
-                 && guard_root.incarnation < other_fill.incarnation && working("Entry") == guarded,
+            need(lots.size() == 1 && lots[0].entry_label == "Entry" && lots[0].signed_units == -side * 5
+                 && projected("Park") == 1,
                  "expected the other chain's lot beside Guard's resting parent");
-            int bound = 0;
-            for (const auto& row : adapter_.fixture_pending_snapshots()) {
-                const auto& s = row.snapshot;
-                if (row.incarnation != limit.incarnation && row.incarnation != stop.incarnation) continue;
-                bound += !row.staged && !s.void_issue && !s.pending_bound_exit && s.bracket_origin == guard_root
-                    && s.from_entry == "Entry" && s.exit_levels.limit == 100 + side * 25
-                    && s.exit_levels.stop == 100 - side * 25;
-            }
-            need(bound == 2, "expected both resting legs bound to the earlier incarnation");
+            pf_pending_order_v1_t guard{};
+            need(projected("Guard", &guard) == 1 && std::string(guard.from_entry) == "Park"
+                 && guard.limit_price == 100 + side * 25 && guard.stop_price == 100 - side * 25,
+                 "expected the two waiting prices for Park");
             strategy_entry("Entry", side > 0, na, na, 3);
         }
     }
@@ -334,23 +278,25 @@ public:
              && seeded && reversed, "missing identified fills from the two independent chains");
         c.equal("following position", physical_position().signed_units, side * 3);
         c.equal("closed trades", closed_trade_count(), 1U);
+        c.equal("waiting parent", projected("Park"), 1);
+        c.equal("waiting bracket", projected("Guard"), 1);
     }
 private:
     void on_native_applied_event(const no::ExecutionAppliedEvent& e, const NativeDecisionContext&) override {
-        if (e.handle() == other_fill) {
-            seeded = e.definition->root == other_root && e.request().label == "Entry" && e.interval_index() == 3
+        if (e.request().label == "Entry" && !e.closed_units) {
+            seeded = e.interval_index() == 3
                 && e.resolved_price == 100 && e.opened_units == -side * 5 && e.closed_units == 0;
+            opening = e.handle().incarnation;
         }
         if (e.opened_units != side * 3 || e.closed_units != 5 || e.closed_trade_count != 1) return;
         const auto lot = get_trade(static_cast<int>(e.first_trade_index));
         reversed = e.interval_index() == flip && e.resolved_price == 103 && e.request().label == "Entry"
-            && std::holds_alternative<no::Market>(e.request().trigger) && !e.definition->predecessor
-            && native_working_request(guarded) && native_working_request(guarded)->definition->root == guard_root
-            && other_root != guard_root && lot.entry_id == "Entry" && lot.entry_incarnation == other_fill.incarnation;
+            && std::holds_alternative<no::Market>(e.request().trigger)
+            && lot.entry_id == "Entry" && lot.entry_incarnation == opening;
     }
     int side, callbacks = 0;
     bool seeded = false, reversed = false;
-    no::RequestHandle guard_root{}, guarded{}, other_root{}, other_fill{}, limit{}, stop{};
+    std::uint64_t opening = 0;
 };
 } // namespace
 
@@ -376,7 +322,7 @@ int main() {
                          Case{"ANY replaced opener zero level", Route::ReplacedZero, 1},
                          Case{"ANY replaced opener fresh exit", Route::ReplacedReissue, 1},
                          Case{"ANY replaced opener second lot", Route::TwoLots, 2},
-                         Case{"ANY replaced opener dependent stop", Route::EndedStop, 1},
+                         Case{"ANY replaced opener cancelled bracket", Route::EndedStop, 1},
                          Case{"FIFO replaced opener", Route::ReplacedFifo, 1},
                          Case{"ANY replaced opener pyramid 2", Route::Replaced, 2},
                          Case{"ANY twice replaced opener", Route::ReplacedTwice, 1},

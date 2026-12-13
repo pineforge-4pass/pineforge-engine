@@ -7,13 +7,13 @@ enum class Route { EmptyClose, CloseAll, CountedClose, DeferredSell, RearmedBuy 
 
 class Probe final : public Host {
 public:
-    Probe(Amount a, Route r) : Host(a, r == Route::CountedClose), route(r) {
-        fixture_retain_all_events();
-    }
+    Probe(Amount a, Route r) : Host(a, r == Route::CountedClose), route(r) {}
 
     void budget(bool buy, double stop = missing) {
         ++calls;
+        const int before = pending_order_count();
         strategy_entry("budget", buy, missing, stop, 0.0, "", "", 0, type(amount));
+        added = pending_order_count() - before;
     }
 
     void on_source_bar(const Bar&) override {
@@ -40,7 +40,7 @@ public:
     }
 
     const Route route;
-    int calls = 0;
+    int calls = 0, added = -1;
     double held = missing;
 };
 
@@ -64,15 +64,7 @@ bool check(Amount a, Route r, const char* label) {
         || (!sell && !buy && p.held != 1))
         return report("NOT COMPARED", label, a);
 
-    int seed_orders = 0, budget_orders = 0;
-    for (const auto& event : p.native_events(0)) {
-        if (!event.command) continue;
-        if (const auto* accepted = std::get_if<no::AcceptedEvent>(&*event.command)) {
-            if (accepted->handle().incarnation == seed->incarnation) ++seed_orders;
-            if (accepted->request().label == "budget") ++budget_orders;
-        }
-    }
-    if (seed_orders != 1) return report("NOT COMPARED", label, a);
+    const int budget_orders = p.added;
     const int expected_orders = sell || buy ? 0 : 1;
     const bool no_trade = p.fills.size() == (sell ? 1U : 2U)
         && p.live_position_size() == (sell ? 1 : 0);

@@ -46,30 +46,22 @@ public:
             strategy_order("Flip", true, 82, no_price, 103);
             break;
         case 2: {
-            // The named close releases the stop on a flat book. A queued
-            // projection also says FLAT, so require a live native handle.
             need(live_position_size() == 0, "expected flat after the seed close");
             const auto& view = pending_intent_view();
             for (int i = 0; i < view.size(); ++i) {
                 pf_pending_order_v1_t row{};
                 need(view.copy_v1(i, &row) == 0, "could not copy the pending stop");
                 if (std::string(row.id) != "Flip") continue;
-                // The close changes the projection at once, but the book stays short until it fills.
-                need(row.created_position_side == static_cast<int>(PositionSide::SHORT)
-                     && row.is_long && row.stop_price == 103 && row.incarnation != 0,
-                     "expected the accepted buy stop at 103, placed while short");
-                for (const auto& w : native_working_requests())
-                    if (w.definition->handle.incarnation == row.incarnation
-                        && w.definition->request.label == "Flip"
-                        && std::holds_alternative<no::Stop>(w.definition->request.trigger))
-                        flip = w.definition->handle;
+                need(row.is_long && row.stop_price == 103 && row.qty == 82,
+                     "expected 82 units at 103 after the named close");
+                ++stops;
             }
-            need(flip.incarnation != 0, "buy stop was not working while flat");
+            need(stops == 1, "expected one buy stop while flat");
             strategy_entry("Short", false, no_price, no_price, 80);
             break;
         }
         case 3:
-            need(live_position_size() == -80 && native_working_request(flip).has_value(),
+            need(live_position_size() == -80 && pending_order_count() == 1,
                  "expected the short and the original buy stop before the gap");
             break;
         }
@@ -99,7 +91,7 @@ private:
                  && fill.resolved_price == 99.75, "expected 80 short at the slipped open");
             short_fill = fill.ordinal;
         }
-        if (fill.handle() != flip) return;
+        if (fill.request().label != "Flip") return;
         ++reversals;
         need(short_fill != 0 && fill.interval_index() == 4
              && fill.cursor.point.path_phase == NativePathPhase::Open
@@ -113,7 +105,7 @@ private:
         }
     }
 
-    no::RequestHandle flip{};
+    int stops = 0;
     std::uint64_t short_fill = 0;
     int callbacks = 0, reversals = 0;
 };

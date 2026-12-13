@@ -71,11 +71,11 @@ const Case cases[] = {
 
 class Book : public source::PineStrategyHost {
 public:
-    Book(double capital, double fee = 0.0, int lots = 1) {
+    Book(double capital, double fee = 0.0, int lots = 1, double margin = 100) {
         attach_pine_execution_adapter();
         source::PineStrategyConfig config;
         config.initial_capital = capital;
-        config.margin_long = config.margin_short = 100;
+        config.margin_long = config.margin_short = margin;
         config.pyramiding = lots;
         config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
         config.commission_value = fee;
@@ -86,18 +86,13 @@ public:
         set_syminfo_metadata("qty_step", 1);
     }
 
-    // The history includes trades too large for the intervening balance.
-    // Supply only their fills; the kernel computes and books every result.
-    void record(Close row) {
-        const auto n = static_cast<std::int64_t>(trades_.size());
-        const double qty = std::abs(row.units);
-        PyramidEntry lot{row.entry, 2 * n + 1, qty, "prior", 0};
-        execution::PhysicalExecutionContext context{};
-        context.effective_time_ms = 2 * n + 2;
-        context.account_fx = 1.0;
-        record_close_trade(build_close_trade_with_costs(
-            lot, qty, row.exit, row.units > 0, calc_commission(row.entry, qty),
-            calc_commission(row.exit, qty), context, nullptr, false));
+    // Walk the entry and exit opens with real orders. The final flat
+    // calculation sees both the trade list and the account updated.
+    void record(Close row, std::size_t index) {
+        if (index % 2 == 0)
+            strategy_order("prior", row.units > 0, std::abs(row.units));
+        else
+            strategy_close("prior");
     }
 
     bool play(const char* name, std::vector<Bar> bars) {
@@ -123,12 +118,35 @@ public:
 
 Bar level(double price) { return {price, price, price, price, 1, 0}; }
 
+std::vector<Bar> history_bars(const std::vector<Close>& history) {
+    std::vector<Bar> bars{level(history.front().entry)};
+    for (const auto& row : history) {
+        bars.push_back(level(row.entry));
+        bars.push_back(level(row.exit));
+    }
+    return bars;
+}
+
+// The historical lots can exceed the intervening cash balance. Replay
+// them without margin, then use the observed flat equity as the capital
+// of the full-margin buy. Both runs settle through the strategy host.
+class Replay final : public Book {
+public:
+    explicit Replay(const Case& row, double fee = 0)
+        : Book(row.capital + 2 * fee * row.history.size(), fee, 1, 0), spec(row) {}
+    void on_source_bar(const Bar&) override {
+        const auto i = seen++;
+        if (i / 2 < spec.history.size()) record(spec.history[i / 2], i);
+    }
+    const Case& spec;
+    double reported() const { return equity_curve_.empty() ? absent : equity_curve_.back().equity; }
+};
+
 class Buy final : public Book {
 public:
-    explicit Buy(const Case& row) : Book(row.capital), spec(row) {}
+    Buy(const Case& row, double capital) : Book(capital), spec(row) {}
     void on_source_bar(const Bar&) override {
         if (seen++ != 0) return;
-        for (const auto& row : spec.history) record(row);
         before = position();
         funds = balance();
         strategy_entry("buy", true, absent, absent, spec.buy);
@@ -149,7 +167,15 @@ public:
 };
 
 void check_buy(const Case& row) {
-    Buy book(row);
+    Replay replay(row);
+    if (!replay.play(row.name, history_bars(row.history))) return;
+    if (replay.rows().size() != row.history.size() || replay.position() != 0) {
+        ++failures;
+        std::fprintf(stderr, "%s NOT COMPARED: history %zu/%zu held %g/0\n",
+                     row.name, replay.rows().size(), row.history.size(), replay.position());
+        return;
+    }
+    Buy book(row, replay.balance());
     auto fill = level(row.price);
     const bool call = std::isfinite(row.low);
     if (call) fill.low = fill.close = row.low;
@@ -163,7 +189,7 @@ void check_buy(const Case& row) {
         expect(row.name, "fill price", book.price, row.price);
     }
     expect(row.name, "held", book.position(), row.admitted ? row.buy - call : 0);
-    const auto wanted = row.history.size() + call;
+    const std::size_t wanted = call;
     if (book.rows().size() != wanted) {
         ++failures;
         std::fprintf(stderr, "%s FAIL closes %zu expected %zu; margin details NOT COMPARED\n",
@@ -180,31 +206,19 @@ void check_buy(const Case& row) {
                      std::round(row.price * 100) * row.buy / 100);
 }
 
-class Commission final : public Book {
-public:
-    static constexpr double fee = 0.125;
-    explicit Commission(const Case& row)
-        : Book(row.capital + 2 * fee * row.history.size(), fee), spec(row) {}
-    void on_source_bar(const Bar&) override {
-        if (seen++ == 0)
-            for (const auto& row : spec.history) record(row);
-    }
-    const Case& spec;
-    double reported() const { return equity_curve_.empty() ? absent : equity_curve_.back().equity; }
-};
-
 void check_commission() {
     const auto& row = cases[0];
-    Commission book(row);
-    if (!book.play("D1", {level(row.price), level(row.price)})) return;
+    constexpr double fee = 0.125;
+    Replay book(row, fee);
+    if (!book.play("D1", history_bars(row.history))) return;
     double gains = 0, losses = 0;
     for (const auto& trade : row.history) {
         const double entry = std::round(trade.entry * 100) * tick;
         const double exit = std::round(trade.exit * 100) * tick;
-        const double pnl = (exit - entry) * trade.units - 2 * Commission::fee;
+        const double pnl = (exit - entry) * trade.units - 2 * fee;
         (pnl > 0 ? gains : losses) += pnl;
     }
-    const double capital = row.capital + 2 * Commission::fee * row.history.size();
+    const double capital = row.capital + 2 * fee * row.history.size();
     expect("D1", "commissioned trades", book.rows().size(), row.history.size());
     expect("D1", "net", book.realized(), gains + losses);
     expect("D1", "flat equity", book.balance(), capital + (gains + losses));
@@ -218,12 +232,10 @@ public:
         // The second child closes two units of the first lot, leaving
         // one unit of that lot and both units of the second for the next child.
         const auto i = seen++;
-        if (i == 0) {
-            record({1, 0.01, 0.04});
-            strategy_entry("Z", true, absent, absent, 3);
-        }
-        if (i == 1) strategy_entry("A", true, absent, absent, 2);
-        if (i == 2) strategy_exit("exit", "", 20.10, absent);
+        if (i < 2) record({1, 0.01, 0.04}, i);
+        if (i == 2) strategy_entry("Z", true, absent, absent, 3);
+        if (i == 3) strategy_entry("A", true, absent, absent, 2);
+        if (i == 4) strategy_exit("exit", "", 20.10, absent);
     }
 };
 
@@ -231,7 +243,8 @@ void check_split() {
     Split book;
     auto hit = level(20.09);
     hit.high = 20.10;
-    if (!book.play("D2", {level(20), level(20), level(20.09), hit, level(20.09)})) return;
+    if (!book.play("D2", {level(.01), level(.01), level(.04), level(20), level(20.09),
+                          hit, level(20.09)})) return;
     const auto& rows = book.rows();
     if (rows.size() != 4) {
         ++failures;
@@ -411,18 +424,20 @@ constexpr Reading readings[] = {
 
 class History final : public Book {
 public:
-    History() : Book(1000000) {}
+    History() : Book(1000000, 0, 1, 0) {}
     void on_source_bar(const Bar&) override {
-        if (seen++ != 0) return;
-        for (const auto& row : readings) {
-            record(row.trade);
-            const auto index = rows().size();
+        const auto i = seen++;
+        const auto index = i / 2;
+        if (index && i % 2 == 0) {
+            const auto& row = readings[index - 1];
+            expect("D3", "flat", position(), 0, index);
             expect("D3", "two sums", balance(), row.two_sums, index);
             if (std::isfinite(row.printed)) {
                 ++printed;
                 expect("D3", "printed flat equity", balance(), row.printed, index);
             }
         }
+        if (index < std::size(readings)) record(readings[index].trade, i);
     }
     std::size_t printed = 0;
 };
@@ -430,7 +445,9 @@ public:
 void check_history() {
     static_assert(std::size(readings) == 150);
     History book;
-    if (!book.play("D3", {level(10), level(10)})) return;
+    std::vector<Close> history;
+    for (const auto& row : readings) history.push_back(row.trade);
+    if (!book.play("D3", history_bars(history))) return;
     expect("D3", "recorded closes", book.rows().size(), std::size(readings));
     expect("D3", "printed readings", book.printed, 52);
 }

@@ -65,7 +65,7 @@ public:
 
     std::vector<Event> events;
     double chart_close = absent;
-    int accepted_buys = 0;
+    int resting = -1;
 
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
                                  const NativeDecisionContext&) override {
@@ -150,16 +150,13 @@ private:
                 strategy_order("far", false, 10, 102);
                 if (start_ == Begin::RestingWithCall) {
                     strategy_order("bid", true, 1, 98);
-                    // The second sale arms a market buy without a calculation.
-                    // It needs a matching print of its own, even with a call due.
-                    for (const auto& row : native_working_requests()) {
-                        if (row.definition->request.label != "far") continue;
-                        native_order::Request buy{native_order::Transact{1}, "M", ""};
-                        buy.owner = native_order::WaitForApplied{row.definition->handle};
-                        if (submit(buy).handle) ++accepted_buys;
-                    }
+                    resting = pending_order_count();
                 }
             }
+        } else if (start_ == Begin::RestingWithCall && pine_bar_index() == 1) {
+            // With fill calculations off the first chance to send M
+            // after the sales is the closing calculation.
+            strategy_order("M", true, 1);
         } else if (phase == Phase::High) {
             if (start_ == Begin::CancelCall) strategy_cancel_all();
             else strategy_order("M", true, 1);
@@ -227,9 +224,8 @@ bool check(const char* name, Begin start, double capital, Bar path,
                      book.last_error().c_str(), static_cast<long long>(book.script_bars_processed()));
         return false;
     }
-    if (start == Begin::RestingWithCall && book.accepted_buys != 1) {
-        std::fprintf(stderr, "%s NOT COMPARED: accepted contingent buys %d/1\n",
-                     name, book.accepted_buys);
+    if (start == Begin::RestingWithCall && book.resting != 3) {
+        std::fprintf(stderr, "%s NOT COMPARED: resting sales and bid %d/3\n", name, book.resting);
         return false;
     }
     if (book.events.size() != expected.size()) {
@@ -403,12 +399,13 @@ int main() {
         signal, {'E', L, 98, -10}, {'C', L, 90, -10}, {'C', end, 103, -10},
         {'M', C, 103, 1}, {'E', O, 101, 1}, {'C', O, 101, 1}, {'C', end, 99, 1}}, {}, &later);
 
-    // Derived, not measured: at the high 2060 - 1770 calls eight, and that
-    // buy is older than the buy sent by the calculation at the high.
+    // Derived from rules 19b and 21, not measured: 2060 - 1770 calls
+    // eight. A buy of one alone would leave 19 * 103 > 1770.
+    // expectation corrected: -11 -> -12, because that buy is refused.
     const Bar peak{100, 103, 96, 97, 1, 120'000};
     ok &= check("R20 older buy at the high", Begin::BuyWithCall, 1800, peak, {
         signal, {'E', H, 101, -10}, {'E', H, 102, -10}, {'C', H, 103, -20},
-        {'M', L, 103, 8}, {'F', L, 103, 1}, {'C', L, 96, -11}, {'C', end, 97, -11}});
+        {'M', L, 103, 8}, {'C', L, 96, -12}, {'C', end, 97, -12}});
 
     // Recorded on TradingView (2026-12-13): a waiting call stays when a later
     // look finds nothing short, and in one round buys trade before sells, the
@@ -431,8 +428,8 @@ int main() {
         {'M', C, 96, 1}, {'C', end, 97, -19}});
 
     // Derived, not measured: without fill calculations only the call trades
-    // from the high; the bid still fills on the fall and the armed market
-    // waits for the next open, just as on the funded path.
+    // from the high; the bid still fills on the fall and the closing
+    // calculation's market order waits for the next open.
     ok &= check("R23 call without fill calculations", Begin::RestingWithCall, 1800, peak, {
         signal, {'E', H, 101, -10}, {'E', H, 102, -10}, {'M', L, 103, 8},
         {'X', L, 98, 1}, {'C', end, 97, -11}, {'F', O, 101, 1}, {'C', end, 99, -10}}, {}, &later);

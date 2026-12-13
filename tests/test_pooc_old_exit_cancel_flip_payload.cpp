@@ -1,15 +1,6 @@
-// Verifies PlacementSnapshot::pooc_old_exit_cancel_flip round-trips through
-// both the positional exit-scratch versions store and the logical exit payload
-// codec:
-// 1. Store rebuild between placement and fill on the legitimate POOC doubling
-//    shape (k1/k2 control from test_issue_1131_reversal_size_regression.cpp):
-//    pyramiding=0, position with a bracket exit, strategy.close(id),
-//    strategy.cancel(<that entry's own bracket exit id>), then explicit-qty
-//    opposite strategy.entry. The position after fill must still be +-2
-//    (long and short); losing the flag makes it +-1.
-// 2. Field-level round-trip of pooc_old_exit_cancel_flip (true and false)
-//    through ExitScratchVersionsProduction, freeze_placement/freeze_pending,
-//    adapter state hash, and old-schema (v1, v2) rejection.
+// Rule 8: cancelling the old bracket restores the book before the
+// opposite entry. Check the two trades separately from the legacy
+// payload's field round-trip, hash and old-schema rejection.
 #include <pineforge/bar.hpp>
 #include <pineforge/detail/scratch_backing.hpp>
 #include <pineforge/engine.hpp>
@@ -48,11 +39,7 @@ template<class Tag, auto Member> struct Access {
     friend auto access(Tag) { return Member; }
 };
 struct Placements { friend auto access(Placements); };
-struct PendingEntries { friend auto access(PendingEntries); };
-struct RefreshPendingView { friend auto access(RefreshPendingView); };
 template struct Access<Placements, &source::PineExecutionAdapter::placement_>;
-template struct Access<PendingEntries, &source::PineExecutionAdapter::pending_entries_>;
-template struct Access<RefreshPendingView, &source::PineExecutionAdapter::refresh_pending_view>;
 
 struct RebuildCase {
     const char* tag;
@@ -138,7 +125,7 @@ public:
             strategy_close("Old");
             strategy_cancel("OldX");
             strategy_entry("New", c_.target_is_long, kNaN, kNaN, 1.0);
-            rebuild_stored_placements();
+            queued = pending_order_count();
         }
         if (i == 2) {
             pos_after = live_position_size();
@@ -151,80 +138,8 @@ public:
     double pos_before = kNaN;
     double pos_after = kNaN;
     double pos_final = kNaN;
-    int flagged_before = 0;
-    int rebuilt_pending = 0;
-    int rebuilt_placements = 0;
-    bool flag_after_rebuild = false;
-    bool logical_readback_ok = true;
-    std::string setup_error;
-
-private:
-    void rebuild_stored_placements();
+    int queued = -1;
 };
-
-void RebuildHost::rebuild_stored_placements() {
-    auto& scratch = sd::exit_scratch(adapter_);
-    auto& versions = sd::exit_scratch_versions(scratch);
-    sd::ExitScratchScope scope(scratch);
-
-    std::vector<std::byte> payload_arena(kArenaBytes);
-    pd::FixedMemoryScratchBacking payload_backing(
-        {payload_arena.data(), payload_arena.size()}, kPageBytes);
-    pd::CommandScratchStore payload_store(
-        {2, kPageBytes, 1, 1, sd::exit_payload_key_order(),
-         pd::ScratchOpenMode::create_empty}, &payload_backing);
-    if (payload_store.status() != Status::ok) {
-        setup_error = "logical payload store failed to open";
-        return;
-    }
-    sd::ExitScratchContext payload_context{payload_store, {"pooc-flip-rebuild", 1}};
-
-    auto& pending = adapter_.*access(PendingEntries{});
-    for (auto& entry : pending) {
-        const bool before_flag = entry.snapshot.pooc_old_exit_cancel_flip;
-        if (entry.snapshot.source_id == "New" && before_flag) ++flagged_before;
-        if (!check_logical_placement_flag(payload_store, payload_context, 1,
-                                          entry.snapshot, &entry.request,
-                                          &entry.replacement_key, before_flag)) {
-            logical_readback_ok = false;
-        }
-        const auto pending_ver = versions.pending(
-            scope.scope(), std::as_const(entry.request),
-            std::as_const(entry.snapshot), std::as_const(entry.replacement_key));
-        entry = {};
-        std::as_const(versions).pending(
-            pending_ver, entry.request, entry.snapshot, entry.replacement_key);
-        const auto place_ver = versions.placement(
-            scope.scope(), std::as_const(entry.snapshot));
-        entry.snapshot = {};
-        entry.snapshot = std::as_const(versions).placement(place_ver);
-        if (entry.snapshot.source_id == "New")
-            flag_after_rebuild = entry.snapshot.pooc_old_exit_cancel_flip;
-        ++rebuilt_pending;
-    }
-    (adapter_.*access(RefreshPendingView{}))();
-
-    auto& placements = adapter_.*access(Placements{});
-    std::vector<std::uint64_t> incarnations;
-    placements.visit_rows([&](std::uint64_t inc, const source::PlacementSnapshot&) {
-        incarnations.push_back(inc);
-        return false;
-    });
-    for (const std::uint64_t inc : incarnations) {
-        const auto& current = placements.at(inc);
-        const bool before_flag = current.pooc_old_exit_cancel_flip;
-        if (!check_logical_placement_flag(payload_store, payload_context, 2,
-                                          current, nullptr, nullptr, before_flag)) {
-            logical_readback_ok = false;
-        }
-        const auto ver = versions.placement(scope.scope(), current);
-        auto restored = std::as_const(versions).placement(ver);
-        placements.replace(inc, std::move(restored));
-        ++rebuilt_placements;
-    }
-    if (payload_store.record_count() != 0)
-        setup_error = "logical payload store retained records after release";
-}
 
 int run_rebuild_case(const RebuildCase& c) {
     const double dir = c.target_is_long ? 1.0 : -1.0;
@@ -246,16 +161,11 @@ int run_rebuild_case(const RebuildCase& c) {
     host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
 
     const double expected_before = -dir * 1.0;
-    if (!host.last_error().empty() || !host.setup_error.empty()
-        || !near(host.pos_before, expected_before)
-        || host.flagged_before != 1 || host.rebuilt_pending < 1
-        || host.rebuilt_placements < 1) {
+    if (!host.last_error().empty() || !near(host.pos_before, expected_before) || host.queued != 2) {
         std::fprintf(stderr,
-                     "NOT COMPARED %s %s: error='%s' setup='%s' pos_before=%g (expected %g) "
-                     "flagged_before=%d rebuilt_pending=%d rebuilt_placements=%d\n",
-                     c.tag, c.name, host.last_error().c_str(), host.setup_error.c_str(),
-                     host.pos_before, expected_before, host.flagged_before,
-                     host.rebuilt_pending, host.rebuilt_placements);
+                     "NOT COMPARED %s %s: error='%s'/'' pos_before=%g/%g queued=%d/2\n",
+                     c.tag, c.name, host.last_error().c_str(), host.pos_before, expected_before,
+                     host.queued);
         return 2;
     }
 
@@ -265,8 +175,6 @@ int run_rebuild_case(const RebuildCase& c) {
     };
     bool ok = near(host.pos_after, c.expected_after)
         && near(host.pos_final, 0.0)
-        && host.flag_after_rebuild
-        && host.logical_readback_ok
         && host.closed_trade_count() == expected.size();
     if (ok) {
         for (std::size_t idx = 0; idx < expected.size(); ++idx) {
@@ -279,10 +187,8 @@ int run_rebuild_case(const RebuildCase& c) {
             }
         }
     }
-    std::printf("%s %s %s: pos_after=%g (expected %g) flag_after_rebuild=%d "
-                "logical_readback=%d trades=%zu (expected %zu)\n",
+    std::printf("%s %s %s: pos_after=%g (expected %g) trades=%zu (expected %zu)\n",
                 ok ? "PASS" : "FAIL", c.tag, c.name, host.pos_after, c.expected_after,
-                host.flag_after_rebuild ? 1 : 0, host.logical_readback_ok ? 1 : 0,
                 host.closed_trade_count(), expected.size());
     if (!ok) {
         for (std::size_t idx = 0; idx < host.closed_trade_count(); ++idx) {

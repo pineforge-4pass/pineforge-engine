@@ -40,29 +40,38 @@ public:
                 measure("flat-order", 0);
         } else if (test_ == Case::Queued) {
             if (bar == 0) {
-                // All three settle at this calculation point, while their
-                // applied notifications wait until the script returns.
-                if (!fill_now("first", true, 1) || !fill_now("turn", false, 2)
-                    || !fill_now("back", true, 2)) return;
+                // Queue the turns with the opening. A tie visits the
+                // low before the high (derived from rule 1, not measured).
+                strategy_order("first", true, 1);
+                strategy_order("turn", false, 2, missing, 99);
+                strategy_order("back", true, 2, missing, 101);
+                require("three orders at signal", pending_order_count(), 3);
                 if (!require("notifications inside calculation", notifications_, 0)) return;
-                measure_live("before-delivery");
             }
-            if (bar == 1 && require("delivered fills", notifications_, 3))
-                measure_live("after-delivery");
+            if (bar == 1 && require("delivered fills", notifications_, 3)
+                && require("closed lots", closed_trade_count(), 2))
+                measure_live("back", 1);
         } else {
             if (bar == 0) strategy_order("small", true, small_lot);
             if (bar == 1 && require("small opening settled", small_cycle_ > 0, true)
-                && require("lots after source cleanup", native_open_lots(missing).size(), 0))
+                && require("one step is a lot", live_position_size() == small_lot, true))
+                strategy_close("small");
+            if (bar == 2 && require("flat after close", live_position_size() == 0, true)
+                && require("one step closed", trade_count() == 1 && get_trade(0).qty == small_lot, true))
                 strategy_order("next", true, 1);
-            if (bar == 2 && require("fresh cycle after small opening",
+            if (bar == 3 && require("fresh cycle after small close",
                                     position_cycle_seq() > small_cycle_, true))
-                measure_live("after-small");
+                measure_live("next", 1);
         }
     }
 
     void on_native_applied_event(const no::ExecutionAppliedEvent& fill,
                                  const NativeDecisionContext&) override {
         ++notifications_;
+        if (test_ == Case::Queued && fill.request().label == "turn") {
+            require("first turn at the low", fill.resolved_price == 99, true);
+            measure_live("turn", -1);
+        }
         if (fill.request().label == "small" && fill.opened_units == small_lot)
             small_cycle_ = fill.cycle_after;
     }
@@ -73,7 +82,7 @@ public:
                          last_run_status(), last_error().c_str());
             return 1;
         }
-        require("placement observations", observed_, test_ == Case::Queued ? 2 : 1);
+        require("book observations", observed_, test_ == Case::Queued ? 2 : 1);
         return failed_ ? 1 : 0;
     }
 
@@ -86,21 +95,18 @@ private:
         return false;
     }
 
-    bool fill_now(const char* label, bool buy, double qty) {
-        strategy_order(label, buy, qty);
-        for (const auto& row : native_working_requests()) {
-            if (row.definition->request.label != label) continue;
-            const auto outcome = execute_current({row.definition->handle});
-            return require("current request applied",
-                           std::holds_alternative<no::ExecutionAppliedEvent>(outcome), true);
-        }
-        return require("working market order", 0, 1);
-    }
-
-    void measure_live(const char* label) {
+    void measure_live(const char* label, double units) {
         const auto lots = native_open_lots(missing);
-        if (require("open lot", lots.size(), 1) && require("nonzero lot cycle", lots[0].cycle > 0, true))
-            measure(label, lots[0].cycle);
+        if (!require("open lot", lots.size(), 1)) return;
+        ++observed_;
+        const auto& lot = lots.front();
+        if (lot.entry_label != label || lot.signed_units != units || lot.cycle <= previous_cycle_) {
+            std::fprintf(stderr, "FAIL %s: got %s %g/%g cycle %lld expected >%lld\n",
+                         label, lot.entry_label.c_str(), lot.signed_units, units,
+                         static_cast<long long>(lot.cycle), static_cast<long long>(previous_cycle_));
+            failed_ = true;
+        }
+        previous_cycle_ = lot.cycle;
     }
 
     void measure(const char* label, std::int64_t expected) {
@@ -129,6 +135,7 @@ private:
     int notifications_ = 0;
     int observed_ = 0;
     std::int64_t small_cycle_ = 0;
+    std::int64_t previous_cycle_ = 0;
     bool failed_ = false;
 };
 }  // namespace

@@ -40,16 +40,21 @@ public:
 
     int pending(const char* id) const {
         int count = 0;
-        for (const auto& row : adapter_.fixture_pending_snapshots())
-            count += row.snapshot.source_id == id;
+        for (int i = 0; i < pending_order_count(); ++i) {
+            pf_pending_order_v1_t row{};
+            if (pending_intent_view().copy_v1(i, &row)) return -1;
+            count += std::string(row.id) == id;
+        }
         return count;
     }
 
     void close_claims(int& count, double& units) const {
-        for (const auto& row : adapter_.fixture_pending_snapshots()) {
-            if (row.snapshot.family != source::PineOrderFamily::Close) continue;
+        for (int i = 0; i < pending_order_count(); ++i) {
+            pf_pending_order_v1_t row{};
+            if (pending_intent_view().copy_v1(i, &row)) { units = missing; return; }
+            if (std::string(row.id) != close_id) continue;
             ++count;
-            units += row.snapshot.projection_remaining_qty;
+            units += row.qty;
         }
     }
 
@@ -423,17 +428,15 @@ public:
         else strategy_entry("entry", row.buy, row.limit, row.stop, row.qty);
         placed = pending_order_count();
         if (std::isfinite(row.sizing_price)) {
-            for (const auto& item : adapter_.fixture_pending_snapshots()) {
-                if (item.snapshot.source_id != "entry") continue;
-                basis = item.snapshot.sizing.price;
-                frozen = item.snapshot.sizing.frozen_units;
-            }
+            pf_pending_order_v1_t order{};
+            if (placed == 1 && !pending_intent_view().copy_v1(0, &order)
+                && std::string(order.id) == "entry") frozen = order.qty;
         }
     }
 
     const FlatRow& row;
     double sized = missing;
-    double basis = missing, frozen = missing;
+    double frozen = missing;
     int placed = -1;
 };
 
@@ -445,10 +448,9 @@ bool flat_check(const FlatRow& row) {
                      row.name, int(done), book.last_error().c_str(), book.placed);
         return false;
     }
-    if (std::isfinite(row.sizing_price)
-        && (book.basis != row.sizing_price || book.frozen != std::abs(row.opened))) {
-        std::fprintf(stderr, "%s FAIL: at call price %g/%g units %g/%g placed %d/%d; "
-                     "fill details NOT COMPARED\n", row.name, book.basis, row.sizing_price,
+    if (std::isfinite(row.sizing_price) && book.frozen != std::abs(row.opened)) {
+        std::fprintf(stderr, "%s FAIL: at call (basis %g) units %g/%g placed %d/%d; "
+                     "fill details NOT COMPARED\n", row.name, row.sizing_price,
                      book.frozen, std::abs(row.opened), book.placed, row.placed);
         return false;
     }
@@ -850,12 +852,12 @@ public:
         strategy_entry("add", side > 0, missing, missing, lot);
         strategy_entry("turn", side < 0);
         if (follow) strategy_entry("later", side < 0, missing, missing, 5);
-        for (const auto& item : native_working_requests()) {
-            const auto& request = item.definition->request;
-            const auto* amount = std::get_if<no::Transact>(&request.intent);
-            const double placed = amount ? amount->signed_units : missing;
-            if (request.label == "turn") turn += placed;
-            if (request.label == "later") later += placed;
+        for (int i = 0; i < pending_order_count(); ++i) {
+            pf_pending_order_v1_t order{};
+            if (pending_intent_view().copy_v1(i, &order)) { turn = missing; return; }
+            const double placed = order.is_long ? order.qty : -order.qty;
+            if (std::string(order.id) == "turn") turn += placed;
+            if (std::string(order.id) == "later") later += placed;
         }
     }
 
