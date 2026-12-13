@@ -3,9 +3,7 @@
 #include "pine_intent_state.hpp"
 #include "pine_value_admit_doors.hpp"
 
-#include <cmath>
 #include <limits>
-#include <stdexcept>
 
 namespace pineforge::source {
 
@@ -53,11 +51,7 @@ void PineStrategyHost::send_entry(const std::string& id, bool is_long, double li
                                   double stop_price, double qty, const std::string& comment,
                                   const std::string& oca_name, int oca_type, int qty_type) {
     if constexpr (order_machine_decides) {
-        // A missing amount uses the declaration. An explicit cash amount
-        // or share of equity must never be taken for a number of units.
-        if (std::isfinite(qty) && qty_type >= 0 && qty_type != static_cast<int>(QtyType::FIXED))
-            throw std::runtime_error("The order machine can't decide this yet: strategy.entry qty_type");
-        link_.entry(id, is_long, limit_price, stop_price, qty, comment, oca_name, oca_type);
+        link_.entry(id, is_long, limit_price, stop_price, qty, comment, oca_name, oca_type, qty_type);
     } else {
         adapter_.entry(id, is_long, limit_price, stop_price, qty, comment, oca_name,
                        oca_type, qty_type);

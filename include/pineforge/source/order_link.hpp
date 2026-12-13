@@ -39,9 +39,11 @@ public:
 
     // The script's calls, in the order the script makes them, while one
     // of its calculations runs. The numbers are the script's own: NaN
-    // where it gave none. group_kind is the script's oca_type.
+    // where it gave none. group_kind is the script's oca_type, qty_kind
+    // what qty counts: units, or for a QtyType a share of the equity or cash.
     void entry(const std::string& id, bool is_long, double limit, double stop, double qty,
-               const std::string& comment, const std::string& group, int group_kind);
+               const std::string& comment, const std::string& group, int group_kind,
+               int qty_kind = -1);
     void order(const std::string& id, bool is_long, double limit, double stop, double qty,
                const std::string& comment, const std::string& group, int group_kind);
     // place tells two calls in the script's text apart; one call that runs

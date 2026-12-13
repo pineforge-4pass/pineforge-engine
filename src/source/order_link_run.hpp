@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <string>
@@ -20,6 +21,15 @@
 #include <vector>
 
 namespace pineforge::source {
+
+// The library's word for a kind of size in the engine's numbers.
+inline pine::orders::SizeKind size_kind(int type) {
+    switch (static_cast<QtyType>(type)) {
+    case QtyType::CASH: return pine::orders::SizeKind::Cash;
+    case QtyType::PERCENT_OF_EQUITY: return pine::orders::SizeKind::PercentOfEquity;
+    default: return pine::orders::SizeKind::Units;
+    }
+}
 
 // What the three files of the link share:
 //   order_link.cpp        starts a run and plays the bar through the machine;
@@ -69,6 +79,14 @@ struct OrderLink::Run final : order_machine::Host {
     double here = 0;      // the point's price as the chart gives it
     bool closing = false; // the calculation at the bar's close
     double rate = 1;      // account currency for one unit of the symbol's
+    bool first_bar = true;
+    std::size_t limit_ref = 0; // the note of a close a risk limit sends
+
+    // A round trades at the very price of the next visit only at the bar's
+    // open and behind its close. These lots opened in such a round; the
+    // day's loss doesn't count their fee before the point after.
+    bool at_point = false;
+    std::vector<order_machine::Ticket> fresh;
 
     // What the library wants to know about the point of a call.
     pine::orders::Moment moment() const;
@@ -78,17 +96,24 @@ struct OrderLink::Run final : order_machine::Host {
     void calculate(double price, bool closing) override;
     void filled(const order_machine::Fill& fill) override;
 
-    // The host's lot for each open lot of the machine, with the steps it
-    // still has. Both books lose the same units in the same order.
+    // The host's lot for each open lot of the machine, with the steps the
+    // machine still has in it. The trade list closes its oldest lots unless
+    // the strategy closes any, so the host's own lots can be others. They
+    // are those of the account.
     struct Held {
         std::uint64_t opening = 0; // the host lot's entry_incarnation
         order_machine::Steps steps = 0;
     };
     std::unordered_map<order_machine::Ticket, Held> held;
     std::uint64_t last_opening = 0;
-    std::size_t closed = 0; // trades closed so far: one for each lot a fill took
-    // Writes one fill: first a row for each lot it took, then the new lot.
+    std::size_t closed = 0; // rows written to the trade list so far
+    // Writes one fill: first a row for each trade it closes, then the new lot.
     void settle(const order_machine::Fill& fill);
+
+    // The same number for every lot ever opened, also behind the machine's.
+    std::unordered_map<order_machine::Ticket, std::uint64_t> openings;
+    // The account's closed trades still to be matched with the host's rows.
+    std::deque<order_machine::Account::Closed> rows;
 
     // Ends the run: the machine can't decide this yet.
     [[noreturn]] static void missing(const std::string& name);

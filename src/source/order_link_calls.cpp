@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "order_link_run.hpp"
+
+#include <orders/closes.hpp>
+#include <orders/entries.hpp>
+#include <orders/exits.hpp>
+#include <orders/plain.hpp>
+
+#include <cmath>
+#include <limits>
+
+namespace pineforge::source {
+namespace {
+
+order_machine::Side order_side(bool is_long) {
+    return is_long ? order_machine::Side::Buy : order_machine::Side::Sell;
+}
+
+order_machine::Group order_group(const std::string& name, int kind) {
+    using order_machine::Group;
+    if (name.empty()) return {};
+    if (kind == 1) return {Group::Cancel, name};
+    if (kind == 2) return {Group::Reduce, name};
+    return {};
+}
+
+} // namespace
+
+std::size_t OrderLink::Run::note(Note::Kind kind, const std::string& id,
+                                 const std::string& comment) {
+    const auto [it, added] = note_numbers.try_emplace({kind, id, comment}, notes.size());
+    if (added) notes.push_back({kind, id, comment});
+    return it->second;
+}
+
+std::size_t OrderLink::Run::text(const std::string& value) {
+    if (value.empty()) return 0;
+    const auto [it, added] = text_numbers.try_emplace(value, texts.size());
+    if (added) texts.push_back(value);
+    return it->second;
+}
+
+void OrderLink::entry(const std::string& id, bool is_long, double limit, double stop, double qty,
+                      const std::string& comment, const std::string& group, int group_kind,
+                      int qty_kind) {
+    auto& run = *run_;
+    if (run.risk.refuses()) return;
+    auto settings = run.settings;
+    if (std::isfinite(qty) && size_kind(qty_kind) != pine::orders::SizeKind::Units) {
+        // For this one call its own cash or share is the declared size.
+        settings.size_kind = size_kind(qty_kind);
+        settings.size = qty;
+        qty = std::numeric_limits<double>::quiet_NaN();
+    }
+    const pine::orders::OrderCall call{
+        id, order_side(is_long), qty, limit, stop, order_group(group, group_kind),
+        run.text(comment), run.note(Run::Note::Entry, id, comment)};
+    pine::orders::entry(run.machine, settings, run.moment(), call);
+}
+
+void OrderLink::order(const std::string& id, bool is_long, double limit, double stop, double qty,
+                      const std::string& comment, const std::string& group, int group_kind) {
+    auto& run = *run_;
+    if (run.risk.refuses()) return;
+    const pine::orders::OrderCall call{
+        id, order_side(is_long), qty, limit, stop, order_group(group, group_kind),
+        run.text(comment), run.note(Run::Note::Order, id, comment)};
+    pine::orders::order(run.machine, run.settings, run.moment(), call);
+}
+
+void OrderLink::close(const std::string& entry_id, const std::string& comment, double qty,
+                      double percent, bool immediately, std::uint64_t place) {
+    auto& run = *run_;
+    if (run.risk.refuses()) return;
+    auto& numbers = run.close_numbers;
+    const auto number = numbers.try_emplace({place, place == 0 ? entry_id : ""},
+                                            numbers.size() + 1).first->second;
+    const pine::orders::CloseCall call{
+        entry_id, number, qty, percent, immediately,
+        run.text(comment), run.note(Run::Note::Close, entry_id, comment)};
+    pine::orders::close(run.machine, run.settings, run.moment(), call);
+}
+
+void OrderLink::close_all() {
+    auto& run = *run_;
+    if (run.risk.refuses()) return;
+    pine::orders::CloseCall call{};
+    call.ref = run.note(Run::Note::CloseAll, "", "");
+    pine::orders::close_all(run.machine, run.settings, run.moment(), call);
+}
+
+void OrderLink::exit(const Exit& call) {
+    auto& run = *run_;
+    if (run.risk.refuses()) return;
+    const auto text = [&](const std::optional<std::string>& comment) {
+        return run.text(comment ? *comment : call.comment);
+    };
+    const pine::orders::ExitCall exit_call{
+        call.id, call.from_entry, call.qty, call.percent,
+        call.limit, call.stop, call.trail_price,
+        call.profit, call.loss, call.trail_points, call.trail_offset, call.group,
+        text(call.comment_profit), text(call.comment_loss), text(call.comment_trailing),
+        run.note(Run::Note::Exit, call.id, call.comment)};
+    pine::orders::exit(run.machine, run.settings, exit_call);
+}
+
+void OrderLink::cancel(const std::string& id) {
+    auto& run = *run_;
+    pine::orders::cancel(run.machine, id);
+}
+
+void OrderLink::cancel_all() {
+    auto& run = *run_;
+    pine::orders::cancel_all(run.machine);
+}
+
+void OrderLink::allow(bool longs, bool shorts) {
+    auto& run = *run_;
+    run.settings.longs = longs;
+    run.settings.shorts = shorts;
+}
+
+void OrderLink::most_units(double units) {
+    auto& run = *run_;
+    run.settings.most_units = units > 0 ? units : pine::orders::infinity;
+}
+
+void OrderLink::most_loss_per_day(double loss, bool percent) {
+    auto& run = *run_;
+    run.risk.limits.loss_per_day = loss;
+    run.risk.limits.loss_in_percent = percent;
+}
+
+void OrderLink::most_drawdown(double loss, bool percent) {
+    auto& run = *run_;
+    run.risk.limits.drawdown = loss;
+    run.risk.limits.drawdown_in_percent = percent;
+}
+
+void OrderLink::most_fills_per_day(int fills) {
+    auto& run = *run_;
+    run.risk.limits.fills_per_day = fills;
+}
+
+void OrderLink::most_losing_days(int days) {
+    auto& run = *run_;
+    run.risk.limits.losing_days = days;
+}
+
+} // namespace pineforge::source
