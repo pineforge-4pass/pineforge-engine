@@ -175,15 +175,17 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, const
             }
             const double value = leg.from_opening ? lot.opened_at + d * leg.level : leg.level;
             // Check each distance before a nearer absolute price can hide an overflow.
-            if (leg.from_opening && std::isfinite(lot.opened_at) && !std::isfinite(value))
+            if (leg.from_opening && std::isfinite(leg.level) && std::isfinite(lot.opened_at)
+                && !std::isfinite(value))
                 engine_command_value_invalid_or_count("relative_price.level",
                     EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
             if (!p.level || d * (value - *p.level) < 0 || (value == *p.level && !leg.from_opening))
                 p = {kind, value, i};
         }
-        if (p.level) {
+        // A bound beyond all prints needs no tick. Only finite prices can be rounded.
+        if (p.level && std::isfinite(*p.level)) {
             const double rounded = on_tick({kind, *p.level}, side, market.tick, market.slack, market.unit).level;
-            if (legs[p.leg].from_opening && std::isfinite(*p.level) && !std::isfinite(rounded))
+            if (legs[p.leg].from_opening && !std::isfinite(rounded))
                 engine_command_value_invalid_or_count("relative_price.level",
                     EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
             p.level = rounded;
@@ -205,7 +207,7 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, const
         // Start before comparing the stop with the one in the queue.
         if (next.place && !next.best && now && Price{Price::Trail, next.start}.reached(side, *now))
             next.best = now;
-        if (next.best) {
+        if (next.best && !std::isnan(next.offset)) {
             const double p = on_tick({Price::Stop, *next.best + sign(side) * next.offset}, side,
                                      market.tick, market.slack, market.unit).level;
             if (!stop.level || sign(side) * (p - *stop.level) <= 0)
@@ -951,8 +953,9 @@ std::vector<Outcome> Machine::exit(Call call, Scope scope, QuantityIntent wish,
     check_reduction(call, wish);
     for (const auto& leg : legs) {
         check(leg.kind != Price::StopLimit, "Leg::kind", "Market, Limit, Stop or Trail", leg.kind);
-        if (leg.kind != Price::Market) check_finite("Leg::level", leg.level);
-        if (leg.kind == Price::Trail) check_amount("Leg::offset", leg.offset);
+        if (leg.kind != Price::Market && !(leg.from_opening && leg.level == Leg::passed))
+            check_finite("Leg::level", leg.level);
+        if (leg.kind == Price::Trail && !std::isnan(leg.offset)) check_amount("Leg::offset", leg.offset);
     }
     const auto mine = ranked(scope);
     if (at_market(legs)) {

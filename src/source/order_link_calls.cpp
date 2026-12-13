@@ -105,7 +105,7 @@ void check_distances(const OrderLink::Exit& call, const pine::orders::Settings& 
         admit_scaled(ticks, RelativePrice{}, distance);
     }
     admit_strategy_order_levels(settings, {}, {}, call.trail_points);
-    if (!std::isnan(call.trail_points) || !std::isnan(call.trail_price))
+    if (std::isfinite(call.trail_points) || !std::isnan(call.trail_price))
         admit_scaled(pine::orders::trail_offset_ticks(call.trail_offset), RelativePrice{}, distance);
 }
 

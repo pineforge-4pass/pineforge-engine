@@ -88,10 +88,13 @@ struct Scope {
 };
 
 struct Leg {
+    // A distance behind every finite print, on either side of the lot.
+    static constexpr double passed = -std::numeric_limits<double>::infinity();
+
     Price::Kind kind = Price::Stop; // Market: a close on every lot of its scope
     double level = 0; // Trail: activation on the winning side
     bool from_opening = false; // level is a distance from the lot's opening price
-    double offset = 0; // Trail: distance behind the best price
+    double offset = 0; // Trail: distance behind the best price; NaN leaves the stop unpriced
     std::size_t text = 0; // like Call::text, for this leg alone
 };
 

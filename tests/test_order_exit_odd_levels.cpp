@@ -12,6 +12,7 @@ using namespace pineforge;
 using source::OrderLink;
 
 constexpr double none = std::numeric_limits<double>::quiet_NaN();
+constexpr double inf = std::numeric_limits<double>::infinity();
 // The rule is recorded on TradingView; the prices here are our own.
 constexpr double price = 84;
 int failures = 0;
@@ -48,6 +49,8 @@ struct Strategy final : source::PineStrategyHost {
         play(2, open, end, [](const auto&, bool) {});
         link_.end();
     }
+
+    int pending() const { return link_.standing_orders({}); }
 };
 
 OrderLink::Exit whole_exit() {
@@ -57,6 +60,8 @@ OrderLink::Exit whole_exit() {
     call.percent = 100;
     call.qty = call.limit = call.stop = call.profit = call.loss = none;
     call.trail_points = call.trail_price = call.trail_offset = none;
+    call.comment_profit = "limit";
+    call.comment_loss = "stop";
     call.comment_trailing = "trail";
     return call;
 }
@@ -92,10 +97,90 @@ void negative_offset(int d) {
     const double open = price - d * 2;
     expect_fill("past start", d, past, open, open, open, "trail");
 }
+
+void passed_levels(int d) {
+    // Gap away from the level a stop or a limit at the call price would need.
+    const double up = price + d * 2;
+    const double down = price - d * 10;
+    auto stop = whole_exit();
+    stop.stop = inf;
+    expect_fill("infinite stop", d, stop, up, up, up, "stop");
+    stop.limit = up + d * 2;
+    expect_fill("infinite stop beside limit", d, stop, up, stop.limit, up, "stop");
+
+    auto limit = whole_exit();
+    limit.limit = inf;
+    expect_fill("infinite limit", d, limit, down, down, down, "limit");
+    limit.stop = down - d * 2;
+    expect_fill("infinite limit beside stop", d, limit, down, limit.stop, down, "limit");
+
+    auto profit = whole_exit();
+    profit.profit = inf;
+    expect_fill("infinite profit", d, profit, down, down, down, "limit");
+    profit.stop = down - d * 2;
+    expect_fill("infinite profit beside stop", d, profit, down, profit.stop, down, "limit");
+}
+
+void omitted_levels(int d) {
+    auto stop = whole_exit();
+    stop.stop = -inf;
+    stop.limit = price + d * 6;
+    expect_fill("absent stop", d, stop, price, price + d * 8, stop.limit, "limit");
+
+    auto limit = whole_exit();
+    limit.limit = -inf;
+    limit.stop = price - d * 6;
+    expect_fill("absent limit", d, limit, price, price - d * 8, limit.stop, "stop");
+
+    auto loss = whole_exit();
+    loss.loss = inf;
+    loss.limit = price + d * 6;
+    expect_fill("absent loss", d, loss, price, price + d * 8, loss.limit, "limit");
+}
+
+void expect_held(const char* name, int d, const OrderLink::Exit& call, int pending) {
+    Strategy s;
+    s.run_exit(d, call, price, price + d * 10);
+    if (s.closed_trade_count() || s.live_position_size() != d || s.pending() != pending) {
+        ++failures;
+        std::cerr << name << " side " << d << ": expected no close and " << pending
+                  << " pending, got " << s.closed_trade_count() << " closed, "
+                  << s.live_position_size() << " held, " << s.pending() << " pending\n";
+    }
+}
+
+void trail_levels(int d) {
+    auto points = whole_exit();
+    points.trail_offset = 0;
+    points.trail_points = inf;
+    expect_held("positive infinite points", d, points, 0);
+    points.trail_points = -inf;
+    expect_held("negative infinite points", d, points, 0);
+    points.trail_price = price + d * 6;
+    expect_fill("finite start beside absent points", d, points, price, price + d * 10,
+                points.trail_price, "trail");
+
+    auto start = whole_exit();
+    start.trail_price = price + d * 6;
+    expect_held("no offset", d, start, 1);
+    start.trail_offset = inf;
+    expect_held("infinite offset", d, start, 1);
+
+    // The first open is already worse. Only a trail running from the call
+    // can stop three ticks from the call price instead of from that open.
+    start.trail_price = inf;
+    start.trail_offset = 3;
+    expect_fill("infinite start", d, start, price - d * 2, price - d * 10,
+                price - d * 6, "trail");
+}
 } // namespace
 
 int main() {
-    negative_offset(1);
-    negative_offset(-1);
+    for (int d : {1, -1}) {
+        negative_offset(d);
+        passed_levels(d);
+        omitted_levels(d);
+        trail_levels(d);
+    }
     return failures ? 1 : 0;
 }
