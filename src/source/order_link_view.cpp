@@ -65,7 +65,6 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
     using order_machine::Side;
     using order_machine::Steps;
     using order_machine::Ticket;
-    if (!run_) return 0;
     const auto& run = *run_;
     const auto& state = run.machine.state();
     const double step = run.market.step, tick = run.market.tick;

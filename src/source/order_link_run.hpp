@@ -36,7 +36,7 @@ inline pine::orders::SizeKind size_kind(int type) {
 //   order_link_calls.cpp  turns the script's calls into calls of the library;
 //   order_link_book.cpp   writes each fill into the host's position and trades.
 struct OrderLink::Run final : order_machine::Host, order_machine::Money {
-    explicit Run(PineStrategyHost& host);
+    Run(PineStrategyHost& host, const PineStrategyConfig& config, bool margin_call_enabled);
     Run(const Run&) = delete; // machine, account and walk point at each other
     Run& operator=(const Run&) = delete;
 
@@ -55,8 +55,8 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     // With calls off, still check funds, book every fill and mark every
     // price. Return no call from either look: sending one would already
     // reset the book and put exits to sleep.
-    order_machine::Money* money() {
-        if (host.margin_call_enabled()) return &account;
+    order_machine::Money* money(bool margin_call_enabled) {
+        if (margin_call_enabled) return &account;
         return this;
     }
     order_machine::Allowed asked(const order_machine::Asked& call) override {

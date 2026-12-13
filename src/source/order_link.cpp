@@ -83,35 +83,39 @@ const char* limit_comment(pine::orders::Risk::Reason reason) {
 
 } // namespace
 
-OrderLink::OrderLink(PineStrategyHost& host) : host_(host) {}
+// The host builds its link before its declaration and margin switch.
+// Its base already owns the symbol. Use the declaration defaults until begin().
+OrderLink::OrderLink(PineStrategyHost& host)
+    : host_(host), run_(std::make_unique<Run>(host, PineStrategyConfig{}, true)) {}
 OrderLink::~OrderLink() = default;
 
 void OrderLink::begin() {
-    run_ = std::make_unique<Run>(host_);
+    run_ = std::make_unique<Run>(host_, host_.config_, host_.margin_call_enabled());
 }
 
-OrderLink::Run::Run(PineStrategyHost& owner)
+OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config,
+                    bool margin_call_enabled)
     : host(owner),
-      market([this] {
+      market([this, &config] {
           const double tick = host.syminfo_.mintick;
           const double scale = price_scale(tick, host.get_syminfo_metadata("pricescale"),
                                            host.price_grid_decimals());
           return order_machine::Market{
               host.qty_step_ > 0 ? host.qty_step_ : undeclared_step, tick,
-              host.config_.slippage * tick,
-              host.config_.backtest_fill_limits_assumption * tick,
+              config.slippage * tick,
+              config.backtest_fill_limits_assumption * tick,
               scale > 0 ? host.kLevelGridBandPoints / (scale * scale) : order_machine::Market{}.slack,
               scale > 0 ? 1.0 / scale : 0};
       }()),
-      settings(order_settings(host.config_, market, host.syminfo_.pointvalue)),
-      terms{host.config_.initial_capital, settings.point_value,
-            host.config_.margin_long / 100, host.config_.margin_short / 100,
-            fee_kind<order_machine::Terms::Fee>(host.config_.commission_type), settings.fee,
+      settings(order_settings(config, market, host.syminfo_.pointvalue)),
+      terms{config.initial_capital, settings.point_value,
+            config.margin_long / 100, config.margin_short / 100,
+            fee_kind<order_machine::Terms::Fee>(config.commission_type), settings.fee,
             !settings.close_by_id},
       account(market, terms),
-      machine(market, rank_id, money()),
-      walk(machine, {host.config_.calc_on_order_fills, host.config_.calc_on_every_history_tick,
-                     host.config_.process_orders_on_close}, *this),
+      machine(market, rank_id, money(margin_call_enabled)),
+      walk(machine, {config.calc_on_order_fills, config.calc_on_every_history_tick,
+                     config.process_orders_on_close}, *this),
       risk(terms.capital) {
     // Risk takes its note before it tells us which limit sent the close.
     limit_ref = note(Note::Limit, {}, {});
@@ -410,12 +414,11 @@ void OrderLink::Run::publish(native_order::ExecutionAppliedEvent event) {
 }
 
 std::optional<double> OrderLink::liquidation_price() const {
-    if (!run_ || !host_.margin_call_enabled()) return std::nullopt;
+    if (!host_.margin_call_enabled()) return std::nullopt;
     return run_->account.liquidation_price();
 }
 
 ClosedLotExcursion OrderLink::excursion(std::uint64_t opening, double units, double fee) const {
-    if (!run_) return {};
     for (const auto& lot : run_->account.state().lots) {
         // The account books a whole round before the host's first fill of it.
         const auto known = run_->openings.find(lot.number);
@@ -426,7 +429,6 @@ ClosedLotExcursion OrderLink::excursion(std::uint64_t opening, double units, dou
 }
 
 void OrderLink::hash_state(BrokerStateHashSink& f) const {
-    if (!run_) return;
     const auto& run = *run_;
     const auto& state = run.machine.state();
     f.s("pine-order-link/v1");
