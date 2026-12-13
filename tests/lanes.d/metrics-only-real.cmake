@@ -29,7 +29,7 @@ add_test(NAME test_run_json_metrics_only_rss_real
         -- -q -s -p no:cacheprovider
         --basetemp "${CMAKE_BINARY_DIR}/pytest-tmp/test_run_json_metrics_only_rss_real"
         ${PROJECT_SOURCE_DIR}/tests/test_run_json_metrics_only_real.py -k peak_rss)
-set_tests_properties(test_run_json_metrics_only_rss_real PROPERTIES LABELS mem RUN_SERIAL TRUE)
+set_tests_properties(test_run_json_metrics_only_rss_real PROPERTIES LABELS "mem;serial-slice" RUN_SERIAL TRUE)
 endif()
 endif()
 endif()

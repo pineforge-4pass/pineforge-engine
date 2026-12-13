@@ -3,7 +3,7 @@
 
 Profiles: release, debug, sanitizers, native, live-sanitizers, live-tsan, kernel. Default dir build-ci-PROFILE.
 Source guards, explicit configure, rebuild, pinned e60/0e/v13/v14/v15/v16 ABI prepare/reuse,
-CTest, install+find_package+VERSION smoke, native help / required WebSocket.
+CTest, release-only install+find_package+VERSION smoke, native help / required WebSocket.
 Fail fast on configure/build. After a successful build collect independent
 CTest and package failures in the same run. Never deletes source, tests, or
 build trees; a mismatched ABI base is a refusal to a fresh --build-dir.
@@ -11,19 +11,23 @@ build trees; a mismatched ABI base is a refusal to a fresh --build-dir.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import Decimal
+from functools import cached_property
 import json
 import os
 from pathlib import Path
 import re
 import shlex
 import shutil
+from statistics import median
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from typing import Callable
+from typing import Callable, Iterator
 from private_fixture_policy import fixture_revision, private_fixtures_overlay
 from prepare_settlement_cpp_abi_base import (
     BASE_COMMIT,
@@ -648,22 +652,22 @@ EXCLUDED_REGISTERED_MIN = {
     # One ordinary repeated-exit unit adds a source-enabled registration;
     # the kernel-only filter excludes it, so the kernel floor is unchanged.
     # The exit reservation unit adds one more the same way: +1 outside kernel.
-    # +28 rows in every engine profile: verifier 8 + preflight 8 + command-after 8 + report 4.
+    # Original +28 floor increment: verifier 8 + preflight 8 + command-after 8 + report 4.
     # Each is slices + cover - parent; native adds equivalence: 964 + 28 + 8 = 1000.
     # Three public Linux scratch-attribution cases in both fixture worlds.
     # 904/895/1000 + 3 = 907/898/1003; release/kernel 923/365 + 3 = 926/368.
-    'debug': 906, 'sanitizers': 897, 'native': 1002,  # expectation corrected: 909/900/1005 -> 906/897/1002, because the documentation revert check's three rows are removed.
+    'debug': 855, 'sanitizers': 846, 'native': 951,  # expectation corrected: 835/826/931 -> 855/846/951, because seven public test splits add 20 rows with the source layer.
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
-    # (selected + 29 then; the current slow pin covers 60): Debug 938 - 876 = 62 and
+    # (selected + 29 then; the current slow pin covers 169): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
     # ran full there: 957 and 371. Release: 957 - 62 = 895. Kernel: the offset
     # gives 309, 17 below its registry at that vintage (326), so the original bound
-    # used 337 (34 below 371); the four public splits now add 28 rows. The lab's
+    # used 337 (34 below 371); the four public splits then added 28 rows. The lab's
     # ctest -N confirms both; registration floors, not reduced run floors.
     # Basis of the offset: the existing keys count rows registered BEFORE -LE,
     # so a selected count (909, 900) is never compared with a key (876, 867).
     # See docs/ci.md, "PR tier versus MAIN/RELEASE", and COVERAGE-FLOORS.
-    'release': 925, 'kernel': 365,  # expectation corrected: 928/368 -> 925/365, because the documentation revert check's three rows are removed.
+    'release': 874, 'kernel': 322,  # expectation corrected: 854/316 -> 874/322, because six of the 20 new rows also run in kernel.
 }
 # test_native_live_websocket exits 77 wherever the linked libcurl has no
 # WebSocket support (a system libcurl); main's kernel floor counted that skip
@@ -767,8 +771,8 @@ LIVE_SANITIZERS_MIN_TESTS = 21  # 13 - 1 + 8 probe rows + 1 cover row; see docs/
 # in this comment went stale once already). The count is NOT the population
 # any one profile lowers by: how many pinned rows each profile registers is a
 # measured quantity, stated only in PRIVATE_FIXTURE_PROFILE_FLOORS below. The two
-# floor constants above keep their values and their lines so the doc anchors
-# at ci_verify.py:321 and ci_verify.py:595 do not move; the campaign's own
+# floor constants RELEASE_MIN_TESTS and KERNEL_MIN_TESTS (named here, not by line,
+# so a move cannot stale this note) keep their values; the campaign's own
 # gate is PRIVATE_FIXTURE_PROFILE_FLOORS below, the one place its numbers
 # live. The class-fix round added the three remaining split parents (test_coof_close_slippage_tapes, test_cross_mechanism_tapes, test_margin_rules_forward_replay): each reads its fixture data at run time, the private-fixture removals take the whole directory it reads (the removed file beside distributed ones in PR 1, the remaining files in PR 1b), and the row had stayed unconditionally registered -- the fixture-less tree would have run it against absent data. Each now pins whole beside its *_private half on the same EXISTS guard (tests/CMakeLists.txt), exactly as test_source_buying_power_tapes already did at 324; a two-world registration sweep over tests/CMakeLists.txt and runner/CMakeLists.txt closes at `duplicate names: 0` in both worlds. test_callback_lifecycle_tapes joined at 123: its tapes.txt is a distributed list the private-fixture PR leaves in the tree, but 60 of the cases it names are removed, so tests/CMakeLists.txt registers the row as a placeholder while the listed cases are incomplete. One of the 324, test_run_json_outputs, is registered only by the release-shaped profiles (the source layer gates its block); the observed-skip lowering counts it only in the profiles it registers in, so the kernel profile is no longer lowered one row deeper than the rows it skips. Six more joined at 129 (the fifth proof-box round): test_native_oracle_day_key_l2 and test_native_oracle_reversal_same_bar_tx_l2 (their twin source #includes oracle/test_oracle_*.cpp), test_adapter_in_place_reads, test_adapter_runtime_ambient and test_adapter_settlement_carry (tests/pine_d2c_scenarios_fixture.hpp), and test_coof_forced_waypoint_tapes (tests/fixtures/coof_forced_waypoint/cases.inc) -- each target now exists only while its removed include does, so the compile that killed the fifth configure-through run cannot recur. The PR 1b batch moved the remaining 6,242 fixture/probe files (l50/pr1b-inventory.tsv) and took the count to 319: 134 rows in tests/CMakeLists.txt (each a row whose source .cpp, quoted #include or runtime fixture the removal takes, or one of five fixture-fed targets) and 53 in runner/CMakeLists.txt (the strategy-capabilities and confirmed-capabilities e2e rows), and 3 rows whose fixture data the sources read at run time through their fixture-dir defines (test_color_tapes, test_session_transition_clock_tapes, test_source_buying_power_tapes); PR 1's fix round then pinned five rows of its own that PR 1b's 319 does not carry -- test_carried_trail_open_tapes, pinned whole, and the *_private halves of test_coof_close_slippage_tapes, test_cross_mechanism_tapes, test_source_buying_power_tapes and test_margin_rules_forward_replay (each parent row keeps replaying the distributed part, the *_private row beside it runs the same binary with --private-only) -- and the union of the two pin sets, sorted and de-duplicated, is 324; the pinned file header still names the PR 1 manifest sha. The stream-security round took it to 361: tests/CMakeLists.txt registered the fifteen test_stream_security_<case> targets, from fixtures/stream_security/<case>/generated.cpp, inside an unguarded bare-form foreach -- the shape the box's run 1 died on at configure (add_executable could not find the removed source), and the shape the four class sweeps' line walker did not expand -- so each case now sits on its own if(EXISTS ...) and, absent, registers its two rows plus the four test_stream_security_control_* rows as pinned SKIP placeholders: 327 + 34 = 361. The kernel-python round (L6's S-73 two-mode round 4, class 4) took it to 364: three Python rows the kernel profile runs outside the placeholder loop now skip whole when their private input is gone instead of failing on read_text() -- test_native_cpp_abi (scripts/check_native_cpp_abi.py gates on tests/fixtures/native_cpp_abi/), test_pending_order_v1_full_prefix and test_pending_order_v1_compiler_prefix (the two check_pending_order_prefix* scripts gate on tests/fixtures/script_cpp_abi/basev8 and basev9) -- each printing the pinned literal and exiting 77 under SKIP_RETURN_CODE 77, each carrying LABELS private_fixtures so the pinned-vs-labelled self-test still closes at zero. The same round replaced the static lowering (floor minus PRIVATE_FIXTURE_ROW_COUNT, which read -36 for the kernel floor) with an observed-skip lowering, bounded then by a floor-minimum constant of 1; PR 1b's second pass (L5 01:43's ruling) replaced that bound with a per-profile margin. The fix round (R2-F1) replaced that whole machinery with PRIVATE_FIXTURE_PROFILE_FLOORS: the observed-skip lowering moved with the registry it was meant to check (release absent ran 603 against a floor of 602 after two of main's rows had already left the registry, and up to 99 kernel rows could vanish with the floor still met), and no margin repairs a floor that follows the run down. PR 1b's first pass, L5 01:37, took it back down to 347: it had also guarded the 17 legacy-owner base names (L3A_LEGACY_OWNER_TEST_SOURCES intersected with the private rows), which main never compiles -- only their _l4a/_l4b/_l4c/_l4d twins run -- and the fix dropped those guard blocks and moved this count and the pinned file together (364 -> 347), restoring main's registry. PR 1b's second pass (L5 01:43, class 3) took it to 351: the four receipt-gated rows in tests/CMakeLists.txt are now registered on an EXISTS guard over the seven ABI-provider manifests their providers gate on, so absent manifests make each the pinned SKIP placeholder (the literal, LABELS private_fixtures, SKIP_RETURN_CODE 77) and present manifests leave the registration exactly as it was -- check_abi_receipt_skips no longer counts them as failures whose input is simply absent, the preparer's own 77+literal is a skip rather than a failed preparation (ensure_prepared_provider accepts it), and the four skips are pinned accounting like every other private-fixture row's. The class-sweep round (the private-fixtures lane's iteration 2) took it to 354: scripts/check_private_fixture_reads.py found three rows (test_coof_marketable_stop_tapes, test_pooc_close_bar_fills_tapes, test_pooc_pending_stop_tapes) still registered by the TEST_SOURCES loop while every case each replays sits under a removed directory -- they ran on the fixture-less tree and aborted -- and each now pins whole on a removed file it reads, with the kernel-absent branch its source-bound TU needs.
 # expectation corrected: 380 -> 382, because two entry replays require private tapes.
@@ -805,22 +809,22 @@ PRIVATE_FIXTURE_SKIP_LITERAL = 'SKIP private fixtures not present: '
 # The two overlay full floors are plain module-level integer literals; the proof kit
 # reads each from one line, and the table references the names. Re-measuring a row
 # means editing these literals and the `pinned` counts in the table.
-# +28 public rows: verifier 8 + preflight 8 + command-after 8 + report 4; 910 + 28 = 938, 337 + 28 = 365.
+# Original +28 floor increment: verifier 8 + preflight 8 + command-after 8 + report 4; 910 + 28 = 938, 337 + 28 = 365.
 # Scratch attribution: aggregate stays one row; nine individual cases become twelve (+3).
-# Both fixture worlds gain three public Linux rows; pinned populations stay fixed.
+# expectation corrected: 955/366 -> 872/314, because 24 scripts and 59/28 repeated dispatches leave both fixture worlds.
 # expectation corrected: Release 943/307 -> 945/309 for test_entry_runner_explicit and test_entry_runner_all_equity.
 # expectation corrected: Release 945 -> 950 -> 952 -> 949 and Kernel 368 -> 365, because five history tick rows and two fallback rows are public, then the documentation revert check's three rows are removed.
 # expectation corrected: Release 949 -> 954, because five same-bar history rows are public; Release 954 -> 955 and Kernel 365 -> 366, because one public map row registers in both profiles.
-RELEASE_MIN_TESTS = 955
-KERNEL_MIN_TESTS = 366
+RELEASE_MIN_TESTS = 904
+KERNEL_MIN_TESTS = 323
 PRIVATE_FIXTURE_PROFILE_FLOORS = {
     'release': (RELEASE_MIN_TESTS, 309),
     'kernel': (KERNEL_MIN_TESTS, 31),
 }
 
-# The earlier manifest-controls split replaced one public row with four shards (+3
-# registered/run rows in every engine profile, in either fixture world).
-# The absent minimums are 955 - 309 = 646 and 366 - 31 = 335.
+# expectation corrected: 884/575 and 317/286 -> 904/595 and 323/292, because
+# the resident map, trade and dormant cost splits each add two public rows to both profiles.
+# Scaling (1), cache setup (3), retirement (6) and multi-day periods (4) add 14 public rows to Release only.
 # The PR registration minima and runner-only floors remain lower bounds.
 
 
@@ -936,36 +940,56 @@ def permitted_exclusion_skips(pinned: frozenset[str], host_platform: str) -> fro
         if may_skip(host_platform))
 
 
-# Only these architecture-independent orchestration self-tests may carry the
-# arm workflow's exclusion label. Engine feature rows must never join it.
+# The existing explicit exclusion is for a companion full preflight.
+# expectation corrected: 59 -> 56, because both covers and the fetch lock must still run.
 CI_SCRIPT_LABEL = 'ci-script'
 PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
-    *(f'test_ci_verify_slice_{index}' for index in range(1, 9)),
-    'test_ci_verify_slices_cover',
-    'test_ci_verify_fetch_lock',
+    *(f'test_ci_verify_slice_{index}' for index in range(1, 49)),
     *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
-    'test_ci_preflight_slices_cover',
 ))
 
-# Static slow-label policy: 43 loop + 51 distinct direct LABELS names = 94.
-# The direct names span 40 assignment sites. Never derive pins from the run's registry.
+# Static slow-label policy: 105 loop + 64 distinct direct LABELS names = 169.
+# The direct names span 48 assignment sites. Never derive pins from the run's registry.
 # Conditional registration may omit pins; every discovered slow name must
 # belong to this set. A new slow row requires an explicit policy change.
-# Both eight-slice verifier and command-after families are already in the 43.
-# Four report slices replace one direct name (historical +3), already in the 51;
-# report and command-after covers remain unlabelled.
-# expectation corrected: 43 + 18 = 61 was a stale comment; current source has
-# 46 existing direct names + 4 new population names, plus the 43 loop names.
-# expectation corrected: 93 -> 94, because main adds the CLI slow name at one new site.
+# The 105 include both CI suites and eight command-after slices.
+# expectation corrected: 63/168 -> 64/169, because the resident map prefix
+# joins the direct names. The cover stays outside the slow set.
+# expectation corrected: 43 -> 83 loop names, 94 -> 134 slow and 19 -> 59 ci-script,
+# because 48 verifier slices replace eight. The direct labels do not change.
+# Engine feature rows must never join the ci-script set.
+# expectation corrected: 134 -> 164, because 22 loop and eight direct scripts run in Release.
 PINNED_SLOW_TEST_ROWS = frozenset((
     # tests/CMakeLists.txt: the timing list, labelled by its slow loop.
     'test_adapter_live_state_equivalence',
     'test_adapter_live_state_scaling',
     'test_adapter_reissue_binding',
+    'test_adapter_spec_shadowing_mutations',
     'test_aggregate_cpp_versions',
     'test_broker_state_hash_coverage_mutations',
     'test_chart_day_memo',
-    *(f'test_ci_verify_slice_{index}' for index in range(1, 9)),
+    *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
+    'test_ci_preflight_slices_cover',
+    'test_ci_verify_fetch_lock',
+    *(f'test_ci_verify_slice_{index}' for index in range(1, 49)),
+    'test_ci_verify_slices_cover',
+    'test_cmake_version_source',
+    'test_compile_inventory_pipeline',
+    'test_docs_doxygen_retry',
+    'test_kernel_profile_rows_controls',
+    'test_market_admission_schema_mutations',
+    'test_native_include_independence_tooling',
+    *(f'test_selected_window_ownership_manifest_controls_shard_{index}of4'
+      for index in range(1, 5)),
+    # Platform-dependent and separately registered script rows.
+    'test_report_channel_contract',
+    'test_report_channel_mutation_control',
+    'test_report_channel_deadlines',
+    'test_parity_jailed_adapter',
+    'test_sink_to_json',
+    'test_sink_finalize',
+    'test_corpus_subset_sink_cr150',
+    'test_lanes_cmake_d_controls',
     'test_standing_orders_wall',
     'test_l10recon1_merge_fill_liveness',
     'test_local_time_fields',
@@ -1018,6 +1042,10 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_open_report_rows_flat_slice_2',
     'test_open_report_rows_flat_slice_3',
     'test_open_report_rows_flat_slice_4',
+    'test_open_report_rows_flat_slice_5',
+    'test_open_report_rows_flat_slice_6',
+    'test_open_report_rows_flat_slice_7',
+    'test_open_report_rows_flat_slice_8',
     'test_open_report_rows_retention_flat',
     'test_report_trades_summary_flat',
     # tests/lanes.d/ledger-history-scale.cmake:4,7.
@@ -1044,17 +1072,18 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_p2_a5_string_1m',
     'test_p2_a5_map_1m',
     'test_p2_a5_map_prepared_1m',
-    # tests/lanes.d/map-capacity.cmake:30.
+    # tests/lanes.d/map-capacity.cmake:12-15.
     'test_cr559_map_capacity_resident',
+    'test_cr559_map_capacity_resident_slice_1',
     # tests/lanes.d/live-object-limit-policy.cmake and the matching
     # o1-live-limit-policy fence in tests/CMakeLists.txt.
     'test_o1_live_limit_raised',
     'test_o1_live_limit_default_unset',
     'test_o1_live_limit_default_zero',
     # expectation corrected: 92 -> 93 pins, because the finite raised-boundary
-    # row joins the existing slow property group (43 loop + 50 direct names).
+    # row joined the then-current group of 50 direct names.
     'test_o1_live_limit_raised_boundary',
-    # tests/lanes.d/map-capacity.cmake:25 (its library target is in the
+    # tests/lanes.d/map-capacity.cmake:47 (its library target is in the
     # tests/CMakeLists.txt fence); measured 5615.44 s in the ended pair proof.
     'test_cr559_map_capacity_cli',
     # tests/lanes.d/array-growth-and-semantics.cmake:5.
@@ -1111,7 +1140,7 @@ SOURCE_GUARD_SCRIPTS = (
     # the newest release tag, so every checkout that runs them fetches history.
     ('source-guard-run-failure-codes', ['scripts/check_run_failure_codes.py']),
     ('source-guard-run-failure-diff', ['scripts/gen_run_failure_catalog_diff.py', '--check']),
-    ('source-guard-selected-window-ownership', ['scripts/check_selected_window_ownership.py']),
+    ('source-guard-selected-window-ownership', ['-I', '-B', 'scripts/check_selected_window_ownership.py']),
 )
 NATIVE_INCLUDE_INDEPENDENCE_PROFILES = frozenset(('release', 'native', 'kernel'))
 # The kernel-only archive must name no TradingView vocabulary outside ADR-0001's
@@ -1140,10 +1169,10 @@ class ConfigError(Exception):
     """CLI / profile validation; exit status 2."""
 
 
+SMOKE_STAGES = ('smoke-configure', 'smoke-build', 'smoke-version', 'smoke-version-check')
 CTEST_SHARED_STAGES = frozenset(name for name, _ in SOURCE_GUARD_SCRIPTS) | frozenset({
     'source-guard-twin-parity', 'native-include-independence', 'kernel-residuals',
-    'install', 'smoke-configure', 'smoke-build', 'smoke-version', 'smoke-version-check',
-    'native-help', 'require-websocket',
+    'install', *SMOKE_STAGES, 'native-help', 'require-websocket',
 })
 CTEST_SHARD_PROFILES = frozenset((
     'release', 'debug', 'sanitizers', 'kernel', 'native', 'live-sanitizers', 'live-tsan',
@@ -1177,7 +1206,7 @@ class CTestShardDiscovery:
     selection: tuple[str, ...]
     excluded: tuple[str, ...]
     selected: tuple[str, ...]
-    expression: str
+    index_file: Path | None
 
 
 def parse_ctest_shard(value: str) -> CTestShard:
@@ -1187,7 +1216,25 @@ def parse_ctest_shard(value: str) -> CTestShard:
     return CTestShard(index, count)
 
 
-def ctest_registry(output: bytes) -> tuple[str, ...]:
+def parse_shard_durations(value: str) -> dict[str, Decimal]:
+    try:
+        lines = Path(value).read_text(encoding='utf-8').splitlines()
+    except (OSError, ValueError) as error:
+        raise ConfigError(f'--shard-durations: {error}') from error
+    if len(lines) < 2 or lines[0] != 'test\tseconds':
+        raise ConfigError(f'--shard-durations {value}: expected test<TAB>seconds and data rows')
+    durations = {}
+    for number, line in enumerate(lines[1:], 2):
+        name, _, seconds = line.partition('\t')
+        if (not name.strip() or name in durations
+                or not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', seconds)):
+            raise ConfigError(f'--shard-durations {value}:{number}: '
+                              'expected a unique test name and nonnegative seconds')
+        durations[name] = Decimal(seconds)
+    return durations
+
+
+def ctest_registry_numbers(output: bytes) -> dict[str, int]:
     """Read every discovery row without collapsing duplicate names or numbers."""
     matches = list(CTEST_LIST_NAME.finditer(output.decode('utf-8')))
     names = tuple(match.group('name') for match in matches)
@@ -1195,7 +1242,11 @@ def ctest_registry(output: bytes) -> tuple[str, ...]:
     if (not names or ctest_list_count(output) != len(names)
             or len(set(names)) != len(names) or len(set(numbers)) != len(numbers)):
         raise ValueError('CTest registry is empty, truncated or contains duplicate rows')
-    return names
+    return dict(zip(names, numbers))
+
+
+def ctest_registry(output: bytes) -> tuple[str, ...]:
+    return tuple(ctest_registry_numbers(output))
 
 
 def ctest_registry_sha256(names: tuple[str, ...] | list[str]) -> str:
@@ -1226,6 +1277,47 @@ def ctest_partitions(names: tuple[str, ...] | list[str],
     if any(not part for part in partitions):
         raise ValueError('CTest shard would select zero rows; use fewer shards')
     return tuple(tuple(part) for part in partitions)
+
+
+def timed_ctest_partitions(names: tuple[str, ...], count: int,
+                           durations: dict[str, Decimal],
+                           serial: set[str], jobs: int) -> tuple[tuple[str, ...], ...]:
+    """Pack the selected registry by estimated wall time after each placement."""
+    fallback = median(durations.values())
+    weights = {name: durations.get(name, fallback) for name in names}
+    partitions: list[list[str]] = [[] for _ in range(count)]
+    # Each load holds the longest parallel row, total parallel work and serial tail.
+    loads = [(Decimal(0), Decimal(0), Decimal(0))] * count
+    longest_shard = None
+    for name in sorted(names, key=lambda n: (-weights[n], n)):
+        seconds = weights[name]
+        candidates = []
+        for i, (longest, parallel, tail) in enumerate(loads):
+            if name in serial:
+                if i == longest_shard:
+                    continue
+                tail += seconds
+            else:
+                longest = max(longest, seconds)
+                parallel += seconds
+            wall = max(longest, parallel / jobs) + tail
+            candidates.append((wall, len(partitions[i]), i, (longest, parallel, tail)))
+        _, _, index, load = min(candidates)
+        loads[index] = load
+        partitions[index].append(name)
+        # The first parallel row in weight order wins any tie for longest.
+        if count > 1 and longest_shard is None and name not in serial:
+            longest_shard = index
+    if any(not part for part in partitions):
+        raise ValueError('CTest shard would select zero rows; use fewer shards')
+    totals = [parallel + tail for _, parallel, tail in loads]
+    for index, (part, seconds) in enumerate(zip(partitions, totals), 1):
+        print(f'ci_verify: shard {index}/{count}: tests={len(part)} seconds={seconds:.2f}')
+    low, high = min(totals), max(totals)
+    ratio = (f'{high / low:.3f}' if low else
+             f'NOT COMPARED (zero minimum; max={high} min={low})')
+    print(f'ci_verify: shard max/min={ratio}', flush=True)
+    return tuple(tuple(sorted(part)) for part in partitions)
 
 
 def ctest_target_output_manifest(build_dir: Path) -> dict[Path, str]:
@@ -1718,10 +1810,10 @@ def ctest_shard_evidence(output: bytes, selected: tuple[str, ...]) -> dict[str, 
 
 
 def ctest_shared_stages(profile: str, require_websocket: bool) -> frozenset[str]:
-    """The profile-specific shard 1 proof set, mirrored in docs/ci.md."""
-    names = {name for name, _ in SOURCE_GUARD_SCRIPTS} | {
-        'install', 'smoke-configure', 'smoke-build', 'smoke-version', 'smoke-version-check',
-    }
+    """Stages that run once per profile, on shard 1 when sharded."""
+    names = {name for name, _ in SOURCE_GUARD_SCRIPTS}
+    if profile == 'release':
+        names.update(('install', *SMOKE_STAGES))
     if profile in TWIN_PARITY_PROFILES:
         names.add('source-guard-twin-parity')
     if profile in NATIVE_INCLUDE_INDEPENDENCE_PROFILES:
@@ -1908,7 +2000,7 @@ def validate_ctest_shard_union(
             counted += 1
         reported = stage_tables[id(summary)]
         required = every | shared
-        selected_build = (profile == 'sanitizers' and count > 1) or profile == 'live-sanitizers'
+        selected_build = (profile == 'sanitizers' and count > 1) or profile in LIVE_ONLY_PROFILES
         if selected_build:
             required |= {'ctest-build-list', 'ctest-build-inventory', 'ctest-build-mapping',
                          'ctest-build-list-after', 'ctest-build-inventory-after',
@@ -2012,6 +2104,43 @@ def runner_e2e_test_names(source: Path) -> set[str]:
         {path.stem for path in (source / 'tests').glob('native_live*_e2e.py')}, source))
 
 
+def runner_corpus_inputs(cfg: VerifyConfig) -> set[str]:
+    """Read the required runner rows' wrapper prerequisites before configure."""
+    import ast
+    from cmake_test_includes import registration_statements
+
+    # The runner registers its prerequisite wrappers under conjunctions of
+    # build options. Their literal sources are needed before CTest exists.
+    definitions = cmake_cache_definitions(cfg)
+    if not cmake_on(definitions['PINEFORGE_BUILD_LIVE_RUNNER']):
+        return set()
+    wrappers = set()
+    enabled = [True]
+    for _, command in registration_statements(cfg.source / 'runner' / 'CMakeLists.txt'):
+        kind = command.name.lower()
+        if kind == 'if':
+            options = re.split(r'\s+AND\s+', command.body.strip())
+            enabled.append(enabled[-1] and all(cmake_on(definitions.get(key)) for key in options))
+        elif kind == 'endif':
+            enabled.pop()
+        elif kind == 'add_test' and enabled[-1]:
+            wrappers.update(cfg.source / arg.removeprefix('${PROJECT_SOURCE_DIR}/')
+                            for arg in _cmake_arguments(command.body) if arg.endswith('_ctest.py'))
+
+    files = set()
+    for wrapper in wrappers:
+        for node in ast.parse(wrapper.read_text()).body:
+            if not isinstance(node, ast.FunctionDef) or node.name != 'missing_prerequisites':
+                continue
+            for assignment in node.body:
+                if (isinstance(assignment, ast.Assign)
+                        and any(isinstance(target, ast.Name) and target.id == 'sources'
+                                for target in assignment.targets)):
+                    files.update(path.removeprefix('corpus/') for path in ast.literal_eval(assignment.value)
+                                 if path.startswith('corpus/data/'))
+    return files
+
+
 @dataclass
 class Completed:
     returncode: int
@@ -2043,6 +2172,32 @@ class VerifyConfig:
     # having lowered the profile floor, never on a value that merely matches.
     min_tests_explicit: bool = False
     ctest_shard: CTestShard | None = None
+    shard_durations: dict[str, Decimal] | None = None
+
+    @cached_property
+    def narrowed(self) -> bool:
+        return narrowed_private_release(self.profile.name, self.exclude_label)
+
+    @cached_property
+    def selected_build(self) -> bool:
+        """Configure and build must agree on whether we pass a target list."""
+        return (self.profile.name in LIVE_ONLY_PROFILES
+                or self.narrowed
+                or (self.profile.name == 'sanitizers'
+                    and self.ctest_shard is not None
+                    and self.ctest_shard.count > 1))
+
+    @cached_property
+    def configure_generator(self) -> str | None:
+        """Use the same generator for an existing cache and the configure command."""
+        if self.generator is not None or not self.selected_build:
+            return self.generator
+        # Ninja schedules the whole target list in one dependency graph.
+        if shutil.which('ninja'):
+            return 'Ninja'
+        print("ci_verify: selected build uses CMake's default generator "
+              "because ninja was not found on PATH", flush=True)
+        return None
 
 
 class Parser(argparse.ArgumentParser):
@@ -2131,6 +2286,8 @@ class CTestRows:
     not_run: tuple[str, ...] = ()
     # DISABLED rows; CTest leaves them out of total.
     disabled: tuple[str, ...] = ()
+    # CTest's failed count, the rows it could not start included.
+    failed: int = 0
 
     @property
     def ran(self) -> int:
@@ -2174,7 +2331,18 @@ def ctest_rows(output: bytes) -> CTestRows | None:
                          f'names {len(skipped)} skipped rows')
     if len(skipped) + len(not_run) > total:
         raise ValueError(f'{len(skipped) + len(not_run)} rows did not run out of {total}')
-    return CTestRows(total, skipped, not_run, disabled)
+    return CTestRows(total, skipped, not_run, disabled, failed_count)
+
+
+def ctest_report(output: bytes) -> str:
+    """Ran, failed and skipped tests, for the closing line of the report."""
+    try:
+        rows = ctest_rows(output)
+    except ValueError:
+        rows = None
+    if rows is None:
+        return 'tests: not counted'
+    return f'tests: ran {rows.ran}, failed {rows.failed}, skipped {len(rows.skipped)}'
 
 
 def private_skip_output(log: Path, skipped: list[str]) -> dict[str, str]:
@@ -2216,7 +2384,8 @@ def ctest_supports_junit(runner: Runner) -> bool:
 
 def source_guard_commands(source: Path) -> list[tuple[str, list[str]]]:
     python = sys.executable
-    return [(name, [python, str(source / rel[0]), *rel[1:]]) for name, rel in SOURCE_GUARD_SCRIPTS]
+    return [(name, [python, *(str(source / arg) if arg.startswith('scripts/') else arg
+                             for arg in args)]) for name, args in SOURCE_GUARD_SCRIPTS]
 
 
 def native_include_independence_command(cfg: VerifyConfig, prefix: Path) -> list[str]:
@@ -2283,8 +2452,9 @@ def cmake_cache_definitions(cfg: VerifyConfig) -> dict[str, str]:
 
 def cmake_configure_argv(cfg: VerifyConfig) -> list[str]:
     argv = ['cmake', '-S', str(cfg.source), '-B', str(cfg.build_dir)]
-    if cfg.generator:
-        argv += ['-G', cfg.generator]
+    generator = cfg.configure_generator
+    if generator:
+        argv += ['-G', generator]
     argv += [f'-D{key}={value}' for key, value in cmake_cache_definitions(cfg).items()]
     return argv
 
@@ -2325,6 +2495,9 @@ def parse_args(argv: list[str] | None, *, source: Path = ROOT) -> argparse.Names
     parser.add_argument('--ctest-shard', type=parse_ctest_shard, default=None, metavar='I/N',
                         help='run deterministic CTest shard I of N (1 <= I <= N <= 8); '
                              'all shards are required for a full verification')
+    parser.add_argument('--shard-durations', type=parse_shard_durations, metavar='FILE',
+                        help='balance CTest shards using a test/seconds TSV and print the plan; '
+                             'defaults to one shard if --ctest-shard is omitted')
     parser.add_argument('--min-tests', type=int, default=None,
                         help='minimum executed CTest rows for full runs and Debug-build-type '
                              'profiles (ctest-floor); with a label exclusion also raises '
@@ -2340,6 +2513,8 @@ def parse_args(argv: list[str] | None, *, source: Path = ROOT) -> argparse.Names
                              'the runner sanitizer profiles; explicit execution floors '
                              'are used verbatim')
     args = parser.parse_args(argv)
+    if args.shard_durations is not None and args.ctest_shard is None:
+        args.ctest_shard = CTestShard(1, 1)
     if args.build_dir is None:
         args.build_dir = default_build_dir(source, args.profile)
     return args
@@ -2417,16 +2592,21 @@ def validate_config(args: argparse.Namespace, *, source: Path = ROOT,
                    profile_min_tests(PROFILE[args.profile], source)),
         min_tests_explicit=args.min_tests is not None,
         ctest_shard=args.ctest_shard,
+        shard_durations=args.shard_durations,
     )
 
 
-def ctest_command(cfg: VerifyConfig, test_dir: Path, *, jobs: int, junit: bool) -> list[str]:
+def ctest_command(cfg: VerifyConfig, test_dir: Path, *, jobs: int, junit: bool,
+                  index_file: Path | None = None) -> list[str]:
     argv = ['ctest', '--test-dir', str(test_dir), '--output-on-failure',
             '--no-tests=error', '--parallel', str(jobs)]
     # Explicit zero requests no default per-test deadline; a row's own
     # TIMEOUT property remains untouched.
     argv += ['--timeout', '0']
-    if cfg.exclude_label:
+    if index_file is not None:
+        # The numbers already account for -LE and refer to the full registry.
+        argv += ['-I', str(index_file)]
+    elif cfg.exclude_label:
         argv += ['-LE', cfg.exclude_label]
     if junit:
         argv += ['--output-junit', str(cfg.build_dir / 'ctest-junit.xml')]
@@ -2710,17 +2890,26 @@ def tool_version_commands(cfg: VerifyConfig) -> list[list[str]]:
     return commands
 
 
+def utc_stamp() -> str:
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+
+
+def stage_rc(stage: dict) -> str:
+    return '-' if stage['exitCode'] is None else str(stage['exitCode'])
+
+
 class Driver:
     def __init__(self, cfg: VerifyConfig):
         self.cfg = cfg
-        # The private leg (narrowed_private_release): decided once, at start.
-        self.narrowed = narrowed_private_release(cfg.profile.name, cfg.exclude_label)
+        self.narrowed = cfg.narrowed
+        self.corpus_inputs: set[str] = set()
         self.logs = cfg.build_dir / 'ci-logs'
         self.install_prefix = cfg.build_dir / 'ci-install'
         self.smoke_dir = cfg.build_dir / 'ci-smoke'
         self.summary_path = cfg.build_dir / 'ci-summary.json'
         self.failures: list[dict] = []
         self.stages: list[dict] = []
+        self.test_report = 'tests: not run'
         self.expected_version = expected_version(cfg.source)
         self.actual_version: str | None = None
         self.abi_action = 'not-started'
@@ -2785,6 +2974,29 @@ class Driver:
                 'ctestRan': None,
             })
 
+    @contextmanager
+    def timed_stage(self, name: str, argv: list[str], *,
+                    extra_env: dict[str, str] | None = None) -> Iterator[tuple[dict, Path]]:
+        log = self.logs / f'{name}.log'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        started = time.monotonic()
+        stage = {
+            'name': name, 'argv': argv, 'exitCode': None,
+            'status': 'running', 'log': str(log.relative_to(self.cfg.build_dir)),
+            'extraEnvKeys': sorted(extra_env) if extra_env else [],
+            'started': utc_stamp(), 'ended': None, 'seconds': 0.0,
+        }
+        if self.cfg.stream_output:
+            print(f"ci_verify: {name}: start {stage['started']}", flush=True)
+        try:
+            yield stage, log
+        finally:
+            stage['seconds'] = round(time.monotonic() - started, 3)
+            stage['ended'] = utc_stamp()
+            if self.cfg.stream_output:
+                print(f"ci_verify: {name}: end {stage['ended']} "
+                      f"rc={stage_rc(stage)} seconds={stage['seconds']:.3f}", flush=True)
+
     def shared_stage(self, name: str) -> bool:
         """Only shard 1 proves this stage; a deferral is never a passed check."""
         if name not in CTEST_SHARED_STAGES:
@@ -2792,15 +3004,11 @@ class Driver:
         shard = self.cfg.ctest_shard
         if shard is None or shard.index == 1:
             return True
-        log = self.logs / f'{name}.log'
-        log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text('Deferred to shard 1; this shard did not execute the check.\n')
-        self.stages.append({
-            'name': name, 'argv': [], 'exitCode': None, 'status': 'deferred',
-            'ownerShard': 1, 'reason': 'shared stage; requires shard 1 result',
-            'log': str(log.relative_to(self.cfg.build_dir)),
-            'extraEnvKeys': [],
-        })
+        with self.timed_stage(name, []) as (stage, log):
+            log.write_text('Deferred to shard 1; this shard did not execute the check.\n')
+            stage.update(status='deferred', ownerShard=1,
+                         reason='shared stage; requires shard 1 result')
+        self.stages.append(stage)
         self.write_summary()
         return False
 
@@ -2915,7 +3123,8 @@ class Driver:
                 raise ValueError('CTest discovery command failed')
             registry = ctest_registry(all_rows.stdout + all_rows.stderr)
             selection = ctest_registry(selected_rows.stdout + selected_rows.stderr)
-            if not set(selection) <= set(registry):
+            label_selected = set(selection)
+            if not label_selected <= set(registry):
                 raise ValueError('label-selected CTest names are outside the registry')
             shard = self.cfg.ctest_shard
             if (shard.count > 1 and self.cfg.exclude_label is not None
@@ -2953,7 +3162,22 @@ class Driver:
                 unpinned = sorted(set(excluded) - PINNED_SLOW_TEST_ROWS)
                 if unpinned:
                     raise ValueError('CTest excluded unpinned slow rows: ' + ', '.join(unpinned))
-            partitions = ctest_partitions(selection, shard.count)
+            if self.cfg.shard_durations is None:
+                partitions = ctest_partitions(selection, shard.count)
+            else:
+                labelled = self.invoke(
+                    'ctest-list-serial',
+                    ['ctest', '--test-dir', str(test_dir), '-N', '-L', '^serial-slice$'],
+                    stream_output=False)
+                if labelled.returncode:
+                    raise ValueError('CTest serial-slice discovery command failed')
+                output = labelled.stdout + labelled.stderr
+                serial = () if ctest_list_count(output) == 0 else ctest_registry(output)
+                # All shards must use the same --jobs, including discovery before
+                # the build. A local CTest concurrency limit cannot change ownership.
+                partitions = timed_ctest_partitions(
+                    selection, shard.count, self.cfg.shard_durations,
+                    set(serial).intersection(selection), jobs=self.cfg.jobs)
             selected = partitions[shard.index - 1]
             self.summary.update({
                 'ctestRegistered': len(registry),
@@ -2963,20 +3187,29 @@ class Driver:
                 'ctestUnshardedSelectedNames': sorted(selection),
                 'ctestSelected': len(selected),
             })
-            # Anchors and escaping make the regex an exact name set. Ask
-            # CTest to prove that interpretation before executing anything.
-            expression = '^(' + '|'.join(re.escape(name) for name in selected) + ')$'
-            listing = ['ctest', '--test-dir', str(test_dir), '-N', '-R', expression]
+            listing = ['ctest', '--test-dir', str(test_dir), '-N']
             if self.cfg.exclude_label:
                 listing += ['-LE', self.cfg.exclude_label]
             discovered = self.invoke('ctest-list-shard', listing, stream_output=False)
-            if (discovered.returncode
-                    or set(ctest_registry(discovered.stdout + discovered.stderr)) != set(selected)):
+            listed = (ctest_registry_numbers(discovered.stdout + discovered.stderr)
+                      if not discovered.returncode else {})
+            # Remove only known peers so an unexpected row still fails discovery.
+            wanted = set(selected)
+            others = label_selected - wanted
+            if listed.keys() - others != wanted:
                 raise ValueError('CTest shard filter lost or added a row')
+            index_file = None
+            if shard.count != 1 or self.narrowed:
+                # CTest -I reads Start,End,Stride followed by individual test
+                # numbers. A singleton range includes exactly the first row.
+                first, *rest = sorted(listed[name] for name in selected)
+                index_file = self.cfg.build_dir / 'ctest-shard-indices.txt'
+                index_file.write_text(','.join(map(str, (first, first, 1, *rest))) + '\n',
+                                      encoding='ascii')
         except (OSError, ValueError) as error:
             self.fail_stage('ctest-shard-discovery', str(error))
             return None
-        return CTestShardDiscovery(registry, selection, tuple(excluded), selected, expression)
+        return CTestShardDiscovery(registry, selection, tuple(excluded), selected, index_file)
 
     def run_sharded_ctest(self, test_dir: Path, jobs: int, all_rows: Completed,
                           selected_rows: Completed,
@@ -2987,14 +3220,12 @@ class Driver:
             return None
         registry, selection = discovery.registry, discovery.selection
         excluded, selected = discovery.excluded, discovery.selected
-        expression, shard = discovery.expression, self.cfg.ctest_shard
+        shard = self.cfg.ctest_shard
         command = ctest_command(self.cfg, test_dir, jobs=jobs,
-                                junit=ctest_supports_junit(self.cfg.runner))
-        # 1/1 keeps the unsharded execution command and accounting; the
-        # private leg always runs its selection only.
-        if shard.count != 1 or self.narrowed:
-            command += ['-R', expression]
+                                junit=ctest_supports_junit(self.cfg.runner),
+                                index_file=discovery.index_file)
         ran = self.invoke('ctest', command, extra_env=self.sanitizer_env())
+        self.test_report = ctest_report(ran.stdout + ran.stderr)
         try:
             evidence = ctest_shard_evidence(ran.stdout + ran.stderr, selected)
         except ValueError as error:
@@ -3146,45 +3377,38 @@ class Driver:
             argv = ['setarch', os.uname().machine, '-R', *argv]
         if self.cfg.ccache_path:
             extra_env = {**(extra_env or {}), **ccache_environment(self.cfg)}
-        log = self.logs / f'{name}.log'
-        log.parent.mkdir(parents=True, exist_ok=True)
-        started = time.time()
-        header = '+ ' + shlex.join(map(str, argv)) + '\n'
-        stage = {
-            'name': name, 'argv': list(map(str, argv)), 'exitCode': None,
-            'status': 'running', 'log': str(log.relative_to(self.cfg.build_dir)),
-            'extraEnvKeys': sorted(extra_env) if extra_env else [],
-        }
-        self.stages.append(stage)
-        log.write_text(header)
-        self.write_summary()
-        stream = self.cfg.stream_output if stream_output is None else stream_output
-        if stream:
-            print(f'ci_verify: {name}: {shlex.join(map(str, argv))}', flush=True)
-        try:
-            result = call_runner(
-                self.cfg.runner, list(map(str, argv)), extra_env=extra_env,
-                combine_stderr=combine_stderr, stream_output=stream)
-        except Exception as error:
-            result = Completed(1, b'', str(error).encode())
-        body = result.stdout + (b'' if not result.stderr else b'\n' + result.stderr)
-        log.write_bytes(header.encode() + body)
-        # A source guard that reads a private fixture input may exit 77 with
-        # the pinned literal naming the missing path (the absent-overlay
-        # contract).  The literal is required: a bare 77 without it stays a
-        # failure, so the skip can never become a silent pass.
-        skipped = (accept_skip and result.returncode == 77
-                   and PRIVATE_FIXTURE_SKIP_LITERAL.encode() in body)
-        if skipped and self.cfg.ctest_shard is not None and self.cfg.ctest_shard.count > 1:
-            skipped = (name in CTEST_ABSENT_SKIP_STAGES and re.search(
-                r'^SKIP private fixtures not present: [^\r\n]+$',
-                body.decode('utf-8', 'replace'), re.MULTILINE) is not None)
-        stage.update({
-            'exitCode': result.returncode,
-            'status': 'skipped' if skipped else ('passed' if result.returncode == 0
-                                                 else 'failed'),
-            'durationSeconds': round(time.time() - started, 3),
-        })
+        with self.timed_stage(name, list(map(str, argv)), extra_env=extra_env) as (stage, log):
+            header = '+ ' + shlex.join(map(str, argv)) + '\n'
+            self.stages.append(stage)
+            log.write_text(header)
+            self.write_summary()
+            stream = self.cfg.stream_output if stream_output is None else stream_output
+            if stream:
+                print(f'ci_verify: {name}: {shlex.join(map(str, argv))}', flush=True)
+            try:
+                result = call_runner(
+                    self.cfg.runner, list(map(str, argv)), extra_env=extra_env,
+                    combine_stderr=combine_stderr, stream_output=stream)
+            except Exception as error:
+                result = Completed(1, b'', str(error).encode())
+            body = result.stdout + (b'' if not result.stderr else b'\n' + result.stderr)
+            log.write_bytes(header.encode() + body)
+            # A source guard that reads a private fixture input may exit 77 with
+            # the pinned literal naming the missing path (the absent-overlay
+            # contract).  The literal is required: a bare 77 without it stays a
+            # failure, so the skip can never become a silent pass.
+            skipped = (accept_skip and result.returncode == 77
+                       and PRIVATE_FIXTURE_SKIP_LITERAL.encode() in body)
+            if skipped and self.cfg.ctest_shard is not None and self.cfg.ctest_shard.count > 1:
+                skipped = (name in CTEST_ABSENT_SKIP_STAGES and re.search(
+                    r'^SKIP private fixtures not present: [^\r\n]+$',
+                    body.decode('utf-8', 'replace'), re.MULTILINE) is not None)
+            stage.update({
+                'exitCode': result.returncode,
+                'status': 'skipped' if skipped else ('passed' if result.returncode == 0
+                                                     else 'failed'),
+            })
+        stage['durationSeconds'] = stage['seconds']
         if skipped:
             reason = next((line for line in body.decode('utf-8', 'replace').splitlines()
                            if PRIVATE_FIXTURE_SKIP_LITERAL in line), '')
@@ -3199,36 +3423,21 @@ class Driver:
         return result
 
     def fail_stage(self, name: str, message: str, *, argv: list[str] | None = None) -> None:
-        log = self.logs / f'{name}.log'
-        log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text(message + '\n')
-        self.stages.append({
-            'name': name,
-            'argv': argv or [],
-            'exitCode': 1,
-            'status': 'failed',
-            'log': str(log.relative_to(self.cfg.build_dir)),
-            'error': message,
-            'extraEnvKeys': [],
-        })
+        with self.timed_stage(name, argv or []) as (stage, log):
+            log.write_text(message + '\n')
+            stage.update(exitCode=1, status='failed', error=message)
+        self.stages.append(stage)
         self.failures.append({
             'stage': name, 'exitCode': 1, 'error': message,
-            'log': str(log.relative_to(self.cfg.build_dir)),
+            'log': stage['log'],
         })
         self.write_summary()
 
     def pass_stage(self, name: str, message: str, *, argv: list[str] | None = None) -> None:
-        log = self.logs / f'{name}.log'
-        log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text(message + '\n')
-        self.stages.append({
-            'name': name,
-            'argv': argv or [],
-            'exitCode': 0,
-            'status': 'passed',
-            'log': str(log.relative_to(self.cfg.build_dir)),
-            'extraEnvKeys': [],
-        })
+        with self.timed_stage(name, argv or []) as (stage, log):
+            log.write_text(message + '\n')
+            stage.update(exitCode=0, status='passed')
+        self.stages.append(stage)
         self.write_summary()
 
     def sanitizer_env(self) -> dict[str, str] | None:
@@ -3237,25 +3446,19 @@ class Driver:
         return dict(SANITIZER_RUN_ENV) if self.cfg.profile.sanitizers else None
 
     def collect_tool_versions(self) -> bool:
-        chunks = []
-        failed = False
-        for argv in tool_version_commands(self.cfg):
-            result = call_runner(
-                self.cfg.runner, argv, stream_output=False)
-            chunks.append('+ ' + shlex.join(argv))
-            chunks.append((result.stdout + result.stderr).decode('utf-8', 'replace'))
-            if result.returncode != 0 and Path(argv[0]).name in {'cmake', 'ctest', 'git'}:
-                failed = True
-        self.logs.mkdir(parents=True, exist_ok=True)
-        (self.logs / 'tool-versions.log').write_text('\n'.join(chunks) + '\n')
-        self.stages.append({
-            'name': 'tool-versions',
-            'argv': ['tool-versions'],
-            'exitCode': 1 if failed else 0,
-            'status': 'failed' if failed else 'passed',
-            'log': 'ci-logs/tool-versions.log',
-            'extraEnvKeys': [],
-        })
+        with self.timed_stage('tool-versions', ['tool-versions']) as (stage, log):
+            chunks = []
+            failed = False
+            for argv in tool_version_commands(self.cfg):
+                result = call_runner(
+                    self.cfg.runner, argv, stream_output=False)
+                chunks.append('+ ' + shlex.join(argv))
+                chunks.append((result.stdout + result.stderr).decode('utf-8', 'replace'))
+                if result.returncode != 0 and Path(argv[0]).name in {'cmake', 'ctest', 'git'}:
+                    failed = True
+            log.write_text('\n'.join(chunks) + '\n')
+            stage.update(exitCode=1 if failed else 0, status='failed' if failed else 'passed')
+        self.stages.append(stage)
         if failed:
             self.failures.append({'stage': 'tool-versions', 'exitCode': 1})
         self.write_summary()
@@ -3283,13 +3486,38 @@ class Driver:
             return False
         self.pass_stage('corpus-submodule-pin', value,
                         argv=['git', 'submodule', 'status', '--', 'corpus'])
-        if self.cfg.profile.live_runner and self.cfg.profile.source_layer:
-            feed = self.invoke('corpus-live-feed', [
-                'git', '-C', str(self.cfg.source / 'corpus'), 'lfs', 'pull',
-                '--include=data/ohlcv_ETH-USDT-USDT_1m.csv', '--exclude='])
-            if feed.returncode != 0:
-                return False
+        return self.pull_corpus_inputs(runner_corpus_inputs(self.cfg))
+
+    def pull_corpus_inputs(self, files: set[str]) -> bool:
+        """A runner and a configured test may require the same LFS object."""
+        missing = files - self.corpus_inputs
+        if not missing:
+            return True
+        stage = 'corpus-registered-feed' if self.corpus_inputs else 'corpus-live-feed'
+        feed = self.invoke(stage, [
+            'git', '-C', str(self.cfg.source / 'corpus'), 'lfs', 'pull',
+            '--include=' + ','.join(sorted(missing)), '--exclude='])
+        if feed.returncode:
+            return False
+        self.corpus_inputs.update(missing)
         return True
+
+    def ensure_corpus_inputs(self, test_dir: Path, build_inventory: dict | None) -> bool:
+        """Pull the union of the registered rows' corpus-relative LFS inputs."""
+        if build_inventory is not None:
+            properties = (row['properties'] for row in build_inventory['rowInputs'].values())
+        else:
+            inventory = self.invoke(
+                'corpus-test-inventory', ['ctest', '--test-dir', str(test_dir), '--show-only=json-v1'],
+                combine_stderr=False, stream_output=False)
+            if inventory.returncode:
+                return False
+            properties = ({prop['name']: prop['value'] for prop in row.get('properties', ())}
+                          for row in json.loads(inventory.stdout)['tests'])
+        prefix = 'corpus-lfs:'
+        files = {label[len(prefix):] for props in properties
+                 for label in _ctest_json_strings(props.get('LABELS', [])) if label.startswith(prefix)}
+        return self.pull_corpus_inputs(files)
 
     def verify_configured_profile(self, cache: dict[str, str]) -> str | None:
         profile = self.cfg.profile
@@ -3490,6 +3718,7 @@ class Driver:
         return result.returncode == 0
 
     def run(self) -> int:
+        self.run_started = time.monotonic()
         self.logs.mkdir(parents=True, exist_ok=True)
         self.start_disk_telemetry()
         self.write_summary()
@@ -3498,6 +3727,15 @@ class Driver:
                 sys.executable, str(self.cfg.source / 'scripts/check_private_fixture_reads.py'),
                 '--overlay', '--root', str(self.cfg.source)])
             if result.returncode:
+                return self.finish('failed', 1)
+        # The first CMake invocation is the version probe below.
+        cache_path = self.cfg.build_dir / 'CMakeCache.txt'
+        if cache_path.is_file() and self.cfg.configure_generator:
+            cached_generator = read_cache(cache_path).get('CMAKE_GENERATOR')
+            if cached_generator is not None and cached_generator != self.cfg.configure_generator:
+                message = 'this build directory was made with another generator; delete it or pass --generator'
+                print(f'ci_verify: {message}', file=sys.stderr)
+                self.fail_stage('configure', message)
                 return self.finish('failed', 1)
         if not self.collect_tool_versions():
             return self.finish('failed', 1)
@@ -3530,7 +3768,6 @@ class Driver:
             return self.finish('failed', 1)
         if self.invoke('configure', cmake_configure_argv(self.cfg)).returncode != 0:
             return self.finish('failed', 1)
-        cache_path = self.cfg.build_dir / 'CMakeCache.txt'
         if not cache_path.is_file():
             self.fail_stage('configure-cache', f'missing {cache_path}')
             return self.finish('failed', 1)
@@ -3599,21 +3836,14 @@ class Driver:
             self.pass_stage('examples-assert-live',
                             f'assert() is live in all {len(targets)} targets built from '
                             'examples/native sources: ' + ', '.join(targets))
-        # The private leg builds only the targets of the rows it runs.
-        selected_build = (self.cfg.profile.name == 'live-sanitizers'
-                          or self.narrowed
-                          or (self.cfg.profile.name == 'sanitizers'
-                              and self.cfg.ctest_shard is not None
-                              and self.cfg.ctest_shard.count > 1))
         test_dir = self.cfg.build_dir
         if self.cfg.profile.name in LIVE_ONLY_PROFILES:
             test_dir /= 'runner'
+            if self.live_test_inventory(test_dir) is None:
+                return self.finish('failed', 1)
         shard_discovery = None
         build_inventory = None
-        if selected_build:
-            if (self.cfg.profile.name == 'live-sanitizers'
-                    and self.live_test_inventory(test_dir) is None):
-                return self.finish('failed', 1)
+        if self.cfg.selected_build:
             before = self.invoke('ctest-build-list',
                                  ['ctest', '--test-dir', str(test_dir), '-N'], stream_output=False)
             try:
@@ -3630,7 +3860,7 @@ class Driver:
                     return self.finish('failed', 1)
             if self.cfg.ctest_shard is not None:
                 # The existing discovery/partition code runs before compilation.
-                # Its exact expression and ownership are reused for execution.
+                # Its test numbers and ownership are reused for execution.
                 all_rows = self.invoke('ctest-list-all',
                                        ['ctest', '--test-dir', str(test_dir), '-N'],
                                        stream_output=False)
@@ -3656,6 +3886,8 @@ class Driver:
                 f'{len(registry)} configured rows; {len(build_selected)} selected rows; '
                 f'{len(build_inventory["buildTargets"])} explicit build targets; '
                 'row inputs, fixtures, install inputs and output owners recorded')
+        if not self.narrowed and not self.ensure_corpus_inputs(test_dir, build_inventory):
+            return self.finish('failed', 1)
         build_argv = ['cmake', '--build', str(self.cfg.build_dir), '--parallel', str(self.cfg.jobs)]
         if build_inventory is not None:
             build_argv += ['--target', *build_inventory['buildTargets']]
@@ -3722,9 +3954,6 @@ class Driver:
         apple_asan = (self.cfg.profile.sanitizers and sys.platform == 'darwin'
                       and not cxx_name.startswith('g++'))
         ctest_jobs = 1 if apple_asan else self.cfg.jobs
-        if self.cfg.profile.name in LIVE_ONLY_PROFILES and not selected_build:
-            if self.live_test_inventory(test_dir) is None:
-                return self.finish('failed', 1)
         if build_inventory is not None:
             after = self.invoke(
                 'ctest-build-list-after', ['ctest', '--test-dir', str(test_dir), '-N'],
@@ -3820,6 +4049,7 @@ class Driver:
                 })
                 ctest += ['-R', '^(' + '|'.join(re.escape(name) for name in private) + ')$']
             ran = self.invoke('ctest', ctest, extra_env=self.sanitizer_env())
+            self.test_report = ctest_report(ran.stdout + ran.stderr)
             registered_names = (ctest_list_names(all_rows.stdout + all_rows.stderr)
                                 if all_rows.returncode == 0 else None)
             self.enforce_test_floor(ran, registered=registered, selected=selected,
@@ -3874,29 +4104,20 @@ class Driver:
             except Exception as error:
                 self.fail_stage('live-test-skips', str(error))
 
-        installed = None
-        if self.narrowed:
-            # The install tree and the smoke consumer are public: the release
-            # run without the overlay proves them on the same head.
-            pass
-        elif self.shared_stage('install'):
-            installed = self.invoke(
-                'install',
-                ['cmake', '--install', str(self.cfg.build_dir), '--prefix', str(self.install_prefix)])
-        else:
-            for name in ('smoke-configure', 'smoke-build', 'smoke-version', 'smoke-version-check'):
-                self.shared_stage(name)
-            if self.cfg.profile.live_runner:
-                self.shared_stage('native-help')
-        if installed is not None and installed.returncode == 0:
-            self.run_smoke(cache)
-            if self.cfg.profile.live_runner:
-                help_bin = self.install_prefix / 'bin' / 'pineforge-live'
-                if not help_bin.is_file():
-                    self.fail_stage('native-help', f'installed native executable missing: {help_bin}')
-                else:
-                    self.invoke('native-help', [str(help_bin), '--help'],
-                                extra_env=self.sanitizer_env())
+        shared = ctest_shared_stages(self.cfg.profile.name, self.cfg.require_websocket)
+        # The public release run proves the package for the narrowed private run too.
+        if 'install' in shared and not self.narrowed:
+            if self.shared_stage('install'):
+                installed = self.invoke(
+                    'install', ['cmake', '--install', str(self.cfg.build_dir),
+                                '--prefix', str(self.install_prefix)])
+                if installed.returncode == 0:
+                    self.run_smoke(cache)
+            else:
+                for name in SMOKE_STAGES:
+                    self.shared_stage(name)
+        if 'native-help' in shared and self.shared_stage('native-help'):
+            self.invoke('native-help', [str(live), '--help'], extra_env=self.sanitizer_env())
         if self.cfg.require_websocket and self.shared_stage('require-websocket'):
             ws = self.cfg.build_dir / 'bin' / 'test_native_live_websocket'
             if not ws.is_file():
@@ -4214,6 +4435,13 @@ class Driver:
         self.summary['status'] = status
         self.summary['exitCode'] = code
         self.write_summary()
+        if self.cfg.stream_output:
+            elapsed = time.monotonic() - self.run_started
+            width = max((len(stage['name']) for stage in self.stages), default=len('stage'))
+            print(f"{'stage':<{width}}  {'rc':>3}  {'seconds':>9}")
+            for stage in self.stages:
+                print(f"{stage['name']:<{width}}  {stage_rc(stage):>3}  {stage['seconds']:9.3f}")
+            print(f"{'total':<{width}}       {elapsed:9.3f}  {self.test_report}", flush=True)
         return code
 
 

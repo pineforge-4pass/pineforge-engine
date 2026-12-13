@@ -12,6 +12,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -333,19 +334,27 @@ void boundary_amendment_publication() {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const std::string_view selection = argc > 1 ? argv[1] : "";
+    const bool scaling = argc == 1 || selection == "scaling";
+    const bool publication = argc == 1 || selection == "publication";
+    if (argc > 2 || !(scaling || publication)) return 2;
     try {
-        boundary_amendment_publication();
-        for (const int parked : {500, 1000, 2000})
-            for (const int group : {64, 128, 256, 512})
-                exercise(group, parked, false, false, false);
-        exercise(128, 1000, true, false, false);
-        exercise(128, 1000, true, true, false);
-        exercise(128, 1000, true, false, true);
-        exercise(64, 500, true, false, true, true, true);
-        retained_identity_reference();
-        failed_identity_publication();
-        std::puts("exit groups filled in price order");
+        if (publication) boundary_amendment_publication();
+        if (scaling) {
+            for (const int parked : {500, 1000, 2000})
+                for (const int group : {64, 128, 256, 512})
+                    exercise(group, parked, false, false, false);
+        }
+        if (publication) {
+            exercise(128, 1000, true, false, false);
+            exercise(128, 1000, true, true, false);
+            exercise(128, 1000, true, false, true);
+            exercise(64, 500, true, false, true, true, true);
+            retained_identity_reference();
+            failed_identity_publication();
+        }
+        if (argc == 1) std::puts("exit groups filled in price order");
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

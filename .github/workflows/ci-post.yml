@@ -96,8 +96,6 @@ jobs:
   # Whether the change is documentation only; scripts/ci_docs_only.py holds the
   # rule, and every doubt answers no. On a docs-only push the
   # proof jobs below skip and the build aggregate accepts exactly that skip.
-  # Preflight consumes its independent verifier-class answer, and docs.yml
-  # builds the site as before. Classification uses the light pool class.
   changes:
     needs: [authz]
     runs-on: ubuntu-24.04
@@ -107,7 +105,6 @@ jobs:
       PF_CI_LABELS: '[]'
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
-      verifier_slow: ${{ steps.verifier.outputs.verifier_slow }}
     steps:
       # The tested commit and its parents: a pull request's merge and the base
       # it merged into, a push's commit and its parent.
@@ -130,20 +127,6 @@ jobs:
           else
             echo "not docs-only: the base holds no scripts/ci_docs_only.py"
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # This helper uses the base ci_docs_only.py staged above to read the
-      # same tested diff. A base without the new rule runs every class.
-      - name: Classify verifier self-tests
-        id: verifier
-        env:
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if git show HEAD^1:scripts/ci_verifier_paths.py > "$RUNNER_TEMP/ci_verifier_paths.py"; then
-            python3 "$RUNNER_TEMP/ci_verifier_paths.py" --root . --github-output "$GITHUB_OUTPUT"
-          else
-            echo "verifier SLOW: the base holds no scripts/ci_verifier_paths.py"
-            echo "verifier_slow=true" >> "$GITHUB_OUTPUT"
           fi
 
   build-x86-gcc133:
@@ -184,8 +167,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       PF_CI_LABELS: '[]'
-      PINEFORGE_VERIFIER_SLOW: ${{ needs.changes.result == 'success' && needs.changes.outputs.verifier_slow || 'true' }}
-    # PRs run only source, documentation and policy checks. Build-driving
+    # Post CI runs only source, documentation and policy checks. Build-driving
     # controls and dependency-heavy harness tests are the slow tier, which the
     # lab's preflight step runs (tier all) on the exact head tree before every merge.
     steps:

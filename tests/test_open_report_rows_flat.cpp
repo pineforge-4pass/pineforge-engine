@@ -117,10 +117,11 @@ std::vector<Bar> rising_tape(int bars) {
 
 class HoldHost final : public NativeStrategyHost {
 public:
-    explicit HoldHost(int target) : target_(target) {}
+    explicit HoldHost(int target, int first = 0) : target_(target), first_(first) {}
 
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         if (++bars_seen_ % kProgressEvery == 0) progress("bar", target_, bars_seen_);
+        if (submitted_ > 0 && submitted_ <= first_) replay_prefix();
         if (submitted_ >= target_) return;
         const auto result = submit({no::Transact{1.0}, "lot", ""});
         if (result.status != no::SubmitStatus::Accepted || !result.handle.has_value()) {
@@ -158,7 +159,35 @@ public:
     }
 
 private:
+    // Replay earlier slices' bars and orders without copying every earlier
+    // lot on every fill. Save each actual fill after its entry bar; carry
+    // just the position between callbacks. These fee-free unit fills form
+    // an arithmetic progression in multiples of 1/64, so the mean (a
+    // multiple of 1/128) and its product with the count are exact.
+    //
+    // Restore FIFO order before submitting the first owned fill. On this rising
+    // series each lot already saw its lowest low on entry. The next bar
+    // gives every restored lot its highest high so far, through the normal
+    // engine walk. From the first owned fill onward the book stays whole.
+    void replay_prefix() {
+        const std::size_t expected = prefix_.empty() ? 1 : 2;
+        if (pyramid_entries_.size() != expected) {
+            rejected_ = true;
+            return;
+        }
+        prefix_.push_back(pyramid_entries_.back());
+        if (submitted_ == first_) {
+            pyramid_entries_.swap(prefix_);
+        } else {
+            pyramid_entries_.resize(1);
+            pyramid_entries_.front().price = position_entry_price_;
+            pyramid_entries_.front().qty = position_qty_;
+        }
+    }
+
     int target_;
+    int first_;
+    std::vector<PyramidEntry> prefix_;
     long bars_seen_ = 0;
     int submitted_ = 0;
     bool rejected_ = false;
@@ -223,12 +252,13 @@ Peak measure_report_peak(const BacktestEngine& host, ReportEnvelopeV1& envelope)
 }
 
 // FULL: the rows themselves, against the independent old loop.
-void full_population(int lots) {
-    HoldHost full(lots);
+void full_population(int lots, int first, int report_lots) {
+    HoldHost full(lots, first);
     CHECK(run_hold(full, lots));
     CHECK(!full.rejected());
     CHECK(full.open_lots() == static_cast<std::size_t>(lots));  // real population
     CHECK(!full.flat());
+    if (lots != report_lots) return;
     ReportC report{};
     full.fill_report(&report);
     CHECK(report.total_trades == lots);
@@ -250,12 +280,13 @@ void full_population(int lots) {
 }
 
 // SUMMARY_ONLY: the logical total and the exact folds, no row array.
-void summary_population(int lots) {
-    HoldHost summary(lots);
+void summary_population(int lots, int first, int report_lots) {
+    HoldHost summary(lots, first);
     CHECK(summary.set_report_mode_v1(ReportMode::SUMMARY_ONLY) == PF_REPORT_MODE_ACCEPTED);
     CHECK(run_hold(summary, lots));
     CHECK(!summary.rejected());
     CHECK(summary.open_lots() == static_cast<std::size_t>(lots));
+    if (lots != report_lots) return;
     ReportEnvelopeV1 envelope{};
     envelope.metadata.struct_size = sizeof(pf_report_metadata_v1);
     envelope.metadata.version = PF_REPORT_ENVELOPE_VERSION;
@@ -314,19 +345,28 @@ struct PopulationBranch {
     ReportBranch mode;
     int lots;
     int slice;
+    int first;
+    int end;
 };
 
-constexpr int kSliceCount = 4;
-// This is the execution population, in the original no-argument order.
-// Keep each large population whole, including its ordered reference fold.
+constexpr int kSliceCount = 8;
+// Each fill visits its predecessors. Cut [first, end) at sqrt(i/4)
+// of the population to divide that work evenly. Only the last interval
+// reads the report, always over the complete original population.
 constexpr PopulationBranch kPopulationBranches[] = {
-    {ReportBranch::FULL, 1, 1},
-    {ReportBranch::SUMMARY_ONLY, 1, 3},
-    {ReportBranch::FULL, 1000, 1},
-    {ReportBranch::SUMMARY_ONLY, 1000, 3},
-    {ReportBranch::FULL, 100000, 2},
-    {ReportBranch::SUMMARY_ONLY, 100000, 4},
-    {ReportBranch::FULL_SUMMARY_BITS, 64, 3},
+    {ReportBranch::FULL, 1, 1, 0, 1},
+    {ReportBranch::SUMMARY_ONLY, 1, 3, 0, 1},
+    {ReportBranch::FULL, 1000, 1, 0, 1000},
+    {ReportBranch::SUMMARY_ONLY, 1000, 3, 0, 1000},
+    {ReportBranch::FULL, 100000, 1, 0, 50000},
+    {ReportBranch::FULL, 100000, 5, 50000, 70711},
+    {ReportBranch::FULL, 100000, 6, 70711, 86603},
+    {ReportBranch::FULL, 100000, 2, 86603, 100000},
+    {ReportBranch::SUMMARY_ONLY, 100000, 3, 0, 50000},
+    {ReportBranch::SUMMARY_ONLY, 100000, 7, 50000, 70711},
+    {ReportBranch::SUMMARY_ONLY, 100000, 8, 70711, 86603},
+    {ReportBranch::SUMMARY_ONLY, 100000, 4, 86603, 100000},
+    {ReportBranch::FULL_SUMMARY_BITS, 64, 3, 0, 64},
 };
 
 }  // namespace
@@ -348,19 +388,22 @@ int main(int argc, char** argv) {
     std::size_t selected = 0;
     for (const auto& branch : kPopulationBranches) {
         if (slice != 0 && branch.slice != slice) continue;
+        if (slice == 0 && branch.end != branch.lots) continue;
+        const int first = slice == 0 ? 0 : branch.first;
         ++selected;
         const std::size_t passed_before = passed;
         const std::size_t failed_before = failed;
         const char* mode = branch.mode == ReportBranch::FULL ? "FULL"
             : branch.mode == ReportBranch::SUMMARY_ONLY ? "SUMMARY_ONLY" : "FULL_SUMMARY_BITS";
-        std::fprintf(stderr, "test_open_report_rows_flat: slice=%d/%d mode=%s lots=%d begin\n",
-                     branch.slice, kSliceCount, mode, branch.lots);
+        std::fprintf(stderr, "test_open_report_rows_flat: slice=%d/%d mode=%s lots=%d "
+                     "fills=[%d,%d) begin\n",
+                     branch.slice, kSliceCount, mode, branch.lots, first, branch.end);
         switch (branch.mode) {
         case ReportBranch::FULL:
-            full_population(branch.lots);
+            full_population(branch.end, first, branch.lots);
             break;
         case ReportBranch::SUMMARY_ONLY:
-            summary_population(branch.lots);
+            summary_population(branch.end, first, branch.lots);
             break;
         case ReportBranch::FULL_SUMMARY_BITS:
             CHECK(branch.lots == 64);

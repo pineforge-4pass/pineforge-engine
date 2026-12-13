@@ -13,6 +13,7 @@
 #include <cstring>
 #include <exception>
 #include <stdexcept>
+#include <string_view>
 
 #if defined(__linux__)
 #include <sys/syscall.h>
@@ -349,138 +350,174 @@ StreamWindow stream(std::size_t rows, bool always_eager, bool force_one,
 
 int main(int argc, char** argv) {
     try {
+        const std::string_view group = argc == 2 ? argv[1] : "";
+        const bool eager_only = group == "stream_eager";
+        const bool small_only = group == "stream_small";
+        const bool large_only = group == "stream_large";
+        const bool stream_only = group == "stream" || eager_only || small_only || large_only;
+        if (group == "batch" || stream_only) --argc;
         const bool io_only = argc == 2 && std::strcmp(argv[1], "--io-only") == 0;
         require(argc == 1 || io_only, "dormant cost test received an unknown argument");
 #if !defined(__linux__)
         require(!io_only, "dormant cost --io-only requires the Linux real-syscall observer");
-#endif
-        const Costs small = batch(resident + 512, "small");
-        const Costs large = batch(resident + resident, "large");
-        // 24 placement bars leave the same late [32,40) window untouched.
-        const Costs largest = batch(resident + 2 * resident, "largest");
-        // Forty placement bars, then eight matching bars at the fourth size.
-        const Costs fourth = batch(resident + 4 * resident, "fourth", bar_count);
-        std::printf("dormant late allocations/bar small=%zu..%zu large=%zu..%zu largest=%zu..%zu fourth=%zu..%zu\n",
-                    small.allocations.low, small.allocations.high,
-                    large.allocations.low, large.allocations.high,
-                    largest.allocations.low, largest.allocations.high,
-                    fourth.allocations.low, fourth.allocations.high);
-        std::printf("dormant late lookup rows/bar small=%zu..%zu large=%zu..%zu largest=%zu..%zu "
-                    "fourth=%zu..%zu steps/bar small=%zu..%zu large=%zu..%zu largest=%zu..%zu fourth=%zu..%zu\n",
-                    small.lookup_rows.low, small.lookup_rows.high,
-                    large.lookup_rows.low, large.lookup_rows.high,
-                    largest.lookup_rows.low, largest.lookup_rows.high,
-                    fourth.lookup_rows.low, fourth.lookup_rows.high,
-                    small.lookup_steps.low, small.lookup_steps.high,
-                    large.lookup_steps.low, large.lookup_steps.high,
-                    largest.lookup_steps.low, largest.lookup_steps.high,
-                    fourth.lookup_steps.low, fourth.lookup_steps.high);
-#if defined(__linux__)
-        std::printf("dormant late preads/bar small=%zu..%zu large=%zu..%zu largest=%zu..%zu fourth=%zu..%zu\n",
-                    small.preads.low, small.preads.high, large.preads.low, large.preads.high,
-                    largest.preads.low, largest.preads.high, fourth.preads.low, fourth.preads.high);
-#endif
-        // Require exact allocation flatness within and across all four windows.
-        // --io-only checks disk cost independently of allocation growth.
-        if (!io_only)
-            require(small.allocations.low == small.allocations.high
-                        && small.allocations.high == large.allocations.low
-                        && large.allocations.low == large.allocations.high
-                        && large.allocations.high == largest.allocations.low
-                        && largest.allocations.low == largest.allocations.high
-                        && largest.allocations.high == fourth.allocations.low
-                        && fourth.allocations.low == fourth.allocations.high,
-                    "dormant per-bar allocations grow with the spilled row count");
-#if defined(__linux__)
-        // Check disk reads before the narrower lookup counters: --io-only exposes
-        // per-row disk work even when both lookup counters happen to stay flat.
-        require(small.preads.low == small.preads.high
-                    && large.preads.low == large.preads.high
-                    && largest.preads.low == largest.preads.high
-                    && fourth.preads.low == fourth.preads.high,
-                "dormant preads/bar are not stable within a late window");
+#else
         const std::array<std::size_t, 4> spilled_rows{512, resident, 2 * resident, 4 * resident};
-        const std::array<Window, 4> preads{small.preads, large.preads, largest.preads, fourth.preads};
         const auto pread_slope = [](std::size_t preads_a, std::size_t preads_b,
                                    std::size_t rows_a, std::size_t rows_b) {
             return (static_cast<double>(preads_b) - static_cast<double>(preads_a))
                 / static_cast<double>(rows_b - rows_a);
         };
-        // Decoding a visited spilled row needs at least one page pread.
-        // Visiting each additional row thus costs >= 1 pread/row/bar.
-        // Use one quarter of that minimum: slope <= 0.25 for every interval.
-        // An eager scan visits every spilled row and exceeds this read budget.
-        // Ordered-index descents grow with tree height, approximately log S.
-        // Fixed-cache conflict misses perturb those descents, not row visits.
-        // Both terms vanish per additional row as the population grows.
-        // Convert before subtraction to allow negative cache-effect slopes.
-        for (std::size_t i = 1; i < spilled_rows.size(); ++i) {
-            const auto slope = pread_slope(preads[i - 1].high, preads[i].high,
-                                          spilled_rows[i - 1], spilled_rows[i]);
-            std::printf("dormant adjacent read slope %zu->%zu = %.6f\n", spilled_rows[i - 1], spilled_rows[i], slope);
-            require(slope <= 0.25,
-                    "dormant adjacent pread slope exceeds 0.25 per additional spilled row");
-        }
-        const auto endpoint_slope = pread_slope(preads.front().high, preads.back().high,
-                                               spilled_rows.front(), spilled_rows.back());
-        std::printf("dormant first-to-last read slope %zu->%zu = %.6f\n",
-                    spilled_rows.front(), spilled_rows.back(), endpoint_slope);
-        require(endpoint_slope <= 0.25,
-                "dormant first-to-last pread slope exceeds 0.25 per additional spilled row");
 #endif
-        // Allocation flatness alone can hide disk reads or CPU work that grow.
-        // There is no lookup at all in the late, completely dormant book:
-        // compare BOTH counters at every end of the window, without slack.
-        require(small.lookup_rows.low == small.lookup_rows.high
-                    && small.lookup_rows.high == large.lookup_rows.low
-                    && large.lookup_rows.low == large.lookup_rows.high
-                    && large.lookup_rows.high == largest.lookup_rows.low
-                    && largest.lookup_rows.low == largest.lookup_rows.high
-                    && largest.lookup_rows.high == fourth.lookup_rows.low
-                    && fourth.lookup_rows.low == fourth.lookup_rows.high,
-                "dormant late book lookup rows/bar depend on the spilled row count");
-        require(small.lookup_steps.low == small.lookup_steps.high
-                    && small.lookup_steps.high == large.lookup_steps.low
-                    && large.lookup_steps.low == large.lookup_steps.high
-                    && large.lookup_steps.high == largest.lookup_steps.low
-                    && largest.lookup_steps.low == largest.lookup_steps.high
-                    && largest.lookup_steps.high == fourth.lookup_steps.low
-                    && fourth.lookup_steps.low == fourth.lookup_steps.high,
-                "dormant late book lookup steps/bar depend on the spilled row count");
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        const auto eager_small = stream(resident + 512, true, false, "small");
-        const auto eager_large = stream(resident + resident, true, false, "large");
+        if (!stream_only) {
+            const Costs small = batch(resident + 512, "small");
+            const Costs large = batch(resident + resident, "large");
+            // 24 placement bars leave the same late [32,40) window untouched.
+            const Costs largest = batch(resident + 2 * resident, "largest");
+            // Forty placement bars, then eight matching bars at the fourth size.
+            const Costs fourth = batch(resident + 4 * resident, "fourth", bar_count);
+            std::printf("dormant late allocations/bar small=%zu..%zu large=%zu..%zu largest=%zu..%zu fourth=%zu..%zu\n",
+                        small.allocations.low, small.allocations.high,
+                        large.allocations.low, large.allocations.high,
+                        largest.allocations.low, largest.allocations.high,
+                        fourth.allocations.low, fourth.allocations.high);
+            std::printf("dormant late lookup rows/bar small=%zu..%zu large=%zu..%zu largest=%zu..%zu "
+                        "fourth=%zu..%zu steps/bar small=%zu..%zu large=%zu..%zu largest=%zu..%zu fourth=%zu..%zu\n",
+                        small.lookup_rows.low, small.lookup_rows.high,
+                        large.lookup_rows.low, large.lookup_rows.high,
+                        largest.lookup_rows.low, largest.lookup_rows.high,
+                        fourth.lookup_rows.low, fourth.lookup_rows.high,
+                        small.lookup_steps.low, small.lookup_steps.high,
+                        large.lookup_steps.low, large.lookup_steps.high,
+                        largest.lookup_steps.low, largest.lookup_steps.high,
+                        fourth.lookup_steps.low, fourth.lookup_steps.high);
 #if defined(__linux__)
-        // Reuse the two existing eager runs; no extra warmup or tick work.
-        // Large-window minimum minus small-window maximum is conservative.
-        const auto eager_slope = pread_slope(eager_small.costs.preads.high, eager_large.costs.preads.low,
-                                            spilled_rows[0], spilled_rows[1]);
-        std::printf("eager read slope lower bound %zu->%zu = %.6f\n",
-                    spilled_rows[0], spilled_rows[1], eager_slope);
-        require(eager_slope >= 1.0,
-                "eager pread control costs less than one pread per additional spilled row");
+            std::printf("dormant late preads/bar small=%zu..%zu large=%zu..%zu largest=%zu..%zu fourth=%zu..%zu\n",
+                        small.preads.low, small.preads.high, large.preads.low, large.preads.high,
+                        largest.preads.low, largest.preads.high, fourth.preads.low, fourth.preads.high);
 #endif
-        const auto forced_small = stream(resident + 512, false, true, "small");
-        const auto forced_large = stream(resident + resident, false, true, "large");
-        require(forced_small.eager_forced == 1 && forced_large.eager_forced == 1,
+            // Require exact allocation flatness within and across all four windows.
+            // --io-only checks disk cost independently of allocation growth.
+            if (!io_only)
+                require(small.allocations.low == small.allocations.high
+                            && small.allocations.high == large.allocations.low
+                            && large.allocations.low == large.allocations.high
+                            && large.allocations.high == largest.allocations.low
+                            && largest.allocations.low == largest.allocations.high
+                            && largest.allocations.high == fourth.allocations.low
+                            && fourth.allocations.low == fourth.allocations.high,
+                        "dormant per-bar allocations grow with the spilled row count");
+#if defined(__linux__)
+            // Check disk reads before the narrower lookup counters: --io-only exposes
+            // per-row disk work even when both lookup counters happen to stay flat.
+            require(small.preads.low == small.preads.high
+                        && large.preads.low == large.preads.high
+                        && largest.preads.low == largest.preads.high
+                        && fourth.preads.low == fourth.preads.high,
+                    "dormant preads/bar are not stable within a late window");
+            const std::array<Window, 4> preads{small.preads, large.preads, largest.preads, fourth.preads};
+            // Decoding a visited spilled row needs at least one page pread.
+            // Visiting each additional row thus costs >= 1 pread/row/bar.
+            // Use one quarter of that minimum: slope <= 0.25 for every interval.
+            // An eager scan visits every spilled row and exceeds this read budget.
+            // Ordered-index descents grow with tree height, approximately log S.
+            // Fixed-cache conflict misses perturb those descents, not row visits.
+            // Both terms vanish per additional row as the population grows.
+            // Convert before subtraction to allow negative cache-effect slopes.
+            for (std::size_t i = 1; i < spilled_rows.size(); ++i) {
+                const auto slope = pread_slope(preads[i - 1].high, preads[i].high,
+                                              spilled_rows[i - 1], spilled_rows[i]);
+                std::printf("dormant adjacent read slope %zu->%zu = %.6f\n", spilled_rows[i - 1], spilled_rows[i], slope);
+                require(slope <= 0.25,
+                        "dormant adjacent pread slope exceeds 0.25 per additional spilled row");
+            }
+            const auto endpoint_slope = pread_slope(preads.front().high, preads.back().high,
+                                                   spilled_rows.front(), spilled_rows.back());
+            std::printf("dormant first-to-last read slope %zu->%zu = %.6f\n",
+                        spilled_rows.front(), spilled_rows.back(), endpoint_slope);
+            require(endpoint_slope <= 0.25,
+                    "dormant first-to-last pread slope exceeds 0.25 per additional spilled row");
+#endif
+            // Allocation flatness alone can hide disk reads or CPU work that grow.
+            // There is no lookup at all in the late, completely dormant book:
+            // compare BOTH counters at every end of the window, without slack.
+            require(small.lookup_rows.low == small.lookup_rows.high
+                        && small.lookup_rows.high == large.lookup_rows.low
+                        && large.lookup_rows.low == large.lookup_rows.high
+                        && large.lookup_rows.high == largest.lookup_rows.low
+                        && largest.lookup_rows.low == largest.lookup_rows.high
+                        && largest.lookup_rows.high == fourth.lookup_rows.low
+                        && fourth.lookup_rows.low == fourth.lookup_rows.high,
+                    "dormant late book lookup rows/bar depend on the spilled row count");
+            require(small.lookup_steps.low == small.lookup_steps.high
+                        && small.lookup_steps.high == large.lookup_steps.low
+                        && large.lookup_steps.low == large.lookup_steps.high
+                        && large.lookup_steps.high == largest.lookup_steps.low
+                        && largest.lookup_steps.low == largest.lookup_steps.high
+                        && largest.lookup_steps.high == fourth.lookup_steps.low
+                        && fourth.lookup_steps.low == fourth.lookup_steps.high,
+                    "dormant late book lookup steps/bar depend on the spilled row count");
+        }
+        if (group == "batch") {
+#if defined(__linux__)
+            dormant_io::print_fdmap();
+#endif
+            return 0;
+        }
+#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
+        StreamWindow eager_small, eager_large;
+        if (!large_only) eager_small = stream(resident + 512, true, false, "small");
+        if (!small_only) eager_large = stream(resident + resident, true, false, "large");
+#if defined(__linux__)
+        if (!small_only && !large_only) {
+            // Large-window minimum minus small-window maximum is conservative.
+            const auto eager_slope = pread_slope(eager_small.costs.preads.high, eager_large.costs.preads.low,
+                                                spilled_rows[0], spilled_rows[1]);
+            std::printf("eager read slope lower bound %zu->%zu = %.6f\n",
+                        spilled_rows[0], spilled_rows[1], eager_slope);
+            require(eager_slope >= 1.0,
+                    "eager pread control costs less than one pread per additional spilled row");
+        }
+#endif
+        if (eager_only) {
+#if defined(__linux__)
+            dormant_io::print_fdmap();
+#endif
+            return 0;
+        }
+
+        // Only recovery compares the two forced windows. In that build the
+        // large part also needs the small forced run before its own.
+        StreamWindow forced_small, forced_large;
+        if (!large_only || PINEFORGE_TEST_DORMANT_RECOVERS != 0)
+            forced_small = stream(resident + 512, false, true, "small");
+        if (!small_only) forced_large = stream(resident + resident, false, true, "large");
+        const auto each_size = [&](auto check) {
+            return (large_only || check(forced_small, eager_small))
+                && (small_only || check(forced_large, eager_large));
+        };
+        require(each_size([](const auto& forced, const auto&) { return forced.eager_forced == 1; }),
                 "dormant cost excursion did not force exactly one eager point");
-        require(forced_small.fast_before > 0 && forced_large.fast_before > 0,
+        require(each_size([](const auto& forced, const auto&) { return forced.fast_before > 0; }),
                 "forced eager excursion never entered the fast path");
-        require(forced_small.continuation == eager_small.continuation
-                    && forced_large.continuation == eager_large.continuation,
+        require(each_size([](const auto& forced, const auto& eager) {
+                    return forced.continuation == eager.continuation;
+                }),
                 "forced eager excursion changed continuation bytes");
         if constexpr (PINEFORGE_TEST_DORMANT_RECOVERS != 0) {
-            require(forced_large.costs.allocations.high <= forced_small.costs.allocations.high * 2,
-                    "dormant recovery allocations grow with the spilled book");
-            require(forced_large.costs.lookup_rows.high == forced_small.costs.lookup_rows.high
-                        && forced_large.costs.lookup_steps.high == forced_small.costs.lookup_steps.high,
-                    "dormant recovery lookup cost grows with the spilled book");
+            if (!small_only) {
+                require(forced_large.costs.allocations.high <= forced_small.costs.allocations.high * 2,
+                        "dormant recovery allocations grow with the spilled book");
+                require(forced_large.costs.lookup_rows.high == forced_small.costs.lookup_rows.high
+                            && forced_large.costs.lookup_steps.high == forced_small.costs.lookup_steps.high,
+                        "dormant recovery lookup cost grows with the spilled book");
 #if defined(__linux__)
-            require(forced_large.costs.preads.high == forced_small.costs.preads.high,
-                    "dormant recovery preads grow with the spilled book");
+                require(forced_large.costs.preads.high == forced_small.costs.preads.high,
+                        "dormant recovery preads grow with the spilled book");
 #endif
-            require(forced_small.fast_after > forced_small.fast_before
-                        && forced_large.fast_after > forced_large.fast_before,
+            }
+            require(each_size([](const auto& forced, const auto&) {
+                        return forced.fast_after > forced.fast_before;
+                    }),
                     "dormant recovery never re-entered the fast path");
         } else {
             const auto equal_to_base = [](Window actual, Window reference) {
@@ -488,21 +525,25 @@ int main(int argc, char** argv) {
                 return actual.high <= reference.high + jitter
                     && reference.low <= actual.low + jitter;
             };
-            require(equal_to_base(forced_small.costs.allocations, eager_small.costs.allocations)
-                        && equal_to_base(forced_large.costs.allocations, eager_large.costs.allocations),
+            require(each_size([&](const auto& forced, const auto& eager) {
+                        return equal_to_base(forced.costs.allocations, eager.costs.allocations);
+                    }),
                     "persistent eager fallback allocations differ from the eager reference");
-            require(equal_to_base(forced_small.costs.lookup_rows, eager_small.costs.lookup_rows)
-                        && equal_to_base(forced_large.costs.lookup_rows, eager_large.costs.lookup_rows)
-                        && equal_to_base(forced_small.costs.lookup_steps, eager_small.costs.lookup_steps)
-                        && equal_to_base(forced_large.costs.lookup_steps, eager_large.costs.lookup_steps),
+            require(each_size([&](const auto& forced, const auto& eager) {
+                        return equal_to_base(forced.costs.lookup_rows, eager.costs.lookup_rows);
+                    }) && each_size([&](const auto& forced, const auto& eager) {
+                        return equal_to_base(forced.costs.lookup_steps, eager.costs.lookup_steps);
+                    }),
                     "persistent eager fallback lookup costs differ from the eager reference");
 #if defined(__linux__)
-            require(equal_to_base(forced_small.costs.preads, eager_small.costs.preads)
-                        && equal_to_base(forced_large.costs.preads, eager_large.costs.preads),
+            require(each_size([&](const auto& forced, const auto& eager) {
+                        return equal_to_base(forced.costs.preads, eager.costs.preads);
+                    }),
                     "persistent eager fallback preads differ from the eager reference");
 #endif
-            require(forced_small.fast_after == forced_small.fast_before
-                        && forced_large.fast_after == forced_large.fast_before,
+            require(each_size([](const auto& forced, const auto&) {
+                        return forced.fast_after == forced.fast_before;
+                    }),
                     "persistent eager fallback resumed fast matching without recovery enabled");
         }
 #endif

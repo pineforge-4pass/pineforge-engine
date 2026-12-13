@@ -6,4 +6,6 @@ add_test(NAME test_run_json_jailed_nofile_e2e
         ${Python3_EXECUTABLE} -B -m pytest -vv -s -p no:cacheprovider
         --basetemp "${CMAKE_BINARY_DIR}/pytest-tmp/test_run_json_jailed_nofile_e2e"
         ${PROJECT_SOURCE_DIR}/tests/test_run_json_jailed_nofile_e2e.py)
+set_tests_properties(test_run_json_jailed_nofile_e2e PROPERTIES
+    LABELS "corpus-lfs:data/ohlcv_ETH-USDT-USDT_1m.csv")
 endif()

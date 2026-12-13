@@ -1,8 +1,5 @@
 # Replay S-record red-first tests.
-add_test(NAME test_replay_run_json
-    COMMAND ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
-        --basetemp "${CMAKE_BINARY_DIR}/pytest-tmp/test_replay_run_json"
-        ${PROJECT_SOURCE_DIR}/docker/run_json_replay_test.py)
+# Preflight collects docker/run_json_replay_test.py; the native module is below.
 add_test(NAME test_replay_sink
     COMMAND ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
         --basetemp "${CMAKE_BINARY_DIR}/pytest-tmp/test_replay_sink"

@@ -115,20 +115,23 @@ EXPECTED_PR_SLOW_ROWS = (
     'test_adapter_live_state_equivalence',
     'test_adapter_live_state_scaling',
     'test_adapter_reissue_binding',
+    'test_adapter_spec_shadowing_mutations',
     'test_aggregate_cpp_versions',
     'test_broker_state_hash_coverage_mutations',
     'test_chart_day_memo',
-    'test_ci_verify_slice_1',
-    'test_ci_verify_slice_2',
-    'test_ci_verify_slice_3',
-    'test_ci_verify_slice_4',
-    'test_ci_verify_slice_5',
-    'test_ci_verify_slice_6',
-    'test_ci_verify_slice_7',
-    'test_ci_verify_slice_8',
+    *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
+    'test_ci_preflight_slices_cover',
+    'test_ci_verify_fetch_lock',
+    *sorted(f'test_ci_verify_slice_{index}' for index in range(1, 49)),
+    'test_ci_verify_slices_cover',
+    'test_cmake_version_source',
+    'test_compile_inventory_pipeline',
+    'test_docs_doxygen_retry',
+    'test_kernel_profile_rows_controls',
     'test_l10recon1_merge_fill_liveness',
     'test_local_time_fields',
     'test_magnifier_endpoints4',
+    'test_market_admission_schema_mutations',
     'test_native_bar_open_hook',
     'test_native_command_after_slice_1',
     'test_native_command_after_slice_2',
@@ -147,6 +150,7 @@ EXPECTED_PR_SLOW_ROWS = (
     'test_native_group_keep_handle',
     'test_native_handle_stable_replace',
     'test_native_host_reads',
+    'test_native_include_independence_tooling',
     'test_native_lookup_memos',
     'test_native_match_band_precheck',
     'test_native_match_row_reuse',
@@ -155,6 +159,8 @@ EXPECTED_PR_SLOW_ROWS = (
     'test_native_runtime_ambient',
     'test_native_script_bucket_completions',
     'test_native_settlement_carry',
+    *(f'test_selected_window_ownership_manifest_controls_shard_{index}of4'
+      for index in range(1, 5)),
 )
 PR_SLOW_ROWS_FINDING = 'measured slow rows must keep one pinned CMake label list'
 # ci_workflow_findings' arguments, in order.
@@ -5820,8 +5826,8 @@ class PreflightFailures(unittest.TestCase):
             (2, ' --merge-tree "$MERGE_TREE"', ''),
             (2, '--ci-head "$HEAD_SHA"', '--ci-head "$MERGE_SHA"'),
             (2, 'if [ "$code" = "2" ]; then', 'if false; then'),
-            (3, '    test_chart_day_memo\n    test_ci_verify_slice_1\n',
-                '    test_chart_day_memo\n'),
+            (3, '    test_ci_verify_fetch_lock\n    test_ci_verify_slice_1\n',
+                '    test_ci_verify_fetch_lock\n'),
             (3, 'APPEND PROPERTY LABELS slow', 'APPEND PROPERTY LABELS other'),
         )
         for index, before, after in mutations:
@@ -5850,7 +5856,8 @@ class PreflightFailures(unittest.TestCase):
         self.assertEqual(actual, [[], [PR_SLOW_ROWS_FINDING]])
 
     def test_measured_slow_rows_accept_exact_literal_population(self):
-        self.assertEqual(len(EXPECTED_PR_SLOW_ROWS), 43)
+        # expectation corrected: 83 -> 105, because Release owns 22 more script rows.
+        self.assertEqual(len(EXPECTED_PR_SLOW_ROWS), 105)
         self.assertEqual(EXPECTED_PR_SLOW_ROWS, tuple(sorted(EXPECTED_PR_SLOW_ROWS)))
         self.assertEqual(ci_preflight.PR_SLOW_ROWS, EXPECTED_PR_SLOW_ROWS)
         actual = [
@@ -5860,16 +5867,22 @@ class PreflightFailures(unittest.TestCase):
         self.assertEqual(actual, [[], []])
 
     def test_measured_slow_rows_refuse_each_missing_slice(self):
-        for family in ('test_ci_verify', 'test_native_command_after'):
-            for index in range(1, 9):
+        # Only the CMake list varies here. Exercise the real rule without
+        # re-reading and checking every workflow for every missing name.
+        cmake = self.literal_slow_sources()[3]
+        valid = ci_preflight.slow_row_findings(cmake)
+        for family, count in (('test_ci_verify', 48), ('test_ci_preflight', 8),
+                              ('test_native_command_after', 8)):
+            for index in range(1, count + 1):
                 name = f'{family}_slice_{index}'
                 with self.subTest(missing=name):
-                    names = tuple(row for row in EXPECTED_PR_SLOW_ROWS if row != name)
-                    self.assert_slow_population_refused(names)
+                    changed = cmake.replace(f'    {name}\n', '', 1)
+                    self.assertEqual([valid, ci_preflight.slow_row_findings(changed)],
+                                     [[], [PR_SLOW_ROWS_FINDING]])
 
     def test_measured_slow_rows_refuse_added_name(self):
         # The covers are already registered; adding one changes only the slow set.
-        for family in ('test_ci_verify', 'test_native_command_after'):
+        for family in ('test_open_report_rows_flat', 'test_native_command_after'):
             with self.subTest(family=family):
                 names = tuple(sorted((*EXPECTED_PR_SLOW_ROWS, f'{family}_slices_cover')))
                 self.assert_slow_population_refused(names)
@@ -5900,8 +5913,10 @@ class PreflightFailures(unittest.TestCase):
 
     def test_documented_slow_row_counts_match_literal_population(self):
         text = (ROOT / 'docs/ci.md').read_text()
-        slices = tuple(name for name in EXPECTED_PR_SLOW_ROWS
-                       if name.startswith('test_ci_verify_slice_'))
+        # The literal list sorts lexically, but the documented range is numeric.
+        slices = sorted((name for name in EXPECTED_PR_SLOW_ROWS
+                         if name.startswith('test_ci_verify_slice_')),
+                        key=lambda name: int(name.rsplit('_', 1)[1]))
         self.assertTrue(slices, 'verifier slice inventory must not be empty')
         ranges = re.findall(
             r'rows, among them `(test_ci_verify_slice_\d+)` through '
@@ -5930,17 +5945,22 @@ class PreflightFailures(unittest.TestCase):
         # already included in 93; neither is added a second time.
         # expectation corrected: 93 -> 94 and 50 -> 51, because main's CLI
         # row adds one direct name and one assignment site (39 -> 40).
-        self.assertEqual(inventory, [('94', '43', '51')])
-        self.assertIn('The timing list contains 43 names, and 51 additional names', text)
-        self.assertIn('making 94 distinct pinned slow names.', text)
+        # expectation corrected: 94 -> 134 and 43 -> 83, because the verifier adds
+        # 40 names to the timing list and none to the direct labels.
+        # expectation corrected: 134 -> 164, because 22 loop and eight direct rows move to Release.
+        # expectation corrected: 164/59 -> 168/63, because four report rows join the direct labels.
+        # expectation corrected: 168/63 -> 169/64, because the resident map prefix gains a direct label.
+        self.assertEqual(inventory, [('169', '105', '64')])
+        self.assertIn('The timing list contains 105 names, and 64 additional names', text)
+        self.assertIn('making 169 distinct pinned slow names.', text)
         self.assertIn('`PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli`', text)
 
     def test_documented_slow_rows_refuse_same_size_wrong_slice(self):
         text = (ROOT / 'docs/ci.md').read_text()
         before = ('rows, among them `test_ci_verify_slice_1` through '
-                  '`test_ci_verify_slice_8`,')
+                  '`test_ci_verify_slice_48`,')
         self.assertEqual(text.count(before), 1)
-        changed = text.replace(before, before.replace('_8`', '_7`'), 1)
+        changed = text.replace(before, before.replace('_48`', '_47`'), 1)
         self.assertNotEqual(changed, text)
         self.assertEqual(len(changed.splitlines()), len(text.splitlines()))
         with mock.patch.object(Path, 'read_text', return_value=changed) as read_doc:
@@ -7458,7 +7478,7 @@ exit "$lookup_exit"
         # Read the real workflow and CMake registration, rather than deriving
         # expectations from the same selector that constructs the commands.
         cmake = (ROOT / 'tests/CMakeLists.txt').read_text()
-        self.assertIn('set(PINEFORGE_CI_VERIFY_SLICE_COUNT 8)', cmake)
+        self.assertIn('set(PINEFORGE_CI_VERIFY_SLICE_COUNT 48)', cmake)
         self.assertIn('foreach(_pf_ci_verify_slice RANGE 1 ${PINEFORGE_CI_VERIFY_SLICE_COUNT})',
                       cmake)
         row = re.search(r'add_test\(NAME test_ci_verify_slice_\$\{_pf_ci_verify_slice\}'
@@ -7533,28 +7553,13 @@ exit "$lookup_exit"
             ROOT, env={'GITHUB_EVENT_NAME': 'pull_request'})}
         self.assertEqual(plan['verifier-tests'], base)
 
-    def test_verifier_classification_wiring_fails_closed(self):
+    def test_post_preflight_rejects_an_injected_class_filter(self):
         original, others = self.ci_sources(), self.other_sources()
-        mutations = (
-            ('changes', '      verifier_slow: ${{ steps.verifier.outputs.verifier_slow }}',
-             "      verifier_slow: 'false'"),
-            ('changes', 'git show HEAD^1:scripts/ci_verifier_paths.py',
-             'git show HEAD:scripts/ci_verifier_paths.py'),
-            ('changes', 'python3 "$RUNNER_TEMP/ci_verifier_paths.py"',
-             'python3 scripts/ci_verifier_paths.py'),
-            ('changes', 'echo "verifier_slow=true"', 'echo "verifier_slow=false"'),
-            ('preflight', ci_preflight.PREFLIGHT_VERIFIER_SLOW, "'false'"),
-            ('preflight', ci_preflight.PREFLIGHT_VERIFIER_SLOW,
-             ci_preflight.PREFLIGHT_VERIFIER_SLOW.replace("|| 'true'", "|| 'false'")),
-            ('preflight', '        run: python3 scripts/ci_preflight.py --output-dir build-ci-preflight',
-             '        run: python3 scripts/ci_preflight.py --output-dir build-ci-preflight --class-tier fast'),
-        )
-        for job, before, after in mutations:
-            with self.subTest(job=job, after=after):
-                changed = original.copy()
-                changed[6] = in_job(changed[6], job, before, after)
-                self.assertNotEqual(changed[6], original[6])
-                self.assertNotEqual(ci_workflow_findings(*changed, others=others), [])
+        changed = original.copy()
+        changed[6] = in_job(changed[6], 'preflight', PREFLIGHT_RUN,
+                            PREFLIGHT_RUN + ' --class-tier fast')
+        self.assertNotEqual(changed[6], original[6])
+        self.assertNotEqual(ci_workflow_findings(*changed, others=others), [])
 
     def test_ci_contract_pins_spot_runners_time_limits_and_parallelism(self):
         original, others = self.ci_sources(), self.other_sources()
@@ -12179,6 +12184,9 @@ class GkeCompareReaderTests(unittest.TestCase):
                    'second compare response is missing a rename origin'),
     }
     ENDPOINT = 'repos/pfrel/pineforge-engine/compare/' + 'b' * 40 + '...' + 'a' * 40
+    MERGE_BASE, HEAD = 'c' * 40, 'a' * 40
+    BASE_TREE, HEAD_TREE = (f'repos/pfrel/pineforge-engine/git/trees/{commit}?recursive=1'
+                            for commit in ('c' * 40, 'a' * 40))
 
     def setUp(self):
         workflow = ROOT / '.github/workflows/gke-pr.yml'
@@ -12193,7 +12201,7 @@ class GkeCompareReaderTests(unittest.TestCase):
         return [{'filename': f'.github/workflows/check-{index}.yml', 'status': 'modified'}
                 for index in range(count)]
 
-    def run_reader(self, job, response, *, source=None, crash_transport=False):
+    def run_reader(self, job, response, *, source=None, crash_transport=False, trees=None):
         # No inherited PATH: neither this reader nor its real classifier can
         # accidentally find the machine's gh executable or call the network.
         with tempfile.TemporaryDirectory() as directory:
@@ -12206,6 +12214,7 @@ class GkeCompareReaderTests(unittest.TestCase):
                                            ROOT / 'scripts/ci_docs_only.py')
             script.write_text(self.reader(job) if source is None else source, encoding='utf-8')
             fixture.write_text(json.dumps({'endpoint': self.ENDPOINT, 'response': response,
+                                           'trees': trees or {},
                                            'crash_transport': crash_transport}), encoding='utf-8')
             gh.write_text(f'#!{sys.executable} -I\n' + r'''
 import json
@@ -12222,6 +12231,9 @@ if len(sys.argv) != 3 or sys.argv[1] != "api":
 endpoint = sys.argv[2]
 with calls.open("a", encoding="utf-8") as log:
     log.write(json.dumps(endpoint) + "\n")
+if endpoint in fixture["trees"]:
+    print(json.dumps(fixture["trees"][endpoint]))
+    raise SystemExit(0)
 if (endpoint != fixture["endpoint"]
         and not re.fullmatch(re.escape(fixture["endpoint"]) + r"\?per_page=100&page=[1-9]\d*",
                              endpoint)):
@@ -12280,10 +12292,97 @@ print(json.dumps(fixture["response"] if not requests else {"files": None}))
             with self.subTest(job=job):
                 self.assert_read(job, self.rows(50))
 
-    def test_exactly_300_files_fail_closed(self):
-        for job, (_, _, message, _) in self.READERS.items():
+    def run_cut_list(self, job, listed, before, after, **changed_answers):
+        """Read a change whose compare answer GitHub cut at 300 files.
+
+        `before` and `after` map a path to its mode and object: the trees of the
+        merge base and of the head. Each tree also lists a directory, whose own
+        object moves with any file in it. `changed_answers` replaces keys of the
+        tree answers.
+        """
+        def answer(commit, files):
+            return {'truncated': False, 'tree': [
+                {'path': 'docs', 'mode': '040000', 'type': 'tree', 'sha': commit},
+                *({'path': path, 'mode': mode, 'sha': sha,
+                   'type': 'commit' if mode == '160000' else 'blob'}
+                  for path, (mode, sha) in files.items())]}
+
+        trees = {self.BASE_TREE: answer(self.MERGE_BASE, before),
+                 self.HEAD_TREE: answer(self.HEAD, after)}
+        for endpoint, keys in changed_answers.items():
+            trees[getattr(self, endpoint)].update(keys)
+        self.assertGreaterEqual(len(listed), 300, 'the case must reach the cut list')
+        rows = [{'filename': path, 'status': 'modified'} for path in listed[:300]]
+        return self.run_reader(job, {'files': rows, 'merge_base_commit': {'sha': self.MERGE_BASE}},
+                               trees=trees)
+
+    def assert_cut_list_read(self, job, listed, before, after, expected, classes):
+        import ci_docs_only
+        result, data, requests, output = self.run_cut_list(job, listed, before, after)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        paths = data.decode('utf-8').removesuffix('\0').split('\0')
+        self.assertEqual(paths, expected)
+        self.assertEqual(requests, [self.ENDPOINT, self.BASE_TREE, self.HEAD_TREE])
+        self.assertEqual(ci_docs_only.classify_paths(paths), classes)
+        if job == 'result':
+            names = ('docs_only', 'github_only', 'arm_relevant')
+            self.assertEqual(output, ''.join(f'{name}={"true" if value else "false"}\n'
+                                             for name, value in zip(names, classes)))
+
+    @staticmethod
+    def pages(count):
+        """`count` changed documentation pages and one source file nobody touched."""
+        pages = [f'docs/pages/page-{index:03}.md' for index in range(count)]
+        source = {'src/engine.cpp': ('100644', '1' * 40)}
+        return (pages, {**source, **{page: ('100644', '2' * 40) for page in pages}},
+                {**source, **{page: ('100644', '3' * 40) for page in pages}})
+
+    def test_300_or_more_documents_stay_documentation(self):
+        for job in self.READERS:
+            for count in (300, 448):
+                with self.subTest(job=job, count=count):
+                    pages, before, after = self.pages(count)
+                    self.assert_cut_list_read(job, pages, before, after, pages,
+                                              (True, False, False))
+
+    def test_a_code_file_beyond_the_cut_list_makes_the_change_code(self):
+        for job in self.READERS:
+            for count in (300, 448):
+                with self.subTest(job=job, count=count):
+                    pages, before, after = self.pages(count)
+                    after['src/engine.cpp'] = ('100644', '4' * 40)
+                    self.assert_cut_list_read(job, pages, before, after,
+                                              [*pages, 'src/engine.cpp'], (False, False, True))
+
+    def test_every_kind_of_change_is_read_from_the_trees(self):
+        pages, before, after = self.pages(300)
+        before.update({'corpus': ('160000', '5' * 40), 'scripts/run.sh': ('100644', '6' * 40),
+                       'tests/moved_from.cpp': ('100644', '7' * 40),
+                       'tests/removed.cpp': ('100644', '8' * 40)})
+        after.update({'corpus': ('160000', '9' * 40), 'scripts/run.sh': ('100755', '6' * 40),
+                      'tests/added.cpp': ('100644', '0' * 40),
+                      'tests/moved_to.cpp': ('100644', '7' * 40)})
+        expected = ['corpus', *pages, 'scripts/run.sh', 'tests/added.cpp',
+                    'tests/moved_from.cpp', 'tests/moved_to.cpp', 'tests/removed.cpp']
+        for job in self.READERS:
             with self.subTest(job=job):
-                self.assert_refused(job, {'files': self.rows(300)}, message)
+                self.assert_cut_list_read(job, pages, before, after, expected,
+                                          (False, False, True))
+
+    def test_a_truncated_tree_fails_closed(self):
+        read = [self.ENDPOINT, self.BASE_TREE, self.HEAD_TREE]
+        for job, (_, _, message, _) in self.READERS.items():
+            for endpoint, count in (('BASE_TREE', 2), ('HEAD_TREE', 3)):
+                for truncated in (True, None):
+                    with self.subTest(job=job, tree=endpoint, truncated=truncated):
+                        result, data, requests, output = self.run_cut_list(
+                            job, *self.pages(448), **{endpoint: {'truncated': truncated}})
+                        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertIn(message, result.stderr)
+                        self.assertIsNone(data, 'a failed reader must not publish a path file')
+                        self.assertEqual(output, '',
+                                         'a failed reader must not publish classification')
+                        self.assertEqual(requests, read[:count])
 
     def test_missing_null_and_non_list_files_fail_closed(self):
         for job, (_, message, _, _) in self.READERS.items():
@@ -12355,7 +12454,7 @@ print(json.dumps(fixture["response"] if not requests else {"files": None}))
         body = source[body_start:stop]
         if not keep_cap:
             body, count = re.subn(
-                r'(?m)^if len\(rows\) >= 300:\n    raise SystemExit\([^\n]+\)\n', '', body)
+                r'(?m)^if len\(rows\) >= 300:\n(?:    [^\n]*\n)+', '', body)
             self.assertEqual(count, 1)
         endpoint = ('endpoint = f"repos/{repo}/compare/{base}...{head}?per_page=100&page={page}"'
                     if job == 'admit' else
@@ -12426,6 +12525,26 @@ print(json.dumps(fixture["response"] if not requests else {"files": None}))
                     self.assertIn(
                         f'gke-pr.yml {job} must read the immutable compare list independently',
                         gke_admit_workflow_findings(self.workflow_with_reader(job, mutated)))
+
+    def test_preflight_pins_the_tree_reader_and_still_admits_the_one_that_stops(self):
+        for job, (_, _, truncated, _) in self.READERS.items():
+            trees, stop = (form.replace('TRUNCATED', truncated) for form in (
+                ci_preflight.GKE_COMPARE_TREES, ci_preflight.GKE_COMPARE_STOP))
+            self.assertIn(trees, _jobs(self.workflow)[job], 'the shipped reader reads the trees')
+            self.assertEqual(gke_admit_workflow_findings(
+                in_job(self.workflow, job, trees, stop)), [])
+            for before, after in (
+                    ('response["merge_base_commit"]["sha"]', 'os.environ["BASE_SHA"]'),
+                    ('is not False', 'is True'),
+                    ('(entry["mode"], entry["sha"])', 'entry["sha"]'),
+                    ('before.keys() | after.keys()', 'before.keys()'),
+                    ('if before.get(path) != after.get(path)', 'if path in before')):
+                with self.subTest(job=job, mutation=after):
+                    self.assertIn(before, trees)
+                    self.assertIn(
+                        f'gke-pr.yml {job} must read the immutable compare list independently',
+                        gke_admit_workflow_findings(in_job(
+                            self.workflow, job, trees, trees.replace(before, after, 1))))
 
 
 class GkePrArmProofTests(unittest.TestCase):

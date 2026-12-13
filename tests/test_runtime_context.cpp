@@ -23,6 +23,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -2487,35 +2488,44 @@ int main(int argc, char** argv) {
         managed_quota_endpoint_graph(fds);
         return failures ? EXIT_FAILURE : EXIT_SUCCESS;
     }
+    const std::string_view group = argc == 2 ? argv[1] : "";
+    if (group == "service" || group == "calendar" || group == "storage")
+        --argc;  // Consume the optional selector before checking for extra arguments.
     CHECK(argc == 1);
-    batch_lease_replay_release_and_generation();
-    owning_source_survives_entries_and_releases();
-    batch_storage_is_independent_of_caller_history_size();
-    factory_cycles_do_not_publish_a_partial_context();
-    nested_discovery_keeps_references_and_keys_separate();
-    exact_budget_and_default_none();
-    service_copy_keeps_the_policy_and_drops_the_run();
-    spill_and_fixed_resident_bookkeeping();
-    source_context_metadata_restores_across_nested_callbacks();
-    native_host_batch_stream_and_static_budget_controls();
-    series_and_container_owned_allocation_census();
-    aggregator_native_capacity_copy_and_release_census();
-    multi_day_shared_params_and_sources_census();
-    multi_day_generator_answers_copy_restart_and_release_census();
-    multi_day_allocation_failures_and_untracked_owners();
-    unsupported_period_source_is_incomplete_and_unqueried();
-    nested_capacity_and_first_member_identity_census();
-    ta_window_length_and_saved_state_census();
-    live_nested_shared_growth_and_shrink_census();
-    real_owned_growth_enforces_budget_before_publication();
-    plain_scratch_directory_fd_lifecycle_census();
-    scratch_extent_and_observer_failures_are_incomplete();
-    scratch_backing_and_cache_observations_are_separate();
-    scratch_arena_keeps_known_directory_and_unknown_borrowed_owner();
-    scratch_slab_and_custom_descendants_stay_incomplete();
-    unmanaged_quota_hooks_own_no_endpoint();
-    incomplete_failures_carry_real_lower_bounds();
-    incomplete_overflow_and_allocation_failures_remain_observable();
-    factory_failure_args_own_their_json_domain();
+    if (group.empty() || group == "service") {
+        batch_lease_replay_release_and_generation();
+        owning_source_survives_entries_and_releases();
+        batch_storage_is_independent_of_caller_history_size();
+        factory_cycles_do_not_publish_a_partial_context();
+        nested_discovery_keeps_references_and_keys_separate();
+        exact_budget_and_default_none();
+        service_copy_keeps_the_policy_and_drops_the_run();
+        spill_and_fixed_resident_bookkeeping();
+        source_context_metadata_restores_across_nested_callbacks();
+        native_host_batch_stream_and_static_budget_controls();
+        series_and_container_owned_allocation_census();
+    }
+    if (group.empty() || group == "calendar") {
+        aggregator_native_capacity_copy_and_release_census();
+        multi_day_shared_params_and_sources_census();
+        multi_day_generator_answers_copy_restart_and_release_census();
+        multi_day_allocation_failures_and_untracked_owners();
+        unsupported_period_source_is_incomplete_and_unqueried();
+    }
+    if (group.empty() || group == "storage") {
+        nested_capacity_and_first_member_identity_census();
+        ta_window_length_and_saved_state_census();
+        live_nested_shared_growth_and_shrink_census();
+        real_owned_growth_enforces_budget_before_publication();
+        plain_scratch_directory_fd_lifecycle_census();
+        scratch_extent_and_observer_failures_are_incomplete();
+        scratch_backing_and_cache_observations_are_separate();
+        scratch_arena_keeps_known_directory_and_unknown_borrowed_owner();
+        scratch_slab_and_custom_descendants_stay_incomplete();
+        unmanaged_quota_hooks_own_no_endpoint();
+        incomplete_failures_carry_real_lower_bounds();
+        incomplete_overflow_and_allocation_failures_remain_observable();
+        factory_failure_args_own_their_json_domain();
+    }
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

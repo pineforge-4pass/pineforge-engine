@@ -88,10 +88,11 @@ class SliceSourceControls(CMakeControls):
         self.source.write_text(original.read_text())
 
     def assert_slices_pass(self) -> None:
+        # expectation corrected: 4 -> 8, because the copied program now has eight slices.
         self.lane.write_text(''.join(
             f'add_test(NAME {self.PROGRAM}_slice_{index}\n'
-            f'    COMMAND {self.PROGRAM} --slice {index}/4)\n'
-            for index in range(1, 5)))
+            f'    COMMAND {self.PROGRAM} --slice {index}/8)\n'
+            for index in range(1, 9)))
         result = self.run_checker()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
@@ -116,30 +117,30 @@ class SliceSourceControls(CMakeControls):
 
     def test_slice_index_must_be_in_the_program_range(self) -> None:
         self.assert_slices_pass()
-        for index in (0, 5):
+        for index in (0, 9):
             with self.subTest(index=index):
                 self.assert_registration_refused(
                     f'{self.PROGRAM}_slice_{index}',
-                    f'{self.PROGRAM} --slice {index}/4',
-                    f'slice index {index} is outside 1..4')
+                    f'{self.PROGRAM} --slice {index}/8',
+                    f'slice index {index} is outside 1..8')
 
     def test_plain_unknown_name_still_needs_its_own_source(self) -> None:
         self.assert_slices_pass()
         self.assert_registration_refused(
-            'unknown_program', f'{self.PROGRAM} --slice 1/4',
+            'unknown_program', f'{self.PROGRAM} --slice 1/8',
             "registered name 'unknown_program' has no tests/unknown_program.cpp")
 
     def test_slice_command_must_match_the_name_and_program(self) -> None:
         self.assert_slices_pass()
         for command in (
-                'other_program --slice 1/4',
-                f'{self.PROGRAM} --slice 2/4',
+                'other_program --slice 1/8',
+                f'{self.PROGRAM} --slice 2/8',
                 f'{self.PROGRAM} --slice 1/3',
                 self.PROGRAM):
             with self.subTest(command=command):
                 self.assert_registration_refused(
                     f'{self.PROGRAM}_slice_1', command,
-                    f'slice command must be {self.PROGRAM} --slice 1/4')
+                    f'slice command must be {self.PROGRAM} --slice 1/8')
 
     def test_program_must_parse_and_apply_the_slice(self) -> None:
         self.assert_slices_pass()
@@ -153,7 +154,7 @@ class SliceSourceControls(CMakeControls):
                 self.assertIn(old, original)
                 self.source.write_text(original.replace(old, new, 1))
                 self.assert_registration_refused(
-                    f'{self.PROGRAM}_slice_1', f'{self.PROGRAM} --slice 1/4',
+                    f'{self.PROGRAM}_slice_1', f'{self.PROGRAM} --slice 1/8',
                     'does not define supported --slice selection')
 
 
