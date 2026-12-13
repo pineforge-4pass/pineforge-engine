@@ -5,7 +5,6 @@
 #include <pineforge/order_action.hpp>
 #include <pineforge/quantity_intent.hpp>
 
-#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <string>
@@ -39,25 +38,8 @@ inline void send_close(om::Machine& machine, const Settings& settings, const Mom
     event.function = Function::Close;
     event.ref = call.ref;
     event.text = call.text;
-    if (call.immediately && moment.bar_closing)
-        event.from = om::From::ThisPoint;
-
-    if (!settings.close_by_id) {
-        machine.close(std::move(event), std::move(scope), quantity);
-        return;
-    }
-
-    // A close must not leave an exit waiting for a future lot.
-    const auto& lots = machine.lots();
-    if (std::none_of(lots.begin(), lots.end(), [&](const om::Lot& lot) {
-            return lot.steps != 0 && scope.includes(lot.id);
-        }))
-        return;
-
-    om::Leg leg;
-    leg.kind = om::Price::Market;
-    leg.text = call.text;
-    machine.exit(std::move(event), std::move(scope), quantity, {leg});
+    event.from = om::close_start(call.immediately, moment.bar_closing);
+    machine.close(std::move(event), std::move(scope), quantity, settings.close_by_id);
 }
 
 } // namespace detail

@@ -129,11 +129,7 @@ class Player : public Host {
             const auto size = all ? QuantityIntent::all() : wish(w[2], step);
             const Call call{key, key, 3, ref, From::NextPoint, {}, text};
             kinds.push_back("mkt");
-            if (!any_) return void(machine_.close(call, scope, size));
-            const auto& lots = machine_.lots();
-            if (std::none_of(lots.begin(), lots.end(),
-                             [&](const Lot& lot) { return scope.includes(lot.id); })) return;
-            return void(machine_.exit(call, scope, size, {{Price::Market, 0, false, 0, text}}));
+            return void(machine_.close(call, scope, size, any_));
         }
 
         const bool entry = w[0] == "entry";

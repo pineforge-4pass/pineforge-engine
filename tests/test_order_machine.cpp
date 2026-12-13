@@ -200,12 +200,7 @@ class Player {
             const std::string key = all ? "close_all" : "close_" + w[3];
             const Scope scope{all ? "" : w[1]};
             const auto size = all ? QuantityIntent::all() : wish(w[2]);
-            if (!any_) return machine_.close({key, key, 3, ref}, scope, size);
-            // A close cannot wait for a pending opening.
-            const auto& held = machine_.lots();
-            if (std::none_of(held.begin(), held.end(),
-                             [&](const Lot& lot) { return scope.includes(lot.id); })) return {};
-            return machine_.exit({key, key, 3, ref}, scope, size, {{Price::Market}});
+            return machine_.close({key, key, 3, ref}, scope, size, any_);
         }
         const bool entry = w[0] == "entry";
         if (!(entry && w.size() == 5) &&

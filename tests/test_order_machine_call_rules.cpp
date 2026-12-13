@@ -77,9 +77,8 @@ struct ClosingDesk : Desk, Host {
         CHECK(closing && fills.empty() && machine.held() == -16);
         CHECK(machine.orders().size() == 1 && machine.orders().front().margin);
         waiting = machine.orders().front().place;
-        const Call now{"close", "close", 0, 0, From::ThisPoint};
-        if (oldest_first) machine.close(now, {}, QuantityIntent::all());
-        else machine.exit(now, {}, QuantityIntent::all(), {{Price::Market}});
+        const Call now{"close", "close", 0, 0, close_start(true, closing)};
+        machine.close(now, {}, QuantityIntent::all(), !oldest_first);
     }
 };
 

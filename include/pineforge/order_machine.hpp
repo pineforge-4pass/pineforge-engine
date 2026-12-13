@@ -66,6 +66,12 @@ struct Group {
 // ThisPoint lets an order trade at the point of its call.
 enum class From { NextPoint, ThisPoint };
 
+// Rule 3a: only the closing calculation has an immediate round.
+// Resolve this at the call: a partial close can cover later openings.
+inline From close_start(bool immediately, bool closing) {
+    return immediately && closing ? From::ThisPoint : From::NextPoint;
+}
+
 // Key owns the working place. lot_id names any lot opened by the fill.
 // ref is the caller's handle for the call, carried through to the fill.
 struct Call {
@@ -332,6 +338,8 @@ public:
     std::vector<Outcome> entry(Call call, Side side, double units, std::size_t cap, Price price = {});
     std::vector<Outcome> order(Call call, Side side, double units, Price price = {});
     std::vector<Outcome> close(Call call, Scope scope, QuantityIntent wish);
+    // Rule 7: one order for the book, or one market exit per open lot.
+    std::vector<Outcome> close(Call call, Scope scope, QuantityIntent wish, bool close_by_id);
     // Two legs of one kind give one thing twice, as a price and as a
     // distance: the one reached first counts. Without legs the exit
     // still claims units in its place but replaces all its orders with none.

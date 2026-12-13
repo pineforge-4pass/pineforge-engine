@@ -526,6 +526,13 @@ std::vector<Outcome> Machine::order(Call call, Side side, double units, Price pr
     return place({std::move(call), side, cut(units), price, {}, 0});
 }
 
+std::vector<Outcome> Machine::close(Call call, Scope scope, QuantityIntent wish, bool close_by_id) {
+    if (!close_by_id) return close(std::move(call), std::move(scope), wish);
+    Leg leg{Price::Market};
+    leg.text = call.text;
+    return exit(std::move(call), std::move(scope), wish, {leg});
+}
+
 std::vector<Outcome> Machine::close(Call call, Scope scope, QuantityIntent wish) {
     check_reduction(call, wish);
     const auto unplaced = [&](What what, Why why) {
@@ -959,14 +966,15 @@ std::vector<Outcome> Machine::exit(Call call, Scope scope, QuantityIntent wish,
         if (leg.kind == Price::Trail && !std::isnan(leg.offset)) check_amount("Leg::offset", leg.offset);
     }
     const auto mine = ranked(scope);
+    std::vector<Outcome> result{{What::Nothing, call.key, 0, 0, Why::None, state_.here}};
+    // Rule 7: only a non-market exit can wait for a pending opening.
+    if (mine.empty() && (at_market(legs) || std::none_of(orders().begin(), orders().end(),
+        [&](const Order& o) { return !o.margin && !o.close && scope.includes(o.call.lot_id); })))
+        return result;
     if (at_market(legs)) {
         call.group = {};
         for (auto* lot : mine) sleep_exits(*lot);
     }
-    std::vector<Outcome> result{{What::Nothing, call.key, 0, 0, Why::None, state_.here}};
-    if (mine.empty() && std::none_of(orders().begin(), orders().end(),
-        [&](const Order& o) { return !o.margin && !o.close && scope.includes(o.call.lot_id); }))
-        return result;
     if (!scope.id.empty()) remember(state_, scope.id);
     const auto old = std::find_if(state_.cover.begin(), state_.cover.end(), [&](const Cover& c) {
         return c.call.key == call.key && c.scope.id == scope.id;
