@@ -530,6 +530,62 @@ class ManifestCheckerTests(unittest.TestCase):
         path.write_text(text.replace(call, "", 1), encoding="utf-8")
         self.reject("admission-route", "src/source/pine_strategy_commands.cpp:strategy_entry/9: helper calls differ from manifest", copied_tree=True)
 
+    def reject_replay_edit(self, before, after, *findings):
+        # Start each mutation from the original, including within a subtest.
+        host = "src/source/pine_strategy_host.cpp"
+        text = (ROOT / host).read_text(encoding="utf-8")
+        self.assertEqual(text.count(before), 1)
+        (self.root / host).write_text(text.replace(before, after, 1), encoding="utf-8")
+        result = self.run_checker(copied_tree=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stdout.splitlines(), sorted(findings))
+
+    def test_replay_order_without_admission_is_rejected(self):
+        self.copy_tree()
+        self.reject_replay_edit(
+            "admit_strategy_cancel(row.id);", "",
+            "ownership[admission-route]: src/source/pine_strategy_host.cpp:"
+            "ReplayIntent/IntentCancel: helper calls differ from manifest")
+
+    def test_replay_risk_without_setter_is_rejected(self):
+        self.copy_tree()
+        self.reject_replay_edit(
+            "host.set_pine_risk_max_drawdown(row.value, row.percent);", "",
+            "ownership[admission-route]: src/source/pine_strategy_host.cpp:"
+            "ReplayIntent/IntentRiskMaxDrawdown: helper calls differ from manifest")
+
+    def test_unlisted_replay_overload_is_rejected(self):
+        self.copy_tree()
+        visitor = "struct source::PineStrategyHost::ReplayIntent {"
+        self.reject_replay_edit(
+            visitor, visitor + "\n    void operator()(const detail::IntentExtra&) const {}",
+            "ownership[admission-route-set]: missing src/source/pine_strategy_host.cpp:"
+            "ReplayIntent/IntentExtra")
+
+    def test_missing_risk_admission_reaches_replay(self):
+        self.copy_tree()
+        self.reject_replay_edit(
+            "admit_pine_risk_max_drawdown(value, percent);", "",
+            "ownership[admission-route]: src/source/pine_strategy_host.cpp:"
+            "set_pine_risk_max_drawdown/2: helper calls differ from manifest",
+            "ownership[admission-route]: src/source/pine_strategy_host.cpp:"
+            "ReplayIntent/IntentRiskMaxDrawdown: helper calls differ from manifest")
+
+    def test_selected_replay_requires_visitor_between_risk_assertions(self):
+        self.copy_tree()
+        visit = "std::visit(ReplayIntent{*this}, row.payload);"
+        for before, after in (
+                ("assert_admitted_pine_replay_risk_config(state->start_risk);", ""),
+                ("assert_admitted_pine_replay_risk_config(state->end_risk);", ""),
+                (visit, ""),
+                (visit, "std::visit(OtherVisitor{*this}, row.payload);")):
+            with self.subTest(before=before, after=after):
+                self.reject_replay_edit(
+                    before, after,
+                    "ownership[admission-route]: src/source/pine_strategy_host.cpp:"
+                    "selected_replay_at_open/2: helper calls differ from manifest")
+
     def test_source_helper_code_removal_is_rejected(self):
         self.copy_tree()
         path = self.root / "src/source/pine_value_admission.hpp"
