@@ -1096,6 +1096,204 @@ void refusals(Side side) {
                         calc(5, 1, 1), closing(1, 1, 1)});
 }
 
+// One day per path. Lots carried in start at offset zero. The cost of
+// the fills less the value still held is the booked and open loss.
+struct Day : Bar {
+    using Bar::Bar;
+    std::size_t order_limit = std::numeric_limits<std::size_t>::max();
+    double loss_limit = std::numeric_limits<double>::infinity();
+    double cost = 0;
+    bool stopped = false;
+
+    void filled(const Fill& fill) override {
+        Bar::filled(fill);
+        const auto& trade = events.back();
+        cost += trade.price * trade.units;
+    }
+
+    bool passed(double p) override {
+        Bar::passed(p);
+        const double loss = cost - offset(p) * direction * machine.held();
+        if (stopped || (trades < order_limit && loss < loss_limit)) return false;
+        stopped = true;
+        if (machine.lots().empty()) return false;
+        machine.start();
+        machine.close(call("day"), {}, QuantityIntent::all());
+        return true;
+    }
+
+    void submit(const std::function<void()>& request) {
+        if (!stopped) request();
+    }
+};
+
+// Recorded on TradingView with other numbers. The close leaves the
+// waiting limit alone. Derived, not measured: 8 booked plus 24 open.
+void waiting_after_loss(Side side) {
+    Day b(side, {});
+    b.loss_limit = 28;
+    b.hold("A", 5);
+    b.machine.exit(call("stop"), {"A"}, QuantityIntent::units(2),
+                   {{Price::Stop, b.price(-4)}});
+    b.machine.order(call("B"), side, 4, {Price::Limit, b.price(-12)});
+    b.open(0);
+    b.move(2);
+    b.move(-8);
+    b.close(-1);
+    b.open(-2);
+    b.move(-14);
+    b.close(-7);
+    b.open(-6);
+    b.close(-5);
+    b.expect(__LINE__, {{"stop", -4, -2}, {"day", -8, -3}, closing(-1, 0, 0),
+                        {"B", -12, 4}, closing(-7, 4, 1), closing(-5, 4, 1)});
+}
+
+// Recorded on TradingView with other numbers. The loss follows the
+// caller through flat. Derived, not measured: 20 booked and 6 on B.
+void flat_during_loss(Side side) {
+    Day b(side, {});
+    b.loss_limit = 17;
+    b.hold("A", 4);
+    b.cover("A", {Price::Stop, b.price(-5)});
+    b.machine.order(call("B"), side, 3, {Price::Limit, b.price(-9)});
+    b.open(0);
+    b.move(-11);
+    b.move(3);
+    b.close(-2);
+    b.expect(__LINE__, {{"exit", -5, -4}, {"B", -9, 3}, {"day", -11, -3},
+                        closing(-2, 0, 0)});
+}
+
+// Recorded on TradingView with other numbers. The second fill reaches
+// the limit. The third still adds to the position or cuts the first lot.
+void farther_on_stretch(Side side, bool cut) {
+    Day b(side, {});
+    b.order_limit = 2;
+    b.machine.start();
+    b.machine.order(call("A"), side, 7);
+    b.machine.order(call("near"), side, 2, {Price::Limit, b.price(-3)});
+    if (cut)
+        b.machine.exit(call("exit"), {"A"}, QuantityIntent::units(2),
+                       {{Price::Stop, b.price(-7)}});
+    else
+        b.machine.order(call("far"), side, 4, {Price::Limit, b.price(-7)});
+    b.open(0);
+    b.move(-10);
+    b.move(4);
+    b.close(1);
+    b.expect(__LINE__, {{"A", 0, 7}, {"near", -3, 2},
+                        cut ? Event{"exit", -7, -2} : Event{"far", -7, 4},
+                        {"day", -10, cut ? -7 : -13}, closing(1, 0, 0)});
+}
+
+// Recorded on TradingView with other numbers. A market fill at the
+// open leaves the caller's close at the start of the first stretch.
+void count_at_open(Side side) {
+    Day b(side, {});
+    b.order_limit = 1;
+    b.machine.start();
+    b.machine.order(call("A"), side, 4);
+    b.open(2);
+    b.move(-1);
+    b.close(1);
+    b.expect(__LINE__, {{"A", 2, 4}, {"day", 2, -4}, closing(1, 0, 0)});
+}
+
+// Recorded on TradingView with other numbers. A stop inside the bar
+// leaves the caller's close at the next extreme.
+void count_inside_bar(Side side) {
+    Day b(side, {});
+    b.order_limit = 1;
+    b.machine.start();
+    b.machine.order(call("A"), side, 4, {Price::Stop, b.price(5)});
+    b.open(2);
+    b.move(8);
+    b.close(1);
+    b.expect(__LINE__, {{"A", 5, 4}, {"day", 8, -4}, closing(1, 0, 0)});
+}
+
+// Recorded on TradingView with other numbers. The print fills the
+// order from the calculation, but the day's close waits for the open.
+void count_at_print(Side side) {
+    Day b(side, {false, false, true});
+    b.order_limit = 1;
+    b.script = {[&] { b.submit([&] { b.machine.order(call("A"), side, 4); }); }};
+    b.open(2);
+    b.close(3);
+    b.open(-4);
+    b.close(1);
+    b.expect(__LINE__, {closing(3, 0, 0), {"A", 3, 4}, {"day", -4, -4},
+                        closing(1, 0, 0)});
+}
+
+// Recorded on TradingView with other numbers. A waiting order can open
+// again in this bar or hours later. A new call cannot. Derived, not
+// measured: each bar here stands for one hour.
+void waiting_after_count(Side side, bool later) {
+    Day b(side, {});
+    b.order_limit = 1;
+    b.machine.start();
+    b.machine.order(call("A"), side, 4);
+    b.machine.order(call("B"), side, 2, {Price::Limit, b.price(later ? -11 : -4)});
+    b.script = {[&] { b.submit([&] { b.machine.order(call("new"), side, 1); }); }};
+    b.open(1);
+    b.move(3);
+    b.move(-7);
+    b.close(-2);
+    b.open(-3);
+    b.close(-5);
+    b.open(-6);
+    b.move(-13);
+    b.close(-8);
+    b.open(-9);
+    b.close(-3);
+    b.open(-2);
+    b.close(0);
+    std::vector<Event> expected{{"A", 1, 4}, {"day", 1, -4}};
+    if (!later) expected.push_back({"B", -4, 2});
+    expected.push_back(closing(-2, later ? 0 : 2, later ? 0 : 1));
+    expected.push_back(closing(-5, later ? 0 : 2, later ? 0 : 1));
+    if (later) expected.push_back({"B", -11, 2});
+    expected.push_back(closing(-8, 2, 1));
+    expected.push_back(closing(-3, 2, 1));
+    expected.push_back(closing(0, 2, 1));
+    b.expect(__LINE__, expected);
+}
+
+// Recorded on TradingView with other numbers. The calculation still
+// sees both lots, but its close cannot join the caller's close.
+void close_after_count(Side side) {
+    Day b(side, {true});
+    b.order_limit = 1;
+    b.hold("A", 4);
+    b.machine.order(call("B"), side, 3, {Price::Stop, b.price(5)});
+    b.script = {[&] {
+        b.submit([&] { b.machine.close(call("script"), {}, QuantityIntent::all()); });
+    }};
+    b.open(1);
+    b.move(8);
+    b.move(-3);
+    b.close(2);
+    b.expect(__LINE__, {{"B", 5, 3}, calc(8, 7, 2), {"day", 8, -7},
+                        calc(-3, 0, 0), closing(2, 0, 0)});
+}
+
+// Derived, not measured. One close over two lots gives the caller
+// one filled order and two closed lots.
+void count_one_close(Side side) {
+    Day b(side, {});
+    b.order_limit = 2;
+    b.hold("A", 4);
+    b.hold("B", 3);
+    b.machine.close(call("both"), {}, QuantityIntent::all());
+    b.open(3);
+    b.close(-2);
+    b.expect(__LINE__, {{"both", 3, -7}, closing(-2, 0, 0)});
+    require(b.trades == 1 && b.closed == 2 && !b.stopped,
+            "one close over two lots counted as two orders");
+}
+
 // The host acts only after the whole round. Its close waits even
 // when other orders have just traded at the closing print.
 void stop_after_two(Bar& b) {
@@ -1207,6 +1405,15 @@ int main() {
             same_price(side);
             passed_alone(side);
             refusals(side);
+            waiting_after_loss(side);
+            flat_during_loss(side);
+            for (bool cut : {false, true}) farther_on_stretch(side, cut);
+            count_at_open(side);
+            count_inside_bar(side);
+            count_at_print(side);
+            for (bool later : {false, true}) waiting_after_count(side, later);
+            close_after_count(side);
+            count_one_close(side);
             stop_at_print(side, false, false, false);
             stop_at_print(side, false, true, false);
             stop_at_print(side, true, false, false);
