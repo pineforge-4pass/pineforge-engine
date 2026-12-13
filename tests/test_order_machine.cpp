@@ -175,16 +175,17 @@ class Player {
         calls_.push_back({name, "mkt"});
         if (w[0] == "exit" && w.size() == 6) {
             const auto side = side_of(w[4]);
-            Levels levels;
+            std::vector<Leg> legs;
             for (const auto& leg : split(w[5], '+')) {
                 const auto price = price_of(leg, side, calculation);
                 if (price.kind == Price::Market) invalid("exit price", leg);
-                auto& level = price.kind == Price::Stop ? levels.stop : levels.limit;
-                if (level) invalid("one price per leg", leg);
-                level = price.level;
+                if (std::any_of(legs.begin(), legs.end(), [&](const Leg& other) {
+                    return other.kind == price.kind;
+                })) invalid("one price per leg", leg);
+                legs.push_back({price.kind, price.level});
             }
             return machine_.exit({w[1], w[1], 4, ref}, {w[2] == "*" ? "" : w[2]},
-                                 wish(w[3]), levels);
+                                 wish(w[3]), std::move(legs));
         }
         if (word == "close_all" || (w[0] == "close" && w.size() == 4)) {
             const bool all = word == "close_all";
@@ -278,7 +279,7 @@ class Player {
 
 public:
     Player(int scale, const std::string& before)
-        : scale_(scale), ranks_(before), machine_(1.0 / scale, std::cref(ranks_)) {}
+        : scale_(scale), ranks_(before), machine_(1.0 / scale, 0.001, std::cref(ranks_)) {}
 
     Results play(const Program& p) {
         const int cap = number<int>(p.cap);
@@ -358,8 +359,12 @@ void expect_fills(const std::vector<Fill>& fills, std::initializer_list<Trade> e
     }
 }
 
+Machine empty_machine() {
+    return Machine(1, 1, [](const std::string&) { return 0; });
+}
+
 Machine holding(Side side, Steps steps) {
-    Machine machine(1, [](const std::string&) { return 0; });
+    auto machine = empty_machine();
     machine.start();
     machine.order({"H", "H", 2, 0}, side, steps);
     expect_fills(machine.point(100), {{"H", side, steps, 100}});
@@ -367,8 +372,8 @@ Machine holding(Side side, Steps steps) {
     return machine;
 }
 
-Levels passed_limit(Side held) {
-    return {{}, held == Side::Buy ? 99.0 : 101.0};
+std::vector<Leg> passed_limit(Side held) {
+    return {{Price::Limit, held == Side::Buy ? 99.0 : 101.0}};
 }
 
 // Recorded on TradingView: refusal ends the order but leaves its play.
@@ -421,6 +426,100 @@ void exit_after_withdrawal(Side side) {
     }
 }
 
+// Derived, not measured: one waiting call, two lots and two opening prices.
+void distance_from_opening(Side side) {
+    const double direction = side == Side::Buy ? 1 : -1;
+    const double first = 100 + direction * 10;
+    const double second = first + direction;
+    auto m = empty_machine();
+    m.point(100);
+    m.start();
+    m.entry({"H", "H", 1, 0}, side, 2, 2, {Price::Stop, first});
+    m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(),
+           {{Price::Limit, 4, true}, {Price::Stop, 3, true}});
+    expect(m.cover().at(0).waiting, "exit did not wait for its lot");
+    expect_fills(m.point(first), {{"H", side, 2, first}});
+    m.start();
+    m.entry({"H", "H", 1, 2}, side, 3, 2);
+    expect_fills(m.point(second), {{"H", side, 3, second}});
+    expect(m.lots().at(0).opened_at == first && m.lots().at(1).opened_at == second,
+           "lots did not keep their opening prices");
+    for (const auto& lot : m.lots()) {
+        const auto& legs = lot.exits.at(0).legs;
+        expect(legs.at(0).level == lot.opened_at + direction * 4
+               && legs.at(1).level == lot.opened_at - direction * 3,
+               "exit distances do not start at the lot's fill");
+    }
+    auto falling = m;
+    const double limit = first + direction * 4;
+    const double stop = second - direction * 3;
+    expect_fills(m.point(limit), {{"X", opposite(side), 2, limit}});
+    expect_fills(falling.point(stop), {{"X", opposite(side), 3, stop}});
+}
+
+// Recorded on TradingView: the harder tick is the order's level.
+void price_ticks(Side side) {
+    const double direction = side == Side::Buy ? 1 : -1;
+    auto m = empty_machine();
+    m.start();
+    m.order({"S", "S", 2, 0}, side, 1, {Price::Stop, 100.4});
+    m.order({"L", "L", 2, 1}, side, 1, {Price::Limit, 100.4});
+    expect(m.orders().at(0).price.level == (side == Side::Buy ? 101 : 100)
+           && m.orders().at(1).price.level == (side == Side::Buy ? 100 : 101),
+           "stop or limit rounded towards the easier tick");
+    for (auto kind : {Price::Stop, Price::Limit})
+        expect(on_tick({kind, 100}, side, 1).level == 100, "whole tick moved");
+    m.cancel_all();
+    m.order({"S", "S", 2, 2}, side, 1, {Price::Stop, 100 + direction * 0.5});
+    expect_fills(m.point(100), {});
+    expect_fills(m.point(100 + direction), {{"S", side, 1, 100 + direction}});
+
+    // Derived, not measured: identity cases and a level just off a tick.
+    expect(on_tick({Price::Market, 100.4}, side, 1).level == 100.4
+           && on_tick({Price::Stop, 100.4}, side, 0).level == 100.4
+           && on_tick({Price::Stop, 100 + direction * 1e-10}, side, 1).level == 100,
+           "market, missing tick or near tick moved");
+}
+
+// Recorded on TradingView: calling again compares the tick, not the raw price.
+void entry_place(Side side) {
+    const double direction = side == Side::Buy ? 1 : -1;
+    auto m = empty_machine();
+    m.start();
+    m.entry({"A", "A", 1, 0}, side, 1, 2, {Price::Limit, 100});
+    m.entry({"B", "B", 1, 1}, side, 1, 2, {Price::Limit, 100});
+    const auto place = m.orders().at(0).place;
+    auto changed = m;
+    m.entry({"A", "A", 1, 2}, side, 1, 2, {Price::Limit, 100 + direction * 0.3});
+    expect(m.orders().at(0).place == place, "same tick lost its place");
+    expect_fills(m.point(100), {{"A", side, 1, 100}, {"B", side, 1, 100}});
+    changed.entry({"A", "A", 1, 2}, side, 1, 2, {Price::Limit, 100 + direction * 1.3});
+    const auto& orders = changed.orders();
+    expect(orders.at(1).call.key == "A" && orders[1].place > orders[0].place
+           && orders[1].price.level == 100 + direction, "new tick kept the old place");
+    expect_fills(changed.point(100), {{"B", side, 1, 100}, {"A", side, 1, 100}});
+}
+
+// Derived, not measured: each exit leg keeps its own place by its final tick.
+void exit_ticks(Side side) {
+    const double direction = side == Side::Buy ? 1 : -1;
+    auto m = holding(side, 5);
+    m.exit({"X", "X", 4, 1}, {}, QuantityIntent::all(),
+           {{Price::Limit, 1.4, true}, {Price::Stop, 1.4, true}});
+    const auto& exit = m.lots().at(0).exits.at(0);
+    const double limit = 100 + direction * 2;
+    const double stop = 100 - direction * 2;
+    expect(exit.legs.at(0).level == limit && exit.legs.at(1).level == stop,
+           "exit did not round outwards");
+    const auto places = exit.places;
+    m.exit({"X", "X", 4, 2}, {}, QuantityIntent::all(),
+           {{Price::Stop, 2.4, true}, {Price::Limit, 1.7, true}});
+    expect(exit.places.at(0) > places.at(1) && exit.places.at(1) == places.at(0),
+           "one changed leg moved the other");
+    expect_fills(m.point(stop), {});
+    expect_fills(m.point(limit), {{"X", opposite(side), 5, limit}});
+}
+
 void shares(Side side) {
     struct Share { Steps held; int percent; Steps taken; };
     // Recorded on TradingView: all exits, and closes at 10% of 3 and
@@ -452,7 +551,11 @@ bool calls_and_points() {
         {"zero own units", zero_own_units},
         {"withdraw a close", withdraw_close},
         {"exit after withdrawal", exit_after_withdrawal},
+        {"distance from opening", distance_from_opening},
         {"shares", shares},
+        {"price ticks", price_ticks},
+        {"entry place", entry_place},
+        {"exit ticks", exit_ticks},
     };
     bool good = true;
     for (const auto& row : rows) {

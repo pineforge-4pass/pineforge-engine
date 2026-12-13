@@ -50,6 +50,21 @@ void sleep_exits(Lot& lot) {
     for (auto& exit : lot.exits) exit.asleep = true;
 }
 
+Side exit_side(const Lot& lot) {
+    return lot.steps > 0 ? Side::Sell : Side::Buy;
+}
+
+std::vector<Leg> priced_legs(const Lot& lot, std::vector<Leg> legs, double tick) {
+    const auto side = exit_side(lot);
+    for (auto& leg : legs) {
+        Price price{leg.kind, leg.level};
+        if (leg.from_opening)
+            price.level = lot.opened_at + (price.reached_above(side) ? leg.level : -leg.level);
+        leg = {leg.kind, on_tick(price, side, tick).level};
+    }
+    return legs;
+}
+
 auto priority(const Order& order) {
     const bool limit = order.price.kind == Price::Limit;
     const bool buy = order.side == Side::Buy;
@@ -61,7 +76,7 @@ auto priority(const Order& order) {
 
 bool Price::reached(Side side, double price) const {
     if (kind == Market) return true;
-    return (side == Side::Buy) == (kind == Stop) ? price >= level : price <= level;
+    return reached_above(side) ? price >= level : price <= level;
 }
 
 Steps Machine::cut(double units) const {
@@ -157,6 +172,7 @@ void Machine::place(Order next, std::vector<Order>::iterator old) {
         if (found) orders.erase(old);
         return;
     }
+    next.price = on_tick(next.price, next.side, tick_);
     if (next.price.kind == Price::Market) {
         // A correction changes the magnitude already played, irrespective
         // of side. Replacing an order never undoes its earlier play.
@@ -210,7 +226,8 @@ std::vector<Lot*> Machine::ranked(const Scope& scope) {
 void Machine::attach(Lot& lot, const Cover& call) {
     const auto place = ++queue_.tail;
     lot.exits.push_back({place, call.call, amount(call.wish, lot.size), 0,
-                         call.levels, place, place, false});
+                         priced_legs(lot, call.legs, tick_),
+                         std::vector<Ticket>(call.legs.size(), place), false});
 }
 
 void Machine::review(Lot& lot, Steps projected, const Cover* called) {
@@ -224,22 +241,31 @@ void Machine::review(Lot& lot, Steps projected, const Cover* called) {
         if (!update && !x.asleep && x.steps == wanted) continue;
 
         const Steps steps = std::min(wanted, available);
-        const Levels levels = update ? called->levels : x.levels;
-        const bool keep = !x.asleep && steps == x.steps
-            && (!update || x.call.function == called->call.function);
-        if (levels.stop && (!keep || levels.stop != x.levels.stop)) x.stop_place = ++queue_.tail;
-        if (levels.limit && (!keep || levels.limit != x.levels.limit)) x.limit_place = ++queue_.tail;
-        x.steps = steps;
-        x.levels = levels;
-        x.asleep = false;
+        const bool keep = !x.asleep && steps == x.steps;
         if (update) {
+            auto legs = priced_legs(lot, called->legs, tick_);
+            std::vector<Ticket> places;
+            places.reserve(legs.size());
+            for (const auto& leg : legs) {
+                const auto old = std::find_if(x.legs.begin(), x.legs.end(), [&](const Leg& prev) {
+                    return prev.kind == leg.kind && prev.level == leg.level;
+                });
+                places.push_back(keep && old != x.legs.end()
+                    ? x.places[old - x.legs.begin()] : ++queue_.tail);
+            }
+            x.legs = std::move(legs);
+            x.places = std::move(places);
             x.call = called->call;
             called = nullptr;
+        } else if (!keep) {
+            for (auto& place : x.places) place = ++queue_.tail;
         }
+        x.steps = steps;
+        x.asleep = false;
     }
 }
 
-void Machine::exit(Call call, Scope scope, QuantityIntent wish, Levels levels) {
+void Machine::exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg> legs) {
     const auto mine = ranked(scope);
     if (mine.empty() && std::none_of(queue_.orders.begin(), queue_.orders.end(),
         [&](const Order& o) { return !o.close && scope.includes(o.call.lot_id); })) return;
@@ -247,7 +273,7 @@ void Machine::exit(Call call, Scope scope, QuantityIntent wish, Levels levels) {
     auto old = std::find_if(cover_.begin(), cover_.end(), [&](const Cover& c) {
         return c.call.key == call.key && c.scope.id == scope.id;
     });
-    Cover next{std::move(call), std::move(scope), wish, levels, mine.empty()};
+    Cover next{std::move(call), std::move(scope), wish, std::move(legs), mine.empty()};
     if (old == cover_.end()) old = cover_.insert(old, std::move(next));
     else *old = std::move(next);
 
@@ -263,7 +289,7 @@ void Machine::exit(Call call, Scope scope, QuantityIntent wish, Levels levels) {
 
 void Machine::open(const Fill& fill) {
     lots_.push_back({fill.lot, fill.call.lot_id, fill.call.ref, sign(fill.side) * fill.opened,
-                     fill.opened, {}, {}});
+                     fill.opened, fill.price, {}, {}});
     reset_book();
     auto& lot = lots_.back();
     // Named cover has first claim at birth. Keep call order within each group.
@@ -332,22 +358,23 @@ std::vector<Fill> Machine::point(double price) {
         return priority(a.order) < priority(b.order);
     };
     const auto collect = [&](const Lot& lot, bool limits, std::vector<Due>& batch) {
-        const auto side = lot.steps > 0 ? Side::Sell : Side::Buy;
+        const auto side = exit_side(lot);
         for (const auto& x : lot.exits) {
             if (x.asleep || !x.steps) continue;
-            const auto& levels = x.levels;
-            const bool stop = levels.stop && Price{Price::Stop, *levels.stop}.reached(side, price);
-            if (limits == stop) continue;
-            if (!stop && (!levels.limit || !Price{Price::Limit, *levels.limit}.reached(side, price)))
-                continue;
-            if (stop) {
+            // Both legs spend the same units. A reached stop wins over a limit.
+            std::optional<Order> reached;
+            for (std::size_t i = 0; i < x.legs.size(); ++i) {
+                const Price leg{x.legs[i].kind, x.legs[i].level};
+                if (!leg.reached(side, price)) continue;
+                reached = Order{x.call, side, x.steps, leg, {}, x.places[i], false};
+                if (leg.kind == Price::Stop) break;
+            }
+            if (!reached || (reached->price.kind == Price::Limit) != limits) continue;
+            if (!limits) {
                 if (!collected) collected.emplace();
                 if (!collected->insert(x.number).second) continue;
             }
-            const Price leg = stop ? Price{Price::Stop, *levels.stop}
-                                   : Price{Price::Limit, *levels.limit};
-            const auto place = stop ? x.stop_place : x.limit_place;
-            batch.push_back({{x.call, side, x.steps, leg, {}, place, false}, lot.number, x.number});
+            batch.push_back({std::move(*reached), lot.number, x.number});
         }
     };
     // No new plain order can be submitted during a point. Move the

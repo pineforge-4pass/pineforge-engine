@@ -2,6 +2,7 @@
 
 #include <pineforge/quantity_intent.hpp>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -20,8 +21,18 @@ struct Price {
     enum Kind { Market, Stop, Limit } kind = Market;
     double level = 0;
 
+    bool reached_above(Side side) const { return (side == Side::Buy) == (kind == Stop); }
     bool reached(Side side, double price) const;
 };
+
+inline Price on_tick(Price price, Side side, double tick) {
+    if (price.kind == Price::Market || !(tick > 0) || !std::isfinite(tick)) return price;
+    const double ticks = price.level / tick;
+    constexpr double near_tick = 1e-9; // Derived, not measured.
+    price.level = (price.reached_above(side) ? std::ceil(ticks - near_tick)
+                                            : std::floor(ticks + near_tick)) * tick;
+    return price;
+}
 
 // Key owns the working place. lot_id names any lot opened by the fill.
 // ref is the caller's handle for the call, carried through to the fill.
@@ -39,15 +50,17 @@ struct Scope {
     bool includes(const std::string& lot_id) const { return id.empty() || id == lot_id; }
 };
 
-struct Levels {
-    std::optional<double> stop, limit;
+struct Leg {
+    Price::Kind kind;
+    double level;
+    bool from_opening = false;
 };
 
 struct Cover {
     Call call;
     Scope scope;
     QuantityIntent wish;
-    Levels levels;
+    std::vector<Leg> legs; // keep distances for lots that have yet to open
     // Waiting survives a flat position so a pending opening gets its exit.
     // Covering ends there or the next holding would inherit an old exit.
     bool waiting;
@@ -57,8 +70,8 @@ struct Exit {
     Ticket number;
     Call call;
     Steps plan, steps;
-    Levels levels;
-    Ticket stop_place, limit_place;
+    std::vector<Leg> legs; // prices on this lot's ticks
+    std::vector<Ticket> places; // one queue place per leg, in the same order
     // Asleep preserves the plan without spending a projected close twice.
     // Working keeps its claim even when the book later shows fewer units.
     bool asleep;
@@ -70,6 +83,7 @@ struct Lot {
     std::size_t ref;
     Steps steps; // signed balance
     Steps size;  // original magnitude, the basis for a share
+    double opened_at;
     std::vector<std::string> done;
     std::vector<Exit> exits;
 };
@@ -118,13 +132,14 @@ using Rank = std::function<std::size_t(const std::string&)>;
 // Exits on each lot: one call can still work on one lot and sleep on another.
 class Machine {
 public:
-    Machine(double step, Rank rank) : step_(step), rank_(std::move(rank)) {}
+    Machine(double step, double tick, Rank rank)
+        : step_(step), tick_(tick), rank_(std::move(rank)) {}
 
     void start();
     void entry(Call call, Side side, double units, std::size_t cap, Price price = {});
     void order(Call call, Side side, double units, Price price = {});
     void close(Call call, Scope scope, QuantityIntent wish);
-    void exit(Call call, Scope scope, QuantityIntent wish, Levels levels);
+    void exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg> legs);
     void refuse(const std::string& key);
     void cancel(const std::string& id);
     void cancel_all();
@@ -147,6 +162,7 @@ private:
     };
 
     double step_;
+    double tick_;
     Rank rank_;
     std::vector<Lot> lots_;
     Queue queue_;
