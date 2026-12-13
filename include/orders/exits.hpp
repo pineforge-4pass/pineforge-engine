@@ -38,7 +38,7 @@ inline void exit(om::Machine& machine, const Settings& settings, const ExitCall&
     if (!std::isnan(call.trail_price))
         legs.push_back({om::Price::Trail, call.trail_price, false, offset, call.trail_text});
 
-    // An empty list ends the earlier exit in this scope.
+    // Send the plan even without prices: it still claims units.
     machine.exit(std::move(event), {call.from_entry}, wish(call.qty, call.percent, settings.step),
                  std::move(legs));
 }

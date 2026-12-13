@@ -724,18 +724,13 @@ What Machine::attach(Lot& lot, const Cover& call, Round& round, bool birth) {
     auto it = birth ? exits.end() : std::find_if(exits.begin(), exits.end(),
         [&](const Exit& x) { return x.call.key == call.call.key; });
     const bool found = it != exits.end();
-    if (call.legs.empty()) {
-        if (!found) return What::Nothing;
-        exits.erase(it);
-        review(lot, round);
-        return What::Cancelled;
-    }
     if (!found) {
         if (!birth && at_market(call.legs))
             it = std::find_if(exits.begin(), exits.end(), [](const Exit& x) { return !at_market(x.legs); });
         it = exits.emplace(it);
         it->number = ++state_.tail;
     }
+    // The plan reserves units even when there is no price to trade at.
     it->plan = amount(call.wish, lot.size);
     if (!birth) {
         const auto made = review(lot, round, &*it, &call);
@@ -764,10 +759,10 @@ std::vector<Outcome> Machine::exit(Call call, Scope scope, QuantityIntent wish,
         for (auto* lot : mine) sleep_exits(*lot);
     }
     std::vector<Outcome> result{{What::Nothing, call.key, 0, 0, Why::None, state_.here}};
-    if (!legs.empty() && mine.empty() && std::none_of(orders().begin(), orders().end(),
+    if (mine.empty() && std::none_of(orders().begin(), orders().end(),
         [&](const Order& o) { return !o.margin && !o.close && scope.includes(o.call.lot_id); }))
         return result;
-    if (!legs.empty() && !scope.id.empty()) remember(state_, scope.id);
+    if (!scope.id.empty()) remember(state_, scope.id);
     const auto old = std::find_if(state_.cover.begin(), state_.cover.end(), [&](const Cover& c) {
         return c.call.key == call.key && c.scope.id == scope.id;
     });
@@ -781,13 +776,7 @@ std::vector<Outcome> Machine::exit(Call call, Scope scope, QuantityIntent wish,
         if (what == What::Nothing || part == What::Replaced
             || (what == What::Kept && part == What::Placed)) what = part;
     }
-    if (next.legs.empty()) {
-        if (old != state_.cover.end()) {
-            state_.cover.erase(old);
-            what = What::Cancelled;
-        }
-        if (what == What::Cancelled) result.front().why = Why::Withdrawn;
-    } else if (old == state_.cover.end()) state_.cover.push_back(std::move(next));
+    if (old == state_.cover.end()) state_.cover.push_back(std::move(next));
     else *old = std::move(next);
     return result;
 }

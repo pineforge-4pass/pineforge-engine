@@ -66,7 +66,7 @@ public:
         std::string comment;
         std::optional<std::string> comment_profit, comment_loss, comment_trailing;
     };
-    // A call without any price still counts: it ends the older exit of its id.
+    // An exit without prices still claims units but has no working orders.
     void exit(const Exit& call);
     void cancel(const std::string& id);
     void cancel_all();

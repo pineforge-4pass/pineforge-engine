@@ -285,8 +285,8 @@ public:
     std::vector<Outcome> order(Call call, Side side, double units, Price price = {});
     std::vector<Outcome> close(Call call, Scope scope, QuantityIntent wish);
     // Two legs of one kind give one thing twice, as a price and as a
-    // distance: the one reached first counts. Without legs the call
-    // withdraws the exit of its key and scope.
+    // distance: the one reached first counts. Without legs the exit
+    // still claims units in its place but replaces all its orders with none.
     std::vector<Outcome> exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg> legs);
     std::vector<Outcome> refuse(const std::string& key);
     std::vector<Outcome> cancel(const std::string& id);
