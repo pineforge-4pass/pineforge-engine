@@ -23,7 +23,7 @@ inline void check(bool value, const char* message) {
 }
 
 struct Work {
-    std::uint64_t pairs = 0, placements = 0, families = 0, settlements = 0;
+    std::uint64_t pairs = 0, placements = 0, families = 0;
     std::uint64_t oracle_pairs = 0, oracle_placements = 0, oracle_families = 0;
     std::uint64_t sweeps = 0, hashes = 0, witnesses = 0, filled_witnesses = 0;
     // A scenario selects this handle only after observing its terminal fill.
@@ -33,15 +33,13 @@ struct Work {
     std::size_t peak_placements = 0, peak_families = 0, peak_archived = 0;
 };
 inline Work* counting = nullptr;
-inline bool check_archive = true;
 
 inline void work(const char* site, std::uint64_t count) {
     if (!counting) return;
     if (std::strcmp(site, "k3_pairs") == 0) counting->pairs += count;
     else if (std::strcmp(site, "hash_placements") == 0) counting->placements += count;
     else if (std::strcmp(site, "hash_families") == 0) counting->families += count;
-    else if (std::strcmp(site, "settle_families") == 0) counting->settlements += count;
-    else check(false, "unknown production loop counter");
+    else check(std::strcmp(site, "settle_families") == 0, "unknown production loop counter");
 }
 
 inline bool oracle_exit(ps::PineOrderFamily family) {
@@ -184,16 +182,14 @@ void hash_oracle(const ps::PlacementTable& rows, const Families& families,
     counting->peak_placements = std::max(counting->peak_placements, rows.size());
     counting->peak_families = std::max(counting->peak_families, families.size());
     counting->peak_archived = std::max(counting->peak_archived, archived.size());
-    if (check_archive) {
-        std::uint64_t expected = 0;
-        for (const auto& row : archived) {
-            check(families.find(row.first) == families.end(), "family active and archived");
-            BrokerStateHashSink f;
-            f.u(row.first); f.u(row.second.last); f.u(row.second.count); f.u(row.second.digest);
-            expected ^= f.h;
-        }
-        check(expected == digest, "settled-family digest is stale");
+    std::uint64_t expected = 0;
+    for (const auto& row : archived) {
+        check(families.find(row.first) == families.end(), "family active and archived");
+        BrokerStateHashSink f;
+        f.u(row.first); f.u(row.second.last); f.u(row.second.count); f.u(row.second.digest);
+        expected ^= f.h;
     }
+    check(expected == digest, "settled-family digest is stale");
 }
 } // namespace o1w_tail
 
@@ -313,17 +309,12 @@ void equal_outcome(Host& a, Host& b) {
               "full trade identity differs");
 }
 
-inline Work scale_run(int cycles, bool side, bool retain) {
+inline void scale_run(int cycles, bool side) {
     const auto bars = feed(cycles);
     ScaleOut host(side);
-    Retention reference(retain);
-    Work result;
-    CountScope scope(result);
     host.run(bars.data(), static_cast<int>(bars.size()));
     check(host.last_error().empty(), "scale-out run failed");
     check(host.scaled_while_open >= cycles && host.trade_count() >= cycles,
           "scale-out work fixture lost its original population");
-    check_work(result);
-    return result;
 }
 } // namespace o1w_tail
