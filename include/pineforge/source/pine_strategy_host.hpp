@@ -1454,9 +1454,6 @@ private:
     bool selected_begin_evaluation(std::int64_t label_ms);
     void selected_finish_evaluation() noexcept;
     void selected_clear_suppressed_evaluation(std::int64_t label_ms);
-    // Pre-roll capture comes before the time gate. Replay checks the saved
-    // arguments and shares only the final dispatch with live commands.
-    struct ReplayIntent;
     auto& orders() noexcept { return link_; }
     void send_entry(const std::string& id, bool is_long, double limit_price, double stop_price,
                     double qty, const std::string& comment, const std::string& oca_name,
@@ -1473,13 +1470,6 @@ private:
                    const std::optional<std::string>& comment_trailing);
     void withdraw_exit(const std::string& exit_id, const std::string& from_entry,
                        const std::string& comment);
-    // The selected window's replay of that buffer, nonvirtual like the hooks above.
-    // At the first open inside the window, send the last pre-roll evaluation's
-    // rows to the same order destination as a live call, in their original order.
-    // It does nothing, and allocates nothing, for a run that is not selected and
-    // for a label before the window. A broken precondition or a native failure
-    // throws engine_invariant: the replay is never skipped quietly.
-    void selected_replay_at_open(const Bar&, const NativeDecisionContext&);
     detail::CommandScratchStore* trade_scratch_ = nullptr;
     detail::CommandScratchStore& trade_scratch();
     std::optional<std::size_t> sort_same_bar_exit_trades(

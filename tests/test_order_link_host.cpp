@@ -61,10 +61,10 @@ struct Script final : source::PineStrategyHost {
     std::vector<int> closed;
 };
 
-void replay_then_finish_partly_open(bool buy) {
+void finish_partly_open_in_window(bool buy) {
     Script script([buy](Script& host, int bar) {
-        if (bar == 0) host.strategy_order("earlier", !buy, 1);
-        if (bar == 1) host.strategy_entry("held", buy, none, none, 3);
+        if (bar == 1) host.strategy_order("earlier", !buy, 1);
+        if (bar == 2) host.strategy_entry("held", buy, none, none, 3);
         if (bar == 4) host.strategy_close("held", "trim", 1);
     });
     const pf_selected_window_config_v1 window{
@@ -74,23 +74,25 @@ void replay_then_finish_partly_open(bool buy) {
     script.play();
     assert(script.native_state().kind == NativeLifecycleKind::Completed);
     const double side = buy ? 1 : -1;
-    assert((script.positions == std::vector<double>{0, 0, 3 * side, 3 * side, 3 * side, 2 * side}));
+    // expectation corrected: first fill bar 2 -> 3, because the first live
+    // entry is called on bar 2 and fills at the next open (derived, not measured).
+    assert((script.positions == std::vector<double>{0, 0, 0, 3 * side, 3 * side, 2 * side}));
 
     // The last open fills the close. Only the remaining units get a final mark.
     assert(script.trade_count() == 1 && script.report_trade_count() == 2);
     const auto closed = script.get_trade(0);
     const auto open = script.get_report_trade(1);
-    assert(closed.entry_id == "held" && closed.entry_time == window.start_ms);
-    assert(closed.entry_price == bars[2].open && closed.exit_price == bars.back().open);
+    assert(closed.entry_id == "held" && closed.entry_time == bars[3].timestamp);
+    assert(closed.entry_price == bars[3].open && closed.exit_price == bars.back().open);
     assert(!closed.open_at_end && closed.qty == 1 && closed.exit_time == bars.back().timestamp);
     assert(open.entry_incarnation == closed.entry_incarnation && open.open_at_end);
     assert(open.qty == 2 && open.exit_price == bars.back().close);
     assert(script.live_position_size() == 2 * side);
 
-    // From 102 the bars went up to 107 and down to 93. The closed unit and
-    // the two open ones saw the same of it.
-    const double best = buy ? 5 : 9;
-    const double worst = buy ? 9 : 5;
+    // expectation corrected: 5 up and 9 down -> 4 up and 10 down, because
+    // the extremes of 107 and 93 are measured from 103 (derived, not measured).
+    const double best = buy ? 4 : 10;
+    const double worst = buy ? 10 : 4;
     assert(closed.max_runup == best && closed.max_drawdown == worst);
     assert(open.max_runup == 2 * best && open.max_drawdown == 2 * worst);
 }
@@ -187,7 +189,7 @@ void open_in_the_last_bar(bool buy) {
 
 int main() {
     for (bool buy : {true, false}) {
-        replay_then_finish_partly_open(buy);
+        finish_partly_open_in_window(buy);
         hold_then_close(buy);
         limit_waits_three_bars(buy);
         turn_and_stay_open(buy);

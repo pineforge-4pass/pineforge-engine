@@ -104,9 +104,14 @@ const char* placement_name(Placement placement) {
     return "unknown";
 }
 
+// Like every earlier bar, the last bar before the window produces neither
+// a delayed argument error nor a default fill (derived, not measured).
+bool before_window(Placement placement) {
+    return placement == Placement::Retained || placement == Placement::Earlier;
+}
+
 bool is_selected(Placement placement) {
-    return placement == Placement::Selected || placement == Placement::Retained
-        || placement == Placement::Earlier;
+    return placement == Placement::Selected || before_window(placement);
 }
 
 bool has_legacy_gate(Door door) {
@@ -255,7 +260,8 @@ void run_and_check(DoorHost& host, Placement placement, const char* field,
             : std::string("{\"field\":\"") + field + "\",\"reason\":\"" + reason + "\"}";
         CHECK(std::string(run_failure_args_of(host)) == expected);
         CHECK(run_failure_code_class(run_failure_value_of(host).code) == RunFailureClass::strategy);
-        CHECK(host.returned == (placement == Placement::Retained ? 1 : 0));
+        // Only a live call can fail, before it returns (derived, not measured).
+        CHECK(host.returned == 0);
         CHECK(host.last_source_index == emission_bar(placement));
         CHECK(host.signed_position_size() == 0.0);
         CHECK(host.trade_count() == 0);
@@ -274,8 +280,9 @@ void run_and_check(DoorHost& host, Placement placement, const char* field,
             CHECK(counts.window_script_bars == 6);
         }
         if (default_fill) {
-            const bool discarded = placement == Placement::Earlier
-                || placement == Placement::LegacyDropped;
+            // expectation corrected: 2 -> 0 units on the last earlier bar,
+            // because the default order never trades (derived, not measured).
+            const bool discarded = before_window(placement) || placement == Placement::LegacyDropped;
             CHECK(host.signed_position_size() == (discarded ? 0.0 : 2.0));
         }
     }
@@ -300,7 +307,7 @@ void argument_rows() {
     };
     for (const Row& row : admitted) {
         for (Placement placement : placements) {
-            const bool must_fail = placement != Placement::Earlier
+            const bool must_fail = !before_window(placement)
                 && (placement != Placement::LegacyDropped || !has_legacy_gate(row.door));
             if (row.text) {
                 for (const auto& value : bad) {
@@ -413,7 +420,7 @@ void entry_qty_rows() {
         {"-inf", -kInf, -1, false, true},
     };
     for (Placement placement : placements) {
-        const bool must_fail = placement != Placement::Earlier
+        const bool must_fail = !before_window(placement)
             && (placement != Placement::LegacyDropped || !has_legacy_gate(row.door));
         for (const auto& value : cases) {
             if (!begin_row(row, placement, value.name)) continue;

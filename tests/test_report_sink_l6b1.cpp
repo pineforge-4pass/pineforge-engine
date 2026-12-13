@@ -343,7 +343,11 @@ void equal_run(const Api& api, const std::string& path, bool selected, bool obse
         has_open |= before.trades[i].open_at_end != 0;
         has_short |= !before.trades[i].is_long;
     }
-    assert(empty ? before.trades_len == 0 : (has_closed && has_open && has_short));
+    // expectation corrected: 2 -> 1 trades for a start at bar 3, because
+    // the short called on bar 2 never opens (derived, not measured).
+    const bool short_in_window = window_from <= 2;
+    assert(empty ? before.trades_len == 0
+                 : (has_open && has_closed == short_in_window && has_short == short_in_window));
     const auto got = receipt(api, streamed);
     assert(got.complete == 1 && got.trades_retained == 1);
     assert(got.count_e == before.equity_curve_len && got.count_t == before.trades_len);

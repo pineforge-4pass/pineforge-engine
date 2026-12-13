@@ -644,94 +644,33 @@ def check_producer_bindings(cpp_files, constants, root, findings):
                         findings.add("producer-binding", f"_validate_report_result: {key} is labelled {field}")
 
 
-def replay_overloads(cpp, findings):
-    """Yield the retained type and body bounds of each direct visitor member."""
-    tokens = cpp.tokens
-    header = ["struct", "source", "::", "PineStrategyHost", "::", "ReplayIntent", "{"]
-    openings = [i + len(header) - 1 for i, token in enumerate(tokens)
-                if token == "struct" and tokens[i:i + len(header)] == header]
-    if len(openings) != 1 or openings[0] not in cpp.pairs:
-        findings.add("admission-route", "ReplayIntent: missing unique visitor definition")
-        return
-
-    i, end = openings[0] + 1, cpp.pairs[openings[0]]
-    while i < end:
-        if tokens[i] != "operator":
-            i = cpp.pairs.get(i, i) + 1
-            continue
-        # The first () belongs to the name. Only the second pair holds
-        # the row, which can be unnamed. Never search inside another body.
-        close = cpp.pairs.get(i + 3)
-        if (tokens[i:i + 4] != ["operator", "(", ")", "("] or close is None
-                or tokens[close + 1:close + 3] != ["const", "{"] or close + 2 not in cpp.pairs):
-            findings.add("admission-route", "ReplayIntent: unresolved operator() definition")
-            return
-        arg = tokens[i + 4:close]
-        if (len(arg) not in (5, 6) or arg[:3] != ["const", "detail", "::"]
-                or not IDENT.fullmatch(arg[3]) or arg[4] != "&"
-                or (len(arg) == 6 and not IDENT.fullmatch(arg[5]))):
-            findings.add("admission-route", "ReplayIntent: unresolved retained row type")
-            return
-        body_end = cpp.pairs[close + 2]
-        yield arg[3], close + 3, body_end
-        i = body_end + 1
-
-
 def check_admission_routes(doc, cpp_files, findings):
     host = "src/source/pine_strategy_host.cpp"
     expected = unique_rows(doc["admission_routes"], "id", "duplicate-admission-route", findings)
     actual = {}
 
-    def record(file, anchor, start, end):
-        cpp = cpp_files[file]
-        route = f"{file}:{anchor}"
-        if route in actual:
-            findings.add("duplicate-admission-route", route)
-            return
-        calls = []
-        via = None
-        for callee, index, _, args in cpp.calls(start=start, end=end):
-            if callee.startswith(("admit_strategy_", "admit_pine_risk_")) or callee in {
-                    "assert_admitted_pine_replay_risk_config", "replay_intent"}:
-                calls.append(callee)
-            elif (callee == "visit" and cpp.tokens[index - 2:index] == ["std", "::"]
-                  and args == [["ReplayIntent", "{", "*", "this", "}"], ["row", ".", "payload"]]):
-                calls.append("std::visit(ReplayIntent)")
-            elif anchor.startswith("ReplayIntent/") and callee.startswith("set_pine_risk_"):
-                setter = f"{callee}/{len(args)}"
-                target = f"{file}:{setter}"
-                if (via is not None or cpp.tokens[index - 2:index] != ["host", "."]
-                        or target not in actual or target not in expected):
-                    findings.add("admission-route", f"{route}: unresolved risk setter {setter}")
-                    continue
-                # Follow one host call. Use the observed body, not the
-                # manifest's list, so a lost helper also fails its caller.
-                via = setter
-                calls.extend(actual[target])
-        actual[route] = calls
-        row = expected.get(route)
-        if row is not None and (calls != row["calls"] or via != row.get("via")):
-            findings.add("admission-route", f"{route}: helper calls differ from manifest")
-
     for file in ("src/source/pine_strategy_commands.cpp", host, "src/source/pine_value_admit_risk.hpp"):
-        for definition in cpp_files[file].definitions():
+        cpp = cpp_files[file]
+        for definition in cpp.definitions():
             name = definition["name"]
             if not (name.startswith(("strategy_", "set_pine_risk_")) or name in {
-                    "configure_pine_strategy", "set_strategy_override", "replay_intent",
-                    "selected_replay_at_open", "assert_admitted_pine_replay_risk_config"}):
+                    "configure_pine_strategy", "set_strategy_override", "on_native_run_begin",
+                    "apply_link_risk", "assert_admitted_pine_replay_risk_config"}):
                 continue
-            anchor = f"{name}/{len(definition['args'])}"
-            if name == "replay_intent":
-                types = [t for arg in definition["args"] for t in arg if t.startswith("Intent")]
-                if len(types) != 1:
-                    findings.add("admission-route", "replay_intent: unresolved retained row type")
-                    continue
-                anchor = "replay_intent/" + types[0]
-            record(file, anchor, definition["start"], definition["end"])
-
-    # Collect setters first so their position relative to the visitor is immaterial.
-    for row_type, start, end in replay_overloads(cpp_files[host], findings):
-        record(host, "ReplayIntent/" + row_type, start, end)
+            route = f"{file}:{name}/{len(definition['args'])}"
+            if route in actual:
+                findings.add("duplicate-admission-route", route)
+                continue
+            calls = []
+            for callee, index, _, _ in cpp.calls(start=definition["start"], end=definition["end"]):
+                if callee.startswith(("admit_strategy_", "admit_pine_risk_")) or callee in {
+                        "apply_link_risk", "assert_admitted_pine_replay_risk_config"}:
+                    calls.append(callee)
+                elif file == host and cpp.tokens[index - 2:index] in (["link", "."], ["link_", "."]):
+                    calls.append("link." + callee)
+            actual[route] = calls
+            if route in expected and calls != expected[route]["calls"]:
+                findings.add("admission-route", f"{route}: helper calls differ from manifest")
     findings.compare_set("admission-route-set", expected, actual)
 
 

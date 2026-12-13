@@ -18,7 +18,6 @@
 #include "pine_host_reads.hpp"
 #include "pine_intent_state.hpp"
 #include "pine_quiet_bar.hpp"
-#include "pine_value_admit_doors.hpp"
 #include "pine_run_failure.hpp"
 #include "pine_value_admit_decl.hpp"
 #include "pine_value_admit_risk.hpp"
@@ -42,7 +41,6 @@
 #include <string>
 #include <system_error>
 #include <utility>
-#include <variant>
 #include <unistd.h>
 
 namespace pineforge {
@@ -712,23 +710,13 @@ void source::PineStrategyHost::restore_caller_fx_series() noexcept {
 namespace {
 
 // Risk limits can be declared before a run, when there is no book yet.
-// A replay restores the declarations, never the counts already consumed.
-void apply_link_risk(OrderLink& link, const PineReplayRiskConfig& risk,
-                     const PineReplayRiskConfig& previous = {}) {
-    if (risk.direction != previous.direction)
-        link.allow(risk.direction >= 0, risk.direction <= 0);
-    if (risk.max_cons_loss_days != previous.max_cons_loss_days)
-        link.most_losing_days(risk.max_cons_loss_days);
-    if (risk.max_drawdown != previous.max_drawdown
-        || risk.max_drawdown_percent != previous.max_drawdown_percent)
-        link.most_drawdown(risk.max_drawdown, risk.max_drawdown_percent);
-    if (risk.max_intraday_loss != previous.max_intraday_loss
-        || risk.max_intraday_loss_percent != previous.max_intraday_loss_percent)
-        link.most_loss_per_day(risk.max_intraday_loss, risk.max_intraday_loss_percent);
-    if (risk.cap_configuration.limit != previous.cap_configuration.limit)
-        link.most_fills_per_day(risk.cap_configuration.limit);
-    if (risk.max_position_size != previous.max_position_size)
-        link.most_units(risk.max_position_size);
+void apply_link_risk(OrderLink& link, const PineReplayRiskConfig& risk) {
+    link.allow(risk.direction >= 0, risk.direction <= 0);
+    link.most_losing_days(risk.max_cons_loss_days);
+    link.most_drawdown(risk.max_drawdown, risk.max_drawdown_percent);
+    link.most_loss_per_day(risk.max_intraday_loss, risk.max_intraday_loss_percent);
+    link.most_fills_per_day(risk.cap_configuration.limit);
+    link.most_units(risk.max_position_size);
 }
 
 } // namespace
@@ -1025,8 +1013,8 @@ void source::PineStrategyHost::on_native_bar_open(
         ? static_cast<std::int64_t>(context.driver_statistics.sub_bars_processed) : 0;
     diag_magnifier_sample_ticks_processed_ = bar_magnifier_enabled_
         ? static_cast<std::int64_t>(context.driver_statistics.sample_ticks_processed) : 0;
-    // Replay the last pre-roll orders once, before the first open in the window.
-    selected_replay_at_open(bar, context);
+    // A paused run can hash the last evaluation. Its calls expire at the next open.
+    if (auto* const state = detail::selected_intents(*this)) state->rows.clear();
     scheduler_.bar_open(bar, context, *this);
 }
 
@@ -3565,166 +3553,6 @@ void source::PineStrategyHost::selected_clear_suppressed_evaluation(std::int64_t
     if (pre_roll.state == nullptr) return;
     detail::reset_intent_evaluation(*pre_roll.state, label_ms, config_,
                                     adapter_.capture_replay_risk_config(), *pre_roll.point);
-}
-
-// Commands keep the saved configuration and skip the trading-window gate.
-// Risk setters have no time gate and capture is already closed.
-struct source::PineStrategyHost::ReplayIntent {
-    PineStrategyHost& host;
-
-    void operator()(const detail::IntentEntry& row) const {
-        admit_strategy_entry(row.id, row.is_long, row.limit_price, row.stop_price, row.qty,
-                             row.comment, row.oca_name, row.oca_type, row.qty_type);
-        host.send_entry(row.id, row.is_long, row.limit_price, row.stop_price, row.qty,
-                        row.comment, row.oca_name, row.oca_type, row.qty_type);
-    }
-    void operator()(const detail::IntentClose& row) const {
-        admit_strategy_close(row.id, row.comment, row.qty, row.qty_percent, row.immediately);
-        host.orders().close(row.id, row.comment, row.qty, row.qty_percent, row.immediately, 0);
-    }
-    void operator()(const detail::IntentCloseToken& row) const {
-        admit_strategy_close_token(row.id, row.comment, row.qty, row.qty_percent,
-                                   row.immediately, row.callsite_token);
-        host.orders().close(row.id, row.comment, row.qty, row.qty_percent, row.immediately,
-                            row.callsite_token);
-    }
-    void operator()(const detail::IntentCloseAll&) const {
-        admit_strategy_close_all();
-        host.orders().close_all();
-    }
-    void operator()(const detail::IntentExit& row) const {
-        admit_strategy_exit(row.id, row.from_entry, row.limit_price, row.stop_price,
-                            row.trail_points, row.trail_offset, row.trail_price, row.qty_percent,
-                            row.comment, row.qty, row.oca_name, row.profit_ticks, row.loss_ticks,
-                            row.comment_profit, row.comment_loss, row.comment_trailing);
-        host.send_exit(row.id, row.from_entry, row.limit_price, row.stop_price,
-                       row.trail_points, row.trail_offset, row.trail_price, row.qty_percent,
-                       row.comment, row.qty, row.oca_name, row.profit_ticks, row.loss_ticks,
-                       row.comment_profit, row.comment_loss, row.comment_trailing);
-    }
-    void operator()(const detail::IntentExitCancelBracket& row) const {
-        admit_strategy_exit_cancel_bracket(row.exit_id, row.from_entry, row.comment);
-        host.withdraw_exit(row.exit_id, row.from_entry, row.comment);
-    }
-    void operator()(const detail::IntentCancel& row) const {
-        admit_strategy_cancel(row.id);
-        host.orders().cancel(row.id);
-    }
-    void operator()(const detail::IntentCancelAll&) const {
-        admit_strategy_cancel_all();
-        host.orders().cancel_all();
-    }
-    void operator()(const detail::IntentOrder& row) const {
-        admit_strategy_order(row.id, row.is_long, row.qty, row.limit_price, row.stop_price,
-                             row.oca_name, row.oca_type, row.comment);
-        host.send_order(row.id, row.is_long, row.qty, row.limit_price, row.stop_price,
-                        row.oca_name, row.oca_type, row.comment);
-    }
-    void operator()(const detail::IntentRiskDirection& row) const {
-        host.set_pine_risk_direction(row.direction);
-    }
-    void operator()(const detail::IntentRiskMaxConsLossDays& row) const {
-        host.set_pine_risk_max_cons_loss_days(row.value);
-    }
-    void operator()(const detail::IntentRiskMaxDrawdown& row) const {
-        host.set_pine_risk_max_drawdown(row.value, row.percent);
-    }
-    void operator()(const detail::IntentRiskMaxIntradayLoss& row) const {
-        host.set_pine_risk_max_intraday_loss(row.value, row.percent);
-    }
-    void operator()(const detail::IntentRiskMaxIntradayFilledOrders& row) const {
-        host.set_pine_risk_max_intraday_filled_orders(row.limit);
-    }
-    void operator()(const detail::IntentRiskMaxPositionSize& row) const {
-        host.set_pine_risk_max_position_size(row.value);
-    }
-};
-
-namespace {
-
-// A selected replay the engine cannot take, or that a native failure cut short,
-// is the engine's fault and fails the run: it is never skipped quietly. After a
-// native failure the consumer already holds the first cause and keeps it (its
-// bar-open catch records only when nothing failed before).
-[[noreturn]] void replay_invariant(const char* what) {
-    throw coded<std::logic_error>(RunFailureCode::engine_invariant, {}, what);
-}
-
-// Restore the live point and configuration even if a saved call throws.
-class ReplayBracket {
-public:
-    ReplayBracket(source::detail::PineIntentState& state,
-                  source::PineExecutionAdapter& adapter,
-                  const source::PineStrategyConfig& config) noexcept
-        : state_(&state), adapter_(&adapter), config_(&config) {}
-    ReplayBracket(const ReplayBracket&) = delete;
-    ReplayBracket& operator=(const ReplayBracket&) = delete;
-    ~ReplayBracket() noexcept {
-        state_->replay_point = nullptr;
-        adapter_->set_configuration(*config_);
-    }
-
-private:
-    source::detail::PineIntentState* state_;
-    source::PineExecutionAdapter* adapter_;
-    const source::PineStrategyConfig* config_;
-};
-
-}  // namespace
-
-// Place the last pre-roll evaluation's rows once, before matching the
-// first open in the window. The script itself does not run again.
-void source::PineStrategyHost::selected_replay_at_open(const Bar& bar,
-                                                      const NativeDecisionContext&) {
-    pf_selected_window_config_v1 window{};
-    if (!NativeExecutionConsumer::selected_window_admitted(*this, &window)
-        || bar.timestamp < window.start_ms) {
-        return;
-    }
-    detail::PineIntentState* const state = detail::selected_intents(*this);
-    if (state == nullptr) replay_invariant("selected replay without its intent state");
-    if (state->replayed) return;
-    if (!state->has_evaluation) {
-        state->replayed = true;
-        return;
-    }
-    // The bar before the window left the book flat.
-    if (state->capturing) replay_invariant("selected replay inside a pre-roll capture bracket");
-    if (state->label_ms >= window.start_ms)
-        replay_invariant("selected replay of an evaluation labelled inside the window");
-    if (live_position_size() != 0.0)
-        replay_invariant("selected replay over a held position");
-    // Marked before the bracket opens: a failure inside it never retries.
-    state->replayed = true;
-    const ReplayBracket bracket(*state, adapter_, config_);
-    const auto stop_if_failed = [this] {
-        if (detail::run_kind(*this) == NativeLifecycleKind::Failed)
-            replay_invariant("selected replay stopped by a native failure");
-    };
-
-    // Restore the starting settings before sending the saved calls.
-    state->replay_point = &state->terminal_point;
-    assert_admitted_pine_replay_risk_config(state->start_risk);
-    adapter_.restore_replay_risk_config(state->start_risk);
-    adapter_.set_configuration(state->start_config);
-    apply_link_risk(link_, state->start_risk, state->end_risk);
-    stop_if_failed();
-
-    // Its statements, in the order the script made them.
-    for (detail::PineIntentRow& row : state->rows) {
-        state->replay_point = &row.point;
-        adapter_.set_configuration(row.config);
-        std::visit(ReplayIntent{*this}, row.payload);
-        stop_if_failed();
-    }
-
-    // Restore the final settings without replaying any risk counters.
-    state->replay_point = &state->terminal_point;
-    adapter_.set_configuration(state->end_config);
-    assert_admitted_pine_replay_risk_config(state->end_risk);
-    adapter_.restore_replay_risk_config(state->end_risk);
-    // The link has already received each call, including the final limits.
-    state->rows.clear();
 }
 
 // The Pine report series has one point per SOURCE slot this host published,
