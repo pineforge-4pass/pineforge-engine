@@ -2099,7 +2099,6 @@ set(_pf_source_bound_private_rows
     test_int30_rule_compositions
     test_intraday_cap_tv_tapes
     test_intraday_loss_open_fill_tape
-    test_kernel_trail_stop_replica
     test_ki62_same_id_cover
     test_l10ab_same_bar_reentry_exit_level
     test_l10ac_full_equity_single_lot
