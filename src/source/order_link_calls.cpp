@@ -7,9 +7,15 @@
 #include <orders/entries.hpp>
 #include <orders/exits.hpp>
 #include <orders/plain.hpp>
+#include <pineforge/detail/scratch_errors.hpp>
+#include <pineforge/detail/scratch_slab.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
 
 namespace pineforge::source {
 namespace {
@@ -67,6 +73,36 @@ void admit_strategy_order_levels(const pine::orders::Settings& settings, Prices 
 
 } // namespace
 
+void OrderLink::Run::require_live_id(const std::string& id) const {
+    const auto& slab = host.scratch_tables_for_run();
+    if (!slab) return;
+    const auto limit = slab->live_order_ids_limit();
+    if (!limit) return;
+
+    // An exit can work on several lots and have several legs on each.
+    // Only count distinct keys when there could be enough to reach the limit.
+    auto possible = machine.orders().size();
+    for (const auto& lot : machine.lots()) possible += lot.exits.size();
+    if (possible < limit) return;
+
+    std::unordered_set<std::string_view> live;
+    for (const auto& order : machine.orders()) {
+        // A waiting margin call has no order id.
+        if (!order.margin) live.insert(order.call.key);
+    }
+    for (const auto& lot : machine.lots()) {
+        for (const auto& exit : lot.exits) {
+            if (!exit.asleep && std::any_of(exit.work.begin(), exit.work.end(),
+                    [](const auto& leg) { return leg.steps > 0; }))
+                live.insert(exit.call.key);
+        }
+    }
+    if (live.size() >= limit && !live.count(id))
+        throw ::pineforge::detail::ScratchCapacityError(
+            ::pineforge::detail::ScratchResource::cohort_orders_live,
+            ::pineforge::detail::scratch_resident_cohort_limit_message(limit));
+}
+
 std::size_t OrderLink::Run::note(Note::Kind kind, const std::string& id,
                                  const std::string& comment) {
     const auto [it, added] = note_numbers.try_emplace({kind, id, comment}, notes.size());
@@ -90,6 +126,7 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
         pine::orders::refuse_entry(run.machine, id);
         return;
     }
+    run.require_live_id(id);
     auto settings = run.settings;
     if (std::isfinite(qty) && size_kind(qty_kind) != pine::orders::SizeKind::Units) {
         // For this one call its own cash or share is the declared size.
@@ -109,6 +146,7 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
                       const std::string& comment, const std::string& group, int group_kind) {
     auto& run = *run_;
     if (run.risk.refuses()) return;
+    run.require_live_id(id);
     const auto side = order_side(is_long);
     admit_strategy_order_levels(run.settings, {}, {side, limit, stop});
     const pine::orders::OrderCall call{
@@ -122,8 +160,11 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
     auto& run = *run_;
     if (run.risk.refuses()) return;
     auto& numbers = run.close_numbers;
-    const auto number = numbers.try_emplace({place, place == 0 ? entry_id : ""},
-                                            numbers.size()).first->second;
+    auto key = std::make_pair(place, place == 0 ? entry_id : "");
+    const auto known = numbers.find(key);
+    const auto number = known == numbers.end() ? numbers.size() : known->second;
+    run.require_live_id(pine::orders::close_id(number));
+    if (known == numbers.end()) numbers.emplace(std::move(key), number);
     const pine::orders::CloseCall call{
         entry_id, number, qty, percent, immediately,
         run.text(comment), run.note(Run::Note::Close, entry_id, comment)};
@@ -133,6 +174,7 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
 void OrderLink::close_all(const std::string& comment) {
     auto& run = *run_;
     if (run.risk.refuses()) return;
+    run.require_live_id(pine::orders::close_all_id);
     pine::orders::CloseCall call{};
     call.text = run.text(comment);
     call.ref = run.note(Run::Note::CloseAll, "", comment);
@@ -142,6 +184,7 @@ void OrderLink::close_all(const std::string& comment) {
 void OrderLink::exit(const Exit& call) {
     auto& run = *run_;
     if (run.risk.refuses()) return;
+    run.require_live_id(call.id);
     const auto distance = [&](double ticks) { return ticks * run.settings.tick; };
     admit_scaled(call.profit, RelativePrice{}, distance);
     admit_scaled(call.loss, RelativePrice{}, distance);

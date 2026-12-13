@@ -72,6 +72,9 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         return {};
     }
 
+    // Check the proposed working key before keeping any part of its call.
+    void require_live_id(const std::string& id) const;
+
     // Who sent an order and how its fill is named. A call carries the
     // note's number as `ref`, from the call to the fill. Equal notes share
     // one number, so a call in every bar adds nothing.
