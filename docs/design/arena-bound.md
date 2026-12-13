@@ -154,16 +154,16 @@ overrides or imported libraries, its receipt must bind those inputs too.
 ### Declaration facts do not replace compiled program facts
 
 The carried declaration fields are visible in `PineStrategyConfig` at
-`include/pineforge/source/pine_adapter.hpp:83`. Their `project` projection starts at
-`src/source/pine_adapter.cpp:3637`. The relevant rules are:
+`include/pineforge/source/pine_adapter.hpp:81`. Their `project` projection starts at
+`src/source/pine_adapter.cpp:1505`. The relevant rules are:
 
 | Declaration / native fact | Sizing consequence and evidence |
 | --- | --- |
-| pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:666`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:3530`). Do not assume this caps strategy.order or use it as an unconditional H. |
-| calc_on_order_fills | Extra source callbacks. The adapter passes its 1<<20 guard `kCoofLoopGuard` through the native cadence at `src/source/pine_adapter.cpp:3801`; the `kCoofLoopGuard` literal is declared at `include/pineforge/source/pine_adapter.hpp:79`. The native point budget is a callback bound, not a total fill bound. |
-| max_recalculations_per_point | Further executions still apply after callbacks stop; see the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:688-697`. The actual counter check is `src/native_execution_consumer.cpp:8465`. |
-| first-open COOF chain | A second source-side guard exists at `src/source/pine_scheduler_native.cpp:1099`. Count this source path; a native budget of 8 is not Pine's bound. |
-| process_orders_on_close | Adds a matching opportunity after calculation; projection at `src/source/pine_adapter.cpp:3741`. It does not impose an order/trade count. |
+| pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:666`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:1398`). Do not assume this caps strategy.order or use it as an unconditional H. |
+| calc_on_order_fills | Extra source callbacks. The old `kCoofLoopGuard` projection was removed. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:104`; `Run::point` at `src/order_run.cpp:21-32` decides when to calculate. |
+| max_recalculations_per_point | Further executions still apply after callbacks stop; see the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:688-697`. The native counter check is `claim_recalculation` at `src/native_execution_consumer.cpp:9311-9322`. |
+| first-open COOF chain | The separate first-open loop guard was removed. `Run::open` at `src/order_run.cpp:34-38` delivers the opening fills before calling the point logic. |
+| process_orders_on_close | The link passes `process_orders_on_close` at `src/source/order_link.cpp:105`; `closing_print` at `src/order_run.cpp:71-82` adds a matching opportunity after calculation. It does not impose an order or trade count. |
 | default_qty, margin, initial capital | Admission/sizing predicates can tighten a separately proved schedule. They provide no universal positive minimum close quantity or minimum loss, hence no universal T. Margin can create additional reductions. |
 | max_bars_back | Series-history setting, not a run/trade limit. The native mapping explicitly rules it out at `docs/pages/pine-to-native.md:142`. |
 | timeframe, input sessions, magnifier | Determine script buckets, path/sub-bar matching opportunities and callbacks. A magnifier with many sub-bars must enter the fill/root proof even if S is unchanged. |
@@ -340,15 +340,15 @@ indexPeak(k) = 24 * slots(k)                       # k > 32
 | --- | --- | --- |
 | Equity writer / selected hold-back / SpillCurve | 24*E | `pf_equity_point_t` size assertion `include/pineforge/metrics_stream.hpp:16`; `src/report_scratch.cpp:238` |
 | Position tail | (30+L)*T | `src/source/pine_position_tail.hpp:20`; footer packing at `src/source/pine_position_tail.cpp:94` |
-| Cohort AVL and five-word summary | (96+L)*D + 1[D>0] | `Links` at `include/pineforge/detail/disk_id_table.hpp:28-32`, `end_` at `:540`; `CohortFacts::Record` at `include/pineforge/source/pine_adapter.hpp:2183-2186` |
-| Entry-rank AVL | (60+L)*J + 1[J>0] | `exit_rank_keys_` at `src/source/pine_adapter.cpp:8182`; `Links` at `include/pineforge/detail/disk_id_table.hpp:28-32`, `end_` at `:540` |
-| Erased minima data | (40+L)*D + (40+2*L)*Q | `erased_minima_` at `include/pineforge/source/pine_adapter.hpp:993`; 40-byte header at `include/pineforge/detail/id_pair_store.hpp:69` |
+| Cohort AVL and five-word summary | (96+L)*D + 1[D>0] | `Links` at `include/pineforge/detail/disk_id_table.hpp:28-32`, `end_` at `:547`; `CohortFacts::Record` at `include/pineforge/source/pine_adapter.hpp:1864-1867` |
+| Entry-rank AVL | (60+L)*J + 1[J>0] | `exit_rank_keys_` at `include/pineforge/source/pine_adapter.hpp:2451`; `Links` at `include/pineforge/detail/disk_id_table.hpp:28-32`, `end_` at `:547` |
+| Erased minima data | (40+L)*D + (40+2*L)*Q | `erased_minima_` at `include/pineforge/source/pine_adapter.hpp:853`; 40-byte header at `include/pineforge/detail/id_pair_store.hpp:69` |
 | Erased minima index | indexPeak(D+Q) | 16-byte slot at `include/pineforge/detail/id_pair_store.hpp:69`; replacement at `:642` |
-| Consumed partial-cycle data | (41+2*L)*Q | `include/pineforge/source/pine_adapter.hpp:3067`; joined key at `src/source/pine_adapter.cpp:31284` |
+| Consumed partial-cycle data | (41+2*L)*Q | `consumed_partial_exit_cycles_` at `include/pineforge/source/pine_adapter.hpp:2269`; joined key in `preflight_joined_single` at `src/source/pine_adapter.cpp:3198` |
 | Consumed partial-cycle index | indexPeak(Q) | `include/pineforge/detail/id_pair_store.hpp:642` |
 | Ordered consumed-cycle fold | 136*leaves + 2088*branches + 2096*savedPath | `include/pineforge/detail/id_pair_ordered_fold.hpp:161`, `:165`, `:172`, size assertion for `Leaf`, `Branch` and `Snapshot` at `:183` |
-| Successor-root rows | 16*R | `SuccessorRootIndex` at `src/native_order.cpp:8688`, size assertion for `Row` at `:8689`, 64-row tail bound `kTailRows` at `:8694` |
-| Frozen external openings | **0 in this certified profile** | Stock source builds owned `BindOpenings` vectors at `src/source/pine_adapter.cpp:8518`, `:8525`, `:12080`; generic external owners are excluded below |
+| Successor-root rows | 16*R | `SuccessorRootIndex` at `src/native_order.cpp:8712`, size assertion for `Row` at `:8713`, 64-row tail bound `kTailRows` at `:8718` |
+| Frozen external openings | **0 in this certified profile** | The old adapter constructors for `BindOpenings` are gone. `freeze_openings` at `src/source/exit_scratch_versions_production.cpp:886-906` allocates the owned vector; generic external owners are excluded below |
 
 The AVL node is seven uint64 words = 56 bytes, then its value and exact key
 bytes. CohortFacts::Record is handle, cycle, origin_count, origin_digest and
@@ -376,12 +376,13 @@ exit_time (8), qty (8), entry_incarnation (8), side (1), margin flag (1)
 and ID length (4), after the ID bytes. This is not sizeof(Row).
 
 Successor rows are two uint64 values. The WorkingRequestCore method `index_committed`
-defined at `src/native_order.cpp:3438` omits kept-handle replacements and appends a
+defined at `src/native_order.cpp:3559` omits kept-handle replacements and appends a
 root only when a newly issued definition has one. The 64-row RAM tail makes
 charging every issued row conservative. Partial closes create one trade
 row per affected lot: `src/engine_execution.cpp:1241`. Bracket definitions
-have limit, stop and trailing families; each child is submitted by
-`submit_per_entry_child` at `src/source/pine_adapter.cpp:29656`. A closed-trade count cannot bound
+have limit, stop and trailing families. The old `submit_per_entry_child` was removed.
+The machine's `open` at `src/order_machine.cpp:975-993` attaches matching cover to each new lot.
+A closed-trade count cannot bound
 unfilled placement history or the replacement-root history.
 
 The ordered fold retains distinct-ever keys, including erased keys.
@@ -435,11 +436,11 @@ work region, even though ownership is shared between a request definition
 and its authority. Duplicate input and failed reads publish no new owner.
 
 The certified **stock-source EngineRecorded** profile excludes external
-`OpeningReadback` owners: the source paths cited in the table build vectors.
+`OpeningReadback` owners. The old adapter vector-building sites were removed.
 `ExitScratchVersionsProduction::freeze_openings`
-(`src/source/exit_scratch_versions_production.cpp:865`) likewise builds an owned
+(`src/source/exit_scratch_versions_production.cpp:886`) builds an owned
 vector rather than an external readback, as does the C-ABI translator's
-`BindOpenings` (`src/native_c_host.cpp:2357`).
+`BindOpenings` (`src/native_c_host.cpp:2297`).
 Consequently `per_user_bytes` explicitly emits `openings=0`, with that
 reason in the implementation. This zero does not certify a generic C++
 host supplying `BindOpenings.external_openings`; such a host needs the
@@ -560,8 +561,8 @@ non-command certificates exactly.
 
 These formulas apply to the EngineRecorded streamed invocation. The
 selected recorder appends its anchor and selected observations in one
-writer (`equity_scratch` append at `src/engine_report.cpp:1579`), and capture transfers that writer as `metric_curve`
-instead of copying its prefix (`src/native_execution_consumer.cpp:14355`).
+writer (`equity_scratch` append at `src/engine_report.cpp:1577`), and capture transfers that writer as `metric_curve`
+instead of copying its prefix (`src/native_execution_consumer.cpp:14963`).
 HostRecorded array presentation and a second full curve are outside this
 profile. Adding another persistent scratch user requires another term and
 rounding region.

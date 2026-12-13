@@ -31,15 +31,15 @@ default that is the established behaviour. The surface is **not** close-only.
 | `on_native_sub_bar` (`native_host.hpp:948`) | after each retained lower-timeframe sub-bar's whole path | *Sub-bars* |
 | `on_native_applied` (`native_host.hpp:958`) | after each applied execution — the calculate-on-fill point | *Native requests* |
 | `on_native_print_end` (`native_host.hpp:1439`) | once after the fills at a print, before the next price | *Native requests* |
-| `on_native_margin_call` (`native_host.hpp:1021`) | right after the `on_native_applied` of a kernel liquidation's own fill | *Margin and liquidation* |
+| `on_native_margin_call` (`native_host.hpp:1018`) | right after the `on_native_applied` of a kernel liquidation's own fill | *Margin and liquidation* |
 
 **The answering hooks** — each is consulted, and each has a default that is
 the kernel's own answer: `resolve_execution_terms` (`native_host.hpp:967`),
 the C++ settlement validator,
-`resolve_margin_requirement` (`native_host.hpp:996`), `margin_check_allowed`
-(`native_host.hpp:1008`), `resolve_margin_call_units` (`native_host.hpp:1015`),
-`resolve_anchored_level` (`native_host.hpp:1032`), `owns_lot_excursions` /
-`closed_lot_excursion` (`native_host.hpp:1050`) and the hash seam
+`resolve_margin_requirement` (`native_host.hpp:993`), `margin_check_allowed`
+(`native_host.hpp:1005`), `resolve_margin_call_units` (`native_host.hpp:1012`),
+`resolve_anchored_level` (`native_host.hpp:1029`), `owns_lot_excursions` /
+`closed_lot_excursion` (`native_host.hpp:1047`) and the hash seam
 `hash_host_extension`. Each is documented beside the feature it shapes.
 
 **Bar-open callbacks.** A C++ host whose `on_native_bar_open` does nothing
@@ -461,9 +461,9 @@ byte-identical** to the spec. Conflicting values are a preflight refusal:
 spec fields.
 
 The rich `run(bars, n, input_tf, script_tf, inputs, syminfo, overrides, …)`
-overload (`engine.hpp:2336`) is **not** refused as a source mutation: it
+overload (`engine.hpp:2374`) is **not** refused as a source mutation: it
 reaches `NativeExecutionConsumer::run_rich`
-(`src/native_execution_consumer.hpp:209`), which admits the begin, checks the
+(`src/native_execution_consumer.hpp:211`), which admits the begin, checks the
 timeframe arguments against the spec, preflights and pumps the batch exactly
 like the plain overload. `inputs` / `syminfo` / `overrides` are carried only as
 `NativeBeginArgs` fields to `prepare_native_begin` — the overrides as the
@@ -492,7 +492,7 @@ Serialized external C++ calls may command only **between realtime inputs**,
 never reentrantly during input processing. A host written in C issues the same
 five commands through `strategy_native_submit_v1` / `_replace_v1` /
 `_cancel_v1` / `_cancel_all_v1` / `_cancel_where_v1`
-(`native_c_api.h:2829-2917`), under the same legality rule; see *Driving the
+(`native_c_api.h:2696-2784`), under the same legality rule; see *Driving the
 kernel from C* below.
 
 A C++ caller driving `WorkingRequestCore` directly must set the submit or
@@ -639,7 +639,7 @@ pump's operation (`Input` or `Stream`) and ordinal 0; until then the run goes on
 with the configuration it wrote, fills and notifications included.
 
 Generated Pine code runs on this same consumer: `source::PineStrategyHost`
-derives from `NativeStrategyHost` (`pine_strategy_host.hpp:431`) and lowers
+derives from `NativeStrategyHost` (`pine_strategy_host.hpp:433`) and lowers
 every `strategy.*` command into the native requests above. What the source
 layer keeps on top of them is TradingView's *policy* — the command batching,
 the priority and activation quirks, the money rounding — never a second
@@ -651,17 +651,17 @@ a host reacts to its own execution and may submit again. A request born there,
 mid-bar on a continuous segment, is eligible on the **remaining path suffix** of
 that segment — the birth is admitted at the current cursor and the geometric
 search then sees only the unconsumed suffix (`born_on_remaining_path`,
-`native_execution_consumer.cpp:7330-7334`). Requests accepted before the
+`native_execution_consumer.cpp:7852-7856`). Requests accepted before the
 segment, and discrete points, keep the ordinary birth gate above.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:9076`). **Lookahead warning:** the
+pass (`native_execution_consumer.cpp:9813`). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
 `engine.current_bar_ = open_view` (`native_execution_consumer.cpp:9068`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
 high, low and close are the finished bar's, not what is known at the open. A
 host that must decide on open-only information reads
-`current_partial_bar()` (`native_host.hpp:1093`; C:
+`current_partial_bar()` (`native_host.hpp:1076`; C:
 `strategy_native_partial_bar_v1`), the lookahead-free bar so far (at the bar
 open, the open alone), or declares `NativeOpenBarView::OpenOnly`, which masks this one
 callback's bar down to its open. Both are under *The bar so far, and the
@@ -1059,7 +1059,7 @@ cannot receive a fresh partial bracket merely because the caller changes
 its percentage or cancels its members. Unfilled withdrawals remain
 replaceable. The
 family keeps consumed facts separately from members
-(`record_consumed`, `include/pineforge/source/pine_adapter.hpp:1328`), refuses
+(`record_consumed`, `include/pineforge/source/pine_adapter.hpp:1191`), refuses
 to archive a fact-only family, and drops its facts at the opening's lifetime
 boundary. This policy uses native opening/fill provenance; native hosts
 continue to choose their own bracket policy.
@@ -1500,52 +1500,25 @@ folds into the model's digest only when set, so a model that does not name its
 ticket digests as it did before they existed
 (`tests/test_native_margin_kernel_r5.cpp`).
 
-**The TradingView margin call is this model.** The Pine adapter sets `margin`
-from `strategy(margin_long=, margin_short=)` — the two percents are the
-maintenance fractions — with `PathAdverseExtremeMark`, the equity basis its
-commission type implies, `RealizedOnly` for the reported level and
-`"__margin_call__"` / `"Margin call"` for the ticket. It declares **no sizing
-knob**: `resolve_margin_call_units` answers every call the kernel makes on its
-behalf, so `sizing`, `shortfall_multiple` and `liquidation_min_units` would be
-set only to be shadowed, and TradingView's slice — the restore lot-floored
-*before* the 4×, floored again, and the one-contract whole-drop band for a
-sub-lot restore — is not a generic policy the kernel could spell
-(`scripts/check_adapter_spec_shadowing.py` fails the gate if a shadowed field
-is ever declared again — a source guard of every `ci_verify.py` profile and of
-`ci_preflight.py`, before anything is configured, as well as a CTest row —
-and the private test `test_adapter_margin_relower` MG-F3 pins
-the gridded case where the two orders of floor and multiple part: 4 lots, not
-5). The kernel then solves,
-schedules, places, re-prices, books and reports every resting liquidation; the
-adapter answers `margin_check_allowed` with TradingView's scheduling — which
-includes the post-exit re-size: when a priced bracket leg of the script bar
-fills, the slice resting at that bar's adverse extreme was sized on the
-pre-exit book, and the legacy broker cancelled and re-scheduled it there
-(`margin_check_allowed` `pine_adapter.cpp:23517-23557`), so the adapter admits
-the kernel's own point for that driver point while (and only while) a slice
-rests —
-`resolve_margin_requirement` with its ten-significant-digit money and
-fee-adjusted equity, `resolve_margin_call_units` with its lot-floored 4×
-restore and whole-drop band, and `resolve_execution_terms` with its
-tick-quantized fill price. The presence of `margin` IS
-`set_margin_call_enabled()`. What stays adapter-side is what no check point of
-the kernel's can reach: the bar-open mark checkpoint and the script-close pass
-(the kernel checks once per point, at the remaining path's adverse mark), the
-account-currency FX rollover revaluation (the adapter refuses the kernel's
-`FxRoll` point by kind: TradingView's rollover is its broker-open slice, taken
-on the source's own sub-bar rate), and the
-one-contract 1×-long money call — which is not a maintenance liquidation
-at all and fires on the favorable side of the path. The pre-open admission
-slice stays adapter-side as well, though the kernel's `AfterApplied` point
-after the open fill does reach its bar. Measured against the
-adapter as it stood before the re-lowering, on the same books, bit for bit:
-the private test `test_adapter_margin_relower`.
+**Pine margin calls.** The order link converts the two margin percentages
+to fractions in the account terms (`margin_long` `src/source/order_link.cpp:99`).
+With calls enabled, the account supplies the machine's money decisions
+(`money` `src/source/order_link_run.hpp:58-60`). For a shortfall, `assess`
+(`src/order_money.cpp:41-58`) floors the missing quantity to steps, takes four
+times that count or, for a sub-step deficit, the rounded step count for one
+unit, and caps the result at the holding. The machine updates waiting calls
+in `update` (`src/order_machine.cpp:374-390`).
 
-Measured against the kernel's own points (the kernel/adapter differential study,
-the private test `test_adapter_margin_schedule_differential`): the same bars and
-orders through the adapter and through a bare host whose hooks answer
-TradingView's money and slice, so that only the kernel's own scheduling,
-check kinds and opening gate differ. A gap-open breach books the adapter's
+The old adapter scheduling and sizing overrides are gone. The remaining
+`margin_check_allowed` (`pine_adapter.cpp:3304-3306`) accepts each point;
+`resolve_margin_requirement` (`pine_adapter.cpp:3310-3313`) supplies no
+override. The comparison below records the former adapter's behavior.
+
+The kernel/adapter differential study compared the two schedules. In
+the private test `test_adapter_margin_schedule_differential`, the same bars and
+orders ran through the adapter and through a bare host whose hooks answered
+with TradingView's money and slice, so that only the kernel's scheduling,
+check kinds and opening gate differed. A gap-open breach books the adapter's
 market execution at the open, sized on the open's money; the kernel's mark
 check rests its slice at the remaining path's adverse extreme and
 `CalculationOnly` executes at the calculation, so no kernel check kind books
@@ -1855,15 +1828,11 @@ discrete matching point of the delivered path.
 
 #### The second fill simulation is gone
 
-The repository holds **one** fill simulation: `src/native_matching.hpp` driven
-by `NativeExecutionConsumer`. The TradingView exit-path resolver that used to
-sit beside it — `internal::resolve_exit_path_fill`, a 930-line intrabar walk
-in `src/source/pine_path_resolve.cpp` — has no declaration, no shipped body
-and no test-only copy left; the re-lowerings took its last production caller
-and the header that preserved its body for the trail suites was retired with
-it. `src/source/pine_path_resolve.cpp` still holds
-`internal::entry_stop_first_touch` (`pine_path_resolve.cpp:36`), the one
-function of that file a live caller reaches.
+Native requests use `src/native_matching.hpp` through
+`NativeExecutionConsumer`. The old Pine path resolver was removed, along with
+the walk in `resolve_exit_path_fill`. The implementation of `entry_stop_first_touch`
+is gone; its declaration remains (`entry_stop_first_touch` `src/engine_internal.hpp:109`). The order machine
+now finds the next crossing in `next` (`src/order_machine.cpp:1089`).
 
 Those rows are now a matcher-side projection. `tests/trail_exit_product_probe.hpp`
 builds each resolver scenario — a position at an entry price with a carried
@@ -1974,8 +1943,8 @@ there lists what it leaves out.
 | `current_partial_bar()` | the lookahead-free bar so far, through the last path point consumed | `strategy_native_partial_bar_v1` |
 | `native_series_bar(i)` | the latest delivered bucket of subscription `i` | `strategy_native_series_bar_v1` |
 | `native_recalculation_count()` / `native_recalculations_skipped()` | the calculations the cadence drove and the ones its per-point bound dropped | `strategy_native_recalculations_v1` |
-| `native_decision_floor()` (`native_host.hpp:1408`) | the run's monotonic decision floor in epoch ms — the same value `NativeStateView::decision_floor_ms` carries, and the lower bound every request's birth is compared against | `pf_native_state_v1::decision_floor_ms` |
-| `native_consumed_high_water()` (`native_host.hpp:1413`) | the highest `run_number` this host has consumed. It lives **outside** per-run reset, so the next configure on the same host needs a strictly larger number; a fresh host reads 0 | `pf_native_state_v1::consumed_high_water` |
+| `native_decision_floor()` (`native_host.hpp:1391`) | the run's monotonic decision floor in epoch ms — the same value `NativeStateView::decision_floor_ms` carries, and the lower bound every request's birth is compared against | `pf_native_state_v1::decision_floor_ms` |
+| `native_consumed_high_water()` (`native_host.hpp:1396`) | the highest `run_number` this host has consumed. It lives **outside** per-run reset, so the next configure on the same host needs a strictly larger number; a fresh host reads 0 | `pf_native_state_v1::consumed_high_water` |
 | `native_continuation_hash()` | the consumer's continuation identity: a fold of its live state (*What the continuation and the broker-state hash fold*), the timezone folded by its content, so the same spec over the same bars and zone rules answers the same value on every host | `strategy_native_continuation_hash_v1` |
 | `native_sized_units(sized, price, equity, fx)` | the kernel's own `Sized` resolution as a pure query | `strategy_native_sized_units_v1` |
 | `inspect_current_execution(cmd)` | `NativeCurrentExecutionPreview`, with a `NativeCurrentRefusal` `native_host.hpp:717` when the command cannot be consumed here | none in 1.0 (scheduled for 1.1.0): `strategy_native_execute_current_v1` applies the command and is no preview |
@@ -2019,7 +1988,7 @@ bar instead, for a host whose last input is still forming; a D/W/M bar holds
 whole days, so all four are true. Every callback of one script bar carries
 the same four, fills and fill recalculations included, and a C host reads
 the first three from `pf_native_decision_v1`'s session bytes
-(`native_c_api.h:1500`). The kernel resolves each session day once through
+(`native_c_api.h:1470`). The kernel resolves each session day once through
 `native_calendar::session_day_at` (`native_calendar.hpp:459`), which a host
 may call too. the private test `test_native_session_day_facts` replays the
 TradingView session tapes through a bare host. It is a presentation snapshot
@@ -2034,8 +2003,8 @@ decision context plus the print's sequence, where zero keeps the public
 
 **Cohorts.** A cohort is a host-built roster of openings a later close binds
 to: `cohort_open()` answers a `native_order::CohortHandle`, `cohort_add`
-(`native_host.hpp:1318`) enrolls one accepted opening's handle,
-`cohort_remove` (`native_host.hpp:1321`) takes it back off, and a request with
+(`native_host.hpp:1301`) enrolls one accepted opening's handle,
+`cohort_remove` (`native_host.hpp:1304`) takes it back off, and a request with
 `owner = native_order::BindCohort{cohort}` closes what the roster holds at
 the match. The C spellings are `strategy_native_cohort_open_v1` / `_add_v1` /
 `_remove_v1`. C can maintain a roster, but cannot submit a close whose size
@@ -2074,11 +2043,11 @@ The kernel never drops an event its own live state still reads. A queued
 applied notification (and the margin receipt it carries) pins the window at
 its execution, a live deferred group-adjustment chain pins it at its head,
 and the rest of what the journal used to answer is state now: a request's
-replace-chain root is `RequestDefinition::root` (`native_order.hpp:850`) and
+replace-chain root is `RequestDefinition::root` (`native_order.hpp:908`) and
 the order core's chain index, which is all a cohort command reads about a
 request that is no longer working; a trail's arm ordinal
 (`NativeTrailState::activation_ordinal`) is its tracking state's
-(`TrailTrack` `native_order.hpp:749`); the FX-roll margin check reads the
+(`TrailTrack` `native_order.hpp:807`); the FX-roll margin check reads the
 last two driver points' instants; and a group-effect receipt whose outcome
 event was dropped stands on its own record. A host that wants the whole run
 after it has ended asks for `Full` (or `Commands`); the Pine adapter declares
@@ -2108,10 +2077,10 @@ host that marks its own equity keeps this default and owns the whole series.
 
 **The scalar extremes are not part of that bargain.** `max_drawdown_`,
 `max_runup_` and `max_contracts_held_all_` / `_long_` / `_short_` — read back
-through `max_drawdown_percent()` (`engine.hpp:1998`), `max_runup_percent()`
-(`engine.hpp:1383`) and `max_contracts_held_all/long/short()`
-(`max_contracts_held_all` `engine.hpp:2411-2413`) — are a property of the RUN: what it drew down, what
-it ran up, the most it ever held. The kernel folds them (`update_equity_extremes`, `engine.hpp:1808`) at every script
+through `max_drawdown_percent()` (`engine.hpp:2036`), `max_runup_percent()`
+(`engine.hpp:1423`) and `max_contracts_held_all/long/short()`
+(`max_contracts_held_all` `engine.hpp:2449-2451`) — are a property of the RUN: what it drew down, what
+it ran up, the most it ever held. The kernel folds them (`update_equity_extremes`, `engine.hpp:1846`) at every script
 calculation under `HostRecorded` and `KernelRecorded`. Under
 `KernelRecordedAtHostMarks`, it folds them at the host-mark callbacks instead, so
 the host controls the cadence. A `HostRecorded` host reads them truthfully without
@@ -2126,20 +2095,20 @@ per script calculation — after the callback returns, and after the
 with the **script interval's open**, at the same instant as that
 calculation's extremes fold, so the curve is identical with and without an
 intrabar path and a re-walk of it reproduces the scalars above bit for bit
-(`compute_equity_stats`, `engine_metrics.cpp:981`, "MUST mirror
+(`compute_equity_stats`, `engine_metrics.cpp:983`, "MUST mirror
 update_equity_extremes"). The result is one point per script bar, a finite
 drawdown/run-up walk, and metrics computed over a real series.
 
 The per-bar **broker-state hash** is a row of that same report, so
 `KernelRecorded` records it too. It stays behind the recording switch it
 always had — `set_broker_state_hash_recording(true)`
-(`engine.hpp:2796`; C: `strategy_set_broker_state_hash_recording`), off by
+(`engine.hpp:2833`; C: `strategy_set_broker_state_hash_recording`), off by
 default, set while no run is active — because each row is a full
 `broker_state_hash()` over the lots and the closed rows (since v19 a row costs
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point, after the extremes that point just folded
-(`record_script_report_point`, `native_execution_consumer.cpp:10051`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:10814`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -2265,14 +2234,14 @@ bare host's own rows get theirs: the margin model's liquidation books
 under the ticket the model or the run named. A host running its own forced
 close states the cause on the row it produced.
 
-`closed_trade_close_cause(i)` (`engine.hpp:2408`) is the C++ read and
-`strategy_closed_trade_close_cause` (`pineforge.h:1622`) the C one, with the
+`closed_trade_close_cause(i)` (`engine.hpp:2446`) is the C++ read and
+`strategy_closed_trade_close_cause` (`pineforge.h:1626`) the C one, with the
 same numbering: `-1` for a bad index or a NULL handle, `0` UNKNOWN, `1`
 SCRIPT, `2` BRACKET, `3` MARGIN_CALL, `4` INTRADAY_LOSS_CAP, `5`
 INTRADAY_FILL_CAP, `6` RANGE_END. A row closed at the end of the run
 (`open_at_end`) always answers `6`, ahead of every other cause. The ticket a
 row was booked under is `strategy_closed_trade_entry_id` /
-`_exit_id` / `_exit_comment` (`pineforge.h:1553-1555`), which index exactly the
+`_exit_id` / `_exit_comment` (`pineforge.h:1557-1559`), which index exactly the
 rows of `fill_report`'s trade array and take any handle this engine produces
 — including a `pf_strategy_t` from `strategy_native_host_create_v1`, which is
 how a C host reads back the ticket its own margin model declared.
@@ -2297,11 +2266,11 @@ struct RegimeHost : pineforge::NativeStrategyHost {
 };
 ```
 
-- `hash_host_extension` (`engine.hpp:674`, protected virtual on
+- `hash_host_extension` (`engine.hpp:707`, protected virtual on
   `BacktestEngine`) is called exactly once per hash, last, after the kernel's
   fold. What it writes is part of the scalar `broker_state_hash()`, of every
   per-bar row a `KernelRecorded` run records, and of `stream_state_hash()`.
-- `BrokerStateHashSink` (`engine.hpp:616`) is a complete public type: FNV-1a
+- `BrokerStateHashSink` (`engine.hpp:649`) is a complete public type: FNV-1a
   over a canonical byte spelling — `d` (a double; `-0.0` folds as `0.0`, every
   NaN as one quiet NaN), `i`, `u`, `b`, `s` (length, then bytes), `bytes`.
 - An override **replaces** the default. A host that overrides nothing folds
@@ -3098,7 +3067,7 @@ each feed's key, sha256 and bar count in the run provenance.
 
 A host that wants only the running aggregate — no series instance, no
 `gaps`/`lookahead` rule, nothing folded into the continuation identity —
-aggregates the input itself. `TimeframeAggregator` (`timeframe.hpp:394`) is
+aggregates the input itself. `TimeframeAggregator` (`timeframe.hpp:405`) is
 public and engine-free; feed it from `on_native_input`, which runs once per
 accepted confirmed input bar before that bar is aggregated or matched
 (`on_native_input` `native_host.hpp:895`). Include
@@ -3127,14 +3096,14 @@ Only completed buckets are published, so this recipe has no lookahead by
 construction. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one the kernel's `script_bucket_completions` query
 feeds when the Pine scheduler asks how its input span buckets
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:15501`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:16304`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
 series' place in the run's continuous identity. Prefer `subscriptions` unless
 you want none of those.
 
-`set_native_security_feed` (`engine.hpp:2246`) is the host ingress for
+`set_native_security_feed` (`engine.hpp:2284`) is the host ingress for
 `authoritative_bars` installed before a run — see *Authoritative bars* above —
 and not a way to register a series: registration is
 `NativeRunSpec::subscriptions` or `declare_timeframe_subscriptions`. In-run the
@@ -3191,7 +3160,7 @@ These are existing refusals, not implied future features:
 - In-session gaps on a realtime stream, and in a `Canonical` stream warmup
 - Source `calc_on_every_tick` / `calc_on_order_fills` enabled (the runner
   rejects an explicit true override, and the Pine host refuses a stream begin
-  with `calc_on_order_fills`, `pine_strategy_host.cpp:629-633`). This is a
+  with `calc_on_order_fills`, `pine_strategy_host.cpp:529-533`). This is a
   **source-route** refusal, not a limit on the native hooks: `on_native_tick`
   and `on_native_applied` are delivered on a stream, and a native host's own
   `NativeRunSpec::calculation` is accepted there, where `EveryModeledPoint`
@@ -3215,9 +3184,9 @@ These are existing refusals, not implied future features:
   recorded request series
 
 A C host has the same stream and the same commands. Streaming needs no new
-symbol — `strategy_stream_begin` and its family (`pineforge.h:827`) take
+symbol — `strategy_stream_begin` and its family (`pineforge.h:831`) take
 a `pf_strategy_t` from `strategy_native_host_create_v1` unchanged — and
-`strategy_native_submit_v1` (`native_c_api.h:2757`) obeys the one legality
+`strategy_native_submit_v1` (`native_c_api.h:2696`) obeys the one legality
 rule its C++ spelling does.
 
 Rebuild strategy libraries against this engine's ABI 8. A module with the
@@ -3707,14 +3676,14 @@ A native C++ host can submit or replace a `BindOpenings` close with either an
 inline list or an external reader. The order core freezes the accepted handles
 in canonical order. The continuation hash includes the same count and handles
 in either form, both for the request owner (`hash_owner`,
-`src/native_execution_consumer.cpp:840`) and for its authority (`hash_authority`,
-`src/native_execution_consumer.cpp:930`). Two such closes share a sibling claim
+`src/native_execution_consumer.cpp:851`) and for its authority (`hash_authority`,
+`src/native_execution_consumer.cpp:948`). Two such closes share a sibling claim
 only when their cycles and canonical lists match (`same_reduction_scope`,
-`src/native_execution_consumer.cpp:744`). If a required handle cannot be read,
+`src/native_execution_consumer.cpp:755`). If a required handle cannot be read,
 the hash or sizing call reports the failure without returning a partial result.
 The host builds its opening observations from the supplied handles. C callers
 pass them as an array of opening incarnation numbers in `owner_incarnations`
-(`include/pineforge/native_c_api.h:2186`).
+(`include/pineforge/native_c_api.h:2144`).
 
 `ScopeBasis` chooses *when* the scope is measured. `AtMatch` (the default)
 reads the bound scope as it stands at the matching candidate, so two 50 %
@@ -3755,7 +3724,7 @@ The Pine adapter emits `Sized` for the default-quantity entries above and no
 Pine/generated hosts derive from `pineforge::source::PineStrategyHost`, which
 derives from `NativeStrategyHost`; handwritten native hosts also derive from
 `NativeStrategyHost`. The source adapter/scheduler hash domain is
-`kSourceAdapterDomain` `pine_adapter.hpp:61`
+`kSourceAdapterDomain` `pine_adapter.hpp:65`
 (`"pineforge-source-adapter/v4"`), while the public C ABI remains version 4.
 
 The ownership switch is complete: the compatibility loop and the source
@@ -4576,13 +4545,13 @@ constructor/member cut has since landed: `engine.hpp` has **zero** references to
 `CapAttachment`, `OrderPriority` or `IntradayCap`. `NativeStrategyHost` is
 zero-argument (`native_host.hpp:865`); the `CapAttachment` constructor belongs
 to `source::PineStrategyHost` (`pine_strategy_host.hpp:430-433`), and the cap
-type itself lives in the adapter (`IntradayCap` `intraday_cap.hpp:90`).
+type itself lives in the adapter (`IntradayCap` `intraday_cap.hpp:68`).
 
 Nor is there a build-level one. The two source sets are disjoint:
-`PINEFORGE_SOURCE_LAYER_SOURCES` (`CMakeLists.txt:92`) holds all six
-`src/compat/pine/` units and all sixteen `src/source/` ones, and
-`PINEFORGE_KERNEL_SOURCES` (`CMakeLists.txt:120`) holds the kernel's own
-sixty-six, which are what `add_library` (`CMakeLists.txt:188`) compiles into
+`PINEFORGE_SOURCE_LAYER_SOURCES` (`CMakeLists.txt:92`) lists the
+`src/compat/pine/` and `src/source/` units. Only
+`PINEFORGE_KERNEL_SOURCES` (`CMakeLists.txt:119`) goes into the archive that
+`add_library` (`CMakeLists.txt:190`) builds as
 `pineforge_kernel`. `libpineforge.a` still carries both sets when
 `PINEFORGE_BUILD_SOURCE_LAYER` is ON, which is the default; the kernel archive
 exists either way. The installed-header closure is clean too, which the

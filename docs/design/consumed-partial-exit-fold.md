@@ -54,24 +54,24 @@ the same byte semantics.
 
 The slab uses design (b), maintained transforms. Deferring the sort until a
 hash request would put the work on the per-bar path. The scheduler calls
-`scheduler_record_broker_hash` once per terminal script dispatch, including
-its quiet carried-callback branch
-(`src/source/pine_scheduler_native.cpp:858`,
-`src/source/pine_scheduler_native.cpp:819`). With recording enabled this
-calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:4723`).
+`scheduler_record_broker_hash` at the end of a script dispatch
+(`src/source/pine_scheduler_native.cpp:1015`) or before the early return for
+an already published stream bar (`src/source/pine_scheduler_native.cpp:913`).
+With recording enabled this
+calls `broker_state_hash` (`src/source/pine_strategy_host.cpp:3745`).
 `on_native_bar` then refreshes the recorded row after the adapter's close
-(`src/source/pine_strategy_host.cpp:1217`); its `recording` guard
-(`src/source/pine_strategy_host.cpp:1243`) enables
+(`src/source/pine_strategy_host.cpp:1077`); its `recording` guard
+(`src/source/pine_strategy_host.cpp:1100`) enables
 `capture_script_continuation_hash`
-(`src/source/pine_strategy_host.cpp:1058`). Thus an ordinary recorded script
+(`src/source/pine_strategy_host.cpp:960`). Thus an ordinary recorded script
 bar folds the table twice. Recorded magnifier sub-bars can refresh it too.
 Terminal input updates also call `capture_script_continuation_hash`
-(`src/source/pine_strategy_host.cpp:1087`). Without recording, that refresh
+(`src/source/pine_strategy_host.cpp:989`). Without recording, that refresh
 does not call the broker hash; explicit broker/stream hash queries still do.
 Each broker hash reaches `hash_host_extension`
 (`src/engine_state_hash.cpp:178`); the adapter's `hash_state`
-(`src/source/pine_state_hash.cpp:408`) calls exactly one `fold_sorted`
-(`src/source/pine_state_hash.cpp:707`). A full-table lazy rebuild per dirty
+(`src/source/pine_state_hash.cpp:406`) calls exactly one `fold_sorted`
+(`src/source/pine_state_hash.cpp:720`). A full-table lazy rebuild per dirty
 bar is therefore unsuitable.
 
 `IdPairSlabFold` (`include/pineforge/detail/id_pair_slab_fold.hpp:21`)
