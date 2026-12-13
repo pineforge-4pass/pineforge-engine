@@ -410,16 +410,22 @@ int main() {
         signal, {'E', H, 101, -10}, {'E', H, 102, -10}, {'C', H, 103, -20},
         {'M', L, 103, 8}, {'F', L, 103, 1}, {'C', L, 96, -11}, {'C', end, 97, -11}});
 
-    // Derived, not measured: the second stop leaves 1010 against 1020,
-    // calling one; the high funds 21 units but keeps the sell, so the buy
-    // ranks ahead of it at the start of the last stretch.
+    // Recorded on TradingView (2026-12-13): a waiting call stays when a later
+    // look finds nothing short, and in one round buys trade before sells, the
+    // older first within a side. Derived from that, not measured: the second
+    // stop leaves 1010 against 1020, calling one; the high funds 21 units but
+    // keeps the sell, so the buy trades ahead of it at the start of the last
+    // stretch.
     ok &= check("R21 buy before the older sell", Begin::BuyBeforeCall, 1000,
                 {100, 110, 99, 109, 1, 120'000}, {
         signal, {'E', H, 101, 10}, {'E', H, 102, 10}, {'C', H, 110, 20},
         {'F', C, 110, 1}, {'M', C, 110, 1}, {'C', end, 109, 20}});
 
-    // Derived, not measured: cancellation removes the eight at the high;
-    // the low finds 1910 against 1920 and sends a new buy for one.
+    // Recorded on TradingView (2026-12-13): strategy.cancel_all takes a
+    // waiting margin call away, and the next look that finds the account
+    // short sends a new call of its own size, which trades at that point's
+    // price. Derived from that, not measured: the low finds 1910 against
+    // 1920 and sends a buy for one.
     ok &= check("R22 cancel at the high", Begin::CancelCall, 1800, peak, {
         signal, {'E', H, 101, -10}, {'E', H, 102, -10}, {'C', H, 103, -20},
         {'M', C, 96, 1}, {'C', end, 97, -19}});
