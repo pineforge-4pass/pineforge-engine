@@ -173,7 +173,11 @@ void trail_levels(int d) {
 
     auto start = whole_exit();
     start.trail_price = price + d * 6;
-    expect_held("no offset", d, start, 1);
+    // The rule is recorded on TradingView.
+    // expectation corrected: 0 -> 1 close, because an absent offset counts as zero.
+    expect_fill("no offset", d, start, price, price + d * 10, start.trail_price, "trail");
+    const double beyond = price + d * 8;
+    expect_fill("open past start", d, start, beyond, beyond, beyond, "trail");
     start.trail_offset = inf;
     expect_held("infinite offset", d, start, 1);
 
@@ -183,6 +187,28 @@ void trail_levels(int d) {
     start.trail_offset = 3;
     expect_fill("infinite start", d, start, price - d * 2, price - d * 10,
                 price - d * 6, "trail");
+}
+
+void offset_with_sibling(int d) {
+    // The rule is recorded on TradingView; the prices here are our own.
+    // Entry is four ticks behind the call. Six ticks puts the start two ahead.
+    auto points = whole_exit();
+    points.trail_points = 6;
+    points.loss = 3;
+    expect_fill("points beside loss", d, points, price, price + d * 8, price + d * 4, "trail");
+
+    auto absolute = whole_exit();
+    absolute.trail_price = price + d * 4;
+    absolute.trail_offset = none;
+    absolute.limit = price + d * 8;
+    expect_fill("na offset beside limit", d, absolute, price, price + d * 12,
+                absolute.trail_price, "trail");
+
+    auto offset = whole_exit();
+    offset.trail_offset = 1;
+    offset.loss = 3;
+    expect_fill("offset alone beside loss", d, offset, price, price - d * 18,
+                price - d * 14, "stop");
 }
 
 void host_levels(int d) {
@@ -225,6 +251,7 @@ int main() {
         passed_levels(d);
         omitted_levels(d);
         trail_levels(d);
+        offset_with_sibling(d);
         host_levels(d);
     }
     return failures ? 1 : 0;

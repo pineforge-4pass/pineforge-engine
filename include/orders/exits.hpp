@@ -13,7 +13,7 @@ namespace pine::orders {
 // Clamp before scaling: even a very large negative count means no distance.
 inline double trail_offset_ticks(double offset) {
     if (offset == infinity) return none;
-    return offset < 0 ? 0 : std::floor(offset);
+    return std::isnan(offset) || offset < 0 ? 0 : std::floor(offset);
 }
 
 inline void exit(om::Machine& machine, const Settings& settings, const ExitCall& call) {
