@@ -217,7 +217,7 @@ std::vector<Lot*> Machine::ranked(const Scope& scope) {
         if (scope.includes(lot.id)) selected.push_back(&lot);
     if (scope.id.empty() && selected.size() > 1) {
         std::stable_sort(selected.begin(), selected.end(), [&](const Lot* a, const Lot* b) {
-            return rank_(a->id) < rank_(b->id);
+            return rank_(a->id, seen_) < rank_(b->id, seen_);
         });
     }
     return selected;
@@ -292,6 +292,8 @@ void Machine::open(const Fill& fill) {
                      fill.opened, fill.price, {}, {}});
     reset_book();
     auto& lot = lots_.back();
+    if (std::find(seen_.begin(), seen_.end(), lot.id) == seen_.end())
+        seen_.push_back(lot.id);
     // Named cover has first claim at birth. Keep call order within each group.
     for (bool general : {false, true}) {
         for (auto& c : cover_) {
@@ -351,6 +353,19 @@ Fill Machine::fill(const Due& due, double price) {
 }
 
 std::vector<Fill> Machine::point(double price) {
+    last_price_ = price;
+    return trade(From::NextPoint);
+}
+
+std::vector<Fill> Machine::this_point() {
+    return trade(From::ThisPoint);
+}
+
+std::vector<Fill> Machine::trade(From from) {
+    const double price = last_price_;
+    const auto eligible = [from](const Call& call) {
+        return from == From::NextPoint || call.from == From::ThisPoint;
+    };
     std::vector<Fill> fills;
     std::vector<Due> turn, later;
     std::optional<std::unordered_set<Ticket>> collected;
@@ -360,7 +375,7 @@ std::vector<Fill> Machine::point(double price) {
     const auto collect = [&](const Lot& lot, bool limits, std::vector<Due>& batch) {
         const auto side = exit_side(lot);
         for (const auto& x : lot.exits) {
-            if (x.asleep || !x.steps) continue;
+            if (!eligible(x.call) || x.asleep || !x.steps) continue;
             // Both legs spend the same units. A reached stop wins over a limit.
             std::optional<Order> reached;
             for (std::size_t i = 0; i < x.legs.size(); ++i) {
@@ -380,7 +395,8 @@ std::vector<Fill> Machine::point(double price) {
     // No new plain order can be submitted during a point. Move the
     // reached markets and stops out of the working queue just once.
     erase_if(queue_.orders, [&](const Order& o) {
-        if (o.price.kind == Price::Limit || !o.price.reached(o.side, price)) return false;
+        if (!eligible(o.call) || o.price.kind == Price::Limit || !o.price.reached(o.side, price))
+            return false;
         later.push_back({o, 0, 0});
         return true;
     });
@@ -401,7 +417,8 @@ std::vector<Fill> Machine::point(double price) {
             later.clear();
             if (turn.empty()) {
                 for (const auto& o : queue_.orders)
-                    if (o.price.reached(o.side, price)) later.push_back({o, 0, 0});
+                    if (eligible(o.call) && o.price.reached(o.side, price))
+                        later.push_back({o, 0, 0});
                 for (const auto& lot : lots_) collect(lot, true, later);
                 if (later.empty()) break;
                 turn.push_back(std::move(*std::min_element(later.begin(), later.end(), earlier)));

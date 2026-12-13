@@ -9,7 +9,6 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
-#include <functional>
 #include <initializer_list>
 #include <iostream>
 #include <stdexcept>
@@ -108,28 +107,14 @@ struct Results {
     std::string book, orders, trades, exits, cover;
 };
 
-// Only the caller knows the ids that have already had a lot. In one
-// slot the youngest id comes first, but lots of one id keep their order.
-class LotRanks {
-    Words ids_;
-
-public:
-    explicit LotRanks(const std::string& before) {
-        if (before != "-") ids_ = split(before, ',');
-    }
-
-    void opened(const std::string& id) {
-        if (std::find(ids_.begin(), ids_.end(), id) == ids_.end()) ids_.push_back(id);
-    }
-
-    std::size_t operator()(const std::string& id) const {
-        std::uint32_t hash = 0;
-        for (unsigned char c : id) hash = 31U * hash + c;
-        const auto slot = (hash ^ (hash >> 16)) & (ids_.size() <= 12 ? 15U : 31U);
-        const auto younger = std::find(ids_.rbegin(), ids_.rend(), id) - ids_.rbegin();
-        return slot * ids_.size() + younger;
-    }
-};
+// In one slot the youngest id comes first, but lots of one id keep their order.
+std::size_t lot_rank(const std::string& id, const Words& seen) {
+    std::uint32_t hash = 0;
+    for (unsigned char c : id) hash = 31U * hash + c;
+    const auto slot = (hash ^ (hash >> 16)) & (seen.size() <= 12 ? 15U : 31U);
+    const auto younger = std::find(seen.rbegin(), seen.rend(), id) - seen.rbegin();
+    return slot * seen.size() + younger;
+}
 
 class Player {
     struct Call {
@@ -141,7 +126,6 @@ class Player {
     };
 
     int scale_;
-    LotRanks ranks_;
     Machine machine_;
     std::vector<Call> calls_;
     std::vector<Holding> fifo_;
@@ -223,10 +207,7 @@ class Player {
             for (const auto& cut : fill.taken) accounted += cut.steps;
             if (accounted != fill.steps || left != fill.opened)
                 invalid("cuts and opening to balance", name);
-            if (left) {
-                ranks_.opened(fill.call.lot_id);
-                fifo_.push_back({name, fill.side == Side::Buy ? left : -left});
-            }
+            if (left) fifo_.push_back({name, fill.side == Side::Buy ? left : -left});
         }
     }
 
@@ -279,7 +260,17 @@ class Player {
 
 public:
     Player(int scale, const std::string& before)
-        : scale_(scale), ranks_(before), machine_(1.0 / scale, 0.001, std::cref(ranks_)) {}
+        : scale_(scale), machine_(1.0 / scale, 0.001, lot_rank) {
+        // These lots lived and closed before the displayed trade list began.
+        if (before == "-") return;
+        for (const auto& id : split(before, ',')) {
+            for (auto side : {Side::Buy, Side::Sell}) {
+                machine_.start();
+                machine_.order({id, id, 2, 0}, side, 1);
+                machine_.point(point_price);
+            }
+        }
+    }
 
     Results play(const Program& p) {
         const int cap = number<int>(p.cap);
@@ -360,7 +351,7 @@ void expect_fills(const std::vector<Fill>& fills, std::initializer_list<Trade> e
 }
 
 Machine empty_machine() {
-    return Machine(1, 1, [](const std::string&) { return 0; });
+    return Machine(1, 1, lot_rank);
 }
 
 Machine holding(Side side, Steps steps) {
@@ -450,11 +441,101 @@ void distance_from_opening(Side side) {
                && legs.at(1).level == lot.opened_at - direction * 3,
                "exit distances do not start at the lot's fill");
     }
-    auto falling = m;
+    auto losing = m;
     const double limit = first + direction * 4;
     const double stop = second - direction * 3;
     expect_fills(m.point(limit), {{"X", opposite(side), 2, limit}});
-    expect_fills(falling.point(stop), {{"X", opposite(side), 3, stop}});
+    expect_fills(losing.point(stop), {{"X", opposite(side), 3, stop}});
+}
+
+// Recorded on TradingView: the close trades at the end of the calculation.
+void close_at_call(Side side) {
+    const auto other = opposite(side);
+    for (bool close_first : {true, false}) {
+        auto m = holding(side, 5);
+        const auto close = [&] {
+            m.close({"C", "C", 3, 1, From::ThisPoint}, {"H"}, QuantityIntent::all());
+        };
+        if (close_first) close();
+        m.order({"O", "O", 2, 2}, other, 2);
+        if (!close_first) close();
+        expect_fills(m.this_point(), {{"C", other, close_first ? 5 : 3, 100}});
+        expect_fills(m.point(101), {{"O", other, 2, 101}});
+    }
+    auto m = holding(side, 5);
+    m.close({"C", "C", 3, 1, From::ThisPoint}, {"H"}, QuantityIntent::all());
+    m.cancel("C");
+    expect_fills(m.this_point(), {});
+    expect_fills(m.point(101), {});
+}
+
+// Derived, not measured: tied closes trade in queue order.
+void two_closes(Side side) {
+    auto m = holding(side, 5);
+    m.close({"D", "D", 3, 1, From::ThisPoint}, {"H"}, QuantityIntent::units(2));
+    m.close({"C", "C", 3, 2, From::ThisPoint}, {"H"}, QuantityIntent::all());
+    expect_fills(m.this_point(), {{"D", opposite(side), 2, 100}, {"C", opposite(side), 3, 100}});
+}
+
+// Derived, not measured: the rank gets even the ids whose lots are gone.
+void rank_history(Side side) {
+    Words history;
+    Machine m(1, 1, [&](const std::string& id, const Words& seen) -> std::size_t {
+        history = seen;
+        return std::find(seen.rbegin(), seen.rend(), id) - seen.rbegin();
+    });
+    m.start();
+    m.order({"A", "A", 2, 0}, side, 1);
+    m.point(100);
+    m.start();
+    m.close({"C", "C", 3, 1}, {}, QuantityIntent::all());
+    m.point(100);
+    for (const auto& id : Words{"H", "B", "H"}) {
+        m.start();
+        m.order({"O", id, 2, 2}, side, 1);
+        m.point(100);
+    }
+    const auto first = m.lots().at(0).number;
+    const auto middle = m.lots().at(1).number;
+    const auto last = m.lots().at(2).number;
+    m.start();
+    m.exit({"X", "X", 4, 3}, {}, QuantityIntent::all(), passed_limit(side));
+    expect(history == Words{"A", "H", "B"}, "wrong first-lot history: " + join(history));
+    const auto fills = m.point(100);
+    expect(fills.size() == 3 && fills[0].owner == middle && fills[1].owner == first
+           && fills[2].owner == last, "rank or lot order lost");
+}
+
+// Recorded on TradingView: call order sets the size, even at the same price.
+void same_price_twice(Side side) {
+    const auto other = opposite(side);
+    for (bool close_first : {true, false}) {
+        auto m = holding(side, 5);
+        const Call now{"C", "C", 3, 1, From::ThisPoint};
+        if (close_first) m.close(now, {}, QuantityIntent::all());
+        m.entry({"T", "T", 1, 2}, other, 4, 2);
+        if (!close_first) m.close(now, {}, QuantityIntent::all());
+        if (close_first) expect_fills(m.this_point(), {{"C", other, 5, 100}});
+        else expect_fills(m.this_point(), {});
+        expect_fills(m.point(100), {{"T", other, close_first ? 4 : 9, 100}});
+
+        auto add = holding(side, 5);
+        if (close_first) add.close(now, {"H"}, QuantityIntent::units(2));
+        add.entry({"A", "A", 1, 2}, side, 3, 2);
+        if (!close_first) add.close(now, {"H"}, QuantityIntent::units(2));
+        expect_fills(add.this_point(), {{"C", other, 2, 100}});
+        expect_fills(add.point(100), {{"A", side, 3, 100}});
+    }
+}
+
+// Derived, not measured: both collections use the call's trading moment.
+void priced_at_call(Side side) {
+    auto m = holding(side, 5);
+    m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(), passed_limit(side));
+    m.order({"S", "S", 2, 2}, side, 1, {Price::Stop, 100});
+    m.entry({"L", "L", 1, 3, From::ThisPoint}, side, 2, 3, {Price::Limit, 100});
+    expect_fills(m.this_point(), {{"L", side, 2, 100}});
+    expect_fills(m.point(100), {{"S", side, 1, 100}, {"X", opposite(side), 5, 100}});
 }
 
 // Recorded on TradingView: the harder tick is the order's level.
@@ -552,6 +633,11 @@ bool calls_and_points() {
         {"withdraw a close", withdraw_close},
         {"exit after withdrawal", exit_after_withdrawal},
         {"distance from opening", distance_from_opening},
+        {"close at call", close_at_call},
+        {"two closes", two_closes},
+        {"rank history", rank_history},
+        {"same price twice", same_price_twice},
+        {"priced at call", priced_at_call},
         {"shares", shares},
         {"price ticks", price_ticks},
         {"entry place", entry_place},

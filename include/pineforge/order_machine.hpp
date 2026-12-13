@@ -16,6 +16,7 @@ namespace pineforge::order_machine {
 using Steps = std::int64_t;
 using Ticket = std::uint64_t;
 enum class Side { Buy, Sell };
+enum class From { NextPoint, ThisPoint };
 
 struct Price {
     enum Kind { Market, Stop, Limit } kind = Market;
@@ -43,6 +44,7 @@ struct Call {
     // We compare these numbers for equality without interpreting them.
     std::uint8_t function;
     std::size_t ref;
+    From from = From::NextPoint;
 };
 
 struct Scope {
@@ -123,7 +125,8 @@ struct Fill {
     Ticket owner; // the exit's own lot, even if it was spent before this fill
 };
 
-using Rank = std::function<std::size_t(const std::string&)>;
+using Rank = std::function<std::size_t(const std::string& id,
+                                       const std::vector<std::string>& seen)>;
 
 // Lots: one balance cannot tell how much of a particular id is left.
 // Working orders: a price may be reached several calculations later.
@@ -144,6 +147,7 @@ public:
     void cancel(const std::string& id);
     void cancel_all();
     std::vector<Fill> point(double price);
+    std::vector<Fill> this_point();
 
     const std::vector<Lot>& lots() const { return lots_; }
     const std::vector<Order>& orders() const { return queue_.orders; }
@@ -164,6 +168,10 @@ private:
     double step_;
     double tick_;
     Rank rank_;
+    // Open lots alone cannot tell the order in which a call visits them.
+    // Keep each id from its first lot, even after its last lot is gone.
+    std::vector<std::string> seen_;
+    double last_price_ = 0;
     std::vector<Lot> lots_;
     Queue queue_;
     std::vector<BookLot> book_;
@@ -181,6 +189,7 @@ private:
     void review(Lot& lot, Steps position, const Cover* called = nullptr);
     void open(const Fill& fill);
     Fill fill(const Due& due, double price);
+    std::vector<Fill> trade(From from);
 };
 
 } // namespace pineforge::order_machine
