@@ -881,43 +881,95 @@ def fixture_facts(which: int, bars: int) -> dict:
 
 def command_share_runs(runner, probe: Path, shared: Path, arena_directory: Path,
                        measurements: list, bars, count: int) -> None:
-    """Same input at two smaller placements and an independent default arena."""
-    params = {"case": 1}
+    """Replay trade reports and native dependency drains in separate arenas."""
     kwargs = {"preloaded_bars": (bars, count), "input_tf": "1", "script_tf": "1"}
-    # No sidecar: this really exercises the uncertified/default path. It is a
-    # separate strategy/run, not a second view of the eventual 2x report.
-    default_probe = probe.parent / "command-share-uncertified"
-    default_probe.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(FIXTURE, default_probe / "generated.cpp")
-    (default_probe / "inputs.json").write_text(json.dumps(params) + "\n")
-    reference_class = measured_class(
-        runner, default_probe, shared, arena_directory, measurements,
-        observe_commands=True, uncertified_default=True)
-    with mock.patch.dict(os.environ, {runner.REPORT_SINK_ENV: "1"}):
-        reference = reference_class(shared).run(default_probe / "unused.csv",
-                                                params=params, **kwargs)
-    try:
-        reference_bytes = Path(reference.sink.path).read_bytes()  # Entire canonical report/trailer.
-        reference_row = measurements[-1]
-        check(reference_row["uncertified"]
-              and reference_row["supplied"] == HOST_DEFAULT_ARENA_BYTES_FROM_BRIEF,
+
+    def inputs(name, params):
+        target = probe.parent / name
+        target.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(FIXTURE, target / "generated.cpp")
+        (target / "inputs.json").write_text(json.dumps(params) + "\n")
+        return target
+
+    def run(target, params, create="strategy_create", **placement):
+        cls = measured_class(runner, target, shared, arena_directory, measurements,
+                             observe_commands=True, **placement)
+        strategy = cls(shared)
+        factory = getattr(strategy.lib, create)
+        factory.argtypes = strategy.lib.strategy_create.argtypes
+        factory.restype = strategy.lib.strategy_create.restype
+        strategy.lib.strategy_create = factory
+        with mock.patch.dict(os.environ, {runner.REPORT_SINK_ENV: "1"}):
+            return strategy.run(target / "unused.csv", params=params, **kwargs)
+
+    def check_default(row):
+        check(row["uncertified"] and row["supplied"] == HOST_DEFAULT_ARENA_BYTES_FROM_BRIEF,
               "uncertified run did not receive the stated hosting default")
-        numerator, denominator = (reference_row["shareNumerator"],
-                                  reference_row["shareDenominator"])
-        expected_capacity = command_share_capacity(reference_row["supplied"], numerator, denominator)
+        numerator, denominator = row["shareNumerator"], row["shareDenominator"]
+        expected_capacity = command_share_capacity(row["supplied"], numerator, denominator)
         check((numerator, denominator) == (1, 16)
               and expected_capacity == 64 * CHUNK_BYTES
-              and reference_row["commandCapacity"] == expected_capacity,
+              and row["commandCapacity"] == expected_capacity,
               "independent 1/16 arithmetic must give the 1 GiB default a 64 MiB command capacity")
-        extent = reference_row["commandPeakExtent"]
-        check(extent > 0 and reference.sink.counts.get("T", 0) > 0,
-              "independent reference executed neither command pages nor full trade rows")
-    finally:
-        reference.close()
 
+    # Without a sidecar each reference gets the independent hosting default.
+    trade_params = {"case": 1}
+    default_probe = inputs("command-share-uncertified", trade_params)
+    with run(default_probe, trade_params, uncertified_default=True) as trades:
+        check_default(measurements[-1])
+        trade_bytes = Path(trades.sink.path).read_bytes()
+        trade_rows = trades.sink.counts.get("T", 0)
+        print(f"arena_bound: T rows={trade_rows}", flush=True)
+
+    def dependency_reference(grandchildren):
+        params = {"grandchildren": grandchildren}
+        name = f"dependencies-{grandchildren}"
+        default_chain = inputs(name + "-uncertified", params)
+        chain = inputs(name, params)
+        # Cancelled before matching: same zero fills, IDs and successors as
+        # the curve schedule. Bind the proof to the chain's own inputs.
+        data = data_before_run(runner, chain / "unused.csv", kwargs, None)
+        write_sidecar(chain, fixture_facts(0, count),
+                      scope={"kind": "plan", "sha256": data["planSha256"]},
+                      stream={"source": "native requests cancelled before matching",
+                              "openAtEndRows": 0, "outputs": 0, "trace": 0, "hashes": 0,
+                              "commentBytes": 0})
+
+        def dependencies(target=chain, **placement):
+            return run(target, params, "arena_bound_dependency_create", **placement)
+
+        with dependencies(default_chain, uncertified_default=True) as reference:
+            reference_row = measurements[-1]
+            check_default(reference_row)
+            reference_bytes = Path(reference.sink.path).read_bytes()
+            extent = reference_row["commandPeakExtent"]
+            print(f"arena_bound: command extent={extent}", flush=True)
+            check(extent > 0, "native dependency drain wrote no command pages")
+        return dependencies, reference_row, reference_bytes
+
+    # One grandchild fits the floor. With 4,000, the edge keys and pending
+    # keys/values coexist with their handles and cross the first chunk.
+    floor = dependency_reference(1)
+    check(trade_rows > 0, "orders on every bar produced no T rows")
+    crossing = dependency_reference(4000)
+    for workload, expect_floor in ((floor, True), (crossing, False)):
+        one_x = command_placements(*workload, measurements, expect_floor)
+        for supplied in (one_x, 2 * one_x):
+            with run(probe, trade_params, supplied_bytes=supplied) as replay:
+                check(Path(replay.sink.path).read_bytes() == trade_bytes,
+                      f"trade report differs from the default at {supplied} bytes")
+
+
+def command_placements(dependencies, reference_row: dict, reference_bytes: bytes,
+                       measurements: list, expect_floor: bool) -> int:
+    """Size both placements from this dependency drain's successful writes."""
+    numerator, denominator = reference_row["shareNumerator"], reference_row["shareDenominator"]
+    extent = reference_row["commandPeakExtent"]
     store_need = ((extent + CHUNK_BYTES - 1) // CHUNK_BYTES * CHUNK_BYTES)
     arena_need = (store_need * denominator + numerator - 1) // numerator
     floor_case = store_need == CHUNK_BYTES
+    check(floor_case == expect_floor,
+          f"command extent {extent} did not exercise the expected placement (floor={expect_floor})")
     if floor_case:
         # One chunk cannot cross the floored share. Replay successfully with
         # room for the complete engine's other physical users; the C++ floor
@@ -933,37 +985,25 @@ def command_share_runs(runner, probe: Path, shared: Path, arena_directory: Path,
     check(2 * one_x < reference_row["supplied"],
           "independent reference arena must be larger than the 2x arena")
 
-    first_class = measured_class(
-        runner, probe, shared, arena_directory, measurements,
-        command_first=not floor_case, observe_commands=floor_case, supplied_bytes=one_x)
-    with mock.patch.dict(os.environ, {runner.REPORT_SINK_ENV: "1"}):
-        first = first_class(shared).run(probe / "unused.csv", params=params, **kwargs)
+    first = dependencies(command_first=not floor_case, supplied_bytes=one_x)
     if floor_case:
-        try:
+        with first:
             check(measurements[-1]["commandCapacity"] == one_capacity
                   and measurements[-1]["commandPeakExtent"] == extent,
                   "1x floor replay changed the input's command-store extent")
             check(Path(first.sink.path).read_bytes() == reference_bytes,
                   "1x floor replay's full report differs from the independent default-arena report")
-        finally:
-            first.close()
     else:
         check(measurements[-1].get("commandFirst") is True,
               "1x run did not produce the typed command-share witness")
 
-    control_class = measured_class(
-        runner, probe, shared, arena_directory, measurements,
-        observe_commands=True, supplied_bytes=2 * one_x)
-    with mock.patch.dict(os.environ, {runner.REPORT_SINK_ENV: "1"}):
-        control = control_class(shared).run(probe / "unused.csv", params=params, **kwargs)
-    try:
+    with dependencies(supplied_bytes=2 * one_x) as control:
         check(measurements[-1]["commandCapacity"] == two_capacity
               and measurements[-1]["commandPeakExtent"] == extent,
               "2x replay changed the input's command-store extent")
         check(Path(control.sink.path).read_bytes() == reference_bytes,
               "2x full report differs byte-for-byte from the independent large-arena report")
-    finally:
-        control.close()
+    return one_x
 
 
 def fixture_run(build: Path, work: Path, arena_directory: Path) -> list:
