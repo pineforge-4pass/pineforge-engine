@@ -414,7 +414,7 @@ class Scripted:
                 return Completed(int(self.exits.get('ctest', 0)),
                                  named_ctest_output(names, skipped=skipped))
             if '--show-only=json-v1' in argv:
-                if self.profile == 'live-sanitizers':
+                if self.profile in ci_verify.LIVE_ONLY_PROFILES:
                     return Completed(0, json.dumps({'tests': [
                         {'name': name, 'command': self._row_command(name)}
                         for name in self._live_registry()
@@ -438,7 +438,7 @@ class Scripted:
                 ci_verify.EXCLUDED_REGISTERED_MIN.get(
                     self.profile, ci_verify.profile_min_tests(
                         ci_verify.PROFILE[self.profile], self.source) or KERNEL_MIN_TESTS))
-            if self.profile == 'live-sanitizers':
+            if self.profile in ci_verify.LIVE_ONLY_PROFILES:
                 registered = len(self._live_registry())
             labelled = self.exits.get('ctest_labelled', 5)
             if '-N' in argv:
@@ -456,7 +456,7 @@ class Scripted:
                 # registered by its own row, exactly as a real `ctest -N`
                 # lists it; the rest of the registry is filler names.
                 names = list(self.exits.get('ctest_registered_names', ()))
-                if self.profile == 'live-sanitizers':
+                if self.profile in ci_verify.LIVE_ONLY_PROFILES:
                     names = list(self._live_registry())
                 for implied in (self.exits.get('ctest_skipped', ()),
                                 self.exits.get('ctest_not_run', ()),
@@ -488,13 +488,13 @@ class Scripted:
             if 'ctest_raw' in self.exits:
                 return Completed(int(self.exits.get('ctest', 0)), self.exits['ctest_raw'], b'')
             default_rows = (registered - labelled if '-LE' in argv else
-                            registered if self.profile == 'live-sanitizers' else
+                            registered if self.profile in ci_verify.LIVE_ONLY_PROFILES else
                             ci_verify.profile_min_tests(
                                 ci_verify.PROFILE[self.profile], self.source) or KERNEL_MIN_TESTS)
             rows = self.exits.get('ctest_rows', default_rows)
             if rows == 'absent':
                 return Completed(int(self.exits.get('ctest', 0)), b'tests\n', b'')
-            if self.profile == 'live-sanitizers' and rows == registered:
+            if self.profile in ci_verify.LIVE_ONLY_PROFILES and rows == registered:
                 return Completed(int(self.exits.get('ctest', 0)), named_ctest_output(
                     self._live_registry(), skipped=self.exits.get('ctest_skipped', ()),
                     not_run=self.exits.get('ctest_not_run', ()),
@@ -516,7 +516,7 @@ class Scripted:
         return Completed(1, b'', f'unhandled command: {argv}\n'.encode())
 
     def _row_command(self, name):
-        if self.profile == 'live-sanitizers' and name == 'test_native_live_websocket':
+        if self.profile in ci_verify.LIVE_ONLY_PROFILES and name == 'test_native_live_websocket':
             return [str(self.build_dir / 'bin/test_native_live_websocket')]
         return self.exits.get('ctest_build_commands', {}).get(
             name, [str(self.build_dir / 'tests' / name)])
@@ -584,15 +584,16 @@ class Scripted:
             # A real, empty CTest inventory proves the no-test exit policy.
             # Configure/build remain scripted; no engine executable is run.
             (self.build_dir / 'CTestTestfile.cmake').write_text('# deliberately empty inventory\n')
-        # The selected builds: live-sanitizers, a sanitizers shard and the private
+        # The selected builds: both live profiles, a sanitizers shard and the private
         # leg, release with the overlay (ci_verify.narrowed_private_release).
-        if (self.profile == 'live-sanitizers'
+        if (self.profile in ci_verify.LIVE_ONLY_PROFILES
                 or self.profile == 'sanitizers' and 'ctest_shard_inventory' in self.exits
                 or (self.profile == 'release' and 'ctest_shard_inventory' in self.exits
                     and ci_verify.private_fixtures_overlay())):
             # Discovery and generated producers must describe the same rows.
             registry = self.exits.get('ctest_shard_inventory', ())
-            if self.profile == 'live-sanitizers' and 'ctest_shard_inventory' not in self.exits:
+            if (self.profile in ci_verify.LIVE_ONLY_PROFILES
+                    and 'ctest_shard_inventory' not in self.exits):
                 registry = self._live_registry()
             target_names = self.exits.get('ctest_build_target_names', {})
             self.link_outputs = {
@@ -602,7 +603,7 @@ class Scripted:
                 'pineforge_kernel': self.build_dir / 'lib/libpineforge_kernel.a',
                 'pineforge_window_plan': self.build_dir / 'lib/libpineforge_window_plan.so'})
             installed = ('pineforge', 'pineforge_kernel', 'pineforge_window_plan')
-            if self.profile == 'live-sanitizers':
+            if self.profile in ci_verify.LIVE_ONLY_PROFILES:
                 self.link_outputs['pineforge-live'] = self.build_dir / 'bin/pineforge-live'
                 if (self.source / 'runner/transport.cpp').is_file():
                     # The direct WebSocket gate and its CTest row share a
@@ -1725,11 +1726,11 @@ class RowFloorConfig(unittest.TestCase):
                 # Selected-build accounting refuses the unchanged plan first.
                 expected_error = (
                     'selected build targets/inputs differ from shard execution'
-                    if profile == 'live-sanitizers' else 'CTest shard union lost or added a row')
+                    if profile != 'native' else 'CTest shard union lost or added a row')
                 with self.assertRaises(ValueError) as refusal:
                     ci_verify.validate_ctest_shard_union(lost)
                 self.assertEqual(str(refusal.exception), expected_error)
-                if profile == 'live-sanitizers':
+                if profile != 'native':
                     # Independently omit the same row from results and both
                     # selections. Keep the producer map, archives, install/build
                     # targets, argv and stage proofs: extra build targets are
@@ -1816,6 +1817,12 @@ class RowFloorConfig(unittest.TestCase):
                                       if stage['status'] == 'deferred'},
                                      shared if index != 1 else set())
                 self.assertIsNone(ci_verify.validate_ctest_shard_union(baseline))
+                # Both runner-only builds must prove each local build step,
+                # even on a shard without the shared install and WebSocket gates.
+                if profile != 'native':
+                    local |= {'ctest-build-list', 'ctest-build-inventory', 'ctest-build-mapping',
+                              'ctest-build-list-after', 'ctest-build-inventory-after',
+                              'ctest-build-coverage', 'ctest-build-accounting'}
                 for name in sorted(local | shared):
                     changed = json.loads(json.dumps(baseline))
                     position = 1 if name in local else 0
@@ -3195,18 +3202,29 @@ class CTestTargetMapping(unittest.TestCase):
         build = Path(temporary.name) / 'build'
         commands = {name: 0 for name in LAB_SHARD_GUARDS | {'source-guard-twin-parity'}}
         commands.update(exits)
-        if profile == 'sanitizers':
+        if profile == 'sanitizers' and shard is not None:
             commands.setdefault('ctest_shard_inventory', (
                 *(f'public_build_{index}' for index in range(1024)), *SHARD_SLOW_FIXTURE_NAMES))
             commands.setdefault('ctest_shard_labelled', SHARD_SLOW_FIXTURE_NAMES)
+        elif profile in ('live-sanitizers', 'live-tsan'):
+            # A configured executable outside runner/ must never be requested.
+            commands.setdefault('ctest_build_outputs', {'suite_only': build / 'tests/suite_only'})
         scripted = Scripted(build, ROOT, profile, **commands)
         code = run_driver(profile, build, scripted,
                           extra=[] if shard is None else ['--ctest-shard', shard])
         return code, load_summary(build), scripted, build
 
     def test_driver_build_argv_matches_selected_closure_before_running_ctest(self):
+        for profile in ('release', 'debug', 'sanitizers', 'native', 'kernel'):
+            with self.subTest(profile=profile, shard=None):
+                code, summary, _, build_dir = self.dispatch(profile)
+                self.assertEqual(code, 0, summary['failures'])
+                build = next(stage for stage in summary['stages'] if stage['name'] == 'build')
+                self.assertEqual(build['argv'], [
+                    'cmake', '--build', str(build_dir.resolve()), '--parallel', '2'])
+                self.assertNotIn('ctestBuildInventory', summary)
         for profile, shard in (('sanitizers', '1/2'), ('sanitizers', '2/2'),
-                               ('live-sanitizers', None)):
+                               ('live-sanitizers', None), ('live-tsan', None)):
             with self.subTest(profile=profile, shard=shard):
                 # Explicit aliases make the producer pin independent of a row's
                 # name. The remaining fixture rows declare same-named producers.
@@ -3215,8 +3233,9 @@ class CTestTargetMapping(unittest.TestCase):
                 code, summary, scripted, _ = self.dispatch(
                     profile, shard=shard, ctest_build_target_names=aliases)
                 self.assertEqual(code, 0, summary['failures'])
-                plan = summary['ctestBuildInventory']
                 build = next(stage for stage in summary['stages'] if stage['name'] == 'build')
+                self.assertEqual(build['argv'].count('--target'), 1)
+                plan = summary['ctestBuildInventory']
                 self.assertEqual(build['argv'][build['argv'].index('--target') + 1:],
                                  plan['buildTargets'])
                 self.assertEqual(summary['ctestBuildInventoryAfter'], plan)
@@ -3258,6 +3277,14 @@ class CTestTargetMapping(unittest.TestCase):
                 if shard:
                     self.assertLess(len(plan['selectedNames']), len(plan['registeredNames']))
                     self.assertNotEqual(set(plan['buildTargets']), set(scripted.link_outputs))
+                else:
+                    # One distinct producer per fixture row, plus install
+                    # inputs (which already include both required archives).
+                    self.assertEqual(len(plan['buildTargets']),
+                                     len(expected_selected) + len(expected_installed))
+                    self.assertLess(len(plan['buildTargets']), len(scripted.link_outputs))
+                    self.assertFalse(scripted.link_outputs['suite_only'].exists())
+                    self.assertLess(stages.index('live-test-inventory-required'), stages.index('build'))
 
     def test_union_refuses_a_selected_producer_omitted_from_both_build_plans(self):
         summaries = []
@@ -4756,8 +4783,13 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         self.assertEqual(code, 0, summary['failures'])
         self.assertIn('runner-thread-sanitizer-coverage', stage_names(summary))
         self.assertIn('live-test-inventory-required', stage_names(summary))
-        self.assertEqual(summary['ctestRegistered'], LIVE_SANITIZERS_MIN_TESTS)
-        self.assertEqual(summary['ctestSelected'], LIVE_SANITIZERS_MIN_TESTS)
+        # expectation corrected: 21 -> 31, because the fixture now lists
+        # every runner row; the registration floor is not the population.
+        self.assertEqual(summary['minTests'], LIVE_SANITIZERS_MIN_TESTS)
+        population = len(scripted._live_registry())
+        self.assertEqual(summary['ctestRegistered'], population)
+        self.assertEqual(summary['ctestSelected'], population)
+        self.assertEqual(summary['ctestRows'], population)
         self.assertEqual(summary['ctestSkipped'], [])
         self.assertNotIn('sanitizer-public-flag', stage_names(summary))
         self.assertNotIn('live-sanitizer-coverage', stage_names(summary))
@@ -6359,6 +6391,7 @@ class LiveProfilesWithFixturesAbsent(unittest.TestCase):
         self.assertEqual(summary['ctestSkipped'], skipped)
         self.assertEqual(summary['ctestNotRun'], not_run)
         self.assertEqual(summary['ctestDisabled'], disabled)
+        self.assertIn('ctestBuildResults', summary)
         results = summary['ctestBuildResults']
         self.assertEqual(results['selectedNames'], sorted(registry))
         self.assertEqual(results['ran'], sorted(executed))
@@ -6555,16 +6588,13 @@ class LiveProfilesWithFixturesAbsent(unittest.TestCase):
         # The rule keys on the profile SET: live-tsan accepts the pinned
         # placeholders the same way.
         pinned = self.pinned_probe(65)
+        # expectation corrected: 86 -> 96, because the 65 skips now sit
+        # beside all 31 named runner rows instead of a floor-sized stub.
         code, summary, scripted, _ = self.run_profile(
-            'live-tsan', ctest_registered=65 + LIVE_SANITIZERS_MIN_TESTS,
-            ctest_rows=65 + LIVE_SANITIZERS_MIN_TESTS,
-            ctest_skipped=pinned)
+            'live-tsan', ctest_registered=96, ctest_rows=96, ctest_skipped=pinned)
         self.assertEqual(code, 0, summary['failures'])
         self.assertEqual(failure_stages(summary), [])
-        self.assertEqual(summary['ctestRegistered'], scripted.exits['ctest_registered'])
-        self.assertEqual(summary['ctestTotal'], scripted.exits['ctest_rows'])
-        self.assertEqual(summary['ctestRows'], scripted.exits['ctest_rows'] - len(pinned))
-        self.assertEqual(summary['ctestSkipped'], pinned)
+        self.assert_live_population(summary, scripted)
         self.assertIn('live-test-skips', stage_names(summary))
 
     def test_required_equivalence_skip_fails_even_when_other_rows_cover_the_floor(self):
@@ -6577,16 +6607,12 @@ class LiveProfilesWithFixturesAbsent(unittest.TestCase):
                 with self.subTest(profile=profile, probe=probe):
                     # expectation corrected: 30 -> 31, because the newly declared
                     # native_live_trade_text_e2e row joins live-sanitizers' registry.
-                    # The skipped required name is included; live-tsan is unchanged.
-                    registered = (31 if profile == 'live-sanitizers'
-                                  else LIVE_SANITIZERS_MIN_TESTS + 1)
+                    # expectation corrected: 22 -> 31, because live-tsan now
+                    # uses the same named registry, including the skipped row.
                     code, summary, scripted, _ = self.run_profile(
-                        profile, ctest_registered=registered, ctest_rows=registered,
+                        profile, ctest_registered=31, ctest_rows=31,
                         ctest_skipped=[name])
-                    if profile == 'live-sanitizers':
-                        self.assert_live_population(summary, scripted)
-                    else:
-                        self.assertEqual(summary['ctestRows'], LIVE_SANITIZERS_MIN_TESTS)
+                    self.assert_live_population(summary, scripted)
                     self.assertEqual(code, 1)
                     self.assertEqual(failure_stages(summary), ['live-test-skips'])
                     error = next(item['error'] for item in summary['failures']
