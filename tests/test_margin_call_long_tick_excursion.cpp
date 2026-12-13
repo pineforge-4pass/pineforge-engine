@@ -82,19 +82,24 @@
 //      excursion: 3, what the lot carried as the bar opened.
 // In rows 1, 2, 3 and 6 the rest of the lot saw the 8 and reports 7 a unit.
 //
-//   7. two sales in one bar, the second from a lot the first made smaller:
-//      the book and bars of test_margin_call_long_tick_mark.cpp's
-//      owed_sale_made row. T = 99999.000048, F = .1, E = 9999.9000055, tick
-//      .1. Bar 2 (2.01, 3.01, .91, 1.01) walks its high first (1 is below
-//      1.1). Its open marks at 2: 4 lots are called there, at the open, and
-//      the re-check owes 4 more to the next point; the high marks at 3 and is
-//      covered, so the owed 4 lots are sold there, booked from the bar's
-//      calculation, from a lot 4 lots below the one the bar opened with.
-//      Their favorable excursion is (3 - .1) a unit, the marked high.
-//      The close_all placed on
-//      bar 2 sells the rest at the open of bar 3. The call at the open
-//      reports its own fill's move, (2 - .1) a unit, where the open printed
-//      2.01 and marked at 2.
+//   7. three sales in one bar, each after the first from a lot the one
+//      before made smaller: the book and bars of
+//      test_margin_call_long_tick_mark.cpp's owed_sale_made row. T =
+//      99999.000048, F = .1, E = 9999.9000055, tick .1. Bar 2 (2.01, 3.01,
+//      .91, 1.01) walks its high first (1 is below 1.1). Its open marks at
+//      2: 4 lots are called there, at the open, and the look right after
+//      that sale, which leaves out its lot's gain, leaves 20 lots waiting;
+//      the high marks at 3 and is covered, so the 20 lots are sold there.
+//      The look after that sale leaves 20 lots waiting again, and the low's
+//      mark .9 sells them. Both later sales report a favorable excursion of
+//      (3 - .1) a unit, the marked high, and no adverse one: no mark of the
+//      trade is below its entry. The close_all placed on bar 2 sells the
+//      rest at the open of bar 3. The call at the open reports its own
+//      fill's move, (2 - .1) a unit, where the open printed 2.01 and marked
+//      at 2. The sizes are derived from a recorded rule (TradingView,
+//      recorded 2026-12-13): the look right after a call leaves out what its
+//      last lot booked, and the look at the next point counts it. The old
+//      values, two sales of 4 lots, had no TradingView reading.
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -282,24 +287,27 @@ int main() {
         bar(3, 4.0, 4.0, 4.0, 4.0),
         bar(4, 4.0, 4.0, 4.0, 4.0)}, 1, 3.0, 0.0, 4.0, 7.0, 0.0);
 
-    // 7. Two sales in one bar: 4 lots at the open, then the 4 lots owed to the
-    //    high, booked from the calculation on the smaller lot.
+    // 7. Three sales in one bar: 4 lots at the open, then 20 lots at the
+    //    high and 20 more at the low, each from the smaller lot.
     {
         const double units = 99999.000048;
         const double sold = 0.000004;
-        const double rest = units - 2.0 * sold;
+        const double owed = 0.000020;
+        const double rest = units - sold - 2.0 * owed;
         LongLot book(9999.9000055, 0.1, units);
         book.close_bar = 2;
-        run_row("two-sales", book, {
+        run_row("three-sales", book, {
             bar(0, 0.11, 0.11, 0.11, 0.11),
             bar(1, 0.11, 0.11, 0.11, 0.11),
             bar(2, 2.01, 3.01, 0.91, 1.01),
             bar(3, 1.01, 1.01, 1.01, 1.01)}, 0.1, {
             {"open call", true, 2, sold, 1e-10, 2.0, (2.0 - 0.1) * sold,
              (2.0 - 0.1) * sold, 0.0, 1e-12},
-            // expectation corrected: 3.01 -> 3, because both slices see the high's tick.
-            {"owed sale", true, 2, sold, 1e-10, 3.0, (3.0 - 0.1) * sold,
-             (3.0 - 0.1) * sold, 0.0, 1e-12},
+            // Both later sales and the rest see the high's tick, 3.
+            {"high sale", true, 2, owed, 1e-10, 3.0, (3.0 - 0.1) * owed,
+             (3.0 - 0.1) * owed, 0.0, 1e-12},
+            {"low sale", true, 2, owed, 1e-10, 0.9, (0.9 - 0.1) * owed,
+             (3.0 - 0.1) * owed, 0.0, 1e-12},
             {"rest", false, 3, rest, 1e-9, 1.0, (1.0 - 0.1) * rest,
              (3.0 - 0.1) * rest, 0.0, 1e-6}});
     }
