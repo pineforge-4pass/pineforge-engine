@@ -818,10 +818,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.u(next_sequential_group_);
     f.b(source_batch_mutated_);
     f.b(coof_recalc_active_); f.b(coof_first_open_);
-    if (coof_open_stop_next_waypoint_) f.u(0x6f70656e6e657874ULL);
-    if (coof_open_bracket_fill_ != OpenBracketFill::Other) {
-        f.s("open-bracket-fill/v1"); f.u(static_cast<std::uint8_t>(coof_open_bracket_fill_));
-    }
     f.u(coof_market_entry_recalc_incarnation_);
     f.u(coof_market_entry_recalc_fill_seq_); f.u(coof_current_fill_seq_);
     // Live only inside a fill recalculation (NaN otherwise); folded then so
@@ -831,7 +827,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         f.u(0x7761797466ULL); f.d(coof_fill_target_print_);
     }
     if (coof_recalc_active_) f.b(coof_fill_forced_);
-    if (coof_market_fill_depth_) { f.s("market-fill-depth"); f.u(coof_market_fill_depth_); }
     const auto& coof_coord = coof_context_.coordinate;
     f.u(coof_coord.ordinal); f.i(coof_coord.interval_index); f.i(coof_coord.open_ms);
     f.i(coof_coord.eligible_open_ms); f.i(coof_coord.last_traded_close_ms);
@@ -864,36 +859,6 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.u(static_cast<std::uint64_t>(position_open_phase_));
     f.b(position_open_priced_);
     f.i(last_margin_call_script_bar_); f.i(pooc_close_checkpoint_deferred_ms_);
-    // Live only from a close to the next open; folded only then (lane
-    // W13-ENG-MARGIN-OPP), so every other run keeps its digest.
-    if (close_margin_open_bar_ != std::numeric_limits<std::int64_t>::min())
-        f.i(close_margin_open_bar_);
-    // Present for every armed long; absent on short and out-of-scope books.
-    if (long_tick_margin_active_) {
-        f.s("pineforge-long-tick-margin/v1");
-        f.b(long_tick_margin_active_); f.i(long_tick_margin_bar_);
-        f.i(long_tick_margin_point_); f.d(long_tick_margin_owed_units_);
-    }
-    if (close_call_after_script_bar_ != std::numeric_limits<std::int64_t>::min()) {
-        f.s("pineforge-close-call-after-script/v1");
-        f.i(close_call_after_script_bar_); f.d(close_call_after_script_book_);
-        f.d(close_call_after_script_units_);
-    }
-    // An opening checkpoint owed after the exit legs marketable at an open
-    // (MarginOpeningSwitches::open_marketable_exit_first); folded only while
-    // set, so every other run keeps its digest.
-    if (open_exit_first_bar_ != std::numeric_limits<std::int64_t>::min()) {
-        f.s("pineforge-open-exit-first/v1");
-        f.i(open_exit_first_bar_); f.u(open_exit_first_origin_); f.s(open_exit_first_id_);
-        f.d(open_exit_first_fill_);
-    }
-    // The close-first fact (record_close_first); folded only once a whole
-    // close of an open position was recorded, so every other run keeps its
-    // digest.
-    if (close_first_script_bar_ != std::numeric_limits<std::int64_t>::min()) {
-        f.s("pineforge-close-first/v1");
-        f.i(close_first_script_bar_); f.i(close_first_side_);
-    }
     f.u(last_margin_call_event_ordinal_);
     f.u(last_margin_call_entry_incarnation_); f.i(last_margin_call_position_cycle_);
     f.b(last_margin_call_at_script_close_);
@@ -983,23 +948,10 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     }
     f.u(cap.next_action()); f.b(priority.attached());
     f.b(priority.retained_parent_first());
-    // The eager boundary fold and this query share the original v4 byte loop.
     // A retired prefix substitutes for its events, without adding hash bytes.
     fold_admission_events();
     f.u(admission_journal.sequence_frontier());
     f.u(admission_events_folded_); f.u(admission_events_digest_);
-    if (config_.calc_on_order_fills && whole_lot_qty_close_side_ != 0) {
-        f.s("pineforge-whole-lot-qty-close-side/v1");
-        f.i(whole_lot_qty_close_side_);
-    }
-    if (whole_lot_qty_close_entry_seq_ != 0) {
-        f.s("pineforge-whole-lot-qty-close-entry/v1");
-        f.u(whole_lot_qty_close_entry_seq_);
-    }
-    if (cancelled_close_exit_bar_ >= 0) {
-        f.s("pineforge-cancelled-close-exit-bar/v1");
-        f.i(cancelled_close_exit_bar_);
-    }
 }
 
 void source::PineExecutionAdapter::fold_admission_events() const {

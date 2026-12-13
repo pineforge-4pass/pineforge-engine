@@ -458,10 +458,6 @@ public:
     // series; the site's payload runs on it in the requested context. A
     // same-symbol series the kernel steps needs nothing here.
     void on_native_timeframe_bar(const Bar&, const NativeTimeframeBarContext&) final;
-    // The R5 R2 sizing classification of the adapter, for tests and for hosts
-    // that need to know whether the core or the source owns a default
-    // quantity at this point.
-    bool adapter_core_sizes_default_opening(bool is_long) const;
 
     virtual void on_source_bar(const Bar&) = 0;
     void configure_pine_strategy(const PineStrategyConfig&);
@@ -572,7 +568,6 @@ public:
     int pending_order_effective_levels(int index, double* stop, double* limit,
                                        double* trail_activation) const;
     const PendingIntentView& pending_intent_view() const noexcept;
-    int short_seed_collision_role_v1(native_order::RequestHandle) const noexcept;
     void enable_pine_intraday_cap();
     void attach_pine_execution_adapter();
     // The report-only terminal quote (docs/report-terminal-quote.md) has three

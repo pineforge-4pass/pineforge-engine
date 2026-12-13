@@ -1258,10 +1258,7 @@ protected:
     // 7-decimal grid whose band is 1e-16: effectively untouched; a tick with
     // no short decimal expansion has no grid and is untouched.
     //
-    // No production code calls it. Storing a resting level on the grid is
-    // TradingView's rule, and the Pine adapter owns it (its own copy,
-    // source_level_on_price_grid, src/source/pine_adapter.cpp; ADR-0001's
-    // `price_grid` native-only ruling). It stays because the
+    // No production code calls level_on_price_grid. It stays because the
     // twin-parity-frozen test_level_grid_snap_l4d pins it. Calibration
     // record (round 8 family T, 40 `lab tv` sensor tapes on NYSE:F /
     // CME_MINI:ES1! / OANDA:EURUSD 15m, 2026-09-05): the band is 1e-6 on a

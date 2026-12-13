@@ -37,29 +37,11 @@ void build_calendar_day_partition(
     const std::vector<std::pair<int64_t, int64_t>>& days,
     std::size_t projection_cache_bytes, const std::string& scratch_directory);
 
-// Shared quantity-comparison epsilons. Both values are unchanged from the
-// bare literals they replaced — they exist purely to name the magic numbers
-// the order/fill mechanics use when deciding whether a residual quantity is
-// effectively zero.
-//
-//   kQtyEpsilon    — general partial-exit / position-quantity slack (1e-10).
-//   kOcaQtyEpsilon — tighter slack used by OCA residual-qty bookkeeping
-//                    (reduce_oca_group / OCA fully-filled check) (1e-12).
+// General partial-exit and position quantity comparisons.
 inline constexpr double kQtyEpsilon = 1e-10;
-inline constexpr double kOcaQtyEpsilon = 1e-12;
 
-// Additional named comparison thresholds. Values are byte-identical to the
-// bare literals they replace — naming them prevents accidental "harmonizing".
-//
-//   kFullPercentEps  — qty_percent >= 100 - eps means "full (100%) exit".
-//   kFullQtyEps      — qty-domain "is this a full exit" slack: qty within
-//                      1e-9 of the open position counts as full. Same value
-//                      as kFullPercentEps by coincidence, conceptually
-//                      distinct — do not merge.
 //   kSegmentDenomEps — degenerate path-segment denominator guard.
 //   kPathTimeEps     — magnifier t-value dedupe tolerance.
-inline constexpr double kFullPercentEps  = 1e-9;
-inline constexpr double kFullQtyEps      = 1e-9;
 inline constexpr double kSegmentDenomEps = 1e-15;
 inline constexpr double kPathTimeEps     = 1e-12;
 

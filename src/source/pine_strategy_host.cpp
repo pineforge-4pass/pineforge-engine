@@ -1477,11 +1477,6 @@ const PendingIntentView& source::PineStrategyHost::pending_intent_view() const n
     return adapter_.pending_intent_view();
 }
 
-int source::PineStrategyHost::short_seed_collision_role_v1(
-        native_order::RequestHandle) const noexcept {
-    return 0; // The machine has no native request roles.
-}
-
 void source::PineStrategyHost::enable_pine_intraday_cap() {
     adapter_.enable_intraday_cap();
 }
@@ -3440,12 +3435,8 @@ void source::PineStrategyHost::scheduler_seal_closed_rows(
     if (prefix.base != base)
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                        "source trade seal has a mismatched base");
-    const bool can_swap = adapter_.short_seed_.final_short.incarnation != 0
-        && adapter_.config_.default_qty_type != static_cast<int>(QtyType::FIXED);
     const std::size_t next = consumer.closed_rows_sealable(trades_,
-        adapter_.exit_phase_final_, trades_.size(), script_bar_ts,
-        can_swap ? std::optional<std::uint64_t>(adapter_.short_seed_.materialize_long.incarnation)
-                 : std::nullopt);
+        adapter_.exit_phase_final_, trades_.size(), script_bar_ts, std::nullopt);
     if (next == base) return;
     if (next - base > adapter_.trade_exit_phase_.size())
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
@@ -3578,10 +3569,6 @@ void source::PineStrategyHost::scheduler_record_broker_hash() {
     last_script_continuation_hash_ = execution;
     last_script_continuation_valid_ = true;
     broker_state_hashes_.push_back(broker_state_hash());
-}
-
-bool source::PineStrategyHost::adapter_core_sizes_default_opening(bool is_long) const {
-    return adapter_.core_sizes_default_opening(is_long);
 }
 
 // A request reads the closing time of the bar whose expression is running.

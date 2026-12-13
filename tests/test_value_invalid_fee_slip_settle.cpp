@@ -28,11 +28,6 @@ void set_fused_settlement(bool) noexcept;
 void fixture_execution_values(double (*)(const char*, double)) noexcept;
 void fixture_execution_counters(std::int64_t (*)(const char*, std::int64_t)) noexcept;
 }
-#ifndef PINEFORGE_VALUE_INVALID_KERNEL_ONLY
-namespace pineforge::source {
-void fixture_adapter_execution_values(double (*)(const char*, double)) noexcept;
-}
-#endif
 
 namespace {
 int checks = 0;
@@ -95,17 +90,11 @@ struct FixtureScope {
         pineforge::internal::set_fused_settlement(fused);
         pineforge::internal::fixture_execution_values(fixture_value);
         pineforge::internal::fixture_execution_counters(fixture_counter);
-#ifndef PINEFORGE_VALUE_INVALID_KERNEL_ONLY
-        pineforge::source::fixture_adapter_execution_values(fixture_value);
-#endif
     }
     ~FixtureScope() {
         pineforge::internal::fixture_execution_values(nullptr);
         pineforge::internal::fixture_execution_counters(nullptr);
         pineforge::internal::set_fused_settlement(true);
-#ifndef PINEFORGE_VALUE_INVALID_KERNEL_ONLY
-        pineforge::source::fixture_adapter_execution_values(nullptr);
-#endif
     }
 };
 
@@ -483,7 +472,7 @@ void fee_evaluation_order_bits() {
 namespace {
 class SourceScript final : public pineforge::source::PineStrategyHost {
 public:
-    enum class Mode { Default, Core, Signal, Stop, RecalcEntry, RecalcClose, RecalcOrder, Fee, GrossFee };
+    enum class Mode { Default, Signal, Stop, RecalcEntry, RecalcClose, RecalcOrder, Fee, GrossFee };
     explicit SourceScript(Mode selected_mode) : mode(selected_mode) {
         pineforge::source::PineStrategyConfig configuration;
         configuration.initial_capital = 100000.0;
@@ -517,10 +506,6 @@ public:
     bool recalc_written = false;
     void on_source_bar(const pineforge::Bar& bar) override {
         ++calls;
-        if (mode == Mode::Core) {
-            adapter_core_sizes_default_opening(true);
-            return;
-        }
         if (calls == 1) {
             if (mode == Mode::Stop) strategy_entry("entry", true, nan, bar.close + 1.0);
             else if (mode == Mode::Signal) strategy_entry("entry", true, nan, nan, 1.0);
@@ -580,7 +565,7 @@ Outcome source_run(SourceScript::Mode mode) {
 void adapter_rows() {
     struct Case { const char* name; const char* site; SourceScript::Mode mode; const char* field; const char* stage; };
     const Case cases[] = {
-        {"d6_14_default_core", "slippage.default.core", SourceScript::Mode::Core, "slippage.fill_price", "slippage"},
+        // Retired: it tested dead code with no caller in the engine.
         {"d6_14_default_signal", "slippage.default.signal", SourceScript::Mode::Signal, "slippage.fill_price", "slippage"},
         {"d6_14_default_snapshot", "slippage.default.snapshot", SourceScript::Mode::Default, "slippage.fill_price", "slippage"},
         {"d6_14_default_stop", "slippage.default.stop", SourceScript::Mode::Stop, "slippage.fill_price", "slippage"},
@@ -617,7 +602,7 @@ void adapter_finite_bits() {
     const double slipped = nearest(mark + 1.0 * 2 * tick, tick);
     struct Case { SourceScript::Mode mode; const char* site; double old_value; };
     const Case cases[] = {
-        {SourceScript::Mode::Core, "slippage.default.core", slipped},
+        // Retired: it tested dead code with no caller in the engine.
         {SourceScript::Mode::Default, "slippage.default.snapshot", slipped},
         {SourceScript::Mode::GrossFee, "fee.adapter.grossed_unit", money_round(slipped * (1.0 + 0.05 / 100.0))},
         {SourceScript::Mode::Fee, "fee.adapter.opening", 0.1 * 1.0}
@@ -635,7 +620,7 @@ void adapter_finite_bits() {
             found = true;
         }
         CHECK(found);
-        if (test.mode != SourceScript::Mode::Core) CHECK(!out.trades.empty());
+        CHECK(!out.trades.empty());
     }
 }
 } // namespace
