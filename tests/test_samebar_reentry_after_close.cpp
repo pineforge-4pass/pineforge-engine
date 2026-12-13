@@ -452,7 +452,9 @@ int main() {
         {"OD", "ungrouped-limit", Shape::UngroupedLimit, 0.0, -1.0,
          {{"Near", "__close__", false, 1.0, 3, 103.5, 6, 106.0}}},
 
-        // Recorded on TradingView, 2026-12-13: cancelling Near one bar after placing
+        // Recorded on TradingView: readoff-oca-1213.md:17 (resting orders) and
+        // readoff-ocac-1213.md:13-16,20 (two stop entries).
+        // Applying RULES.md:77,84 to OE: cancelling Near one bar after placing
         // the three limits cancels the whole group. The next bar reaches all three
         // levels, but none fills and the position stays flat.
         // expectation corrected: 2 working -> 0, 1 trade -> 0, position -1 -> 0,

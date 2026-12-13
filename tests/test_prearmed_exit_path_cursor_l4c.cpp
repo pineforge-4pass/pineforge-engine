@@ -405,7 +405,7 @@ static void check_explicit_attachment_boundary() {
         FreshParentProbe probe(Cell::LongPost, -1, variant);
         probe.run(bars, 4);
         CHECK(probe.last_error().empty());
-        // Recorded on TradingView, 2026-12-13 (SharedOca): after cancelling E, the
+        // Recorded on TradingView: readoff-soca-1213.md:4 (SharedOca). After cancelling E, the
         // strategy reissues the entry stop E and the limit and stop for exit X.
         // E's cancel group and X's reduce group share a name. E fills first,
         // then X's stop closes the position on the same bar.
