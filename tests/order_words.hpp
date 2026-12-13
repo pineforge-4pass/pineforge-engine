@@ -66,8 +66,14 @@ inline constexpr char money_trade_example[] =
     "4.1:5:7377.00 5.1:5:7377.00 6.1:5:7377.00 7.1:5:7377.00 8.1:5:7377.00 9.1:5:7377.00"
     "\t5@67>73:?/?\n";
 
+// The direct reader decodes some fields during replay. The machine can
+// also throw invalid_argument, so only mark errors in recorded fields.
+struct InvalidRecording : std::invalid_argument {
+    using std::invalid_argument::invalid_argument;
+};
+
 [[noreturn]] inline void invalid(const std::string& field, const std::string& value) {
-    throw std::invalid_argument("expected " + field + ", got '" + value + "'");
+    throw InvalidRecording("expected " + field + ", got '" + value + "'");
 }
 
 struct TableCounts {
@@ -125,14 +131,71 @@ inline std::string join(const Words& parts, const std::string& separator = " ") 
     return result;
 }
 
+// Check the reader's public verdict and totals together. Keep the expected
+// failure reports out of the run's output unless a check itself fails.
+template<class Replay>
+bool check_money_outcomes(Replay replay, bool expect_extra_fill_success = false) {
+    std::istringstream sample(money_trade_example);
+    std::string header, line;
+    std::getline(sample, header);
+    std::getline(sample, line);
+    const auto original = split(line, '\t');
+    const auto check = [&](const Words& row, const std::string& name, bool success,
+                           const std::string& totals, const std::string& detail) {
+        std::istringstream input(header + "\n" + join(row, "\t") + "\n");
+        std::ostringstream output;
+        const auto passed = [&] {
+            struct Restore {
+                std::streambuf* saved;
+                ~Restore() { std::cout.rdbuf(saved); }
+            } restore{std::cout.rdbuf(output.rdbuf())};
+            return replay(input, name);
+        }();
+        const auto summary = "table " + name + ": 1 programs, 0 equal, " + totals;
+        const auto report = output.str();
+        if (passed == success && report.find(summary) != std::string::npos &&
+            report.find(detail) != std::string::npos) return true;
+        std::cout << "FAIL " << name << ": expected success=" << success << ", " << summary << " and " << detail
+                  << "; got success=" << passed << "\n" << report;
+        return false;
+    };
+
+    // The capital parses as a finite double. It is the balance produced
+    // at the first calculation that cannot be printed as a fixed decimal.
+    auto large = original;
+    large.at(3).replace(0, large.at(3).find(';'), "capital=1e100");
+    const bool balance = check(large, "played balance", false, "1 different, 0 not compared", "decimal");
+
+    auto missing = original;
+    missing.at(10) = "-";
+    const bool extra = check(missing, "extra fill", expect_extra_fill_success,
+                             "1 different, 0 not compared", original.at(10));
+
+    auto outside = original;
+    const auto bars = split(outside.at(11), ',').size();
+    outside.at(10).replace(0, outside.at(10).find(':'), std::to_string(bars));
+    const bool window = check(outside, "recorded fill outside window", false,
+                              "0 different, 1 not compared", "NOT COMPARED recorded fill outside window:2");
+    return balance && extra && window;
+}
+
+template<class T>
+bool parse_number(const std::string& text, T& value) {
+    const auto end = text.data() + text.size();
+    const auto read = std::from_chars(text.data(), end, value);
+    return read.ec == std::errc{} && read.ptr == end && value >= 0 && std::isfinite(value);
+}
+
 template<class T>
 T number(const std::string& text) {
     T value{};
-    const auto end = text.data() + text.size();
-    const auto read = std::from_chars(text.data(), end, value);
-    if (read.ec != std::errc{} || read.ptr != end || !(value >= 0) || !std::isfinite(value))
-        invalid("nonnegative number", text);
+    if (!parse_number(text, value)) invalid("nonnegative number", text);
     return value;
+}
+
+inline bool same_units(double recorded, const std::string& played) {
+    double units{};
+    return parse_number(played, units) && recorded == units;
 }
 
 inline double signed_value(const std::string& text) {
@@ -246,7 +309,8 @@ inline std::string decimal(double value, int places = -1) {
     const auto end = places < 0
         ? std::to_chars(digits, digits + sizeof digits, value, std::chars_format::fixed)
         : std::to_chars(digits, digits + sizeof digits, value, std::chars_format::fixed, places);
-    if (end.ec != std::errc{}) invalid("decimal", std::to_string(value));
+    if (end.ec != std::errc{})
+        throw std::range_error("expected decimal, got '" + std::to_string(value) + "'");
     std::string result(digits, end.ptr);
     if (places > 0) {
         while (result.back() == '0') result.pop_back();
@@ -349,6 +413,23 @@ inline std::string amount(Steps steps, std::size_t places) {
     if (digits.back() == '.') digits.pop_back();
     return digits;
 }
+
+// Decode the recorded step before playing. Only the number of whole
+// steps comes from the engine when a fill or trade is reported.
+struct UnitScale {
+    Steps digits;
+    std::size_t places;
+
+    explicit UnitScale(double step) {
+        auto text = decimal(step);
+        const auto dot = text.find('.');
+        places = dot == std::string::npos ? 0 : text.size() - dot - 1;
+        if (places) text.erase(dot, 1);
+        digits = number<Steps>(text);
+    }
+
+    std::string units(Steps count) const { return amount(count * digits, places); }
+};
 
 // Leave just the order in which these ids first had lots.
 inline void remember(Machine& machine, const std::string& id, double step) {

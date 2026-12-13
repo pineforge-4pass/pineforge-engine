@@ -3,7 +3,6 @@
 #include "order_link_replay.hpp"
 
 #include <array>
-#include <charconv>
 #include <optional>
 
 namespace {
@@ -36,6 +35,7 @@ struct MoneyProgram : Program {
     std::optional<double> last_open;
     order_words::MoneySettings money;
     std::map<order_words::Moment, Calls> schedule;
+    order_words::UnitScale scale{quantity_step};
 
     void account(const std::string& text) {
         std::map<std::string, std::string> settings;
@@ -59,6 +59,7 @@ struct MoneyProgram : Program {
         point_value = number<double>(get("point"));
         if (!quantity_step || !price_tick || !point_value)
             invalid("positive step, tick and point", text);
+        scale = order_words::UnitScale(quantity_step);
         const auto fee = words(get("fee"));
         if (fee.size() != 2) invalid("commission kind and amount", get("fee"));
         using pineforge::CommissionType;
@@ -70,6 +71,13 @@ struct MoneyProgram : Program {
         config.commission_type = static_cast<int>(type);
         config.commission_value = number<double>(fee[1]);
         if (settings.size() != 8) invalid("eight account fields", text);
+    }
+
+    std::string trade_units(double quantity) const {
+        // Keep a nonfinite result visible to the comparison. Rounding it
+        // to a whole step could turn it into an ordinary position.
+        if (!std::isfinite(quantity)) return value(quantity);
+        return scale.units(std::llround(std::abs(quantity) / quantity_step));
     }
 
     void before(const std::string& ids, const std::string& lots) {
@@ -166,8 +174,6 @@ struct MoneyProgram : Program {
     }
 };
 
-std::string trade_units(double quantity, double step_size);
-
 class MoneyPlayer final : public FillPlayer {
     const MoneyProgram& p_;
     std::array<std::size_t, closes> ordinal_{};
@@ -228,7 +234,7 @@ class MoneyPlayer final : public FillPlayer {
         const double balance = current_equity() + open_profit(run.here);
         const auto k = ++ordinal_.at(index);
         if (p_.money.has_readings()) {
-            const auto quantity = (units < 0 ? "-" : "") + trade_units(units, p_.quantity_step);
+            const auto quantity = (units < 0 ? "-" : "") + p_.trade_units(units);
             readings.record({index, k}, quantity, balance, run.closing);
             if (run.closing && index + 1 == p_.bars.size()) closing_fills_ = fills();
         }
@@ -277,21 +283,6 @@ std::array<double, N> readings(const std::string& text, const std::string& field
     return result;
 }
 
-// Convert the host's balance after partial closes back to the same
-// decimal quantity the machine prints from whole steps.
-std::string trade_units(double quantity, double step_size) {
-    char digits[64];
-    const auto end = std::to_chars(digits, digits + sizeof digits, step_size,
-                                   std::chars_format::fixed);
-    if (end.ec != std::errc{}) invalid("step", value(step_size));
-    std::string step_text(digits, end.ptr);
-    const auto dot = step_text.find('.');
-    const auto places = dot == std::string::npos ? 0 : step_text.size() - dot - 1;
-    if (places) step_text.erase(dot, 1);
-    const auto steps = std::llround(std::abs(quantity) / step_size);
-    return order_words::amount(steps * number<machine::Steps>(step_text), places);
-}
-
 struct RecordedTrade {
     std::string text;
     double units;
@@ -324,12 +315,12 @@ Difference trade_difference(const MoneyProgram& p, const MoneyPlayer& host,
     for (std::size_t i = 0; i < count; ++i) {
         const auto& want = trades[i];
         const auto got = host.closed_trade(i);
-        const auto size = trade_units(got.qty, p.quantity_step);
+        const auto size = p.trade_units(got.qty);
         const auto entry = std::round(got.entry_price / p.price_tick);
         const auto exit = std::round(got.exit_price / p.price_tick);
         // The host stores drawdown as a magnitude; the recording signs it.
         const auto drawdown = -got.max_drawdown;
-        if (want.units == number<double>(size) && want.entry == entry && want.exit == exit &&
+        if (order_words::same_units(want.units, size) && want.entry == entry && want.exit == exit &&
             (!want.excursions || (equal(want.excursions->first, got.max_runup) &&
                                   equal(want.excursions->second, drawdown)))) continue;
         return {"trade[" + std::to_string(i) + "]", want.text,
@@ -384,7 +375,8 @@ struct Money {
 
     static MoneyProgram program(const Words& row) { return MoneyProgram(row); }
     static Recording recording(const MoneyProgram& p, const Words& row) {
-        auto fills = read_fills(row[10], p.money.has_readings() ? closes : closes + 1);
+        const auto bars = closes + (p.last_open && !p.money.has_readings());
+        auto fills = read_fills(row[10], bars);
         const auto calls = std::count_if(fills.begin(), fills.end(),
                                          [](const Fill& f) { return f.name == "Margin"; });
         if (row[12] != "-" && calls != number<int>(row[12]))
@@ -413,11 +405,15 @@ bool carried_lot_closes_at_open() {
             if (row.size() < split(Money::header.required, '\t').size())
                 invalid("a complete money program", line);
             const MoneyProgram program(row);
-            MoneyPlayer host(program);
-            host.play();
-            if (host.last_run_status() == 0 && host.last_error().empty()) return true;
-            std::cout << "FAIL " << label << ": expected status 0, error ''; got "
-                      << host.last_run_status() << ", '" << host.last_error() << "'\n";
+            try {
+                MoneyPlayer host(program);
+                host.play();
+                if (host.last_run_status() == 0 && host.last_error().empty()) return true;
+                std::cout << "FAIL " << label << ": expected status 0, error ''; got "
+                          << host.last_run_status() << ", '" << host.last_error() << "'\n";
+            } catch (const std::exception& error) {
+                std::cout << "FAIL " << label << ": expected a completed replay, got " << error.what() << '\n';
+            }
         } catch (const std::exception& error) {
             std::cout << "NOT COMPARED " << label << " not played: " << error.what() << '\n';
         }
@@ -455,6 +451,12 @@ bool money_readings() {
 int main() {
     const bool carried = carried_lot_closes_at_open();
     const bool readings = money_readings();
+    const bool outcomes = order_words::check_money_outcomes([](std::istream& input, const std::string& name) {
+        return table<Money>(input, name, true);
+    });
+    const bool external = order_words::check_money_outcomes([](std::istream& input, const std::string& name) {
+        return table<Money>(input, name, false);
+    }, true);
     const int result = order_link_replay::replay<Money>(tables, "PINEFORGE_ORDER_PROGRAMS_MARGIN");
-    return carried && readings ? result : 1;
+    return carried && readings && outcomes && external ? result : 1;
 }

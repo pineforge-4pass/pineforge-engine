@@ -752,6 +752,7 @@ bool table(std::istream& input, const std::string& name, bool required) {
         return false;
     }
     order_words::TableCounts counts;
+    std::size_t completed = 0;
     Pairs pairs;
     while (read_line(input, line)) {
         ++counts.read;
@@ -769,8 +770,12 @@ bool table(std::istream& input, const std::string& name, bool required) {
                 typename Format::Host host(p);
                 host.play();
                 diff = compare(p, host, std::move(expected));
+                ++completed;
             } catch (const std::exception& error) {
-                throw NotPlayed(error.what());
+                // The recording was readable. A failed play is a difference
+                // and still leaves the external table incomplete.
+                diff = {"replay " + name + ":" + std::to_string(counts.read + 1),
+                        "complete result", error.what()};
             }
             if (diff.column.empty()) {
                 ++counts.equal;
@@ -797,7 +802,7 @@ bool table(std::istream& input, const std::string& name, bool required) {
     if constexpr (Format::has_close_rule)
         std::cout << name << ": close-rule pairs " << pairs.count() << '\n';
     counts.summary(name);
-    return counts.reasons.empty() && (!required || counts.equal == counts.read);
+    return completed == counts.read && (!required || counts.equal == counts.read);
 }
 
 template<class Format, std::size_t N>

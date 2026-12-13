@@ -59,17 +59,15 @@ const Program programs[] = {
 std::string fixed(double value, const char* field) {
     char digits[64];
     const auto end = std::to_chars(digits, digits + sizeof digits, value, std::chars_format::fixed);
-    if (end.ec != std::errc{}) invalid(field, std::to_string(value));
+    if (end.ec != std::errc{})
+        throw std::range_error("expected " + std::string(field) + ", got '" + std::to_string(value) + "'");
     return std::string(digits, end.ptr);
 }
 
 struct Setup {
     Market market{0.001, 1};
     std::optional<Account> account;
-    std::size_t places = 3;
-    Steps step_digits = 1;
-
-    std::string units(Steps count) const { return amount(count * step_digits, places); }
+    UnitScale scale{market.step};
 };
 
 Setup read_account(const std::string& text, const MoneySettings& settings) {
@@ -104,13 +102,7 @@ Setup read_account(const std::string& text, const MoneySettings& settings) {
     market.through = settings.through * market.tick;
     terms.point_value = number<double>(value(7, "point="));
     setup.account.emplace(market, terms);
-
-    // Write a step as an integer and a number of decimal places.
-    auto step = fixed(market.step, "step");
-    const auto dot = step.find('.');
-    setup.places = dot == std::string::npos ? 0 : step.size() - dot - 1;
-    if (setup.places) step.erase(dot, 1);
-    setup.step_digits = number<Steps>(step);
+    setup.scale = UnitScale(market.step);
     return setup;
 }
 
@@ -245,7 +237,7 @@ class Player : public Host {
 
     void calculate(double price, bool closing) override {
         const Moment at{bar_, ++calculation_};
-        const auto position = setup_.units(machine_.held());
+        const auto position = setup_.scale.units(machine_.held());
         const double balance = setup_.account ? setup_.account->equity(price) : 0;
         if (setup_.account)
             money_.record(at, position, balance, closing);
@@ -273,7 +265,7 @@ class Player : public Host {
         // An armed stop-limit has a working limit, but retains its call kind.
         const auto price = call && call->price == Price::StopLimit ? call->price : fill.price_order.kind;
         fills_.push_back(std::to_string(bar_) + ":" + (call ? call->name : "Margin") + ":" + sign
-                         + setup_.units(fill.steps) + "@" + ticks + ":" + kind(price));
+                         + setup_.scale.units(fill.steps) + "@" + ticks + ":" + kind(price));
     }
 
     void restore(const Program& p, double close) {
@@ -378,13 +370,9 @@ Result expected(const Program& p, bool has_open) {
         const auto trade = split(fields[2], '@');
         if (bar > static_cast<int>(p.closes()) || trade.size() != 2 || trade[0].find_first_of("+-") != 0)
             invalid("signed units at a tick", fill);
-        if (p.money.has_readings() && bar == static_cast<int>(p.closes()))
+        if (bar == static_cast<int>(p.closes()) && (p.money.has_readings() || !has_open))
             invalid("fill on a recorded bar", fill);
         number<double>(trade[0].substr(1));
-        if (bar == static_cast<int>(p.closes()) && !has_open) {
-            if (p.with_money()) number<Steps>(trade[1]);
-            continue;
-        }
         number<Steps>(trade[1]);
         fills.push_back(fill);
     }
@@ -428,8 +416,8 @@ std::string trade_difference(const std::string& column, const Setup& setup,
         const double worst = known ? signed_number(figures[1]) : 0;
         if (i >= closed.size()) continue;
         const auto& got = closed[i];
-        const auto size = setup.units(std::abs(got.steps));
-        if (units == number<double>(size) && entry == ticks(got.entry) && exit == ticks(got.exit)
+        const auto size = setup.scale.units(std::abs(got.steps));
+        if (same_units(units, size) && entry == ticks(got.entry) && exit == ticks(got.exit)
             && (!known || (equal(best, got.run_up) && equal(worst, got.drawdown)))) continue;
         return "\n  trade " + std::to_string(i + 1) + ": expected " + want[i] + ", got "
             + size + "@" + fixed(ticks(got.entry), "entry") + ">" + fixed(ticks(got.exit), "exit")
@@ -461,10 +449,22 @@ struct Counts : TableCounts {
         const auto bars = words(p.bars);
         if (bars.size() != p.closes() && bars.size() != p.closes() + 1)
             invalid(p.with_money() ? "ten bars and optional open" : "nine bars and optional open", p.bars);
+        if (!p.first.empty() && p.first.size() < p.closes() - 1)
+            invalid("first extreme for each bar after the first", p.first);
         const auto want = expected(p, bars.size() > p.closes() && bars.back() != "?");
         auto setup = read_account(p.account, p.money);
-        const auto got = Player(setup).play(p, bars);
-        const auto mismatch = column.empty() ? std::string{} : trade_difference(column, setup, got.closed);
+        Result got;
+        std::string mismatch;
+        try {
+            got = Player(setup).play(p, bars);
+            if (!column.empty()) mismatch = trade_difference(column, setup, got.closed);
+        } catch (const InvalidRecording&) {
+            throw;
+        } catch (const std::exception& error) {
+            ++different;
+            details.push_back("FAIL " + label + ": expected a completed replay, got " + error.what());
+            return;
+        }
         Words differences;
         std::string first;
         const auto check = [&](const char* name, const std::string& a, const std::string& b,
@@ -576,7 +576,8 @@ int main(int argc, char** argv) {
         const bool money = table(sample, "money calculations");
         std::istringstream trades(money_trade_example);
         const bool settlements = table(trades, "money settlements");
-        return counts.print("calculations") && money && settlements ? 0 : 1;
+        const bool outcomes = check_money_outcomes(table);
+        return counts.print("calculations") && money && settlements && outcomes ? 0 : 1;
     }
     bool good = true;
     for (int i = 1; i < argc; ++i) {
