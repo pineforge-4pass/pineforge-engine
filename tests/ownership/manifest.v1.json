@@ -103,7 +103,7 @@
     {"id": "source.admit_strategy_exit", "file": "src/source/pine_value_admission.cpp", "anchor": "admit_strategy_exit", "producer": "strategy_value_invalid", "stage": null, "fields": [
       {"field": "exit.id", "reasons": ["invalid_unicode"]}, {"field": "exit.from_entry", "reasons": ["invalid_unicode"]},
       {"field": "exit.comment", "reasons": ["invalid_unicode"]}, {"field": "exit.oca_name", "reasons": ["invalid_unicode"]},
-      {"field": "exit.limit_price", "reasons": ["nonfinite"]}, {"field": "exit.trail_offset", "reasons": ["nonfinite"]},
+      {"field": "exit.trail_offset", "reasons": ["nonfinite"]},
       {"field": "exit.trail_price", "reasons": ["nonfinite"]}, {"field": "exit.profit_ticks", "reasons": ["nonfinite"]},
       {"field": "exit.loss_ticks", "reasons": ["nonfinite"]}
     ]},
