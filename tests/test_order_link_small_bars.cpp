@@ -357,20 +357,6 @@ void fill_limit_at_second_extreme(double stop, const char* where, double expecte
     check(where, expected_close, trade.exit_price);
 }
 
-template<class Action>
-void expect_missing(const char* reason, Action action) {
-    const std::string expected = std::string("The order machine can't decide this yet: ") + reason;
-    try {
-        action();
-    } catch (const std::runtime_error& error) {
-        check(reason, expected, error.what());
-        check("failure code", true,
-              classify_run_failure(error).code == RunFailureCode::setting_unsupported);
-        return;
-    }
-    check(reason, expected, "no error");
-}
-
 void margin_fill(const ChartBar& day) {
     Strategy s(555, 50);
     s.begin(true);
@@ -382,7 +368,7 @@ void margin_fill(const ChartBar& day) {
     s.link.end();
     check("one margin call", 1u, s.closed_trade_count());
     if (s.closed_trade_count() == 1)
-        check("one piece still settles the call", 100, s.closed_trade(0).exit_price);
+        check("the call settles at the low", 100, s.closed_trade(0).exit_price);
 }
 
 void separate_open(ChartBar day) {
@@ -467,11 +453,11 @@ void straddling_open() {
     check("later chart bar owns the sale", 1, trade.exit_bar_index);
 }
 
-void unsupported() {
+void margin_inside_bar() {
     ChartBar margin{106, 108, 100, 105, 172'800'000, 1, 1};
     margin_fill(margin);
     margin.pieces = {{106, 108, 100, 104}, {104, 107, 103, 105}};
-    expect_missing("bar magnifier: margin call inside the bar", [&] { margin_fill(margin); });
+    margin_fill(margin);
 }
 } // namespace
 
@@ -493,6 +479,6 @@ int main() {
     separate_open(day);
     separate_close(day);
     straddling_open();
-    unsupported();
+    margin_inside_bar();
     return failures ? 1 : 0;
 }

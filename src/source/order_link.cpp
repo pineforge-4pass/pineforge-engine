@@ -304,7 +304,6 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
             finish_children();
     }
     if (fill.refused) return;
-    if (fill.margin && bar.piece_count > 1) missing("bar magnifier: margin call inside the bar");
     if (!child || held.size() < 2) return book_fill(fill);
 
     auto left = fill.steps;
