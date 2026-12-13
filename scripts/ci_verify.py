@@ -2000,7 +2000,7 @@ def validate_ctest_shard_union(
             counted += 1
         reported = stage_tables[id(summary)]
         required = every | shared
-        selected_build = (profile == 'sanitizers' and count > 1) or profile == 'live-sanitizers'
+        selected_build = (profile == 'sanitizers' and count > 1) or profile in LIVE_ONLY_PROFILES
         if selected_build:
             required |= {'ctest-build-list', 'ctest-build-inventory', 'ctest-build-mapping',
                          'ctest-build-list-after', 'ctest-build-inventory-after',
@@ -2181,7 +2181,7 @@ class VerifyConfig:
     @cached_property
     def selected_build(self) -> bool:
         """Configure and build must agree on whether we pass a target list."""
-        return (self.profile.name == 'live-sanitizers'
+        return (self.profile.name in LIVE_ONLY_PROFILES
                 or self.narrowed
                 or (self.profile.name == 'sanitizers'
                     and self.ctest_shard is not None
@@ -3839,12 +3839,11 @@ class Driver:
         test_dir = self.cfg.build_dir
         if self.cfg.profile.name in LIVE_ONLY_PROFILES:
             test_dir /= 'runner'
+            if self.live_test_inventory(test_dir) is None:
+                return self.finish('failed', 1)
         shard_discovery = None
         build_inventory = None
         if self.cfg.selected_build:
-            if (self.cfg.profile.name == 'live-sanitizers'
-                    and self.live_test_inventory(test_dir) is None):
-                return self.finish('failed', 1)
             before = self.invoke('ctest-build-list',
                                  ['ctest', '--test-dir', str(test_dir), '-N'], stream_output=False)
             try:
@@ -3955,9 +3954,6 @@ class Driver:
         apple_asan = (self.cfg.profile.sanitizers and sys.platform == 'darwin'
                       and not cxx_name.startswith('g++'))
         ctest_jobs = 1 if apple_asan else self.cfg.jobs
-        if self.cfg.profile.name in LIVE_ONLY_PROFILES and not self.cfg.selected_build:
-            if self.live_test_inventory(test_dir) is None:
-                return self.finish('failed', 1)
         if build_inventory is not None:
             after = self.invoke(
                 'ctest-build-list-after', ['ctest', '--test-dir', str(test_dir), '-N'],
