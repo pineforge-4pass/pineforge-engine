@@ -343,10 +343,10 @@
     },
     "test_intraday_cap_auto_close": {
       "baseAssertions": 168,
-      "reason": "a close co-queued with a reversal counts once, so the broker records three fills, not four; the twin pins the count the engine makes at the call, and the base's count had no TradingView reading",
+      "reason": "a close co-queued with a reversal counts once, so the broker records three fills, not four; the twin pins the count the engine makes at the call, and the base's count had no TradingView reading; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_intraday_cap_auto_close_l4a.cpp",
-      "twinAssertionSha256": "1b856614831db2cb12e74505662da431ddb06d8a5a428455d94633d0e1785066",
-      "twinAssertions": 177
+      "twinAssertionSha256": "8ae7cdcee063d35b0587da2ae096991b12a12cfd1873fad7c7d9a544eec0d0fe",
+      "twinAssertions": 185
     },
     "test_live_order_derived": {
       "baseAssertions": 125,
