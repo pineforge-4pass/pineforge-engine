@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: Apache-2.0
+// Recorded money programs start at a closing calculation and end at an open.
+#include "order_link_replay.hpp"
+
+#include <array>
+#include <optional>
+
+namespace {
+using namespace order_link_replay;
+namespace machine = pineforge::order_machine;
+
+const Table tables[] = {
+#include "order_link_margin.inc"
+};
+
+constexpr int closes = 10;
+constexpr std::array<int, 8> equity_bars{0, 1, 2, 3, 4, 5, 6, 9};
+
+struct Holding {
+    std::string id;
+    machine::Steps steps;
+    double price;
+};
+
+struct MoneyProgram : Program {
+    Words seen;
+    std::vector<Holding> held;
+    double last_open = 0;
+
+    void account(const std::string& text) {
+        std::map<std::string, std::string> settings;
+        for (const auto& item : split(text, ';')) {
+            const auto parts = split(item, '=');
+            if (parts.size() != 2 || parts[1].empty() ||
+                !settings.emplace(parts[0], parts[1]).second)
+                invalid("one value per account field", item);
+        }
+        const auto get = [&](const std::string& key) -> const std::string& {
+            const auto found = settings.find(key);
+            if (found == settings.end()) invalid("account field " + key, text);
+            return found->second;
+        };
+        config.initial_capital = signed_number(get("capital"));
+        config.margin_long = 100 * number<double>(get("long"));
+        config.margin_short = 100 * number<double>(get("short"));
+        config.slippage = number<int>(get("slippage"));
+        quantity_step = number<double>(get("step"));
+        price_tick = number<double>(get("tick"));
+        point_value = number<double>(get("point"));
+        if (!quantity_step || !price_tick || !point_value)
+            invalid("positive step, tick and point", text);
+        const auto fee = words(get("fee"));
+        if (fee.size() != 2) invalid("commission kind and amount", get("fee"));
+        using pineforge::CommissionType;
+        CommissionType type;
+        if (fee[0] == "percent") type = CommissionType::PERCENT;
+        else if (fee[0] == "unit") type = CommissionType::CASH_PER_CONTRACT;
+        else if (fee[0] == "order") type = CommissionType::CASH_PER_ORDER;
+        else throw NotPlayed("unknown commission kind: " + fee[0]);
+        config.commission_type = static_cast<int>(type);
+        config.commission_value = number<double>(fee[1]);
+        if (settings.size() != 8) invalid("eight account fields", text);
+    }
+
+    void before(const std::string& ids, const std::string& lots) {
+        if (ids != "-") {
+            for (const auto& id : split(ids, ',')) {
+                if (id.empty()) invalid("earlier id", ids);
+                seen.push_back(host_id(lot_id(id)));
+            }
+        }
+        if (lots == "-") return;
+        for (const auto& lot : split(lots, ',')) {
+            const auto pair = split(lot, ':');
+            if (pair.size() != 2 || pair[0].empty()) invalid("id:signed units@tick", lot);
+            const auto trade = split(pair[1], '@');
+            if (trade.size() != 2 || trade[0].find_first_of("+-") != 0)
+                invalid("signed units@tick", lot);
+            const double units = signed_number(trade[0]);
+            if (!pineforge::order_action::on_quantity_grid(units, quantity_step))
+                invalid("nonzero holding on the quantity step", lot);
+            const auto steps = std::llround(units / quantity_step);
+            if (!held.empty() && (steps > 0) != (held.front().steps > 0))
+                invalid("holdings on one side", lots);
+            const auto id = host_id(lot_id(pair[0]));
+            if (std::find(seen.begin(), seen.end(), id) == seen.end()) seen.push_back(id);
+            held.push_back({id, steps, number<double>(trade[1]) * price_tick});
+        }
+    }
+
+    void calls(const std::string& text) {
+        script.resize(closes + 1); // the last open can fill a close_all
+        if (text == "-") return;
+        Reader reader{};
+        const auto prices = [&](Call& call, const std::string& spec) {
+            for (const auto& leg : split(spec, '+')) {
+                const auto kind = leg.substr(0, 3);
+                if (kind != "lim" && kind != "stp") throw NotPlayed("unknown price leg: " + leg);
+                auto& price = kind == "lim" ? call.limit : call.stop;
+                if (!std::isnan(price)) invalid("one price per leg", spec);
+                price = number<double>(leg.substr(3)) * price_tick;
+            }
+        };
+        int previous = -1;
+        for (const auto& list : split(text, '|')) {
+            std::istringstream input(list);
+            std::string token;
+            if (!(input >> token)) invalid("bar.calculation", list);
+            const auto time = split(token, '.');
+            if (time.size() != 2) invalid("bar.calculation", token);
+            const int bar = number<int>(time[0]);
+            if (time[1] != "1" || bar <= previous || bar >= closes)
+                throw NotPlayed("expected one closing calculation in bar order, got " + token);
+            previous = bar;
+            while (input >> token) {
+                const auto at = token.find('=');
+                const bool named = at != std::string::npos;
+                if (at == 0 || (!named && token != "cancel_all" && token.find("cancel:") != 0 &&
+                                token.find("cancel_close:") != 0))
+                    invalid("name=call or cancellation", token);
+                script[bar].push_back(reader.parse(named ? token.substr(at + 1) : token,
+                                                    named ? token.substr(0, at) : "-", prices));
+            }
+        }
+        last_line = reader.last_line;
+        name_closes("-");
+    }
+
+    // The link chooses the nearer extreme using the chart quotes, but
+    // trades on ticks. The first-extreme column already includes the
+    // raw chart's decision. If the printed ticks give the opposite path,
+    // move only within their rounding cells, keeping all four ticks.
+    void first_extreme(Bar& b, char first) const {
+        const bool low = first == 'L' || first == 'l';
+        const auto low_first = [&] { return b.open - b.low <= b.high - b.open; };
+        if (low_first() == low || b.high == b.low) return;
+        // Even if the close pins one extreme, three shifts must be
+        // enough to reverse a one-tick difference in the two distances.
+        const double shift = (low ? -0.4 : 0.4) * price_tick;
+        const auto original = b;
+        b.open += shift;
+        b.high = std::max({b.high - shift, b.open, b.close});
+        b.low = std::min({b.low - shift, b.open, b.close});
+        const auto tick_at = [&](double q) { return std::floor(q / price_tick + 0.5); };
+        if (low_first() != low || tick_at(b.open) != tick_at(original.open) ||
+            tick_at(b.high) != tick_at(original.high) || tick_at(b.low) != tick_at(original.low))
+            throw NotPlayed("expected first extreme " + std::string(1, first) +
+                            " on the recorded ticks, got " + (low_first() ? "L" : "H"));
+    }
+
+    explicit MoneyProgram(const Words& row) {
+        account(row[3]);
+        config.pyramiding = number<int>(row[4]);
+        if (row[5] != "yes" && row[5] != "no") invalid("yes or no", row[5]);
+        config.process_orders_on_close = row[5] == "yes";
+        before(row[6], row[7]);
+        calls(row[9]);
+        const auto chart = words(row[8]);
+        if (chart.size() != closes + 1) invalid("ten bars and the next open", row[8]);
+        if (row[15].size() != closes - 1 || row[15].find_first_not_of("LlHh") != std::string::npos)
+            invalid("first extreme for each bar after the first", row[15]);
+        for (int i = 0; i < closes; ++i) {
+            const auto fields = split(chart[i], ',');
+            if (fields.size() != 4) invalid("open,high,low,close", chart[i]);
+            const auto quote = [&](int j) { return number<std::int64_t>(fields[j]) * price_tick; };
+            bars.push_back({quote(0), quote(1), quote(2), quote(3), 1,
+                            1'735'689'600'000LL + i * interval});
+            if (i) first_extreme(bars.back(), row[15][i - 1]);
+        }
+        last_open = number<std::int64_t>(chart.back()) * price_tick;
+    }
+};
+
+class MoneyPlayer final : public FillPlayer {
+    const MoneyProgram& p_;
+
+    // At the first calculation the close is already the current price.
+    // Restore prior ids without trades, and carry the lots into all three
+    // books at their booked prices. No new order, admission or entry fee.
+    void restore_holdings(const Bar& bar) {
+        auto& active = source::OrderLinkTest::active(link_);
+        auto orders = active.machine.state();
+        auto money = active.account.state();
+        orders.seen = p_.seen;
+        for (const auto& lot : p_.held) {
+            const auto ticket = ++orders.tail;
+            const auto opening = ++active.last_opening;
+            const auto size = std::abs(lot.steps);
+            const double units = lot.steps * p_.quantity_step;
+            const pineforge::execution::Fill fill{lot.price, lot.id, {}, opening, 0.0};
+            const auto result = settle_native_execution_at(
+                pineforge::order_action::Transact{units}, fill,
+                {bar.timestamp, 0, std::nullopt, active.rate});
+            if (result.status != pineforge::execution::Status::Applied ||
+                result.opened_lot_incarnation != opening || result.closed_units != 0)
+                throw NotPlayed("expected carried lot " + lot.id + " " + value(units) +
+                                ", got " + value(result.opened_units) + " opened");
+            orders.lots.push_back({ticket, lot.id, 0, lot.steps, size, lot.price, {}, {}});
+            money.lots.push_back({ticket, lot.steps, lot.price, 0});
+            active.held[ticket] = {opening, size};
+            active.openings[ticket] = opening;
+        }
+        active.machine.restore(std::move(orders));
+        active.account.restore(std::move(money));
+        active.machine.start();
+        const auto actual = native_open_lots(bar.close);
+        if (actual.size() != p_.held.size())
+            throw NotPlayed("expected " + std::to_string(p_.held.size()) + " carried lots, got " +
+                            std::to_string(actual.size()));
+        for (std::size_t i = 0; i < actual.size(); ++i) {
+            const auto& a = actual[i];
+            const auto& lot = p_.held[i];
+            const auto units = lot.steps * p_.quantity_step;
+            if (a.entry_label != lot.id || a.entry_price != lot.price ||
+                a.signed_units != units || a.entry_commission != 0)
+                throw NotPlayed("expected " + lot.id + ":" + value(units) + "@" +
+                                value(lot.price) + " fee 0, got " + a.entry_label + ":" +
+                                value(a.signed_units) + "@" + value(a.entry_price) +
+                                " fee " + value(a.entry_commission));
+        }
+    }
+
+    void calculation(std::size_t index, const Bar& bar) override {
+        if (!index) restore_holdings(bar);
+        FillPlayer::calculation(index, bar);
+        position.at(index) = signed_position_size();
+        equity.at(index) = current_equity() + open_profit(bar.close);
+    }
+
+public:
+    explicit MoneyPlayer(const MoneyProgram& p) : FillPlayer(p), p_(p) {}
+    std::array<double, closes> position{}, equity{};
+
+    void play() {
+        Player::play();
+        // Only the next open was recorded. Even a flat extra bar would
+        // deliver more looks and could trade a second margin call.
+        auto& active = source::OrderLinkTest::active(link_);
+        active.bar.index = closes;
+        active.bar.time_ms = p_.bars.back().timestamp + interval;
+        active.at_point = true;
+        active.walk.open(p_.last_open);
+        link_.end();
+    }
+};
+
+template<std::size_t N>
+std::array<double, N> readings(const std::string& text, const std::string& field) {
+    const auto cells = split(text, ',');
+    if (cells.size() != N) invalid(std::to_string(N) + " " + field + " readings", text);
+    std::array<double, N> result{};
+    std::transform(cells.begin(), cells.end(), result.begin(), signed_number);
+    return result;
+}
+
+struct Recording {
+    std::vector<Fill> fills;
+    std::array<double, closes> position;
+    std::array<double, equity_bars.size()> equity;
+};
+
+Difference compare(const MoneyProgram&, MoneyPlayer& host, const Recording& expected) {
+    auto diff = first_fill(expected.fills, host.fills());
+    if (!diff.column.empty()) return diff;
+    for (int bar = 0; bar < closes; ++bar) {
+        const auto want = expected.position[bar], got = host.position[bar];
+        if (!(std::abs(want - got) < 1e-9))
+            return {"position at close[" + std::to_string(bar) + "]", value(want), value(got)};
+    }
+    for (std::size_t i = 0; i < equity_bars.size(); ++i) {
+        const auto bar = equity_bars[i];
+        const auto want = expected.equity[i], got = host.equity[bar];
+        // The recording prints ten decimal places. Allow for the last
+        // bits of summing the lots and their charges in account currency.
+        if (!(std::abs(want - got) < 1e-7)) {
+            std::ostringstream recorded, played;
+            recorded << std::setprecision(17) << want;
+            played << std::setprecision(17) << got;
+            return {"equity at close[" + std::to_string(bar) + "]", recorded.str(), played.str()};
+        }
+    }
+    return {};
+}
+
+struct Money {
+    using Host = MoneyPlayer;
+    static constexpr bool has_close_rule = false;
+    static constexpr const char* header =
+        "set\ttest\tn\taccount\tcap\torders on close\tids before\tlots before\tbars\tcalls\t"
+        "fills\tposition at each close\tmargin calls\ttouches\tdecides\tfirst extreme\traw bars\t"
+        "equity at each close";
+
+    static unsigned columns(const std::string& line) { return line == header ? 18 : 0; }
+    static MoneyProgram program(const Words& row) { return MoneyProgram(row); }
+    static Recording recording(const MoneyProgram&, const Words& row) {
+        auto fills = read_fills(row[10], closes + 1);
+        const auto calls = std::count_if(fills.begin(), fills.end(),
+                                         [](const Fill& f) { return f.name == "Margin"; });
+        if (calls != number<int>(row[12]))
+            invalid(std::to_string(calls) + " margin calls from the fills", row[12]);
+        return {std::move(fills), readings<closes>(row[11], "position"),
+                readings<equity_bars.size()>(row[17], "equity")};
+    }
+};
+} // namespace
+
+int main() {
+    return order_link_replay::replay<Money>(tables, "PINEFORGE_ORDER_PROGRAMS_MARGIN");
+}
