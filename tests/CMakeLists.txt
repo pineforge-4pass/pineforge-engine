@@ -2800,6 +2800,14 @@ add_test(
 )
 set_tests_properties(test_run_strategy_mincontract PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 
+# The --fingerprint-json record carries the settings of the strategy that ran
+# (the library's settings receipt), not built-in defaults; public, no fixture.
+add_test(
+    NAME test_run_strategy_settings_source
+    COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/scripts/test_run_strategy_settings_source.py
+)
+
 # Lane XAU-CAL: TradingView's symbol calendar as a run input (the tape
 # converter, the loader and the harness's syminfo-metadata transport).
 add_test(

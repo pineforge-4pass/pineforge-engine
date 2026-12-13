@@ -206,8 +206,8 @@ def corpus_input_values(params, *, declared_input_names=None) -> dict[str, str]:
     }
 
 
-def declared_pine_input_names(lib, state) -> frozenset[str]:
-    """Read the existing v1 settings receipt; a missing binding is never empty."""
+def _settings_receipt(lib, state) -> dict:
+    """Read the v1 settings receipt from this strategy handle."""
     version = getattr(lib, "strategy_settings_api_version", None)
     getter = getattr(lib, "strategy_get_effective_settings", None)
     if version is None or getter is None:
@@ -239,8 +239,13 @@ def declared_pine_input_names(lib, state) -> frozenset[str]:
         raise RuntimeError(
             f"NEEDS declared Pine input receipt: read returned {status}: "
             + error.value.decode("utf-8", "replace"))
+    return json.loads(receipt.value.decode("utf-8"))
+
+
+def declared_pine_input_names(lib, state) -> frozenset[str]:
+    """Read the existing v1 settings receipt; a missing binding is never empty."""
     try:
-        rows = json.loads(receipt.value.decode("utf-8"))["inputs"]
+        rows = _settings_receipt(lib, state)["inputs"]
         if (not isinstance(rows, list)
                 or any(not isinstance(row, dict)
                        or not isinstance(row.get("name"), str) for row in rows)):
@@ -739,6 +744,39 @@ def build_fingerprint(provenance: dict) -> dict:
         "provenance": provenance,
     }
 # <<< fingerprint helpers
+
+
+def _fingerprint_strategy(cpp_path: Path, settings: dict, overrides: dict) -> dict:
+    """Use the run's settings, falling back only to explicit constructor writes."""
+    strategy = {}
+    for row in settings.get("overrides") or ():
+        name = row.get("name")
+        text = row.get("effective_value")
+        if name not in STRATEGY_SEED or not isinstance(text, str) or not text:
+            continue
+        # The receipt spells even whole-valued doubles as strings.
+        value = float(text) if row.get("type") == "float" else _coerce_scalar(text)
+        # Keep the old setter spelling only when it denotes the effective
+        # value. Enum setters accept a qualified word or its option index.
+        wire = overrides.get(name)
+        options = row.get("options", ())
+        if wire is not None and (
+                _coerce_scalar(wire) == value
+                or (text in options and (wire.rsplit(".", 1)[-1].upper() == text.upper()
+                                         or wire == str(options.index(text))))):
+            value = wire
+        strategy[name] = value
+    if STRATEGY_SEED.keys() - strategy.keys():
+        with suppress(OSError):
+            declared = parse_strategy_params(
+                cpp_path.read_text(encoding="utf-8", errors="replace"))
+            for name, value in declared.items():
+                strategy.setdefault(name, overrides.get(name, value))
+    missing = STRATEGY_SEED.keys() - strategy.keys()
+    if missing:
+        raise ValueError("missing strategy settings in strategy_get_effective_settings "
+                         "and generated.cpp: " + ", ".join(sorted(missing)))
+    return {**overrides, **strategy}
 
 
 # Timestamped quote->account FX is fingerprinted from the exact values passed
@@ -3031,7 +3069,8 @@ class Strategy:
             probe_requests: dict | None = None,
             ohlcv_tail_bar: "tuple | None" = None,
             on_report=None,
-            loop_timing: dict | None = None) -> dict:
+            loop_timing: dict | None = None,
+            fingerprint_settings: dict | None = None) -> dict:
         """Read OHLCV from CSV, drive the engine, return a report dict.
 
         ``preloaded_bars`` (a ``(BarC[], n)`` tuple, already trimmed) lets a
@@ -3079,6 +3118,9 @@ class Strategy:
 
         ``loop_timing`` (when given) receives ``engine_loop_seconds`` for
         the native call, outside the returned report dict.
+
+        ``fingerprint_settings`` receives this run's settings receipt when
+        available, before the strategy handle is freed.
 
         ``dump_book`` adds ``pending_orders`` -- the post-run resting-order
         book as a list of dicts (read_pending_orders, ABI v4 task 7), each
@@ -3512,6 +3554,10 @@ class Strategy:
             # Preserve the exact values sent on this live handle for provenance.
             # Fingerprinting must not reclassify on a fresh strategy instance.
             result["applied_inputs"] = dict(inputs)
+            if fingerprint_settings is not None:
+                fingerprint_settings.clear()
+                with suppress(RuntimeError, ValueError, TypeError):
+                    fingerprint_settings.update(_settings_receipt(self.lib, state))
             result_ready = True
             return result
         finally:
@@ -5833,6 +5879,9 @@ def _main_run(args, resources) -> int:
             run_ohlcv, run_kwargs = plan.ohlcv_path, plan.run_kwargs
             print(f"  magnifier: {plan.status}: {plan.detail}")
 
+        if args.fingerprint_json is not None:
+            run_kwargs["fingerprint_settings"] = {}
+
         def run_engine(start_ms):
             loop_timing.clear()
             result = strat.run(run_ohlcv, params=params,
@@ -6089,7 +6138,7 @@ def _main_run(args, resources) -> int:
                 runtime_kwargs, trade_start_ms)
             if report.get("probe_requests"):
                 runtime["requests"] = report["probe_requests"]
-            fp = build_fingerprint(build_provenance(
+            provenance = build_provenance(
                 engine_version(strat.lib),
                 cpp_path if cpp_path.exists() else None,
                 False,  # run_strategy.py drives a prebuilt .so; no transpile this run
@@ -6097,7 +6146,10 @@ def _main_run(args, resources) -> int:
                 overrides_applied,
                 runtime,
                 source_feed_sha256=report.get("source_feed_sha256"),
-            ))
+            )
+            provenance["strategy"] = _fingerprint_strategy(
+                cpp_path, run_kwargs["fingerprint_settings"], overrides_applied)
+            fp = build_fingerprint(provenance)
             args.fingerprint_json.parent.mkdir(parents=True, exist_ok=True)
             with args.fingerprint_json.open("w", encoding="utf-8") as f:
                 json.dump(fp, f, indent=2)
