@@ -7,6 +7,7 @@
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <cstdio>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -85,10 +86,115 @@ void test_session_boundary_uses_exchange_clock_and_dst() {
         }
     }
 }
+
+Bar bar_at(int64_t time) {
+    return {100, 100, 100, 100, 1, time};
+}
+
+class LegacyClock : public pineforge::source::PineStrategyHost {
+public:
+    LegacyClock() {
+        source::PineStrategyConfig config;
+        config.process_orders_on_close = true;
+        configure_pine_strategy(config);
+        set_syminfo_string("tickerid", "paper:spindle");
+        set_pine_risk_max_intraday_filled_orders(limit);
+    }
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) {
+            // Three buys and three sells spend six fills and leave no position.
+            for (int i = 0; i < limit; ++i)
+                strategy_order("fill" + std::to_string(i), i < limit / 2, 1);
+        } else {
+            strategy_order("reopen", true, 1);
+        }
+    }
+    void exhaust_at(int64_t time) {
+        first_ = bar_at(time);
+    }
+    bool latched_at(int64_t time) {
+        // Replay the same six fills so asking once cannot spend another slot.
+        const Bar bars[] = {first_, bar_at(time)};
+        run(bars, 2, "1", "1");
+        if (!last_error().empty() || script_bars_processed() != 2 || trade_count() != limit / 2)
+            throw std::runtime_error("NOT COMPARED: expected 2 bars and 3 round trips, got "
+                + std::to_string(script_bars_processed()) + " bars and "
+                + std::to_string(trade_count()) + " round trips; " + last_error());
+        return live_position_size() == 0;
+    }
+private:
+    static constexpr int limit = 6;
+    Bar first_{};
+};
+
+// The daily indicator keeps Sunday's stamp on Monday. The broker gives
+// the strategy a fresh fill budget at each session open.
+void test_native_holiday_merge_does_not_hold_broker_limit() {
+    constexpr int64_t sunday_open = 1748210400000LL;
+    constexpr int64_t monday_open = sunday_open + 24*hour;
+    constexpr int64_t tuesday_open = sunday_open + 48*hour;
+    constexpr int64_t wednesday_open = sunday_open + 72*hour;
+    NativeDayPartition partition;
+    partition.tz = "America/Chicago";
+    partition.session = "1700-1600";
+    partition.stamps = {sunday_open, tuesday_open};
+    partition.trade_day = {
+        session_day_index(tuesday_open-hour, partition.tz, partition.session),
+        session_day_index(wednesday_open-hour, partition.tz, partition.session),
+    };
+    partition.last_bound = wednesday_open-hour;
+    NativeDayPartitionScope scope(&partition);
+    const auto indicator_day = session_day_index(sunday_open, partition.tz, partition.session);
+    CHECK(session_day_index(monday_open, partition.tz, partition.session) == indicator_day);
+    const Bar daily[] = {bar_at(sunday_open), bar_at(tuesday_open)};
+    for (const char* display_zone : {"UTC", "Asia/Taipei"}) {
+        LegacyClock engine;
+        engine.set_syminfo_timezone(partition.tz);
+        engine.set_syminfo_session(partition.session);
+        engine.set_chart_timezone(display_zone);
+        if (!engine.set_native_security_feed("D", daily, 2))
+            throw std::runtime_error("NOT COMPARED: expected two daily stamps, feed refused: "
+                                     + engine.last_error());
+        engine.exhaust_at(sunday_open+hour);
+        CHECK(engine.latched_at(monday_open-minute));
+        CHECK(!engine.latched_at(monday_open));
+        engine.exhaust_at(monday_open+hour);
+        CHECK(engine.latched_at(tuesday_open-minute));
+        CHECK(!engine.latched_at(tuesday_open));
+    }
+    CHECK(active_native_day_partition() == &partition);
+    CHECK(session_day_index(monday_open, partition.tz, partition.session) == indicator_day);
+}
+
+void test_other_timed_sessions_resume_on_the_next_open() {
+    struct Market {
+        const char* timezone;
+        const char* session;
+        int64_t open;
+        int64_t before_reopen;
+    };
+    constexpr int64_t day = 1748304000000LL;
+    for (const Market market : {
+            Market{"America/New_York", "0930-1600", day+13*hour+30*minute, minute},
+            Market{"America/Chicago", "1700-1600", day+22*hour, minute},
+            // The daily stamp falls in the closed hour. Check the last
+            // trading hour and the actual reopen.
+            Market{"America/New_York", "1800-1700", day+22*hour, 2*hour}}) {
+        LegacyClock engine;
+        engine.set_syminfo_timezone(market.timezone);
+        engine.set_syminfo_session(market.session);
+        engine.set_chart_timezone("Asia/Taipei");
+        engine.exhaust_at(market.open+hour);
+        CHECK(engine.latched_at(market.open+24*hour-market.before_reopen));
+        CHECK(!engine.latched_at(market.open+24*hour));
+    }
+}
 }
 
 int main() {
     test_session_boundary_uses_exchange_clock_and_dst();
+    test_native_holiday_merge_does_not_hold_broker_limit();
+    test_other_timed_sessions_resume_on_the_next_open();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
