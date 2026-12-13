@@ -93,6 +93,7 @@ private:
 
 struct History {
     orders::RequestHandle first{};
+    orders::RequestHandle successor{};
     int accepts = 0;
     int ends_of_first = 0;
     int late_submissions = 0;
@@ -107,11 +108,13 @@ struct History {
             else ++late_submissions;
         }
         if (const auto* replace = std::get_if<orders::ReplacedEvent>(&event);
-            replace && replace->successor_request().label == id && ends_of_first != 0) {
-            ++late_submissions;
+            replace && replace->successor_request().label == id) {
+            if (ends_of_first != 0) ++late_submissions;
+            else if (replace->predecessor() == first) successor = replace->successor();
         }
         if (const auto* end = std::get_if<orders::CancelledEvent>(&event);
-            end && first.incarnation != 0 && end->handle() == first) {
+            end && first.incarnation != 0
+            && end->handle() == (successor.incarnation ? successor : first)) {
             ++ends_of_first;
         }
         if (const auto* fill = std::get_if<orders::ExecutionAppliedEvent>(&event);
@@ -149,20 +152,18 @@ bool exercise(const Input& input, Cancel cancel) {
         target.read(*row.command, input.target);
         survivor.read(*row.command, control);
     }
-    // The entry fill lets both waiting stops work. Just before the cancel,
-    // the full position and both original requests must be there.
-    // Derived, not measured: the fill activates each stop without
-    // withdrawing it, so one stop per id works here.
     const auto& at_cancel = host.book[entry_bar];
-    const bool original_target = at_cancel.target_handle == target.first;
+    const bool rearmed_target = at_cancel.target_handle == target.successor
+        && at_cancel.target_handle != target.first;
     const bool original_control = at_cancel.control_handle == survivor.first;
+    // Derived, not measured: entry reissues only the first resting bracket, giving the target a new handle.
     if (host.position_at_cancel != input.parent_qty || at_cancel.target != 1
-        || at_cancel.control != 1 || !original_target || !original_control) {
+        || at_cancel.control != 1 || !rearmed_target || !original_control) {
         std::fprintf(stderr,
                      "FAIL setup %s %s: parent=%.17g (expected %.17g), "
-                     "working at cancellation=%d/%d, original handles=%d/%d (expected 1/1 each)\n",
+                     "working at cancellation=%d/%d, target successor/original control=%d/%d (expected 1/1 each)\n",
                      mode, input.target.c_str(), host.position_at_cancel, input.parent_qty,
-                     at_cancel.target, at_cancel.control, original_target, original_control);
+                     at_cancel.target, at_cancel.control, rearmed_target, original_control);
         return false;
     }
     const bool cancelled = cancel != Cancel::None;
@@ -175,13 +176,12 @@ bool exercise(const Input& input, Cancel cancel) {
     };
     // Derived, not measured: the entry fill cancels neither stop, so only
     // the script's own cancel ends the target.
-    equal("original target cancellations", target.ends_of_first, cancelled ? 1 : 0);
+    equal("rearmed target cancellations", target.ends_of_first, cancelled ? 1 : 0);
     equal("original control cancellations", survivor.ends_of_first, 0);
-    // Derived, not measured: the entry fill activates the original stop, so
-    // it is accepted once and never sent again.
+    // A replacement is not a second acceptance.
     const auto& next = host.book[next_bar];
     equal("target working on next bar", next.target, cancelled ? 0 : 1);
-    equal("original target on next bar", next.target_handle == target.first, !cancelled);
+    equal("rearmed target on next bar", next.target_handle == target.successor, !cancelled);
     equal("target acceptances", target.accepts, 1);
     equal("target resubmissions", target.late_submissions, 0);
     equal("target fills after cancellation point", target.fills, cancelled ? 0 : 1);
