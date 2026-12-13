@@ -7,8 +7,11 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace order_words {
@@ -18,6 +21,48 @@ using pineforge::order_machine::Price;
 using pineforge::order_machine::Side;
 using pineforge::order_machine::Steps;
 using Words = std::vector<std::string>;
+
+// The first program starts at a numbered close, buys at the next open
+// and closes immediately on the second calculation. The second program
+// touches a limit without going far enough through it.
+inline constexpr char money_example[] =
+    "set\ttest\tn\taccount\tcap\torders on close\tids before\tlots before\tbars\tcalls\t"
+    "fills\tposition at each close\tmargin calls\ttouches\tdecides\tfirst extreme\traw bars\t"
+    "equity at each close\tclose rule\tcalc after fills\tfill limits beyond\tcalculations\n"
+    "walk\trecorded\t701\tcapital=8500;long=1;short=1;slippage=0;fee=unit 0;step=1;tick=1;point=1"
+    "\t5\tno\t-\t-\t43,43,43,43 43,49,41,47 47,47,47,47 47,47,47,47 47,47,47,47 "
+    "47,47,47,47 47,47,47,47 47,47,47,47 47,47,47,47 47,47,47,47 ?"
+    "\t0.2 buy=entry:lot:buy:7:mkt | 1.2 sell=close:lot:all:line1!"
+    "\t1:buy:+7@43:mkt 1:sell:-7@47:mkt\t0,7,0,0,0,0,0,0,0,0\t0\t-\t-\tLLLLLLLLL\t-"
+    "\t8500,8528,8528,8528,8528,8528,8528,8528,8528,8528\tANY\tyes\t0"
+    "\t0.2:0:8500.00 1.1:7:8500.00 1.2:7:8528.00 2.1:0:8528.00 3.1:0:8528.00 "
+    "4.1:0:8528.00 5.1:0:8528.00 6.1:0:8528.00 7.1:0:8528.00 8.1:0:8528.00 9.1:0:8528.00\n"
+    "walk\trecorded\t703\tcapital=7450;long=1;short=1;slippage=0;fee=unit 0;step=1;tick=1;point=1"
+    "\t5\tyes\t-\t-\t43,43,43,43 43,51,37,43 43,43,43,43 43,43,43,43 43,43,43,43 "
+    "43,43,43,43 43,43,43,43 43,43,43,43 43,43,43,43 43,43,43,43 43"
+    "\t0.1 bid=order:bid:buy:7:lim38:cancel=pair offer=entry:ask:sell:7:lim57:cancel=pair "
+    "guard=exit:guard:bid:all:sell:start57+start_ticks15+offset6:reduce=rest "
+    "target=exit:target:ask:all:buy:profit13+loss16 | 1.1 cancel_all"
+    "\t-\t0,0,0,0,0,0,0,0,0,0\t0\t-\t-\tLLLLLLLLL\t-"
+    "\t7450,7450,7450,7450,7450,7450,7450,7450,7450,7450\tFIFO\tno\t3"
+    "\t0.1:0:7450.00 1.1:0:7450.00 2.1:0:7450.00 3.1:0:7450.00 4.1:0:7450.00 "
+    "5.1:0:7450.00 6.1:0:7450.00 7.1:0:7450.00 8.1:0:7450.00 9.1:0:7450.00\n";
+
+// The last order closes the trade at the next open, after the recorded
+// fills. It also earns a calculation outside the recorded window.
+inline constexpr char money_trade_example[] =
+    "set\ttest\tn\taccount\tcap\torders on close\tids before\tlots before\tbars\tcalls\t"
+    "fills\tposition at each close\tmargin calls\ttouches\tdecides\tfirst extreme\traw bars\t"
+    "equity at each close\tclose rule\tcalc after fills\tfill limits beyond\tcalculations\ttrades\n"
+    "walk\trecorded\t709\tcapital=7377;long=1;short=1;slippage=0;fee=unit 0;step=1;tick=1;point=1"
+    "\t5\tno\t-\t-\t61,61,61,61 67,69,66,67 67,67,67,67 67,67,67,67 67,67,67,67 "
+    "67,67,67,67 67,67,67,67 67,67,67,67 67,67,67,67 67,67,67,67 73"
+    "\t0.1 buy=entry:lot:buy:5:lim68+stp63 | 9.1 settle=close_all"
+    "\t1:buy:+5@67:sl\t0,5,5,5,5,5,5,5,5,5\t0\t-\t-\tLLLLLLLLL\t-"
+    "\t7377,7377,7377,7377,7377,7377,7377,7377,7377,7377\tFIFO\tyes\t0"
+    "\t0.1:0:7377.00 1.1:5:7377.00 1.2:5:7377.00 2.1:5:7377.00 3.1:5:7377.00 "
+    "4.1:5:7377.00 5.1:5:7377.00 6.1:5:7377.00 7.1:5:7377.00 8.1:5:7377.00 9.1:5:7377.00"
+    "\t5@67>73:?/?\n";
 
 [[noreturn]] inline void invalid(const std::string& field, const std::string& value) {
     throw std::invalid_argument("expected " + field + ", got '" + value + "'");
@@ -33,6 +78,13 @@ inline Words split(const std::string& text, char delimiter) {
         begin = end + 1;
     }
 }
+
+inline constexpr char money_header[] =
+    "set\ttest\tn\taccount\tcap\torders on close\tids before\tlots before\tbars\tcalls\t"
+    "fills\tposition at each close\tmargin calls\ttouches\tdecides\tfirst extreme\traw bars\t"
+    "equity at each close";
+inline constexpr char money_columns[] =
+    "\tclose rule\tcalc after fills\tfill limits beyond\tcalculations";
 
 inline Words words(const std::string& text) {
     return text == "-" ? Words{} : split(text, ' ');
@@ -55,6 +107,173 @@ T number(const std::string& text) {
     return value;
 }
 
+inline double signed_value(const std::string& text) {
+    if (text.empty() || (text.front() != '+' && text.front() != '-')) return number<double>(text);
+    return (text.front() == '-' ? -1 : 1) * number<double>(text.substr(1));
+}
+
+using Moment = std::pair<std::size_t, std::size_t>;
+
+inline Moment moment(const std::string& text, std::size_t bars) {
+    const auto parts = split(text, '.');
+    if (parts.size() != 2) invalid("bar.calculation", text);
+    Moment at{number<std::size_t>(parts[0]), number<std::size_t>(parts[1])};
+    if (at.first >= bars || !at.second) invalid("bar.calculation", text);
+    return at;
+}
+
+inline std::string stamp(Moment at) {
+    return std::to_string(at.first) + "." + std::to_string(at.second);
+}
+
+template<class Send>
+void read_calls(const std::string& text, std::size_t bars, const Words& calculations, Send send) {
+    if (text == "-") return;
+    for (const auto& list : split(text, '|')) {
+        std::istringstream input(list);
+        std::string token;
+        if (!(input >> token)) invalid("bar.calculation", list);
+        const auto at = moment(token, bars);
+        const auto prefix = stamp(at) + ":";
+        if (!calculations.empty() &&
+            std::none_of(calculations.begin(), calculations.end(), [&](const std::string& reading) {
+                return reading.compare(0, prefix.size(), prefix) == 0;
+            }))
+            invalid("a recorded calculation for the calls", token);
+        if (!(input >> token)) invalid("calculation and calls", list);
+        do {
+            // A group adds a second '=' to a named call.
+            const auto end = token.find('=');
+            if (end == std::string::npos) {
+                if (token != "cancel_all" && token.find("cancel:") != 0 &&
+                    token.find("cancel_close:") != 0) invalid("name=call or cancellation", token);
+                send(at, "-", token);
+            } else {
+                if (!end || end + 1 == token.size()) invalid("name=call", token);
+                send(at, token.substr(0, end), token.substr(end + 1));
+            }
+        } while (input >> token);
+    }
+}
+
+inline bool take_immediate(std::string& word) {
+    if (word.empty() || word.back() != '!') return false;
+    word.pop_back();
+    if (word != "close_all" && word.find("close:") != 0) invalid("! only on a close", word);
+    return true;
+}
+
+template<class Call>
+void read_size(Call& call, const std::string& size) {
+    if (size == "half") call.percent = 50;
+    else if (size == "quarter") call.percent = 25;
+    else if (size != "all") call.qty = number<double>(size);
+}
+
+inline pineforge::order_machine::Group group_of(const std::string& word, bool exit) {
+    using pineforge::order_machine::Group;
+    const auto pair = split(word, '=');
+    if (pair.size() != 2 || pair[1].empty()) invalid("group", word);
+    if (pair[0] == "reduce") return {Group::Reduce, pair[1]};
+    if (!exit && pair[0] == "cancel") return {Group::Cancel, pair[1]};
+    invalid(exit ? "reduce group" : "cancel or reduce group", word);
+}
+
+// The strategy takes levels in price units and distances in ticks.
+// The machine takes both in price units. Keep the two starts separate
+// until the machine resolves them against the lot's opening price.
+struct Levels {
+    static constexpr double absent = std::numeric_limits<double>::quiet_NaN();
+    double limit = absent, stop = absent, trail_price = absent;
+    double profit = absent, loss = absent, trail_points = absent, offset = absent;
+
+    Levels(const std::string& spec, double tick, bool exit) {
+        for (const auto& term : split(spec, '+')) {
+            const auto end = term.find_first_of("0123456789");
+            const auto key = term.substr(0, end);
+            if (end == std::string::npos) invalid("price or distance", term);
+            const auto count = number<Steps>(term.substr(end));
+            const auto set = [&](double& field, double value) {
+                if (!std::isnan(field)) invalid("one value per price or distance", spec);
+                field = value;
+            };
+            if (key == "lim") set(limit, count * tick);
+            else if (key == "stp") set(stop, count * tick);
+            else if (exit && key == "start") set(trail_price, count * tick);
+            else if (exit && key == "start_ticks") set(trail_points, count);
+            else if (exit && key == "offset") set(offset, count);
+            else if (exit && key == "profit") set(profit, count);
+            else if (exit && key == "loss") set(loss, count);
+            else invalid("known price or distance", term);
+        }
+        if ((std::isfinite(trail_price) || std::isfinite(trail_points)) != std::isfinite(offset))
+            invalid("trail start and offset", spec);
+    }
+};
+
+// The extended table prints equity to cents. Compare the printed value
+// exactly, without a band around it.
+inline std::string decimal(double value, int places = -1) {
+    char digits[64];
+    const auto end = places < 0
+        ? std::to_chars(digits, digits + sizeof digits, value, std::chars_format::fixed)
+        : std::to_chars(digits, digits + sizeof digits, value, std::chars_format::fixed, places);
+    if (end.ec != std::errc{}) invalid("decimal", std::to_string(value));
+    std::string result(digits, end.ptr);
+    if (places > 0) {
+        while (result.back() == '0') result.pop_back();
+        if (result.back() == '.') result.pop_back();
+    }
+    return result == "-0" ? "0" : result;
+}
+
+struct MoneyReadings {
+    Words calculations, equity;
+
+    void record(Moment at, const std::string& position, double balance, bool closing) {
+        const auto money = decimal(balance, 2);
+        calculations.push_back(stamp(at) + ":" + position + ":" + money);
+        if (closing) equity.push_back(money);
+    }
+};
+
+struct MoneySettings {
+    bool any = false, after_fills = false;
+    int through = 0;
+    MoneyReadings expected;
+
+    // The window begins at a close. Earlier calculations of that first
+    // bar are outside it; every following bar starts at calculation one.
+    std::size_t first = 1;
+
+    bool has_readings() const { return !expected.calculations.empty(); }
+
+    void read(const Words& row, std::size_t bars) {
+        if (row[18] != "FIFO" && row[18] != "ANY") invalid("FIFO or ANY", row[18]);
+        if (row[19] != "yes" && row[19] != "no") invalid("calc after fills yes or no", row[19]);
+        any = row[18] == "ANY";
+        after_fills = row[19] == "yes";
+        through = number<int>(row[20]);
+        for (const auto& reading : words(row[21])) {
+            const auto parts = split(reading, ':');
+            if (parts.size() != 3) invalid("bar.calculation:position:equity", reading);
+            const auto at = moment(parts[0], bars);
+            if (!has_readings()) {
+                if (at.first != 0) invalid("first closing calculation", reading);
+                first = at.second;
+            }
+            expected.calculations.push_back(stamp(at) + ":" + decimal(signed_value(parts[1]))
+                                            + ":" + decimal(signed_value(parts[2])));
+        }
+        if (!has_readings()) invalid("calculation readings", row[21]);
+        if (row[17] != "-") {
+            const auto values = split(row[17], ',');
+            if (values.size() != bars) invalid("equity at each close", row[17]);
+            for (const auto& value : values) expected.equity.push_back(decimal(signed_value(value)));
+        }
+    }
+};
+
 inline Side side_of(const std::string& word) {
     if (word == "buy") return Side::Buy;
     if (word == "sell") return Side::Sell;
@@ -74,12 +293,16 @@ inline std::string close_key(std::size_t index) {
     return "Close entry(s) order strategy.close_" + std::to_string(index);
 }
 
-inline std::string close_key(const std::string& line) {
-    if (line == "all") return "Close position order";
+inline std::size_t close_index(const std::string& line) {
     if (line.compare(0, 4, "line") != 0) invalid("close line", line);
     const auto n = number<int>(line.substr(4));
     if (!n) invalid("line starting at one", line);
-    return close_key(n - 1);
+    return n - 1;
+}
+
+inline std::string close_key(const std::string& line) {
+    if (line == "all") return "Close position order";
+    return close_key(close_index(line));
 }
 
 inline std::string kind(Price::Kind price) {

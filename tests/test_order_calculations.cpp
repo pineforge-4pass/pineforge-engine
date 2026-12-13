@@ -1,5 +1,6 @@
 #include "order_words.hpp"
 
+#include <orders/exits.hpp>
 #include <pineforge/order_money.hpp>
 #include <pineforge/order_run.hpp>
 
@@ -12,6 +13,7 @@
 #include <iostream>
 #include <map>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,6 +26,7 @@ struct Program {
     std::string cap, on_close, before, bars, calls, fills, calculations, positions;
     std::string account, lots;
     std::string first; // the first extreme of bars 1 to 9, where the ticks cannot tell
+    MoneySettings money;
 
     // The columns after the label, in the order of each header.
     Program(const std::string& limit, const std::string& at_close, const std::string& ids,
@@ -69,7 +72,7 @@ struct Setup {
     std::string units(Steps count) const { return amount(count * step_digits, places); }
 };
 
-Setup read_account(const std::string& text) {
+Setup read_account(const std::string& text, const MoneySettings& settings) {
     Setup setup;
     if (text.empty()) return setup;
     const auto fields = split(text, ';');
@@ -81,7 +84,8 @@ Setup read_account(const std::string& text) {
     };
 
     Terms terms;
-    terms.capital = number<double>(value(0, "capital="));
+    terms.capital = signed_value(value(0, "capital="));
+    terms.oldest_first = !settings.any;
     terms.long_margin = number<double>(value(1, "long="));
     terms.short_margin = number<double>(value(2, "short="));
     const auto slippage = number<Steps>(value(3, "slippage="));
@@ -97,6 +101,7 @@ Setup read_account(const std::string& text) {
     market.tick = number<double>(value(6, "tick="));
     if (!market.step || !market.tick) invalid("positive step and tick", text);
     market.slippage = slippage * market.tick;
+    market.through = settings.through * market.tick;
     terms.point_value = number<double>(value(7, "point="));
     setup.account.emplace(market, terms);
 
@@ -116,13 +121,6 @@ std::string lot_id(const std::string& id) {
     if (id.compare(0, 6, "close_") == 0) return close_key(number<std::size_t>(id.substr(6)));
     if (id.compare(0, 12, "Margin_call_") == 0) return "Margin call " + id.substr(12);
     return id;
-}
-
-Leg price(const std::string& word, std::size_t text, double tick) {
-    const auto name = word.substr(0, 3);
-    if (name != "lim" && name != "stp") invalid("limit or stop", word);
-    const double level = number<Steps>(word.substr(3)) * tick;
-    return {name == "lim" ? Price::Limit : Price::Stop, level, false, 0, text};
 }
 
 // The displayed trades spend the oldest trade first, even when the
@@ -148,94 +146,119 @@ struct Trades {
 struct Result {
     std::string fills, calculations, positions;
     std::vector<Account::Closed> closed = {};
+    MoneyReadings money = {};
 };
 
 class Player : public Host {
-    using Action = std::function<void(Machine&)>;
+    using Action = std::function<void(const pine::orders::Moment&)>;
     struct Sent {
         std::string name;
-        Words kinds;
+        Price::Kind price;
     };
 
     Setup& setup_;
     Machine machine_;
-    std::map<std::string, std::vector<Action>> calls_;
+    pine::orders::Settings settings_;
+    std::map<Moment, std::vector<Action>> calls_;
     std::vector<Sent> sent_;
     std::size_t bar_ = 0, calculation_ = 0;
     Trades trades_;
     std::vector<Account::Closed> closed_;
     Words fills_, calculations_, positions_;
+    MoneyReadings money_;
+    std::size_t closing_fills_ = 0;
 
-    Action read_call(const std::string& token, std::size_t cap) {
+    Action read_call(const std::string& name, std::string word) {
         const auto& market = setup_.market;
-        if (token == "cancel_all") return [](Machine& m) { m.cancel_all(); };
-        if (token.compare(0, 7, "cancel:") == 0) {
-            const auto id = lot_id(token.substr(7));
-            return [id](Machine& m) { m.cancel(id); };
+        const bool immediate = take_immediate(word);
+        auto w = split(word, ':');
+        if (std::find(w.begin(), w.end(), "") != w.end()) invalid("call", word);
+        if (word == "cancel_all") return [this](const auto&) { machine_.cancel_all(); };
+        if (w.size() == 2 && (w[0] == "cancel" || w[0] == "cancel_close")) {
+            const auto id = w[0] == "cancel" ? lot_id(w[1]) : close_key(w[1]);
+            return [this, id](const auto&) { machine_.cancel(id); };
         }
-        const auto pair = split(token, '=');
-        if (pair.size() != 2 || pair[0].empty() || pair[1].empty()) invalid("name=call", token);
-        auto word = pair[1];
-        const bool immediate = word.back() == '!';
-        if (immediate) word.pop_back();
-        const auto w = split(word, ':');
-        if (std::find(w.begin(), w.end(), "") != w.end()) invalid("call", token);
 
         const auto ref = sent_.size();
         const auto text = ref + 1;
-        sent_.push_back({pair[0], {}});
-        auto& kinds = sent_.back().kinds;
+        sent_.push_back({name, Price::Market});
         const bool all = word == "close_all";
         if (all || (w[0] == "close" && w.size() == 4)) {
-            const auto key = close_key(all ? "all" : w[3]);
-            const Scope scope{all ? "" : w[1]};
-            const auto size = all ? QuantityIntent::all() : wish(w[2], market.step);
-            const auto from = immediate ? From::ThisPoint : From::NextPoint;
-            const Call call{key, key, 3, ref, from, {}, text};
-            kinds.push_back(kind(Price::Market));
-            return [=](Machine& m) { m.close(call, scope, size); };
+            pine::orders::CloseCall call{};
+            call.immediately = immediate;
+            call.text = text;
+            call.ref = ref;
+            if (all) return [this, call](const auto& now) {
+                pine::orders::close_all(machine_, settings_, now, call);
+            };
+            call.entry_id = lot_id(w[1]);
+            call.number = close_index(w[3]);
+            read_size(call, w[2]);
+            return [this, call](const auto& now) {
+                pine::orders::close(machine_, settings_, now, call);
+            };
         }
-        if (immediate) invalid("! only on a close", token);
-        if (w[0] == "exit" && w.size() == 6) {
-            const Call call{w[1], w[1], 4, ref, From::NextPoint, {}, text};
-            const Scope scope{w[2] == "*" ? "" : w[2]};
-            const auto size = wish(w[3], market.step);
+        const bool exit = w[0] == "exit";
+        Group group;
+        if (w.size() == (exit ? 7U : 6U)) {
+            group = group_of(w.back(), exit);
+            w.pop_back();
+        }
+        if (exit && w.size() == 6) {
+            pine::orders::ExitCall call{};
+            call.id = w[1];
+            if (w[2] != "*") call.from_entry = lot_id(w[2]);
+            read_size(call, w[3]);
             side_of(w[4]); // The held lot determines the side of its exit.
-            std::vector<Leg> legs;
-            for (const auto& term : split(w[5], '+')) {
-                const auto leg = price(term, text, market.tick);
-                if (!legs.empty() && (legs.size() == 2 || leg.kind == legs.front().kind))
-                    invalid("one price per leg", token);
-                legs.push_back(leg);
-                kinds.push_back(kind(leg.kind));
-            }
-            return [=](Machine& m) { m.exit(call, scope, size, legs); };
+            const Levels levels(w[5], market.tick, true);
+            call.limit = levels.limit;
+            call.stop = levels.stop;
+            call.trail_price = levels.trail_price;
+            call.profit = levels.profit;
+            call.loss = levels.loss;
+            call.trail_points = levels.trail_points;
+            call.trail_offset = levels.offset;
+            call.group = group.name;
+            call.limit_text = call.stop_text = call.trail_text = text;
+            call.ref = ref;
+            return [this, call](const auto&) { pine::orders::exit(machine_, settings_, call); };
         }
         const bool entry = w[0] == "entry";
-        if ((!entry && w[0] != "order") || w.size() != 5) invalid("entry, order, exit or close", token);
-        const std::uint8_t function = entry ? 1 : 2;
-        const Call call{w[1], w[1], function, ref, From::NextPoint, {}, text};
+        if ((!entry && w[0] != "order") || w.size() != 5) invalid("entry, order, exit or close", word);
+        const auto function = entry ? pine::orders::Function::Entry : pine::orders::Function::Order;
+        const Call call{w[1], w[1], function, ref, From::NextPoint, group, text};
         const auto side = side_of(w[2]);
         const auto units = number<double>(w[3]);
-        const auto leg = w[4] == "mkt" ? Leg{Price::Market} : price(w[4], text, market.tick);
-        const Price at{leg.kind, leg.level};
-        kinds.push_back(kind(at.kind));
-        if (entry) return [=](Machine& m) { m.entry(call, side, units, cap, at); };
-        return [=](Machine& m) { m.order(call, side, units, at); };
+        Price at;
+        if (w[4] != "mkt") {
+            const Levels levels(w[4], market.tick, false);
+            at = pine::orders::terms(levels.limit, levels.stop);
+        }
+        sent_.back().price = at.kind;
+        return [this, entry, call, side, units, at](const auto&) {
+            if (entry) machine_.entry(call, side, units, settings_.entries, at);
+            else machine_.order(call, side, units, at);
+        };
     }
 
     bool passed(double) override { return false; }
 
-    void calculate(double, bool closing) override {
-        const auto at = std::to_string(bar_) + "." + std::to_string(++calculation_);
+    void calculate(double price, bool closing) override {
+        const Moment at{bar_, ++calculation_};
         const auto position = setup_.units(machine_.held());
-        if (!setup_.account && bar_ >= 4 && bar_ <= 7)
-            calculations_.push_back(at + ":" + position + "/" + std::to_string(trades_.open.size())
+        const double balance = setup_.account ? setup_.account->equity(price) : 0;
+        if (setup_.account)
+            money_.record(at, position, balance, closing);
+        else if (bar_ >= 4 && bar_ <= 7)
+            calculations_.push_back(stamp(at) + ":" + position + "/" + std::to_string(trades_.open.size())
                                     + "/" + std::to_string(trades_.closed));
-        if (closing) positions_.push_back(position);
+        if (closing) {
+            positions_.push_back(position);
+            closing_fills_ = fills_.size();
+        }
         const auto list = calls_.find(at);
         if (list != calls_.end())
-            for (const auto& send : list->second) send(machine_);
+            for (const auto& send : list->second) send({price, balance, 1, closing});
     }
 
     void filled(const Fill& fill) override {
@@ -247,9 +270,10 @@ class Player : public Host {
         const auto* call = fill.margin ? nullptr : &sent_.at(fill.call.ref);
         const auto sign = fill.side == Side::Buy ? "+" : "-";
         const auto ticks = fixed(std::round(fill.price / setup_.market.tick), "tick");
+        // An armed stop-limit has a working limit, but retains its call kind.
+        const auto price = call && call->price == Price::StopLimit ? call->price : fill.price_order.kind;
         fills_.push_back(std::to_string(bar_) + ":" + (call ? call->name : "Margin") + ":" + sign
-                         + setup_.units(fill.steps) + "@" + ticks + ":"
-                         + (call ? call->kinds.at(fill.leg) : "mkt"));
+                         + setup_.units(fill.steps) + "@" + ticks + ":" + kind(price));
     }
 
     void restore(const Program& p, double close) {
@@ -289,32 +313,23 @@ class Player : public Host {
 
 public:
     explicit Player(Setup& setup)
-        : setup_(setup), machine_(setup.market, lot_rank, setup.account ? &*setup.account : nullptr) {}
+        : setup_(setup), machine_(setup.market, lot_rank, setup.account ? &*setup.account : nullptr),
+          settings_{setup.market.step, setup.market.tick, 1} {}
 
     Result play(const Program& p, const Words& bars) {
         if (p.on_close != "yes" && p.on_close != "no") invalid("yes or no", p.on_close);
-        const auto cap = number<std::size_t>(p.cap);
+        settings_.entries = number<std::size_t>(p.cap);
+        settings_.close_by_id = p.money.any;
         if (!setup_.account && p.before != "-")
             for (const auto& id : split(p.before, ',')) remember(machine_, lot_id(id), setup_.market.step);
 
         // Read even calls whose calculation might not happen on this run.
-        if (p.calls != "-") {
-            for (auto list : split(p.calls, '|')) {
-                if (!list.empty() && list.front() == ' ') list.erase(0, 1);
-                if (!list.empty() && list.back() == ' ') list.pop_back();
-                const auto tokens = words(list);
-                if (tokens.size() < 2) invalid("calculation and calls", list);
-                const auto& at = tokens.front();
-                if (at.size() != 3 || at[0] < '0' || at[0] > (p.with_money() ? '9' : '8')
-                    || at[1] != '.' || at[2] < '1' || at[2] > (p.with_money() ? '1' : '4'))
-                    invalid("bar.calculation", at);
-                auto& actions = calls_[at];
-                for (std::size_t i = 1; i < tokens.size(); ++i)
-                    actions.push_back(read_call(tokens[i], cap));
-            }
-        }
+        read_calls(p.calls, p.closes(), p.money.expected.calculations,
+            [&](Moment at, const std::string& name, const std::string& word) {
+                calls_[at].push_back(read_call(name, word));
+            });
 
-        Run run(machine_, When{!setup_.account, false, p.on_close == "yes"}, *this);
+        Run run(machine_, When{!setup_.account || p.money.after_fills, false, p.on_close == "yes"}, *this);
         const double tick = setup_.market.tick;
         for (; bar_ < p.closes(); ++bar_) {
             const auto b = split(bars[bar_], ',');
@@ -323,6 +338,7 @@ public:
             const double low = number<Steps>(b[2]), close = number<Steps>(b[3]);
             calculation_ = 0;
             if (setup_.account && bar_ == 0) {
+                calculation_ = p.money.first - 1;
                 restore(p, close * tick);
             } else {
                 const bool low_first = p.first.empty() ? open - low <= high - open
@@ -333,9 +349,16 @@ public:
             }
             run.close(close * tick);
         }
-        calculation_ = 0;
-        if (bars.size() > bar_) run.open(number<Steps>(bars.back()) * tick);
-        return {join(fills_), join(calculations_), join(positions_, ","), std::move(closed_)};
+        // The next open settles trades but is outside the calculations.
+        if (bars.size() > bar_ && bars.back() != "?") {
+            Run settlement(machine_, {}, *this);
+            settlement.open(number<Steps>(bars.back()) * tick);
+        }
+        // The extended fill record ends before the clean-up orders of
+        // the last close. The trades column can include their settlements.
+        if (p.money.has_readings()) fills_.resize(closing_fills_);
+        return {join(fills_), join(calculations_), join(positions_, ","), std::move(closed_),
+                std::move(money_)};
     }
 };
 
@@ -349,12 +372,14 @@ Result expected(const Program& p, bool has_open) {
     for (const auto& fill : words(p.fills)) {
         const auto fields = split(fill, ':');
         if (fields.size() != 4 || fields[1].empty()
-            || (fields[3] != "mkt" && fields[3] != "lim" && fields[3] != "stp"))
+            || (fields[3] != "mkt" && fields[3] != "lim" && fields[3] != "stp" && fields[3] != "sl"))
             invalid("bar:call:units@tick:kind", fill);
         const auto bar = number<int>(fields[0]);
         const auto trade = split(fields[2], '@');
         if (bar > static_cast<int>(p.closes()) || trade.size() != 2 || trade[0].find_first_of("+-") != 0)
             invalid("signed units at a tick", fill);
+        if (p.money.has_readings() && bar == static_cast<int>(p.closes()))
+            invalid("fill on a recorded bar", fill);
         number<double>(trade[0].substr(1));
         if (bar == static_cast<int>(p.closes()) && !has_open) {
             if (p.with_money()) number<Steps>(trade[1]);
@@ -379,7 +404,7 @@ Result expected(const Program& p, bool has_open) {
     if (positions.size() != p.closes())
         invalid(p.with_money() ? "ten positions" : "nine positions", p.positions);
     for (const auto& value : positions) signed_number(value);
-    return {join(fills), p.calculations, p.positions};
+    return {join(fills), p.calculations, p.positions, {}, p.money.expected};
 }
 
 std::string trade_difference(const std::string& column, const Setup& setup,
@@ -429,7 +454,7 @@ std::string first_difference(const Result& want, const Result& got) {
 
 struct Counts {
     std::size_t programs = 0, equal = 0, fills = 0, calculations = 0, positions = 0;
-    std::size_t trades = 0;
+    std::size_t equity = 0, trades = 0;
     Words details;
     bool errors = false;
 
@@ -442,8 +467,8 @@ struct Counts {
         const auto bars = words(p.bars);
         if (bars.size() != p.closes() && bars.size() != p.closes() + 1)
             invalid(p.with_money() ? "ten bars and optional open" : "nine bars and optional open", p.bars);
-        const auto want = expected(p, bars.size() > p.closes());
-        auto setup = read_account(p.account);
+        const auto want = expected(p, bars.size() > p.closes() && bars.back() != "?");
+        auto setup = read_account(p.account, p.money);
         const auto got = Player(setup).play(p, bars);
         const auto mismatch = column.empty() ? std::string{} : trade_difference(column, setup, got.closed);
         ++programs;
@@ -458,6 +483,10 @@ struct Counts {
         };
         check("fills", want.fills, got.fills, fills);
         if (!p.with_money()) check("calculations", want.calculations, got.calculations, calculations);
+        if (!want.money.calculations.empty())
+            check("calculations", join(want.money.calculations), join(got.money.calculations), calculations);
+        if (!want.money.equity.empty())
+            check("equity", join(want.money.equity), join(got.money.equity), equity);
         check("positions", want.positions, got.positions, positions);
         if (!mismatch.empty()) {
             ++trades;
@@ -477,7 +506,8 @@ struct Counts {
     bool print(const std::string& path, bool with_money = false, bool with_trades = false) const {
         std::cout << path << ": programs " << programs << ", equal " << equal
                   << ", fills differ " << fills;
-        if (!with_money) std::cout << ", calculations differ " << calculations;
+        if (!with_money || calculations) std::cout << ", calculations differ " << calculations;
+        if (equity) std::cout << ", equity differ " << equity;
         std::cout << ", positions differ " << positions;
         if (with_trades) std::cout << ", trades differ " << trades;
         std::cout << '\n';
@@ -486,41 +516,41 @@ struct Counts {
     }
 };
 
-bool table(const std::string& path) {
+bool table(std::istream& input, const std::string& path) {
     const std::string header = "set\ttest\tn\tcap\torders on close\tids before\tbars\tcalls\tfills"
                                "\tcalculations\tposition at each close";
-    const std::string money_header = "set\ttest\tn\taccount\tcap\torders on close\tids before"
-                                     "\tlots before\tbars\tcalls\tfills\tposition at each close"
-                                     "\tmargin calls\ttouches\tdecides\tfirst extreme"
-                                     "\traw bars\tequity at each close";
-    std::ifstream input(path);
     std::string line;
     const auto read_line = [&] {
         if (!std::getline(input, line)) return false;
         if (!line.empty() && line.back() == '\r') line.pop_back();
         return true;
     };
-    const bool with_trades = read_line() && line == money_header + "\ttrades";
-    if (!with_trades && line != header && line != money_header) {
-        std::cout << "NOT COMPARED " << path << ":1: expected header '" << header
+    read_line();
+    const auto fields = split(line, '\t');
+    const bool with_trades = fields.back() == "trades";
+    const auto prefix = with_trades ? line.substr(0, line.rfind('\t')) : line;
+    const bool extended = prefix == std::string(money_header) + money_columns;
+    const bool with_money = extended || prefix == money_header;
+    if (!with_money && line != header) {
+        std::cout << "NOT COMPARED " << path << ":1: expected plain or money header '" << header
                   << "', got '" << line << "'\n";
         return false;
     }
-    const bool with_money = with_trades || line == money_header;
-    const auto fields = with_trades ? 19U : with_money ? 18U : 11U;
     Counts counts;
     std::size_t lines = 1;
     while (read_line()) {
         ++lines;
         try {
             const auto row = split(line, '\t');
-            if (row.size() != fields || std::find(row.begin(), row.end(), "") != row.end())
-                invalid(std::to_string(fields) + " nonempty fields", line);
-            if (row[1] != "fit" && row[1] != "blind") invalid("fit or blind", row[1]);
+            if (row.size() != fields.size() || std::find(row.begin(), row.end(), "") != row.end())
+                invalid(std::to_string(fields.size()) + " nonempty fields", line);
+            if (row[1] != "fit" && row[1] != "blind" && row[1] != "recorded")
+                invalid("fit, blind or recorded", row[1]);
             number<std::size_t>(row[2]);
-            const auto program = with_money
+            auto program = with_money
                 ? Program{row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10], row[11], row[15]}
                 : Program{row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10]};
+            if (extended) program.money.read(row, program.closes());
             counts.compare(program, row[0] + " n=" + row[2], with_trades ? row.back() : "");
         } catch (const std::exception& error) {
             counts.unreadable(path + ":" + std::to_string(lines), error);
@@ -547,10 +577,16 @@ int main(int argc, char** argv) {
                 counts.unreadable(label, error);
             }
         }
-        return counts.print("calculations") ? 0 : 1;
+        std::istringstream sample(money_example);
+        const bool money = table(sample, "money calculations");
+        std::istringstream trades(money_trade_example);
+        const bool settlements = table(trades, "money settlements");
+        return counts.print("calculations") && money && settlements ? 0 : 1;
     }
     bool good = true;
-    for (int i = 1; i < argc; ++i)
-        if (!table(argv[i])) good = false;
+    for (int i = 1; i < argc; ++i) {
+        std::ifstream input(argv[i]);
+        if (!table(input, argv[i])) good = false;
+    }
     return good ? 0 : 1;
 }

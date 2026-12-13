@@ -33,15 +33,6 @@ struct OrderLinkTest {
         if (!link.run_) throw std::logic_error("expected an active order link, got none");
         return *link.run_;
     }
-
-    // close_all has no comment argument. Give its report note the call
-    // name and stop sharing it with the next call. A replacement can
-    // keep its queue place, but the fill carries its own note reference.
-    static void name_close_all(OrderLink& link, const std::string& name) {
-        auto& run = active(link);
-        auto note = run.note_numbers.extract({OrderLink::Run::Note::CloseAll, "", ""});
-        if (note) run.notes.at(note.mapped()).comment = name;
-    }
 };
 } // namespace pineforge::source
 
@@ -73,8 +64,7 @@ inline std::string value(double n) {
 }
 
 inline double signed_number(const std::string& text) {
-    if (text.empty() || (text.front() != '+' && text.front() != '-')) return number<double>(text);
-    return (text.front() == '-' ? -1 : 1) * number<double>(text.substr(1));
+    return order_words::signed_value(text);
 }
 
 inline Bar point(double price, std::int64_t time) {
@@ -113,11 +103,10 @@ struct Call {
     double profit = omitted, loss = omitted;
     std::string group{};
     int group_kind = 0;
+    bool immediate = false;
 
     void size(const std::string& wish) {
-        if (wish == "half") percent = 50;
-        else if (wish == "quarter") percent = 25;
-        else if (wish != "all") qty = number<double>(wish);
+        order_words::read_size(*this, wish);
     }
 };
 using Calls = std::vector<Call>;
@@ -188,18 +177,24 @@ struct Reader {
     }
 
     template<class SetPrices>
-    Call parse(const std::string& word, const std::string& name, SetPrices set_prices,
+    Call parse(std::string word, const std::string& name, SetPrices set_prices,
                bool named = false) {
+        const bool immediate = order_words::take_immediate(word);
         const auto w = split(word, ':');
         if (std::find(w.begin(), w.end(), "") != w.end()) invalid("call", word);
         if (word == "cancel_all") return {Kind::CancelAll, name, {}};
-        if (word == "close_all") return {Kind::CloseAll, name, close_key("all")};
+        if (word == "close_all") {
+            Call call{Kind::CloseAll, name, close_key("all")};
+            call.immediate = immediate;
+            return call;
+        }
         if (w[0] == "cancel" && w.size() == 2) return {Kind::Cancel, name, lot_id(w[1])};
         if (w[0] == "cancel_close" && w.size() == 2)
             return {Kind::Cancel, name, close_key(w[1])};
         if (w[0] == "close" && w.size() == 4) {
             Call call{Kind::Close, name, lot_id(w[1])};
             call.size(w[2]);
+            call.immediate = immediate;
             // A site can name different entries on successive calls.
             call.site = site(w[3]);
             return call;
@@ -228,12 +223,9 @@ struct Reader {
         if (!short_order && (exit || w[fields - 1] != "mkt"))
             set_prices(call, w[fields - 1]);
         if (grouped) {
-            const auto pair = split(w.back(), '=');
-            if (pair.size() != 2 || pair[1].empty()) invalid("group", w.back());
-            if (pair[0] == "cancel" && !exit) call.group_kind = 1;
-            else if (pair[0] == "reduce") call.group_kind = 2;
-            else invalid(exit ? "reduce group" : "cancel or reduce group", w.back());
-            call.group = pair[1];
+            const auto group = order_words::group_of(w.back(), exit);
+            call.group_kind = group.kind == pineforge::order_machine::Group::Cancel ? 1 : 2;
+            call.group = group.name;
         }
         return call;
     }
@@ -366,11 +358,12 @@ class Player : public source::PineStrategyHost {
                            c.group, c.group_kind, comment(c));
             break;
         case Kind::Close:
-            strategy_close(c.id, c.name, c.qty, c.percent, false, c.site);
+            strategy_close(c.id, c.name, c.qty, c.percent, c.immediate, c.site);
             break;
         case Kind::CloseAll:
-            strategy_close_all();
-            source::OrderLinkTest::name_close_all(link_, c.name);
+            // The generated immediate form is an unsized close with no id.
+            if (c.immediate) strategy_close({}, c.name, omitted, omitted, true);
+            else strategy_close_all(c.name);
             break;
         case Kind::Exit:
             send_exit(c, std::isnan(c.percent) ? 100 : c.percent);
@@ -425,6 +418,7 @@ class Player : public source::PineStrategyHost {
 protected:
     const Program& program() const { return program_; }
     virtual void calculation(std::size_t, const Bar&) {}
+    virtual const Calls& commands(std::size_t index) const { return program_.script.at(index); }
     virtual std::string comment(const Call& c) const { return c.name; }
     virtual void send_exit(const Call& c, double percent) {
         strategy_exit(c.id, c.from, c.limit, c.stop, c.trail_points, c.offset, c.trail_price,
@@ -439,7 +433,7 @@ public:
 
     void on_source_bar(const Bar& bar) override {
         if (!problem_.empty()) return;
-        if (next_ >= program_.script.size() || pine_bar_index() != static_cast<int>(next_)) {
+        if (next_ >= program_.bars.size() || pine_bar_index() != static_cast<int>(next_)) {
             problem_ = "expected bar " + std::to_string(next_) + ", got " +
                        std::to_string(pine_bar_index());
             return;
@@ -454,8 +448,8 @@ public:
                 strategy_close("unheld", {}, omitted, omitted, false, i + 1);
         }
         calculation(next_, bar);
-        for (const auto& call : program_.script[next_]) send(call);
-        ++next_;
+        for (const auto& call : commands(next_)) send(call);
+        if (source::OrderLinkTest::active(link_).closing) ++next_;
     }
 
     void play() {
@@ -476,9 +470,9 @@ public:
         if (last_run_status() || !last_error().empty() || script_bars_processed() != count ||
             next_ != program_.bars.size()) {
             std::ostringstream error;
-            error << "expected status 0, error '', " << count << " bars and calculations; got "
+            error << "expected status 0, error '', " << count << " bars and closes; got "
                   << last_run_status() << ", '" << last_error() << "', "
-                  << script_bars_processed() << " bars, " << next_ << " calculations";
+                  << script_bars_processed() << " bars, " << next_ << " closes";
             throw NotPlayed(error.str());
         }
     }
@@ -767,7 +761,7 @@ bool table(std::istream& input, const std::string& name, bool required) {
     else fallback = header.fallback;
     const auto prefix = order_words::join(fields, "\t");
     if (prefix != header.required && prefix != std::string(header.required) + header.extension) {
-        std::cout << "NOT COMPARED " << name << ": expected " << header.required
+        std::cout << "NOT COMPARED " << name << ":1: expected " << header.required
                   << " with optional '" << header.last << "'"
                   << ", got '" << line << "'\n";
         return false;
@@ -805,12 +799,10 @@ bool table(std::istream& input, const std::string& name, bool required) {
             }
         } catch (const NotPlayed& error) {
             ++counts.reasons[error.what()];
-            std::cout << "NOT COMPARED " << identity(row) << " not played: " << error.what() << '\n';
+            std::cout << "NOT COMPARED " << name << ':' << counts.read + 1 << ": " << error.what() << '\n';
         } catch (const std::invalid_argument& error) {
             ++counts.unreadable;
-            std::cout << "NOT COMPARED " << name << ':' << counts.read + 1;
-            if (row.size() >= 3) std::cout << " " << identity(row);
-            std::cout << " not played: " << error.what() << '\n';
+            std::cout << "NOT COMPARED " << name << ':' << counts.read + 1 << ": " << error.what() << '\n';
         }
         if constexpr (Format::has_close_rule) {
             if (width == columns) Format::pair(pairs, row, verdict);

@@ -12,6 +12,8 @@ namespace machine = pineforge::order_machine;
 
 const Table tables[] = {
 #include "order_link_margin.inc"
+    {"money calculations", order_words::money_example},
+    {"money settlements", order_words::money_trade_example},
     {"repeated closes", R"PFTSV(set	test	n	account	cap	orders on close	ids before	lots before	bars	calls	fills	position at each close	margin calls	touches	decides	first extreme	raw bars	equity at each close	trades
 twice	close	1	capital=689374.4499999976;long=0.4;short=0.7;slippage=2;fee=order 2.5;step=1;tick=0.01;point=1	4	no	P,D,F,A,Q,B,C,V	-	3831,3836,3820,3824 3823,3833,3821,3831 3831,3835,3830,3832 3832,3832,3821,3822 3822,3824,3817,3822 3822,3826,3809,3810 3810,3813,3807,3809 3810,3811,3797,3802 3801,3803,3796,3800 3800,3803,3796,3802 3802	0.1 0.0=entry:C:sell:6699:mkt | 4.1 4.5=close_all 4.6=order:P:sell:18044:mkt 4.7=close_all 4.8=exit:Y:B:all:buy:stp3837 4.9=entry:A:buy:18025:mkt | 5.1 5.10=exit:Y:B:1349:buy:lim3791 5.11=entry:C:sell:18012:mkt | 9.1 cancel_all C=order:F:buy:18012:mkt	1:0.0:-6699@3821:mkt 5:4.7:+6699@3824:mkt 5:4.9:+36069@3824:mkt 5:4.6:-18044@3820:mkt 6:5.11:-36037@3808:mkt 10:C:+18012@3804:mkt	0,-6699,-6699,-6699,-6699,18025,-18012,-18012,-18012,-18012	0	default percent_of_equity	leave_own	LLHHHLHHH	38.305,38.36,38.205,38.24 38.23,38.33,38.21,38.305 38.31,38.35,38.3,38.32 38.32,38.32,38.21,38.215 38.215,38.24,38.165,38.22 38.22,38.255,38.09,38.1 38.1,38.13,38.07,38.09 38.095,38.11,37.97,38.02 38.01,38.03,37.96,38 38,38.03,37.96,38.02 38.02,38.02,37.78,37.86	689374.4499999976,688702.0499999976,688635.0599999976,689304.9599999976,689304.9599999976,685918.2199999976,685375.0999999975,686635.9399999975	6699@3821>3824:265.46/-940.36 18044@3824>3820:0/-723.0107 18025@3824>3808:359.25067/-2885.2493 18012@3808>3804:2160.1904/-901.84955
 twice	close	2	capital=384766.409999999;long=0.4;short=0.7;slippage=2;fee=order 2.5;step=1;tick=0.01;point=1	4	no	P,D,F,A,Q,B,C,V,close_line4	-	4217,4218,4213,4213 4213,4218,4210,4214 4215,4217,4208,4210 4210,4213,4204,4209 4209,4215,4204,4208 4208,4217,4196,4200 4254,4332,4250,4288 4289,4298,4266,4272 4272,4314,4267,4304 4303,4317,4299,4314 4314	0.1 0.0=entry:C:buy:9128:mkt | 1.1 1.1=entry:B:buy:22787:mkt | 3.1 3.3=exit:V:*:half:sell:lim4419+stp3999 3.4=exit:V:*:half:sell:lim4222 | 4.1 4.5=close_all 4.6=entry:B:buy:13683:mkt 4.7=close_all 4.8=exit:X:A:all:buy:lim4204+stp4212 4.9=entry:C:buy:6843:mkt | 5.1 5.10=exit:V:*:half:sell:lim4410 | 9.1 cancel_all Z=order:F:buy:1:mkt	1:0.0:+9128@4215:mkt 5:4.6:+13683@4210:mkt 5:4.9:+6843@4210:mkt 5:4.7:-9128@4206:mkt 5:Margin:-20526@4206:mkt 10:Z:+1@4316:mkt	0,9128,9128,9128,9128,0,0,0,0,0	1	cost refused, default percent_of_equity, exit asleep, margin open	look_off call_once	LHHLHLHLL	42.17,42.18,42.13,42.13 42.13,42.18,42.1,42.14 42.15,42.17,42.08,42.1 42.1,42.13,42.04,42.09 42.09,42.145,42.04,42.08 42.08,42.17,41.955,42 42.54,43.32,42.5,42.88 42.885,42.98,42.66,42.72 42.72,43.14,42.67,43.04 43.03,43.17,42.99,43.14 43.14,43.5,43.13,43.42	384766.4099999990,384672.6299999990,384307.5099999990,384216.2299999991,384124.9499999990,383111.3499999987,383111.3499999987,383111.3499999987	9128@4215>4206:271.34/-1006.58 13683@4210>4206:0/-549.82 6843@4210>4206:0/-276.22
@@ -31,7 +33,9 @@ struct Holding {
 struct MoneyProgram : Program {
     Words seen;
     std::vector<Holding> held;
-    double last_open = 0;
+    std::optional<double> last_open;
+    order_words::MoneySettings money;
+    std::map<order_words::Moment, Calls> schedule;
 
     void account(const std::string& text) {
         std::map<std::string, std::string> settings;
@@ -95,39 +99,21 @@ struct MoneyProgram : Program {
     }
 
     void calls(const std::string& text) {
-        script.resize(closes);
-        if (text == "-") return;
         Reader reader{};
         const auto prices = [&](Call& call, const std::string& spec) {
-            for (const auto& leg : split(spec, '+')) {
-                const auto kind = leg.substr(0, 3);
-                if (kind != "lim" && kind != "stp") throw NotPlayed("unknown price leg: " + leg);
-                auto& price = kind == "lim" ? call.limit : call.stop;
-                if (!std::isnan(price)) invalid("one price per leg", spec);
-                price = number<double>(leg.substr(3)) * price_tick;
-            }
+            const order_words::Levels levels(spec, price_tick, call.kind == Kind::Exit);
+            call.limit = levels.limit;
+            call.stop = levels.stop;
+            call.profit = levels.profit;
+            call.loss = levels.loss;
+            call.trail_price = levels.trail_price;
+            call.trail_points = levels.trail_points;
+            call.offset = levels.offset;
         };
-        int previous = -1;
-        for (const auto& list : split(text, '|')) {
-            std::istringstream input(list);
-            std::string token;
-            if (!(input >> token)) invalid("bar.calculation", list);
-            const auto time = split(token, '.');
-            if (time.size() != 2) invalid("bar.calculation", token);
-            const int bar = number<int>(time[0]);
-            if (time[1] != "1" || bar <= previous || bar >= closes)
-                throw NotPlayed("expected one closing calculation in bar order, got " + token);
-            previous = bar;
-            while (input >> token) {
-                const auto at = token.find('=');
-                const bool named = at != std::string::npos;
-                if (at == 0 || (!named && token != "cancel_all" && token.find("cancel:") != 0 &&
-                                token.find("cancel_close:") != 0))
-                    invalid("name=call or cancellation", token);
-                script[bar].push_back(reader.parse(named ? token.substr(at + 1) : token,
-                                                    named ? token.substr(0, at) : "-", prices));
-            }
-        }
+        order_words::read_calls(text, closes, money.expected.calculations,
+            [&](order_words::Moment at, const std::string& name, const std::string& word) {
+                schedule[at].push_back(reader.parse(word, name, prices, true));
+            });
         last_line = reader.last_line;
     }
 
@@ -158,6 +144,10 @@ struct MoneyProgram : Program {
         config.pyramiding = number<int>(row[4]);
         if (row[5] != "yes" && row[5] != "no") invalid("yes or no", row[5]);
         config.process_orders_on_close = row[5] == "yes";
+        if (row.size() >= 22) money.read(row, closes);
+        config.close_entries_rule_any = money.any;
+        config.calc_on_order_fills = money.after_fills;
+        config.backtest_fill_limits_assumption = money.through;
         before(row[6], row[7]);
         calls(row[9]);
         const auto chart = words(row[8]);
@@ -172,12 +162,16 @@ struct MoneyProgram : Program {
                             1'735'689'600'000LL + i * interval});
             if (i) first_extreme(bars.back(), row[15][i - 1]);
         }
-        last_open = number<std::int64_t>(chart.back()) * price_tick;
+        if (chart.back() != "?") last_open = number<std::int64_t>(chart.back()) * price_tick;
     }
 };
 
+std::string trade_units(double quantity, double step_size);
+
 class MoneyPlayer final : public FillPlayer {
     const MoneyProgram& p_;
+    std::array<std::size_t, closes> ordinal_{};
+    std::vector<Fill> closing_fills_;
 
     // At the first calculation the close is already the current price.
     // Restore prior ids without trades, and carry the lots into all three
@@ -229,23 +223,47 @@ class MoneyPlayer final : public FillPlayer {
     void calculation(std::size_t index, const Bar& bar) override {
         if (!index) restore_holdings(bar);
         FillPlayer::calculation(index, bar);
-        position.at(index) = signed_position_size();
-        equity.at(index) = current_equity() + open_profit(bar.close);
+        const auto& run = source::OrderLinkTest::active(link_);
+        const double units = signed_position_size();
+        const double balance = current_equity() + open_profit(run.here);
+        const auto k = ++ordinal_.at(index);
+        if (p_.money.has_readings()) {
+            const auto quantity = (units < 0 ? "-" : "") + trade_units(units, p_.quantity_step);
+            readings.record({index, k}, quantity, balance, run.closing);
+            if (run.closing && index + 1 == p_.bars.size()) closing_fills_ = fills();
+        }
+        if (run.closing) {
+            position.at(index) = units;
+            equity.at(index) = balance;
+        }
+    }
+
+    const Calls& commands(std::size_t index) const override {
+        static const Calls empty;
+        const auto it = p_.schedule.find({index, ordinal_.at(index)});
+        return it == p_.schedule.end() ? empty : it->second;
     }
 
 public:
-    explicit MoneyPlayer(const MoneyProgram& p) : FillPlayer(p), p_(p) {}
+    explicit MoneyPlayer(const MoneyProgram& p) : FillPlayer(p), p_(p) {
+        ordinal_.front() = p.money.first - 1;
+    }
     std::array<double, closes> position{}, equity{};
+    order_words::MoneyReadings readings;
+
+    std::vector<Fill> recorded_fills() const {
+        return p_.money.has_readings() ? closing_fills_ : fills();
+    }
 
     void play() {
         Player::play();
+        if (!p_.last_open) return;
         // Only the next open was recorded. Even a flat extra bar would
         // deliver more looks and could trade a second margin call.
         auto& active = source::OrderLinkTest::active(link_);
         active.bar.index = closes;
         active.bar.time_ms = p_.bars.back().timestamp + interval;
-        active.at_point = true;
-        active.walk.open(p_.last_open);
+        link_.open(*p_.last_open, [](const source::OrderLink::Piece&, bool) {});
         link_.end();
     }
 };
@@ -325,12 +343,19 @@ struct Recording {
     std::vector<Fill> fills;
     std::array<double, closes> position;
     std::optional<std::array<double, equity_bars.size()>> equity;
-    std::vector<RecordedTrade> trades;
+    std::optional<std::vector<RecordedTrade>> trades;
 };
 
 Difference compare(const MoneyProgram& p, MoneyPlayer& host, const Recording& expected) {
-    auto diff = first_fill(expected.fills, host.fills());
+    auto diff = first_fill(expected.fills, host.recorded_fills());
     if (!diff.column.empty()) return diff;
+    const auto& readings = p.money.expected;
+    if (readings.calculations != host.readings.calculations)
+        return {"calculations", order_words::join(readings.calculations),
+                order_words::join(host.readings.calculations)};
+    if (!readings.equity.empty() && readings.equity != host.readings.equity)
+        return {"equity at close", order_words::join(readings.equity, ","),
+                order_words::join(host.readings.equity, ",")};
     for (int bar = 0; bar < closes; ++bar) {
         const auto want = expected.position[bar], got = host.position[bar];
         if (!(std::abs(want - got) < 1e-9))
@@ -348,28 +373,29 @@ Difference compare(const MoneyProgram& p, MoneyPlayer& host, const Recording& ex
             return {"equity at close[" + std::to_string(bar) + "]", recorded.str(), played.str()};
         }
     }
-    if (expected.trades.empty()) return {};
-    return trade_difference(p, host, expected.trades);
+    if (!expected.trades) return {};
+    return trade_difference(p, host, *expected.trades);
 }
 
 struct Money {
     using Host = MoneyPlayer;
     static constexpr bool has_close_rule = false;
-    static constexpr Header header{
-        "set\ttest\tn\taccount\tcap\torders on close\tids before\tlots before\tbars\tcalls\t"
-        "fills\tposition at each close\tmargin calls\ttouches\tdecides\tfirst extreme\traw bars\t"
-        "equity at each close", "trades", "-"};
+    static constexpr Header header{order_words::money_header, "trades", nullptr, order_words::money_columns};
 
     static MoneyProgram program(const Words& row) { return MoneyProgram(row); }
-    static Recording recording(const MoneyProgram&, const Words& row) {
-        auto fills = read_fills(row[10], closes + 1);
+    static Recording recording(const MoneyProgram& p, const Words& row) {
+        auto fills = read_fills(row[10], p.money.has_readings() ? closes : closes + 1);
         const auto calls = std::count_if(fills.begin(), fills.end(),
                                          [](const Fill& f) { return f.name == "Margin"; });
         if (row[12] != "-" && calls != number<int>(row[12]))
             invalid(std::to_string(calls) + " margin calls from the fills", row[12]);
         Recording result{std::move(fills), readings<closes>(row[11], "position"), {}, {}};
-        if (row[17] != "-") result.equity = readings<equity_bars.size()>(row[17], "equity");
-        for (const auto& trade : words(row[18])) result.trades.push_back(read_trade(trade));
+        if (!p.money.has_readings() && row[17] != "-")
+            result.equity = readings<equity_bars.size()>(row[17], "equity");
+        if (row.size() == 19 || row.size() == 23) {
+            result.trades.emplace();
+            for (const auto& trade : words(row.back())) result.trades->push_back(read_trade(trade));
+        }
         return result;
     }
 };
