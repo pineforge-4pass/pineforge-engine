@@ -1,0 +1,81 @@
+#include <pineforge/order_money.hpp>
+
+#include "order_words.hpp"
+
+#include <exception>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+namespace {
+using namespace pineforge::order_machine;
+
+#define CHECK(test) \
+    do { if (!(test)) throw std::runtime_error(std::to_string(__LINE__) + ": " #test); } while (false)
+
+// The rule is recorded on TradingView; the prices here are our own.
+struct Desk {
+    Market market;
+    Account account;
+    Machine machine;
+
+    explicit Desk(bool fifo, double slip = 0)
+        : market{1, 1, slip}, account(market, {1024, 1, 0.5, 0.5, Terms::Percent, 0, fifo}),
+          machine(market, order_words::lot_rank, &account) {
+        machine.jump(128);
+        machine.start();
+        machine.order({"held", "held"}, Side::Sell, 16, {Price::Limit, 128});
+        const auto opened = machine.jump(128);
+        CHECK(opened.size() == 1 && opened.front().opened == 16 && machine.held() == -16);
+    }
+};
+
+// The rule is recorded on TradingView; the prices here are our own.
+void slipped_call(bool fifo) {
+    Desk d(fifo, 2);
+    auto& m = d.machine;
+    // Equity 976 falls 72 short. Four units leave twelve, so the
+    // opening tick fits the FIFO ceiling of 976 / 6 but the fill does not.
+    m.look(131);
+    CHECK(m.orders().size() == 1 && m.orders().front().steps == 4);
+    const auto fills = m.jump(162);
+    CHECK(fills.size() == 1);
+    const auto& fill = fills.front();
+    CHECK(fill.margin && fill.side == Side::Buy && fill.price == 164);
+    if (fifo) {
+        CHECK(fill.call.highest && *fill.call.highest > 162 && *fill.call.highest < 164);
+        CHECK(fill.refused && !fill.steps && fill.taken.empty() && m.held() == -16);
+    } else {
+        CHECK(!fill.call.highest && !fill.refused && fill.steps == 4);
+        CHECK(fill.taken.size() == 1 && fill.taken.front().lot == fill.owner && m.held() == -12);
+    }
+}
+
+// The rule is recorded on TradingView; the prices here are our own.
+void unpriced_after_last_cut() {
+    Desk d(false);
+    const auto due = d.account.look(131, 0);
+    CHECK(due.sent && due.steps == 4 && !due.highest);
+    const auto lot = d.machine.lots().front().number;
+    const auto carried = d.account.booked({lot, -16, 131, false, 0, 16, {{lot, 16}}}, due.steps);
+    CHECK(carried.steps == due.steps && !carried.sent && !carried.highest);
+}
+} // namespace
+
+int main() {
+    const struct { const char* name; void (*run)(); } cases[] = {
+        {"ANY after the last cut", unpriced_after_last_cut},
+        {"slipped call ANY", [] { slipped_call(false); }},
+        {"slipped call FIFO", [] { slipped_call(true); }},
+    };
+    bool good = true;
+    for (const auto& test : cases) {
+        try {
+            test.run();
+        } catch (const std::exception& error) {
+            std::cerr << "FAIL " << test.name << ": " << error.what() << '\n';
+            good = false;
+        }
+    }
+    return good ? 0 : 1;
+}

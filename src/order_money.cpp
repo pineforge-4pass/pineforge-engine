@@ -44,7 +44,13 @@ Due assess(const Account& account, const Market& market, const Terms& terms, dou
     for (const auto& lot : account.state().lots) position += lot.steps;
     const Steps held = std::abs(position);
     const double rate = margin(terms, fx, position);
-    if (!held || !rate) return {waiting, std::numeric_limits<double>::infinity()};
+    // Even the cut of the last lot can leave a call waiting. A lot's
+    // exit carries no ceiling; only a single FIFO order gets one.
+    const auto ceiling = [&](double equity) -> std::optional<double> {
+        if (!terms.oldest_first) return std::nullopt;
+        return highest(equity, rate, held - waiting, market);
+    };
+    if (!held || !rate) return {waiting, ceiling(0)};
 
     const double equity = account.equity(price) - paid;
     const double need = money_round(held * market.step * price * rate);
@@ -54,8 +60,7 @@ Due assess(const Account& account, const Market& market, const Terms& terms, dou
         const double cut = steps ? 4 * steps : std::round(1 / market.step);
         waiting = cut >= held ? held : static_cast<Steps>(cut);
     }
-    if (!terms.oldest_first) return {waiting, std::nullopt, missing > 0};
-    return {waiting, highest(equity, rate, held - waiting, market), missing > 0};
+    return {waiting, ceiling(equity), missing > 0};
 }
 
 } // namespace
