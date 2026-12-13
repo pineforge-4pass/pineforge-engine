@@ -8124,6 +8124,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_order_link_fill_cascade_magnifier)
     pineforge_add_unit_test(test_order_link_fill_cascade_magnifier)
     set_tests_properties(test_order_link_fill_cascade_magnifier PROPERTIES TIMEOUT 60)
+    pineforge_add_unit_test(test_magnifier_last_close)
 endif()
 
 # One file per lane in tests/lanes.d/<lane>.cmake (see tests/lanes.d/README.md).

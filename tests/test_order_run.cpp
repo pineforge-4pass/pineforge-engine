@@ -997,8 +997,7 @@ void smaller_bars(Side side, bool smaller) {
 }
 
 // Recorded: mga:546 for the return leg; imr1, ily1, iks, ilu1 for chart prints.
-// Both moves get a look and a pass. Before a separate closing print
-// only the chart close takes the fill calculation.
+// The smaller close gets the same look, pass and calculation before either jump.
 void smaller_close(Side side) {
     for (bool more : {true, false}) {
         Funds funds({});
@@ -1008,7 +1007,7 @@ void smaller_close(Side side) {
         b.open(0);
         b.move(-2);
         b.move(7);
-        b.run.move(b.price(3), more);
+        b.move(3);
         require(b.passes == std::vector<double>{0, -2, 7, 3}, "pass at the smaller close");
         require(funds.looks == std::vector<double>{b.price(0), b.price(-2), b.price(7), b.price(3)},
                 "look at the smaller close");
@@ -1017,13 +1016,15 @@ void smaller_close(Side side) {
             b.expect(__LINE__, {{"lot", 4, 1}, calc(3, 1, 1)});
         } else {
             b.run.jump_to_close(b.price(5));
-            b.expect(__LINE__, {{"lot", 4, 1}, closing(5, 1, 1)});
+            // expectation corrected: close at 5 -> calculate at 3 then close at 5, because the return fill earns a calculation before the jump.
+            // Derived from RULES-5-ADD4-1213.md:18; the old value had no TradingView reading.
+            b.expect(__LINE__, {{"lot", 4, 1}, calc(3, 1, 1), closing(5, 1, 1)});
         }
     }
 
     Bar ticks(side, {true, true});
     ticks.open(0);
-    ticks.run.move(ticks.price(3), false);
+    ticks.move(3);
     ticks.expect(__LINE__, {calc(0, 0, 0), calc(3, 0, 0)});
 }
 

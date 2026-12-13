@@ -18,12 +18,10 @@ void Run::deliver(const std::vector<Fill>& fills) {
     }
 }
 
-void Run::point(double price, bool closing, Ticket since,
-                bool allows_fill_calculation) {
+void Run::point(double price, bool closing, Ticket since) {
     kept_.since = since;
     kept_.called = host_.passed(price);
-    if (closing || when_.every_point ||
-        (allows_fill_calculation && when_.after_fills && kept_.traded)) {
+    if (closing || when_.every_point || (when_.after_fills && kept_.traded)) {
         machine_.start();
         host_.calculate(price, closing);
         kept_.traded = false;
@@ -53,9 +51,9 @@ Machine::Print Run::advance(double price, bool high_or_low) {
     return print;
 }
 
-void Run::move(double price, bool allows_fill_calculation) {
+void Run::move(double price) {
     const auto print = advance(price, true);
-    point(price, false, print.since, allows_fill_calculation);
+    point(price, false, print.since);
 }
 
 void Run::close(double price) {

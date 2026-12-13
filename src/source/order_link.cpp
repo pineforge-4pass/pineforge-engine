@@ -142,11 +142,11 @@ void OrderLink::open(double price, const Calculate& calculate) {
     run.phase = NativePathPhase::None;
 }
 
-void OrderLink::move(double price, const Calculate& calculate, bool allows_fill_calculation) {
+void OrderLink::move(double price, const Calculate& calculate) {
     auto& run = *run_;
     Run::ScriptScope script(run, calculate);
     run.destination = price;
-    run.walk.move(price, allows_fill_calculation);
+    run.walk.move(price);
 }
 
 void OrderLink::close_bar(double price, const Calculate& calculate) {
@@ -210,12 +210,12 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
         move(high_first ? piece.high : piece.low, calculate);
         run_->phase = high_first ? NativePathPhase::Low : NativePathPhase::High;
         move(high_first ? piece.low : piece.high, calculate);
-        // The chart print owns the last stretch's fill calculation.
-        // A distinct last smaller close still has its own history tick.
+        // Equal closes share a calculation. Otherwise the jump takes any
+        // orders from the smaller close to the chart print.
         const bool terminal = i + 1 == count;
         if (terminal && piece.close == bar.close) return close_bar(bar.close, at_close);
         run_->phase = NativePathPhase::Close;
-        move(piece.close, calculate, !terminal);
+        move(piece.close, calculate);
     }
     jump_to_close(bar.close, at_close);
 }

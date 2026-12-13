@@ -122,7 +122,13 @@ void refill_at_small_bars() {
     day.open = 37;
     day.close = 52;
     // Recorded: imr1, ily1, iks, ilu1. The separate chart open has no second round.
-    Strategy{}.refill(day, {37, 40, 40, 43, 34, 48, 48, 46, 55}, {37, 40, 43, 34, 38, 48, 46, 55});
+    Strategy{}.refill(day,
+        // expectation corrected: 9 fills -> 10 fills, because the last buy trades on the jump to 52.
+        // Derived from RULES-5-ADD4-1213.md:18; the old value had no TradingView reading.
+        {37, 40, 40, 43, 34, 48, 48, 46, 55, 52},
+        // expectation corrected: 8 calculations -> 9 calculations, because the fill at 55 earns one at 50.
+        // Derived from RULES-5-ADD4-1213.md:18; the old value had no TradingView reading.
+        {37, 40, 43, 34, 38, 48, 46, 55, 50});
 }
 
 // Recorded: mga:546. A fill on the return leg brings a reply at the smaller close.

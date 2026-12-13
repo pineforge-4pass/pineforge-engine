@@ -112,7 +112,7 @@ public:
     void start(double open, Stamp stamp);
     // Supply the calculation on each step that can call the script.
     void open(double price, const Calculate& calculate = {});
-    void move(double price, const Calculate& calculate = {}, bool allows_fill_calculation = true);
+    void move(double price, const Calculate& calculate = {});
     void close_bar(double price, const Calculate& calculate);
     void jump_to_close(double price, const Calculate& calculate);
 
