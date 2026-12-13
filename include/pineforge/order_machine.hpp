@@ -61,7 +61,7 @@ struct Scope {
 };
 
 struct Leg {
-    Price::Kind kind = Price::Stop;
+    Price::Kind kind = Price::Stop; // Market: a close on every lot of its scope
     double level = 0; // Trail: activation on the winning side
     bool from_opening = false;
     double offset = 0; // Trail: distance behind the best price
@@ -212,12 +212,12 @@ private:
     Steps cut(double units) const;
     Steps amount(const QuantityIntent& wish, Steps basis) const;
     void reset_book();
-    void play(const Order& order, Steps change);
+    void play(const Order& order, Steps change, Ticket owner = 0);
     std::vector<Order>::iterator previous(const std::string& key);
     void place(Order order, std::vector<Order>::iterator old);
     std::vector<Lot*> ranked(const Scope& scope);
-    void attach(Lot& lot, const Cover& call);
-    void review(Lot& lot, Steps position, const Cover* called = nullptr);
+    Exit make_exit(const Lot& lot, const Cover& call);
+    void review(Lot& lot, const Cover* called = nullptr);
     void open(const Fill& fill);
     Fill fill(const Due& due, std::optional<double> through);
     std::vector<Fill> trade(From from, std::optional<double> through);

@@ -431,6 +431,161 @@ void cancel_and_wake(Side side) {
     expect_fills(m.jump(100), {{"X", opposite(side), 3, 100}});
 }
 
+void expect_cut(const Fill& fill, Ticket lot, Steps steps) {
+    expect(fill.taken.size() == 1 && fill.taken[0].lot == lot
+           && fill.taken[0].steps == steps, "wrong lot or quantity for " + fill.call.key);
+}
+
+// Recorded: 2 each time, or half of 4, 6 and 5.
+// A withdrawal ends cover; a plain order never creates it.
+void later_lots(Side side) {
+    const auto other = opposite(side);
+    enum Action { Fixed, Half, Withdraw, Plain };
+    for (auto action : {Fixed, Half, Withdraw, Plain}) {
+        Machine m({0.5, 1}, lot_rank); // two steps per unit
+        m.start();
+        m.order({"L", "L", 2, 0}, side, 4);
+        const auto first = m.jump(100).at(0).lot;
+        m.start();
+        if (action == Plain) m.order({"C", "C", 2, 1}, other, 2);
+        else m.exit({"C", "C", 4, 1}, {"L"}, action == Half
+                    ? QuantityIntent::fraction(1, 2) : QuantityIntent::units(2),
+                    {{Price::Market}});
+        const auto initial = m.jump(100);
+        expect_fills(initial, {{"C", other, 4, 100}});
+        expect_cut(initial[0], first, 4);
+        if (action == Withdraw) {
+            m.start();
+            m.cancel_all();
+        }
+        for (Steps units : {6, 5}) {
+            m.start();
+            m.order({"L", "L", 2, 2}, side, units);
+            const auto fills = m.jump(100);
+            if (action == Plain || action == Withdraw) {
+                expect_fills(fills, {{"L", side, units * 2, 100}});
+            } else {
+                const Steps cut = action == Half ? units : 4;
+                expect_fills(fills, {{"L", side, units * 2, 100}, {"C", other, cut, 100}});
+                expect_cut(fills[1], fills[0].lot, cut);
+            }
+        }
+    }
+}
+
+// Recorded: a whole lot ends named cover. A buy that gets there
+// before the sell still gets its own part of the exit.
+void end_of_cover(Side side) {
+    const auto other = opposite(side);
+    for (bool together : {false, true}) {
+        auto m = empty_machine();
+        const auto l = add_lot(m, side, "L", 4);
+        add_lot(m, side, "M", 3);
+        m.exit({"C", "C", 4, 1}, {"L"}, QuantityIntent::all(), {{Price::Market}});
+        if (together) m.entry({"L", "L", 1, 2}, side, 6, 5);
+        const auto fills = m.jump(100);
+        if (!together) {
+            expect_fills(fills, {{"C", other, 4, 100}});
+            add_lot(m, side, "L", 6);
+        } else if (side == Side::Buy) {
+            expect_fills(fills, {{"L", side, 6, 100}, {"C", other, 4, 100},
+                                 {"C", other, 6, 100}});
+            expect_cut(fills[2], fills[0].lot, 6);
+        } else {
+            expect_fills(fills, {{"C", other, 4, 100}, {"L", side, 6, 100}});
+        }
+        expect_cut(fills[together && side == Side::Buy ? 1 : 0], l, 4);
+        add_lot(m, side, "L", 5);
+    }
+}
+
+// Recorded: each part spends its own lot, including when an
+// unrelated lot sits between two lots of the same name.
+void held_lots(Side side) {
+    const auto other = opposite(side);
+    const struct { QuantityIntent wish; bool middle; Steps first, second; } rows[] = {
+        {QuantityIntent::units(2), false, 2, 2},
+        {QuantityIntent::fraction(1, 2), false, 2, 3},
+        {QuantityIntent::units(5), false, 4, 5},
+        {QuantityIntent::units(2), true, 2, 2},
+    };
+    for (const auto& row : rows) {
+        auto m = empty_machine();
+        const auto a = add_lot(m, side, "A", 4);
+        if (row.middle) add_lot(m, side, "B", 3);
+        const auto b = add_lot(m, side, "A", 6);
+        m.exit({"C", "C", 4, 1}, {"A"}, row.wish, {{Price::Market}});
+        expect(std::abs(m.book().back().steps) == 6 - row.second,
+               "market leg did not play into its own lot");
+        const auto fills = m.jump(100);
+        expect_fills(fills, {{"C", other, row.first, 100}, {"C", other, row.second, 100}});
+        expect_cut(fills[0], a, row.first);
+        expect_cut(fills[1], b, row.second);
+    }
+}
+
+// Recorded: a later play can spend the first lot, both lots, or
+// neither. A collected part can outlive its own lot.
+void market_neighbours(Side side) {
+    const auto other = opposite(side);
+    for (bool order_first : {false, true}) {
+        auto m = empty_machine();
+        const auto a = add_lot(m, side, "A", 4);
+        const auto middle = add_lot(m, side, "B", 3);
+        const auto b = add_lot(m, side, "A", 6);
+        const auto order = [&] { m.order({"O", "O", 2, 1}, other, 5); };
+        if (order_first) order();
+        m.exit({"C", "C", 4, 2}, {"A"}, QuantityIntent::units(2), {{Price::Market}});
+        if (!order_first) order();
+        const auto fills = m.jump(100);
+        if (order_first) {
+            expect_fills(fills, {{"O", other, 5, 100}, {"C", other, 2, 100},
+                                 {"C", other, 2, 100}});
+            expect(fills[1].owner == a, "collected part lost its owner");
+            expect_cut(fills[1], middle, 2);
+            expect_cut(fills[2], b, 2);
+        } else {
+            expect_fills(fills, {{"C", other, 2, 100}, {"O", other, 5, 100}});
+            expect_cut(fills[0], b, 2);
+        }
+        const auto& cuts = fills[order_first ? 0 : 1].taken;
+        expect(cuts.size() == 2 && cuts[0].lot == a && cuts[0].steps == 4
+               && cuts[1].lot == middle && cuts[1].steps == 1, "wrong oldest lots");
+    }
+    auto m = empty_machine();
+    const auto a = add_lot(m, side, "A", 4);
+    const auto b = add_lot(m, side, "A", 6);
+    auto half = m;
+    half.exit({"C", "C", 4, 1}, {"A"}, QuantityIntent::fraction(1, 2), {{Price::Market}});
+    half.order({"O", "O", 2, 2}, other, 5);
+    expect_fills(half.jump(100), {{"O", other, 5, 100}});
+    expect(half.lots().size() == 1 && half.lots()[0].number == b
+           && std::abs(half.lots()[0].steps) == 5, "sleeping parts filled");
+
+    m.exit({"C", "C", 4, 1}, {"A"}, QuantityIntent::units(2), {{Price::Market}});
+    m.exit({"D", "D", 4, 2}, {"A"}, QuantityIntent::units(3), {{Price::Market}});
+    const auto fills = m.jump(100);
+    expect_fills(fills, {{"C", other, 2, 100}, {"D", other, 2, 100}, {"C", other, 2, 100}});
+    expect_cut(fills[0], a, 2);
+    expect_cut(fills[1], a, 2);
+    expect_cut(fills[2], b, 2);
+}
+
+// Derived, not measured: on a held lot the market comes first. At
+// birth a named price precedes a general market, then a general price.
+void market_priority(Side side) {
+    const auto other = opposite(side);
+    auto m = holding(side, 5);
+    const double level = side == Side::Buy ? 110 : 90;
+    m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::units(4), {{Price::Limit, level}});
+    m.exit({"Y", "Y", 4, 2}, {}, QuantityIntent::all(), {{Price::Limit, level}});
+    m.exit({"C", "C", 4, 3}, {}, QuantityIntent::units(2), {{Price::Market}});
+    m.order({"H", "H", 2, 4}, side, 5, {Price::Limit, 100});
+    expect_fills(m.jump(100), {{"C", other, 2, 100}, {"H", side, 5, 100},
+                               {"C", other, 1, 100}});
+    expect_fills(m.jump(level), {{"X", other, 3, level}, {"X", other, 4, level}});
+}
+
 // Recorded on TradingView: only the market order and the stop slip.
 void fill_prices(Side side) {
     const double direction = side == Side::Buy ? 1 : -1;
@@ -970,6 +1125,11 @@ bool calls_and_points() {
         {"first scope", first_scope},
         {"cancel leftover", cancel_leftover},
         {"cancel and wake", cancel_and_wake},
+        {"later lots", later_lots},
+        {"end of cover", end_of_cover},
+        {"held lots", held_lots},
+        {"market neighbours", market_neighbours},
+        {"market priority", market_priority},
         {"fill prices", fill_prices},
         {"highest price", highest_price},
         {"refused fill", refused_fill},

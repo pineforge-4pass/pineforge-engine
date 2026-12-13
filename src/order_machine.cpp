@@ -66,6 +66,10 @@ Side exit_side(const Lot& lot) {
     return lot.steps > 0 ? Side::Sell : Side::Buy;
 }
 
+bool at_market(const std::vector<Leg>& legs) {
+    return legs.size() == 1 && legs.front().kind == Price::Market;
+}
+
 void follow(TrailState& trail, const Leg& leg, Side side, double price) {
     const Price better{Price::Trail, trail.armed ? trail.best : leg.level};
     if (better.reached(side, price)) {
@@ -178,8 +182,9 @@ void Machine::close(Call call, Scope scope, QuantityIntent wish) {
     place({std::move(call), side, steps, {}, std::move(scope), 0, true}, old);
 }
 
-void Machine::play(const Order& order, Steps change) {
+void Machine::play(const Order& order, Steps change, Ticket owner) {
     const Steps rest = spend(state_.book, change, [&](const BookLot& lot) {
+        if (owner) return lot.lot == owner;
         return !order.close || order.close->includes(lot.id);
     }, [&](const BookLot& spent, Steps) {
         if (!spent.lot) return;
@@ -228,14 +233,13 @@ void Machine::place(Order next, std::vector<Order>::iterator old) {
 }
 
 void Machine::cancel(const std::string& id) {
-    const Steps before = projected();
     const auto matches = [&](const auto& item) { return item.call.key == id; };
     bool removed = erase_if(state_.orders, matches);
     removed |= erase_if(state_.cover, matches);
     // A call can end while its orders on other lots keep working.
     // Withdrawing those alone does not undo earlier plays.
     for (auto& lot : state_.lots) erase_if(lot.exits, matches);
-    for (auto* lot : ranked({})) review(*lot, before);
+    for (auto* lot : ranked({})) review(*lot);
     if (removed) reset_book();
 }
 
@@ -258,16 +262,16 @@ std::vector<Lot*> Machine::ranked(const Scope& scope) {
     return selected;
 }
 
-void Machine::attach(Lot& lot, const Cover& call) {
+Exit Machine::make_exit(const Lot& lot, const Cover& call) {
     const auto place = ++state_.tail;
     TrailState trail;
     auto legs = priced_legs(lot, call.legs, market_.tick, trail, state_.here);
-    lot.exits.push_back({place, call.call, amount(call.wish, lot.size), 0, std::move(legs),
-                         std::vector<Ticket>(call.legs.size(), place), trail, false});
+    return {place, call.call, amount(call.wish, lot.size), 0, std::move(legs),
+            std::vector<Ticket>(call.legs.size(), place), trail, false};
 }
 
-void Machine::review(Lot& lot, Steps projected, const Cover* called) {
-    const Steps available = std::max<Steps>(0, lot.steps > 0 ? projected : -projected);
+void Machine::review(Lot& lot, const Cover* called) {
+    const auto side = exit_side(lot);
     Steps left = std::abs(lot.steps);
     for (auto& x : lot.exits) {
         const bool update = called && x.call.key == called->call.key;
@@ -276,7 +280,8 @@ void Machine::review(Lot& lot, Steps projected, const Cover* called) {
         left -= wanted; // older plans reserve even what the book cannot give
         if (!update && !x.asleep && x.steps == wanted) continue;
 
-        const Steps steps = std::min(wanted, available);
+        const Steps steps = std::min(wanted, std::max<Steps>(0, -sign(side) * projected()));
+        const Steps previous = x.asleep ? 0 : x.steps;
         const bool keep = !x.asleep && steps == x.steps;
         if (x.asleep) x.number = ++state_.tail;
         if (update) {
@@ -298,12 +303,19 @@ void Machine::review(Lot& lot, Steps projected, const Cover* called) {
             for (auto& place : x.places) place = ++state_.tail;
         }
         x.steps = steps;
+        if (steps && at_market(x.legs)) {
+            const Steps change = previous ? steps - previous : sign(side) * steps;
+            play({x.call, side, steps, {}, {}, x.places.front(), false}, change, lot.number);
+        }
         x.asleep = false;
     }
 }
 
 void Machine::exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg> legs) {
     const auto mine = ranked(scope);
+    const bool market = at_market(legs);
+    if (market)
+        for (auto* lot : mine) sleep_exits(*lot);
     if (mine.empty() && std::none_of(orders().begin(), orders().end(),
         [&](const Order& o) { return !o.close && scope.includes(o.call.lot_id); })) return;
 
@@ -315,31 +327,39 @@ void Machine::exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg>
     else *old = std::move(next);
 
     const auto& id = old->call.key;
-    const Steps before = projected();
     for (auto* lot : mine) {
         if (std::find(lot->done.begin(), lot->done.end(), id) != lot->done.end()) continue;
-        if (std::none_of(lot->exits.begin(), lot->exits.end(),
-            [&](const Exit& x) { return x.call.key == id; })) attach(*lot, *old);
-        review(*lot, before, &*old);
+        auto& exits = lot->exits;
+        if (std::none_of(exits.begin(), exits.end(), [&](const Exit& x) { return x.call.key == id; })) {
+            const auto where = market ? std::find_if(exits.begin(), exits.end(),
+                [](const Exit& x) { return !at_market(x.legs); }) : exits.end();
+            exits.insert(where, make_exit(*lot, *old));
+        }
+        review(*lot, &*old);
     }
 }
 
 void Machine::open(const Fill& fill) {
-    state_.lots.push_back({fill.lot, fill.call.lot_id, fill.call.ref, sign(fill.side) * fill.opened,
-                           fill.opened, fill.price, {}, {}});
+    Lot lot{fill.lot, fill.call.lot_id, fill.call.ref, sign(fill.side) * fill.opened,
+            fill.opened, fill.price, {}, {}};
     reset_book();
-    auto& lot = state_.lots.back();
+    state_.book.push_back({lot.id, lot.steps, lot.number});
     auto& seen = state_.seen;
     if (std::find(seen.begin(), seen.end(), lot.id) == seen.end()) seen.push_back(lot.id);
-    // Named cover has first claim at birth. Keep call order within each group.
+    // At birth each claim is made once. Put the lot in the book first
+    // so a play can spend it without putting its new neighbours to sleep.
     for (bool general : {false, true}) {
-        for (auto& c : state_.cover) {
-            if (c.scope.id.empty() != general || !c.scope.includes(lot.id)) continue;
-            c.waiting = false;
-            attach(lot, c);
+        for (bool market : {true, false}) {
+            for (auto& c : state_.cover) {
+                if (c.scope.id.empty() != general || !c.scope.includes(lot.id)
+                    || at_market(c.legs) != market) continue;
+                c.waiting = false;
+                lot.exits.push_back(make_exit(lot, c));
+            }
         }
     }
-    review(lot, lot.steps);
+    review(lot);
+    state_.lots.push_back(std::move(lot));
 }
 
 Fill Machine::fill(const Due& due, std::optional<double> through) {
@@ -367,7 +387,6 @@ Fill Machine::fill(const Due& due, std::optional<double> through) {
         result.refused = true;
         return result;
     }
-    const Steps before = projected();
     const Steps rest = spend(state_.lots, sign(order.side) * order.steps, [&](const Lot& lot) {
         if (due.owner) return lot.number == due.owner;
         return !order.close || order.close->includes(lot.id);
@@ -386,7 +405,7 @@ Fill Machine::fill(const Due& due, std::optional<double> through) {
         }
         // A still live exit spent its own reservation. Its neighbours
         // keep theirs. A collected order can also outlive that reservation.
-        if (lot.number != due.owner || !stands) review(lot, before);
+        if (lot.number != due.owner || !stands) review(lot);
     });
     erase_if(state_.lots, [](const Lot& lot) { return !lot.steps; });
     if (lots().empty() && !result.taken.empty())
