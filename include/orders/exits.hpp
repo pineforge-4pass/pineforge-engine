@@ -31,13 +31,12 @@ inline void exit(om::Machine& machine, const Settings& settings, const ExitCall&
     if (!std::isnan(call.loss))
         legs.push_back({om::Price::Stop, call.loss * tick, true, 0, call.stop_text});
 
-    const bool points = !std::isnan(call.trail_points);
-    if (points || !std::isnan(call.trail_price)) {
-        // The machine compares raw starts to decide whether a trail continues.
-        const double start = points ? call.trail_points * tick : call.trail_price;
-        const double offset = std::isnan(call.trail_offset) ? 0 : std::floor(call.trail_offset) * tick;
-        legs.push_back({om::Price::Trail, start, points, offset, call.trail_text});
-    }
+    // The machine compares both raw starts to decide whether a trail continues.
+    const double offset = std::isnan(call.trail_offset) ? 0 : std::floor(call.trail_offset) * tick;
+    if (!std::isnan(call.trail_points))
+        legs.push_back({om::Price::Trail, call.trail_points * tick, true, offset, call.trail_text});
+    if (!std::isnan(call.trail_price))
+        legs.push_back({om::Price::Trail, call.trail_price, false, offset, call.trail_text});
 
     // An empty list ends the earlier exit in this scope.
     machine.exit(std::move(event), {call.from_entry}, wish(call.qty, call.percent, settings.step),
