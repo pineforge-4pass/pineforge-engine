@@ -99,7 +99,14 @@ Side exit_side(const Lot& lot) {
     return lot.steps > 0 ? Side::Sell : Side::Buy;
 }
 
+// The lookup after the table passes three quarters splits every place,
+// even when the lookup finds a name already there.
+void grow_names(State& state, std::size_t count) {
+    if (count > state.name_places - state.name_places / 4) state.name_places *= 2;
+}
+
 void remember(State& state, const std::string& id) {
+    grow_names(state, state.seen.size());
     const auto [at, added] = state.seen_at.try_emplace(id, state.seen.size());
     if (!added) return;
     try {
@@ -113,8 +120,10 @@ void remember(State& state, const std::string& id) {
 // A caller can supply earlier ids when building a starting position.
 // A snapshot from the machine already has every position.
 void remember(State& state) {
-    for (auto i = state.seen_at.size(); i < state.seen.size(); ++i)
+    for (auto i = state.seen_at.size(); i < state.seen.size(); ++i) {
+        grow_names(state, i);
         state.seen_at.insert_or_assign(state.seen[i], i);
+    }
 }
 
 bool at_market(const std::vector<Leg>& legs) {
@@ -532,6 +541,7 @@ std::vector<Outcome> Machine::close(Call call, Scope scope, QuantityIntent wish)
         held += lot.steps;
         ++count;
     }
+    if (count && !scope.id.empty()) remember(state_, scope.id);
     if (!held || book().size() < count)
         return unplaced(What::Refused, Why::NothingToCover);
     const auto side = held > 0 ? Side::Sell : Side::Buy;
@@ -780,12 +790,20 @@ std::vector<Lot*> Machine::ranked(const Scope& scope) {
         if (scope.includes(lot.id)) selected.push_back(&lot);
     if (scope.id.empty() && selected.size() > 1) {
         const auto count = state_.seen.size();
-        std::vector<std::pair<std::size_t, Lot*>> ranks;
+        const auto span = State::first_places * std::max<std::size_t>(count, 1);
+        using Position = std::pair<std::size_t, std::size_t>;
+        std::vector<std::pair<Position, Lot*>> ranks;
         ranks.reserve(selected.size());
         for (auto* lot : selected) {
             const auto at = state_.seen_at.find(lot->id);
             const auto younger = at == state_.seen_at.end() ? count : count - 1 - at->second;
-            ranks.emplace_back(rank_(lot->id, count, younger), lot);
+            // Each doubling adds the next hash bit above the initial
+            // places. Neither the order within a place nor lot age flips.
+            std::uint32_t hash = 0;
+            for (unsigned char c : lot->id) hash = 31U * hash + c;
+            const auto split = (hash ^ (hash >> 16)) & (state_.name_places - State::first_places);
+            const auto base = rank_(lot->id, count, younger) % span;
+            ranks.emplace_back(Position{split, base}, lot);
         }
         std::stable_sort(ranks.begin(), ranks.end(), [](const auto& a, const auto& b) {
             return a.first < b.first;

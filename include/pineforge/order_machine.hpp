@@ -218,6 +218,9 @@ struct State {
     // A name can be free while a previous group still has working members.
     std::map<std::pair<Group::Kind, std::string>, Ticket> groups;
     Ticket margin_calls = 0; // calls made, including those that never trade
+    // The same names can still be waiting for the lookup that splits their places.
+    static constexpr std::size_t first_places = 16;
+    std::size_t name_places = first_places;
 };
 
 struct Taken {
@@ -266,6 +269,8 @@ struct Market {
 
 // count is the number of distinct ids seen. younger is how many came
 // after this id, or count if the id has not been seen.
+// The initial place times count plus the rank within that place.
+// The machine splits these places as more names arrive.
 using Rank = std::function<std::size_t(const std::string& id, std::size_t count,
                                        std::size_t younger)>;
 
