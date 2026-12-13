@@ -4501,10 +4501,11 @@ def _tv_served_range_ms(meta: dict) -> tuple[int, int] | None:
     the signal bar does not read it.
     Its ``to`` bounds the feed when neither an explicit bound nor a metrics
     end applies.
-    Request feeds keep rows before ``from``. Their exclusive cutoff is
+    Raw request feeds keep rows before ``from``. Their exclusive cutoff is
     ``to`` for a half-open range or ``to`` plus the chart interval for an
-    inclusive range, when that interval is known. The chart feed keeps
-    its own bound (_apply_range_end_regime).
+    inclusive range, when that interval is known. This supplies the inputs
+    to finish a requested bar whose open is in range. The Pine adapter
+    checks the requested open against the chart bound (_apply_range_end_regime).
     A malformed record raises ValueError, and main() refuses the run."""
     if "tv_served_range_ms" not in meta:
         return None
@@ -5638,14 +5639,18 @@ def _main_run(args, resources) -> int:
     # engine's range-end close lands on that last bar. The runner writes
     # the marked row when the tape has one (_tv_tape_has_range_end_rows).
     # An explicit --emit-window-ohlcv or --no-trim-output run measures the
-    # feed it was given. A served range bounds request feeds too, and the
-    # engine's auxiliary routing keeps the last chart bar's full slice.
+    # feed it was given. Keep the inclusive end before the magnifier can
+    # extend the raw input to finish the last chart bar.
     if tv_window_used:
         try:
             served_range = _tv_served_range_ms(params)
         except ValueError as error:
             sys.exit(f"error: refused {error}")
         print(f"  range-end: {_apply_range_end_regime(strategy_dir, params, run_kwargs)}")
+        run_kwargs["syminfo_metadata"] = {
+            **(run_kwargs.get("syminfo_metadata") or {}),
+            "series_end_ms": run_kwargs.get("ohlcv_end_ms"),
+        }
         # The measurement STARTS on the feed bar preceding TV's first entry
         # bar — the bar the first entry's order was placed on — found by
         # walking the feed the engine is fed (both bounds applied), so a

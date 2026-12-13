@@ -584,7 +584,9 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         }
 
         pine.lower_tf_sub_bar_index = 0;
+        const double series_end = get_syminfo_metadata(series_end_key());
         for (const Bar& bar : requested_bars) {
+            if (past_request_end(bar.timestamp, series_end, script_tf_, state.tf)) break;
             state.feed_count++;
             state.current_bar = bar;
             state.current_sub_bar_count = 1;
