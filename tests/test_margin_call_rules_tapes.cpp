@@ -101,22 +101,6 @@ constexpr std::size_t kRecordedTvRows = 0;
 // A listed tape that starts matching fails the test until its entry is
 // removed.
 const std::vector<std::pair<std::string, std::string>> kKnownDivergences = {
-    {"coof/coof-low-call-s1",
-     "a slipped long's one-unit call at the low (not implemented: test_pooc_open_money_event_l4b pins no call there)"},
-    {"schedule/fresh-p2-coof",
-     "a carried short's source-close / fresh-opening call schedule (not implemented)"},
-    {"schedule/fresh-plus02-coof",
-     "a carried short's source-close / fresh-opening call schedule (not implemented)"},
-    {"quantum/short-m50-s0",
-     "a short's call quantum at margin 50 (not implemented)"},
-    {"quantum/short-m50-s2",
-     "a short's call quantum at margin 50 (not implemented)"},
-    {"quantum/short-m50-s5",
-     "a short's call quantum at margin 50 (not implemented)"},
-    {"counter-controls/margin_fractional_boundary",
-     "a multi-lot short's call at the high, split first in first out (not implemented)"},
-    {"counter-controls/margin_batch_50",
-     "a multi-lot long at margin 50 with a per-contract fee (not implemented)"},
 };
 
 std::string fixture(const std::string& relative) {
