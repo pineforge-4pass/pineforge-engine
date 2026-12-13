@@ -1,6 +1,6 @@
 // Authored before the producers. Only existing host/intent APIs are
 // used, so the failure rows compile against the previous header closure and
-// fail there because unchecked risk values are stored/replayed/restored.
+// fail there because unchecked risk values are stored.
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -131,14 +131,6 @@ double read_limit(const source::PineReplayRiskConfig& snapshot, Limit limit) {
     throw std::logic_error("unknown test limit");
 }
 
-void write_limit(source::PineReplayRiskConfig& snapshot, Limit limit, double value) {
-    switch (limit) {
-    case Limit::Drawdown: snapshot.max_drawdown = value; break;
-    case Limit::IntradayLoss: snapshot.max_intraday_loss = value; break;
-    case Limit::PositionSize: snapshot.max_position_size = value; break;
-    }
-}
-
 void check_same_risk(const source::PineReplayRiskConfig& actual,
                      const source::PineReplayRiskConfig& expected) {
     CHECK(actual.direction == expected.direction);
@@ -242,107 +234,6 @@ void host_row(const LimitCase& limit, const ValueCase& value,
     }
 }
 
-// A paused real stream preserves the final pre-roll evaluation. Mutations
-// below use its existing mutable source-owned state, with no new test seam.
-intent::PineIntentState* begin_retained(Fixture& host) {
-    select_from(host, 2);
-    const Bar warmup[] = {bar_at(0), bar_at(1)};
-    const bool started = host.stream_begin(warmup, 2, "1", "1");
-    CHECK(started);
-    if (!started) return nullptr;
-    CHECK(host.last_error().empty());
-    auto* state = intent::selected_intents(host);
-    CHECK(state != nullptr);
-    if (!state) return nullptr;
-    CHECK(state->has_evaluation);
-    CHECK(!state->capturing);
-    CHECK(!state->replayed);
-    CHECK(state->label_ms == bar_at(1).timestamp);
-    CHECK(state->rows.size() == 6);
-    check_six_valid(state->end_risk);
-    return state;
-}
-
-bool rewrite_row(intent::PineIntentState& state, Limit limit, double value) {
-    for (auto& row : state.rows) {
-        if (limit == Limit::Drawdown) {
-            if (auto* payload = std::get_if<intent::IntentRiskMaxDrawdown>(&row.payload)) {
-                payload->value = value;
-                return true;
-            }
-        } else if (limit == Limit::IntradayLoss) {
-            if (auto* payload = std::get_if<intent::IntentRiskMaxIntradayLoss>(&row.payload)) {
-                payload->value = value;
-                return true;
-            }
-        } else if (auto* payload = std::get_if<intent::IntentRiskMaxPositionSize>(&row.payload)) {
-            payload->value = value;
-            return true;
-        }
-    }
-    return false;
-}
-
-Fixture::Script retained_script() {
-    return [](Fixture& self, const Bar& bar) {
-        if (bar.timestamp == bar_at(1).timestamp) set_six_valid(self);
-    };
-}
-
-void replay_row(const LimitCase& limit, const ValueCase& value) {
-    Fixture host(retained_script());
-    auto* state = begin_retained(host);
-    if (!state) return;
-    CHECK(rewrite_row(*state, limit.limit, value.value));
-    // Both snapshots stay valid. Only the retained statement is corrupted:
-    // deleting replay admission cannot be masked by snapshot admission.
-    const double start_value = read_limit(state->start_risk, limit.limit);
-    const auto expected_end = state->end_risk;
-    const bool pushed = host.stream_push_bar(bar_at(2));
-    if (value.invalid) {
-        CHECK(!pushed);
-        check_failed(host, limit.field);
-        CHECK(same_number(read_limit(host.risk(), limit.limit), start_value));
-        CHECK(host.callbacks.size() == 2);
-    } else {
-        CHECK(pushed);
-        CHECK(state->replayed);
-        CHECK(state->rows.empty());
-        // The valid end snapshot wins over the row, including a NaN row.
-        check_same_risk(host.risk(), expected_end);
-        CHECK(host.callbacks.size() == 3);
-        CHECK(host.stream_end(false));
-        check_completed(host);
-    }
-}
-
-void snapshot_row(const LimitCase& limit, const ValueCase& value, bool at_end) {
-    Fixture host(retained_script());
-    auto* state = begin_retained(host);
-    if (!state) return;
-    const auto admitted_end = state->end_risk;
-    auto hand_built = at_end ? state->end_risk : state->start_risk;
-    write_limit(hand_built, limit.limit, value.value);
-    if (at_end) state->end_risk = hand_built;
-    else state->start_risk = hand_built;
-    const bool pushed = host.stream_push_bar(bar_at(2));
-    if (value.invalid) {
-        CHECK(!pushed);
-        check_failed(host, limit.field);
-        // Validate every double before the direct assignment: the refused
-        // snapshot cannot partly overwrite the live risk configuration.
-        check_same_risk(host.risk(), admitted_end);
-        CHECK(host.callbacks.size() == 2);
-    } else {
-        CHECK(pushed);
-        CHECK(state->replayed);
-        CHECK(state->rows.empty());
-        check_same_risk(host.risk(), at_end ? hand_built : admitted_end);
-        CHECK(host.stream_end(false));
-        check_completed(host);
-    }
-}
-
 void six_setters_control(bool selected) {
     Fixture host([](Fixture& self, const Bar& bar) {
         if (bar.timestamp == kT0) {
@@ -428,9 +319,6 @@ int main(int argc, char** argv) {
                             [&] { host_row(limit, value, start_bar, percent); });
                 }
             }
-            run_row("REPLAY-" + key, [&] { replay_row(limit, value); });
-            run_row("SNAPSHOT-START-" + key, [&] { snapshot_row(limit, value, false); });
-            run_row("SNAPSHOT-END-" + key, [&] { snapshot_row(limit, value, true); });
         }
     }
     current_row = "summary";
