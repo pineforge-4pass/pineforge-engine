@@ -71,10 +71,11 @@ std::vector<Leg> priced_legs(const Lot& lot, std::vector<Leg> legs, double tick)
 }
 
 auto priority(const Order& order) {
-    const bool limit = order.price.kind == Price::Limit;
+    const Price price = order.working_price();
+    const bool limit = price.kind == Price::Limit;
     const bool buy = order.side == Side::Buy;
-    const double harder = buy == limit ? order.price.level : -order.price.level;
-    return std::make_tuple(limit, !buy, order.price.kind == Price::Stop, harder, order.place);
+    const double harder = buy == limit ? price.level : -price.level;
+    return std::make_tuple(limit, !buy, price.kind == Price::Stop, harder, order.place);
 }
 
 } // namespace
@@ -186,8 +187,10 @@ void Machine::place(Order next, std::vector<Order>::iterator old) {
     }
     if (found) {
         if (old->call.function == next.call.function && old->steps == next.steps
-            && old->price.kind == next.price.kind && old->price.level == next.price.level) {
+            && old->price.kind == next.price.kind && old->price.level == next.price.level
+            && old->price.limit == next.price.limit) {
             next.place = old->place;
+            next.armed = old->armed;
             *old = std::move(next);
             return;
         }
@@ -312,7 +315,8 @@ void Machine::open(const Fill& fill) {
 
 Fill Machine::fill(const Due& due, std::optional<double> through) {
     const auto& order = due.order;
-    const double shift = order.price.kind == Price::Limit ? through.value_or(0) : market_.slippage;
+    const auto kind = order.working_price().kind;
+    const double shift = kind == Price::Limit ? through.value_or(0) : market_.slippage;
     const double price = last_price_ + sign(order.side) * shift;
     Fill result{order.call, order.side, order.steps, price, {}, 0, 0, due.owner};
     bool stands = false;
@@ -329,8 +333,7 @@ Fill Machine::fill(const Due& due, std::optional<double> through) {
     }
     // The order is gone. A refusal leaves its play in the book and
     // spends nothing, even when part of the order could have closed a lot.
-    if ((!through || order.price.kind == Price::Stop)
-        && order.call.highest && price > *order.call.highest) {
+    if ((!through || kind == Price::Stop) && order.call.highest && price > *order.call.highest) {
         result.steps = 0;
         result.refused = true;
         return result;
@@ -415,10 +418,16 @@ std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
             batch.push_back({std::move(*reached), lot.number, x.number});
         }
     };
+    // Reaching the stop gives the limit its first turn at this same point.
+    for (auto& o : queue_.orders) {
+        if (o.price.kind == Price::StopLimit && !o.armed && eligible(o.call))
+            o.armed = reached_at_point(o.price, o.side);
+    }
     // No new plain order can be submitted during a point. Move the
     // reached markets and stops out of the working queue just once.
     erase_if(queue_.orders, [&](const Order& o) {
-        if (!eligible(o.call) || o.price.kind == Price::Limit || !reached_at_point(o.price, o.side))
+        const auto price = o.working_price();
+        if (!eligible(o.call) || price.kind == Price::Limit || !reached_at_point(price, o.side))
             return false;
         later.push_back({o, 0, 0});
         return true;
@@ -440,7 +449,7 @@ std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
             later.clear();
             if (turn.empty()) {
                 for (const auto& o : queue_.orders)
-                    if (eligible(o.call) && reached_at_point(o.price, o.side))
+                    if (eligible(o.call) && reached_at_point(o.working_price(), o.side))
                         later.push_back({o, 0, 0});
                 for (const auto& lot : lots_) collect(lot, true, later);
                 if (later.empty()) break;

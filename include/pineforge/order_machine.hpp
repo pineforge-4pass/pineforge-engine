@@ -19,19 +19,26 @@ enum class Side { Buy, Sell };
 enum class From { NextPoint, ThisPoint };
 
 struct Price {
-    enum Kind { Market, Stop, Limit } kind = Market;
+    enum Kind { Market, Stop, Limit, StopLimit } kind = Market;
     double level = 0;
+    double limit = 0; // StopLimit: level arms the order, limit prices it
 
-    bool reached_above(Side side) const { return (side == Side::Buy) == (kind == Stop); }
+    bool reached_above(Side side) const {
+        return (side == Side::Buy) == (kind == Stop || kind == StopLimit);
+    }
     bool reached(Side side, double price) const;
 };
 
 inline Price on_tick(Price price, Side side, double tick) {
     if (price.kind == Price::Market || !(tick > 0) || !std::isfinite(tick)) return price;
-    const double ticks = price.level / tick;
     constexpr double near_tick = 1e-9; // Derived, not measured.
-    price.level = (price.reached_above(side) ? std::ceil(ticks - near_tick)
-                                            : std::floor(ticks + near_tick)) * tick;
+    const auto round_level = [tick](double level, bool above) {
+        const double ticks = level / tick;
+        return (above ? std::ceil(ticks - near_tick) : std::floor(ticks + near_tick)) * tick;
+    };
+    const bool above = price.reached_above(side);
+    price.level = round_level(price.level, above);
+    if (price.kind == Price::StopLimit) price.limit = round_level(price.limit, !above);
     return price;
 }
 
@@ -108,6 +115,11 @@ struct Order {
     std::optional<Scope> close;
     Ticket place;
     bool current;
+    bool armed = false;
+
+    Price working_price() const {
+        return armed ? Price{Price::Limit, price.limit} : price;
+    }
 };
 
 struct Taken {

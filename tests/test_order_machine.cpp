@@ -454,6 +454,57 @@ void through_limit(Side side) {
     expect_fills(capped.point(100 - direction * 2), {{"L", side, 1, 100}});
 }
 
+// Recorded on TradingView: the stop arms a limit even at the last point.
+void stop_limit(Side side) {
+    const double direction = side == Side::Buy ? 1 : -1;
+    const double stop = 100 + direction * 5;
+    const double limit = 100 + direction * 3;
+    Machine m({1, 1, 2}, lot_rank);
+    m.jump(100);
+    m.start();
+    m.order({"A", "A", 2, 0}, side, 1, {Price::StopLimit, stop, limit});
+    expect_fills(m.point(100), {});
+    expect_fills(m.point(stop), {});
+    expect(m.orders().at(0).armed, "stop did not arm the limit");
+    const double past = 100 + direction * 2;
+    expect_fills(m.jump(past), {{"A", side, 1, past}});
+
+    m.start();
+    m.order({"B", "B", 2, 1}, side, 1, {Price::StopLimit, stop, 100 + direction * 7});
+    m.order({"L", "L", 2, 2}, side, 1, {Price::Limit, 100 + direction * 6});
+    expect_fills(m.point(stop), {{"L", side, 1, stop}, {"B", side, 1, stop}});
+}
+
+// Recorded on TradingView: a repeat keeps the armed order by both ticks and size.
+void repeat_stop_limit(Side side) {
+    const double direction = side == Side::Buy ? 1 : -1;
+    const double stop = 100 + direction * 5;
+    const double limit = 100 + direction * 3;
+    auto m = empty_machine();
+    m.start();
+    m.entry({"A", "A", 1, 0}, side, 1, 2, {Price::StopLimit, stop, limit});
+    expect_fills(m.point(stop), {});
+    const auto place = m.orders().at(0).place;
+    m.start();
+    const auto repeat = [&](double s, double l, Steps size, bool keep) {
+        auto copy = m;
+        copy.entry({"A", "A", 1, 1}, side, size, 2, {Price::StopLimit, s, l});
+        const auto& order = copy.orders().at(0);
+        expect(order.armed == keep && (order.place == place) == keep,
+               "wrong place or arming after a repeat");
+        if (!keep) {
+            expect_fills(copy.jump(100), {});
+            expect_fills(copy.point(stop + direction), {});
+        }
+        expect_fills(copy.jump(100), {{"A", side, size, 100}});
+    };
+    repeat(stop, limit, 1, true);
+    repeat(stop - direction * 0.3, limit + direction * 0.3, 1, true);
+    repeat(stop, limit - direction * 0.3, 1, false);
+    repeat(stop + direction * 0.3, limit, 1, false);
+    repeat(stop, limit, 2, false);
+}
+
 // Recorded on TradingView: refusal ends the order but leaves its play.
 // Derived, not measured: the exit stays at work.
 void refused_call(Side side) {
@@ -719,6 +770,8 @@ bool calls_and_points() {
         {"highest price", highest_price},
         {"refused fill", refused_fill},
         {"through a limit", through_limit},
+        {"stop-limit", stop_limit},
+        {"repeat a stop-limit", repeat_stop_limit},
         {"refused call", refused_call},
         {"zero own units", zero_own_units},
         {"withdraw a close", withdraw_close},
