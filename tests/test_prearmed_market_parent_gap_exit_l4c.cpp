@@ -206,6 +206,7 @@ public:
         commission_value_ = 0.0;
         slippage_ = 0;
         pyramiding_ = 3;
+        set_syminfo_metadata("qty_step", 5e-10);
     }
 
     void on_source_bar(const Bar&) override {

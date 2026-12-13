@@ -17,7 +17,7 @@ public:
         config.margin_short = 100;
         configure_pine_strategy(config);
         set_syminfo_mintick(1);
-        if (step > 0) set_syminfo_metadata("qty_step", step);
+        set_syminfo_metadata("qty_step", step);
     }
 
     void on_source_bar(const Bar&) override {
@@ -59,6 +59,6 @@ int main() {
     // truncation, and take one unit only when no whole step fits.
     bool ok = check(1.0 / 16, 0.75);
     ok &= check(0.25, 1);
-    ok &= check(0, 64.0 / 65);
+    ok &= check(1.0 / 65, 64.0 / 65);
     return ok ? 0 : 1;
 }

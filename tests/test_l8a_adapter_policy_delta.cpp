@@ -270,8 +270,9 @@ public:
 
 void explicit_percent_sizing() {
     const std::vector<Bar> tape = {flat(2'000), flat(62'000), flat(122'000)};
+    const auto info = symbol(1e-13);
     ExplicitPercentSizing cash(CommissionType::CASH_PER_ORDER, 5.0);
-    run_rich(cash, tape);
+    run_rich(cash, tape, info);
     // Derived, not measured: a script's entry has no size type of its own.
     // Recorded on TradingView for the default percent size with a cash fee:
     // the equity counts every paid fee, and the order's own fee comes off.
@@ -279,7 +280,7 @@ void explicit_percent_sizing() {
     CHECK(near(cash.live_position_size(), -10.9, 1e-10));
 
     ExplicitPercentSizing percent(CommissionType::PERCENT, 1.0);
-    run_rich(percent, tape);
+    run_rich(percent, tape, info);
     CHECK(near(percent.live_position_size(), -10.8910891089109, 1e-10));
 }
 

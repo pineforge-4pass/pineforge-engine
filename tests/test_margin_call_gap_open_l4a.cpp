@@ -60,6 +60,7 @@ static bool near(double a, double b, double tol = 1e-6) {
 namespace {
 
 static constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+static constexpr double kFractionalStep = 1e-10;
 
 static Bar mk_bar(int64_t ts, double o, double h, double l, double c, double v) {
     Bar b;
@@ -83,7 +84,7 @@ public:
 // filling at bar0 close = 100 -> qty 10, liquidation price 100.
 class ShortProbe : public MCEngine {
 public:
-    explicit ShortProbe(double qty_step = 0.0, bool disable_mc = false) {
+    explicit ShortProbe(double qty_step = kFractionalStep, bool disable_mc = false) {
         initial_capital_ = 1000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
@@ -91,7 +92,7 @@ public:
         commission_value_ = 0.0;
         margin_short_ = 100.0;
         process_orders_on_close_ = true;
-        qty_step_ = qty_step;
+        set_syminfo_metadata("qty_step", qty_step);
         syminfo_mintick_ = 0.01;
         if (disable_mc) set_margin_call_enabled(false);
     }
@@ -117,6 +118,7 @@ public:
         commission_value_ = 0.0;
         margin_long_ = 20.0;
         process_orders_on_close_ = true;
+        set_syminfo_metadata("qty_step", kFractionalStep);
         syminfo_mintick_ = 0.01;
     }
     void on_source_bar(const Bar& /*bar*/) override {
@@ -288,7 +290,7 @@ static void test_gap_open_disabled() {
         mk_bar(2000, 104.0, 130.0, 103.0, 128.0, 1.0),
         mk_bar(3000, 128.0, 128.5, 127.0, 128.0, 1.0),
     };
-    ShortProbe eng(/*qty_step=*/0.0, /*disable_mc=*/true);
+    ShortProbe eng(kFractionalStep, /*disable_mc=*/true);
     eng.run(bars.data(), (int)bars.size());
     CHECK(eng.trade_count() == 0);
 }

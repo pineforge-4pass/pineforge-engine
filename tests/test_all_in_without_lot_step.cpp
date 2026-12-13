@@ -30,7 +30,7 @@ const std::vector<Round> recorded = {
 
 class Book final : public source::PineStrategyHost {
 public:
-    Book(double capital, double units, bool stepped, int rounds)
+    Book(double capital, double units, double quantity_step, int rounds)
         : units_(units), rounds_(rounds) {
         attach_pine_execution_adapter();
         source::PineStrategyConfig config;
@@ -47,7 +47,7 @@ public:
         set_syminfo_session("24x7");
         set_syminfo_pointvalue(1);
         set_syminfo_mintick(tick);
-        if (stepped) set_syminfo_metadata("qty_step", step);
+        set_syminfo_metadata("qty_step", quantity_step);
         set_margin_call_enabled(true);
     }
 
@@ -91,7 +91,7 @@ bool run(Book& book, const char* name, const std::vector<Round>& rounds) {
 }
 
 bool all_in(const char* name, bool stepped) {
-    Book book(100000, na<double>(), stepped, static_cast<int>(recorded.size()));
+    Book book(100000, na<double>(), stepped ? step : 0.00001, static_cast<int>(recorded.size()));
     if (!run(book, name, recorded)) return false;
     const int want = static_cast<int>(recorded.size());
     bool ok = book.trade_count() == want && book.live_position_size() == 0;
@@ -106,7 +106,7 @@ bool all_in(const char* name, bool stepped) {
             ok = false;
             continue;
         }
-        // A step cuts the size. Without one it keeps the part the step removes.
+        // A finer step can keep part of the next recorded step.
         const double extra = trade.qty - recorded[round].units;
         const bool size = stepped ? std::fabs(extra) < step / 1000
                                   : extra > -step / 1000 && extra < step;
@@ -123,10 +123,10 @@ bool all_in(const char* name, bool stepped) {
 
 // The capital pays five units at the price, plus less than its tenth digit.
 // For 1891.34 ticks times the tick size is one binary step above the price.
-bool tie(const char* name, bool stepped, int entry, double units, int want) {
+bool tie(const char* name, double quantity_step, int entry, double units, int want) {
     static_assert(189134 * tick > 1891.34);
     const std::vector<Round> one = {{189134, entry, 189200, units}};
-    Book book(9456.7000002, units, stepped, 1);
+    Book book(9456.7000002, units, quantity_step, 1);
     if (!run(book, name, one)) return false;
     if (book.trade_count() == want && book.live_position_size() == 0
         && (want == 0 || (book.get_report_trade(0).qty == units
@@ -139,17 +139,18 @@ bool tie(const char* name, bool stepped, int entry, double units, int want) {
 
 int main() {
     bool ok = all_in("recorded, with the step", true);
-    // Derived, not measured: every symbol on TradingView has a step. Without
-    // one the same calls spend the equity exactly, and they must still open.
-    ok &= all_in("no step", false);
+    // Derived, not measured: tenths of the recorded step still fit the equity.
+    ok &= all_in("finer step", false);
 
     // Recorded on TradingView for this tie at other prices: with a step the
     // last bit decides, and the price is ticks times the tick size.
-    ok &= tie("tie with a step", true, 189134, 5, 0);
-    // Derived, not measured: without a step both sides agree to ten digits.
-    ok &= tie("tie without a step", false, 189134, 5, 1);
+    ok &= tie("tie with the recorded step", step, 189134, 5, 0);
+    constexpr double fine_step = 0.0000001;
+    // expectation corrected: 1 -> 0, because the tick price exceeds the price ceiling.
+    // Derived, not measured: 9456.7 / 5 rounds to 1891.34, below 189134 * 0.01 even on the finer step.
+    ok &= tie("tie with a finer step", fine_step, 189134, 5, 0);
     // Derived, not measured: the rounding covers no tick and no larger size.
-    ok &= tie("one tick above, no step", false, 189135, 5, 0);
-    ok &= tie("a little larger, no step", false, 189134, 5.0000001, 0);
+    ok &= tie("one tick above, finer step", fine_step, 189135, 5, 0);
+    ok &= tie("a little larger, finer step", fine_step, 189134, 5.0000001, 0);
     return ok ? 0 : 1;
 }

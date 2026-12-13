@@ -323,6 +323,7 @@ static void test_same_cycle_finite_cash_qty_unchanged() {
             commission_value_ = 0;
             pyramiding_ = 2;
             syminfo_mintick_ = 0.01;
+            set_syminfo_metadata("qty_step", 1.0 / 95.0);
         }
         double pos_size() const { return signed_position_size(); }
         void on_source_bar(const Bar&) override {
