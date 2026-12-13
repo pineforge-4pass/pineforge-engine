@@ -1536,17 +1536,46 @@ void price_ticks(Side side) {
            && m.orders().at(1).price.level == (side == Side::Buy ? 100 : 101),
            "stop or limit rounded towards the easier tick");
     for (auto kind : {Price::Stop, Price::Limit})
-        expect(on_tick({kind, 100}, side, 1).level == 100, "whole tick moved");
+        expect(on_tick({kind, 100}, side, 1, 0).level == 100, "whole tick moved");
     m.cancel_all();
     m.order({"S", "S", 2, 2}, side, 1, {Price::Stop, 100 + direction * 0.5});
     expect_fills(m.point(100), {});
     expect_fills(m.point(100 + direction), {{"S", side, 1, 100 + direction}});
 
-    // Derived, not measured: identity cases and a level just off a tick.
-    expect(on_tick({Price::Market, 100.4}, side, 1).level == 100.4
-           && on_tick({Price::Stop, 100.4}, side, 0).level == 100.4
-           && on_tick({Price::Stop, 100 + direction * 1e-10}, side, 1).level == 100,
-           "market, missing tick or near tick moved");
+    // Derived, not measured: identity cases.
+    expect(on_tick({Price::Market, 100.4}, side, 1, 0).level == 100.4
+           && on_tick({Price::Stop, 100.4}, side, 0, 0).level == 100.4,
+           "market or missing tick moved");
+}
+
+// Recorded on TradingView in December 2026 on charts with these price
+// scales and ticks, for limits, stops and trail starts: 0.99 times
+// 0.01 / scale^2 past a tick stays on it, 1.01 times doesn't.
+void near_ticks(Side side) {
+    const struct { double scale, ticks; } charts[] = {
+        {100, 1}, {1000, 1}, {100, 25}, {100000, 1}, {1, 1}, {1, 5}};
+    for (const auto& chart : charts) {
+        const double tick = chart.ticks / chart.scale, slack = 0.01 / chart.scale / chart.scale;
+        for (auto kind : {Price::Limit, Price::Stop, Price::Trail}) {
+            const double past = Price{kind}.reached_above(side) ? slack : -slack;
+            const auto level = [&](double part) {
+                return on_tick({kind, 1000 * tick + part * past}, side, tick, slack).level;
+            };
+            expect(level(0.99) == 1000 * tick, "a near level left its tick");
+            expect(level(1.01) == (past > 0 ? 1001 : 999) * tick, "a farther level stayed");
+        }
+    }
+    // From an opening at 100, with whole ticks.
+    for (double part : {0.99, 1.01}) {
+        Machine m({1, 1, 0, 0, 0.01}, lot_rank);
+        m.start();
+        m.order({"A", "A", 2}, side, 1);
+        m.jump(100);
+        m.exit({"X", "X", 4}, {}, QuantityIntent::all(), {{Price::Limit, 5 + part * 0.01, true}});
+        const double gain = part < 1 ? 5 : 6;
+        expect(m.lots().at(0).exits.at(0).work.at(0).level == 100 + (side == Side::Buy ? gain : -gain),
+               "a distance used another allowance");
+    }
 }
 
 // Recorded on TradingView: calling again compares the tick, not the raw price.
@@ -3134,6 +3163,7 @@ bool calls_and_points() {
         {"repeat leg", repeat_leg},
         {"move one leg", move_one_leg},
         {"repeat order", repeat_order},
+        {"near ticks", near_ticks},
         {"distinct groups", distinct_groups},
         {"outside group", outside_group},
         {"market correction", market_correction},

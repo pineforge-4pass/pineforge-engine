@@ -83,7 +83,7 @@ void price_changed(Ticket& place, Ticket& tail) {
 
 // Resolve the two ways of giving a level before rounding it. A tie
 // belongs to the absolute price, whatever the order of the legs.
-std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, double tick,
+std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, const Market& market,
                              TrailState& trail, Steps wanted, Ticket& tail) {
     const auto side = exit_side(lot);
     TrailState next;
@@ -101,7 +101,7 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, doubl
             if (!p.level || d * (value - *p.level) < 0 || (value == *p.level && !leg.from_opening))
                 p = {kind, value, i};
         }
-        if (p.level) p.level = on_tick({kind, *p.level}, side, tick).level;
+        if (p.level) p.level = on_tick({kind, *p.level}, side, market.tick, market.slack).level;
         return p;
     };
     std::vector<Working> work;
@@ -118,7 +118,8 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, doubl
             } else next.place = ++tail;
         }
         if (next.best) {
-            const double p = on_tick({Price::Stop, *next.best + sign(side) * next.offset}, side, tick).level;
+            const double p = on_tick({Price::Stop, *next.best + sign(side) * next.offset}, side,
+                                     market.tick, market.slack).level;
             if (!stop.level || sign(side) * (p - *stop.level) <= 0)
                 stop = {Price::Stop, p, start.leg};
         } else if (!stop.level) stop.leg = start.leg;
@@ -301,7 +302,7 @@ void Machine::play(const Order& order, Steps change, Ticket owner) {
 void Machine::place(Order next, std::optional<std::size_t> cap) {
     auto& orders = state_.orders;
     if (next.price.kind == Price::Market) next.call.group.kind = Group::None;
-    next.price = on_tick(next.price, next.side, market_.tick);
+    next.price = on_tick(next.price, next.side, market_.tick, market_.slack);
     const Steps own = next.steps;
     const Steps on_side = cap ? projected() * sign(next.side) : 0;
     if (on_side < 0) next.steps -= on_side;
@@ -452,7 +453,7 @@ void Machine::make(Lot& lot, Exit& x, Round& round, Steps wanted, Steps units,
     const auto& call = terms ? terms->call : x.call;
     const auto& legs = terms ? terms->legs : x.legs;
     const auto old = x.trail;
-    auto work = resolve(lot, legs, market_.tick, x.trail, wanted, state_.tail);
+    auto work = resolve(lot, legs, market_, x.trail, wanted, state_.tail);
     const bool same_trail = old.price == x.trail.price && old.distance == x.trail.distance
                          && old.offset == x.trail.offset;
     for (auto& p : work) {

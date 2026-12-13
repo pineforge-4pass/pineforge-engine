@@ -31,12 +31,13 @@ struct Price {
     bool reached(Side side, double price) const;
 };
 
-inline Price on_tick(Price price, Side side, double tick) {
+// Recorded on TradingView: a level at most `slack` past a tick lies on
+// it, any other one goes to the tick that is harder to reach.
+inline Price on_tick(Price price, Side side, double tick, double slack) {
     if (price.kind == Price::Market || !(tick > 0) || !std::isfinite(tick)) return price;
-    constexpr double near_tick = 1e-9; // Derived, not measured.
-    const auto round_level = [tick](double level, bool above) {
-        const double ticks = level / tick;
-        return (above ? std::ceil(ticks - near_tick) : std::floor(ticks + near_tick)) * tick;
+    const auto round_level = [=](double level, bool above) {
+        const double ticks = level / tick, allowed = slack / tick;
+        return (above ? std::ceil(ticks - allowed) : std::floor(ticks + allowed)) * tick;
     };
     const bool above = price.reached_above(side);
     price.level = round_level(price.level, above);
@@ -202,6 +203,9 @@ struct Market {
     double tick = 0; // price tick
     double slippage = 0; // price against the order, for market orders and stops
     double through = 0;  // distance a move must go past a limit
+    // A level this far past a tick still lies on it. TradingView's is
+    // 0.01 / pricescale^2. This one covers no more than a last bit.
+    double slack = 1e-9;
 };
 
 using Rank = std::function<std::size_t(const std::string& id,
