@@ -116,10 +116,13 @@ Allowed Account::asked(const Asked& call) {
     const double rate = margin(terms_, rate_, direction);
     const Steps along = direction * call.held;
     const Steps opposite = std::max<Steps>(0, -along);
-    if (!rate && call.units >= opposite) return {call.units};
 
     const double here = mark(call.here, market_);
     const double funds = equity(here);
+    // Rule 19: skip the entry clip and both tests only at a zero own rate
+    // with nonpositive funds. Otherwise rule 19b prices the remainder.
+    if (funds <= 0 && !rate) return {call.units};
+
     const Steps same = std::max<Steps>(0, along);
     const auto cost = [&](Steps steps) { return steps * market_.step * here * rate; };
     Steps units = call.units;

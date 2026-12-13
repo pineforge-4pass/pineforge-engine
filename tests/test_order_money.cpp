@@ -122,6 +122,60 @@ void cheaper_turn(Side side) {
     CHECK(d.m.held() == sign(opposite(side)) * 4);
 }
 
+// Rule 19: equity is 100 - 389.61 = -289.61 and the sell rate is zero.
+// Rule 4 sizes A at 200000 + 100000, then B at its own 100000.
+void zero_cost_second_sell() {
+    Desk d({100, 1, 0, 0, Terms::PerOrder, 389.61});
+    auto& m = d.m;
+    d.hold(Side::Buy, 200000);
+    m.entry({"A", "A"}, Side::Sell, 100000, 7);
+    const double equity = d.account.equity(100);
+    if (m.held() != 200000 || m.projected() != -100000 || equity != 100 - 389.61)
+        throw std::runtime_error("second sell NOT COMPARED: held " + std::to_string(m.held())
+            + "/200000 book " + std::to_string(m.projected())
+            + "/-100000 equity " + std::to_string(equity) + "/-289.61");
+
+    const auto sell = m.entry({"B", "B"}, Side::Sell, 100000, 7).at(0);
+    CHECK(sell.what == Outcome::What::Placed);
+    const auto& b = m.orders().at(1);
+    CHECK(b.call.key == "B" && b.side == Side::Sell && b.steps == 100000);
+    CHECK(b.call.highest && std::isinf(*b.call.highest));
+    fills(m.jump(100), {{"A", Side::Sell, 200000 + 100000, 100}, {"B", Side::Sell, 100000, 100}});
+}
+
+// Rule 19c(5): B leaves held - 1 filled longs despite A turning the book.
+// Rule 20 retests B's ceiling at the open even when the sell rate is zero.
+void second_market_entry() {
+    const auto turn = [](Terms terms, Steps held, double quote, double open,
+                         double ceiling) {
+        Desk d(terms, {1, 0.01});
+        auto& m = d.m;
+        m.jump(quote);
+        m.start();
+        m.entry({"held", "held"}, Side::Buy, held, 1);
+        fills(m.jump(quote), {{"held", Side::Buy, held, quote}});
+        m.start();
+        CHECK(d.account.equity(quote) == terms.capital);
+        m.entry({"A", "A"}, Side::Sell, 1, 2);
+        m.entry({"B", "B"}, Side::Sell, 1, 2);
+        CHECK(m.held() == held && m.projected() == -2 && m.orders().size() == 2);
+        CHECK(m.orders()[1].steps == 1 && m.orders()[1].call.highest == ceiling);
+        const auto sold = m.jump(open);
+        const Steps sold_b = open <= ceiling ? 1 : 0;
+        fills(sold, {{"A", Side::Sell, held + 1, open}, {"B", Side::Sell, sold_b, open}});
+        CHECK(sold[0].opened == 1 && sold[1].opened == sold_b && m.held() == -1 - sold_b);
+    };
+    // Rule 19c(5): 1022286.14 / 50985 rounds to eight decimal places.
+    const double limit = std::round(1022286.14 / (50986 - 1) * 1e8) / 1e8;
+    turn({1022286.14, 1, 1, 0.5}, 50986, 2005 * 0.01, 2006 * 0.01, limit);
+    turn({1022286.14, 1, 1, 0}, 50986, 2005 * 0.01, 2006 * 0.01, limit);
+    // Rule 19c(5): round funds / rate to ten digits, then divide by 2990.
+    const double budget = std::round(786226.68 / 0.999 * 1e4) / 1e4;
+    turn({786226.68, 1, 0.999, 1}, 2991, 26282 * 0.01, 26488 * 0.01,
+         std::round(budget / (2991 - 1) * 1e7) / 1e7);
+    turn({786226.68, 1, 1, 1}, 2, 26282 * 0.01, 26488 * 0.01, 786226.68 / (2 - 1));
+}
+
 // Derived, not measured: the slipped price can refuse the entire request.
 void slipped_price(Side side, Steps held) {
     Desk d({300}, {1, 1, 1});
@@ -520,6 +574,342 @@ void zero_margin(Side side) {
     CHECK(d.m.orders().empty());
 }
 
+// Rule 17: trading at one price with a fee of one per unit each way
+// leaves 10000 - 2 * size in the flat account.
+double flat_after_fees(Desk& d, Steps size) {
+    auto& m = d.m;
+    const double setup = 335801 * 0.01, price = 336053 * 0.01;
+    m.jump(setup);
+    m.start();
+    m.entry({"S", "S"}, Side::Buy, size, 1);
+    fills(m.jump(setup), {{"S", Side::Buy, size, setup}});
+    m.start();
+    m.close({"X", "X"}, {}, QuantityIntent::all());
+    fills(m.jump(setup), {{"X", Side::Sell, size, setup}});
+    m.jump(price);
+    m.start();
+    const double equity = d.account.equity(price);
+    if (m.held() != 0 || equity != 10000 - 2 * size)
+        throw std::runtime_error("flat NOT COMPARED: held " + std::to_string(m.held())
+            + "/0 equity " + std::to_string(equity) + "/" + std::to_string(10000 - 2 * size));
+    return price;
+}
+
+// Rule 19: a zero order rate admits the full unit at equity -2000 or 0.
+void zero_margin_from_flat() {
+    const auto fresh = [](double short_margin, Steps size, Side side, bool entry) {
+        Desk d({10000, 1, 0, short_margin, Terms::PerUnit, 1}, {1, 0.01});
+        auto& m = d.m;
+        const double price = flat_after_fees(d, size);
+        if (short_margin && !entry) {
+            // Rule 19b: one short at 100% costs 3360.53, above -2000.
+            const auto sell = m.order({"paid", "paid"}, Side::Sell, 1).at(0);
+            CHECK(sell.what == Outcome::What::Refused && sell.why == Outcome::Why::Money);
+        }
+        const auto placed = entry ? m.entry({"fresh", "fresh"}, side, 1, 1)
+                                  : m.order({"fresh", "fresh"}, side, 1);
+        CHECK(placed.at(0).what == Outcome::What::Placed);
+        fills(m.jump(price), {{"fresh", side, 1, price}});
+        CHECK(m.held() == sign(side));
+        if (!short_margin && side == Side::Buy && !entry) {
+            // Rule 19: the sell rate is also zero, so the sale closes the long.
+            m.start();
+            m.order({"sale", "sale"}, Side::Sell, 1);
+            fills(m.jump(price), {{"sale", Side::Sell, 1, price}});
+            CHECK(m.held() == 0);
+        }
+    };
+    for (const auto side : {Side::Buy, Side::Sell}) {
+        // Rule 19b: zero cost fits 10000 without an exemption.
+        Desk funded({10000, 1, 0, 0});
+        funded.m.entry({"one", "one"}, side, 1, 1);
+        fills(funded.m.jump(100), {{"one", side, 1, 100}});
+        fresh(0, 6000, side, true);
+        fresh(0, 6000, side, false);
+    }
+    fresh(1, 6000, Side::Buy, true);
+    fresh(1, 6000, Side::Buy, false);
+    fresh(1, 5000, Side::Buy, true);
+}
+
+// Rules 17 and 19: 10000 - 2 * 6000 - 2 = -2002 after two more buys.
+// A sell at zero margin closes one lot and leaves the other.
+void partial_sale_after_fees() {
+    Desk d({10000, 1, 0, 0, Terms::PerUnit, 1}, {1, 0.01});
+    auto& m = d.m;
+    const double price = flat_after_fees(d, 6000);
+    m.entry({"fresh", "fresh"}, Side::Buy, 1, 1);
+    m.order({"more", "more"}, Side::Buy, 1);
+    fills(m.jump(price), {{"fresh", Side::Buy, 1, price}, {"more", Side::Buy, 1, price}});
+    m.start();
+    const double equity = d.account.equity(price);
+    if (m.held() != 2 || equity != 10000 - 2 * 6000 - 2)
+        throw std::runtime_error("sale NOT COMPARED: held " + std::to_string(m.held())
+            + "/2 equity " + std::to_string(equity) + "/-2002");
+    const auto sale = m.order({"sale", "sale"}, Side::Sell, 1).at(0);
+    CHECK(sale.what == Outcome::What::Placed);
+    fills(m.jump(price), {{"sale", Side::Sell, 1, price}});
+    CHECK(m.held() == 1);
+}
+
+// Rule 17: with four longs at the opening price, equity is 4000 less the fee.
+Outcome sell_from_four(double short_margin, double equity, Steps units) {
+    Desk d({4000, 1, 0, short_margin, Terms::PerOrder, 4000 - equity}, {1, 0.01});
+    auto& m = d.m;
+    const double price = 366922 * 0.01;
+    m.jump(price);
+    m.start();
+    m.entry({"held", "held"}, Side::Buy, 4, 1);
+    fills(m.jump(price), {{"held", Side::Buy, 4, price}});
+    m.start();
+    const double actual = d.account.equity(price);
+    if (m.held() != 4 || actual != equity)
+        throw std::runtime_error("sale NOT COMPARED: held " + std::to_string(m.held())
+            + "/4 equity " + std::to_string(actual) + "/" + std::to_string(equity));
+    const auto sale = m.order({"sale", "sale"}, Side::Sell, units).at(0);
+    if (sale.what == Outcome::What::Placed)
+        fills(m.jump(price), {{"sale", Side::Sell, units, price}});
+    return sale;
+}
+
+// Rule 19: at -1 equity the zero sell rate admits both partial sales.
+void zero_margin_partial_sales() {
+    const auto one = sell_from_four(0, -1, 1);
+    const auto three = sell_from_four(0, -1, 3);
+    CHECK(one.what == Outcome::What::Placed && three.what == Outcome::What::Placed);
+}
+
+// Rule 19b: at 50%, both 3 * 3669.22 / 2 and 0 exceed -1.
+void paid_sales_below_zero() {
+    const auto cut = sell_from_four(0.5, -1, 1);
+    CHECK(cut.what == Outcome::What::Refused && cut.why == Outcome::Why::Money);
+    const auto all = sell_from_four(0.5, -1, 4);
+    CHECK(all.what == Outcome::What::Refused && all.why == Outcome::Why::Money);
+}
+
+// Rule 19b: 3 * 3669.22 / 2 = 5503.83 > 4000, but 3669.22 / 2 = 1834.61
+// fits. Rule 19c(5) imposes no ceiling at the zero long rate.
+void funded_partial_sales() {
+    const auto one = sell_from_four(0.5, 4000, 1);
+    CHECK(one.what == Outcome::What::Refused && one.why == Outcome::Why::Money);
+    const auto three = sell_from_four(0.5, 4000, 3);
+    CHECK(three.what == Outcome::What::Placed);
+}
+
+// Rules 17 and 19: 400 - 401 = -1. A named close needs no funds, even
+// when a prior margin call sells all four before the close trades.
+void close_below_zero(double margin, bool cancel) {
+    Desk d({400, 1, margin, margin, Terms::PerOrder, 401});
+    auto& m = d.m;
+    d.hold(Side::Buy, 4);
+    m.look(100);
+    m.start();
+    const double equity = d.account.equity(100);
+    const Steps due = m.orders().size() == 1 && m.orders()[0].margin ? m.orders()[0].steps : 0;
+    if (m.held() != 4 || equity != -1 || due != 4)
+        throw std::runtime_error("close NOT COMPARED: held " + std::to_string(m.held())
+            + "/4 equity " + std::to_string(equity) + "/-1 margin call "
+            + std::to_string(due) + "/4");
+    if (cancel) {
+        // Rule 8 cancels liquidation. Rule 19a clips eight to four;
+        // rule 19b rejects both exact cuts because 0 > -1.
+        m.cancel_all();
+        CHECK(m.orders().empty() && m.projected() == 4);
+        const auto sale = m.order({"sale", "sale"}, Side::Sell, 4).at(0);
+        CHECK(sale.what == Outcome::What::Refused && sale.why == Outcome::Why::Money);
+        const auto turn = m.entry({"turn", "turn"}, Side::Sell, 4, 1).at(0);
+        CHECK(turn.what == Outcome::What::Refused && turn.why == Outcome::Why::Money);
+    }
+    const auto close = m.close({"C", "C"}, {"held"}, QuantityIntent::all()).at(0);
+    CHECK(close.what == Outcome::What::Placed);
+    const auto sold = m.jump(100);
+    if (cancel) {
+        fills(sold, {{"C", Side::Sell, 4, 100}});
+        CHECK(sold[0].opened == 0 && m.held() == 0);
+    } else {
+        fills(sold, {{"", Side::Sell, 4, 100}, {"C", Side::Sell, 4, 100}});
+        CHECK(sold[1].opened == 4 && m.held() == -4);
+    }
+}
+
+// Rule 6: the close flattens the book while two longs are still filled.
+// Rule 19: at 200 - 201 = -1 the zero-rate entry keeps its one unit.
+void zero_margin_after_close() {
+    Desk free({200, 1, 0, 0, Terms::PerOrder, 201});
+    free.hold(Side::Buy, 2);
+    CHECK(free.account.equity(100) == -1);
+    free.m.close({"close", "close"}, {}, QuantityIntent::all());
+    const auto next = free.m.entry({"next", "next"}, Side::Sell, 1, 1).at(0);
+    CHECK(next.what == Outcome::What::Placed);
+    fills(free.m.jump(100), {{"close", Side::Sell, 2, 100}, {"next", Side::Sell, 1, 100}});
+    CHECK(free.m.held() == -1);
+}
+
+// Rule 17: at the opening price equity is 30000 minus the fee.
+void hold_six(Desk& d, Side side, double price, double equity) {
+    auto& m = d.m;
+    m.jump(price);
+    m.start();
+    m.order({"held", "held"}, side, 6);
+    fills(m.jump(price), {{"held", side, 6, price}});
+    m.start();
+    const double actual = d.account.equity(price);
+    if (m.held() != sign(side) * 6 || actual != equity)
+        throw std::runtime_error("cut NOT COMPARED: held " + std::to_string(m.held())
+            + "/" + std::to_string(sign(side) * 6) + " equity " + std::to_string(actual)
+            + "/" + std::to_string(equity));
+}
+
+// Rules 8 and 19: after cancellation only a zero-rate cut can trade
+// below zero. Rule 7 gives C 6 - 5 = 1 unit if the cut stands, else 6.
+void cut_after_cancel(Side side, double long_margin, double short_margin, bool placed) {
+    constexpr double price = 2388, capital = 30000, fee = 5234520.58;
+    Desk d({capital, 1, long_margin, short_margin, Terms::PerOrder, fee});
+    auto& m = d.m;
+    const auto held = opposite(side);
+    hold_six(d, held, price, capital - fee);
+    m.look(price);
+    m.start();
+    if ((held == Side::Buy ? long_margin : short_margin) != 0) CHECK(waiting(m).steps == 6);
+    else CHECK(m.orders().empty());
+    m.cancel_all();
+    CHECK(m.orders().empty() && m.projected() == sign(held) * 6);
+    const char* key = side == Side::Sell ? "O5" : "B5";
+    const auto cut = m.order({key, key}, side, 5).at(0);
+    if (placed) CHECK(cut.what == Outcome::What::Placed);
+    else CHECK(cut.what == Outcome::What::Refused && cut.why == Outcome::Why::Money);
+    const auto close = m.close({"C", "C"}, {"held"}, QuantityIntent::all()).at(0);
+    CHECK(close.what == Outcome::What::Placed);
+    const auto trades = m.jump(price);
+    if (placed) fills(trades, {{key, side, 5, price}, {"C", side, 1, price}});
+    else fills(trades, {{"C", side, 6, price}});
+    CHECK(m.held() == 0);
+}
+
+// Rule 19 admits the zero-rate order at equity 0 or -1 even though
+// 4 * 2388 / 2 = 4776. Rule 16 opens two after liquidation takes six.
+void cut_behind_liquidation(Side side, double equity) {
+    const bool buy = side == Side::Buy;
+    Desk d({30000, 1, buy ? 0 : 0.5, buy ? 0.5 : 0, Terms::PerOrder, 30000 - equity});
+    hold_six(d, opposite(side), 2388, equity);
+    d.m.look(2388);
+    d.m.start();
+    CHECK(waiting(d.m).steps == 6);
+    const auto cut = d.m.order({"cut", "cut"}, side, 2).at(0);
+    CHECK(cut.what == Outcome::What::Placed);
+    fills(d.m.jump(2388), {{"", side, 6, 2388}, {"cut", side, 2, 2388}});
+    CHECK(d.m.held() == sign(side) * 2);
+}
+
+// Rule 19b: after cancellation, six against six costs zero, which fits
+// zero equity. Rule 19c(5) has no units left to price.
+void exact_cut_at_zero(Side side, double own) {
+    const bool buy = side == Side::Buy;
+    Desk d({30000, 1, buy ? own : 0.5, buy ? 0.5 : own, Terms::PerOrder, 30000});
+    hold_six(d, opposite(side), 2388, 0);
+    d.m.look(2388);
+    CHECK(waiting(d.m).steps == 6);
+    d.m.cancel_all();
+    const auto cut = d.m.order({"all", "all"}, side, 6).at(0);
+    CHECK(cut.what == Outcome::What::Placed);
+    CHECK(std::isinf(d.m.orders().at(0).call.highest.value()));
+    fills(d.m.jump(2388), {{"all", side, 6, 2388}});
+    CHECK(d.m.held() == 0);
+}
+
+// Rule 19b prices the four shorts left by a buy of two against six.
+void partial_cover(double long_margin, double short_margin, double price, double equity,
+                   bool placed) {
+    Desk d({30000, 1, long_margin, short_margin, Terms::PerOrder, 30000 - equity},
+           {1, 0.01});
+    hold_six(d, Side::Sell, price, equity);
+    const auto buy = d.m.order({"B2", "B2"}, Side::Buy, 2).at(0);
+    if (placed) {
+        CHECK(buy.what == Outcome::What::Placed);
+        fills(d.m.jump(price), {{"B2", Side::Buy, 2, price}});
+        CHECK(d.m.held() == -6 + 2);
+    } else {
+        CHECK(buy.what == Outcome::What::Refused && buy.why == Outcome::Why::Money);
+        CHECK(d.m.orders().empty() && d.m.held() == -6);
+    }
+}
+
+// Rule 19a: three new units cost 3 * 100 / 2 > 0, so clip 9 - 3 to 6.
+// Rule 19b: zero remaining costs zero. Rule 19c has no units to price.
+void clipped_cover_at_zero() {
+    Desk d({30000, 1, 0.5, 0.5, Terms::PerOrder, 30000});
+    hold_six(d, Side::Sell, 100, 0);
+    const auto buy = d.m.entry({"cover", "cover"}, Side::Buy, 3, 1).at(0);
+    CHECK(buy.what == Outcome::What::Placed);
+    const auto& order = d.m.orders().at(0);
+    CHECK(order.steps == 6 && std::isinf(order.call.highest.value()));
+    fills(d.m.jump(100), {{"cover", Side::Buy, 6, 100}});
+    CHECK(d.m.held() == 0);
+}
+
+// Rules 4 and 19: at 30000 - 30001 = -1 a zero rate preserves the
+// entire order, including the 6 + 3 units of a reversing entry.
+void across_six(Side side, double long_margin, double short_margin, bool placed) {
+    for (Steps units : {6, 8, 9}) {
+        Desk d({30000, 1, long_margin, short_margin, Terms::PerOrder, 30001});
+        hold_six(d, opposite(side), 2388, -1);
+        d.m.look(2388);
+        d.m.start();
+        const bool liquidation = (side == Side::Sell ? long_margin : short_margin) != 0;
+        if (liquidation) CHECK(waiting(d.m).steps == 6);
+        const auto sent = units == 9 ? d.m.entry({"turn", "turn"}, side, 3, 1)
+                                     : d.m.order({"turn", "turn"}, side, units);
+        if (placed) {
+            CHECK(sent.at(0).what == Outcome::What::Placed);
+            CHECK(d.m.orders().back().steps == units);
+            const auto trades = d.m.jump(2388);
+            if (liquidation) {
+                // Rule 16: after liquidation all six, eight or nine open.
+                fills(trades, {{"", side, 6, 2388}, {"turn", side, units, 2388}});
+                CHECK(trades[1].opened == units && d.m.held() == sign(side) * units);
+            } else {
+                fills(trades, {{"turn", side, units, 2388}});
+                CHECK(d.m.held() == sign(side) * (units - 6));
+            }
+        } else {
+            CHECK(sent.at(0).what == Outcome::What::Refused && sent[0].why == Outcome::Why::Money);
+            if (liquidation) fills(d.m.jump(2388), {{"", side, 6, 2388}});
+            else CHECK(d.m.orders().empty());
+        }
+    }
+}
+
+// Rule 19a: at 100% and zero funds, clip 8 - 4 = 4. Like the exact
+// sale at 50%, this leaves zero cost under rule 19b and no ceiling
+// under rule 19c(5). Both sell four after liquidation.
+void paid_sales_at_zero() {
+    for (double margin : {0.5, 1.0}) {
+        Desk d({400, 1, margin, margin, Terms::PerOrder, 400});
+        auto& m = d.m;
+        d.hold(Side::Buy, 4);
+        m.look(100);
+        m.start();
+        CHECK(d.account.equity(100) == 0 && m.held() == 4 && waiting(m).steps == 4);
+        const auto sent = margin == 0.5 ? m.order({"sell", "sell"}, Side::Sell, 4)
+                                        : m.entry({"sell", "sell"}, Side::Sell, 4, 1);
+        CHECK(sent.at(0).what == Outcome::What::Placed);
+        const auto& sale = m.orders().at(1);
+        CHECK(sale.steps == 4 && std::isinf(sale.call.highest.value()));
+        const auto trades = m.jump(100);
+        fills(trades, {{"", Side::Sell, 4, 100}, {"sell", Side::Sell, 4, 100}});
+        CHECK(trades[1].opened == 4 && m.held() == -4);
+    }
+}
+
+// Rule 19: at zero funds a free sale fits, but rule 19b rejects
+// 3 * 3669.22 / 2 > 0 when the sell rate is 50%.
+void partial_sales_at_zero() {
+    const auto free = sell_from_four(0, 0, 1);
+    CHECK(free.what == Outcome::What::Placed);
+    const auto paid = sell_from_four(0.5, 0, 1);
+    CHECK(paid.what == Outcome::What::Refused && paid.why == Outcome::Why::Money);
+}
+
 // Derived, not measured: restore the two sums and the remaining fee together.
 void resume(Side side) {
     const Terms terms{600, 1, 1, 1, Terms::PerUnit, 1};
@@ -691,7 +1081,58 @@ int main() {
         quoted_levels();
         inside_limit();
         margin_call_unit_value();
+        second_market_entry();
+        zero_margin_from_flat();
+        paid_sales_below_zero();
+        funded_partial_sales();
+        paid_sales_at_zero();
+        partial_sales_at_zero();
+        for (double margin : {0.5, 1.0}) {
+            close_below_zero(margin, false);
+            close_below_zero(margin, true);
+        }
+        bool failed = false;
+        const auto check = [&](int row, auto test, auto... args) {
+            try {
+                test(args...);
+            } catch (const std::exception& error) {
+                std::cerr << "row " << row << ": " << error.what() << '\n';
+                failed = true;
+            }
+        };
+        check(__LINE__, zero_margin_partial_sales);
+        check(__LINE__, zero_cost_second_sell);
+        check(__LINE__, partial_sale_after_fees);
+        check(__LINE__, zero_margin_after_close);
+        // Rule 19: a sell uses the short rate (second margin).
+        check(__LINE__, cut_behind_liquidation, Side::Sell, 0.0);
+        check(__LINE__, cut_after_cancel, Side::Sell, 0.0, 0.0, true);
+        check(__LINE__, cut_after_cancel, Side::Sell, 0.5, 0.0, true);
+        check(__LINE__, cut_after_cancel, Side::Sell, 0.0, 0.5, false);
+        check(__LINE__, cut_after_cancel, Side::Sell, 0.5, 0.5, false);
+        // Rule 19: a cover uses the long rate (first margin).
+        // Rule 19: zero funds exempt the free buy only; 4 * 100 / 2 > 0.
+        check(__LINE__, partial_cover, 0.0, 0.5, 100.0, 0.0, true);
+        check(__LINE__, partial_cover, 0.5, 0.5, 100.0, 0.0, false);
+        check(__LINE__, clipped_cover_at_zero);
+        // Rule 19b: 4 * 3396.92 / 2 = 6793.84 fits 29000, whereas
+        // 4 * 3393.59 / 2 = 6787.18 exceeds 5000, with either rate pair.
+        check(__LINE__, partial_cover, 0.0, 0.5, 339692 * 0.01, 29000.0, true);
+        check(__LINE__, partial_cover, 0.0, 0.5, 339359 * 0.01, 5000.0, false);
+        check(__LINE__, partial_cover, 0.5, 0.0, 339692 * 0.01, 29000.0, true);
+        check(__LINE__, partial_cover, 0.5, 0.0, 339359 * 0.01, 5000.0, false);
+        check(__LINE__, cut_behind_liquidation, Side::Buy, -1.0);
+        check(__LINE__, cut_after_cancel, Side::Buy, 0.0, 0.0, true);
+        check(__LINE__, cut_after_cancel, Side::Buy, 0.0, 0.5, true);
+        check(__LINE__, cut_after_cancel, Side::Buy, 0.5, 0.0, false);
+        check(__LINE__, cut_after_cancel, Side::Buy, 0.5, 0.5, false);
         for (const auto side : {Side::Buy, Side::Sell}) {
+            check(__LINE__, exact_cut_at_zero, side, 0.0);
+            check(__LINE__, exact_cut_at_zero, side, 0.5);
+            across_six(side, 0, 0, true);
+            across_six(side, 0, 0.5, side == Side::Buy);
+            across_six(side, 0.5, 0, side == Side::Sell);
+            across_six(side, 0.5, 0.5, false);
             equal_fits(side);
             reduction(side);
             dearer_held_side(side);
@@ -727,6 +1168,7 @@ int main() {
             split_close(side);
             resume_prices(side);
         }
+        if (failed) return 1;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
