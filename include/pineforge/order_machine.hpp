@@ -44,8 +44,8 @@ inline Price on_tick(Price price, Side side, double tick, double slack, double u
         const double y = direction * (level / step);
         const double k = std::floor(y / minmove);
         const double last = k * minmove;
-        const double placed = y - last <= band ? last : (k + 1) * minmove;
-        return direction * placed * step;
+        const double ticks = y - last <= band ? k : k + 1;
+        return direction * ticks * tick;
     };
     const bool above = price.reached_above(side);
     price.level = round_level(price.level, above);
