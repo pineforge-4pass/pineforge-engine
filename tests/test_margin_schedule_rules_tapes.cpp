@@ -94,9 +94,6 @@ constexpr std::size_t kTvRows = 670;
 // Tapes the engine does not reproduce yet: path and a one-line reason. A
 // listed tape that starts matching fails the test until it is removed.
 const std::vector<std::pair<std::string, std::string>> kKnownDivergences = {
-    {"frozen/close-id",
-     "a strategy.close(id) placed before an after-script margin call keeps its size "
-     "(implemented under process_orders_on_close only: margin_open_rules lots/close-id-*)"},
 };
 
 std::string fixture(const std::string& relative) {
