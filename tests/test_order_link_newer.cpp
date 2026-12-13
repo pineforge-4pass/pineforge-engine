@@ -13,6 +13,11 @@ using namespace order_link_replay;
 const Table tables[] = {
 #include "order_link_newer.inc"
 #include "order_link_magnified.inc"
+#include "order_link_lim_a.inc"
+#include "order_link_lim_b.inc"
+#include "order_link_lim_c.inc"
+#include "order_link_lim_d.inc"
+#include "order_link_lim_e.inc"
 };
 
 constexpr double scale = 1000;
@@ -56,13 +61,14 @@ Bar read_bar(const std::string& text, std::int64_t time) {
 
 Program read_program(const Words& row) {
     if (row[4] != "FIFO" && row[4] != "ANY") throw NotPlayed("unknown close rule: " + row[4]);
-    if (row.size() == 13 && row[12] != "next open" && row[12] != "close")
+    if (row[12] != "next open" && row[12] != "close")
         throw NotPlayed("unknown fill time: " + row[12]);
     Program p;
     p.config.initial_capital = 1e12;
     p.config.pyramiding = number<int>(row[3]);
     p.config.close_entries_rule_any = row[4] == "ANY";
-    p.config.process_orders_on_close = row.size() == 13 && row[12] == "close";
+    p.config.process_orders_on_close = row[12] == "close";
+    if (row.size() == 14) p.config.backtest_fill_limits_assumption = number<int>(row[13]);
     for (auto id : words(row[5])) {
         if (id.empty()) invalid("earlier id", row[5]);
         // In strategy.close_0 the underscore is part of the id.
@@ -231,7 +237,8 @@ class AllowedTape {
     std::size_t filled_ = 0;
     Units position_ = 0;
     double here_ = 0;
-    bool vertex_ = true;
+    enum class Visit { Jump, OnTheWay, End };
+    Visit visit_ = Visit::Jump;
 
     template<class T, class Predicate>
     static bool erase(std::vector<T>& list, Predicate matches) {
@@ -512,7 +519,7 @@ class AllowedTape {
         x.made = units;
         x.asleep = false;
         x.turn = turn_;
-        if (repeated || vertex_) advance(x, false);
+        if (repeated || visit_ != Visit::OnTheWay) advance(x, false);
     }
 
     bool advance(Order& x, bool all) {
@@ -531,7 +538,8 @@ class AllowedTape {
 
     bool trails() {
         std::vector<Order*> watching;
-        bool look = vertex_;
+        const bool vertex = visit_ != Visit::OnTheWay;
+        bool look = vertex;
         for (auto* x : active_) {
             if (!x->since) continue;
             watching.push_back(x);
@@ -544,7 +552,7 @@ class AllowedTape {
         ++turn_;
         bool moved = false;
         for (auto* x : watching)
-            if (vertex_ || x->turn != turn_ || std::isnan(x->peak)) moved |= advance(*x, true);
+            if (vertex || x->turn != turn_ || std::isnan(x->peak)) moved |= advance(*x, true);
         return moved;
     }
 
@@ -579,9 +587,9 @@ class AllowedTape {
         }
     }
 
-    void open(const Order& o, Units rest) {
+    void open(const Order& o, Units rest, double price) {
         if (std::find(seen_.begin(), seen_.end(), o.key) == seen_.end()) seen_.push_back(o.key);
-        lots_.push_back({o.key, o.side, rest, rest, here_});
+        lots_.push_back({o.key, o.side, rest, rest, price});
         reset_book();
         // Named claims before global ones; within each, closes first.
         for (bool named : {true, false}) {
@@ -597,12 +605,19 @@ class AllowedTape {
         }
     }
 
+    double trigger(const Order& o, const Leg& leg) const {
+        if (leg.kind != Price::Limit) return leg.level;
+        return leg.level - o.side * p_.config.backtest_fill_limits_assumption;
+    }
+
     void fill(const Due& due) {
         const auto& o = *due.order;
         const auto qty = due.leg.units;
         const auto type = !o.lot && kind(*o.call) == Price::StopLimit ? "sl" :
                           order_words::kind(due.leg.kind);
-        const Fill row{bar_, o.call->name, o.side * qty * step, here_, type};
+        const bool at_limit = due.leg.kind == Price::Limit && visit_ != Visit::Jump &&
+                              here_ == trigger(o, due.leg);
+        const Fill row{bar_, o.call->name, o.side * qty * step, at_limit ? due.leg.level : here_, type};
         if (filled_ == tape_.fills.size() || !(row == tape_.fills[filled_])) throw Mismatch{};
         ++filled_;
         const bool standing = erase(active_, [&](Order* x) { return x == &o; });
@@ -634,7 +649,7 @@ class AllowedTape {
         position_ += o.side * qty;
         if (prior && (!position_ || (position_ > 0) != (prior > 0)))
             erase(cover_, [](const Cover& x) { return !x.waiting; });
-        if (rest) open(o, rest);
+        if (rest) open(o, rest, row.ticks);
     }
 
     static bool earlier(const Due& a, const Due& b) { return a.rank < b.rank; }
@@ -648,7 +663,7 @@ class AllowedTape {
             const bool limit = leg.kind == Price::Limit;
             const bool market = leg.kind == Price::Market;
             if (!o->lot && kind(*o->call) == Price::StopLimit && !limit) continue;
-            const auto distance = market ? 0 : o->side * (here_ - leg.level) * (limit ? -1 : 1);
+            const auto distance = market ? 0 : o->side * (here_ - trigger(*o, leg)) * (limit ? -1 : 1);
             if (!(distance >= 0)) continue;
             const int rank = limit ? 4 + sell : market ? 2 * sell : 1 + 2 * sell;
             Due due{o, leg, {rank, distance, leg.age}};
@@ -700,9 +715,9 @@ class AllowedTape {
         }
     }
 
-    void point(double price, bool vertex) {
+    void point(double price, Visit visit) {
         here_ = price;
-        vertex_ = vertex;
+        visit_ = visit;
         drain();
         if (trails()) drain();
     }
@@ -716,15 +731,15 @@ class AllowedTape {
             for (auto* o : active_) {
                 if (o->since && std::isnan(o->peak)) consider(o->start);
                 if (!o->asleep)
-                    for (const auto& leg : o->legs) if (leg.units) consider(leg.level);
+                    for (const auto& leg : o->legs) if (leg.units) consider(trigger(*o, leg));
             }
-            point(next, next == end);
+            point(next, next == end ? Visit::End : Visit::OnTheWay);
         } while (here_ != end);
     }
 
     void walk(const Bar& b) {
         const bool low_first = b.open - b.low <= b.high - b.open;
-        point(std::round(b.open * scale), true);
+        point(std::round(b.open * scale), Visit::Jump);
         move(std::round((low_first ? b.low : b.high) * scale));
         move(std::round((low_first ? b.high : b.low) * scale));
         move(std::round(b.close * scale));
@@ -745,7 +760,7 @@ class AllowedTape {
                 reset_book();
                 for (const auto& call : p_.script[i]) send(call);
                 trails();
-                if (p_.config.process_orders_on_close) point(here_, true);
+                if (p_.config.process_orders_on_close) point(here_, Visit::Jump);
             }
             return filled_ == tape_.fills.size() && std::abs(position_ * step - tape_.position) < 1e-9;
         } catch (const Mismatch&) {
@@ -783,13 +798,13 @@ struct Fills {
     static constexpr bool has_close_rule = true;
     static constexpr Header header{
         "set\ttest\tn\tcap\tclose rule\tids before\tcalls\tbars\tfills\tposition at the end"
-        "\tnote\tdecides", "orders trade", "next open"};
+        "\tnote\tdecides", "orders trade", "next open", "", "required ticks"};
     static Program program(const Words& row) { return read_program(row); }
     static Tape recording(const Program&, const Words& row) { return read_tape(row); }
 
     static void pair(Pairs& pairs, const Words& row, const std::string& verdict) {
         Words setup{row[3], row[5], row[6], row[7]};
-        if (row.size() == 13) setup.push_back(row[12]);
+        setup.insert(setup.end(), row.begin() + 12, row.end());
         pairs.add(std::move(setup), row[4], row, verdict);
     }
 };

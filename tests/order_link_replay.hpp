@@ -744,13 +744,14 @@ inline bool read_line(std::istream& input, std::string& line) {
     return true;
 }
 
-// The last column can be absent. Supply its default only after checking
-// the row against the actual header, so a short row is still an error.
+// The last column can be absent. Only a present one can have a field
+// after it. Check row width against the header before adding a default.
 struct Header {
     const char* required;
     const char* last;
     const char* fallback;
     const char* extension = "";
+    const char* after_last = nullptr;
 };
 
 template<class Format>
@@ -761,6 +762,9 @@ bool table(std::istream& input, const std::string& name, bool required) {
     auto fields = split(line, '\t');
     const auto columns = fields.size();
     const char* fallback = nullptr;
+    if (header.after_last && fields.size() >= 2 && fields.back() == header.after_last &&
+        fields[fields.size() - 2] == header.last)
+        fields.pop_back();
     if (fields.back() == header.last) fields.pop_back();
     else fallback = header.fallback;
     const auto prefix = order_words::join(fields, "\t");
