@@ -179,7 +179,7 @@
       "member": "pine_birth_reach",
       "cpp_type": "PineHistoricalBirthReach",
       "kind": "adapter placement snapshot",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::historical_birth_reach",
+      "source": "source::PineExecutionAdapter::PlacementSnapshot::birth_reach",
       "no_write": true
     },
     {
@@ -708,7 +708,7 @@
       "field": "coof_born_mid_bar",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::historical_birth_reach",
+      "source": "source::PineExecutionAdapter::PlacementSnapshot::birth_reach",
       "derivation": "historical cascade reach",
       "no_write": true
     },
@@ -752,7 +752,7 @@
       "field": "over_pyramiding_cap_at_placement",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::place_entry",
+      "source": "order_machine::Machine::entry",
       "derivation": "always 0: an entry without room under the cap is refused at its call and never placed",
       "no_write": true
     },
@@ -1096,7 +1096,7 @@
       "field": "sbmt_kept_over_cap",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::place_entry",
+      "source": "order_machine::Machine::entry",
       "derivation": "always 0: an entry without room under the cap is refused at its call and never placed",
       "no_write": true
     },
@@ -1128,7 +1128,7 @@
       "field": "dormant_bracket",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_lifecycle",
+      "source": "source::PineExecutionAdapter::PlacementSnapshot::legs",
       "derivation": "dormant predicate",
       "no_write": true
     },
@@ -1136,7 +1136,7 @@
       "field": "dormant_reissue_pending",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_lifecycle",
+      "source": "source::PineExecutionAdapter::PlacementSnapshot::legs",
       "derivation": "pending replacement predicate",
       "no_write": true
     },
@@ -1144,7 +1144,7 @@
       "field": "dormant_original_stop_price",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_lifecycle",
+      "source": "source::PineExecutionAdapter::PlacementSnapshot::legs",
       "derivation": "original_stop, NaN if absent",
       "no_write": true
     },
@@ -1152,7 +1152,7 @@
       "field": "dormant_hold_bar",
       "cpp_type": "int",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_lifecycle",
+      "source": "source::PineExecutionAdapter::PlacementSnapshot::legs",
       "derivation": "hold_bar, -1 if absent",
       "no_write": true
     },
@@ -1160,7 +1160,7 @@
       "field": "dormant_reversal_kill_bar",
       "cpp_type": "int",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_lifecycle",
+      "source": "source::PineExecutionAdapter::PlacementSnapshot::legs",
       "derivation": "excluded_bar, -1 if absent",
       "no_write": true
     },
@@ -1176,7 +1176,7 @@
       "field": "dormant_trail_best_start",
       "cpp_type": "double",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_lifecycle",
+      "source": "source::PineExecutionAdapter::PlacementSnapshot::legs",
       "derivation": "trail_prefix, NaN if absent",
       "no_write": true
     },
@@ -1184,7 +1184,7 @@
       "field": "dormant_trail_leg_dead",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "source::PineExecutionAdapter::PlacementSnapshot::exit_lifecycle",
+      "source": "source::PineExecutionAdapter::PlacementSnapshot::legs",
       "derivation": "trail leg retired",
       "no_write": true
     },
