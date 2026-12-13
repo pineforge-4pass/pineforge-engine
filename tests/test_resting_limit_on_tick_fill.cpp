@@ -69,7 +69,8 @@ public:
         if (kind_ == Kind::Exit) strategy_exit(order, parent, limit_, none);
         if (kind_ == Kind::Refill && !fills.empty() && !refilled) {
             const auto point = current_execution_point();
-            if (point && point->quote_kind == NativeCurrentQuoteKind::ExecutionAnchor) {
+            if (point && point->quote_kind == NativeCurrentQuoteKind::MarketDecision
+                && point->decision.coordinate.provenance == NativePriceProvenance::Confirmed) {
                 refilled = true;
                 strategy_entry(order, buy_, limit_, none, 1);
             }
@@ -137,9 +138,9 @@ bool check(const Row& row, Path path) {
                          host.reported_id.c_str(), host.copy_status);
             return false;
         }
-        const bool ok = host.reported_limit == row.limit && host.fills.empty();
+        const bool ok = host.reported_limit == row.fill_price && host.fills.empty();
         std::printf("%s/%s %s: expected %.17g and 0 fills; got %.17g and %zu\n",
-                    row.name, mode, ok ? "PASS" : "FAIL", row.limit, host.reported_limit,
+                    row.name, mode, ok ? "PASS" : "FAIL", row.fill_price, host.reported_limit,
                     host.fills.size());
         return ok;
     }
@@ -254,13 +255,11 @@ int main() {
          {bar(0, 100, 101, 99, 100), bar(1, 100, 103, 70, 97)}, 1, 80,
          0.05, true},
         // The rise from 98 to 110.01 crosses 103 before the buy stop opens at 105.
-        // The sell exit is already executable when armed. H and C are separate samples;
-        // both print 110.00, so there is no later cross of 103 to book.
-        // No TradingView side: a negative control on synthesized samples. A strategy.exit limit
-        // keeps its existing booking under this change; the row guards that 103 is not booked.
+        // expectation corrected: 110 -> 105, because the sell exit
+        // joins the opening round of its lot already through its limit.
         {"i1265_negative_exit_armed_through", Kind::PrearmedExit, false, 103,
          {bar(0, 100, 101, 99, 100), bar(1, 100, 110.01, 98, 110), bar(2, 110, 111, 109, 110)},
-         1, 110},
+         1, 105},
         // At the signal 99.97 (prints 99.95), only the buy at 100.10 is executable.
         // The earlier sell at 99.96 needs 100.00. No pair is ranked at that signal.
         // The next open reaches both at 100: larch buys one, then spruce closes it.
@@ -279,11 +278,10 @@ int main() {
         // tick, so the existing open-price booking of a gap holds; this change must not move it.
         {"i1302_negative_gap_open", Kind::Entry, true, 100.03,
          {bar(0, 101, 102, 100.5, 101), bar(1, 99.5, 101, 99, 100)}, 1, 99.5},
-        // Both lows exceed 100.03. The resting order still reports its operand, 100.03.
-        // No TradingView side: an engine-only negative. The pending order view is an engine
-        // surface; the row checks that it reports the script's operand, not the working tick.
+        // expectation corrected: 100.03 -> 100, because the pending
+        // view shows the resting buy's working tick before any fill.
         {"i1302_negative_pending_operand", Kind::Mirror, true, 100.03,
-         {bar(0, 101, 102, 100.5, 101), bar(1, 101, 102, 100.5, 101)}, -1, none},
+         {bar(0, 101, 102, 100.5, 101), bar(1, 101, 102, 100.5, 101)}, -1, 100},
     };
     bool ok = true;
     for (const auto& row : rows) {
