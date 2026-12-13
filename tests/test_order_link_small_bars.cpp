@@ -6,6 +6,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace pineforge;
@@ -34,11 +35,13 @@ struct Strategy final : source::PineStrategyHost {
         reset_run_state();
     }
 
-    void begin(bool magnifier, bool after_fills = false, bool on_close = false) {
+    void begin(bool magnifier, bool after_fills = false, bool on_close = false,
+               bool every_point = false) {
         NativeBeginArgs args{};
         args.bar_magnifier = magnifier;
         scheduler_.capture_begin(args);
         config_.calc_on_order_fills = after_fills;
+        config_.calc_on_every_history_tick = every_point;
         config_.process_orders_on_close = on_close;
         link.begin();
     }
@@ -48,6 +51,40 @@ struct Strategy final : source::PineStrategyHost {
     }
 
     using PineStrategyHost::signed_position_size;
+
+    void refill(const ChartBar& day, const std::vector<double>& fills,
+                const std::vector<double>& calculations) {
+        config_.pyramiding = 10;
+        begin(true, true);
+        int id = 0;
+        const auto enter = [&] {
+            link.entry("buy" + std::to_string(++id), true, none, none, 1, {}, {}, 0);
+        };
+        link.bar({36, 36, 36, 36, 86'400'000, 0, 0}, [&](const OrderLink::Piece&, bool) {
+            enter();
+        });
+        std::size_t before_close = 0;
+        int closes = 0;
+        link.bar(day, [&](const OrderLink::Piece& point, bool closing) {
+            if (closing) {
+                ++closes;
+                check("chart close", day.close, point.close);
+            } else {
+                if (before_close < calculations.size())
+                    check("fill calculation price", calculations[before_close], point.close);
+                ++before_close;
+            }
+            enter();
+        });
+        link.end();
+        check("calculations before the close", calculations.size(), before_close);
+        check("closing calculations", 1, closes);
+        const auto lots = native_open_lots(day.close);
+        check("market entries", fills.size(), lots.size());
+        if (lots.size() != fills.size()) return;
+        for (std::size_t i = 0; i < fills.size(); ++i)
+            check("market entry price", fills[i], lots[i].entry_price);
+    }
 
     void play(const ChartBar& day, int units_at_close, int expected_after_fills) {
         link.bar({100, 100, 100, 100, 86'400'000, 1, 0}, [&](const OrderLink::Piece&, bool) {
@@ -76,6 +113,156 @@ struct Strategy final : source::PineStrategyHost {
         check("units seen at the close", units_at_close, at_close);
     }
 };
+
+void refill_at_small_bars() {
+    ChartBar day{40, 58, 32, 50, 172'800'000, 1, 1,
+                 {{40, 43, 34, 38}, {48, 55, 46, 50}}};
+    // Recorded: imr1, ily1, iks, ilu1 for the two opens; mga:7 for the smaller close.
+    Strategy{}.refill(day, {40, 40, 43, 34, 48, 48, 46, 55}, {40, 43, 34, 38, 48, 46, 55});
+    day.open = 37;
+    day.close = 52;
+    // Recorded: imr1, ily1, iks, ilu1. The separate chart open has no second round.
+    Strategy{}.refill(day, {37, 40, 40, 43, 34, 48, 48, 46, 55}, {37, 40, 43, 34, 38, 48, 46, 55});
+}
+
+// Recorded: mga:546. A fill on the return leg brings a reply at the smaller close.
+void fill_before_small_close(double first_close, bool expect_add) {
+    Strategy s;
+    s.begin(true, true);
+    s.link.bar({30, 30, 30, 30, 86'400'000, 0, 0}, [&](const OrderLink::Piece&, bool) {
+        // The stop arms on the rise to 38. Its limit only fills on the way back.
+        s.link.order("return", true, 36, 37, 1, {}, {}, 0);
+        s.link.order("waiting", true, none, 40, 1, {}, {}, 0);
+    });
+    const ChartBar day{30, 46, 28, 43, 172'800'000, 1, 1,
+                       {{30, 38, 28, first_close}, {42, 46, 41, 43}}};
+    int replies = 0;
+    s.link.bar(day, [&](const OrderLink::Piece& point, bool closing) {
+        if (closing) return;
+        if (++replies == 1) {
+            check("decision at the smaller close", first_close, point.close);
+            check("only the limit has filled", 1, s.signed_position_size());
+            if (point.close < 34)
+                s.link.order("add", true, none, none, 1, {}, {}, 0);
+        } else {
+            check("next smaller open", 42, point.close);
+            check("whole opening round before the script", expect_add ? 3 : 2,
+                  s.signed_position_size());
+        }
+    });
+    s.link.end();
+    check("one reply at the smaller close and one at the open", 2, replies);
+    const auto lots = s.native_open_lots(day.close);
+    const std::size_t count = expect_add ? 3 : 2;
+    check("lots after the gap", count, lots.size());
+    if (lots.size() != count) return;
+    check("limit on the return", 36, lots.front().entry_price);
+    if (expect_add) {
+        check("market before waiting stop", "add", lots[1].entry_label);
+        check("market at the next open", 42, lots[1].entry_price);
+    }
+    check("waiting stop", "waiting", lots.back().entry_label);
+    check("stop at the next open", 42, lots.back().entry_price);
+}
+
+// Recorded: imr1, ily1, iks, ilu1. The chart open's reply trades at the first smaller open.
+void market_from_chart_open() {
+    Strategy s;
+    s.begin(true, true);
+    s.link.bar({20, 20, 20, 20, 86'400'000, 0, 0}, [&](const OrderLink::Piece&, bool) {
+        s.link.order("buy", true, none, none, 1, {}, {}, 0);
+    });
+    const ChartBar day{22, 29, 21, 25, 172'800'000, 1, 1, {{26, 29, 21, 25}}};
+    int replies = 0;
+    s.link.bar(day, [&](const OrderLink::Piece& point, bool closing) {
+        if (closing) return;
+        if (++replies == 1) {
+            check("chart opening calculation", 22, point.close);
+            s.link.order("sell", false, none, none, 1, {}, {}, 0);
+        } else {
+            check("first smaller opening calculation", 26, point.close);
+            check("sale seen at the smaller open", 0, s.signed_position_size());
+        }
+    });
+    s.link.end();
+    check("only the two opens reply", 2, replies);
+    check("one opening sale", 1u, s.closed_trade_count());
+    if (s.closed_trade_count() != 1) return;
+    check("buy at the chart open", 22, s.closed_trade(0).entry_price);
+    check("sale at the first smaller open", 26, s.closed_trade(0).exit_price);
+}
+
+// Recorded: mga:4. Only the limit still reached after the jump trades at the opening price.
+void limits_from_small_close() {
+    Strategy s;
+    s.begin(true, true);
+    s.link.bar({60, 60, 60, 60, 86'400'000, 0, 0}, [&](const OrderLink::Piece&, bool) {
+        s.link.order("return", true, 73, 78, 1, {}, {}, 0);
+    });
+    const ChartBar day{60, 80, 58, 66, 172'800'000, 1, 1,
+                       {{60, 80, 58, 67}, {70, 72, 65, 66}}};
+    s.link.bar(day, [&](const OrderLink::Piece& point, bool closing) {
+        if (closing || point.close != 67) return;
+        s.link.order("still reached", true, 72, none, 1, {}, {}, 0);
+        s.link.order("no longer reached", true, 68, none, 1, {}, {}, 0);
+    });
+    s.link.end();
+    const auto lots = s.native_open_lots(day.close);
+    check("return fill and two limits", 3u, lots.size());
+    if (lots.size() != 3) return;
+    check("limit reached at the open", "still reached", lots[1].entry_label);
+    check("opening price for the passed limit", 70, lots[1].entry_price);
+    check("other limit on the way down", 68, lots[2].entry_price);
+}
+
+// Recorded: f-st-4, f-st-8. Every stop calculates, but a jump has no round before it.
+void every_history_point() {
+    Strategy s;
+    s.begin(true, false, false, true);
+    const ChartBar day{10, 23, 9, 20, 86'400'000, 0, 0,
+                       {{13, 15, 9, 12}, {19, 23, 18, 20}}};
+    std::vector<double> visits;
+    s.link.bar(day, [&](const OrderLink::Piece& point, bool closing) {
+        visits.push_back(point.close);
+        if (!closing && point.close == 10)
+            s.link.order("chart open", true, none, none, 1, {}, {}, 0);
+        if (!closing && point.close == 12)
+            s.link.order("small close", true, none, none, 1, {}, {}, 0);
+    });
+    s.link.end();
+    const std::vector<double> expected{10, 13, 15, 9, 12, 19, 18, 23, 20};
+    check("one calculation per history stop", true, visits == expected);
+    const auto lots = s.native_open_lots(day.close);
+    check("two orders before jumps", 2u, lots.size());
+    if (lots.size() != 2) return;
+    check("chart open order at the first smaller open", 13, lots[0].entry_price);
+    check("smaller close order at the next smaller open", 19, lots[1].entry_price);
+}
+
+void trail_at_small_close() {
+    Strategy s;
+    s.begin(true);
+    s.link.bar({100, 100, 100, 100, 86'400'000, 0, 0}, [&](const OrderLink::Piece&, bool) {
+        s.link.entry("buy", true, 94, none, 1, {}, {}, 0);
+        OrderLink::Exit exit{};
+        exit.id = "trail";
+        exit.from_entry = "buy";
+        exit.percent = 100;
+        exit.qty = exit.limit = exit.stop = exit.profit = exit.loss = exit.trail_points = none;
+        exit.trail_price = 96;
+        exit.trail_offset = 4;
+        s.link.exit(exit);
+    });
+    // The high comes before the buy. The trail starts on the rebound at
+    // 96 and follows the close to 99: the look at a smaller close is recorded.
+    const ChartBar day{100, 102, 92, 96, 172'800'000, 1, 1,
+                       {{100, 102, 92, 99}, {97, 98, 93, 96}}};
+    s.link.bar(day, [](const OrderLink::Piece&, bool) {});
+    s.link.end();
+    check("one trailing exit", 1u, s.closed_trade_count());
+    if (s.closed_trade_count() == 1)
+        check("trail from the smaller close", 95, s.closed_trade(0).exit_price);
+}
 
 void small_bars(const ChartBar& day) {
     Strategy s;
@@ -281,10 +468,6 @@ void straddling_open() {
 }
 
 void unsupported() {
-    expect_missing("bar magnifier with calculation after fills", [] {
-        Strategy s;
-        s.begin(true, true);
-    });
     ChartBar margin{106, 108, 100, 105, 172'800'000, 1, 1};
     margin_fill(margin);
     margin.pieces = {{106, 108, 100, 104}, {104, 107, 103, 105}};
@@ -298,6 +481,13 @@ int main() {
     day.pieces = {{102, 105, 101, 103}, {104, 109, 97, 101}, {109, 111, 104, 106}};
     small_bars(day);
     small_close_and_gap();
+    trail_at_small_close();
+    refill_at_small_bars();
+    fill_before_small_close(32, true);
+    fill_before_small_close(35, false);
+    market_from_chart_open();
+    limits_from_small_close();
+    every_history_point();
     fill_limit_at_second_extreme(108, "limit close at the first high", 108);
     fill_limit_at_second_extreme(112, "limit close at the last high", 112);
     separate_open(day);

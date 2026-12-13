@@ -8,7 +8,7 @@ namespace pineforge::order_machine {
 
 // When the script calculates, beside the closing print of every bar.
 struct When {
-    bool after_fills = false;  // once at the end of a stretch with a trade, margin calls included
+    bool after_fills = false;  // once at the next eligible point after a trade, margin calls included
     bool every_point = false;  // at every point
     bool on_close = false;     // orders of the closing calculation trade at the print
 };
@@ -27,22 +27,26 @@ public:
     virtual void filled(const Fill& fill) = 0;
 };
 
-// A bar is its opening and the stretches from there to each turning
-// point, the last one to its closing print. With smaller bars inside,
-// each brings its own opening, extremes and close. If the closing print
-// differs from the last smaller close, the price jumps to it. At every point:
-//   1. the look for a margin call;
-//   2. Host::passed();
-//   3. a calculation, if one is due.
-// What waits then trades when the next stretch begins:
-//   - A move begins here: first the margin call, then the orders.
-//   - A jump trades them at the new price in one round, at an opening
-//     or before the steps of a separate closing print.
-//   - Behind the closing print no stretch begins. At the print itself:
-//     the margin call, another look, the trails, the immediate closes
-//     and, with orders on close, all others and one more look. Then Host::passed()
-//     once more. What is left waits for the next opening, and so does
-//     what that last passed() sends.
+// Each point trades the orders it reaches, then the trails look, then
+// the account, then Host::passed(). One calculation sees all fills since
+// the last calculation, including fills on the way and in the preceding
+// point's second round. A script that runs at every point needs no fill.
+//
+// The next stretch determines whether the point has a second round:
+//   - A move from an opening or either extreme starts with a round here
+//     for the new orders and any waiting margin call. An opening shared
+//     by the chart and its first smaller bar is one such point.
+//   - A separate chart open and an intermediate smaller close can both
+//     calculate, but have no second round. The next step is an opening
+//     jump. Orders still reached there trade in its first round at the
+//     new price. Other levels wait for the rest of the walk.
+//   - The chart close owns the last stretch's calculation. If the last
+//     smaller close differs, visit it before jumping to the chart print;
+//     only a script running at every point calculates at both.
+//     At the print itself: the margin call, another look, the trails,
+//     the immediate closes and, with orders on close, all others and one
+//     more look. Then Host::passed() once more. What is left waits for
+//     the next opening, and so does what that last passed() sends.
 //
 // A stretch may have no length. The end of a bar is a point of its own
 // even when the price is there already. The caller decides whether to
@@ -52,7 +56,7 @@ public:
     Run(Machine& machine, When when, Host& host);
 
     void open(double price);   // a jump to an opening, a smaller bar's too
-    void move(double price);   // an extreme, a smaller bar's close or a live price
+    void move(double price, bool allows_fill_calculation = true);
     void close(double price);  // a move to the bar's closing print
     void jump_to_close(double price);  // a jump to the bar's closing print
 
@@ -76,7 +80,7 @@ private:
 
     void deliver(const std::vector<Fill>& fills);
     void advance(double price, bool high_or_low);
-    void point(double price, bool closing);
+    void point(double price, bool closing, bool allows_fill_calculation = true);
     void closing_print(double price);
 };
 

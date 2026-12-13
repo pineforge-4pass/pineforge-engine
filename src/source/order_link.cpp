@@ -105,8 +105,6 @@ OrderLink::Run::Run(PineStrategyHost& owner)
                      host.config_.process_orders_on_close}, *this),
       risk(terms.capital) {
     if (!host.syminfo_.tick_table.empty()) missing("a tick that depends on the price");
-    if (host.scheduler_.bar_magnifier_enabled() && host.config_.calc_on_order_fills)
-        missing("bar magnifier with calculation after fills");
 
     // Risk takes its note before it tells us which limit sent the close.
     limit_ref = note(Note::Limit, {}, {});
@@ -142,11 +140,11 @@ void OrderLink::open(double price, const Calculate& calculate) {
     run.phase = NativePathPhase::None;
 }
 
-void OrderLink::move(double price, const Calculate& calculate) {
+void OrderLink::move(double price, const Calculate& calculate, bool allows_fill_calculation) {
     auto& run = *run_;
     Run::ScriptScope script(run, calculate);
     run.destination = price;
-    run.walk.move(price);
+    run.walk.move(price, allows_fill_calculation);
 }
 
 void OrderLink::close_bar(double price, const Calculate& calculate) {
@@ -172,7 +170,8 @@ void OrderLink::jump_to_close(double price, const Calculate& calculate) {
 void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
     start(bar.open, {bar.time_ms, bar.index, bar.day, bar.pieces.size()});
     // Compare the prints before rounding. A separate chart open takes
-    // waiting orders, then the first piece opens with what that look sent.
+    // waiting orders, then the first piece opens with what the look
+    // and the calculation at the chart open sent.
     if (bar.open != bar.pieces.front().open) {
         open(bar.open, calculate);
     }
@@ -187,13 +186,15 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
         run_->phase = high_first ? NativePathPhase::Low : NativePathPhase::High;
         move(high_first ? piece.low : piece.high, calculate);
         run_->phase = NativePathPhase::Close;
+        // The next step is an opening jump. Orders from this calculation
+        // wait for that opening's first round.
         if (&piece != &last) move(piece.close, calculate);
     }
-    // A shared close gets one visit. A separate chart print is a jump.
+    // The chart print owns the last stretch's calculation in either case.
     if (last.close == bar.close) {
         close_bar(bar.close, calculate);
     } else {
-        move(last.close, calculate);
+        move(last.close, calculate, false);
         jump_to_close(bar.close, calculate);
     }
 }

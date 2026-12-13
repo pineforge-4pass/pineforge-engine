@@ -996,6 +996,37 @@ void smaller_bars(Side side, bool smaller) {
     }
 }
 
+// Recorded: mga:546 for the return leg; imr1, ily1, iks, ilu1 for chart prints.
+// Both moves get a look and a pass. Before a separate closing print
+// only the chart close takes the fill calculation.
+void smaller_close(Side side) {
+    for (bool more : {true, false}) {
+        Funds funds({});
+        Bar b(side, {true}, &funds);
+        b.machine.start();
+        b.machine.order(call("lot"), side, 1, {Price::StopLimit, b.price(6), b.price(4)});
+        b.open(0);
+        b.move(-2);
+        b.move(7);
+        b.run.move(b.price(3), more);
+        require(b.passes == std::vector<double>{0, -2, 7, 3}, "pass at the smaller close");
+        require(funds.looks == std::vector<double>{b.price(0), b.price(-2), b.price(7), b.price(3)},
+                "look at the smaller close");
+        if (more) {
+            b.open(5);
+            b.expect(__LINE__, {{"lot", 4, 1}, calc(3, 1, 1)});
+        } else {
+            b.run.jump_to_close(b.price(5));
+            b.expect(__LINE__, {{"lot", 4, 1}, closing(5, 1, 1)});
+        }
+    }
+
+    Bar ticks(side, {true, true});
+    ticks.open(0);
+    ticks.run.move(ticks.price(3), false);
+    ticks.expect(__LINE__, {calc(0, 0, 0), calc(3, 0, 0)});
+}
+
 // Derived, not measured. The look sent its call before the script
 // could answer, so the call is the older one in the round they share.
 void one_round(Side side) {
@@ -1439,6 +1470,7 @@ int main() {
             stop_at_print(side, false, false, true);
             stop_after_immediate(side);
             one_round(side);
+            smaller_close(side);
             for (bool smaller : {false, true}) smaller_bars(side, smaller);
             for (bool calculate : {false, true}) resume(side, calculate);
             for (auto from : {From::ThisPoint, From::NextPoint}) {
