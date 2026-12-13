@@ -150,17 +150,12 @@ struct Row {
     bool is_long = true;
     int entry_bar = -1;
     int exit_bar = -1;
+    bool open_at_end = false;
 };
 
-Row expect(double entry, double exit, double quantity, bool is_long, int entry_bar, int exit_bar) {
-    Row row;
-    row.entry = entry;
-    row.exit = exit;
-    row.quantity = quantity;
-    row.is_long = is_long;
-    row.entry_bar = entry_bar;
-    row.exit_bar = exit_bar;
-    return row;
+Row expect(double entry, double exit, double quantity, bool is_long, int entry_bar, int exit_bar,
+           bool open_at_end = false) {
+    return {entry, exit, quantity, is_long, entry_bar, exit_bar, open_at_end};
 }
 
 bool near(double left, double right) {
@@ -169,33 +164,23 @@ bool near(double left, double right) {
 
 const char* side_name(bool is_long) { return is_long ? "long" : "short"; }
 
-// The closed trades of the run in the order the engine closed them, against
-// `want` in the same order.
+// The report lists closed trades in fill order, followed by any open lots
+// marked at the final close.
 void check_trades(const char* row, const char* kind, const Script& script,
                   const std::vector<Bar>& bars, const std::vector<Row>& want) {
     PyramidHost host(script);
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
     const std::string error = host.last_error();
     std::vector<Row> got;
-    int open_rows = 0;
     for (int index = 0; index < host.report_trade_count(); ++index) {
         const Trade trade = host.get_report_trade(index);
-        if (trade.open_at_end) {
-            ++open_rows;
-            continue;
-        }
-        Row seen;
-        seen.entry = trade.entry_price;
-        seen.exit = trade.exit_price;
-        seen.quantity = trade.qty;
-        seen.is_long = trade.is_long;
-        seen.entry_bar = trade.entry_bar_index;
-        seen.exit_bar = trade.exit_bar_index;
-        got.push_back(seen);
+        got.push_back({trade.entry_price, trade.exit_price, trade.qty, trade.is_long,
+                       trade.entry_bar_index, trade.exit_bar_index, trade.open_at_end});
     }
-    bool pass = error.empty() && open_rows == 0 && got.size() == want.size();
+    bool pass = error.empty() && got.size() == want.size();
     for (std::size_t index = 0; pass && index < want.size(); ++index) {
         pass = got[index].is_long == want[index].is_long
+            && got[index].open_at_end == want[index].open_at_end
             && near(got[index].entry, want[index].entry)
             && near(got[index].exit, want[index].exit)
             && near(got[index].quantity, want[index].quantity)
@@ -204,22 +189,21 @@ void check_trades(const char* row, const char* kind, const Script& script,
     }
     ++rows_run;
     if (!pass) ++rows_failed;
-    std::printf("ROW %s RUN kind=%s closed=%zu expected_closed=%zu open_rows=%d "
-                "error=\"%s\"\n",
-                row, kind, got.size(), want.size(), open_rows, error.c_str());
+    std::printf("ROW %s RUN kind=%s trades=%zu expected_trades=%zu error=\"%s\"\n",
+                row, kind, got.size(), want.size(), error.c_str());
     for (std::size_t index = 0; index < got.size(); ++index) {
         std::printf("ROW %s OBSERVED trade=%zu side=%s entry=%.8f exit=%.8f qty=%.8f "
-                    "entry_bar=%d exit_bar=%d\n",
+                    "entry_bar=%d exit_bar=%d open=%d\n",
                     row, index, side_name(got[index].is_long), got[index].entry,
                     got[index].exit, got[index].quantity, got[index].entry_bar,
-                    got[index].exit_bar);
+                    got[index].exit_bar, got[index].open_at_end);
     }
     for (std::size_t index = 0; index < want.size(); ++index) {
         std::printf("ROW %s EXPECTED trade=%zu side=%s entry=%.8f exit=%.8f qty=%.8f "
-                    "entry_bar=%d exit_bar=%d\n",
+                    "entry_bar=%d exit_bar=%d open=%d\n",
                     row, index, side_name(want[index].is_long), want[index].entry,
                     want[index].exit, want[index].quantity, want[index].entry_bar,
-                    want[index].exit_bar);
+                    want[index].exit_bar, want[index].open_at_end);
     }
     std::printf("ROW %s %s\n", row, pass ? "PASS" : "FAIL");
 }
@@ -593,10 +577,12 @@ int main() {
         script.after_orders = [](PyramidHost& host, int bar) {
             if (bar == 3) host.strategy_close("L", "", 1);
         };
+        // The close suspends both targets. Only the first lot loses a unit,
+        // so only its target returns. The second lot stays open.
         check_trades("long.profit-on-remaining-units", "red-on-base", script, bars,
                      {expect(first, bars[4].open, 1.0, true, 1, 4),
                       expect(first, first + 1000.0 * kTick, 1.0, true, 1, 5),
-                      expect(second, second + 1000.0 * kTick, 1.0, true, 3, 5)});
+                      expect(second, bars.back().close, 1.0, true, 3, 6, true)});
     }
 
     // The standing exit covers the second entry as soon as it fills.
