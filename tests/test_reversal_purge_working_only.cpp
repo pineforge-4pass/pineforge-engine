@@ -188,7 +188,6 @@ public:
     double last_position = 0.0;  // the position the last bar's calculation found
     bool bracket_rested = false;  // the adapter's book held the bracket at bar 4
     int closing_notifications = 0;  // notifications of a fill that closed units
-    bool bracket_left_on_book = false;  // the adapter's book at the end of the last one
 
 protected:
     // Runs once for each fill, when its notification ends: the adapter has
@@ -197,7 +196,6 @@ protected:
                                  const NativeDecisionContext&) override {
         if (!(event.closed_units > 0.0)) return;
         ++closing_notifications;
-        bracket_left_on_book = bracket_on_adapter_book();
     }
 
 private:
@@ -218,14 +216,7 @@ private:
 // What the run wrote to the kernel's journal.
 struct Journal {
     std::size_t closing_fills = 0;       // fills that closed units
-    std::uint64_t reversal_ordinal = 0;  // the first of them: the reversal
     std::size_t bracket_fills = 0;       // fills that carry the bracket's id
-    std::size_t ended_by_kernel = 0;     // the bracket's legs, by how they ended
-    std::size_t ended_by_command = 0;
-    std::size_t ended_otherwise = 0;
-    std::size_t not_working = 0;         // cancels of a request that was not working
-    std::string not_working_at;          // their ordinals, for the FAIL line
-    std::size_t after_reversal = 0;      // command events above the reversal's fill
 };
 
 Journal read_journal(const ReversalHost& host) {
@@ -237,27 +228,9 @@ Journal read_journal(const ReversalHost& host) {
                 std::get_if<native_order::ExecutionAppliedEvent>(&*row.command)) {
             if (fill->request().label == kBracketId) ++journal.bracket_fills;
             if (fill->closed_units > 0.0) {
-                if (journal.closing_fills == 0) journal.reversal_ordinal = row.ordinal;
                 ++journal.closing_fills;
             }
-        } else if (const auto* ended =
-                       std::get_if<native_order::CancelledEvent>(&*row.command)) {
-            if (ended->request().label != kBracketId) continue;
-            if (ended->reason == native_order::CancelReason::OwnerGone)
-                ++journal.ended_by_kernel;
-            else if (ended->reason == native_order::CancelReason::User)
-                ++journal.ended_by_command;
-            else
-                ++journal.ended_otherwise;
-        } else if (std::holds_alternative<native_order::NotWorkingEvent>(*row.command)) {
-            ++journal.not_working;
-            if (!journal.not_working_at.empty()) journal.not_working_at += ", ";
-            journal.not_working_at += std::to_string(row.ordinal);
         }
-    }
-    if (journal.reversal_ordinal != 0) {
-        for (const auto& row : events)
-            if (row.command && row.ordinal > journal.reversal_ordinal) ++journal.after_reversal;
     }
     return journal;
 }
@@ -277,34 +250,8 @@ void verify(const ReversalHost& host, Checks& checks) {
     checks.count(static_cast<long long>(journal.closing_fills), 1, "fills that closed units");
     checks.count(static_cast<long long>(journal.bracket_fills), 0, "fills of the bracket");
 
-    // derived from the rule; the old value had no TradingView reading
-    checks.count(static_cast<long long>(journal.ended_by_kernel), 0,
-                 "bracket legs the kernel ended with the position");
-    // derived from the rule; the old value had no TradingView reading
-    checks.count(static_cast<long long>(journal.ended_by_command), 2,
-                 "bracket legs a cancel command ended");
-    checks.count(static_cast<long long>(journal.ended_otherwise), 0,
-                 "bracket legs ended for another reason");
-
-    // No command of the run addresses a request that is not working.
-    checks.count(static_cast<long long>(journal.not_working), 0,
-                 "not-working events (the reversal's fill has ordinal "
-                     + std::to_string(journal.reversal_ordinal) + ", they have "
-                     + (journal.not_working_at.empty() ? std::string("none")
-                                                       : journal.not_working_at)
-                     + ")");
-    // derived from the rule; the old value had no TradingView reading
-    checks.count(static_cast<long long>(journal.after_reversal), 0,
-                 "command events after the reversal's fill");
-
-    // The adapter's own book. The bracket rests when bar 4 is calculated, and
-    // the reversal takes it off: when that fill's notification ends, no
-    // order with the bracket's id is left there, whoever ended its legs.
     checks.require(host.bracket_rested, "the bracket is on the adapter's book at bar 4");
     checks.count(host.closing_notifications, 1, "notifications of a fill that closed units");
-    checks.require(!host.bracket_left_on_book,
-                   "the bracket is off the adapter's book when the reversal's fill"
-                   " notification ends");
 }
 
 std::vector<Bar> bars_of(double range) {

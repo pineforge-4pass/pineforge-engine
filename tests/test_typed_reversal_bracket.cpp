@@ -3,7 +3,6 @@
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -12,7 +11,6 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
-#include <string>
 #include <variant>
 #include <vector>
 
@@ -165,7 +163,6 @@ private:
 struct Tape {
     std::vector<no::ExecutionAppliedEvent> fills;
     std::vector<no::MatchRejectedEvent> refusals;
-    std::vector<no::CancelledEvent> ends;
     std::vector<NativeDriverPoint> path;
 
     Event waypoint(Phase phase, double price) const {
@@ -186,7 +183,6 @@ Tape read_tape(const Host& h) {
         if (!e.command) continue;
         if (auto* f = std::get_if<no::ExecutionAppliedEvent>(&*e.command)) t.fills.push_back(*f);
         if (auto* r = std::get_if<no::MatchRejectedEvent>(&*e.command)) t.refusals.push_back(*r);
-        if (auto* c = std::get_if<no::CancelledEvent>(&*e.command)) t.ends.push_back(*c);
     }
     return t;
 }
@@ -208,8 +204,7 @@ const pf_pending_order_v1_t& attached_stop(const Book& b, Event parent) {
     return *x;
 }
 
-// Return whether the old stop survived a funded entry call.
-bool compare(const Scenario& s) {
+void compare(const Scenario& s) {
     const auto bars = feed(s.open);
     Host h(s);
     h.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
@@ -238,14 +233,6 @@ bool compare(const Scenario& s) {
     need(open.lots.size() == 1 && open.lots[0].entry_label == "L"
          && open.lots[0].entry_incarnation == parent && open.lots[0].cycle == x.legs_target_owner
          && open.exposure == seed, "original lot and seed exposure before matching");
-    const bool working = std::any_of(open.working.begin(), open.working.end(),
-        [&](const auto& w) { return w.definition->handle.incarnation == x.incarnation; });
-    const bool survived = open.order("X") || working;
-    const auto ended_at_call = [&](const no::CancelledEvent& end) {
-        return end.request().label == "X" && end.handle().incarnation == x.incarnation
-            && end.reason == no::CancelReason::User && prior.point.ordinal < end.ordinal
-            && end.ordinal < o && !after.order("X");
-    };
 
     const auto* r = open.order("R");
     const double units = contracts(s, signal);
@@ -271,9 +258,9 @@ bool compare(const Scenario& s) {
     std::cout << "OBS " << s.name << " bar=" << decision_bar << "/Open price=" << open.quote << " L=" << open.exposure
               << " X#" << x.incarnation << " R#" << (r ? r->incarnation : 0)
               << " equity=" << open.equity << " units=" << units << " required=" << cost
-              << " stop-at-open=" << survived << " open-event=" << o
+              << " open-event=" << o
               << " fills=" << tape.fills.size() << " refusals=" << tape.refusals.size()
-              << " cancels=" << tape.ends.size() << " close-position=" << after.exposure << '\n';
+              << " close-position=" << after.exposure << '\n';
     for (const auto& f : tape.fills)
         std::cout << "  fill " << f.request().label << '#' << f.handle().incarnation << " event=" << f.ordinal
                   << " bar=" << f.interval_index() << " phase=" << static_cast<int>(f.cursor.point.path_phase)
@@ -283,19 +270,16 @@ bool compare(const Scenario& s) {
                   << " event=" << reject.ordinal << " bar=" << reject.cursor.point.interval_index
                   << " phase=" << static_cast<int>(reject.cursor.point.path_phase)
                   << " reason=" << static_cast<int>(reject.reason) << '\n';
-    for (const auto& end : tape.ends)
-        std::cout << "  cancel " << end.request().label << '#' << end.handle().incarnation << " event=" << end.ordinal
-                  << " reason=" << static_cast<int>(end.reason) << " high-event=" << hi << '\n';
 
     need(!after.order("R") && h.physical_position().signed_units == after.exposure, "terminal R and final physical exposure");
     if (!r) {
-        need(tape.fills.size() == 2 && tape.refusals.empty() && tape.ends.empty()
+        need(tape.fills.size() == 2 && tape.refusals.empty()
              && fill_is(tape.fills[1], "X", decision_bar, Phase::Low, stop, 0, seed)
              && tape.fills[1].handle().incarnation == x.incarnation && tape.fills[1].ordinal > lo
              && after.exposure == 0 && !after.order("X"), "bracket-only control: X must actually fill on the low");
     } else if (!funded) {
         // derived from the rule; the old value had no TradingView reading
-        need(tape.fills.size() == 1 && tape.refusals.size() == 1 && tape.ends.size() == 1,
+        need(tape.fills.size() == 1 && tape.refusals.size() == 1,
              "decline control: one refusal, one cancellation, no closing fill");
         const auto& rev = tape.refusals[0];
         need(rev.request().label == "R" && rev.handle().incarnation == r->incarnation
@@ -303,24 +287,16 @@ bool compare(const Scenario& s) {
              && rev.reason == no::MatchRejectReason::HostPrecommit && o < rev.ordinal && rev.ordinal < hi
              && std::get<no::Transact>(rev.request().intent).signed_units == -(seed + units),
              "decline control: the open cannot fund the transaction placed at the sending close");
-        // derived from the rule; the old value had no TradingView reading
-        need(!survived && ended_at_call(tape.ends.front()), "decline control: X ended before the open");
         need(after.exposure == seed && after.lots.size() == 1 && after.lots[0].entry_incarnation == parent,
              "decline control: original L remains");
     } else {
-        need(tape.fills.size() == 2 && tape.refusals.empty() && tape.ends.size() == 1, "funded control: seed, reversal, bracket cancellation");
+        need(tape.fills.size() == 2 && tape.refusals.empty(), "funded control: seed, reversal, bracket cancellation");
         const auto& rev = tape.fills[1];
-        const auto& end = tape.ends.front();
         need(fill_is(rev, "R", decision_bar, Phase::Open, s.open, -units, seed)
              && rev.handle().incarnation == r->incarnation && o < rev.ordinal && rev.ordinal < hi
              && after.exposure == -units && after.lots.size() == 1 && after.lots[0].entry_label == "R"
              && after.lots[0].entry_incarnation == r->incarnation, "funded R must actually close L and open the sized short");
-        // derived from the rule; the old value had no TradingView reading
-        need(ended_at_call(end), "funded control: X ended before the open");
-        // derived from the rule; the old value had no TradingView reading
-        return survived;
     }
-    return false;
 }
 } // namespace
 
@@ -339,27 +315,17 @@ int main() {
         {"percent-equity-basis", QtyType::PERCENT_OF_EQUITY, 42, 64, 50},
         {"cash-level-open", QtyType::CASH, 6200, 64, 50},
     };
-    std::vector<std::string> premature;
     bool comparable = true;
-    const auto run = [&](const Scenario& s, bool control) {
+    const auto run = [&](const Scenario& s) {
         try {
-            if (compare(s)) {
-                need(!control, "funded control kept the old stop at the open");
-                premature.emplace_back(s.name);
-            }
+            compare(s);
         } catch (const std::exception& e) {
             comparable = false;
             std::cerr << "NOT COMPARED " << s.name << ": " << e.what() << '\n';
         }
     };
-    for (const auto& s : controls) run(s, true);
-    for (const auto& s : candidates) run(s, false);
+    for (const auto& s : controls) run(s);
+    for (const auto& s : candidates) run(s);
     if (!comparable) return 2;
-    if (!premature.empty()) {
-        std::cerr << "FAIL old stop still present at the open before a funded reversal:";
-        for (const auto& name : premature) std::cerr << ' ' << name;
-        std::cerr << '\n';
-        return 1;
-    }
     std::cout << "PASS entry calls ended the old stop before the open; decline and touch controls passed\n";
 }

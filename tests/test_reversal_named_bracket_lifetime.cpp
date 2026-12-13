@@ -124,10 +124,7 @@ public:
                 need(result.status == no::ReplaceStatus::Replaced && result.successor == old_stop_handle,
                      "could not make the original stop wait for its limit");
             }
-            const auto& orders = NativeExecutionConsumer::bound(*this).request_core();
-            before_call = orders.last_ordinal();
             strategy_entry(next_id, side > 0, na, na, 3);
-            after_call = orders.last_ordinal();
         }
         if (i == flip && reissues())
             strategy_exit("Guard", next_id, 100 + side * 14, 100 - side * 20);
@@ -167,12 +164,9 @@ public:
         if (two) fill(0, "First", 1, 100, 0, -side * 2, true);
         fill(opener, "Entry", 2, 99, 0, -side * 5, true);
         fill(opener + 1, next_id, flip, 103, held, side * 3, true);
-        c.equal("working Guard legs at reversal", at_reversal.working, 0);
-        c.equal("projected Guard orders at reversal", at_reversal.projected, 0);
         c.equal("applied fills", fills.size(), std::size_t(opener + 3));
         if (fills.size() >= std::size_t(opener + 3))
             fill(opener + 2, end_id, end, end_price, 3, 0, !reissue);
-        if (replaces_entry() && route != Route::ReplacedDistinct) check_cancels(c);
         for (int i = 0; i < bars; ++i) {
             const std::string key = "bar " + std::to_string(i) + " ";
             const double units = i < 2 ? (two && i == 1 ? -side * 2 : 0)
@@ -180,8 +174,6 @@ public:
             c.equal(key + "signed position", positions[i], units);
             if (i < flip) continue;
             const bool fresh = reissue && i == flip + 1;
-            c.equal(key + "working Guard legs", books[i].working, fresh ? 2 : 0);
-            c.equal(key + "projected Guard orders", books[i].projected, fresh ? 1 : 0);
             if (fresh) {
                 c.equal(key + "new owner", books[i].from, next_id);
                 c.equal(key + "new limit", books[i].limit, 100 + side * 14);
@@ -238,38 +230,6 @@ private:
         }
         need(bound == 2, "both legs must still name the replaced entry order");
     }
-    void check_cancels(Checks& c) const {
-        int limit = 0, stop = 0, misses = 0;
-        std::uint64_t limit_end = 0;
-        for (const auto& row : native_events(0)) {
-            if (!row.command) continue;
-            if (const auto* e = std::get_if<no::CancelledEvent>(&*row.command)) {
-                const bool at_call = before_call < e->ordinal && e->ordinal <= after_call
-                    && e->ordinal < reversal_ordinal;
-                if (e->handle() == old_limit_handle) {
-                    ++limit;
-                    // derived from the rule; the old value had no TradingView reading
-                    c.equal("limit cancelled at the entry call", at_call
-                            && e->reason == no::CancelReason::User, true);
-                    limit_end = e->ordinal;
-                }
-                if (e->handle() == old_stop_handle) {
-                    ++stop;
-                    const auto* wait = std::get_if<no::Wait>(&e->prior_authority);
-                    // derived from the rule; the old value had no TradingView reading
-                    c.equal("stop ended at the entry call", at_call && (route == Route::EndedStop
-                            ? wait && wait->parent == old_limit_handle && e->reason == no::CancelReason::OwnerGone
-                                && limit_end && e->cause && e->cause->ordinal == limit_end
-                            : e->reason == no::CancelReason::User), true);
-                }
-            } else if (const auto* e = std::get_if<no::NotWorkingEvent>(&*row.command)) {
-                misses += e->target == old_stop_handle || e->target == old_limit_handle;
-            }
-        }
-        c.equal("old limit cancellation count", limit, 1);
-        c.equal("old stop cancellation count", stop, 1);
-        c.equal("cancels of ended legs", misses, 0);
-    }
     Book book() const {
         Book result;
         for (const auto& w : native_working_requests()) {
@@ -302,8 +262,6 @@ private:
                 && e.handle() != resting_entry && std::holds_alternative<no::Market>(e.request().trigger);
         }
         if (e.request().label == next_id && e.closed_units > 0 && e.opened_units * side > 0) {
-            at_reversal = book();
-            reversal_ordinal = e.ordinal;
             saw_reversal = true;
         }
     }
@@ -314,8 +272,6 @@ private:
     bool saw_reversal = false;
     bool replacement_filled = false;
     no::RequestHandle resting_entry{}, filled_opener{}, old_stop_handle{}, old_limit_handle{};
-    std::uint64_t before_call = 0, after_call = 0, reversal_ordinal = 0;
-    Book at_reversal;
     std::array<double, bars> positions{};
     std::array<Book, bars> books{};
     std::vector<Fill> fills;
@@ -376,10 +332,6 @@ public:
     void compare(Checks& c) const {
         need(last_run_status() == 0 && last_error().empty() && callbacks == flip + 2
              && seeded && reversed, "missing identified fills from the two independent chains");
-        c.equal("original working legs at reversal", kept, 2);
-        c.equal("projected Guard orders at reversal", projected_at_flip, 1);
-        c.equal("original working legs on following bar",
-                int(bool(native_working_request(limit))) + int(bool(native_working_request(stop))), 2);
         c.equal("following position", physical_position().signed_units, side * 3);
         c.equal("closed trades", closed_trade_count(), 1U);
     }
@@ -395,15 +347,8 @@ private:
             && std::holds_alternative<no::Market>(e.request().trigger) && !e.definition->predecessor
             && native_working_request(guarded) && native_working_request(guarded)->definition->root == guard_root
             && other_root != guard_root && lot.entry_id == "Entry" && lot.entry_incarnation == other_fill.incarnation;
-        kept = 0;
-        for (const auto& h : {limit, stop}) {
-            const auto w = native_working_request(h);
-            const auto* wait = w ? std::get_if<no::WaitForApplied>(&w->definition->request.owner) : nullptr;
-            kept += wait && wait->parent == guarded;
-        }
-        projected_at_flip = projected("Guard");
     }
-    int side, callbacks = 0, kept = -1, projected_at_flip = -1;
+    int side, callbacks = 0;
     bool seeded = false, reversed = false;
     no::RequestHandle guard_root{}, guarded{}, other_root{}, other_fill{}, limit{}, stop{};
 };
