@@ -47,7 +47,7 @@ EXPECTED_CHECKS = {
     "test_oracle_magnifier_distribution": 13,
     "test_oracle_more_than_64_fills": 4,
     "test_oracle_pooc_freeze": 22,
-    "test_oracle_pooc_immediate": 13,
+    "test_oracle_pooc_immediate": 16,
     "test_oracle_relative_exit": 31,
     "test_oracle_reversal_close_only": 34,
     "test_oracle_reversal_later_tick": 49,
