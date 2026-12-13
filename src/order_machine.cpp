@@ -278,7 +278,7 @@ bool Machine::act(const Group& group, const Order* filled, Round* round) {
     if (round) {
         // Stops keep the quantity taken at collection, but a withdrawal
         // still reaches them, including orders born during this round.
-        const auto gone = [&](const Due& due) {
+        const auto gone = [&](const Turn& due) {
             return due.order.call.group == group && withdraw(due.order.side);
         };
         erase_if(round->turn, gone);
@@ -460,7 +460,7 @@ void Machine::open(const Fill& fill) {
     state_.lots.push_back(std::move(lot));
 }
 
-Fill Machine::fill(const Due& due, std::optional<double> through, Round& round) {
+Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round) {
     const auto& order = due.order;
     const auto kind = order.working_price().kind;
     const double shift = kind == Price::Limit ? through.value_or(0) : market_.slippage;
@@ -491,6 +491,8 @@ Fill Machine::fill(const Due& due, std::optional<double> through, Round& round) 
         return !order.close || order.close->includes(lot.id);
     }, [&](Lot& lot, Steps steps) {
         result.taken.push_back({lot.number, steps});
+        if (money_)
+            money_->booked({lot.number, -sign(order.side) * steps, price, false, order.call.ref}, 0);
         if (!lot.steps) {
             erase_if(state_.cover, [&](const Cover& c) {
                 return !c.scope.id.empty() && c.scope.id == lot.id;
@@ -513,6 +515,8 @@ Fill Machine::fill(const Due& due, std::optional<double> through, Round& round) 
         result.opened = std::abs(rest);
         result.lot = order.place;
         open(result);
+        if (money_)
+            money_->booked({result.lot, rest, price, true, order.call.ref}, 0);
     }
     return result;
 }
@@ -569,15 +573,15 @@ std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
     // A collected order can outlive a sleep and wake. The same exit on
     // that lot gets only one turn, even when its working order is new.
     std::set<std::pair<Ticket, std::string>> collected;
-    const auto earlier = [](const Due& a, const Due& b) {
+    const auto earlier = [](const Turn& a, const Turn& b) {
         return priority(a.order) < priority(b.order);
     };
-    const auto collect = [&](const Lot& lot, bool limits, std::vector<Due>& batch) {
+    const auto collect = [&](const Lot& lot, bool limits, std::vector<Turn>& batch) {
         const auto side = exit_side(lot);
         for (const auto& x : lot.exits) {
             if (!eligible(x.call) || x.asleep) continue;
             // Use the units, place and text of the first leg in trading order.
-            std::optional<Due> reached;
+            std::optional<Turn> reached;
             for (std::size_t i = 0; i < x.legs.size(); ++i) {
                 const auto& work = x.work[i];
                 if (!work.steps) continue;
@@ -586,7 +590,7 @@ std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
                 Order order{x.call, side, work.made, work.steps, *leg, {}, work.place, false};
                 order.call.text = x.legs[i].text;
                 if (!reached || priority(order) < priority(reached->order))
-                    reached = Due{std::move(order), lot.number, x.number, i};
+                    reached = Turn{std::move(order), lot.number, x.number, i};
             }
             if (!reached || (reached->order.price.kind == Price::Limit) != limits) continue;
             if (!limits && !collected.emplace(lot.number, x.call.key).second) continue;
@@ -613,7 +617,7 @@ std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
     Side side = Side::Buy;
     const auto next_on_side = [&] {
         return std::find_if(turn.begin(), turn.end(),
-                            [&](const Due& due) { return due.order.side == side; });
+                            [&](const Turn& due) { return due.order.side == side; });
     };
     for (;;) {
         auto next = next_on_side();
@@ -642,7 +646,7 @@ std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
                 next = turn.begin();
             }
         }
-        const Due due = std::move(*next);
+        const Turn due = std::move(*next);
         turn.erase(next);
         fills.push_back(fill(due, through, round));
         // A newborn lot's reached stops have their size now, even if

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -155,7 +156,8 @@ struct Order {
     }
 };
 
-// Give a saved state to a machine with the same market and rank.
+// Restore with the same market and rank. A waiting margin call belongs
+// to orders; the caller saves and restores the money side separately.
 struct State {
     std::vector<Lot> lots;
     std::vector<Order> orders;
@@ -194,6 +196,45 @@ struct Market {
 using Rank = std::function<std::size_t(const std::string& id,
                                        const std::vector<std::string>& seen)>;
 
+struct Booked {
+    Ticket lot;
+    Steps steps; // the part opened or closed, with the sign of the lot
+    double price;
+    bool opened;
+    std::size_t ref; // the call that filled
+};
+
+struct Asked {
+    bool entry = false;
+    Side side = Side::Buy;
+    Steps own = 0;
+    Steps units = 0; // includes what an entry would close in the book
+    Price price;     // on the tick
+    Steps held = 0;  // signed sum of the open lots
+};
+
+struct Allowed {
+    Steps units = 0;
+    bool refused = false;
+    double highest = std::numeric_limits<double>::infinity();
+};
+
+struct Due {
+    Steps steps = 0; // zero clears the waiting call
+    double highest = 0;
+    bool sent = false; // a new call, even if its size is the same
+};
+
+// The caller owns the account. Each look gets the steps still waiting
+// and returns what should wait in their place.
+class Money {
+public:
+    virtual ~Money() = default;
+    virtual Allowed asked(const Asked& call) = 0;
+    virtual Due booked(const Booked& lot, Steps waiting) = 0;
+    virtual Due look(double price, Steps waiting) = 0;
+};
+
 // Lots: one balance cannot tell how much of a particular id is left.
 // Working orders: a price may be reached several calculations later.
 // Book: a second close must see what the first one already spent.
@@ -201,7 +242,8 @@ using Rank = std::function<std::size_t(const std::string& id,
 // Exits on each lot: one call can still work on one lot and sleep on another.
 class Machine {
 public:
-    Machine(Market market, Rank rank) : market_(market), rank_(std::move(rank)) {}
+    Machine(Market market, Rank rank, Money* money = nullptr)
+        : market_(market), rank_(std::move(rank)), money_(money) {}
 
     void start();
     void entry(Call call, Side side, double units, std::size_t cap, Price price = {});
@@ -226,18 +268,19 @@ public:
     Steps projected() const;
 
 private:
-    struct Due {
+    struct Turn {
         Order order;
         Ticket owner, exit;
         std::size_t leg = 0;
     };
 
     struct Round {
-        std::vector<Due> turn, later;
+        std::vector<Turn> turn, later;
     };
 
     Market market_;
     Rank rank_;
+    Money* money_;
     State state_;
 
     Steps cut(double units) const;
@@ -251,7 +294,7 @@ private:
     Exit make_exit(const Lot& lot, const Cover& call);
     void review(Lot& lot, const Cover* called = nullptr);
     void open(const Fill& fill);
-    Fill fill(const Due& due, std::optional<double> through, Round& round);
+    Fill fill(const Turn& due, std::optional<double> through, Round& round);
     std::vector<Fill> trade(From from, std::optional<double> through);
 };
 

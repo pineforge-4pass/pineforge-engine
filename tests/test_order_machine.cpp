@@ -1763,8 +1763,53 @@ void resume_group(Side side) {
            "resumed with different places or book");
 }
 
+struct Account : Money {
+    std::vector<Booked> postings;
+
+    Allowed asked(const Asked& call) override { return {call.units}; }
+    Due booked(const Booked& lot, Steps) override {
+        postings.push_back(lot);
+        return {};
+    }
+    Due look(double, Steps) override { return {}; }
+};
+
+// Derived, not measured: one fill spends two lots and opens a third.
+void booked_lots(Side side) {
+    const Steps direction = side == Side::Buy ? 1 : -1;
+    Account money;
+    Machine m({1, 1, 1}, lot_rank, &money);
+    m.start();
+    m.order({"A", "A", 2, 11}, side, 2);
+    m.order({"B", "B", 2, 12}, side, 3);
+    const auto first = m.jump(100);
+    const double opening = 100 + direction;
+    expect_fills(first, {{"A", side, 2, opening}, {"B", side, 3, opening}});
+    m.start();
+    m.order({"C", "C", 2, 13}, opposite(side), 9);
+    const auto last = m.jump(104);
+    const double price = 104 - direction;
+    expect_fills(last, {{"C", opposite(side), 9, price}});
+    const std::vector<Booked> expected{
+        {first[0].lot, 2 * direction, opening, true, 11},
+        {first[1].lot, 3 * direction, opening, true, 12},
+        {first[0].lot, 2 * direction, price, false, 13},
+        {first[1].lot, 3 * direction, price, false, 13},
+        {last[0].lot, -4 * direction, price, true, 13},
+    };
+    expect(money.postings.size() == expected.size(), "wrong number of lots booked");
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const auto& a = money.postings[i];
+        const auto& b = expected[i];
+        expect(a.lot == b.lot && a.steps == b.steps && a.price == b.price
+               && a.opened == b.opened && a.ref == b.ref,
+               "wrong booking at " + std::to_string(i));
+    }
+}
+
 bool calls_and_points() {
     const struct { const char* name; void (*run)(Side); } rows[] = {
+        {"booked lots", booked_lots},
         {"first scope", first_scope},
         {"cancel leftover", cancel_leftover},
         {"cancel and wake", cancel_and_wake},
