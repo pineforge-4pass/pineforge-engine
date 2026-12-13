@@ -206,7 +206,9 @@ inline void two_groups(Host& host, const std::vector<Bar>& bars) {
     };
     for (int group = 0; group < 2; ++group) {
         const double entry = group == 0 ? 128.0 : 64.0;
-        host.strategy_entry("Z", true, absent, absent, 4.0);
+        // The previous exit can still price a market buy between prints.
+        // Wait for this group's entry price before opening its first lot.
+        host.strategy_entry("Z", true, entry, absent, 4.0);
         tick(group * 3 + 1, entry);
         host.strategy_entry("A", true, absent, absent, 2.0);
         tick(group * 3 + 2, entry);
