@@ -257,8 +257,8 @@
       "baseAssertions": 56,
       "reason": "protected risk-latch reads are rewritten to public trade and position outcomes; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_engine_risk_l4a.cpp",
-      "twinAssertionSha256": "dc331ed29cde2c22847a7923db7f9379611693b27523a2222883a457e48d2f39",
-      "twinAssertions": 361
+      "twinAssertionSha256": "a61e5ce0c3d9b2ce1ed942271fadc3495133eaefeac885b7046874f2f45097a3",
+      "twinAssertions": 384
     },
     "test_entry_bar_margin_path": {
       "baseAssertions": 53,
@@ -485,7 +485,7 @@
       "baseAssertions": 57,
       "reason": "the switched-route short mirror intentionally exposes the signed one-lot size as is_long ? 2 : -2, while the base manifest retains the long-side literal 2; the public signed quantity is the observable rewrite and the long/short reuse cases remain covered",
       "twin": "test_pyramiding_count_partial_drain_l4d.cpp",
-      "twinAssertionSha256": "46b017efe37f9875bbe261cfb1bd32e8bfca3b641d44aeadbdd3a808c4e323fc",
+      "twinAssertionSha256": "93ff835328569a8b23beacf81e9e297936cba9a9160f99fe42da6e60c5a021d9",
       "twinAssertions": 57
     },
     "test_reservation_expansion": {
