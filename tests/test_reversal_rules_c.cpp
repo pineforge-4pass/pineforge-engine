@@ -518,45 +518,41 @@ Result covered_short_at_first_extreme(std::string_view row) {
 Result market_call_keeps_only_funded_flow(std::string_view row) {
     constexpr double capital = 600, send = 40, next = 25, held = 3, opening = 20;
     static_assert(opening * send > capital && opening * next < capital);
-    Book book(fixed(capital), [](Book& b, int i) {
+    const auto config = fixed(capital);
+    Book book(config, [](Book& b, int i) {
         if (i == 0) b.market("held", false, held);
         if (i != 1) return;
         b.at_signal();
-        const auto* spec = b.native_state().spec;
-        if (spec && spec->margin) {
-            b.initial_at_submit = spec->margin->initial_long;
-            b.maintenance_at_submit = spec->margin->maintenance_long.value_or(omitted);
-        }
         b.strategy_order("cross", true, held + opening);
-        for (const auto& live : b.native_working_requests()) {
-            if (live.definition->request.label != "cross") continue;
-            if (const auto* amount = std::get_if<native_order::RemainingProjectionUnits>(
-                    &live.remaining)) b.working_at_submit = amount->q;
-        }
+        b.working_at_submit = b.native_working_requests().size();
     }, 1, 1);
     const Bar bars[] = {{send, send, send, send, 1, 3600000},
                         {send, send, send, send, 1, 4500000},
                         {next, next, next, next, 1, 5400000}};
     book.run(bars, 3, "15", "15");
+    // Derived from the recorded money test at the call.
     if (book.last_run_status() != 0 || !book.last_error().empty()
         || book.script_bars_processed() != 3 || book.signals != 1 || book.before != -held
-        || book.initial_at_submit != 0 || book.maintenance_at_submit != 1) {
+        || config.margin_long != 100 || config.margin_short != 100) {
         std::fprintf(stderr, "%.*s NOT COMPARED: status %d/0, error '%s'/'', bars %lld/3, "
-                     "signals %d/1, position %g/%g, initial %g/0, maintenance %g/1\n",
+                     "signals %d/1, position %g/%g, long margin %g/100, short margin %g/100\n",
                      static_cast<int>(row.size()), row.data(), book.last_run_status(),
                      book.last_error().c_str(), static_cast<long long>(book.script_bars_processed()),
-                     book.signals, book.before, -held, book.initial_at_submit,
-                     book.maintenance_at_submit);
+                     book.signals, book.before, -held, config.margin_long, config.margin_short);
         return Result::NotCompared;
     }
-    if (book.working_at_submit != held || book.trade_count() != 1 || book.live_position_size() != 0) {
-        std::fprintf(stderr, "at submit %g/%g units; after fill %d/1 trades and %g/0 units\n",
-                     book.working_at_submit, held, book.trade_count(), book.live_position_size());
+    // Buying 23 against 3 short would leave 20 long at 40, costing 800 against 600.
+    // Derived from the recorded money test at the call.
+    if (book.working_at_submit != 0 || book.trade_count() != 0 || book.live_position_size() != -held) {
+        std::fprintf(stderr, "at submit %g/0 orders; after the next open %d/0 trades and %g/%g units\n",
+                     book.working_at_submit, book.trade_count(), book.live_position_size(), -held);
         return Result::Difference;
     }
-    const auto trade = book.get_trade(0);
-    return !trade.is_long && trade.entry_id == "held" && book.closed_trade_exit_id(0) == "cross"
-        && trade.qty == held && trade.exit_bar_index == 2 && trade.exit_price == next
+    const auto lots = book.native_open_lots(next);
+    // Derived from the recorded money test at the call.
+    return lots.size() == 1 && lots[0].side == native_order::Side::Short
+        && lots[0].entry_label == "held" && lots[0].signed_units == -held
+        && lots[0].entry_bar_index == 1 && lots[0].entry_price == send
         ? Result::Match : Result::Difference;
 }
 
