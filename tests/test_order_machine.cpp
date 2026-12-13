@@ -807,16 +807,117 @@ void trail_between_points(Side side) {
     auto m = holding(side, 3);
     m.exit({"T", "T", 4}, {"H"}, QuantityIntent::units(2), {{Price::Trail, 5, true, 1}});
     m.exit({"L", "L", 4}, {"H"}, QuantityIntent::units(1), {{Price::Limit, price(7)}});
+    const auto before = m.state().tail;
     expect_fills(m.point(price(5), true), {});
-    const auto& trail = m.lots().at(0).exits.at(0);
-    const auto place = trail.work.at(0).place;
-    expect(trail.trail.best == price(5) && place, "missed the first trail price");
+    const auto& x = m.lots().at(0).exits.at(0);
+    const auto place = x.work.at(0).place;
+    expect(x.trail.best == price(5) && place > before, "missed the first trail price");
     expect_fills(m.point(price(7), true), {{"L", opposite(side), 1, price(7)}});
-    expect(trail.trail.best == price(5) && trail.work.at(0).place == place,
-           "another order moved the trail");
-    expect_fills(m.point(price(9)), {});
-    expect(trail.trail.best == price(9), "missed the turning point");
-    expect_fills(m.point(price(8), true), {{"T", opposite(side), 2, price(8)}});
+
+    // Derived, not measured: resume on the way to the turn.
+    auto restored = empty_machine();
+    restored.restore(m.state());
+    for (auto* run : {&m, &restored}) {
+        const auto& exit = run->lots().at(0).exits.at(0);
+        expect(run->state().here == price(7) && exit.trail.best == price(5)
+               && exit.work.at(0).place == place, "another order moved the trail");
+        expect_fills(run->point(price(9)), {});
+        expect(exit.trail.best == price(9) && exit.work.at(0).place > place,
+               "missed the turning point");
+        expect_fills(run->point(price(8), true), {{"T", opposite(side), 2, price(8)}});
+    }
+}
+
+// Recorded on TradingView with other numbers: the older of two equal
+// stops trades first. A better price makes just the trail younger.
+void trail_place(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    const Trade trail{"T", opposite(side), 1, price(4)}, stop{"S", opposite(side), 1, price(4)};
+    for (double at : {5.0, 6.0}) {
+        auto m = holding(side, 2);
+        expect_fills(m.point(price(at)), {});
+        m.start();
+        m.exit({"T", "T", 4}, {}, QuantityIntent::units(1),
+               {{Price::Trail, 5, true, 2}, {Price::Limit, price(9)}});
+        m.exit({"S", "S", 4}, {}, QuantityIntent::units(1), {{Price::Stop, price(4)}});
+        const auto& x = m.lots().at(0).exits.at(0);
+        const auto limit = x.work.at(1).place;
+        expect(x.trail.best == price(at), "trail missed the call");
+        expect_fills(m.point(price(6)), {});
+        expect(x.work.at(1).place == limit, "trail moved its limit");
+        const auto fills = m.point(price(4), true);
+        if (at == 5) expect_fills(fills, {stop, trail});
+        else expect_fills(fills, {trail, stop});
+    }
+}
+
+// Recorded on TradingView with other numbers: an improvement or the
+// first start wakes a sleeping trail. A stop on its own keeps sleeping.
+void sleeping_trail(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    const auto other = opposite(side);
+    for (double start : {5.0, 8.0}) {
+        auto m = holding(side, 4);
+        m.exit({"S", "S", 4}, {}, QuantityIntent::units(1), {{Price::Stop, price(-1)}});
+        m.exit({"T", "T", 4}, {}, QuantityIntent::all(),
+               {{Price::Trail, start, true, start == 5 ? 2.0 : 0.0}, {Price::Limit, price(10)}});
+        expect_fills(m.point(price(5)), {});
+        m.start();
+        m.order({"M", "M", 2, 0, From::NextPoint, {}, 0, 1}, other, 3);
+        const auto& exits = m.lots().at(0).exits;
+        const auto order = exits.at(1).order;
+        expect(exits[0].asleep && exits[1].asleep, "market play did not put exits to sleep");
+        expect_fills(m.jump(price(5)), {{"M", other, 0, price(5), true}});
+        expect(exits[0].asleep && exits[1].asleep, "refusal woke an exit");
+        m.start();
+        const auto tail = m.state().tail;
+        auto quiet = m;
+        expect_fills(quiet.jump(price(5)), {});
+        const auto& still = quiet.lots().at(0).exits;
+        expect(still.at(0).asleep && still.at(1).asleep && still[1].order == order,
+               "same opening woke an exit");
+        expect_fills(m.jump(price(6)), {});
+        expect(exits.at(0).asleep, "trail woke the other stop");
+        const auto& x = exits.at(1);
+        if (start == 5) {
+            expect(!x.asleep && x.order != order && x.trail.best == price(6),
+                   "better opening did not wake the trail");
+            for (const auto& leg : x.work)
+                expect(leg.place > tail && leg.steps == 3, "wake lost the plan or kept a place");
+            expect_fills(m.point(price(4), true), {{"T", other, 3, price(4)}});
+        } else {
+            expect(x.asleep && !x.trail.best && m.next(price(6), price(11)) == price(8),
+                   "sleeping trail missed its start");
+            expect_fills(m.point(price(8), true), {{"T", other, 3, price(8)}});
+        }
+        expect(exits.at(0).asleep, "trail fill woke the other stop");
+    }
+}
+
+// Recorded on TradingView with other numbers: only another start
+// forgets the best price. A distance and a price are different starts.
+void trail_terms(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    auto m = holding(side, 3);
+    const Call call{"T", "T", 4};
+    const double start = price(5);
+    m.exit(call, {}, QuantityIntent::all(), {{Price::Trail, start, false, 4}});
+    expect_fills(m.point(price(8)), {});
+    expect_fills(m.point(price(6)), {});
+    m.start();
+    m.exit(call, {}, QuantityIntent::units(2),
+           {{Price::Trail, start, false, 3}, {Price::Limit, price(10)}});
+    const auto& x = m.lots().at(0).exits.at(0);
+    expect(x.trail.best == price(8) && x.work.at(0).steps == 2, "same start lost its best");
+    auto another = m;
+    another.order({"J", "J", 2}, side, 1);
+    expect_fills(another.jump(price(6)), {{"J", side, 1, price(6)}});
+    expect(another.lots().at(0).exits.at(0).trail.best == price(8)
+           && another.lots().at(1).exits.at(0).trail.best == price(6), "lots shared a best price");
+    m.exit(call, {}, QuantityIntent::units(2), {{Price::Trail, start, true, 3}});
+    expect(!x.trail.best && x.trail.from_opening && x.trail.activation == start,
+           "price and distance shared a start");
+    expect_fills(m.point(price(5)), {});
 }
 
 // Recorded on TradingView with other numbers: half a tick goes up
@@ -838,7 +939,7 @@ void trail_prices(Side side) {
     auto m = holding(side, 5);
     m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(), {{Price::Trail, price(10), false, 4}});
     expect_fills(m.point(price(9)), {});
-    expect(!m.lots().at(0).exits.at(0).trail.armed, "trail armed too early");
+    expect(!m.lots().at(0).exits.at(0).trail.best, "trail armed too early");
     expect_fills(m.point(price(12)), {});
     auto better = m;
     expect_fills(m.point(price(9)), {});
@@ -879,7 +980,7 @@ void trail_memory(Side side) {
         if (activation == 10) fresh.cancel("X");
         trail(fresh, activation, 4);
         const auto& state = fresh.lots().at(0).exits.at(0).trail;
-        expect(state.armed && state.activation == price(activation) && state.best == price(11),
+        expect(state.activation == price(activation) && state.best == price(11),
                "new trail did not start at the last point");
         expect_fills(fresh.point(price(8)), {});
         expect_fills(fresh.point(price(7)), {{"X", opposite(side), 5, price(7)}});
@@ -896,7 +997,7 @@ void trail_stop(Side side) {
     m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(), {{Price::Trail, 8, true, 3.5}});
     expect_fills(m.jump(100), {{"H", side, 2, 100 + direction * 2}});
     expect_fills(m.point(100 + direction * 10), {});
-    expect(m.lots().at(0).exits.at(0).trail.armed, "distance failed to arm");
+    expect(m.lots().at(0).exits.at(0).trail.best.has_value(), "distance failed to arm");
     expect_fills(m.point(100 + direction * 7), {});
     m.start();
     m.exit({"X", "X", 4, 2}, {"H"}, QuantityIntent::units(1),
@@ -956,7 +1057,7 @@ void resume_machine(Side side) {
         expect(machine.held() == direction * 8 && machine.projected() == direction * 7,
                "lost the pending close");
         expect(machine.cover().at(1).waiting && machine.orders().at(0).armed
-               && machine.lots().at(0).exits.at(0).trail.armed
+               && machine.lots().at(0).exits.at(0).trail.best
                && machine.lots().at(1).exits.at(0).asleep, "lost working state");
         expect(machine.next(price(11), 100) == price(9), "sleeping exit offered a price");
         expect_fills(machine.this_point(), {{"C", other, 1, price(11)}});
@@ -1806,7 +1907,7 @@ void resume_group(Side side) {
     restored.restore(m.state());
     const auto resume = [&](Machine& machine) {
         const auto& y = machine.lots().at(0).exits.at(0);
-        expect(y.call.group == reduce && y.trail.armed && y.trail.best == price(12)
+        expect(y.call.group == reduce && y.trail.best == price(12)
                && y.work.at(0).made == 5 && y.work[0].steps == 2
                && std::abs(machine.held()) == 8 && std::abs(machine.projected()) == 7,
                "lost the reduced trail or the pending market leg");
@@ -2403,6 +2504,9 @@ bool calls_and_points() {
         {"repeat a stop-limit", repeat_stop_limit},
         {"trail start", trail_start},
         {"trail between points", trail_between_points},
+        {"trail place", trail_place},
+        {"sleeping trail", sleeping_trail},
+        {"trail terms", trail_terms},
         {"trail start ticks", trail_start_ticks},
         {"trail prices", trail_prices},
         {"trail memory", trail_memory},

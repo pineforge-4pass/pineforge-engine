@@ -98,8 +98,8 @@ struct Cover {
 
 struct TrailState {
     double activation = 0; // as called, before pricing the leg on this lot
-    bool armed = false;
-    double best = 0;
+    bool from_opening = false;
+    std::optional<double> best; // empty until the start is reached
 };
 
 // A leg at work on one lot.
@@ -313,6 +313,7 @@ private:
     bool act(const Group& group, const Order* filled = nullptr, Round* round = nullptr);
     std::vector<Lot*> ranked(const Scope& scope);
     Exit make_exit(const Lot& lot, const Cover& call);
+    void set_work(Lot& lot, Exit& exit, Steps wanted, const Cover* called);
     void review(Lot& lot, const Cover* called = nullptr);
     void open(const Fill& fill);
     Fill fill(const Turn& due, std::optional<double> through, Round& round);
