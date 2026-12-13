@@ -59,13 +59,31 @@ Side exit_side(const Lot& lot) {
     return lot.steps > 0 ? Side::Sell : Side::Buy;
 }
 
-std::vector<Leg> priced_legs(const Lot& lot, std::vector<Leg> legs, double tick) {
+void follow(TrailState& trail, const Leg& leg, Side side, double price) {
+    const Price better{Price::Trail, trail.armed ? trail.best : leg.level};
+    if (better.reached(side, price)) {
+        trail.armed = true;
+        trail.best = price;
+    }
+}
+
+std::optional<Price> working_leg(const Leg& leg, const TrailState& trail, Side side, double tick) {
+    if (leg.kind != Price::Trail) return Price{leg.kind, leg.level};
+    if (!trail.armed) return std::nullopt;
+    return on_tick({Price::Stop, trail.best + sign(side) * leg.offset}, side, tick);
+}
+
+std::vector<Leg> priced_legs(const Lot& lot, std::vector<Leg> legs, double tick,
+                             TrailState& trail, double here) {
     const auto side = exit_side(lot);
     for (auto& leg : legs) {
         Price price{leg.kind, leg.level};
         if (leg.from_opening)
             price.level = lot.opened_at + (price.reached_above(side) ? leg.level : -leg.level);
-        leg = {leg.kind, on_tick(price, side, tick).level};
+        if (leg.kind == Price::Trail && trail.activation != leg.level)
+            trail = {leg.level, false, 0};
+        leg = {leg.kind, on_tick(price, side, tick).level, false, leg.offset};
+        if (leg.kind == Price::Trail) follow(trail, leg, side, here);
     }
     return legs;
 }
@@ -233,9 +251,10 @@ std::vector<Lot*> Machine::ranked(const Scope& scope) {
 
 void Machine::attach(Lot& lot, const Cover& call) {
     const auto place = ++queue_.tail;
-    lot.exits.push_back({place, call.call, amount(call.wish, lot.size), 0,
-                         priced_legs(lot, call.legs, market_.tick),
-                         std::vector<Ticket>(call.legs.size(), place), false});
+    TrailState trail;
+    auto legs = priced_legs(lot, call.legs, market_.tick, trail, last_price_);
+    lot.exits.push_back({place, call.call, amount(call.wish, lot.size), 0, std::move(legs),
+                         std::vector<Ticket>(call.legs.size(), place), trail, false});
 }
 
 void Machine::review(Lot& lot, Steps projected, const Cover* called) {
@@ -251,7 +270,7 @@ void Machine::review(Lot& lot, Steps projected, const Cover* called) {
         const Steps steps = std::min(wanted, available);
         const bool keep = !x.asleep && steps == x.steps;
         if (update) {
-            auto legs = priced_legs(lot, called->legs, market_.tick);
+            auto legs = priced_legs(lot, called->legs, market_.tick, x.trail, last_price_);
             std::vector<Ticket> places;
             places.reserve(legs.size());
             for (const auto& leg : legs) {
@@ -402,13 +421,13 @@ std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
         const auto side = exit_side(lot);
         for (const auto& x : lot.exits) {
             if (!eligible(x.call) || x.asleep || !x.steps) continue;
-            // Both legs spend the same units. A reached stop wins over a limit.
+            // The legs spend the same units. Use the first in trading order.
             std::optional<Order> reached;
             for (std::size_t i = 0; i < x.legs.size(); ++i) {
-                const Price leg{x.legs[i].kind, x.legs[i].level};
-                if (!reached_at_point(leg, side)) continue;
-                reached = Order{x.call, side, x.steps, leg, {}, x.places[i], false};
-                if (leg.kind == Price::Stop) break;
+                const auto leg = working_leg(x.legs[i], x.trail, side, market_.tick);
+                if (!leg || !reached_at_point(*leg, side)) continue;
+                Order order{x.call, side, x.steps, *leg, {}, x.places[i], false};
+                if (!reached || priority(order) < priority(*reached)) reached = std::move(order);
             }
             if (!reached || (reached->price.kind == Price::Limit) != limits) continue;
             if (!limits) {
@@ -474,6 +493,12 @@ std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
         // another fill spends the lot before the next collection.
         if (fills.back().opened) collect(lots_.back(), false, later);
     }
+    // Every collection at this point tests the old stop. Only then can
+    // this price arm a trail or improve its best, even on a quiet point.
+    for (auto& lot : lots_)
+        for (auto& x : lot.exits)
+            for (const auto& leg : x.legs)
+                if (leg.kind == Price::Trail) follow(x.trail, leg, exit_side(lot), last_price_);
     return fills;
 }
 

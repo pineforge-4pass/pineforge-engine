@@ -19,7 +19,7 @@ enum class Side { Buy, Sell };
 enum class From { NextPoint, ThisPoint };
 
 struct Price {
-    enum Kind { Market, Stop, Limit, StopLimit } kind = Market;
+    enum Kind { Market, Stop, Limit, StopLimit, Trail } kind = Market;
     double level = 0;
     double limit = 0; // StopLimit: level arms the order, limit prices it
 
@@ -61,9 +61,10 @@ struct Scope {
 };
 
 struct Leg {
-    Price::Kind kind;
-    double level;
+    Price::Kind kind = Price::Stop;
+    double level = 0; // Trail: activation on the winning side
     bool from_opening = false;
+    double offset = 0; // Trail: distance behind the best price
 };
 
 struct Cover {
@@ -76,12 +77,19 @@ struct Cover {
     bool waiting;
 };
 
+struct TrailState {
+    double activation = 0; // as called, before pricing the leg on this lot
+    bool armed = false;
+    double best = 0;
+};
+
 struct Exit {
     Ticket number;
     Call call;
     Steps plan, steps;
     std::vector<Leg> legs; // prices on this lot's ticks
     std::vector<Ticket> places; // one queue place per leg, in the same order
+    TrailState trail;
     // Asleep preserves the plan without spending a projected close twice.
     // Working keeps its claim even when the book later shows fewer units.
     bool asleep;

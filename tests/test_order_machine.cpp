@@ -505,6 +505,76 @@ void repeat_stop_limit(Side side) {
     repeat(stop, limit, 2, false);
 }
 
+// Recorded on TradingView: an armed trail follows each better point.
+void trail_prices(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    auto m = holding(side, 5);
+    m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(), {{Price::Trail, price(10), false, 4}});
+    expect_fills(m.point(price(9)), {});
+    expect(!m.lots().at(0).exits.at(0).trail.armed, "trail armed too early");
+    expect_fills(m.point(price(12)), {});
+    auto better = m;
+    expect_fills(m.point(price(9)), {});
+    expect_fills(m.point(price(8)), {{"X", opposite(side), 5, price(8)}});
+    expect_fills(better.point(price(15)), {});
+    expect_fills(better.point(price(11)), {{"X", opposite(side), 5, price(11)}});
+}
+
+// Recorded on TradingView: a partial close and a new offset keep the best price.
+void trail_memory(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    auto m = holding(side, 5);
+    const Call exit{"X", "X", 4, 1};
+    const auto trail = [&](Machine& machine, double activation, double offset) {
+        machine.exit(exit, {"H"}, QuantityIntent::all(),
+                     {{Price::Trail, price(activation), false, offset}});
+    };
+    trail(m, 10, 4);
+    expect_fills(m.point(price(12)), {});
+    expect_fills(m.point(price(11)), {});
+    m.start();
+    auto cut = m;
+    cut.close({"C", "C", 3, 2}, {"H"}, QuantityIntent::units(2));
+    expect_fills(cut.jump(price(11)), {{"C", opposite(side), 2, price(11)}});
+    expect_fills(cut.point(price(8)), {{"X", opposite(side), 3, price(8)}});
+
+    auto tighter = m;
+    const auto place = m.lots().at(0).exits.at(0).places.at(0);
+    trail(tighter, 10, 2);
+    expect(tighter.lots().at(0).exits.at(0).places.at(0) == place, "offset moved the trail");
+    expect_fills(tighter.point(price(11)), {});
+    expect_fills(tighter.point(price(10)), {{"X", opposite(side), 5, price(10)}});
+
+    for (const double activation : {11.0, 9.7, 10.0}) {
+        auto fresh = m;
+        if (activation == 10) fresh.cancel("X");
+        trail(fresh, activation, 4);
+        const auto& state = fresh.lots().at(0).exits.at(0).trail;
+        expect(state.armed && state.activation == price(activation) && state.best == price(11),
+               "new trail did not start at the last point");
+        expect_fills(fresh.point(price(8)), {});
+        expect_fills(fresh.point(price(7)), {{"X", opposite(side), 5, price(7)}});
+    }
+}
+
+// Derived, not measured: a trail counts from the opening on the winning side.
+// Its stop rounds outwards, beats a reached limit and slips like other stops.
+void trail_stop(Side side) {
+    const double direction = side == Side::Buy ? 1 : -1;
+    Machine m({1, 1, 2}, lot_rank);
+    m.start();
+    m.order({"H", "H", 2, 0}, side, 2);
+    m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(), {{Price::Trail, 8, true, 3.5}});
+    expect_fills(m.jump(100), {{"H", side, 2, 100 + direction * 2}});
+    expect_fills(m.point(100 + direction * 10), {});
+    expect(m.lots().at(0).exits.at(0).trail.armed, "distance failed to arm");
+    expect_fills(m.point(100 + direction * 7), {});
+    m.start();
+    m.exit({"X", "X", 4, 2}, {"H"}, QuantityIntent::units(1),
+           {{Price::Limit, 100}, {Price::Trail, 8, true, 3.5}});
+    expect_fills(m.point(100 + direction * 6), {{"X", opposite(side), 1, 100 + direction * 4}});
+}
+
 // Recorded on TradingView: refusal ends the order but leaves its play.
 // Derived, not measured: the exit stays at work.
 void refused_call(Side side) {
@@ -772,6 +842,9 @@ bool calls_and_points() {
         {"through a limit", through_limit},
         {"stop-limit", stop_limit},
         {"repeat a stop-limit", repeat_stop_limit},
+        {"trail prices", trail_prices},
+        {"trail memory", trail_memory},
+        {"trail stop", trail_stop},
         {"refused call", refused_call},
         {"zero own units", zero_own_units},
         {"withdraw a close", withdraw_close},
