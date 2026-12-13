@@ -132,7 +132,7 @@ std::string tradingview_intrabar_timeframe(std::string_view chart_tf) {
 std::vector<HistoryTickCoverage> history_tick_window(
         const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
         const std::string& session, const std::string& timezone, bool magnified) {
-    // Every bar visits its open, both extremes and its close, even at one price.
+    // A bar has four halts even at one price. A separate chart print has one.
     constexpr int points_per_bar = 4;
     HistoryTickCoverage prototype;
     prototype.session = session;
@@ -292,7 +292,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
             && (straddler == input + n || straddler->timestamp != first_slot_open
                 || separate_print(chart_first->open, straddler->open));
         row.required_slots = 0;
-        row.required_points = points_per_bar * leading_print;
+        row.required_points = leading_print;
         row.actual_slots = row.actual_points = 0;
         const Bar* last_owned_input = nullptr;
         while (slot && slot->eligible_open_ms < end) {
@@ -307,7 +307,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
                 const bool has_close = usable_feed && row.available_to_ms == end;
                 const bool closing_print = !has_close || !last_owned_input
                     || separate_print((next - 1)->close, last_owned_input->close);
-                row.required_points += points_per_bar * closing_print;
+                row.required_points += closing_print;
                 if (usable_feed) {
                     const Bar* p = at(from);
                     for (auto t = from; t < end;) {
@@ -316,7 +316,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
                         else missing(row, t, t + step);
                         t += step;
                     }
-                    if (has_close) row.actual_points += points_per_bar * closing_print;
+                    if (has_close) row.actual_points += closing_print;
                 }
                 break;
             }
@@ -355,7 +355,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
             continue;
         }
         if (straddles_open && row.available_from_ms == begin) {
-            row.actual_points += points_per_bar * leading_print;
+            row.actual_points += leading_print;
             if (straddler != input + n) row.available_from_ms = straddler->timestamp;
         }
         if (row.actual_points != row.required_points
