@@ -567,10 +567,9 @@ void test_fill_recalc_priced_entries_bypass_legacy_bar_throttle() {
     }
 }
 
-// Recalc origin is an event epoch, not a permanent exemption. A stop emitted
-// by a prior bar's fill recalc and carried overnight must re-enter the legacy
-// one-priced-entry-per-bar arbitration on the later bar.
-class RecalcPricedCarryThrottleProbe final : public CoofBase {
+// The stop sent at the opening fill stays above the high. The close
+// sends a nearer stop. Both are waiting when the next bar opens.
+class RecalcPricedCarryProbe final : public CoofBase {
 public:
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0 && position_side_ == PositionSide::FLAT) {
@@ -585,9 +584,9 @@ public:
     }
 };
 
-void test_recalc_priced_entry_exemption_expires_after_creation_bar() {
-    std::printf("test_recalc_priced_entry_exemption_expires_after_creation_bar\n");
-    RecalcPricedCarryThrottleProbe p;
+void test_carried_stops_from_fill_and_close_trade_in_price_order() {
+    std::printf("test_carried_stops_from_fill_and_close_trade_in_price_order\n");
+    RecalcPricedCarryProbe p;
     Bar bars[] = {
         {100.0, 101.0, 99.0, 100.0, 1000.0,   900'000},
         {100.0, 106.0, 90.0, 100.0, 1000.0, 1'800'000},
@@ -596,11 +595,17 @@ void test_recalc_priced_entry_exemption_expires_after_creation_bar() {
     p.run(bars, 3);
 
     CHECK(p.last_error().empty());
-    const auto ids = p.open_lot_ids();
-    CHECK(ids.size() == 2);
-    if (ids.size() == 2) {
-        CHECK(ids[0] == "L0");
-        CHECK(ids[1] == "First");
+    // expectation corrected: 2 -> 3, because both resting stops trade
+    // on the rise from the next open, the nearer one first.
+    const auto lots = p.native_open_lots(bars[2].close);
+    CHECK(lots.size() == 3);
+    if (lots.size() == 3) {
+        CHECK(lots[0].entry_label == "L0");
+        CHECK(lots[0].entry_bar_index == 1 && lots[0].entry_price == 100.0);
+        CHECK(lots[1].entry_label == "First");
+        CHECK(lots[1].entry_bar_index == 2 && lots[1].entry_price == 105.0);
+        CHECK(lots[2].entry_label == "Carry");
+        CHECK(lots[2].entry_bar_index == 2 && lots[2].entry_price == 108.0);
     }
 }
 
@@ -1709,7 +1714,7 @@ int main() {
     test_stop_limit_activation_survives_segment_split();
     test_stop_limit_activation_commits_only_through_consumed_cursor();
     test_fill_recalc_priced_entries_bypass_legacy_bar_throttle();
-    test_recalc_priced_entry_exemption_expires_after_creation_bar();
+    test_carried_stops_from_fill_and_close_trade_in_price_order();
     test_close_cleanup_does_not_leak_into_new_position_cycle();
     test_recalc_wrong_side_entry_bar_legs_fill_at_the_open();
     test_recalc_through_stop_fills_before_valid_limit_leg();
