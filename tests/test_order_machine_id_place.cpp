@@ -154,10 +154,110 @@ bool derived() {
     return trade(restored, 50, 128, "BB DD FF HH JJ LL NN PP TT XX dd",
                  "dd PP TT XX LL HH DD JJ NN FF BB", {"TT"});
 }
+
+// Rule 9, readoff-ncz-1213.md:48–52. Setup derived, not measured:
+// use the recorded remainder as one step and open E6 one tick above
+// trade()'s 71. Fill out 25 ids with one-step lots behind both
+// leaders (RULES-v5.md:91). E11 is at 4 then 36; E25 stays at 9.
+constexpr double step = 0.0001;
+
+void peers(Machine& m) {
+    for (const auto& id : words("J K L M N O P Q R S T U V W X Y j k l m n o"))
+        m.order({id, id}, Side::Buy, step);
+    m.order({"E11", "E11"}, Side::Buy, 0.06);
+    m.order({"E25", "E25"}, Side::Buy, 0.10);
+}
+
+// The cut is due at 71. Check the width before the close fills: its own
+// first sale can also split the table, but its queue is already set.
+bool first_sale(Machine& m, const std::string& id, Steps left, std::size_t places,
+                const std::string& first, Steps steps) {
+    const auto& state = m.state();
+    const auto names = state.seen;
+    if (names.size() != 25 || state.name_places != 32) {
+        std::cerr << "NOT COMPARED: before cutting " << id << " expected 25 ids in 32 places, got "
+                  << names.size() << " in " << state.name_places << '\n';
+        return false;
+    }
+    const auto cut = m.jump(71);
+    Steps remaining = 0;
+    std::map<Ticket, std::string> owners;
+    for (const auto& lot : m.lots()) {
+        owners.emplace(lot.number, lot.id);
+        if (lot.id == id) remaining += lot.steps;
+    }
+    if (cut.size() != 1 || remaining != left) {
+        std::cerr << "NOT COMPARED: expected one fill leaving " << left << " steps on " << id
+                  << ", got " << cut.size() << " fills leaving " << remaining << '\n';
+        return false;
+    }
+    const auto after = state.name_places;
+    const bool kept = state.seen == names;
+    m.start();
+    m.close({"Z", "Z"}, {}, QuantityIntent::all(), true);
+    const auto queued = state.name_places;
+    const auto sales = m.jump(71);
+    if (sales.empty() || sales.size() != owners.size()) {
+        std::cerr << "NOT COMPARED: after cutting " << id << " expected " << owners.size()
+                  << " sales, got " << sales.size() << '\n';
+        return false;
+    }
+    const auto& sale = sales.front();
+    const auto& actual = owners.at(sale.owner);
+    if (after == places && queued == places && kept
+        && sale.side == Side::Sell && actual == first && sale.steps == steps) return true;
+    std::cerr << "after cutting " << id << " to " << left << " steps expected 25 ids in "
+              << places << " places and " << first << " selling " << steps << " steps first; got "
+              << state.seen.size() << " ids in " << after << " then " << queued << " places and "
+              << actual << " trading " << sale.steps << " steps first\n";
+    return false;
+}
+
+bool exit_cut(double units, Steps left, std::size_t places, const std::string& first, Steps steps) {
+    Machine m({step, 1}, order_words::lot_rank);
+    m.start();
+    peers(m);
+    m.jump(71);
+    m.start();
+    // Two steps, one tick higher: only E6 reaches the general stop.
+    // Derived, not measured, from the one-step remainder at :50.
+    m.order({"E6", "E6"}, Side::Buy, 2 * step);
+    m.jump(72);
+    m.start();
+    m.cancel_all();
+    m.exit({"X9", "X9"}, {}, QuantityIntent::units(units), {{Price::Stop, 1, true}});
+    return first_sale(m, "E6", left, places, first, steps);
+}
+
+bool plain_cut() {
+    Machine m({step, 1}, order_words::lot_rank);
+    m.start();
+    m.order({"E78", "E78"}, Side::Buy, step);
+    m.jump(71);
+    m.start();
+    m.order({"E78", "E78"}, Side::Buy, step);
+    peers(m);
+    m.jump(71);
+    if (m.lots().size() != 26) {
+        std::cerr << "NOT COMPARED: expected 26 lots including two E78, got "
+                  << m.lots().size() << '\n';
+        return false;
+    }
+    m.start();
+    m.order({"cut", "cut"}, Side::Sell, step);
+    // :52 records the split with another E78 still open. One step per
+    // lot and E25 first are derived, not measured, using the peers above.
+    return first_sale(m, "E78", 1, 64, "E25", 1000);
+}
 } // namespace
 
 int main() {
     const bool readings = recorded();
     const bool examples = derived();
-    return readings && examples ? 0 : 1;
+    // :50 records 0.10 and 0.06. Step counts and widths are derived, not
+    // measured, from the 0.0001 step and the next lookup in RULES-v5.md:93.
+    const bool whole = exit_cut(2 * step, 0, 64, "E25", 1000);
+    const bool partial = exit_cut(step, 1, 32, "E11", 600);
+    const bool shared = plain_cut();
+    return readings && examples && whole && partial && shared ? 0 : 1;
 }
