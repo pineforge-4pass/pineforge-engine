@@ -3318,6 +3318,72 @@ void caller_values() {
     bad_due("Due::highest", {1, nan});
 }
 
+// Derived from the rule; the old value had no TradingView reading.
+void fill_across_lots(Side side) {
+    auto m = holding(side, 2);
+    add_lot(m, side, "B", 3);
+    m.order({"C", "C"}, opposite(side), 4);
+    const auto place = m.orders().at(0).place;
+    const auto fills = m.jump(100);
+    expect_fills(fills, {{"C", opposite(side), 4, 100}});
+    const auto& fill = fills.front();
+    expect(fill.taken.size() == 2 && fill.taken[0].steps == 2 && fill.taken[1].steps == 2,
+           "the order did not spend both lots");
+    expect(fill.place == place && fill.left == 0 && fill.price_order.kind == Price::Market,
+           "the rest of the lot is not a working part of the order");
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void armed_fill(Side side) {
+    auto m = empty_machine();
+    const double stop = side == Side::Buy ? 106 : 94;
+    const double limit = side == Side::Buy ? 104 : 96;
+    m.order({"A", "A"}, side, 3, {Price::StopLimit, stop, limit});
+    expect_fills(m.point(stop), {});
+    const auto place = m.orders().at(0).place;
+    const auto fills = m.jump(100);
+    expect_fills(fills, {{"A", side, 3, 100}});
+    const auto& fill = fills.front();
+    expect(fill.place == place && fill.left == 0 && fill.price_order.kind == Price::Limit
+           && fill.price_order.level == limit, "fill lost the armed limit");
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void exit_fill_places(Side side) {
+    auto m = holding(side, 3);
+    const double limit = side == Side::Buy ? 107 : 93;
+    const double stop = side == Side::Buy ? 96 : 104;
+    m.exit({"X", "X"}, {}, QuantityIntent::all(), {{Price::Limit, limit}, {Price::Stop, stop}});
+    const auto& work = m.lots().at(0).exits.at(0).work;
+    const auto leg = [&](double price) {
+        auto copy = m;
+        const auto fills = copy.point(price);
+        expect_fills(fills, {{"X", opposite(side), 3, price}});
+        const auto& fill = fills.front();
+        expect(fill.place == work.at(fill.leg).place && fill.left == 0
+               && fill.price_order.kind == work.at(fill.leg).kind && fill.price_order.level == price,
+               "fill lost the working leg");
+        return fill.place;
+    };
+    expect(leg(limit) != leg(stop), "both legs reported the same place");
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+void margin_fill_place(Side side) {
+    Account money({1, 1}, 5000, 0.5, 2);
+    auto m = full_account(money, side);
+    const auto place = waiting_call(m).place;
+    auto refused = m;
+    const auto check = [&](const std::vector<Fill>& fills, Steps steps, double price) {
+        expect_fills(fills, {margin_trade(opposite(side), steps, price)});
+        const auto& fill = fills.front();
+        expect(fill.place == place && fill.left == 0 && fill.price_order.kind == Price::Market,
+               "wrong order on the margin fill");
+    };
+    check(refused.margin_call(120), 0, 120);
+    check(m.jump(100), 16, 100);
+}
+
 bool calls_and_points() {
     const struct { const char* name; void (*run)(Side); } rows[] = {
         {"booked lots", booked_lots},
@@ -3437,17 +3503,22 @@ bool calls_and_points() {
         std::cout << "FAIL orders at open: " << error.what() << '\n';
         good = false;
     }
-    for (const auto& row : rows) {
+    const auto run_row = [&](const char* name, void (*run)(Side)) {
         for (auto side : {Side::Buy, Side::Sell}) {
             try {
-                row.run(side);
+                run(side);
             } catch (const std::exception& error) {
-                std::cout << "FAIL " << row.name << (side == Side::Buy ? " long: " : " short: ")
+                std::cout << "FAIL " << name << (side == Side::Buy ? " long: " : " short: ")
                           << error.what() << '\n';
                 good = false;
             }
         }
-    }
+    };
+    for (const auto& row : rows) run_row(row.name, row.run);
+    run_row("fill across lots", fill_across_lots);
+    run_row("armed fill", armed_fill);
+    run_row("exit fill places", exit_fill_places);
+    run_row("margin fill place", margin_fill_place);
     return good;
 }
 

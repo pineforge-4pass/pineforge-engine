@@ -681,10 +681,13 @@ void Machine::open(const Fill& fill, Round& round) {
 
 Fill Machine::fill(const Turn& due, Round& round) {
     const auto& order = due.order;
-    const auto kind = order.working_price().kind;
+    const auto working = order.working_price();
+    const auto kind = working.kind;
     const double shift = kind == Price::Limit ? round.limit_shift.value_or(0) : market_.slippage;
     const double price = mark(round.price + sign(order.side) * shift);
-    Fill result{order.call, order.side, order.steps, price, {}, 0, 0, due.owner, due.leg, order.margin};
+    // Each turn takes the whole working order, even when it spends several lots.
+    Fill result{order.call, order.side, order.steps, price, {}, 0, 0, due.owner, due.leg,
+                order.margin, false, order.place, 0, working};
     bool stands = false;
     if (due.owner) {
         for (auto& lot : state_.lots) {

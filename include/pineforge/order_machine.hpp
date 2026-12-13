@@ -193,6 +193,9 @@ struct Fill {
     std::size_t leg = 0; // which leg of the exit filled
     bool margin = false;
     bool refused = false; // the price was above highest: nothing traded
+    Ticket place = 0; // the order or exit leg that filled
+    Steps left = 0; // steps still working at this place
+    Price price_order = {}; // working price before execution
 };
 
 struct Market {
