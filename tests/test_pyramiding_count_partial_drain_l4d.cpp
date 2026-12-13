@@ -428,7 +428,8 @@ static void test_prior_cross_owner_slice_keeps_slot() {
     for(bool cross : {false,true}) {
         OwnedHistoryProbe p;p.cross_first=cross;auto bars=drain_bars();
         p.run(bars.data(),static_cast<int>(bars.size()));
-        CHECK(p.slots==(cross?2:1));
+        // Derived, not measured: rule 15 reports both slices against A, leaving one lot in the FIFO list.
+        CHECK(p.slots==1);
         CHECK(near(p.position_size(),cross?2:4));
         CHECK(p.trade_count()==2);
         CHECK(p.entry_id(0)=="A" && p.entry_id(1)=="A");
@@ -447,16 +448,20 @@ static void test_owned_slot_full_zero_and_reuse() {
             p.full_first=!zero_first;p.first_qty=zero_first?0:2;
             p.final_qty=2;p.cross_first=zero_first;
             p.run(bars.data(),static_cast<int>(bars.size()));
-            CHECK(p.slots==1);
-            CHECK(near(p.position_size(),is_long?4:-4));
-            CHECK(p.trade_count()==1);
+            // Derived, not measured: zero units select 100% of B, so the next exit closes the last lot, A.
+            CHECK(p.slots==(zero_first?0:1));
+            // Derived, not measured: rule 4 adds two units to a flat book or to B's two remaining units.
+            CHECK(near(p.position_size(),(is_long?1:-1)*(zero_first?2:4)));
+            // Derived, not measured: the omitted-size rule closes B before A when the first quantity is zero.
+            CHECK(p.trade_count()==(zero_first?2:1));
             // expectation corrected: 2 -> -2 for the short mirror, because
             // Pine sizes encode the configured side; long remains +2.
             CHECK(near(p.size(0),is_long?2:-2));
         }
         OwnedHistoryProbe reuse;reuse.is_long=is_long;reuse.cross_first=true;
         reuse.run(bars.data(),static_cast<int>(bars.size()));
-        CHECK(reuse.slots==2);
+        // Derived, not measured: rule 15 charges both one-unit exits to A, leaving only B on the list.
+        CHECK(reuse.slots==1);
         reuse.cross_first=false;
         reuse.run(bars.data(),static_cast<int>(bars.size()));
         CHECK(reuse.slots==1);
