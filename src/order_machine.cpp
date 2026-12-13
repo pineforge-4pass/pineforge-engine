@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <set>
 #include <tuple>
 #include <utility>
 
@@ -11,11 +10,6 @@ namespace pineforge::order_machine {
 namespace {
 
 Steps sign(Side side) { return side == Side::Buy ? 1 : -1; }
-
-Price trigger(Price price, Side side, double through) {
-    if (price.kind == Price::Limit) price.level -= sign(side) * through;
-    return price;
-}
 
 template<class Items, class Predicate>
 bool erase_if(Items& items, Predicate remove) {
@@ -87,58 +81,60 @@ void price_changed(Ticket& place, Ticket& tail) {
     place = ++tail;
 }
 
-bool improves(const TrailState& trail, const Leg& leg, Side side, double price, bool on_the_way) {
-    if (on_the_way) return !trail.best && price == leg.level;
-    const Price better{Price::Trail, trail.best.value_or(leg.level)};
-    return trail.best != price && better.reached(side, price);
-}
-
-void advance_trail(Exit& exit, std::size_t leg, State& state) {
-    exit.trail.best = state.here;
-    price_changed(exit.work[leg].place, state.tail);
-}
-
-std::optional<Price> working_leg(const Leg& leg, const TrailState& trail, Side side, double tick) {
-    if (leg.kind != Price::Trail) return Price{leg.kind, leg.level};
-    if (!trail.best) return std::nullopt;
-    return on_tick({Price::Stop, *trail.best + sign(side) * leg.offset}, side, tick);
-}
-
-std::vector<Leg> priced_legs(const Lot& lot, std::vector<Leg> legs, double tick,
-                             TrailState& trail) {
+// Resolve the two ways of giving a level before rounding it. A tie
+// belongs to the absolute price, whatever the order of the legs.
+std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, double tick,
+                             TrailState& trail, Steps wanted, Ticket& tail) {
     const auto side = exit_side(lot);
     TrailState next;
-    for (auto& leg : legs) {
-        Price price{leg.kind, leg.level};
-        if (leg.from_opening)
-            price.level = lot.opened_at + (price.reached_above(side) ? leg.level : -leg.level);
-        if (leg.kind == Price::Trail) {
-            next.activation = leg.level;
-            next.from_opening = leg.from_opening;
-            if (trail.activation == leg.level && trail.from_opening == leg.from_opening)
-                next.best = trail.best;
+    const auto level = [&](Price::Kind kind) {
+        const int d = Price{kind}.reached_above(side) ? 1 : -1;
+        Working p{kind, {}, 0};
+        for (std::size_t i = 0; i < legs.size(); ++i) {
+            const auto& leg = legs[i];
+            if (leg.kind != kind) continue;
+            if (kind == Price::Trail) {
+                (leg.from_opening ? next.distance : next.price) = leg.level;
+                next.offset = leg.offset;
+            }
+            const double value = leg.from_opening ? lot.opened_at + d * leg.level : leg.level;
+            if (!p.level || d * (value - *p.level) < 0 || (value == *p.level && !leg.from_opening))
+                p = {kind, value, i};
         }
-        leg.level = on_tick(price, side, tick).level;
-        leg.from_opening = false;
+        if (p.level) p.level = on_tick({kind, *p.level}, side, tick).level;
+        return p;
+    };
+    std::vector<Working> work;
+    if (at_market(legs)) work.push_back({Price::Market, 0, 0});
+    if (auto limit = level(Price::Limit); limit.level) work.push_back(limit);
+    auto stop = level(Price::Stop);
+    const auto start = level(Price::Trail);
+    if (start.level) {
+        next.start = *start.level;
+        if (wanted) {
+            if (trail.place && next.price == trail.price && next.distance == trail.distance) {
+                next.place = trail.place;
+                next.best = trail.best;
+            } else next.place = ++tail;
+        }
+        if (next.best) {
+            const double p = on_tick({Price::Stop, *next.best + sign(side) * next.offset}, side, tick).level;
+            if (!stop.level || sign(side) * (p - *stop.level) <= 0)
+                stop = {Price::Stop, p, start.leg};
+        } else if (!stop.level) stop.leg = start.leg;
     }
+    if (stop.level || start.level) work.push_back(stop);
     trail = next;
-    return legs;
+    return work;
 }
 
 struct Terms {
     const Call& call;
     Price price;
-    std::size_t text;
-    bool from_opening = false;
 };
 
 Terms terms(const Order& order) {
-    return {order.call, order.price, order.call.text};
-}
-
-Terms terms(const Call& call, const Leg& leg, const TrailState& trail) {
-    const double level = leg.kind == Price::Trail ? trail.activation : leg.level;
-    return {call, {leg.kind, level}, leg.text, leg.kind == Price::Trail && trail.from_opening};
+    return {order.call, order.price};
 }
 
 bool same_member(Terms before, Terms next) {
@@ -148,16 +144,7 @@ bool same_member(Terms before, Terms next) {
 
 bool same_price(Terms before, Terms next) {
     return same_member(before, next)
-        && before.price.level == next.price.level && before.price.limit == next.price.limit
-        && before.from_opening == next.from_opening;
-}
-
-// An exit leg keeps a reduction only for the same terms and available units.
-Working renew(Ticket& last, Working old, Terms before, Terms next, Steps made) {
-    const bool same = old.place && same_price(before, next);
-    const bool repeat = same && old.made == made && before.text == next.text;
-    const Steps steps = repeat ? old.steps : made;
-    return {same && old.steps == steps ? old.place : ++last, made, steps};
+        && before.price.level == next.price.level && before.price.limit == next.price.limit;
 }
 
 auto priority(const Order& order) {
@@ -173,6 +160,15 @@ auto priority(const Order& order) {
 bool Price::reached(Side side, double price) const {
     if (kind == Market) return true;
     return reached_above(side) ? price >= level : price <= level;
+}
+
+double Machine::mark(double price) const {
+    return order_action::nearest_tick(price, market_.tick, 0).mark;
+}
+
+Price Machine::trigger(Price price, Side side, double through) const {
+    if (price.kind == Price::Limit) price.level = mark(price.level - sign(side) * through);
+    return price;
 }
 
 Steps Machine::cut(double units) const {
@@ -314,7 +310,7 @@ void Machine::place(Order next, std::optional<std::size_t> cap) {
     const bool same = found && same_member(terms(*old), terms(next));
     if (money_ && !next.close) {
         const auto answer = money_->asked({cap.has_value(), next.side, own, next.steps,
-                                           next.price, held(), state_.here});
+                                           next.price, held(), mark(state_.here)});
         if (answer.refused && same) return;
         next.steps = answer.refused ? 0 : answer.units;
         next.call.highest = answer.highest;
@@ -355,13 +351,14 @@ Machine::GroupEffect Machine::act(const Group& group, const Turn* filled, Round*
         return group.kind == Group::Cancel || side != filled->order.side;
     };
     if (round) {
-        // Stops keep the quantity taken at collection, but a withdrawal
-        // still reaches them, including orders born during this round.
-        const auto gone = [&](const Turn& due) {
-            return due.order.call.group == group && withdraw(due.order.side);
+        // A withdrawn order still owns its turn until that side runs.
+        // A reduction on the same side leaves the collected size alone.
+        const auto withdraw_turns = [&](std::vector<Turn>& turns) {
+            for (auto& due : turns)
+                if (due.order.call.group == group && withdraw(due.order.side)) due.order.steps = 0;
         };
-        erase_if(round->turn, gone);
-        erase_if(round->later, gone);
+        withdraw_turns(round->turn);
+        withdraw_turns(round->later);
     }
     struct Survivor {
         bool own;
@@ -388,12 +385,11 @@ Machine::GroupEffect Machine::act(const Group& group, const Turn* filled, Round*
             Ticket first = x.work.front().place;
             for (auto& work : x.work) {
                 first = std::min(first, work.place);
+                if (!work.steps) continue;
                 lower(work.steps, exit_side(lot));
+                if (!work.steps) effect.zeroed.emplace(x.number, work.kind);
             }
-            if (!working(x)) {
-                effect.zeroed.push_back(x.number);
-                continue;
-            }
+            if (!working(x)) continue;
             for (auto& work : x.work)
                 queue.push_back({lot.number == filled->owner, first, &work.place});
         }
@@ -427,7 +423,8 @@ void Machine::cancel(const std::string& id) {
         });
     }
     for (const auto& group : groups) removed |= act(group).removed;
-    for (auto* lot : ranked({})) review(*lot);
+    Round round{mark(state_.here)};
+    for (auto* lot : ranked({})) review(*lot, round);
     if (removed) reset_book();
 }
 
@@ -450,96 +447,93 @@ std::vector<Lot*> Machine::ranked(const Scope& scope) {
     return selected;
 }
 
-Exit Machine::make_exit(const Lot& lot, const Cover& call) {
-    TrailState trail;
-    auto legs = priced_legs(lot, call.legs, market_.tick, trail);
-    const auto number = ++state_.tail;
-    return {number, number, call.call, amount(call.wish, lot.size), std::move(legs), {}, trail, false};
-}
-
-void Machine::set_work(Lot& lot, Exit& x, Steps wanted, const Cover* called) {
-    const auto side = exit_side(lot);
-    const Steps made = std::min(wanted, std::max<Steps>(0, -sign(side) * projected()));
-    const bool first = x.work.empty();
-    const Steps previous = !x.asleep && !first ? x.work.front().steps : 0;
-    if (x.asleep) x.order = ++state_.tail;
-    const auto prior_trail = x.trail;
-    auto legs = called ? priced_legs(lot, called->legs, market_.tick, x.trail) : x.legs;
-    const Call& next = called ? called->call : x.call;
-    std::vector<Working> work;
-    work.reserve(legs.size());
-    for (std::size_t i = 0; i < legs.size(); ++i) {
-        const auto& leg = legs[i];
-        // Match in order within each kind, even when other legs come
-        // and go between two of the same kind.
-        const auto same_kind = [&](const Leg& other) { return other.kind == leg.kind; };
-        auto skip = std::count_if(legs.begin(), legs.begin() + i, same_kind);
-        auto old = std::find_if(x.legs.begin(), x.legs.end(), same_kind);
-        while (skip && old != x.legs.end()) {
-            old = std::find_if(old + 1, x.legs.end(), same_kind);
-            --skip;
+void Machine::make(Lot& lot, Exit& x, Round& round, Steps wanted, Steps units,
+                   bool repeated, const Cover* terms, const GroupEffect* effect) {
+    const auto& call = terms ? terms->call : x.call;
+    const auto& legs = terms ? terms->legs : x.legs;
+    const auto old = x.trail;
+    auto work = resolve(lot, legs, market_.tick, x.trail, wanted, state_.tail);
+    const bool same_trail = old.price == x.trail.price && old.distance == x.trail.distance
+                         && old.offset == x.trail.offset;
+    for (auto& p : work) {
+        const auto prev = std::find_if(x.work.begin(), x.work.end(),
+            [&](const Working& w) { return w.kind == p.kind; });
+        // A cut cannot restore a price its own fill just took to zero.
+        if (!repeated && !x.asleep && effect && effect->zeroed.count({x.number, p.kind})) {
+            p = *prev;
+            continue;
         }
-        const bool live = !x.asleep && !first && old != x.legs.end();
-        const auto prior = live ? x.work[old - x.legs.begin()] : Working{};
-        work.push_back(renew(state_.tail, prior, terms(x.call, live ? *old : leg, prior_trail),
-                             terms(next, leg, x.trail), made));
+        const bool same = !x.asleep && prev != x.work.end() && x.call.group == call.group
+                       && prev->level == p.level && (p.kind != Price::Stop || same_trail);
+        const bool keep = same && repeated && x.made == units && x.call.text == call.text
+                       && x.legs[prev->leg].text == legs[p.leg].text;
+        p.steps = keep ? prev->steps : units;
+        p.place = same && prev->steps == p.steps ? prev->place : ++state_.tail;
+    }
+    if (terms) {
+        x.call = call;
+        x.legs = legs;
     }
     x.work = std::move(work);
-    if (called) {
-        x.legs = std::move(legs);
-        x.call = called->call;
-    }
-    if (at_market(x.legs) && x.work.front().steps) {
-        const auto& part = x.work.front();
-        const Steps change = previous ? part.steps - previous : sign(side) * part.steps;
-        play({x.call, side, part.steps, {}, {}, part.place, false}, change, lot.number);
-    }
+    x.made = units;
     x.asleep = false;
-    if (called || first) {
-        for (std::size_t i = 0; i < x.legs.size(); ++i) {
-            const auto& leg = x.legs[i];
-            if (leg.kind == Price::Trail && x.work[i].steps
-                && improves(x.trail, leg, side, state_.here, false))
-                advance_trail(x, i, state_);
-        }
-    }
+    if (round.on_the_way) round.made.insert(x.number);
+    if (repeated || !round.on_the_way) advance(lot, x, round, false);
 }
 
-void Machine::review(Lot& lot, const Cover* called, const std::vector<Ticket>& zeroed) {
-    Exit* renewed = nullptr;
-    if (called) {
-        // A named call and a call for all lots can leave the same key
-        // here twice. With or without prices, only the first is replaced.
-        auto& exits = lot.exits;
-        auto old = std::find_if(exits.begin(), exits.end(),
-            [&](const Exit& x) { return x.call.key == called->call.key; });
-        if (called->legs.empty()) {
-            if (old == exits.end()) return;
-            exits.erase(old);
-        } else {
-            if (old == exits.end()) {
-                if (at_market(called->legs))
-                    old = std::find_if(exits.begin(), exits.end(),
-                        [](const Exit& x) { return !at_market(x.legs); });
-                old = exits.insert(old, make_exit(lot, *called));
-            }
-            renewed = &*old;
-            renewed->plan = amount(called->wish, lot.size);
-        }
-    }
+void Machine::review(Lot& lot, Round& round, Exit* called, const Cover* terms,
+                     const GroupEffect* effect, bool birth) {
+    const auto side = exit_side(lot);
     Steps left = std::abs(lot.steps);
     for (auto& x : lot.exits) {
         const Steps wanted = reserve(left, x.plan);
-        // A fill cannot both take an exit to zero and renew it by cutting
-        // the lot. The exit has seen this cut; another one or a
-        // new call renews it.
-        if (std::find(zeroed.begin(), zeroed.end(), x.number) != zeroed.end()) {
-            for (auto& work : x.work) work = {0, wanted, 0};
-            continue;
+        const bool repeated = &x == called;
+        if (birth && !repeated) continue;
+        const auto* next = repeated ? terms : nullptr;
+        const bool market = at_market(next ? next->legs : x.legs);
+        const Steps units = std::min(wanted, std::max<Steps>(0, -sign(side) * projected()));
+        const Steps old = x.work.empty() ? 0 : x.work.front().steps;
+        const bool fresh = x.asleep || (market && (repeated || !old));
+        // A smaller book alone does not take back an existing reservation.
+        bool changed = x.made != wanted;
+        if (!market && x.made == units) // no claim, no trail
+            changed = (x.trail.price || x.trail.distance) && (x.trail.place != 0) != (wanted != 0);
+        if (!fresh && !repeated && !changed) continue;
+        if (fresh && round.collected.count(x.number)) round.collected[x.number] = false;
+        make(lot, x, round, wanted, units, repeated, next, effect);
+        if (market && units) {
+            const Steps change = fresh ? sign(side) * units : units - old;
+            play({x.call, side, units, {}, {}, x.work.front().place, false}, change, lot.number);
+            x.asleep = false;
         }
-        if (&x != renewed && !x.asleep && !x.work.empty() && x.work.front().made == wanted) continue;
-        set_work(lot, x, wanted, &x == renewed ? called : nullptr);
     }
+}
+
+void Machine::attach(Lot& lot, const Cover& call, Round& round, bool birth) {
+    // A named call and a general one can put the same key on a new
+    // lot twice. A later call replaces only the first.
+    auto& exits = lot.exits;
+    auto it = birth ? exits.end() : std::find_if(exits.begin(), exits.end(),
+        [&](const Exit& x) { return x.call.key == call.call.key; });
+    if (call.legs.empty()) {
+        if (it == exits.end()) return;
+        exits.erase(it);
+        return review(lot, round);
+    }
+    if (it == exits.end()) {
+        if (!birth && at_market(call.legs))
+            it = std::find_if(exits.begin(), exits.end(), [](const Exit& x) { return !at_market(x.legs); });
+        it = exits.emplace(it);
+        it->number = ++state_.tail;
+    }
+    it->plan = amount(call.wish, lot.size);
+    if (!birth) return review(lot, round, &*it, &call);
+    // The trail sees the booked price first. The order trades at the
+    // chart point, which can already be beyond the new stop.
+    const double here = std::exchange(round.price, lot.opened_at);
+    review(lot, round, &*it, &call, nullptr, true);
+    round.price = here;
+    collect(lot, *it, round, false);
 }
 
 void Machine::exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg> legs) {
@@ -557,9 +551,10 @@ void Machine::exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg>
     });
     Cover next{std::move(call), std::move(scope), wish, std::move(legs), mine.empty()};
     const auto& id = next.call.key;
+    Round round{mark(state_.here)};
     for (auto* lot : mine) {
         if (std::find(lot->done.begin(), lot->done.end(), id) != lot->done.end()) continue;
-        review(*lot, &next);
+        attach(*lot, next, round, false);
     }
     if (next.legs.empty()) {
         if (old != state_.cover.end()) state_.cover.erase(old);
@@ -570,34 +565,32 @@ void Machine::exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg>
     }
 }
 
-void Machine::open(const Fill& fill) {
+void Machine::open(const Fill& fill, Round& round) {
     Lot lot{fill.lot, fill.call.lot_id, fill.call.ref, sign(fill.side) * fill.opened,
             fill.opened, fill.price, {}, {}};
     reset_book();
     state_.book.push_back({lot.id, lot.steps, lot.number});
     auto& seen = state_.seen;
     if (std::find(seen.begin(), seen.end(), lot.id) == seen.end()) seen.push_back(lot.id);
-    // At birth each claim is made once. Put the lot in the book first
-    // so a play can spend it without putting its new neighbours to sleep.
+    // At birth a play can spend the lot without putting its neighbours to sleep.
     for (bool general : {false, true}) {
         for (bool market : {true, false}) {
             for (auto& c : state_.cover) {
                 if (c.scope.id.empty() != general || !c.scope.includes(lot.id)
                     || at_market(c.legs) != market) continue;
                 c.waiting = false;
-                lot.exits.push_back(make_exit(lot, c));
+                attach(lot, c, round, true);
             }
         }
     }
-    review(lot);
     state_.lots.push_back(std::move(lot));
 }
 
-Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round) {
+Fill Machine::fill(const Turn& due, Round& round) {
     const auto& order = due.order;
     const auto kind = order.working_price().kind;
-    const double shift = kind == Price::Limit ? through.value_or(0) : market_.slippage;
-    const double price = round.price + sign(order.side) * shift;
+    const double shift = kind == Price::Limit ? round.through.value_or(0) : market_.slippage;
+    const double price = mark(round.price + sign(order.side) * shift);
     Fill result{order.call, order.side, order.steps, price, {}, 0, 0, due.owner, due.leg, order.margin};
     bool stands = false;
     if (due.owner) {
@@ -605,7 +598,7 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
             if (lot.number != due.owner) continue;
             erase_if(lot.exits, [&](const Exit& x) {
                 if (x.number != due.exit) return false;
-                stands = x.order == due.asked && working(x);
+                stands = round.collected.at(x.number) && working(x);
                 return true;
             });
             break;
@@ -613,7 +606,7 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
     }
     // The order is gone. A refusal leaves its play in the book and
     // spends nothing, even when part of the order could have closed a lot.
-    if ((!through || kind == Price::Stop) && order.call.highest && order_action::nearest_tick(price, market_.tick, 0).mark > *order.call.highest) {
+    if ((!round.through || kind == Price::Stop) && order.call.highest && price > *order.call.highest) {
         result.steps = 0;
         result.refused = true;
         return result;
@@ -646,20 +639,22 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
     if (money_ && !result.taken.empty())
         booked({result.taken.front().lot, rest - change, price, false,
                 order.call.ref, order.steps, result.taken});
-    if (partial) review(*partial, nullptr, effect.zeroed);
+    if (partial) review(*partial, round, nullptr, nullptr, &effect);
     erase_if(state_.lots, [](const Lot& lot) { return !lot.steps; });
     if (lots().empty() && !result.taken.empty())
         erase_if(state_.cover, [](const Cover& c) { return !c.waiting; });
     if (rest) {
         result.opened = std::abs(rest);
         result.lot = order.place;
-        open(result);
+        open(result, round);
         if (money_) booked({result.lot, rest, price, true, order.call.ref, order.steps, {}});
     }
     return result;
 }
 
 std::optional<double> Machine::next(double from, double to) const {
+    from = mark(from);
+    to = mark(to);
     std::optional<double> first;
     const auto consider = [&](Price price, Side side) {
         const auto due = trigger(price, side, market_.through);
@@ -671,14 +666,10 @@ std::optional<double> Machine::next(double from, double to) const {
     for (const auto& lot : lots()) {
         const auto side = exit_side(lot);
         for (const auto& x : lot.exits) {
-            for (std::size_t i = 0; i < x.legs.size(); ++i) {
-                if (!x.work[i].steps) continue;
-                const auto& leg = x.legs[i];
-                if (leg.kind == Price::Trail && !x.trail.best)
-                    consider({Price::Trail, leg.level}, side);
-                else if (!x.asleep)
-                    consider(*working_leg(leg, x.trail, side, market_.tick), side);
-            }
+            if (x.trail.place && !x.trail.best) consider({Price::Trail, x.trail.start}, side);
+            if (x.asleep) continue;
+            for (const auto& p : x.work)
+                if (p.steps && p.level) consider({p.kind, *p.level}, side);
         }
     }
     return first;
@@ -702,84 +693,94 @@ std::vector<Fill> Machine::margin_call(double price) {
     auto call = take_call();
     if (!call) return {};
     // Only the exits made by these fills may follow the call here.
-    Round round{{}, {}, price};
+    Round round{mark(price), From::NextPoint, {}, state_.tail};
     round.turn.push_back({std::move(*call), 0, 0});
-    return rounds(std::move(round), From::NextPoint, std::nullopt, state_.tail);
+    return rounds(round);
+}
+
+bool Machine::advance(Lot& lot, Exit& x, Round& round, bool again) {
+    auto& trail = x.trail;
+    if (!trail.place) return false;
+    const auto side = exit_side(lot);
+    if (trail.best == round.price) {
+        // Only the joint look can see the last bit beyond a saved tick.
+        if (!again || sign(side) * (state_.here - round.price) >= 0) return false;
+    } else if (!Price{Price::Trail, trail.best.value_or(trail.start)}.reached(side, round.price))
+        return false;
+    trail.best = round.price;
+    review(lot, round, &x);
+    return true;
+}
+
+bool Machine::trails(Round& round) {
+    std::vector<std::pair<Lot*, Exit*>> exits;
+    for (auto& lot : state_.lots)
+        for (auto& x : lot.exits)
+            if (x.trail.place) exits.push_back({&lot, &x});
+    if (round.on_the_way && std::none_of(exits.begin(), exits.end(), [&](const auto& item) {
+        const auto& trail = item.second->trail;
+        return !trail.best && trail.start == round.price;
+    })) return false;
+    std::sort(exits.begin(), exits.end(), [](const auto& a, const auto& b) {
+        return a.second->trail.place < b.second->trail.place;
+    });
+    round.made.clear();
+    bool moved = false;
+    for (const auto& [lot, x] : exits) {
+        // On the way another trail can have remade this exit without
+        // a look. Only a trail still waiting to start gets that look.
+        if (x->trail.best && round.made.count(x->number)) continue;
+        moved |= advance(*lot, *x, round, true);
+    }
+    return moved;
 }
 
 std::vector<Fill> Machine::trade(From from, std::optional<double> through, bool on_the_way,
                                  std::optional<Order> call) {
-    Round round{{}, {}, state_.here};
+    Round round{mark(state_.here), from, through, 0, on_the_way};
     if (call) round.later.push_back({std::move(*call), 0, 0});
-    auto fills = rounds(std::move(round), from, through, 0);
-    // Finish all orders at the old prices before any trail looks.
-    // They look in the order their exits were made, whatever the lot.
-    std::vector<std::pair<Lot*, Exit*>> exits;
-    for (auto& lot : state_.lots)
-        for (auto& x : lot.exits) exits.push_back({&lot, &x});
-    std::sort(exits.begin(), exits.end(), [](const auto& a, const auto& b) {
-        return a.second->number < b.second->number;
-    });
-    bool moved = false;
-    for (const auto& [lot, x] : exits) {
-        for (std::size_t i = 0; i < x->legs.size(); ++i) {
-            const auto& leg = x->legs[i];
-            if (leg.kind != Price::Trail || !x->work[i].steps
-                || !improves(x->trail, leg, exit_side(*lot), state_.here, on_the_way)) continue;
-            if (x->asleep) review(*lot); // the whole lot wakes
-            if (!x->work[i].steps) continue;
-            advance_trail(*x, i, state_);
-            moved = true;
-        }
-    }
-    if (moved) {
-        auto more = rounds({{}, {}, state_.here}, from, through, 0);
-        for (auto& fill : more) fills.push_back(std::move(fill));
+    if (from == From::ThisPoint) trails(round);
+    auto fills = rounds(round);
+    if (from == From::ThisPoint && std::none_of(fills.begin(), fills.end(),
+        [](const Fill& fill) { return !fill.refused; })) return fills;
+    if (trails(round)) {
+        for (auto& fill : rounds(round)) fills.push_back(std::move(fill));
     }
     return fills;
 }
 
-std::vector<Fill> Machine::rounds(Round round, From from, std::optional<double> through,
-                                  Ticket after) {
+void Machine::collect(const Lot& lot, const Exit& x, Round& round, bool limits) {
+    if (x.asleep || !round.eligible(x.call) || round.collected.count(x.number)) return;
+    const auto side = exit_side(lot);
+    for (const auto& p : x.work) {
+        if (!p.steps || !p.level || p.place <= round.after || (p.kind == Price::Limit) != limits)
+            continue;
+        const Price price{p.kind, *p.level};
+        if (!trigger(price, side, round.through.value_or(0)).reached(side, round.price)) continue;
+        Order order{x.call, side, p.steps, price, {}, p.place, false};
+        order.call.text = x.legs[p.leg].text;
+        round.later.push_back({std::move(order), lot.number, x.number, p.leg});
+        if (!limits) round.collected.emplace(x.number, true);
+    }
+}
+
+std::vector<Fill> Machine::rounds(Round& round) {
     // A jump has no through distance. A move can have a distance of zero.
     const auto reached_at_point = [&](Price price, Side side) {
-        return trigger(price, side, through.value_or(0)).reached(side, round.price);
-    };
-    const auto eligible = [from](const Call& call) {
-        return from == From::NextPoint || call.from == From::ThisPoint;
+        return trigger(price, side, round.through.value_or(0)).reached(side, round.price);
     };
     const auto ready = [&](const Order& order) {
-        return !order.margin && order.place > after && eligible(order.call);
+        return !order.margin && order.place > round.after && round.eligible(order.call);
     };
     std::vector<Fill> fills;
     auto& turn = round.turn;
     auto& later = round.later;
-    // A collected order can outlive a sleep and wake. The same exit
-    // gets only one turn, even when its working order is new.
-    std::set<Ticket> collected;
     const auto earlier = [](const Turn& a, const Turn& b) {
         return priority(a.order) < priority(b.order);
     };
-    const auto collect = [&](const Lot& lot, bool limits, std::vector<Turn>& batch) {
-        const auto side = exit_side(lot);
-        for (const auto& x : lot.exits) {
-            if (!eligible(x.call) || x.asleep) continue;
-            // Use the units, place and text of the first leg in trading order.
-            std::optional<Turn> reached;
-            for (std::size_t i = 0; i < x.legs.size(); ++i) {
-                const auto& work = x.work[i];
-                if (!work.steps || work.place <= after) continue;
-                const auto leg = working_leg(x.legs[i], x.trail, side, market_.tick);
-                if (!leg || !reached_at_point(*leg, side)) continue;
-                Order order{x.call, side, work.steps, *leg, {}, work.place, false};
-                order.call.text = x.legs[i].text;
-                if (!reached || priority(order) < priority(reached->order))
-                    reached = Turn{std::move(order), lot.number, x.number, x.order, i};
-            }
-            if (!reached || (reached->order.price.kind == Price::Limit) != limits) continue;
-            if (!limits && !collected.insert(x.number).second) continue;
-            batch.push_back(std::move(*reached));
-        }
+    const auto collect_exits = [&](bool limits) {
+        for (const auto& lot : lots())
+            for (const auto& x : lot.exits) collect(lot, x, round, limits);
     };
     const auto arm = [&] {
         for (auto& o : state_.orders) {
@@ -811,7 +812,7 @@ std::vector<Fill> Machine::rounds(Round round, From from, std::optional<double> 
         auto next = next_on_side();
         if (next == turn.end()) {
             arm(); // a reduction can put a limit back at its stop
-            for (const auto& lot : lots()) collect(lot, false, later);
+            collect_exits(false);
             std::sort(later.begin(), later.end(), earlier);
             for (auto& due : later) turn.push_back(std::move(due));
             later.clear();
@@ -819,11 +820,12 @@ std::vector<Fill> Machine::rounds(Round round, From from, std::optional<double> 
                 for (const auto& o : orders())
                     if (ready(o) && reached_at_point(o.working_price(), o.side))
                         later.push_back({o, 0, 0});
-                for (const auto& lot : lots()) collect(lot, true, later);
+                collect_exits(true);
                 if (later.empty()) break;
                 turn.push_back(std::move(*std::min_element(later.begin(), later.end(), earlier)));
                 later.clear();
-                if (!turn.front().owner) {
+                if (turn.front().owner) round.collected.emplace(turn.front().exit, true);
+                else {
                     const auto place = turn.front().order.place;
                     erase_if(state_.orders, [&](const Order& o) { return o.place == place; });
                 }
@@ -837,10 +839,8 @@ std::vector<Fill> Machine::rounds(Round round, From from, std::optional<double> 
         }
         const Turn due = std::move(*next);
         turn.erase(next);
-        fills.push_back(fill(due, through, round));
-        // A newborn lot's reached stops have their size now, even if
-        // another fill spends the lot before the next collection.
-        if (fills.back().opened) collect(lots().back(), false, later);
+        if (due.order.steps) fills.push_back(fill(due, round));
+        if (due.exit) round.collected.erase(due.exit);
     }
     return fills;
 }

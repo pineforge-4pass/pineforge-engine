@@ -16,8 +16,8 @@ namespace pineforge::order_machine {
 //   - A move begins here: first the margin call, then the orders.
 //   - An opening jumps. They trade there, at its price, in one round.
 //   - Behind the closing print no stretch begins. At the print itself:
-//     the margin call, another look, the immediate closes and, with
-//     orders on close, all others and one more look. Then Host::passed()
+//     the margin call, another look, the trails, the immediate closes
+//     and, with orders on close, all others and one more look. Then Host::passed()
 //     once more. What is left waits for the next opening, and so does
 //     what that last passed() sends.
 //

@@ -170,12 +170,12 @@ void opening_price(Side side) {
     CHECK(gain.m.held() == 0);
 }
 
-// Derived, not measured: the price test counts ticks, the fill reports the quote.
+// Derived, not measured: the price test counts ticks, and a fill trades on one.
 void tick_price(Side side) {
     Desk d({200}, {1, 0.01});
     d.m.jump(100.004);
     d.m.entry({"two", "two"}, side, 2, 1);
-    fills(d.m.jump(100.004), {{"two", side, 2, 100.004}});
+    fills(d.m.jump(100.004), {{"two", side, 2, 100}});
     CHECK(d.account.state().lots.at(0).price == 100); // 10000 ticks
     CHECK(d.account.equity(100.004) == 200);
     CHECK(d.account.equity(100.006) == 200 + sign(side) * 2 * (10001 * 0.01 - 100));
