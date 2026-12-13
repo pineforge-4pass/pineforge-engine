@@ -1,6 +1,7 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -72,6 +73,8 @@ private:
 
 // Keep the two boundaries in the sequence: both attempts at the close
 // have Phase::Close, even when there is no script order between them.
+// The phase names the end of a step's stretch. Where the stretch matters
+// the row also gives how much of it was passed.
 enum Kind { Order, Call, Refused, Calculate, OnClose };
 struct Step {
     Kind kind;
@@ -80,6 +83,7 @@ struct Step {
     double price = 0;
     double closed = 0;
     double opened = 0;
+    double passed = market;
 };
 
 Bar flat(double p) { return {p, p, p, p, 1, 0}; }
@@ -113,7 +117,8 @@ bool check(const char* name, Terms terms, Book::Script script, std::vector<Bar> 
         if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
             const bool call = fill->definition->origin == no::RequestOrigin::KernelLiquidation;
             actual.push_back({call ? Call : Order, fill->interval_index(), fill->cursor.point.path_phase,
-                              fill->resolved_price, fill->closed_units, fill->opened_units});
+                              fill->resolved_price, fill->closed_units, fill->opened_units,
+                              fill->cursor.t});
         } else if (const auto* reject = std::get_if<no::MatchRejectedEvent>(&*row.command)) {
             const auto* flow = std::get_if<no::Transact>(&reject->request().intent);
             if (reject->definition->origin != no::RequestOrigin::KernelLiquidation
@@ -125,7 +130,8 @@ bool check(const char* name, Terms terms, Book::Script script, std::vector<Bar> 
             }
             const auto& point = reject->cursor.point;
             // A rejected buy has a requested quantity but no booked price.
-            actual.push_back({Refused, point.interval_index, point.path_phase, 0, flow->signed_units});
+            actual.push_back({Refused, point.interval_index, point.path_phase, 0, flow->signed_units,
+                              0, reject->cursor.t});
         }
     }
     if (!seen) actual.push_back(calculation);
@@ -144,12 +150,14 @@ bool check(const char* name, Terms terms, Book::Script script, std::vector<Bar> 
     for (const auto& step : expected) {
         const auto& got = actual[i++];
         if (got.kind != step.kind || got.bar != step.bar || got.phase != step.phase
-            || got.price != step.price || got.closed != step.closed || got.opened != step.opened) {
+            || got.price != step.price || got.closed != step.closed || got.opened != step.opened
+            || (!std::isnan(step.passed) && got.passed != step.passed)) {
             constexpr const char* kinds[] = {"order", "call", "refusal", "calculation", "on-close"};
             std::fprintf(stderr, "%s FAIL: step %zu %s/%s bar %d/%d phase %d/%d price %.17g/%.17g "
-                         "closed %.17g/%.17g opened %.17g/%.17g\n", name, i, kinds[got.kind],
-                         kinds[step.kind], got.bar, step.bar, int(got.phase), int(step.phase),
-                         got.price, step.price, got.closed, step.closed, got.opened, step.opened);
+                         "closed %.17g/%.17g opened %.17g/%.17g passed %.17g/%.17g\n",
+                         name, i, kinds[got.kind], kinds[step.kind], got.bar, step.bar,
+                         int(got.phase), int(step.phase), got.price, step.price,
+                         got.closed, step.closed, got.opened, step.opened, got.passed, step.passed);
             return false;
         }
     }
@@ -170,6 +178,10 @@ const std::vector<Bar> turn_bars{flat(900), flat(900), {900, 1250, 890, 1100, 1,
 constexpr Step seed{Order, 1, Phase::Open, 900, 0, -100};
 constexpr Step reversal{Order, 2, Phase::High, 1000, 100, 500};
 constexpr Step read_turn{Calculate, 2, Phase::Close};
+// The call is due at the high and trades there, where the stretch to the
+// close starts. Its receipt names the end of that stretch: derived from
+// the rule, not measured.
+constexpr Step call_at_high(double units) { return {Call, 2, Phase::Close, 1250, units, 0, 0}; }
 
 bool turn_no_fee(const char* name) {
     // Derived from the rule; the shape of a recorded case: a stop turns a short inside the bar.
@@ -179,7 +191,7 @@ bool turn_no_fee(const char* name) {
     // fits: 499 * 625 = 311875 < 374630 and 749260 / 499 > 1250.
     // Close: 249630 + 250 + 499 * 100 = 299780.
     return check(name, {259630}, turn, turn_bars, {2, 499, 299780},
-                 {seed, reversal, {Call, 2, Phase::High, 1250, 1}, read_turn}, 499);
+                 {seed, reversal, call_at_high(1), read_turn}, 499);
 }
 
 bool turn_percent_fee(const char* name) {
@@ -192,7 +204,7 @@ bool turn_percent_fee(const char* name) {
     // fits: 496 * 625 = 310000 < 373940 and 747880 / 496 > 1250.
     // Close: 249440 - 500 + 4 * 250 - 5 + 496 * 100 = 299535.
     return check(name, {259630, false, .1}, turn, turn_bars, {2, 496, 299535},
-                 {seed, reversal, {Call, 2, Phase::High, 1250, 4}, read_turn}, 496);
+                 {seed, reversal, call_at_high(4), read_turn}, 496);
 }
 
 bool funded_turn(const char* name) {
@@ -218,9 +230,14 @@ void enter(Book& s, int i) {
     if (i == 0) s.strategy_entry("long", true, market, 100, 20);
 }
 
-void add(Book& s, int i) {
+void add_three(Book& s, int i) {
     enter(s, i);
-    if (i == 1) s.strategy_order("add", true, 2);
+    if (i == 1) s.strategy_order("add", true, 3);
+}
+
+void add_one(Book& s, int i) {
+    enter(s, i);
+    if (i == 1) s.strategy_order("add", true, 1);
 }
 
 void close_position(Book& s, int i) {
@@ -236,30 +253,39 @@ bool close_alone(const char* name) {
     return check(name, {1005}, enter, stop_bars, before_sale, {stop, read_close, sale}, 16);
 }
 
-bool add_at_open(const char* name) {
-    // Derived from the rule; the shape of a recorded case: an add waits while the call trades.
+bool add_beside_call(const char* name) {
+    // Measured on TradingView (2026-12-12): an order that adds, sent at
+    // a close that also makes a call, is not filled.
     // At 94, e = 1005 - 120 = 885. Short 940 - 885 = 55 calls
     // 4 * floor(55 / 47) = 4; 16 * 47 < 885 and 1770 / 16 > 94.
-    // Two cost 94 at send and 101 at the open, each below 885. Then
-    // e = 885 + 16 * 7 = 997 covers (16 + 2) * 101 / 2 = 909.
-    return check(name, {1005}, add, stop_bars, before_sale,
-                 {stop, read_close, sale, {Order, 2, Phase::Open, 101, 0, 2}}, 18);
+    // The funds of the add count the units held: 23 * 47 = 1081 > 885.
+    // What the call leaves has no room for it either: 19 * 47 = 893.
+    return check(name, {1005}, add_three, stop_bars, before_sale, {stop, read_close, sale}, 16);
+}
+
+bool add_with_room(const char* name) {
+    // Measured on TradingView (2026-12-12): the same add fills at the
+    // next open when the close has room for all units.
+    // At 108, e = 1005 + 20 * 8 = 1165 covers 21 * 54 = 1134.
+    return check(name, {1005}, add_one, {flat(95), {95, 110, 93, 108, 1, 0}, flat(108)},
+                 {1, 20, 1165}, {stop, read_close, {Order, 2, Phase::Open, 108, 0, 1}}, 21);
 }
 
 bool cancel_at_close(const char* name) {
     // Derived from the rule; the shape of a recorded case: cancellation puts the call last.
     // At 94, e = 1005 - 120 = 885. Both looks find 940 - 885 = 55:
     // 4 * floor(55 / 47) = 4. At 101, 1005 + 20 > 1010 would call
-    // none. Sell two first, then four: 14 * 101 / 2 = 707 < 885 and
-    // 1770 / 14 > 101. Recomputing after the first sale also gives none.
+    // none. Sell three first: the 17 left fit the open, 17 * 101 / 2 =
+    // 858.5 < 885. Then four: 1770 / 13 > 101. Recomputing after the
+    // first sale also gives none.
     return check(name, {1005}, [](Book& s, int i) {
         enter(s, i);
         if (i == 1) {
             s.strategy_cancel_all();
-            s.strategy_order("trim", false, 2);
+            s.strategy_order("trim", false, 3);
         }
-    }, stop_bars, before_sale, {stop, read_close, {Order, 2, Phase::Open, 101, 2},
-                               {Call, 2, Phase::Open, 101, 4}}, 14);
+    }, stop_bars, before_sale, {stop, read_close, {Order, 2, Phase::Open, 101, 3},
+                               {Call, 2, Phase::Open, 101, 4}}, 13);
 }
 
 bool close_at_open(const char* name) {
@@ -273,12 +299,10 @@ bool close_at_open(const char* name) {
 }
 
 bool add_on_close(const char* name) {
-    // Derived from the rule; the shape of a recorded case: the call precedes an add at one close.
-    // At 94, e = 1005 - 120 = 885. Short 940 - 885 = 55 calls
-    // 4 * floor(55 / 47) = 4; 16 * 47 < 885 and 1770 / 16 > 94.
-    // Two cost 2 * 47 = 94 < 885. After the call, 18 * 47 = 846 fits.
-    return check(name, {1005, true}, add, stop_bars, before_sale,
-                 {stop, read_close, sale, closing_batch, {Order, 1, Phase::Close, 94, 0, 2}}, 18);
+    // Derived from the rule, not measured: the same add with orders filled on the close.
+    // The call sells 4 at 94; 23 * 47 = 1081 and 19 * 47 = 893 are above 885.
+    return check(name, {1005, true}, add_three, stop_bars, before_sale,
+                 {stop, read_close, sale, closing_batch}, 16);
 }
 
 bool close_on_close(const char* name) {
@@ -298,7 +322,8 @@ bool close_on_close(const char* name) {
 constexpr Terms slipped{1706, true, 0, 100, 3};
 const std::vector<Bar> short_bars{flat(110), {110, 114, 109, 113, 1, 0}, flat(109)};
 constexpr Step short_fill{Order, 0, Phase::Close, 107, 0, -15};
-constexpr Step high_refusal{Refused, 1, Phase::High, 0, 1};
+// The try at the high stands where the stretch to the close starts.
+constexpr Step high_refusal{Refused, 1, Phase::Close, 0, 1, 0, 0};
 constexpr Step close_refusal{Refused, 1, Phase::Close, 0, 1};
 
 void sell(Book& s, int i) {
@@ -361,7 +386,8 @@ int main(int argc, char** argv) {
         {"turn_percent_fee", turn_percent_fee},
         {"funded_turn", funded_turn},
         {"close_alone", close_alone},
-        {"add_at_open", add_at_open},
+        {"add_beside_call", add_beside_call},
+        {"add_with_room", add_with_room},
         {"cancel_at_close", cancel_at_close},
         {"close_at_open", close_at_open},
         {"add_on_close", add_on_close},

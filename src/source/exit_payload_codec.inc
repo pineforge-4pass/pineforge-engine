@@ -266,7 +266,7 @@ PAYLOAD_MEMBERS(PlacementSnapshot,
     if (!std::isnan(v.requested_qty_percent)) { M(requested_qty_percent) }
     M(is_long) M(immediately)
     M(opening) M(filled_exit) M(deferred_cohort) M(reservation_deferred_to_pending_entry)
-    M(void_issue) M(void_global_issue) M(pending_bound_exit) M(closing_loss_reentry)
+    M(void_issue) M(void_global_issue) M(pending_bound_exit)
     M(per_entry_origin) M(per_entry_units)
     M(crosses_zero) M(follow_up_fill) M(waypoint_margin_call) M(fixed_exit_reservation)
     M(frozen_market_instruction) M(frozen_market_own_units) M(frozen_market_transaction_units)

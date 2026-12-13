@@ -4,8 +4,6 @@
 #include <pineforge/native_module.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
-#include "../src/compat/pine/callback_lifecycle_rules.hpp"
-
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -129,14 +127,14 @@ struct Run {
     std::string args;
     int status = -1;
     Run(Shape shape, double operand, double capital, double price, bool short_side = false,
-        bool calc_on_fills = false) {
+        bool magnified_fills = false) {
         handle = strategy_create(nullptr);
         CHECK(handle != nullptr);
         if (!handle) return;
         host = dynamic_cast<SourceProbe*>(static_cast<BacktestEngine*>(handle));
         CHECK(host != nullptr);
         if (!host) return;
-        host->setup(shape, operand, capital, short_side, calc_on_fills);
+        host->setup(shape, operand, capital, short_side, magnified_fills);
         std::vector<pf_bar_t> bars;
         const int bar_count = shape == Shape::Preclose ? 3 : 40;
         for (int i = 0; i < bar_count; ++i) {
@@ -145,8 +143,16 @@ struct Run {
             bars.push_back({p, p, p, p, 1.0, 1700000040000LL
                 + static_cast<std::int64_t>(i) * 60000});
         }
-        run_backtest_full(handle, bars.data(), static_cast<int>(bars.size()), "1", "1", 0, 4,
-                          PF_MAGNIFIER_ENDPOINTS, &report);
+        if (magnified_fills) {
+            // The module wrapper accepts only the default sampler. Drive the
+            // same module host with the C++ magnifier and publish its report.
+            host->run(reinterpret_cast<const Bar*>(bars.data()),
+                      static_cast<int>(bars.size()), "1", "1", true);
+            native_module::publish_report(host, &report);
+        } else {
+            run_backtest_full(handle, bars.data(), static_cast<int>(bars.size()), "1", "1", 0, 4,
+                              PF_MAGNIFIER_ENDPOINTS, &report);
+        }
         code = text(strategy_get_last_error_code(handle));
         args = text(strategy_get_last_error_args(handle));
         status = strategy_last_run_status(handle);
@@ -238,19 +244,9 @@ void row16_placeholder_withdrawal_keep(bool raw_projection = false) {
 }
 
 void row16_invalid_installed_level_placeholder_keep() {
-    // Existing internal fixture: without RestingLimitTickReach an on-grid
-    // COOF limit keeps its raw level. Scope it to these two single-threaded
-    // runs so the actual negative-installed-level KEEP branch is exercised.
-    struct RawLimitScope {
-        using Rule = source::detail::PineCallbackLifecycleRule;
-        bool previous = source::detail::pine_callback_lifecycle_rule(Rule::RestingLimitTickReach);
-        RawLimitScope() {
-            source::detail::set_pine_callback_lifecycle_rule(Rule::RestingLimitTickReach, false);
-        }
-        ~RawLimitScope() {
-            source::detail::set_pine_callback_lifecycle_rule(Rule::RestingLimitTickReach, previous);
-        }
-    } scope;
+    // On a magnified path the on-grid limit is raw: short one at 100,
+    // equity 10000, tick 1, profit 200 gives -100. The child must arm at
+    // the one-tick placeholder and be withdrawn in the fill notification.
     row16_placeholder_withdrawal_keep(true);
 }
 

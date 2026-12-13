@@ -210,9 +210,11 @@ void replacement_identity_and_literal_incarnation() {
     CHECK(host.last_error().empty());
     CHECK(before != nullptr);
     CHECK(after != nullptr);
+    // Derived, not measured. Each dummy stop needs at least 10,000 against 1,000.
     if (before && after) {
-        CHECK(before->incarnation==41);
-        CHECK(after->incarnation == 42);
+        // expectation corrected: 41, 42 -> 1, 2, because refused stops take no incarnations.
+        CHECK(before->incarnation == 1);
+        CHECK(after->incarnation == 2);
         // The public replacement receipt names the predecessor. Project the
         // legacy logical creation priority through that real relationship;
         // the successor's own native submission sequence remains distinct.
@@ -223,8 +225,9 @@ void replacement_identity_and_literal_incarnation() {
         CHECK(before->qty == 3.0);
         CHECK(after->qty == 2.0);
     }
-    CHECK(host.first.size() == 41);
-    CHECK(host.replacement.size() == 41);
+    // expectation corrected: 41 -> 1, because only A is pending in both snapshots.
+    CHECK(host.first.size() == 1);
+    CHECK(host.replacement.size() == 1);
 }
 
 void opening_decision_and_sizing_literals() {

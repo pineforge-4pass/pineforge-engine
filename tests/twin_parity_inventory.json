@@ -236,7 +236,7 @@
       "baseAssertions": 15,
       "reason": "an opposite entry that would also close a waiting entry of the same calculation is judged at its call against the flat book, does not fit, and never waits; a refused order also withdraws the working order of its id, so the pending, candidate and replacement counts after the signal fall; derived from the rule, the old counts had no TradingView reading; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_default_flat_market_gross_admission_l4d.cpp",
-      "twinAssertionSha256": "0e13e67c074fb2576e6107f92deeb9e2d8c18c89e769941ae13fbea885e08941",
+      "twinAssertionSha256": "1d763fa1a378d0a2a493f3e9d9955db532c51038c51652230cab8b1117292928",
       "twinAssertions": 15
     },
     "test_direct_short_reversal_affordability": {
@@ -250,8 +250,8 @@
       "baseAssertions": 173,
       "reason": "two observable rewrites -- the MS-SF-A row and the pyramiding-1 fence follow the W6-ENG-FILL-ORDER TradingView tapes: a marketable buy stop placed after a sell market on one flat bar fills first, as one buy of both quantities, so the closed trade is a slice of the buy's long closed by the sell (w6-f10a-open-pair MS-SF); and the later call of a flat opposite pair is costed as its own quantity plus the pending market's at pyramiding 1 as at 0, so past the equity it is dropped (w6-f10h-pair-gross-pyramiding1); and lane W3B-ENG-GRID: the pair's percent exits for LAY-L are issued before LAY-L's entry call, while LAY-L neither exists nor rests, and TradingView voids such an exit (lab tv w3f05-s18, w3f05-s21, w3bf05-v1 in tests/fixtures/exit_queue): nothing rests for them after the pair, where the adapter froze 1.0 and 1.5; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_dual_entry_placement_sizing_l4b.cpp",
-      "twinAssertionSha256": "b5fa6c965a57703b5facfbcbbe3fd00e75ffbe5a2267efafe6375c8d5ac0ba0a",
-      "twinAssertions": 177
+      "twinAssertionSha256": "a029ce16c5e2b538601f82b8e09d0dd311c383c3d9ac4bd18fc00caa647e28a1",
+      "twinAssertions": 181
     },
     "test_engine_risk": {
       "baseAssertions": 56,
@@ -306,6 +306,13 @@
       "twinAssertionSha256": "af185b3c1eedb194ddc4524e6cb47057ac263ff9eb12b9765374e1298d40cc95",
       "twinAssertions": 11
     },
+    "test_explicit_qty_fill_admission": {
+      "baseAssertions": 30,
+      "reason": "the twin's checks were corrected with the second head's test updates (its expectation corrected lines give the reason), so they no longer match the base's; recorded with the fixture tool",
+      "twin": "test_explicit_qty_fill_admission_l4b.cpp",
+      "twinAssertionSha256": "7175340831d18499e0a3941f02358631d6897cc6889177fb01f942fbdc710ad6",
+      "twinAssertions": 32
+    },
     "test_famag_opening_money": {
       "baseAssertions": 34,
       "reason": "the twin's checks were corrected with the second head's test updates (its expectation corrected lines give the reason), so they no longer match the base's; recorded with the fixture tool",
@@ -322,9 +329,9 @@
     },
     "test_high_value_signal_cost": {
       "baseAssertions": 25,
-      "reason": "measured on TradingView (2026-12-12): a turn whose opening part is over the equity at the call closes the held lot and opens nothing, with a resting exit beside it or without one; the prearmed-bracket control follows that recording (no signal cost, one row) where the base kept 9.36259 and two rows",
+      "reason": "measured on TradingView (2026-12-12): a turn whose opening part is over the equity at the call closes the held lot and opens nothing, with a resting exit beside it or without one; the prearmed-bracket control follows that recording (no signal cost, one row) where the base kept 9.36259 and two rows; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_high_value_signal_cost_l4d.cpp",
-      "twinAssertionSha256": "76074be013ea65dedd3877d35bfec6e7aa7acfdca98664fd77decb55f96e188e",
+      "twinAssertionSha256": "8ebd24dd19ee385de5c95342a55d871148b11d0649de5557d8b25376c33da20a",
       "twinAssertions": 25
     },
     "test_integration": {
@@ -336,17 +343,17 @@
     },
     "test_intraday_cap_auto_close": {
       "baseAssertions": 168,
-      "reason": "a close co-queued with a reversal counts once, so the broker records three fills, not four; the twin pins the count the engine makes at the call, and the base's count had no TradingView reading",
+      "reason": "a close co-queued with a reversal counts once, so the broker records three fills, not four; the twin pins the count the engine makes at the call, and the base's count had no TradingView reading; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_intraday_cap_auto_close_l4a.cpp",
-      "twinAssertionSha256": "1b856614831db2cb12e74505662da431ddb06d8a5a428455d94633d0e1785066",
-      "twinAssertions": 177
+      "twinAssertionSha256": "8ae7cdcee063d35b0587da2ae096991b12a12cfd1873fad7c7d9a544eec0d0fe",
+      "twinAssertions": 185
     },
     "test_live_order_derived": {
       "baseAssertions": 125,
       "reason": "the invented short-seed book and its fixture probe answers are removed (the final-short probe is checked against a real replay in the probe differential), the predecessor stub becomes a read of the exported row bit, and the default stop partition follows the shipped value 1; a pending cash stop and a pending cash limit report the quantity frozen at their own levels in the placement partition (1000 / 101 and 1000 / 99), not at the quote, derived from the order rule that a money amount is sized at the call; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_live_order_derived_l4d.cpp",
-      "twinAssertionSha256": "a370125a602537fe43a525989acb0bb649b1eac05e65a4212a04f85c7891a30f",
-      "twinAssertions": 118
+      "twinAssertionSha256": "9647981a8c09bf3fbd899f040369bafdef16b4928e6b82774ccad1480c88a3ab",
+      "twinAssertions": 120
     },
     "test_live_pending_order_mirror": {
       "baseAssertions": 73,
@@ -359,7 +366,7 @@
       "baseAssertions": 29,
       "reason": "a close called after the reversing entry places nothing and an entry over the pyramiding cap places no order, so the twin counts two orders in the live-short book, one candidate in the same-direction control and only the fillable short in the live-long book; the base's counts had no TradingView reading; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_live_position_market_gross_admission_l4d.cpp",
-      "twinAssertionSha256": "0763954681d4a3ef2e9724858cfe29079a2a10399c4c555b057f70f9200ae334",
+      "twinAssertionSha256": "d67aabb91b33f26865569ad3752ef31fa64186b72f8feb5efbbfa2eaae40958d",
       "twinAssertions": 29
     },
     "test_live_state_hash": {
@@ -427,10 +434,10 @@
     },
     "test_pine_cap_boundary": {
       "baseAssertions": 142,
-      "reason": "the first entry spends the configured limit; the reversing entry closes the first lot, so the later close adds no fill",
+      "reason": "the first entry spends the configured limit; the reversing entry closes the first lot, so the later close adds no fill; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_pine_cap_boundary_l4a.cpp",
-      "twinAssertionSha256": "23587c1d94740ee6a80ff39b71cdf922dd6cf204225c60def22b3c8c11c1eb50",
-      "twinAssertions": 142
+      "twinAssertionSha256": "0a7fc5c11b471d2b54a0783cbba2559f0d251efe7a66be0f7f5c3816e45f7467",
+      "twinAssertions": 137
     },
     "test_pooc_coof_reversal_gross_admission": {
       "baseAssertions": 28,
@@ -441,10 +448,10 @@
     },
     "test_pooc_global_full_exit": {
       "baseAssertions": 66,
-      "reason": "the three rows that left an add open follow the R5 W4-ENG-POOC-SAMEPASS TradingView tapes (w4-f19a-pooc cells A, B and F): a from_entry \"\" exit without a quantity, the book's only exit, is sized on the position it fills against, so an add filled before that fill -- a same-id replacement, a later bar's entry, a same-bar add placed after the exit -- is closed with it",
+      "reason": "the three rows that left an add open follow the R5 W4-ENG-POOC-SAMEPASS TradingView tapes (w4-f19a-pooc cells A, B and F): a from_entry \"\" exit without a quantity, the book's only exit, is sized on the position it fills against, so an add filled before that fill -- a same-id replacement, a later bar's entry, a same-bar add placed after the exit -- is closed with it; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_pooc_global_full_exit_l4c.cpp",
-      "twinAssertionSha256": "6c90c8b2cddcc1c9b9f35af2e5d78f3fc46f3e8bf13e3a40685159aba3681e73",
-      "twinAssertions": 66
+      "twinAssertionSha256": "8a9990bc01e706100ca89cede14af5b452e6bfb8a7dd62934bcb5d0d8ef98cf7",
+      "twinAssertions": 70
     },
     "test_pooc_long_money_before_trail": {
       "baseAssertions": 38,
@@ -455,10 +462,10 @@
     },
     "test_pooc_open_money_event": {
       "baseAssertions": 57,
-      "reason": "the fee compatibility scope's opening event follows the opening-budget TradingView tapes (tests/fixtures/margin_v6 w5-c2-pooc-flat-explicit-long): under a commission a process_orders_on_close opening is called at the next open, so outside calc_on_order_fills its event is at 2000, not at the entry close",
+      "reason": "the fee compatibility scope's opening event follows the opening-budget TradingView tapes (tests/fixtures/margin_v6 w5-c2-pooc-flat-explicit-long): under a commission a process_orders_on_close opening is called at the next open, so outside calc_on_order_fills its event is at 2000, not at the entry close; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_pooc_open_money_event_l4b.cpp",
-      "twinAssertionSha256": "e9c3dea8f5b33e8420f6b9f9865137eac1178c9e549fe6b1906d520f758cc3f5",
-      "twinAssertions": 57
+      "twinAssertionSha256": "13593de36cf53223070668b9ce93fcd7e33a0cfad84858ad2b8d3fe7c9d17b42",
+      "twinAssertions": 63
     },
     "test_prearmed_exit_path_cursor": {
       "baseAssertions": 96,
@@ -466,6 +473,13 @@
       "twin": "test_prearmed_exit_path_cursor_l4c.cpp",
       "twinAssertionSha256": "fc1aeee6145b2cfbdc4fcf03bcdb84cc8b1553f57310046f913d079dae7ca988",
       "twinAssertions": 99
+    },
+    "test_prearmed_market_parent_gap_exit": {
+      "baseAssertions": 73,
+      "reason": "the twin's checks were corrected with the second head's test updates (its expectation corrected lines give the reason), so they no longer match the base's; recorded with the fixture tool",
+      "twin": "test_prearmed_market_parent_gap_exit_l4c.cpp",
+      "twinAssertionSha256": "0f9df9085a4ad471ab35cf0c6848ea236ca9f1edae7845008146b17c8a627b48",
+      "twinAssertions": 112
     },
     "test_pyramiding_count_partial_drain": {
       "baseAssertions": 57,
@@ -526,6 +540,13 @@
       "twin": "test_strategy_oca_l4c.cpp",
       "twinAssertionSha256": "04e5e6236283cd1e5bfd6374e8bdd901c15e0d123c6d40e2db49bb6d1037f071",
       "twinAssertions": 81
+    },
+    "test_taro_price_gap_admission": {
+      "baseAssertions": 48,
+      "reason": "the twin's checks were corrected with the second head's test updates (its expectation corrected lines give the reason), so they no longer match the base's; recorded with the fixture tool",
+      "twin": "test_taro_price_gap_admission_l4d.cpp",
+      "twinAssertionSha256": "9fd92da9c321f6dcf626d6ef82815a9a006afa00cdaa1b636c2ce7c1aea1df54",
+      "twinAssertions": 57
     },
     "test_trail_activation_tick_bar": {
       "baseAssertions": 49,

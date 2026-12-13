@@ -31,6 +31,9 @@ double by_rounding(const Check& c) {
     const double steps = std::floor(restore / *c.step);
     const double count = steps > 0.0 ? c.multiple * steps
                                      : std::max(1.0, std::round(1.0 / *c.step));
+    // The capped whole-book value is derived from the whole-step rule, not measured.
+    if (order::on_quantity_grid(c.held, *c.step))
+        return std::min(count, order::held_step_count(c.held, *c.step)) * *c.step;
     return std::min(std::abs(c.held), count * *c.step);
 }
 

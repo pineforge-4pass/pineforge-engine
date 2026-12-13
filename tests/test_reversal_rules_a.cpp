@@ -833,6 +833,33 @@ Result priced_entry_keeps_its_quantity_at_the_close() {
                                          {"buy", 2, "", 2, -1, level}});
 }
 
+// The closing print reaches the stop. The next open reaches only the
+// limit: the order can fill there only if that first print armed it.
+// Derived from the rule (a stop-limit fills at the first point at or
+// better than its limit, the triggering point included); no
+// TradingView reading of this shape.
+Result closing_print_arms_the_working_stop_limit() {
+    for (bool buy : {false, true}) {
+        const double sign = buy ? 1 : -1;
+        const double limit = level - sign * 2;
+        const double better = limit - sign;
+        Book b(settings(2, true), [&](Book& s, int i) {
+            if (i == 0) s.entry("held", !buy, 3);
+            if (i != 2) return;
+            s.held();
+            s.strategy_entry("resting", buy, limit, level, 2);
+        }, 1);
+        auto feed = bars();
+        for (std::size_t i = 3; i < feed.size(); ++i)
+            feed[i] = {better, better, better, better, 1, feed[i].timestamp};
+        const auto result = compare(b, feed, -sign * 3, 1, sign * 2,
+            {{"held", -sign * 3, "resting", 0, 3, level, better},
+             {"resting", sign * 2, "", 3, -1, better}});
+        if (result != Result::match) return result;
+    }
+    return Result::match;
+}
+
 // A percentage exit has no contracts to reserve before its own entry
 // fills. The unrelated open lot is a different size; the entry's explicit
 // operand is not a filled lot either.
@@ -988,6 +1015,8 @@ struct Row {
 
 #define ROW(shape) {"reversal_rules_a_" #shape, shape, mark_##shape}
 constexpr Row rows[] = {
+    {"reversal_rules_a_closing_print_arms_the_working_stop_limit",
+     closing_print_arms_the_working_stop_limit, off},
     {"reversal_rules_a_resting_entry_keeps_relative_exit_across_turns",
      resting_entry_keeps_relative_exit_across_turns, off},
     {"reversal_rules_a_entry_cap_uses_the_projected_side", entry_cap_uses_the_projected_side, off},

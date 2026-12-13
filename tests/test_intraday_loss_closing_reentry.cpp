@@ -30,12 +30,12 @@ public:
         if (cap > 0.0) set_pine_risk_max_intraday_loss(cap, false);
     }
 
-    void on_source_bar(const Bar& bar) override {
+    void on_source_bar(const Bar&) override {
         if (!session_islastbar_regular_) return;
         ++closing_bars;
         // Generated close_all uses the full-position (empty entry ID) close.
         strategy_close("", session_close);
-        if (bar.timestamp < first + 3 * day) strategy_entry("L", true);
+        if (closing_bars < 4) strategy_entry("L", true);
     }
 
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
@@ -48,8 +48,11 @@ public:
             if (fill.opened_units > 0 && point.coordinate.path_phase == NativePathPhase::Close)
                 reentry_units += fill.opened_units;
         }
+        // A live print has no place on a bar's path; its price, different
+        // from every later one of the bar, then shows that it was the first.
         if (point.script_bar_open_ms == first + 2 * day && fill.request().comment == loss_close)
-            loss_at_open = point.coordinate.path_phase == NativePathPhase::Open;
+            loss_at_open = point.coordinate.path_phase == NativePathPhase::Open
+                || point.coordinate.provenance == NativePriceProvenance::ObservedPrint;
     }
 
     int closing_bars = 0;
@@ -59,7 +62,22 @@ public:
     bool loss_at_open = false;
 };
 
-bool check_row(const char* name, double cap, bool expect_loss_close) {
+// The first bar is history. The others arrive trade by trade.
+bool run_ticks(SessionLong& host, const Bar* bars, int count) {
+    if (!host.stream_begin(bars, 1, "15", "15")) return false;
+    std::uint64_t sequence = 0;
+    for (int i = 1; i < count; ++i) {
+        const Bar& bar = bars[i];
+        const double prices[] = {bar.open, bar.high, bar.low, bar.close};
+        for (int print = 0; print < 4; ++print)
+            if (!host.stream_push_tick({bar.timestamp + print * 60'000LL, ++sequence, prices[print], 1}))
+                return false;
+        if (!host.stream_advance_time(bar.timestamp + interval)) return false;
+    }
+    return host.stream_end(false);
+}
+
+bool check_row(const char* name, double cap, bool expect_loss_close, bool ticks = false) {
     // Four units bought at 42 are up 24 at D's open of 48. D closes at 50.
     // The replacement is profitable at the following open of 52; waiting for
     // that bar's low would reach the cap at a different price.
@@ -74,8 +92,10 @@ bool check_row(const char* name, double cap, bool expect_loss_close) {
         {55, 57, 55, 56, 1, first + 3 * day + interval},
     };
     SessionLong host(cap);
-    host.run(bars, 8, "15", "15");
-    if (host.last_run_status() != 0 || !host.last_error().empty() || host.closing_bars != 4) {
+    bool delivered = true;
+    if (ticks) delivered = run_ticks(host, bars, 8);
+    else host.run(bars, 8, "15", "15");
+    if (!delivered || host.last_run_status() != 0 || !host.last_error().empty() || host.closing_bars != 4) {
         std::fprintf(stderr, "NOT COMPARED %s: expected status 0, no error and 4 session closes; "
                      "got %d, '%s' and %d\n", name, host.last_run_status(),
                      host.last_error().c_str(), host.closing_bars);
@@ -91,7 +111,7 @@ bool check_row(const char* name, double cap, bool expect_loss_close) {
                      name, units, host.reentry_units);
         return false;
     }
-    if (host.trade_count() != 3 || host.report_trade_count() != 3) {
+    if (host.trade_count() != 3 || (!ticks && host.report_trade_count() != 3)) {
         std::fprintf(stderr, "NOT COMPARED %s: expected 3 closed trades and 3 report rows, got %d and %d\n",
                      name, host.trade_count(), host.report_trade_count());
         return false;
@@ -132,9 +152,17 @@ bool check_row(const char* name, double cap, bool expect_loss_close) {
 
 int main() {
     int failed = 0;
-    // measured on TradingView with owned scripts (2026-12-05)
+    // Recorded on TradingView (2026-12-05): a long carried over a session
+    // close, sold and bought again on the next closing print. Its open profit
+    // at that day's first price was above the cash limit. The new long fills
+    // there and is closed at the following session's first open, in profit
+    // too. The entry at the close of that session fills as usual.
     if (!check_row("cap_below_overnight_gain", 9, true)) ++failed;
     if (!check_row("no_cap", 0, false)) ++failed;
     if (!check_row("cap_above_overnight_gain", 27, false)) ++failed;
+    // Derived, not measured: the same bars trade by trade.
+    if (!check_row("cap_below_overnight_gain, ticks", 9, true, true)) ++failed;
+    if (!check_row("no_cap, ticks", 0, false, true)) ++failed;
+    if (!check_row("cap_above_overnight_gain, ticks", 27, false, true)) ++failed;
     return failed != 0;
 }

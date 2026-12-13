@@ -1430,6 +1430,13 @@ protected:
     // Before the first point, and under a policy whose host owns the report
     // cadence, it folds the live continuation.
     std::uint64_t broker_state_hash_projection() const override;
+
+    /// Once after the fills at a print, before the next price. Each of
+    /// the fills has had its own margin check by then. The last fill's
+    /// decision point is current. Commands and execute_current are legal:
+    /// their fills still report through on_native_applied but do not end
+    /// this print a second time.
+    virtual void on_native_print_end(const NativeDecisionContext&) {}
 };
 
 }  // inline namespace engine_script_run_v20

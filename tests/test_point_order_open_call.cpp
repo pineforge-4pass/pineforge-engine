@@ -8,9 +8,11 @@
  * the entire position instead. With no call waiting from the close, a
  * partial stop the gap crosses fills first, whatever its size; the margin
  * check after that fill then calls what is still short, at the same open.
- * TradingView recorded this with a 2 % stop on a 1000-unit short: the stop's
- * 20 first, then a call of 136 at the same open, 840 left. A stop that alone
- * covers the shortage leaves nothing to call (the 50 % row).
+ * The order is recorded on TradingView, 2026-12-13, with 2 % stops at gapped
+ * opens; the amounts apply that rule to our own prices: derived, not measured.
+ * With a 2 % stop on a 1000-unit short the stop's 20 fill first, then a call
+ * of 136 at the same open, 840 left. A stop that alone covers the shortage
+ * leaves nothing to call (the 50 % row).
  *
  * Every row checks side, quantity, entry and exit prices and times, and the
  * exit id. Both partial-stop scenarios also compare batch and forward runs.

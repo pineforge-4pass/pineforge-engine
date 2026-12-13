@@ -250,8 +250,6 @@ struct PlacementSnapshot {
     // and a cancel and re-entry of the id. Cleared when the id fills, which
     // binds the exit to that fill's lot.
     bool pending_bound_exit = false;
-    // This entry survived the session's loss block at the closing print.
-    bool closing_loss_reentry = false;
     // The opening that owns this leg and the units it can close. A tick
     // bracket takes its level from that opening; a named percentage target
     // takes its quantity from it. FIFO can book either against an older lot.
@@ -1011,30 +1009,11 @@ private:
     std::uint64_t digest_ = 1469598103934665603ULL;
 };
 
-// Ordered member list of one source bracket family. Members are appended per
-// accepted leg and only removed when cancelled, so the list retains every
-// historical leg while removals target the few live ones near its tail.
-//
-// The list is still every leg the family placed, in order --
-// strategy.exit's bracket cancel asks the kernel to cancel each of them, and a
-// leg that no longer works leaves a NotWorking receipt in the command history
-// -- but its settled prefix, the members whose placement rows were erased,
-// is kept as the members' incarnations, zigzag-varint deltas of one run
-// identity, about a byte each, beside a running digest of them. The members
-// from the first one whose row the table still holds onward stay as handles:
-// only they can be removed (a removal targets a live leg) or read (a
-// consumed-leg question reads a leg's row). A member whose row was erased
-// answered the consumed-leg question for good; the (leg kind, origin) pair
-// it answered for is kept in consumed_ while that origin can still be asked
-// about.
-//
-// An erased member behind one whose row the table still holds
-// is parked the same way, in a run between the two handles it sits between
-// (Parked: its place, count, digest and varint deltas), so the handles left
-// are the members whose rows are retained. An early member a pin keeps (a
-// leg of the current position cycle) no longer holds every later member as a
-// handle, and the v4 fold, which reads the handles in full and each run as
-// its place, count and digest, costs what is retained, not what was placed.
+// A bracket cancel gets one outcome per accepted leg, in order. Retired
+// members between retained handles form a run. When individual identities
+// are no longer needed, the run keeps only its position, count, chronology
+// and digest. Otherwise the deltas also allow exact member enumeration.
+// Consumed-leg facts have their own lifetime, that of the opening.
 class BracketRoster {
     static constexpr std::uint64_t kDigestBasis = 1469598103934665603ULL;
     static std::uint64_t fold(std::uint64_t digest, std::uint64_t value) noexcept {
@@ -1073,6 +1052,7 @@ class BracketRoster {
     struct Parked {
         std::size_t at = 0;
         std::size_t count = 0;
+        std::uint64_t earliest = std::numeric_limits<std::uint64_t>::max();
         std::uint64_t last = 0;
         std::uint64_t digest = kDigestBasis;
         std::vector<std::uint8_t> bytes;
@@ -1122,6 +1102,7 @@ public:
             return run_ < owner_->parked_.size() && owner_->parked_[run_].at == hot_;
         }
         void load() {
+            while (in_parked() && owner_->parked_[run_].bytes.empty()) ++run_;
             if (in_parked()) {
                 run_previous_ = get(owner_->parked_[run_].bytes, run_offset_, run_previous_);
                 current_ = native_order::RequestHandle{owner_->run_, run_previous_};
@@ -1157,13 +1138,29 @@ public:
         hot_.push_back(handle);
         ++count;
     }
-    // Every materialized member after the settled prefix (the bracket
-    // cancel's roster). `size()` still includes the settled prefix count.
+    // Materialized members only. size() also counts settled outcomes.
     std::vector<native_order::RequestHandle> members() const {
         std::vector<native_order::RequestHandle> out;
-        out.reserve(size() - settled_count_);
+        out.reserve(hot_.size());
         for (const auto& handle : *this) out.push_back(handle);
         return out;
+    }
+    bool precedes(const native_order::RequestHandle& opening) const noexcept {
+        if (opening.run == run_) {
+            if (settled_last_ && settled_last_ < opening.incarnation) return true;
+            for (const auto& run : parked_)
+                if (run.earliest < opening.incarnation) return true;
+        }
+        return std::any_of(hot_.begin(), hot_.end(), [&](const auto& member) {
+            return member.run == opening.run && member.incarnation < opening.incarnation;
+        });
+    }
+    // Snapshot the gaps before issuing any cancellation that can reenter.
+    std::vector<std::pair<std::size_t, std::size_t>> settled_gaps() const {
+        std::vector<std::pair<std::size_t, std::size_t>> gaps;
+        gaps.reserve(parked_.size());
+        for (const auto& run : parked_) gaps.emplace_back(run.at, run.count);
+        return gaps;
     }
     // The members whose rows the table still holds, in roster order, from the
     // first one onward (erased members between them are parked separately).
@@ -1196,6 +1193,10 @@ public:
     // every later member whose row was erased is parked in place.
     template<class Erased>
     void settle(Erased&& erased) {
+        settle(erased, [](std::uint64_t) { return true; });
+    }
+    template<class Erased, class KeepIdentity>
+    void settle(Erased&& erased, KeepIdentity&& keep_identity) {
         std::size_t moved = 0;
         std::size_t absorbed = 0;
         for (;;) {
@@ -1246,7 +1247,7 @@ public:
                     runs.emplace_back();
                     runs.back().at = out;
                 }
-                park(runs.back(), handle.incarnation);
+                park(runs.back(), handle.incarnation, keep_identity(handle.incarnation));
                 uncount(handle.incarnation);
                 continue;
             }
@@ -1487,14 +1488,29 @@ private:
         const auto found = counts_.find(incarnation);
         if (found != counts_.end() && --found->second == 0) counts_.erase(found);
     }
-    void park(Parked& run, std::uint64_t incarnation) {
-        put(run.bytes, run.last, incarnation);
+    // A summarized run never needs to rebuild its individual handles.
+    void park(Parked& run, std::uint64_t incarnation, bool keep_identity) {
+        if (keep_identity && (!run.count || !run.bytes.empty())) {
+            put(run.bytes, run.last, incarnation);
+        } else {
+            if (!run.bytes.empty()) std::vector<std::uint8_t>().swap(run.bytes);
+            run.last = incarnation;
+        }
+        run.earliest = std::min(run.earliest, incarnation);
         ++run.count;
         run.digest = fold(run.digest, incarnation);
         ++parked_count_;
     }
     // Appends `from`'s members to `into`, in order.
     void join(Parked& into, const Parked& from) {
+        into.earliest = std::min(into.earliest, from.earliest);
+        if (into.bytes.empty() || from.bytes.empty()) {
+            if (!into.bytes.empty()) std::vector<std::uint8_t>().swap(into.bytes);
+            into.digest = fold(fold(into.digest, from.count), from.digest);
+            into.last = from.last;
+            into.count += from.count;
+            return;
+        }
         std::size_t offset = 0;
         std::uint64_t previous = 0;
         for (std::size_t index = 0; index < from.count; ++index) {
@@ -1506,6 +1522,13 @@ private:
     }
     // Moves a parked run's members to the end of the settled prefix.
     void absorb(const Parked& run) {
+        if (run.bytes.empty()) {
+            settled_digest_ = fold(fold(settled_digest_, run.count), run.digest);
+            settled_last_ = run.last;
+            settled_count_ += run.count;
+            parked_count_ -= run.count;
+            return;
+        }
         std::size_t offset = 0;
         std::uint64_t previous = 0;
         for (std::size_t index = 0; index < run.count; ++index) {
@@ -1608,8 +1631,6 @@ struct PineRiskState {
     double observed_max_drawdown = 0.0;
     double fill_peak_equity = std::numeric_limits<double>::quiet_NaN();
     std::int64_t intraday_block_day = std::numeric_limits<std::int64_t>::min();
-    bool intraday_cancel_pending = false;
-    bool intraday_reentry_pending = false;
 };
 
 // The source-risk CONFIGURATION alone, for the selected-window replay bracket
@@ -1897,7 +1918,7 @@ public:
     // has returned while the current decision point remains executable.
     void on_bar_close(const Bar&, const NativeDecisionContext&);
     void on_applied(const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&);
-    void source_batch_end();
+    void on_print_end(const NativeDecisionContext&);
 
     // Fixture/public projection of the chart-timezone day decomposition used
     // by the risk and intraday-cap ledgers.  It carries no generic-kernel
@@ -2340,6 +2361,7 @@ private:
     // that can no longer be bound, before retiring the adapter's prefix.
     void retire_origin_prefixes();
     void release_closed_cohort_origins();
+    bool needs_retired_lifecycle(const PlacementSnapshot&) const noexcept;
     bool lifecycle_readable(const PlacementSnapshot&) const noexcept;
     // Writes one trade's exit phase, refolding when the write lands below the
     // final mark.
@@ -2498,7 +2520,6 @@ private:
     bool intraday_loss_breached(double mark_price) const;
     std::size_t waiting_order_count() const noexcept;
     void cancel_all_except(std::uint64_t keep_incarnation);
-    void close_intraday_loss_reentry();
     bool submit_intraday_loss_close(double mark_price, const NativeDecisionContext&,
                                     bool execute_current, bool use_limit = false);
     void schedule_intraday_loss_path(const Bar&, const NativeDecisionContext&); bool cap_first_bar_adverse(const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&, bool day_start_bar);
@@ -2506,13 +2527,9 @@ private:
     bool intraday_loss_orders_blocked() const noexcept;
     compat::pine::CapClock cap_clock(const NativeDecisionContext&) const;
     compat::pine::Calculation cap_calculation(const NativeDecisionContext&) const;
-    compat::pine::MatchedAttempt cap_attempt(
-        const PlacementSnapshot&, std::uint64_t incarnation,
-        const native_order::ExecutionAppliedEvent* applied = nullptr) const;
     bool cap_placement_denied(const NativeDecisionContext&);
     void observe_intraday_cap(const native_order::ExecutionAppliedEvent&,
                               const PlacementSnapshot&, const NativeDecisionContext&);
-    void observe_intraday_cap_noop(bool is_long, const NativeDecisionContext&);
     void execute_cap_close_now(const compat::pine::CloseNow&);
     void execute_due_cap_close(const NativeDecisionContext&);
     void maybe_activate_short_seed_plan();
@@ -2968,6 +2985,7 @@ private:
     // mutable roster. Run identity has the same normalization as v4 handles.
     std::unordered_map<std::uint64_t, BracketRoster::Settled> settled_bracket_families_;
     std::uint64_t settled_bracket_digest_ = 0;
+    auto find_settled_bracket(std::uint64_t key);
     BracketRoster& bracket_family(std::uint64_t key);
     void archive_settled_bracket_families();
     void clear_bracket_families() noexcept;

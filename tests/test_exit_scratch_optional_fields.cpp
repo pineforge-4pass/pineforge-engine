@@ -52,8 +52,8 @@ struct Checks {
 };
 
 // The bit of each optional field in the record's flags word.
-constexpr unsigned history = 1, coplaced_stop = 2, closing_loss = 4, requested_percent = 8;
-constexpr unsigned later_fields = coplaced_stop | closing_loss | requested_percent;
+constexpr unsigned history = 1, coplaced_stop = 2, requested_percent = 8;
+constexpr unsigned later_fields = coplaced_stop | requested_percent;
 
 // The same test builds with the previous header: no member is a different
 // result from a decoded member containing NaN.
@@ -72,7 +72,6 @@ std::string fields_name(unsigned fields) {
     };
     add(history, "history");
     add(coplaced_stop, "coplaced-stop");
-    add(closing_loss, "closing-loss");
     add(requested_percent, "requested-percent");
     return name;
 }
@@ -89,7 +88,6 @@ source::PlacementSnapshot placement_with(unsigned fields) {
         p.history_whole_lot_close = true;
     }
     if (fields & coplaced_stop) p.coplaced_stop_over_pyramiding = true;
-    if (fields & closing_loss) p.closing_loss_reentry = true;
     if (auto* percent = request_field(p, 0); percent && (fields & requested_percent))
         *percent = 150.0;
     return p;
@@ -157,8 +155,6 @@ void round_trip(unsigned fields, Checks& check) {
                 written.history_whole_lot_close);
     check.equal(row + " co-placed stop mark", restored.coplaced_stop_over_pyramiding,
                 written.coplaced_stop_over_pyramiding);
-    check.equal(row + " closing-loss re-entry mark", restored.closing_loss_reentry,
-                written.closing_loss_reentry);
     if (fields & requested_percent) {
         const auto* percent = request_field(restored, 0);
         check.equal(row + " requested percent", percent && *percent == 150.0, true);
@@ -206,9 +202,14 @@ int decode_without_requested_percent_flag() {
 
 int run() {
     Checks check;
-    // expectation corrected: 8 -> 16 combinations, because requested percent adds one optional field.
-    constexpr unsigned mixes = (history | later_fields) + 1;
-    for (unsigned fields = 0; fields < mixes; ++fields) round_trip(fields, check);
+    // expectation corrected: 16 -> 8 combinations, because one of the four optional fields is gone.
+    constexpr unsigned known = history | later_fields;
+    unsigned mixes = 0;
+    for (unsigned fields = 0; fields <= known; ++fields) {
+        if (fields & ~known) continue;
+        round_trip(fields, check);
+        ++mixes;
+    }
     if (check.failures) {
         std::cerr << "FAIL optional placement fields: " << check.failures << " of " << check.compared
                   << " comparisons differ\n";

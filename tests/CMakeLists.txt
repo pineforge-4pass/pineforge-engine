@@ -8992,6 +8992,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         target_compile_options(test_reversal_rules_a PRIVATE ${_pf_cov_test_flags})
     endif()
     if(TARGET test_reversal_rules_a)
+        add_test(NAME reversal_rules_a_closing_print_arms_the_working_stop_limit
+            COMMAND test_reversal_rules_a reversal_rules_a_closing_print_arms_the_working_stop_limit)
         add_test(NAME reversal_rules_a_resting_entry_keeps_relative_exit_across_turns
             COMMAND test_reversal_rules_a reversal_rules_a_resting_entry_keeps_relative_exit_across_turns)
         add_test(NAME reversal_rules_a_entry_cap_uses_the_projected_side

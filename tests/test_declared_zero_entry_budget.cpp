@@ -199,9 +199,10 @@ bool check(const Scenario& s, Amount a, Budget b, bool control_ok = true) {
                            : p.at_call.incarnation == handles.back() && p.at_call.limit == 90
                                && replaced == p.prior.incarnation && handles.back() != replaced);
     }
-    if (funded && s.funded_handles == 2 && !replace)
-        ok &= handles.size() == 2 && handles.front() == p.at_call.incarnation
-            && handles.front() != handles.back();
+    // Derived from the rule; the old value had no TradingView reading.
+    if (funded && !replace)
+        ok &= handles.size() == 1 && handles.front() == p.at_call.incarnation
+            && handles.back() == p.at_call.incarnation;
     if (funded || turn_closes) {
         // Derived, not measured: a turn sent first closes the seed itself,
         // even if its budget buys no new units, so no separate close fills.
@@ -245,8 +246,12 @@ int main() {
         {Route::CloseAll, "turn before close_all", 1, 3, 80, -5, -5},
         {Route::CountedClose, "counted close", 1, 2, 80, -5, -5},
         // Derived, not measured: the marketable sell fixes 3.25 units at the signal close and spends one closing the long.
-        {Route::DeferredSell, "deferred sell stop", 2, 2, 80, -2.25, -2.25},
-        {Route::RearmedBuy, "rearmed buy stop", 2, 3, 140, 3.25, 3.25},
+        // expectation corrected: 2 -> 1, because a reached stop keeps its original handle.
+        // Derived from the rule; the old value had no TradingView reading.
+        {Route::DeferredSell, "deferred sell stop", 1, 2, 80, -2.25, -2.25},
+        // Recorded on TradingView, 2026-12-13: the stop fills at its level in the bar
+        // where the protection closes the seed. Derived from the rule: one handle.
+        {Route::RearmedBuy, "rearmed buy stop", 1, 2, 120, 3.25, 3.25},
         {Route::Replacement, "same-ID limit", 2, 4, 90, 4.25, 4.25},
     };
     bool ok = true;

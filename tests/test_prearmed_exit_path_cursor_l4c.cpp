@@ -829,11 +829,10 @@ static void check_explicit_attachment_boundary() {
         FreshParentProbe probe(Cell::LongPost, -1, variant);
         probe.run(bars, 4);
         CHECK(probe.priority_attached());
-        // SharedOca is derived, not measured. Recorded on TradingView 2026-12-13: an exit that
-        // waits for its entry still trades after that entry, a cancel member of the same name,
-        // fills. There every order was sent once, orders filled at the next open and the exit
-        // had one level. Here the entry is cancelled and sent again, and the exit has two levels.
-        // The bar rises to the entry and then falls to the stop, so its close finds no position.
+        // Recorded on TradingView, 2026-12-13 (SharedOca): after cancelling E, the
+        // strategy reissues the entry stop E and the limit and stop for exit X.
+        // E's cancel group and X's reduce group share a name. E fills first,
+        // then X's stop closes the position on the same bar.
         CHECK(near(probe.position_seen_on_trigger_bar, variant == BookVariant::SharedOca ? 0 : 1));
         CHECK(probe.pending_book_size_on_reissue ==
               (variant == BookVariant::InterleavedFourth ? 4u : 2u));

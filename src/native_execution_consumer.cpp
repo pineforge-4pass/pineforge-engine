@@ -505,12 +505,14 @@ bool valid_execution_grid_policy(native_order::ExecutionGridPolicy policy) noexc
     return false;
 }
 
-bool explicit_reduction_units_representable(double units, double exposure, double step) noexcept {
+bool explicit_reduction_units_representable(double units, double exposure,
+                                            order_action::BookSteps book) noexcept {
     if (!std::isfinite(units) || !std::isfinite(exposure)
-        || !(units > 0.0) || !(exposure > 0.0) || units > exposure) {
+        || !(units > 0.0) || !(exposure > 0.0)) {
         return false;
     }
-    return order_action::plan(exposure, order_action::Reduce{units}, step).has_value();
+    const auto cut = order_action::plan(exposure, order_action::Reduce{units}, book);
+    return cut && cut->close_units() == units;
 }
 
 // A request that settles its units in one fill, all of them: no point budget
@@ -538,15 +540,14 @@ bool execution_terms_grid_representable(
         const native_order::ExecutionTerms& terms,
         const native_order::HostSized* host_sized, bool unresolved,
         double scope_exposure_units, const NativeRunSpec* spec,
-        bool own_quantity) noexcept {
+        bool own_quantity, order_action::BookSteps scope_steps) noexcept {
     if (!valid_execution_grid_policy(terms.grid_policy)) return false;
     if (terms.grid_policy == native_order::ExecutionGridPolicy::ExplicitUnits) {
         return unresolved && host_sized
             && host_sized->kind == native_order::HostSizedKind::Close
             && terms.shape == native_order::OpeningShape::Transact
             && terms.units
-            && explicit_reduction_units_representable(
-                *terms.units, scope_exposure_units, spec ? spec->quantity_grid.value_or(0.0) : 0.0);
+            && explicit_reduction_units_representable(*terms.units, scope_exposure_units, scope_steps);
     }
     if (!terms.units || !(*terms.units > 0.0)) return true;
     return spec && (!spec->quantity_grid
@@ -569,7 +570,9 @@ bool path_uses_high_first(const Bar& bar, NativePathOrder order) noexcept {
 native_order::PathPoint path_point(const NativeCoordinate& coordinate, int sub,
                                    bool high_first) noexcept {
     const int sample = std::abs(static_cast<int>(coordinate.distribution_point));
-    const int slot = sample == 5 ? -1 : sample ? sample - 1
+    // A live print walks no modeled path. The bar's first one is its open.
+    const int slot = coordinate.provenance == NativePriceProvenance::ObservedPrint ? 0
+        : sample == 5 ? -1 : sample ? sample - 1
         : native_order::PathPoint::slot_of(coordinate.path_phase, high_first);
     return {coordinate.interval_index, sub, slot};
 }
@@ -1328,11 +1331,13 @@ public:
     // Each look prices the waiting order. Only a shortage sends a new
     // amount. Once the round takes the order, later looks cannot price it.
     void check(const NativeRunSpec& spec, std::uint64_t sent, double held, double price,
-               double fx, double funds) {
-        const double units = terms.slice(held, price, spec.point_value, fx, funds, spec.quantity_grid);
+               double fx, double funds, order_action::BookSteps book) {
+        const double units = terms.slice(held, price, spec.point_value, fx, funds,
+                                         spec.quantity_grid, book);
         if (units > 0.0) waiting = {sent, std::copysign(units, -held)};
         if (waiting.units == 0.0) return;
-        const double left = std::abs(held) - std::abs(waiting.units);
+        const double left = order_action::StepBalance::difference(
+            std::abs(held), std::abs(waiting.units), book);
         waiting.price_limit = left > 0.0
             ? order_action::price_budget(funds, left, spec.point_value * fx * terms.rate,
                                          spec.quantity_grid)
@@ -1344,7 +1349,8 @@ public:
                  double fx) {
         const double price = order_action::booked_fill_price(fill);
         check(spec, fill.ordinal, held, price, fx,
-              equity(spec, lots, held, balance, price, fx, fill.opened_lot_incarnation));
+              equity(spec, lots, held, balance, price, fx, fill.opened_lot_incarnation),
+              order_action::BookSteps::from(lots, spec.quantity_grid.value_or(0.0)));
     }
 };
 
@@ -1376,6 +1382,17 @@ struct FillStretches final : NativeHostState {
     std::optional<native_order::ExecutionAppliedEvent> last;
 };
 
+// Keep only the part of the price range lost by flooring gross
+// drawdown at zero. It is needed only for lots with an entry fee.
+struct FeeBook final : NativeHostState {
+    inline static const char tag = 0;
+    FeeBook() : NativeHostState(&tag) {}
+    std::unique_ptr<NativeHostState> host;
+    // A look can retire the marks without removing the lot. Only physical
+    // removal (including dust) shifts later slots to a lower index.
+    std::vector<std::optional<NativeExecutionConsumer::FeeMarks>> lots;
+};
+
 template<class Slot>
 auto& position_payload(Slot& state) noexcept {
     return state && state->kind() == &PositionMarginState::tag
@@ -1386,6 +1403,17 @@ FillStretches* fill_stretches(const std::unique_ptr<NativeHostState>& state) noe
     auto* payload = position_payload(state).get();
     return payload && payload->kind() == &FillStretches::tag
         ? static_cast<FillStretches*>(payload) : nullptr;
+}
+
+template<class Slot>
+Slot& stretch_payload(Slot& state) noexcept {
+    if (auto* stretches = fill_stretches(state)) return stretches->host;
+    return position_payload(state);
+}
+
+FeeBook* fee_book(const std::unique_ptr<NativeHostState>& state) noexcept {
+    auto* payload = stretch_payload(state).get();
+    return payload && payload->kind() == &FeeBook::tag ? static_cast<FeeBook*>(payload) : nullptr;
 }
 
 // The request origin distinguishes these default names from host orders.
@@ -2171,6 +2199,7 @@ bool NativeExecutionConsumer::prepare_public_begin(
     if (requests_.instance_) {
         requests_.instance_->staged_limit_penetration = {};
         requests_.instance_->staged_close_order = native_order::CloseOrder::OwnFirst;
+        requests_.instance_->staged_whole_tick_fills = false;
     }
     auto* host = downcast_host_;
     if (!host) return true;
@@ -2276,6 +2305,16 @@ const NativeRunSpec* NativeExecutionConsumer::lifecycle_spec() const {
 bool NativeExecutionConsumer::path_high_first(const Bar& bar) const {
     const auto* spec = spec_ptr();
     return path_uses_high_first(bar, spec ? spec->path_order : NativePathOrder::Auto);
+}
+
+double NativeExecutionConsumer::executable_level(double price, double tick, bool upward) noexcept {
+    return native_matching::grid_round_directional(price, tick, upward);
+}
+
+bool NativeExecutionConsumer::reaches_level(double price, double level, double tick,
+                                            bool upward) noexcept {
+    const auto threshold = native_matching::grid_region_threshold(level, !upward, {tick, true});
+    return native_matching::in_region(price, threshold, !upward);
 }
 
 bool NativeExecutionConsumer::commands_allowed() const {
@@ -2759,6 +2798,21 @@ uint64_t NativeExecutionConsumer::continuation_hash() const noexcept {
     f.b(has_last_price_);
     f.d(last_price_);
     f.i(last_print_time_ms_);
+    if (const auto* book = fee_book(host_state_); book && !book->lots.empty()) {
+        const auto count = std::count_if(book->lots.begin(), book->lots.end(),
+                                         [](const auto& marks) { return marks.has_value(); });
+        if (count != 0) {
+            f.s("lot-fee-marks/v1");
+            f.u(static_cast<uint64_t>(count));
+            for (std::size_t index = 0; index < book->lots.size(); ++index) {
+                const auto& marks = book->lots[index];
+                if (!marks) continue;
+                f.u(index);
+                f.d(marks->last);
+                f.d(marks->least_gain);
+            }
+        }
+    }
     hash_driver_statistics(f, driver_statistics_);
     f.u(static_cast<uint64_t>(pairing_.pairing));
     f.i(pairing_.group_factor);
@@ -3505,6 +3559,8 @@ bool NativeExecutionConsumer::begin_ready(BacktestEngine& engine, NativeRunPhase
         : native_order::LimitPenetrationPolicy{};
     const auto close_order = requests_.instance_
         ? requests_.instance_->staged_close_order : native_order::CloseOrder::OwnFirst;
+    whole_tick_fills_ = price_grid_on(spec)
+        || (requests_.instance_ && requests_.instance_->staged_whole_tick_fills);
     requests_ = native_order::WorkingRequestCore(spec.identity,
         cache_policy_run_.successor_root_pages,
         cache_policy_run_.receipt_tail_pages,
@@ -3512,6 +3568,7 @@ bool NativeExecutionConsumer::begin_ready(BacktestEngine& engine, NativeRunPhase
     requests_.instance_->limit_penetration = limit_penetration_policy;
     requests_.instance_->quantity_step = spec.quantity_grid.value_or(0.0);
     requests_.set_close_order(close_order);
+    requests_.instance_->trigger_tick = grid_threshold(spec).tick;
     const auto& slab = engine.scratch_table_run_.slab;
     run_live_order_ids_limit_ = slab ? slab->live_order_ids_limit() : 0;
     requests_.bind_scratch_slab(slab);
@@ -3686,6 +3743,16 @@ bool NativeExecutionConsumer::begin_ready(BacktestEngine& engine, NativeRunPhase
     // ordinary public feed setter, whose in-run mutation refusal is inert for
     // exactly this kernel-owned wiring (refuse_source_mutation).
     if (const auto* running = spec_ptr()) {
+        // Install inside any fill stretches the host requested at run begin.
+        // Prime small books here; larger ones grow before settlement and
+        // retain that capacity even when the position goes flat.
+        if (running->fee_value > 0 && !engine.lot_excursion_hook_) {
+            auto book = std::make_unique<FeeBook>();
+            book->lots.reserve(8);
+            auto& slot = stretch_payload(host_state_);
+            book->host = std::move(slot);
+            slot = std::move(book);
+        }
         if (!begin_timeframe_subscriptions(engine, *running, begin_bars, begin_n,
                                            begin_is_stream)) {
             return false;
@@ -3994,16 +4061,58 @@ void NativeExecutionConsumer::retire_journal() noexcept {
 #endif
 }
 
-void NativeExecutionConsumer::apply_excursion(BacktestEngine& engine, double price) {
+const NativeExecutionConsumer::FeeMarks* NativeExecutionConsumer::fee_marks(
+        std::size_t index) const noexcept {
+    const auto* book = fee_book(host_state_);
+    if (!book || index >= book->lots.size()) return nullptr;
+    const auto& marks = book->lots[index];
+    return marks ? &*marks : nullptr;
+}
+
+void NativeExecutionConsumer::clear_fee_marks() noexcept {
+    if (auto* book = fee_book(host_state_)) book->lots.clear();
+}
+
+void NativeExecutionConsumer::forget_fee_marks(std::size_t index) noexcept {
+    auto* book = fee_book(host_state_);
+    if (book && index < book->lots.size())
+        book->lots.erase(book->lots.begin() + static_cast<std::ptrdiff_t>(index));
+}
+
+void NativeExecutionConsumer::apply_excursion(
+        BacktestEngine& engine, double price, Mark kind) {
     // RULING A48: a host that declared ownership of per-lot excursion
     // accounting samples its own lots, so the kernel keeps no excursion
     // model for this run — neither at a matched trigger price nor at any
     // point of the delivered path.
-    if (engine.lot_excursion_hook_) return;
+    if (engine.pyramid_entries_.empty() || engine.lot_excursion_hook_) return;
+    const bool fill = kind == Mark::Fill || kind == Mark::OpeningFill;
+    if (!fill && whole_tick_fills_) price = engine.round_to_mintick(price);
     if (!std::isfinite(price)) return;
-    for (auto& lot : engine.pyramid_entries_) {
-        const bool is_long = engine.position_side_ == PositionSide::LONG;
-        const double fav = (is_long ? (price - lot.price) : (lot.price - price)) * lot.qty;
+    const bool is_long = engine.position_side_ == PositionSide::LONG;
+    auto& lots = engine.pyramid_entries_;
+    auto* book = fee_book(host_state_);
+    const std::size_t end = lots.size() - (kind == Mark::OpeningFill ? 1 : 0);
+    if (book && kind == Mark::OpeningFill && lots.back().entry_commission_account > 0) {
+        book->lots.resize(lots.size());
+        book->lots[end] = FeeMarks{lots.back().price};
+    }
+    for (std::size_t i = kind == Mark::NewestLook ? end - 1 : 0; i < end; ++i) {
+        auto& lot = lots[i];
+        const double move = is_long ? price - lot.price : lot.price - price;
+        if (book && i < book->lots.size() && book->lots[i]) {
+            auto& marks = book->lots[i];
+            if (fill && price == marks->last) continue;
+            if (move > 0.0) {
+                marks->last = price;
+                marks->least_gain = std::min(marks->least_gain, move);
+            } else {
+                // The gross adverse extreme now gives the exact loss
+                // before fees. No positive price floor is needed.
+                marks.reset();
+            }
+        }
+        const double fav = move * lot.qty;
         lot.max_runup = std::max(lot.max_runup, std::max(0.0, fav));
         lot.max_drawdown = std::max(lot.max_drawdown, std::max(0.0, -fav));
         // The sampled copy, kept only once a host has re-expressed the
@@ -4877,19 +4986,34 @@ void collect_fill_stretches(NativeExecutionConsumer& consumer) {
 }
 
 NativeHostState* NativeExecutionConsumer::host_state() const noexcept {
-    if (auto* stretches = fill_stretches(host_state_)) return stretches->host.get();
-    return position_payload(host_state_).get();
+    if (auto* book = fee_book(host_state_)) return book->host.get();
+    return stretch_payload(host_state_).get();
 }
 
 NativeHostState* NativeExecutionConsumer::adopt_host_state(std::unique_ptr<NativeHostState> state) noexcept {
     auto* result = state.get();
-    if (auto* stretches = fill_stretches(host_state_)) stretches->host = std::move(state);
-    else position_payload(host_state_) = std::move(state);
+    if (auto* book = fee_book(host_state_)) book->host = std::move(state);
+    else stretch_payload(host_state_) = std::move(state);
     return result;
 }
 
 bool NativeExecutionConsumer::has_position_margin() const noexcept {
     return host_state_ && host_state_->kind() == &PositionMarginState::tag;
+}
+
+double NativeExecutionConsumer::position_for_price_check(
+        double held, double price, std::uint64_t rank, std::uint64_t call,
+        order_action::BookSteps book) const {
+    if (!margin_liquidation_ || !has_position_margin()) return held;
+    const auto* live = requests_.find_live(margin_liquidation_->handle);
+    if (!live) return held;
+    const auto& prior = live->request();
+    // Within a rank the older call goes first. Equal call numbers keep
+    // queue order, so a working order precedes the one being submitted.
+    if (prior.fill_priority.path != rank || prior.call_ordinal > call) return held;
+    if (!margin_liquidation_->price_fits(price, spec_ptr()->quantity_grid)) return held;
+    const auto move = order_action::plan(held, std::get<order_action::Transact>(prior.intent), book);
+    return move ? move->after() : held;
 }
 
 void NativeExecutionConsumer::set_position_margin(BacktestEngine& engine, order_action::MaintenanceTerms terms,
@@ -4953,17 +5077,23 @@ void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const 
     // The calculation or the fills at this point may already have sent
     // orders after the driver took its ordinal. The look follows them.
     state.check(spec, next_timeline_ordinal_ - 1, held, mark, fx,
-                state.equity(spec, engine.pyramid_entries_, held, balance, mark, fx));
+                state.equity(spec, engine.pyramid_entries_, held, balance, mark, fx),
+                book_steps(engine, spec.quantity_grid, held));
 }
 
-// The waiting order enters the book as one of its market orders. The
-// batch that takes it ranks it by side and age with the others.
+// Limit the call to what it can close when it joins the book. A carried
+// call joins before the round's fills; a call they send joins afterwards.
 std::optional<native_order::RequestHandle> NativeExecutionConsumer::queue_waiting_margin(
         BacktestEngine& engine, const NativeCoordinate& at) {
     if (!has_position_margin() || failed()) return std::nullopt;
     auto& waiting = static_cast<PositionMarginState&>(*host_state_).waiting;
     if (waiting.units == 0.0) return std::nullopt;
-    const auto call = std::exchange(waiting, {});
+    auto call = std::exchange(waiting, {});
+    const double held = position(engine).signed_units;
+    const auto book = book_steps(engine, spec_ptr()->quantity_grid, held);
+    const double cap = book.step() > 0.0 ? book.count * book.step() : std::abs(held);
+    if (cap == 0.0 || (held > 0.0) == (call.units > 0.0)) return std::nullopt;
+    if (std::abs(call.units) > cap) call.units = std::copysign(cap, call.units);
     native_order::RequestHandle target;
     if (!kernel_submit_liquidation(engine, 0.0, std::abs(call.units), at.effective_time_ms,
             at.interval_index, &target, native_order::RequestOrigin::KernelLiquidation,
@@ -4993,6 +5123,10 @@ void NativeExecutionConsumer::trade_waiting_margin(BacktestEngine& engine, const
         if (const auto target = queue_waiting_margin(engine, at))
             (void)execute_current(engine, {*target, NativeCurrentPriceRule::AsPresented});
         finish_callback(engine, at.ordinal);
+        // A closing pass still to come ends this print with its own.
+        if (at.provenance != NativePriceProvenance::Calculation
+            || spec_ptr()->close_execution != NativeCloseExecution::AfterCalculation)
+            finish_fill_print(engine);
     } catch (...) {
         in_callback_ = false;
         callback_phase_ = CallbackPhase::None;
@@ -6035,8 +6169,11 @@ bool NativeExecutionConsumer::match_discrete(
         if (const auto target = queue_waiting_margin(engine, at))
             grant_bar_open_liquidation(engine, *target, at);
     }
-    if (!match_quiet_point(engine, point, false, point.raw_price))
+    if (!match_quiet_point(engine, point))
         match_path(engine, point, false, point.raw_price, point.raw_price);
+    // The opening, tick or calculation callback can have executed the
+    // only orders itself, leaving nothing for the matcher to visit.
+    if (!applied_notifications_.empty()) finish_fill_print(engine);
     if (pre_open_birth_point_ordinal_ == point.coordinate.ordinal) {
         pre_open_birth_point_ordinal_ = 0;
         pre_open_birth_time_ms_ = 0;
@@ -6184,7 +6321,7 @@ void NativeExecutionConsumer::revoke_activation_birth(const native_order::Reques
 
 void NativeExecutionConsumer::match_segment(
         BacktestEngine& engine, const NativeDriverPoint& dest, double from_price) {
-    if (!match_quiet_point(engine, dest, true, dest.raw_price))
+    if (!match_quiet_point(engine, dest))
         match_path(engine, dest, true, from_price, dest.raw_price);
     settle_point_margin(engine, dest);
 }
@@ -6286,7 +6423,7 @@ execution::Action NativeExecutionConsumer::narrow_action(
 
 NativeExecutionTermsFacts NativeExecutionConsumer::build_terms_facts(
         const BacktestEngine& engine, const native_order::LiveRequest& live,
-        const native_order::EvaluationContext& evaluation,
+        const native_order::EvaluationContext& evaluation, ExecutionBooks& books,
         native_order::NativeCandidatePriceKind price_kind,
         NativeCurrentPriceRule price_rule, double raw_price,
         double default_resolved_price, bool shared_cursor_collision) const {
@@ -6318,17 +6455,21 @@ NativeExecutionTermsFacts NativeExecutionConsumer::build_terms_facts(
         out.pending_group_deduction = pending->total;
     }
 
+    const double step = requests_.instance_->quantity_step;
+    books.position = {step};
     double roster_units = 0.0;
     for (const auto& lot : engine.pyramid_entries_) {
         roster_units += lot.qty;
+        books.position.add(lot.qty);
         if (!std::isfinite(roster_units)) {
             throw std::logic_error("native terms roster units are not finite");
         }
     }
     const bool opposite = (out.is_buy && engine.position_side_ == PositionSide::SHORT)
         || (!out.is_buy && engine.position_side_ == PositionSide::LONG);
-    out.opposite_book_units = opposite ? roster_units : 0.0;
+    out.opposite_book_units = opposite ? books.position.units(roster_units) : 0.0;
 
+    books.scope = {step};
     const auto target = read_target(engine, &live);
     if (const auto* opening = std::get_if<native_order::OpeningClose>(&live.authority)) {
         const execution::OpeningExposure scope{opening->opening.incarnation, opening->cycle};
@@ -6336,6 +6477,7 @@ NativeExecutionTermsFacts NativeExecutionConsumer::build_terms_facts(
         for (const auto& lot : engine.pyramid_entries_) {
             if (lot.entry_incarnation == opening->opening.incarnation) {
                 out.scope_exposure_units += lot.qty;
+                books.scope.add(lot.qty);
             }
         }
     } else if (const auto* openings = std::get_if<native_order::OpeningsClose>(&live.authority)) {
@@ -6349,6 +6491,7 @@ NativeExecutionTermsFacts NativeExecutionConsumer::build_terms_facts(
             if (std::find(scope.incarnations.begin(), scope.incarnations.end(),
                           lot.entry_incarnation) != scope.incarnations.end()) {
                 out.scope_exposure_units += lot.qty;
+                books.scope.add(lot.qty);
             }
         }
     } else if (std::holds_alternative<native_order::CohortClose>(live.authority)) {
@@ -6365,11 +6508,13 @@ NativeExecutionTermsFacts NativeExecutionConsumer::build_terms_facts(
             if (std::find(scope.incarnations.begin(), scope.incarnations.end(),
                           lot.entry_incarnation) != scope.incarnations.end()) {
                 out.scope_exposure_units += lot.qty;
+                books.scope.add(lot.qty);
             }
         }
     } else {
         out.scope = execution::Book{};
         out.scope_exposure_units = roster_units;
+        books.scope = books.position;
     }
 
     const auto& trigger = live.request().trigger;
@@ -6715,7 +6860,7 @@ bool NativeExecutionConsumer::scope_boundary_units(const BacktestEngine& engine,
 
 std::optional<double> NativeExecutionConsumer::resolve_sized_units(
         const BacktestEngine& engine, const native_order::LiveRequest& live,
-        const NativeExecutionTermsFacts& facts) const {
+        const NativeExecutionTermsFacts& facts, order_action::BookSteps scope_steps) const {
     const auto* spec = spec_ptr();
     if (!spec) return std::nullopt;
     if (const auto* native_sized = sized_intent(live)) {
@@ -6748,8 +6893,10 @@ std::optional<double> NativeExecutionConsumer::resolve_sized_units(
     }
     if (fraction->claim == native_order::ScopeClaim::NetOfSiblings) {
         requests_.rethrow_book_read_failure();
-        scope = order_action::StepBalance::difference(scope, sibling_claimed_units(live),
-                                                      requests_.instance_->quantity_step);
+        const double claimed = sibling_claimed_units(live);
+        if (scope != facts.scope_exposure_units)
+            scope_steps = order_action::BookSteps::single(scope, requests_.instance_->quantity_step);
+        scope = order_action::StepBalance::difference(scope, claimed, scope_steps);
     }
     if (!std::isfinite(scope) || scope <= 0.0) return std::nullopt;
     // The caller converts percent to a fraction; one binary64 multiplication sizes it.
@@ -6908,7 +7055,8 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
             return terminal(std::nullopt);
         }
 
-        auto terms_facts = build_terms_facts(engine, *live, evaluation, price_kind,
+        ExecutionBooks books;
+        auto terms_facts = build_terms_facts(engine, *live, evaluation, books, price_kind,
                                              price_rule, raw_price, default_resolved_price,
                                              shared_cursor_collision);
         // The kernel owns the L3 bases. It resolves them before the host hook
@@ -6916,7 +7064,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         // override of resolve_execution_terms still has the last word.
         std::optional<double> kernel_units;
         if (unresolved && (native_sized || scope_fraction)) {
-            kernel_units = resolve_sized_units(engine, *live, terms_facts);
+            kernel_units = resolve_sized_units(engine, *live, terms_facts, books.scope);
             if (kernel_units) {
                 terms_facts.remaining = native_order::RemainingUnits{*kernel_units};
             }
@@ -6973,7 +7121,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
             && *terms.units == terms_facts.scope_exposure_units;
         if (!execution_terms_grid_representable(
                 terms, host_sized, unresolved, terms_facts.scope_exposure_units,
-                spec_ptr(), own_quantity)) {
+                spec_ptr(), own_quantity, books.scope)) {
             return terminal(native_order::MatchRejectReason::InvalidTerms, terms);
         }
 
@@ -7176,9 +7324,9 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         // Inspection settles the live position. The price test belongs
         // to the order taken into the round, even if it now opens a lot.
         if (has_position_margin() && margin_liquidation_ && margin_liquidation_->handle == handle) {
-            const double limit = margin_liquidation_->level;
+            const bool fits = margin_liquidation_->price_fits(resolved_price, spec_ptr()->quantity_grid);
             margin_liquidation_.reset();
-            if (order_action::money_short(limit, resolved_price, spec_ptr()->quantity_grid) > 0.0)
+            if (!fits)
                 return terminal(native_order::MatchRejectReason::InitialMargin, nonidentity_attempt);
         }
 
@@ -7199,6 +7347,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         proposal.inspected_closed_units = inspect.closed_units;
         proposal.inspected_opened_units = inspect.opened_units;
         proposal.inspected_current_ticket = *candidate.fill.commission_account;
+        if (books.position.step() > 0.0) proposal.inspected_book_steps = books.position.count;
         const int64_t cycle_before = engine.position_cycle_seq_;
         const double signed_units_before = position(engine).signed_units;
         const native_order::EventId applied_id{handle.run, next_timeline_ordinal_};
@@ -7360,6 +7509,11 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         // recopying the complete observation/notification prefix on each fill.
         if (retention() != NativeEventRetention::Window) reserve_next(account_log_);
         reserve_next(applied_notifications_);
+        if (inspect.would_open) {
+            auto* book = fee_book(host_state_);
+            if (book && inspect.resulting_lot_count > book->lots.capacity())
+                book->lots.reserve(std::max(inspect.resulting_lot_count, book->lots.capacity() * 2));
+        }
         AppliedNotification notification;
         notification.history_index = requests_.history_end();
         notification.ordinal = applied_id.ordinal;
@@ -7412,6 +7566,10 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         if (applied.ordinal != applied_id.ordinal || (current && !applied.terminal))
             throw std::logic_error("native execution receipt mismatch");
         NativeCurrentExecutionResult outcome{applied};
+        // The fill marks earlier lots. Settlement appends a new lot
+        // last; its own price is only the starting comparison.
+        apply_excursion(engine, resolved_price,
+                        applied.opened_units != 0.0 ? Mark::OpeningFill : Mark::Fill);
         if (applied.cycle_before != applied.cycle_after && has_position_margin()) {
             // A sent order belongs to the queue, even when a preceding
             // order has closed the position that caused it.
@@ -7436,23 +7594,22 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
                 // no longer open and is not yet realized.
                 double paid = 0.0;
                 double closed = 0.0;
+                auto& margin_book = books.position;
                 for (std::size_t i = 0; i < applied.closed_trade_count; ++i) {
                     const auto& row = engine.trades_[applied.first_trade_index + i];
                     closed += row.qty;
-                    const double left = i + 1 == applied.closed_trade_count ? std::abs(held)
-                        : std::abs(signed_units_before) - closed;
+                    // Before the last row each cut has taken a whole lot.
+                    // Only the final cut can leave part of a lot behind.
+                    const bool last = i + 1 == applied.closed_trade_count;
+                    if (last) margin_book = book_steps(engine, spec.quantity_grid, held);
+                    else margin_book.remove(row.qty);
+                    const double left = last ? std::abs(held)
+                        : margin_book.units(std::abs(signed_units_before) - closed);
                     const double profit = state.gain(spec, std::copysign(row.qty, signed_units_before),
                                                      row.entry_price, resolved_price, execution_fx);
                     state.check(spec, applied.ordinal, std::copysign(left, held),
-                                resolved_price, execution_fx, before - paid - profit);
+                                resolved_price, execution_fx, before - paid - profit, margin_book);
                     paid += applied.current_ticket * (row.qty / applied.closed_units);
-                }
-                // Cap a call from an earlier lot of this fill at the final
-                // holding. A call from a different fill keeps its quantity.
-                if (state.waiting.sent == applied.ordinal
-                    && std::abs(state.waiting.units) > std::abs(held)) {
-                    const order_action::StepBalance cap(held, spec.quantity_grid.value_or(0.0));
-                    state.waiting.units = cap.counted() ? std::copysign(cap.remaining(), -held) : -held;
                 }
             }
         }
@@ -7576,9 +7733,9 @@ void NativeExecutionConsumer::match_path(
     if (failed()) return;
     // With no live request there is no trigger, allowance, trail, receipt or
     // callback work to perform. Keep the one physical excursion effect the
-    // regular segment path would have applied to an already-open position.
+    // regular path would have applied to an already-open position.
     if (requests_.live().empty()) {
-        if (continuous) apply_excursion(engine, to_price);
+        apply_excursion(engine, to_price);
         return;
     }
     const auto driver_class = classify_driver(point, continuous);
@@ -7602,6 +7759,7 @@ void NativeExecutionConsumer::match_path(
     MatchBookSpillScope retained_candidates(*this, false);
     MatchDormantPoint dormant(*this, engine, point, driver_class, from_price, to_price);
     double t_cursor = 0.0, cursor_price = from_price;
+    std::optional<double> pending_look = to_price;
     std::optional<uint64_t> first_ordinal_at_endpoint;
     native_order::MatchCursor path_cursor = make_cursor(point, t_cursor);
     dormant.start();
@@ -7633,7 +7791,7 @@ void NativeExecutionConsumer::match_path(
     };
     auto retained_origin = [&](const native_order::LiveRequest& live, Kind kind, bool buy,
                                const std::optional<double>& level, double t)
-            -> const CandidateProvenance* {
+            -> CandidateProvenance* {
         for (auto it = candidate_provenance.rbegin(); it != candidate_provenance.rend(); ++it) {
             if (same_provenance_key(*it, live, kind, buy, level, t)) return &*it;
         }
@@ -7759,12 +7917,40 @@ void NativeExecutionConsumer::match_path(
     // passes a row over exactly when the full evaluation would find no hit:
     //   Absent          no hit, or a trigger that does not price the state it
     //                   is in; the full evaluation passes the row over.
-    //   Hit             `hit` and `kind` hold the crossing.
+    //   Hit             `hit` and `kind` hold the next crossing. A stop-limit
+    //                   gets a new search as a limit once its stop activates.
     //   Unpriced        a state no level gates (a market request, an activated
-    //                   stop or trail); the caller decides it.
+    //                   stop or trail); it is due at its eligible start.
     //   Unrepresentable a tracked trail whose offset names no stop from its
     //                   best; the full evaluation fails the run on it.
     enum class TriggerReach : std::uint8_t { Absent, Hit, Unpriced, Unrepresentable };
+    const bool intrabar_active = !spec->intrabar.is_none()
+        && (spec->intrabar.synthesized_path() != nullptr
+            || (spec->intrabar.lower() != nullptr && active_bar_views_.lower_count > 0));
+    const bool is_open_point = !continuous && point.coordinate.path_phase == NativePathPhase::Open;
+    const auto limit_hit = [&](const native_order::LiveRequest& live, bool buy,
+                               bool include_current, const native_matching::GeometricHit& start)
+            -> std::optional<native_matching::GeometricHit> {
+        const auto& trigger = live.request().trigger;
+        double level = 0.0;
+        std::uint32_t penetration = 0u;
+        if (const auto* limit = std::get_if<native_order::Limit>(&trigger)) {
+            level = limit->price;
+            if (!limit->fill_through && !limit->ignore_penetration && !intrabar_active)
+                penetration = spec->limit_fill_penetration_ticks;
+        } else if (const auto* sl = std::get_if<native_order::StopLimit>(&trigger)) {
+            level = sl->limit;
+            const auto select = limit_penetration_policy.for_activated_stop;
+            if (spec->limit_fill_penetration_ticks != 0u && !intrabar_active
+                && select && select(limit_penetration_policy.context, live.handle()))
+                penetration = spec->limit_fill_penetration_ticks;
+        } else {
+            return std::nullopt;
+        }
+        return native_matching::first_limit_entry(
+            from_price, to_price, start, level, buy, include_current, grid,
+            penetration, spec->price_tick, is_open_point, limit_penetration_policy.require_at_open);
+    };
     auto reach_trigger = [&](const native_order::LiveRequest& live, bool buy,
                              bool include_current, const native_matching::GeometricHit& start,
                              std::optional<native_matching::GeometricHit>& hit,
@@ -7808,37 +7994,13 @@ void NativeExecutionConsumer::match_path(
             kind = Kind::ActivateTrail;
         } else if (std::holds_alternative<native_order::LimitReady>(state)
                    || std::holds_alternative<native_order::StopLimitLive>(state)) {
-            double level = 0.0;
-            std::uint32_t penetration = 0u;
-            const bool intrabar_active = !spec->intrabar.is_none()
-                && (spec->intrabar.synthesized_path() != nullptr
-                    || (spec->intrabar.lower() != nullptr
-                        && active_bar_views_.lower_count > 0));
-            if (const auto* limit = std::get_if<native_order::Limit>(&trigger)) {
-                level = limit->price;
-                if (!limit->fill_through && !limit->ignore_penetration && !intrabar_active) {
-                    penetration = spec->limit_fill_penetration_ticks;
-                }
-            } else if (const auto* sl = std::get_if<native_order::StopLimit>(&trigger)) {
-                level = sl->limit;
-                const auto select = limit_penetration_policy.for_activated_stop;
-                if (spec->limit_fill_penetration_ticks != 0u && !intrabar_active
-                    && select && select(limit_penetration_policy.context, live.handle())) {
-                    penetration = spec->limit_fill_penetration_ticks;
-                }
-            } else {
-                return TriggerReach::Absent;
-            }
-            const bool is_open_point = !continuous
-                && point.coordinate.path_phase == NativePathPhase::Open;
-            hit = native_matching::first_limit_entry(
-                from_price, to_price, start, level, buy, include_current, grid,
-                penetration, spec->price_tick, is_open_point,
-                limit_penetration_policy.require_at_open);
-            kind = Kind::Fill;
+            hit = limit_hit(live, buy, include_current, start);
+            kind = Kind::FillLimit;
         } else if (std::holds_alternative<native_order::MarketReady>(state)
                    || std::holds_alternative<native_order::StopActive>(state)
                    || std::holds_alternative<native_order::TrailActive>(state)) {
+            hit = start;
+            kind = Kind::FillMarket;
             return TriggerReach::Unpriced;
         } else {
             return TriggerReach::Absent;
@@ -7933,7 +8095,7 @@ void NativeExecutionConsumer::match_path(
     //    request, and the skip set, which is cleared only when the cursor
     //    moves.
     //  - Its provenance lookup reads its own request's rows, and rescanning
-    //    it would only append a copy of the row it already left. The erase at
+    //    it would find the same crossing it already left. The erase at
     //    the loop head would drop nothing: every row it tests passed at the
     //    last head or was pushed since from the same state.
     // So after such a refresh only the winner is rescanned, and the next
@@ -7947,6 +8109,9 @@ void NativeExecutionConsumer::match_path(
     constexpr std::size_t kKeepRowsFrom = 4;
     auto& rows = match_rows_;
     rows.clear();
+    // Only the first limit can fill before a fresh scan. Keep it apart
+    // from the queue so a market or stop at its price can go first.
+    std::optional<Candidate> first_limit;
     bool rescan_winner_only = false;
     // The request a row was scanned from, held for its reader. In a book that
     // is all resident a refresh updates its row in place, so between a scan
@@ -7988,14 +8153,10 @@ void NativeExecutionConsumer::match_path(
             candidate_provenance.erase(
                 std::remove_if(candidate_provenance.begin(), candidate_provenance.end(),
                     [&](const CandidateProvenance& row) {
-                        return row.point_ordinal != P || row.t < t_cursor
+                        return row.kind == Kind::Evaluate || row.point_ordinal != P || row.t < t_cursor
                             || !provenance_still_matches(row);
                     }),
                 candidate_provenance.end());
-        }
-        if (skip_t != t_cursor) {
-            skipped.clear();
-            skip_t = t_cursor;
         }
         native_order::EvaluationContext eval;
         eval.cursor = make_cursor(point, t_cursor);
@@ -8015,6 +8176,7 @@ void NativeExecutionConsumer::match_path(
         auto book_row = live_requests.end();
         std::shared_ptr<const native_order::LiveRequest> rescanned;
         std::shared_ptr<const native_order::LiveRequest> winner_held;
+        std::shared_ptr<const native_order::LiveRequest> limit_held;
         if (winner_only) {
             // The refreshed winner's row is the first one: take it off and
             // scan that one request again. Its index names it in a book that
@@ -8029,7 +8191,10 @@ void NativeExecutionConsumer::match_path(
         }
         const bool keep_rows = winner_only || (match_row_reuse_
             && (dormant.fast() ? dormant.active_rows() : live_requests.size()) >= kKeepRowsFrom);
-        if (!winner_only) rows.clear();
+        if (!winner_only) {
+            rows.clear();
+            first_limit.reset();
+        }
         const uint64_t scan_generation = requests_.book_generation();
         for (std::size_t snapshot_index = 0; snapshot_index < snapshot_size; ++snapshot_index) {
             if (!winner_only && dormant.skip(snapshot_index)) continue;
@@ -8041,6 +8206,9 @@ void NativeExecutionConsumer::match_path(
             const bool at_destination = target && here == *target;
             ++match_dormant_counts_.scanned;
             const auto& handle = live->handle();
+            // A full scan dropped provisional hits above. On a single-row
+            // refresh only this order's allowance has become known.
+            if (winner_only) erase_provenance_for(handle);
             const bool cohort_close =
                 std::holds_alternative<native_order::CohortClose>(live->authority);
             const native_order::TargetObservation* candidate_target = nullptr;
@@ -8104,7 +8272,7 @@ void NativeExecutionConsumer::match_path(
                     ? requests_.working_is_buy(*live, cohort_side)
                     : request_is_buy(engine, *live);
                 std::optional<native_matching::GeometricHit> reach;
-                Kind reach_kind = Kind::Fill;
+                Kind reach_kind = Kind::FillMarket;
                 if (reach_trigger(*live, floor_buy, include_current, floor_start, reach, reach_kind)
                     == TriggerReach::Absent) {
                     continue;
@@ -8142,6 +8310,14 @@ void NativeExecutionConsumer::match_path(
                 row.book_at = dormant.fast() ? 0 : book_row.spilled_at();
                 row.book_generation = scan_generation;
             }
+            // A point reaches the whole batch before its first turn. Read
+            // the geometry even for an order still awaiting its allowance;
+            // its refresh, binding and journal entries stay in queue order.
+            const bool buy = facts.needs_close_bind
+                ? engine.position_side_ == PositionSide::SHORT : facts.is_buy;
+            std::optional<native_matching::GeometricHit> hit;
+            Kind kind = Kind::FillMarket;
+            const auto reach = reach_trigger(*live, buy, include_current, start, hit, kind);
             if (needs_evaluation(*live, facts)) {
                 erase_provenance_for(handle);
                 // Refresh the binding before taking a ranked turn.
@@ -8149,13 +8325,13 @@ void NativeExecutionConsumer::match_path(
                 row.t = start.t;
                 row.price = start.price;
                 row.kind = Kind::Evaluate;
+                if (hit && hit->t == start.t && joins_batch(kind)) {
+                    candidate_provenance.push_back({handle, P, row.kind,
+                        live->trigger_state.index(), buy, level_for(*live, row.kind, buy),
+                        start.t, start.price, false});
+                }
             } else {
-                const bool buy = cohort_close
-                    ? requests_.working_is_buy(*live, candidate_eval.cohort_side)
-                    : request_is_buy(engine, *live);
-                std::optional<native_matching::GeometricHit> hit;
-                Kind kind = Kind::Fill;
-                switch (reach_trigger(*live, buy, include_current, start, hit, kind)) {
+                switch (reach) {
                 case TriggerReach::Absent:
                     continue;
                 case TriggerReach::Unrepresentable:
@@ -8168,16 +8344,11 @@ void NativeExecutionConsumer::match_path(
                         erase_provenance_for(handle);
                         continue;
                     }
-                    // Driver eligibility already excludes an unpriced
-                    // market on a nonmatching excursion. A matching leg
-                    // begins at its origin unless a destination was named.
-                    hit = start;
-                    kind = Kind::Fill;
                     break;
                 case TriggerReach::Hit:
                     break;
                 }
-                if (kind == Kind::Fill) {
+                if (is_fill(kind)) {
                     if (const auto* units = std::get_if<native_order::AllowanceUnits>(&live->allowance)) {
                         if (units->point_ordinal == P && units->left == 0.0) {
                             erase_provenance_for(handle);
@@ -8199,14 +8370,11 @@ void NativeExecutionConsumer::match_path(
                 erase_provenance_for(handle);
                 continue;
             }
-            if (is_skipped(skip_key(row.priority, row.kind))) {
+            if (row.t == t_cursor && is_skipped(skip_key(row.priority, row.kind))) {
                 erase_provenance_for(handle);
                 continue;
             }
             if (row.kind != Kind::Evaluate) {
-                const bool buy = std::holds_alternative<native_order::CohortClose>(live->authority)
-                    ? requests_.working_is_buy(*live, candidate_eval.cohort_side)
-                    : request_is_buy(engine, *live);
                 if (!row.trigger_level) row.trigger_level = level_for(*live, row.kind, buy);
                 if (row.point_priority != 0) {
                     // The hardest level leads, even when already passed.
@@ -8220,9 +8388,8 @@ void NativeExecutionConsumer::match_path(
                     const double levels[] = {0.0, level, -level, level, -level};
                     static_assert(std::size(levels) == std::variant_size_v<native_order::Trigger>);
                     row.level_priority = levels[trigger.index()];
-                    // A trail that starts at this point is reached from the
-                    // profit side: its turn is among the limits there. One
-                    // without a start price has run since it was placed.
+                    // A trail armed here takes its rank from the arm price
+                    // on the profit side. Its trigger is still a stop.
                     const auto* trail = std::get_if<native_order::Trail>(&trigger);
                     const auto* tracking =
                         std::get_if<native_order::TrailTrack>(&live->trigger_state);
@@ -8236,40 +8403,63 @@ void NativeExecutionConsumer::match_path(
                         row.level_priority = side * *trail->arm_price;
                     }
                 }
-                if (!row.at_level) {
-                    if (const auto* retained = retained_origin(
-                            *live, row.kind, buy, row.trigger_level, row.t)) {
-                        row.at_level = retained->at_level;
-                        row.trigger_level = retained->trigger_level;
-                    }
+                // An allowance refresh or a preceding fill can rescan the
+                // same crossing. Keep one origin per request at this cursor.
+                if (auto* retained = retained_origin(
+                        *live, row.kind, buy, row.trigger_level, row.t)) {
+                    row.at_level = row.at_level || retained->at_level;
+                    retained->at_level = row.at_level;
+                } else {
+                    candidate_provenance.push_back({handle, P, row.kind,
+                        live->trigger_state.index(), buy, row.trigger_level,
+                        row.t, row.price, row.at_level});
                 }
-                CandidateProvenance provenance;
-                provenance.handle = handle;
-                provenance.point_ordinal = P;
-                provenance.kind = row.kind;
-                provenance.trigger_state_index = live->trigger_state.index();
-                provenance.is_buy = buy;
-                provenance.trigger_level = row.trigger_level;
-                provenance.t = row.t;
-                provenance.raw_price = row.price;
-                provenance.at_level = row.at_level;
-                candidate_provenance.push_back(std::move(provenance));
                 if (row.at_level && row.trigger_level) {
                     row.shared_cursor_collision = native_matching::double_bits(row.price)
                         != native_matching::double_bits(*row.trigger_level);
                 }
             }
             row.live_index = winner_only ? winner_index : snapshot_index;
-            if (keep_rows) rows.keep(row);
-            if (!winner || MatchRows::precedes(row, *winner)) {
-                winner = row;
-                if (!winner_only) winner_held = dormant.fast() ? unowned_live(*live) : book_row.hold();
+            const bool limit = row.kind == Kind::FillLimit;
+            if (keep_rows && !limit) rows.keep(row);
+            auto& best = limit ? first_limit : winner;
+            if (!best || MatchRows::precedes(row, *best)) {
+                best = row;
+                if (!winner_only) {
+                    auto& held = limit ? limit_held : winner_held;
+                    held = dormant.fast() ? unowned_live(*live) : book_row.hold();
+                }
             }
         }
         if (winner_only) {
             // Every other request's row is the one the last scan built.
             winner.reset();
             if (const auto* first = rows.first()) winner = *first;
+        }
+        if (first_limit && (!winner || MatchRows::precedes(*first_limit, *winner))) {
+            // An allowance refresh can stand ahead of a market or stop.
+            // Only a hit at this same cursor makes the limit wait.
+            const bool batch_waiting = winner && winner->t == first_limit->t
+                && std::any_of(candidate_provenance.begin(), candidate_provenance.end(),
+                    [&](const CandidateProvenance& row) { return row.due_at(first_limit->t); });
+            if (!batch_waiting) {
+                winner = *first_limit;
+                winner_held = std::move(limit_held);
+            }
+        }
+        limit_held.reset();
+        // Only the next scan knows that this price is spent. An activation
+        // or a refused order at the same cursor is still part of this print.
+        if (!applied_notifications_.empty() && (!winner || winner->t > t_cursor)) {
+            rows.clear();
+            winner_held.reset();
+            rescanned.reset();
+            book_row = live_requests.end();
+            finish_fill_print(engine);
+            if (failed()) return;
+            // The host may have withdrawn the winner or placed a request
+            // on the remaining path. Never advance on a stale selection.
+            continue;
         }
         if (!winner) { dormant.complete(); break; }
         // A row kept from an earlier scan names the spilled-table entry that
@@ -8290,7 +8480,6 @@ void NativeExecutionConsumer::match_path(
             first_ordinal_at_endpoint = next_timeline_ordinal_;
         const bool cursor_unmoved = native_matching::double_bits(winner->t) == native_matching::double_bits(t_cursor);
         if (continuous && winner->t > t_cursor) {
-            apply_excursion(engine, winner->price);
             path_cursor = make_cursor(point, winner->t);
             const uint64_t book_epoch = requests_.epoch_;
             observe_trails(engine, point, path_cursor, continuous, winner->price);
@@ -8307,6 +8496,10 @@ void NativeExecutionConsumer::match_path(
         t_cursor = winner->t;
         cursor_price = winner->price;
         path_cursor = make_cursor(point, t_cursor);
+        if (skip_t != t_cursor) {
+            skipped.clear();
+            skip_t = t_cursor;
+        }
         eval.cursor = path_cursor;
         // The winner's row: the one the walk held; for a row kept from an
         // earlier scan, the request read at the table entry that scan found it
@@ -8427,7 +8620,7 @@ void NativeExecutionConsumer::match_path(
             }
             continue;
         }
-        if (winner->kind != Kind::Fill) {
+        if (!is_fill(winner->kind)) {
             native_order::TriggerTransition transition;
             if (winner->kind == Kind::ActivateStop) {
                 transition = native_order::ActivateStop{path_cursor, winner->price};
@@ -8468,10 +8661,10 @@ void NativeExecutionConsumer::match_path(
                     CandidateProvenance transfer;
                     transfer.handle = winner->handle;
                     transfer.point_ordinal = P;
-                    transfer.kind = Kind::Fill;
+                    transfer.kind = Kind::FillMarket;
                     transfer.trigger_state_index = activated->trigger_state.index();
                     transfer.is_buy = buy;
-                    transfer.trigger_level = level_for(*activated, Kind::Fill, buy);
+                    transfer.trigger_level = level_for(*activated, transfer.kind, buy);
                     transfer.t = winner->t;
                     transfer.raw_price = winner->price;
                     transfer.at_level = winner->at_level;
@@ -8520,6 +8713,17 @@ void NativeExecutionConsumer::match_path(
         } else if (!std::holds_alternative<native_order::MarketReady>(live->trigger_state)) {
             throw std::logic_error("native nonfillable state reached matched coordinator");
         }
+        // Only markets and stops reached here leave the working queue.
+        // Limits and the winner's unspent quantity can still be changed.
+        auto& due = requests_.instance_->due;
+        struct BatchScope {
+            std::vector<native_order::RequestHandle>& handles;
+            ~BatchScope() { handles.clear(); }
+        } batch{due};
+        for (const auto& reached : candidate_provenance) {
+            if (reached.due_at(t_cursor) && reached.handle != winner->handle)
+                due.push_back(reached.handle);
+        }
         const auto anchor = execution_anchor(path_cursor, resolved);
         consuming_request_ = true;
         auto outcome = consume_matched_request(engine, winner->handle, eval, winner->price,
@@ -8529,6 +8733,14 @@ void NativeExecutionConsumer::match_path(
         consuming_request_ = false;
         if (failed()) return;
         if (!outcome) skip(skip_key(winner->priority, winner->kind));
+        // An individual calculation may have taken the look while a
+        // tied order was still due. Its new lot belongs to the same
+        // round, but lots added by that calculation do not.
+        if (!pending_look && outcome) {
+            const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(&*outcome);
+            if (fill && fill->opened_units != 0.0)
+                apply_excursion(engine, to_price, Mark::NewestLook);
+        }
         // A fill never reuses this scan. Release its indices and resident
         // aliases before callbacks may make room by spilling a middle row.
         rows.clear();
@@ -8536,10 +8748,13 @@ void NativeExecutionConsumer::match_path(
         rescanned.reset();
         book_row = live_requests.end();
         live = nullptr;
-        drain_applied_notifications(engine);
+        // Only the destination has a look. Neither a crossing nor the
+        // start of the next leg supplies another one.
+        drain_applied_notifications(engine, !continuous || t_cursor == 1.0 ? &pending_look : nullptr);
     }
-    if (continuous && t_cursor < 1.0 && !failed()) {
-        apply_excursion(engine, to_price);
+    if (failed()) return;
+    if (pending_look) apply_excursion(engine, *pending_look);
+    if (continuous && t_cursor < 1.0) {
         observe_trails(engine, point, make_cursor(point, 1.0), continuous, to_price);
     }
 }
@@ -8723,12 +8938,13 @@ NativeCurrentExecutionPreview NativeExecutionConsumer::inspect_current_execution
     }
     const double raw_price = current_frame_->point.price;
     const double default_resolved = current_price(engine, *live, command.price_rule);
-    auto facts = build_terms_facts(engine, *live, evaluation,
+    ExecutionBooks books;
+    auto facts = build_terms_facts(engine, *live, evaluation, books,
         native_order::NativeCandidatePriceKind::CurrentQuote, command.price_rule,
         raw_price, default_resolved);
     std::optional<double> kernel_units;
     if (unresolved && (native_sized || scope_fraction)) {
-        kernel_units = resolve_sized_units(engine, *live, facts);
+        kernel_units = resolve_sized_units(engine, *live, facts, books.scope);
         if (kernel_units) facts.remaining = native_order::RemainingUnits{*kernel_units};
     }
     native_order::ExecutionTerms terms;
@@ -8781,7 +8997,7 @@ NativeCurrentExecutionPreview NativeExecutionConsumer::inspect_current_execution
         && *terms.units == facts.scope_exposure_units;
     if (!execution_terms_grid_representable(
             terms, host_sized, unresolved, facts.scope_exposure_units, spec_ptr(),
-            own_quantity)) {
+            own_quantity, books.scope)) {
         out.terms_rejection = native_order::MatchRejectReason::InvalidTerms;
         return out;
     }
@@ -9233,6 +9449,7 @@ void NativeExecutionConsumer::recalculate_at_modeled_point(
     if (in_callback_ || consuming_request_ || draining_notifications_) return;
     enter_point_frame(engine, point_frame_view(point), CallbackPhase::Tick);
     invoke_recalculation(engine, bar, NativeCalculationReason::Tick, nullptr);
+    if (!applied_notifications_.empty()) finish_fill_print(engine);
 }
 
 void NativeExecutionConsumer::invoke_sub_bar_callback(
@@ -9275,6 +9492,7 @@ void NativeExecutionConsumer::invoke_sub_bar_callback(
         return;
     }
     finish_callback(engine, ordinal);
+    if (!applied_notifications_.empty()) finish_fill_print(engine);
 }
 
 void NativeExecutionConsumer::enqueue_applied_notification(AppliedNotification notification) {
@@ -9375,9 +9593,11 @@ void NativeExecutionConsumer::invoke_applied_callback(
     }
 }
 
-void NativeExecutionConsumer::drain_queued_notifications(BacktestEngine& engine) {
+void NativeExecutionConsumer::drain_queued_notifications(
+        BacktestEngine& engine, std::optional<double>* pending_look) {
     if (in_callback_ || consuming_request_ || draining_notifications_ || failed()) return;
     MatchBookSpillScope candidate_free(*this, true);
+    const bool drained = notification_head_ < applied_notifications_.size();
     draining_notifications_ = true;
     while (notification_head_ < applied_notifications_.size() && !failed()) {
         const auto notification = applied_notifications_[notification_head_++];
@@ -9391,6 +9611,12 @@ void NativeExecutionConsumer::drain_queued_notifications(BacktestEngine& engine)
         // through execute_current land at the same cursor, so they spend the
         // same point's budget and the cascade is bounded.
         if (!claim_recalculation()) continue;
+        // A host that calculates on individual fills can trade again
+        // inside the calculation. Take the look before those fills.
+        if (pending_look && *pending_look) {
+            apply_excursion(engine, **pending_look);
+            pending_look->reset();
+        }
         const auto applied = std::get<native_order::ExecutionAppliedEvent>(
             requests_.history_at(notification.history_index));
         enter_point_frame(engine, notification.point, CallbackPhase::Applied);
@@ -9398,33 +9624,73 @@ void NativeExecutionConsumer::drain_queued_notifications(BacktestEngine& engine)
                              NativeCalculationReason::OrderFill, &applied);
     }
     draining_notifications_ = false;
-    if (!failed()) {
-        const bool drained = !applied_notifications_.empty();
-        const auto last = drained ? applied_notifications_.back() : AppliedNotification{};
-        applied_notifications_.clear();
-        notification_head_ = 0;
-        // L4: every applied fill re-arms the margin model against the book it
-        // left behind. Inert for a run that declares no margin model. The
-        // fill was reached on the segment into its driver point, so the path
-        // still ahead of it starts at that point's waypoint: a limit filled on
-        // the way down to the bar's low still faces the low (the
-        // intrabar margin correction). Measured from the segment's origin, with the fill
-        // price as the point's own mark.
-        if (drained && margin_model() != nullptr) {
-            native_order::MatchCursor cursor;
-            cursor.point = last.point.decision.coordinate;
-            maintain_margin_liquidation(
-                engine, cursor,
-                margin_segment_origin(last.point.decision.coordinate.path_phase),
-                last.point.price, NativeMarginCheckKind::AfterApplied);
-        }
-        // L9: the second evaluation point. Every fill of this drain has
-        // already been counted; the account facts are measured once, at the
-        // cursor the drain ended on.
-        if (drained && risk_limits() != nullptr && !failed()) {
-            risk_evaluate(engine, last.point, CallbackPhase::Applied);
-        }
+    if (failed() || !drained) return;
+    // Keep only the last delivered frame, behind the queue head. It
+    // cannot be delivered again and pins its receipt until the print ends.
+    if (notification_head_ > 1) {
+        applied_notifications_.front() = std::move(applied_notifications_.back());
+        applied_notifications_.resize(1);
+        notification_head_ = 1;
     }
+    const auto last = applied_notifications_.front().point;
+    // L4: every applied fill re-arms the margin model against the book it
+    // left behind. Inert for a run that declares no margin model. The
+    // fill was reached on the segment into its driver point, so the path
+    // still ahead of it starts at that point's waypoint: a limit filled on
+    // the way down to the bar's low still faces the low (the
+    // intrabar margin correction). Measured from the segment's origin, with the fill
+    // price as the point's own mark.
+    if (margin_model() != nullptr) {
+        native_order::MatchCursor cursor;
+        cursor.point = last.decision.coordinate;
+        maintain_margin_liquidation(
+            engine, cursor, margin_segment_origin(last.decision.coordinate.path_phase),
+            last.price, NativeMarginCheckKind::AfterApplied);
+    }
+    // L9: the second evaluation point. Every fill of this drain has
+    // already been counted; the account facts are measured once, at the
+    // cursor the drain ended on.
+    if (risk_limits() != nullptr && !failed())
+        risk_evaluate(engine, last, CallbackPhase::Applied);
+}
+
+void NativeExecutionConsumer::finish_fill_print(BacktestEngine& engine) {
+    if (failed() || applied_notifications_.empty()) return;
+    MatchBookSpillScope candidate_free(*this, true);
+    // Deliver once, outside the per-fill loop. A current execution here
+    // drains its own fills and recalculations into this same print.
+    const auto point = applied_notifications_.back().point;
+    invoke_print_end(engine, point);
+    if (failed()) return;
+    applied_notifications_.clear();
+    notification_head_ = 0;
+}
+
+void NativeExecutionConsumer::invoke_print_end(
+        BacktestEngine& engine, const NativeCurrentPointView& point) {
+    auto* host = native_host(engine);
+    if (!host) return;
+    const auto ordinal = point.decision.coordinate.ordinal;
+    enter_point_frame(engine, point, CallbackPhase::Applied);
+    try {
+        const auto presented = callback_context_;
+        detail::MapPairLimitScope map_policy(map_pair_limit_);
+        detail::MapBarContextScope map_bar(&engine.bar_index_);
+        host->on_native_print_end(presented);
+    } catch (const std::bad_alloc& e) {
+        fail(engine, NativeFailure{NativeFailureCode::Allocation, NativeFailureOperation::Callback, ordinal});
+        render_exception(engine, e);
+    } catch (const std::exception& e) {
+        if (!failed()) fail(engine, NativeFailure{NativeFailureCode::CallbackException,
+                                                 NativeFailureOperation::Callback, ordinal});
+        render_exception(engine, e);
+    } catch (...) {
+        if (!failed()) fail(engine, NativeFailure{NativeFailureCode::CallbackException,
+                                                 NativeFailureOperation::Callback, ordinal});
+        if (!recoverable_abort() && failure_value_of(engine).code == RunFailureCode::none)
+            render_unclassified(engine, "native print end callback exception");
+    }
+    finish_callback(engine, ordinal);
 }
 
 void NativeExecutionConsumer::invoke_bar_open_callback(
@@ -9685,6 +9951,10 @@ void NativeExecutionConsumer::invoke_callback(BacktestEngine& engine, const Bar&
         risk_evaluate(engine, close_point, CallbackPhase::Bar, /*owns_frame=*/false);
     }
     finish_callback(engine, coordinate.ordinal);
+    // The closing pass shares the calculation's print. Without a pass
+    // there is no matcher to finish any synchronous fills.
+    if (spec_ptr()->close_execution != NativeCloseExecution::AfterCalculation)
+        finish_fill_print(engine);
     settle_point_margin(engine, margin_close(coordinate, bar.close));
 }
 
@@ -10387,7 +10657,6 @@ void NativeExecutionConsumer::deliver_intrabar_script(
             bool margin_checked = true;
             if (distribution_samples || sample_index == 0) {
                 margin_checked = match_discrete(engine, point, print_margin_check(at_open));
-                if (!failed()) apply_excursion(engine, price);
             } else {
                 match_segment(engine, point, previous);
                 if (!failed()) note_partial_point(base.open_ms, price, 0.0);
@@ -10639,8 +10908,9 @@ void NativeExecutionConsumer::deliver_aggregate_calculation(
         NativeDriverPoint point;
         point.coordinate = calc;
         point.coordinate.ordinal = take_ordinal(engine);
-        point.coordinate.effective_time_ms = close_time;
-        point.coordinate.source_price_time_ms = script_.latest_close_ms;
+        // The last print supplies the price, but the slot may have closed
+        // later. Match no earlier than the orders born in the calculation.
+        point.coordinate.effective_time_ms = std::max(close_time, decision_floor());
         point.coordinate.provenance = NativePriceProvenance::AfterCalculationClose;
         point.coordinate.path_phase = NativePathPhase::Close;
         point.raw_price = bar.close;
@@ -13081,7 +13351,6 @@ bool NativeExecutionConsumer::deliver_tick(BacktestEngine& engine, const TradeTi
         return false;
     }
     const bool margin_checked = match_discrete(engine, point, print_margin_check(opens_script_bar));
-    apply_excursion(engine, tick.price);
     raise_floor(tick.timestamp);
     recalculate_at_point(engine, tick_bar, point);
     if (margin_checked) trade_waiting_margin(engine, point);
@@ -13575,7 +13844,9 @@ std::size_t NativeExecutionConsumer::cancel_all(BacktestEngine& engine) {
     if (before == 0) return 0;
     std::vector<native_order::RequestHandle> handles;
     handles.reserve(before);
-    for (const auto& live : requests_.live()) handles.push_back(live.handle());
+    for (const auto& live : requests_.live()) {
+        if (!requests_.due(live.handle())) handles.push_back(live.handle());
+    }
     for (const auto& handle : handles) {
         if (!requests_.find_live(handle)) continue;
         cancel(engine, handle);
@@ -13598,7 +13869,8 @@ std::size_t NativeExecutionConsumer::cancel_where(BacktestEngine& engine,
         const auto& request = live.request();
         const std::string& value =
             field == NativeRequestField::Label ? request.label : request.comment;
-        if (std::string_view(value) == text) handles.push_back(live.handle());
+        if (std::string_view(value) == text && !requests_.due(live.handle()))
+            handles.push_back(live.handle());
     }
     std::size_t cancelled = 0;
     for (const auto& handle : handles) {

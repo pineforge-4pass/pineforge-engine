@@ -772,10 +772,9 @@ void configuration_is_validated() {
 //         mday*100+month of the chart timezone (pine_adapter.cpp:11461-11485).
 //         The kernel keys on the calendar day ordinal of the spec timezone.
 //         Same boundary here, different key.
-//       * MG12 (cancel-pending): TV's forced close also latches
-//         intraday_cancel_pending and withdraws the working orders
-//         (pine_adapter.cpp:12556-12565). The kernel blocks openings and
-//         leaves every working order where it is.
+//       * MG12 (cancel-pending): TV's forced close also withdraws the working
+//         orders. The kernel blocks openings and leaves every working order
+//         where it is.
 //       * MG12 (fill pricing and comment): TV submits its Flatten with
 //         NearestTick pricing and the legacy comment "Close Position (Max
 //         intraday Loss)"; the kernel books AsPresented at the evaluation

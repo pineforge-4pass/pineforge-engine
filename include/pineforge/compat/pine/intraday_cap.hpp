@@ -14,18 +14,14 @@
 #include <string>
 #include <string_view>
 #include <variant>
-#include <vector>
 
 namespace pineforge::compat::pine {
 
 enum class CapAttachment { LegacySource, None };
 enum class Placement { Allow, Deny };
 enum class Dispatch { Allow, Decline };
-enum class FillOutcome { NoEffect, Committed };
-enum class AttemptOrigin { Independent, CloseQuotaBeneficiary };
 enum class OrderKind { Market, Entry, Other };
 enum class Side { Flat, Long, Short };
-enum class DirectCloseRouting { Ignore, Observe };
 
 struct CapConfiguration {
     int limit = 0;
@@ -67,13 +63,6 @@ struct Admission {
     Dispatch dispatch = Dispatch::Allow;
     std::optional<QuotaTrigger> trigger;
 };
-struct ContinuationCandidate {
-    OrderKind kind;
-    int created_bar;
-    bool is_long;
-    int64_t created_seq;
-    uint64_t incarnation;
-};
 struct CloseCause {
     uint64_t action_id;
     OrderRiskDay charged_day;
@@ -110,9 +99,7 @@ public:
     bool active() const {
         return attachment_ != CapAttachment::None && configuration_.limit > 0;
     }
-    bool needs_clock() const {
-        return active() || (configuration_.count_pooc_full_close && budget_.transfer());
-    }
+    bool needs_clock() const { return active(); }
     // Existing shortcut guards distinguish negative from exactly zero. This
     // is a Pine facade predicate, not a generic "any risk policy" switch.
     bool legacy_limit_is_zero() const {
@@ -135,12 +122,8 @@ public:
             declared_ |= kDeclaredCountPoocFullClose;
         }
     }
-    // A Pine script's own intraday filled-order cap statement (reaching here
-    // through PineStrategyHost::set_pine_risk_max_intraday_filled_orders)
-    // counts as TradingView does: every candidate switch its host did not
-    // declare is on (lane W10-DIAG-UNKNOWN rule CAP-ON,
-    // tests/fixtures/intraday_cap_tv). A declared switch keeps its value, and
-    // a component selected any other way keeps the defaults above.
+    // Preserve the host's declarations for replay and the state hash.
+    // The live count comes from fills, regardless of these old switches.
     void adopt_script_count() {
         if (!(declared_ & kDeclaredSkipNoopMarket)) configuration_.skip_noop_market = true;
         if (!(declared_ & kDeclaredDeferPoocClose)) configuration_.defer_pooc_close = true;
@@ -194,87 +177,52 @@ public:
         budget_.enter_day(risk_day(clock));
         return budget_.latched() ? Placement::Deny : Placement::Allow;
     }
-    void decline(uint64_t incarnation) { budget_.decline(incarnation); }
-    AttemptOrigin origin(const CapClock& clock, const Calculation& c,
-                         uint64_t incarnation, uint64_t latest_fill) const {
-        return configuration_.count_pooc_full_close
-            && budget_.can_inherit(risk_day(clock), c.bar, incarnation, latest_fill)
-            ? AttemptOrigin::CloseQuotaBeneficiary : AttemptOrigin::Independent;
+    void count_fill(const CapClock& clock) {
+        if (active()) budget_.count_fill(risk_day(clock));
     }
-    Admission pre_dispatch(const CapClock& clock, const Calculation& context,
-                           const MatchedAttempt& attempt, uint64_t latest_fill) {
-        if (!active()) return {};
-        if (configuration_.skip_noop_market && attempt.kind == OrderKind::Market
-            && attempt.live_side != Side::Flat
-            && (attempt.live_side == Side::Long) == attempt.is_long
-            && attempt.live_entries >= attempt.pyramiding) {
-            decline(attempt.incarnation);
-            return {Dispatch::Decline, std::nullopt};
+    bool reached() const {
+        return active() && !budget_.latched() && budget_.charged_slots() >= configuration_.limit;
+    }
+    // The last fill can leave the book flat, turn it or add to it. Only
+    // the book at the end of the print determines what needs closing.
+    CloseDecision finish_print(int bar, bool next_open, uint64_t order, Side side,
+                               int64_t cycle, Prices prices) {
+        if (!reached()) return {};
+        budget_.latch();
+        if (side == Side::Flat) return {};
+        const uint64_t action = next_action_++;
+        broker::PositionCloseRequest request{action, cycle, bar,
+            "Close Position (Max number of filled orders in one day)"};
+        if (next_open) {
+            due_cause_ = CloseCause{action, *budget_.day(), budget_.charged_slots(), bar, order};
+            return CloseNextOpen{std::move(request)};
         }
-        const auto day = risk_day(clock);
-        const auto result = budget_.admit_matched_attempt(
-            day, configuration_.limit, context.bar,
-            configuration_.count_pooc_full_close ? attempt.incarnation : 0,
-            latest_fill);
-        if (result == QuotaAdmission::Blocked)
-            return {Dispatch::Decline, std::nullopt};
-        if (result == QuotaAdmission::ReachedLimit)
-            return {Dispatch::Allow, QuotaTrigger{day, budget_.charged_slots()}};
+        double price = prices.fill;
+        if (side == Side::Long && prices.fill > prices.open) price = prices.high;
+        else if (side == Side::Short && prices.fill < prices.open) price = prices.low;
+        return CloseNow{std::move(request), price};
+    }
+
+    // Older hosts dispatch a single fill at a time.
+    Admission pre_dispatch(const CapClock& clock, const Calculation&,
+                           const MatchedAttempt&, uint64_t) {
+        count_fill(clock);
+        if (reached())
+            return {Dispatch::Allow, QuotaTrigger{*budget_.day(), budget_.charged_slots()}};
         return {};
-    }
-    void outcome(FillOutcome outcome, AttemptOrigin origin) {
-        if (outcome == FillOutcome::Committed && origin == AttemptOrigin::Independent)
-            budget_.expire_transfer();
-    }
-    DirectCloseRouting direct_close_routing(const Calculation& c, bool full) const {
-        return active() && configuration_.count_pooc_full_close && full
-            && !c.calc_on_fills && !c.magnifier && !c.stream_warmup
-            && c.stream_idle && !c.coof_scheduler && c.fifo
-            ? DirectCloseRouting::Observe : DirectCloseRouting::Ignore;
-    }
-    void committed_close(const CapClock& clock, const Calculation& c, Side before,
-                         uint64_t fill, const std::vector<ContinuationCandidate>& candidates) {
-        const ContinuationCandidate* selected = nullptr;
-        for (const auto& candidate : candidates) {
-            if (candidate.kind != OrderKind::Market || candidate.created_bar != c.bar
-                || candidate.is_long == (before == Side::Long)) continue;
-            if (!selected || candidate.created_seq < selected->created_seq)
-                selected = &candidate;
-        }
-        budget_.count_committed_close(risk_day(clock), configuration_.limit,
-            fill, c.bar, selected ? selected->incarnation : 0);
     }
     CloseDecision post_dispatch(const Admission& admission, const Calculation& c,
                                 const MatchedAttempt& attempt, Side side,
                                 int64_t cycle, Prices prices) {
         if (!admission.trigger) return {};
-        if (side == Side::Flat) { budget_.latch(); return {}; }
-        const uint64_t action = next_action_++;
-        broker::PositionCloseRequest request{action, cycle, c.bar,
-            "Close Position (Max number of filled orders in one day)"};
-        if (configuration_.defer_pooc_close && ordinary(c)
-            && attempt.kind == OrderKind::Market && attempt.created_bar == c.bar) {
-            budget_.latch();
-            due_cause_ = CloseCause{action, admission.trigger->day,
-                admission.trigger->charged_slots, c.bar, attempt.incarnation};
-            return CloseNextOpen{std::move(request)};
-        }
-        double price = prices.fill;
-        if (attempt.kind == OrderKind::Market || attempt.kind == OrderKind::Entry) {
-            if (side == Side::Long && prices.fill > prices.open) price = prices.high;
-            else if (side == Side::Short && prices.fill < prices.open) price = prices.low;
-        }
-        return CloseNow{std::move(request), price};
+        return finish_print(c.bar, configuration_.defer_pooc_close && c.process_on_close,
+                            attempt.incarnation, side, cycle, prices);
     }
-    // The synchronous simulator attempted the requested close. The existing
-    // cap latches even if no economic effect occurred; flatness is read from
-    // actual position state, never inferred from this notification.
     void after_immediate_close_attempt() { budget_.latch(); }
     void ordinary_open(int bar) {
         budget_.expire_transfer();
         if (due_cause_ && bar > due_cause_->trigger_bar) due_cause_.reset();
     }
-    void source_batch_end() { budget_.expire_transfer(); }
     void reset_run() {
         budget_ = {};
         due_cause_.reset();
@@ -291,10 +239,6 @@ private:
             digits = digits * 10 + (text[i] - '0');
         }
         return digits / 100 < 24 && digits % 100 < 60 ? digits / 100 * 60 + digits % 100 : -1;
-    }
-    static bool ordinary(const Calculation& c) {
-        return c.process_on_close && !c.calc_on_fills && !c.magnifier
-            && !c.stream_warmup && c.stream_idle;
     }
     static constexpr std::uint8_t kDeclaredSkipNoopMarket = 1;
     static constexpr std::uint8_t kDeclaredDeferPoocClose = 2;

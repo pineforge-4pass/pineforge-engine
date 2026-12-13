@@ -281,9 +281,11 @@ int main() try {
                     check("per-leg", leg, "", "TP", "SL", std::nullopt, text);
                     // The filled leg's comment takes precedence over the common one; measured on TradingView with owned scripts (2026-12-04).
                     check("precedence", leg, "X", "TP", "SL", std::nullopt, text);
-                    // The same precedence with a supplied empty operand: it is still given.
+                    // recorded (readoff-ilp5b-1213.md): empty specifics fall through.
+                    // expectation corrected: "" -> "X", because the general comment wins.
                     check("precedence-empty", leg, "X", leg == Leg::Limit ? "" : "TP",
-                          leg == Leg::Stop ? "" : "SL", std::nullopt, "");
+                          leg == Leg::Stop ? "" : "SL", std::nullopt, "X");
+                    check("empty-to-id", leg, "", "", "", std::nullopt, exit_id);
                     // With only a common comment, either leg prints it; measured on TradingView with owned scripts (2026-12-04).
                     check("common", leg, "X", std::nullopt, std::nullopt, std::nullopt, "X");
                 }

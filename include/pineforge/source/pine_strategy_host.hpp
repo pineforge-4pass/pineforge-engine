@@ -456,6 +456,7 @@ public:
                                const native_order::ExecutionAppliedEvent*) final;
     void on_native_applied(const native_order::ExecutionAppliedEvent&,
                            const NativeDecisionContext&) final;
+    void on_native_print_end(const NativeDecisionContext&) final;
     // Lane XSYM-D: a bar of another symbol's feed, handed to a foreign site's
     // series; the site's payload runs on it in the requested context. A
     // same-symbol series the kernel steps needs nothing here.

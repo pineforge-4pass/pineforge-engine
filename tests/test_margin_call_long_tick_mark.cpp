@@ -147,13 +147,20 @@ void owed_sale(bool next_point_calls) {
     // T=99999.000048, F=.1, E=9999.9000055. The fill is covered:
     // r10(T F)=9999.900005 < E. At P=2, required=199998.0001,
     // equity=199998.0000967, deficit=.0000033, cover=1 lot, sale=4 lots.
-    // Re-check R=99999.000044 at that SAME P: exact=199998.000088,
-    // required is still 199998.0001 and equity is unchanged. Owe 4 lots.
-    // MADE: next P=3 has required=299997.0001 < equity=299997.0001407;
-    // sell the owed 4 lots at 3. The remaining low and close are covered.
+    // The look right after that sale leaves out the gain its lot has booked:
+    // R=99999.000044, required=199998.0001, equity=199998.0000891,
+    // deficit=.0000109, cover=5 lots, so 20 lots wait for the next point.
+    // MADE: P=3 is covered (required=299997.0001 < equity=299997.0001407),
+    // so the waiting 20 lots are sold at 3. The look right after that sale
+    // again leaves out its own gain, 20 lots wait again, and the low's mark
+    // .9, covered, sells them. The close is covered.
     // DROPPED: next P=4 has required=399996.0002, equity=399996.0001847,
-    // deficit=.0000153, cover=3 lots: sell 12 lots, discard the owed 4.
+    // deficit=.0000153, cover=3 lots: sell 12 lots in place of the 20.
     // R=99999.000032 then requires 399996.0001: no further debt.
+    // MADE is derived from a recorded rule (TradingView, recorded
+    // 2026-12-13): the look right after a call leaves out what its last lot
+    // booked, and the look at the next point counts it. Its old values, 4
+    // lots at 3 and nothing at the low, had no TradingView reading.
     LongBook book(9999.9000055, 0.1, 99999.000048);
     const Bar check = next_point_calls
         ? bar(2, 3.01, 4.02, 2.01, 3.01)   // low first, then high
@@ -163,9 +170,10 @@ void owed_sale(bool next_point_calls) {
         bar(1, 0.11, 0.11, 0.11, 0.11), check,
         bar(3, check.close, check.close, check.close, check.close)};
     book.run(bars.data(), static_cast<int>(bars.size()));
-    expect_calls(book, {{2, 2.0, 0.000004},
-                       {2, next_point_calls ? 4.0 : 3.0,
-                           next_point_calls ? 0.000012 : 0.000004}});
+    if (next_point_calls)
+        expect_calls(book, {{2, 2.0, 0.000004}, {2, 4.0, 0.000012}});
+    else
+        expect_calls(book, {{2, 2.0, 0.000004}, {2, 3.0, 0.000020}, {2, 0.9, 0.000020}});
 }
 
 void owed_sale_sized_at_close() {
@@ -222,20 +230,18 @@ void owed_sale_sized_at_close() {
     // floor=1 lot and the first sale is 4 lots = .000004 at 2. Its cash is
     // .000004*2=.000008, leaving C1=.0000087 and R1=T-.000004
     // =99999.000044.
-    // The one re-check at the same P=2 has R1*2=199998.000088,
-    // required=r10(R1*2)=199998.0001 and equity=C1+R1*2=199998.0000967, so
-    // the same .0000033 is owed. It is divided by the bar close's tick,
-    // round_tick(.21)=.2 (pine_adapter.cpp:19705-19708): .0000033 / .2 / lot
-    // = 16.5 lots (.5 from an integer), floor=16 lots, so 64 lots = .000064
-    // are owed, not the 4 lots the check's price gives.
-    // Close P=.2, after the script, on R1: R1*.2=19999.8000088,
-    // required=r10(R1*.2)=19999.80001 (.80000|88 rounds up), equity=C1+R1*.2
-    // =.0000087+19999.8000088=19999.8000175: covered by .0000075, so the
-    // close has no call of its own and the owed 64 lots are sold at .2
-    // (19410-19414). Cash becomes C2=C1+.000064*.2=.0000087+.0000128
-    // =.0000215 and R2=R1-.000064=99998.99998. The re-check at .2:
-    // R2*.2=19999.799996, required=r10(R2*.2)=19999.8 (.79999|6 rounds up),
-    // equity=C2+R2*.2=19999.8000175: covered, nothing is owed.
+    // The look right after that sale leaves out the gain its lot has
+    // booked: required=r10(R1*2)=199998.0001, equity=199998.0000891,
+    // deficit=.0000109, cover=5 lots at the check's price 2, so 20 lots
+    // = .000020 wait for the next point.
+    // Close P=.2, after the script, on R1: required=r10(R1*.2)=19999.80001,
+    // equity=19999.8000175 with the sale's gain counted: covered, so the
+    // close has no call of its own and the waiting 20 lots are sold at .2.
+    // The look after that sale is covered as well: nothing more is owed.
+    // Derived from a recorded rule (TradingView, recorded 2026-12-13): the
+    // look right after a call leaves out what its last lot booked, and the
+    // look at the next point counts it. The old value, 64 lots sized at the
+    // close's tick, had no TradingView reading.
     // The whole close is placed on bar 3, after that sale: placed on bar 2
     // it would be resized to the book before a call at the close
     // (pine_adapter.cpp:25437-25439). Bars 3 and 4 are flat, all four points
@@ -261,7 +267,7 @@ void owed_sale_sized_at_close() {
     // position_at_bar_3 NaN).
     assert(book.last_error().empty());
     assert(!std::isnan(book.position_at_bar_3));
-    expect_calls(book, {{2, 2.0, 0.000004}, {2, 0.2, 0.000064}});
+    expect_calls(book, {{2, 2.0, 0.000004}, {2, 0.2, 0.000020}});
 }
 
 void one_unit() {
@@ -280,10 +286,13 @@ void one_unit() {
 
 void owed_sale_across_close() {
     // The same T, F and E as owed_sale. The first three marks 3, 3, .1
-    // are covered; the close at 2 calls 4 lots and owes 4 more on its
-    // unchanged 199998.0001 requirement. The next open's 3 is covered
-    // (required=299997.0001, equity=299997.0001407), so it sells those
-    // 4 lots at 3. Debt must survive the script and the bar boundary.
+    // are covered; the close at 2 calls 4 lots, and the look right after
+    // that sale, which leaves out its lot's gain, leaves 20 lots waiting.
+    // At the next open the waiting call is tried first, against the equity
+    // of that last look: what it leaves does not fit at 3, so nothing
+    // trades, and the open's own look at 3 is covered. One call in all.
+    // Derived from the rule; the old value, a second call of 4 lots at 3,
+    // had no TradingView reading.
     LongBook book(9999.9000055, 0.1, 99999.000048);
     book.close_bar = 3;
     const std::vector<Bar> bars = {
@@ -293,7 +302,7 @@ void owed_sale_across_close() {
         bar(3, 3.01, 3.01, 0.91, 1.01),
         bar(4, 1.01, 1.01, 1.01, 1.01)};
     book.run(bars.data(), static_cast<int>(bars.size()));
-    expect_calls(book, {{2, 2.0, 0.000004}, {3, 3.0, 0.000004}});
+    expect_calls(book, {{2, 2.0, 0.000004}});
 }
 
 void commissioned_open(bool on_tick) {
@@ -335,8 +344,11 @@ void commissioned_later_bar() {
 void plain_shortfall_floor() {
     // T=99.95, F=100, E=10000.0000000001, fee=.001.
     // required=9995, equity=9990.0050000001, deficit=4.9949999999.
-    // floor(deficit/100/lot)=49949, sale=.199796; putting the deficit
-    // on the ten-digit ladder first gives 4.995 and can add a cover lot.
+    // The deficit is rounded to ten significant digits first: 4.995, so
+    // floor(4.995/100/lot)=49950 and the sale is .1998, not the .199796
+    // of the unrounded deficit. Derived from a recorded rule (TradingView's
+    // margin calls on exact money ties, recorded 2026-12-12: the shortage is
+    // rounded twice); the old value had no TradingView reading.
     LongBook book(10000.0000000001, 1.0, 99.95, 0.1);
     const std::vector<Bar> bars = {
         bar(0, 100.01, 100.01, 100.01, 100.01),
@@ -344,7 +356,7 @@ void plain_shortfall_floor() {
         bar(2, 100.01, 100.01, 100.01, 100.01),
         bar(3, 100.01, 100.01, 100.01, 100.01)};
     book.run(bars.data(), static_cast<int>(bars.size()));
-    expect_calls(book, {{1, 100.0, 0.199796}});
+    expect_calls(book, {{1, 100.0, 0.1998}});
 }
 
 void covered(bool default_quantity) {

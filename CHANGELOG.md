@@ -9,6 +9,10 @@ version number follows semantic versioning over the surfaces the
 
 - Withdrawing a resting entry or order with `strategy.cancel` withdraws its whole cancel group, even on a later bar. In a reduce group, a fill lowers orders on its side by the filled units and cancels orders on the other side.
 - A second `strategy.cancel` of an entry that the same calculation already cancelled no longer changes how a later entry of that name and its waiting exit fill.
+- `strategy.risk.max_intraday_filled_orders` counts the orders that fill. An entry that `pyramiding` refuses doesn't count, and a close that fills counts once. Every order reached at the same price still fills; then the waiting orders are cancelled and the position is closed, after a closing price at the next open, as on TradingView.
+- When a bar's closing price breaks `strategy.risk.max_intraday_loss`, the position is closed at the next open, as on TradingView.
+- With `process_orders_on_close`, a live bar built from single trades fills its closing orders at the bar's close, like a bar delivered whole. Before, orders could wait for the next bar's first trade.
+- A trade's run-up and drawdown take in every price printed while it was open, the bar's open included, and every fill it stayed open through, as on TradingView. A Pine run counts prints on the nearest whole tick and fills with their slippage.
 - A `strategy.exit` with an `oca_name` still works after an entry of a cancel group of the same name fills, also when the exit was waiting for its entry.
 - On an intraday chart that starts at the daily open, the route for a daily `request.security` site no longer depends on the symbol type.
 - API removal: `BacktestEngine::session_template_knows_early_close()` is removed. No engine code calls it; the early-close rule that used it no longer keys on the instrument class.

@@ -283,8 +283,7 @@ bool first_call(bool cancel, bool fits) {
     return ok;
 }
 
-// Measured on TradingView (2026-12-12), our own script: first call, cancel and opposite entry in one calculation.
-// Observe the second close's claim before the first one settles.
+// Recorded on TradingView (2026-12-13), FIFO closes: after a cancel both closes fill and the second opens the other side.
 bool second_close(bool cancel) {
     int claims = 0;
     double units = 0;
@@ -295,7 +294,10 @@ bool second_close(bool cancel) {
         b.close_claims(claims, units);
     });
     const char* name = cancel ? "D close cancel close" : "D close close";
-    if (!check(name, book, 100, 0, {{close_id, 3, 0}}, 0)) return false;
+    const bool fills_match = cancel
+        ? check(name, book, 100, 0, {{close_id, 3, 0}, {close_id, 0, -3}}, -3)
+        : check(name, book, 100, 0, {{close_id, 3, 0}}, 0);
+    if (!fills_match) return false;
     const int expected = cancel ? 2 : 1;
     if (claims == expected && units == 3 * expected) return true;
     std::fprintf(stderr, "%s FAIL: claims %d/%d units %g/%d\n",

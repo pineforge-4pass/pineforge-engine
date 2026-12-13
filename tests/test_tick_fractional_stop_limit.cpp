@@ -192,11 +192,10 @@ bool check(const Case& row, Input input) {
     // buy stop > limit, sell stop < limit. The first later eligible print
     // reaches the limit, so one unit enters at that print on bar 2.
     // Delaying the return until bar 3 changes only the expected entry bar.
-    // A close submitted on bar 4 sees its first eligible print at open 5;
-    // five streamed bars therefore produce exactly one CLOSED trade.
+    // A close submitted on bar 4 fills at that bar's close.
     // Removing either activation or every limit touch instead gives zero.
     // Two further input mutants double the requested unit or move the close
-    // from 4 to 3: quantity becomes 2*1, or exit becomes 3+1 instead of 4+1.
+    // from 4 to 3: quantity becomes 2*1, or exit becomes 3 instead of 4.
     // BetterPrint books 1 * RN(0.01) = 0.01 for a buy and 200 for a sell
     // (n = 20000 above), each admitted by every limit here.
     const bool fills = input != Input::UnreachedStop && input != Input::UntouchedLimit;
@@ -205,7 +204,8 @@ bool check(const Case& row, Input input) {
     const double expected_price = fills
         ? (input == Input::BetterPrint ? (row.is_long ? 0.01 : 200.0) : row.expected) : kNa;
     const double expected_qty = input == Input::DoubleQuantity ? 2 * 1.0 : 1.0;
-    const int expected_exit = input == Input::EarlierClose ? 3 + 1 : 4 + 1;
+    // expectation corrected: 4/5 -> 3/4, because the closing print can fill the order.
+    const int expected_exit = input == Input::EarlierClose ? 3 : 4;
     Probe probe(row, input);
     std::string error;
     try {

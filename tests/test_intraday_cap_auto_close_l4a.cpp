@@ -333,24 +333,16 @@ void test_noop_market_attempt_does_not_consume_cap(bool is_long) {
     CHECK(strat.broker_fills() == 1);
     CHECK(!strat.cap_hit());
 
-    // Preserve the actual default policy: it charges the matched no-op and
-    // reaches cap=2. Only the real entry and resulting forced close are broker
-    // events; the charged attempt itself must not fabricate a third event.
+    // Recorded on TradingView (2026-09-29): an entry that the cap on entries
+    // refuses is not a fill. Without the old switch the count is the same.
     Strat legacy(is_long, false);
     legacy.run(bars, 2);
-    CHECK(legacy.trade_count() == 1);
-    CHECK(std::fabs(legacy.get_signed_position_size()) < 1e-9);
-    CHECK(legacy.charged_slots() == 2);
-    CHECK(legacy.broker_fills() == 2);
-    CHECK(legacy.cap_hit());
-    if (legacy.trade_count() == 1) {
-        CHECK(legacy.get_trade(0).entry_id == "E");
-        CHECK(legacy.get_trade(0).entry_price == 101.0);
-        CHECK(legacy.get_trade(0).exit_price == (is_long ? 103.0 : 102.0));
-        CHECK(legacy.get_trade(0).exit_time == bars[1].timestamp);
-        CHECK(legacy.get_trade(0).exit_comment ==
-              "Close Position (Max number of filled orders in one day)");
-    }
+    CHECK(legacy.trade_count() == 0);
+    CHECK(std::fabs(legacy.get_signed_position_size()
+                    - (is_long ? 1.0 : -1.0)) < 1e-9);
+    CHECK(legacy.charged_slots() == 1);
+    CHECK(legacy.broker_fills() == 1);
+    CHECK(!legacy.cap_hit());
 }
 
 // A POOC MARKET entry that reaches the intraday cap is accepted at the signal
@@ -657,9 +649,10 @@ void test_pooc_strategy_close_consumes_cap(bool is_long) {
     CHECK(std::fabs(strat.get_signed_position_size()) < 1e-9);
 }
 
-// Candidate C shares one quota slot between the close and opposite MARKET.
-// Broker operations and FIFO rows stay separate: sharing quota must not erase
-// the explicit close or the later synthetic close of the opposite entry.
+// Recorded on TradingView (2026-09-29): called before the close, the opposite
+// entry closes the position itself, so the close trades nothing and the bar
+// has one fill. Recorded on TradingView (2026-12-12): the limit's own close
+// then trades at the next open.
 void test_pooc_close_coqueued_with_reversal_counts_once(bool starts_long) {
     std::printf("test_pooc_close_coqueued_with_reversal_counts_once(%s)\n",
                 starts_long ? "long-to-short" : "short-to-long");
@@ -693,28 +686,31 @@ void test_pooc_close_coqueued_with_reversal_counts_once(bool starts_long) {
     Bar bars[] = {
         {100, 102, 98, 101, 50, kT0_UTC + 0 * k15m_ms},
         {101, 103, 99, 102, 50, kT0_UTC + 1 * k15m_ms},
+        {104, 106, 102, 105, 50, kT0_UTC + 2 * k15m_ms},
     };
-    strat.run(bars, 2);
+    strat.run(bars, 3);
 
     CHECK(strat.trade_count() == 2);
     CHECK(std::fabs(strat.get_signed_position_size()) < 1e-9);
     CHECK(strat.charged_slots() == 2);
-    // Initial entry, explicit close, opposite entry, synthetic risk close.
-    // Derived from the engine at the call; the old value had no TradingView reading
+    // Initial entry, reversing entry, the limit's close.
     CHECK(strat.broker_fills() == 3);
     if (strat.trade_count() == 2) {
         CHECK(strat.get_trade(0).entry_id == "FIRST");
-        CHECK(strat.get_trade(0).exit_id == "__close__FIRST");
+        CHECK(strat.get_trade(0).exit_id == "REVERSE");
+        CHECK(strat.get_trade(0).exit_time == bars[1].timestamp);
         CHECK(strat.get_trade(1).entry_id == "REVERSE");
+        CHECK(strat.get_trade(1).exit_time == bars[2].timestamp);
+        CHECK(strat.get_trade(1).exit_price == bars[2].open);
         CHECK(strat.get_trade(1).exit_id.empty());
         CHECK(strat.get_trade(1).exit_comment ==
               "Close Position (Max number of filled orders in one day)");
     }
 }
 
-// Native accounting control for C's existing full-position close path: two
-// FIFO trade rows from one direct close consume one slot and one broker event.
-// This does not broaden the grader's restricted pyramiding=0 policy oracle.
+// A close that fills is one fill, however many lots it closes. Recorded on
+// TradingView (2026-09-29) for one lot and (2026-12-13) for two trades closed
+// whole under FIFO. The old switch changes nothing.
 void test_pooc_full_close_counts_one_fill_for_two_fifo_rows(bool is_long) {
     class Strat : public pineforge::source::PineStrategyHost {
     public:
@@ -749,7 +745,7 @@ void test_pooc_full_close_counts_one_fill_for_two_fifo_rows(bool is_long) {
         Strat strat(is_long, count_close);
         strat.run(bars, 3);
         CHECK(strat.trade_count() == 2);
-        CHECK(strat.charged_slots() == (count_close ? 3 : 2));
+        CHECK(strat.charged_slots() == 3);
         CHECK(strat.broker_fills() == 3);
         CHECK(!strat.cap_hit());
         CHECK(std::fabs(strat.position_size()) < 1e-9);
@@ -918,10 +914,9 @@ void test_pooc_close_count_survives_noop_reversal(bool starts_long) {
     CHECK(!strat.cap_hit());
 }
 
-// Cap-boundary version of the RAW-before-MARKET sequence. EARLY is a distinct
-// fill and reaches cap=3, so it expires the saved inheritance before its cap
-// close/latch. INHERITOR must then obey that latch; otherwise it opens and is
-// cap-closed a second time on the same day.
+// Recorded on TradingView (2026-12-12): the order closes the position, the
+// entry called after it opens at the same close, the later close trades
+// nothing, and the limit closes the entry's position at the next open.
 void test_intervening_fill_expires_pooc_close_inheritance(bool starts_long) {
     std::printf("test_intervening_fill_expires_pooc_close_inheritance(%s)\n",
                 starts_long ? "long-to-short" : "short-to-long");
@@ -957,8 +952,9 @@ void test_intervening_fill_expires_pooc_close_inheritance(bool starts_long) {
     Bar bars[] = {
         {100, 102, 98, 101, 50, kT0_UTC + 0 * k15m_ms},
         {101, 103, 99, 102, 50, kT0_UTC + 1 * k15m_ms},
+        {104, 106, 102, 105, 50, kT0_UTC + 2 * k15m_ms},
     };
-    strat.run(bars, 2);
+    strat.run(bars, 3);
 
     int cap_closes = 0;
     bool saw_inheritor = false;
@@ -967,21 +963,27 @@ void test_intervening_fill_expires_pooc_close_inheritance(bool starts_long) {
         if (trade.exit_comment ==
             "Close Position (Max number of filled orders in one day)") {
             ++cap_closes;
+            CHECK(trade.entry_id == "INHERITOR");
+            CHECK(trade.exit_time == bars[2].timestamp);
+            CHECK(trade.exit_price == bars[2].open);
         }
         if (trade.entry_id == "INHERITOR") saw_inheritor = true;
     }
     CHECK(strat.trade_count() == 2);
     CHECK(cap_closes == 1);
-    CHECK(!saw_inheritor);
+    CHECK(saw_inheritor);
     CHECK(std::fabs(strat.position_size()) < 1e-9);
     CHECK(strat.fill_count() == 3);
     CHECK(strat.cap_hit());
 }
 
-// C has only an ordinary non-magnified oracle. Enabling its metadata must not
-// alter a magnifier run until the lower-TF close/reversal contract is probed.
-void test_pooc_close_count_candidate_excludes_magnifier() {
-    std::printf("test_pooc_close_count_candidate_excludes_magnifier\n");
+// Recorded on TradingView (2026-12-13) from here to the live stream, with the
+// bar magnifier, recalculation after fills and the any-entry close rule: a
+// close of one trade that fills is one fill, and the limit's own close after a
+// closing print trades at the next open. The live stream below is derived, not
+// measured: a running bar cannot be recorded.
+void test_pooc_close_count_covers_magnifier() {
+    std::printf("test_pooc_close_count_covers_magnifier\n");
 
     class Strat : public pineforge::source::PineStrategyHost {
     public:
@@ -1014,12 +1016,12 @@ void test_pooc_close_count_candidate_excludes_magnifier() {
 
     CHECK(strat.last_error().empty());
     CHECK(strat.trade_count() == 1);
-    CHECK(strat.fill_count() == 1);
-    CHECK(!strat.cap_hit());
+    CHECK(strat.fill_count() == 2);
+    CHECK(strat.cap_hit());
 }
 
-void test_pooc_deferred_cap_candidate_excludes_magnifier() {
-    std::printf("test_pooc_deferred_cap_candidate_excludes_magnifier\n");
+void test_pooc_deferred_cap_covers_magnifier() {
+    std::printf("test_pooc_deferred_cap_covers_magnifier\n");
 
     class Strat : public pineforge::source::PineStrategyHost {
     public:
@@ -1045,18 +1047,24 @@ void test_pooc_deferred_cap_candidate_excludes_magnifier() {
     Bar lower[] = {
         {100, 101, 99, 100, 50, kT0_UTC + 0 * 60'000LL},
         {100, 102, 99, 101, 50, kT0_UTC + 1 * 60'000LL},
+        {103, 105, 102, 104, 50, kT0_UTC + 2 * 60'000LL},
+        {104, 106, 103, 105, 50, kT0_UTC + 3 * 60'000LL},
     };
-    strat.run(lower, 2, "1", "2", /*bar_magnifier=*/true,
+    strat.run(lower, 4, "1", "2", /*bar_magnifier=*/true,
               /*magnifier_samples=*/4, MagnifierDistribution::ENDPOINTS);
 
     CHECK(strat.last_error().empty());
     CHECK(strat.trade_count() == 1);
     CHECK(std::fabs(strat.position_size()) < 1e-9);
     CHECK(!strat.deferred_close_pending());
+    if (strat.trade_count() == 1) {
+        CHECK(strat.get_trade(0).exit_time == lower[2].timestamp);
+        CHECK(strat.get_trade(0).exit_price == lower[2].open);
+    }
 }
 
-void test_pooc_deferred_cap_candidate_excludes_coof() {
-    std::printf("test_pooc_deferred_cap_candidate_excludes_coof\n");
+void test_pooc_deferred_cap_covers_coof() {
+    std::printf("test_pooc_deferred_cap_covers_coof\n");
 
     class Strat : public pineforge::source::PineStrategyHost {
     public:
@@ -1082,17 +1090,24 @@ void test_pooc_deferred_cap_candidate_excludes_coof() {
     };
 
     Strat strat;
-    Bar bars[] = {{100, 102, 98, 101, 50, kT0_UTC}};
-    strat.run(bars, 1);
+    Bar bars[] = {
+        {100, 102, 98, 101, 50, kT0_UTC},
+        {104, 106, 102, 105, 50, kT0_UTC + k15m_ms},
+    };
+    strat.run(bars, 2);
 
     CHECK(strat.last_error().empty());
     CHECK(strat.trade_count() == 1);
     CHECK(std::fabs(strat.position_size()) < 1e-9);
     CHECK(!strat.deferred_close_pending());
+    if (strat.trade_count() == 1) {
+        CHECK(strat.get_trade(0).exit_time == bars[1].timestamp);
+        CHECK(strat.get_trade(0).exit_price == bars[1].open);
+    }
 }
 
-void test_pooc_close_count_candidate_excludes_coof() {
-    std::printf("test_pooc_close_count_candidate_excludes_coof\n");
+void test_pooc_close_count_covers_coof() {
+    std::printf("test_pooc_close_count_covers_coof\n");
 
     class Strat : public pineforge::source::PineStrategyHost {
     public:
@@ -1129,12 +1144,12 @@ void test_pooc_close_count_candidate_excludes_coof() {
     CHECK(strat.last_error().empty());
     CHECK(strat.trade_count() == 1);
     CHECK(std::fabs(strat.position_size()) < 1e-9);
-    CHECK(strat.fill_count() == 1);
+    CHECK(strat.fill_count() == 2);
     CHECK(!strat.cap_hit());
 }
 
-void test_pooc_close_count_candidate_excludes_any_mode() {
-    std::printf("test_pooc_close_count_candidate_excludes_any_mode\n");
+void test_pooc_close_count_covers_any_mode() {
+    std::printf("test_pooc_close_count_covers_any_mode\n");
 
     class Strat : public pineforge::source::PineStrategyHost {
     public:
@@ -1166,23 +1181,22 @@ void test_pooc_close_count_candidate_excludes_any_mode() {
 
     CHECK(strat.trade_count() == 1);
     CHECK(std::fabs(strat.position_size()) < 1e-9);
-    CHECK(strat.fill_count() == 1);
+    CHECK(strat.fill_count() == 2);
     CHECK(!strat.cap_hit());
 }
 
-void test_pooc_close_count_candidate_excludes_stream_realtime() {
-    std::printf("test_pooc_close_count_candidate_excludes_stream_realtime\n");
+void test_pooc_close_count_covers_stream_realtime() {
+    std::printf("test_pooc_close_count_covers_stream_realtime\n");
 
     class Strat : public pineforge::source::PineStrategyHost {
     public:
-        Strat() {
+        explicit Strat(int limit) {
             initial_capital_ = 100000;
             default_qty_type_ = QtyType::FIXED;
             default_qty_value_ = 1.0;
             pyramiding_ = 0;
             process_orders_on_close_ = true;
-            adapter_.cap = 3;
-            set_syminfo_metadata("intraday_cap_count_pooc_full_close_fills", 1.0);
+            if (limit > 0) adapter_.cap = limit;
         }
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) strategy_entry("FIRST", true);
@@ -1193,19 +1207,33 @@ void test_pooc_close_count_candidate_excludes_stream_realtime() {
         bool cap_hit() const { return adapter_.cap.budget().latched(); }
     };
 
-    Strat strat;
-    Bar warmup[] = {{100, 102, 98, 101, 50, kT0_UTC}};
-    CHECK(strat.stream_begin(warmup, 1, "1", "1"));
-    CHECK(std::fabs(strat.position_size() - 1.0) < 1e-9);
-    TradeTick tick{kT0_UTC + 60'001LL, 1, 102.0, 1.0};
-    CHECK(strat.stream_push_tick(tick));
-    CHECK(strat.stream_advance_time(kT0_UTC + 120'000LL));
-
-    CHECK(strat.trade_count() == 1);
-    CHECK(std::fabs(strat.position_size()) < 1e-9);
-    CHECK(strat.fill_count() == 1);
-    CHECK(!strat.cap_hit());
-    CHECK(strat.stream_end(false));
+    // Derived, not measured (a running bar cannot be recorded): the close fills
+    // at its own bar's close, with a limit or without one, whether the bar
+    // arrives whole or as single trades.
+    for (int limit : {0, 3}) {
+        for (bool ticks : {false, true}) {
+            std::printf("  limit %d, %s\n", limit, ticks ? "ticks" : "bars");
+            Strat strat(limit);
+            Bar warmup[] = {{100, 102, 98, 101, 50, kT0_UTC}};
+            CHECK(strat.stream_begin(warmup, 1, "1", "1"));
+            CHECK(std::fabs(strat.position_size() - 1.0) < 1e-9);
+            if (ticks) {
+                TradeTick tick{kT0_UTC + 60'001LL, 1, 102.0, 1.0};
+                CHECK(strat.stream_push_tick(tick));
+                CHECK(strat.stream_advance_time(kT0_UTC + 120'000LL));
+            } else {
+                Bar bar{102, 102, 102, 102, 1, kT0_UTC + 60'000LL};
+                CHECK(strat.stream_push_bar(bar));
+            }
+            CHECK(strat.last_error().empty());
+            CHECK(strat.trade_count() == 1);
+            CHECK(std::fabs(strat.position_size()) < 1e-9);
+            if (strat.trade_count() == 1) CHECK(strat.get_trade(0).exit_price == 102.0);
+            CHECK(strat.fill_count() == (limit > 0 ? 2 : 0));
+            CHECK(!strat.cap_hit());
+            CHECK(strat.stream_end(false));
+        }
+    }
 }
 
 void test_pooc_deferred_cap_candidate_includes_confirmed_stream_warmup() {
@@ -1294,12 +1322,12 @@ int main() {
     test_pooc_close_count_survives_noop_reversal(false);
     test_intervening_fill_expires_pooc_close_inheritance(true);
     test_intervening_fill_expires_pooc_close_inheritance(false);
-    test_pooc_close_count_candidate_excludes_magnifier();
-    test_pooc_deferred_cap_candidate_excludes_magnifier();
-    test_pooc_deferred_cap_candidate_excludes_coof();
-    test_pooc_close_count_candidate_excludes_coof();
-    test_pooc_close_count_candidate_excludes_any_mode();
-    test_pooc_close_count_candidate_excludes_stream_realtime();
+    test_pooc_close_count_covers_magnifier();
+    test_pooc_deferred_cap_covers_magnifier();
+    test_pooc_deferred_cap_covers_coof();
+    test_pooc_close_count_covers_coof();
+    test_pooc_close_count_covers_any_mode();
+    test_pooc_close_count_covers_stream_realtime();
     test_pooc_deferred_cap_candidate_includes_confirmed_stream_warmup();
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;

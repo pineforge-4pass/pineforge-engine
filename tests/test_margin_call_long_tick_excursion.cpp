@@ -17,21 +17,23 @@
 // call's waypoint, and the units the call leaves open, which were open through
 // the whole bar, keep the whole bar.
 //
-// What the rows read. The walk checks and sells at the tick mark of a path
-// point, floor(price / tick + .5) * tick; the kernel samples a lot at the raw
-// path prices. A bar walks its high first only when |high - open| is below
+// The walk and the kernel sample the same tick mark of a path point,
+// floor(price / tick + .5) * tick. A bar walks its high first only when |high - open| is below
 // |open - low|. A closed row's two columns are never below its own fill's
 // move (the kernel folds the fill in), so a call sold at mark 2 off an entry
 // at 1 reports a favorable excursion of at least 1 a unit.
 //
-// What the rows are. They are mechanism rows on constructed bars, not a
-// TradingView observation: they pin what the kernel samples, its raw path
-// prices, the first extreme included. Rows 3, 4, 5 and 7 print off the tick,
-// and no TradingView reading of an off-tick first extreme is claimed. The only
-// TradingView facts the comments cite are the two of
-// tests/test_e19_excursion_tape.cpp: class B and class C above, and class C
-// again in row 3, where the open print is one TradingView counts and the kernel
-// does not sample.
+// What the values rest on:
+//   - Recorded on TradingView (2026-09-25): an open trade sees the bar's open,
+//     also when it ends before the bar's first extreme
+//     (tests/test_e19_excursion_tape.cpp, class C). Row 3 rests on it.
+//   - Recorded on TradingView (2026-12-13): a high or low between two ticks
+//     counts at the nearest one, a half at the next tick up, for long and
+//     short alike. Rows 4, 5 and 7 rest on it.
+//   - Recorded on TradingView (2026-12-13): the row of a margin call counts
+//     the bar only up to the call.
+// The bars themselves are constructed: they put the open and the first extreme
+// on opposite sides of the price at which the lot is sold.
 //
 // The book of rows 1 to 6: the one-unit call of
 // test_margin_call_long_tick_mark.cpp's later_open_on_tick row.
@@ -60,22 +62,16 @@
 //   2. high first, the control: bar 1 is flat. Bar 2 opens at 7 and prints
 //      its high 8 before its low 2 (|8 - 7| is below |7 - 2|). The 8 was
 //      printed while the called unit was still open: 7.
-//   3. low first, the low itself: bar 1 is flat, and bar 2 prints its low
-//      2.25 (mark 2) before its high 8. The unit is sold at 2, and the lot was
-//      open at the 2.25 the kernel sampled on the way: 1.25, above the fill's
-//      own 1 and below the later high's 7. The first extreme is counted, the
-//      second is not. Bar 2 opens at 4, above that low: the open print is not
-//      sampled; TradingView counts it (class C of
-//      tests/test_e19_excursion_tape.cpp).
+//   3. low first: bar 1 is flat. Bar 2 opens at 4, then reaches 2.25
+//      (mark 2) before 8. The unit sold at 2 saw the open, so it made
+//      up to 3 before the sale. The later 8 belongs only to the rest.
 //   4. high first, the call at the first extreme: bar 1 is flat, and bar 2
 //      (open 1.375, high 2.0625, low .625, close 1) prints its high first
 //      (.6875 is below .75). The open marks at 1 and is covered; the high
-//      marks at 2 and is the call. Favorable 1.0625, the high as sampled.
-//      The low .625 is printed after the call: the called unit's adverse
-//      excursion is 0, and the rest of the lot, open through it, has .375.
-//   5. the adverse side carried: as row 4, with an entry bar that dips to .75
-//      (mark 1, covered). The called unit reports the .25 it carried into
-//      bar 2, neither 0 nor the .375 printed after its call.
+//      marks at 2 and is the call. The later low .625 marks at 1.
+//      Both slices therefore report 1 favorable and 0 adverse per unit.
+//   5. as above, with an entry bar that dips to .75. That too marks at
+//      1, so the lot carries no adverse move into the next bar.
 //   6. the open's call, booked from the calculation: bar 1 runs from 1 to 4,
 //      and its script sets a risk rule (a consecutive-loss-days limit no run
 //      of these bars reaches), which the script of bar 2 lifts. While a rule
@@ -86,21 +82,24 @@
 //      excursion: 3, what the lot carried as the bar opened.
 // In rows 1, 2, 3 and 6 the rest of the lot saw the 8 and reports 7 a unit.
 //
-//   7. two sales in one bar, the second from a lot the first made smaller:
-//      the book and bars of test_margin_call_long_tick_mark.cpp's
-//      owed_sale_made row. T = 99999.000048, F = .1, E = 9999.9000055, tick
-//      .1. Bar 2 (2.01, 3.01, .91, 1.01) walks its high first (1 is below
-//      1.1). Its open marks at 2: 4 lots are called there, at the open, and
-//      the re-check owes 4 more to the next point; the high marks at 3 and is
-//      covered, so the owed 4 lots are sold there, booked from the bar's
-//      calculation, from a lot 4 lots below the one the bar opened with.
-//      Their favorable excursion is (3.01 - .1) a unit, the high as sampled,
-//      .01 a unit above the fill's own (3 - .1). The close_all placed on
-//      bar 2 sells the rest at the open of bar 3. The call at the open
-//      reports its own fill's move, (2 - .1) a unit, where the open printed
-//      2.01: the open print is not sampled (class C of
-//      tests/test_e19_excursion_tape.cpp). 2.01 is off this row's tick, so no
-//      TradingView value is claimed for it.
+//   7. three sales in one bar, each after the first from a lot the one
+//      before made smaller: the book and bars of
+//      test_margin_call_long_tick_mark.cpp's owed_sale_made row. T =
+//      99999.000048, F = .1, E = 9999.9000055, tick .1. Bar 2 (2.01, 3.01,
+//      .91, 1.01) walks its high first (1 is below 1.1). Its open marks at
+//      2: 4 lots are called there, at the open, and the look right after
+//      that sale, which leaves out its lot's gain, leaves 20 lots waiting;
+//      the high marks at 3 and is covered, so the 20 lots are sold there.
+//      The look after that sale leaves 20 lots waiting again, and the low's
+//      mark .9 sells them. Both later sales report a favorable excursion of
+//      (3 - .1) a unit, the marked high, and no adverse one: no mark of the
+//      trade is below its entry. The close_all placed on bar 2 sells the
+//      rest at the open of bar 3. The call at the open reports its own
+//      fill's move, (2 - .1) a unit, where the open printed 2.01 and marked
+//      at 2. The sizes are derived from a recorded rule (TradingView,
+//      recorded 2026-12-13): the look right after a call leaves out what its
+//      last lot booked, and the look at the next point counts it. The old
+//      values, two sales of 4 lots, had no TradingView reading.
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -254,30 +253,30 @@ int main() {
         bar(3, 4.0, 4.0, 4.0, 4.0),
         bar(4, 4.0, 4.0, 4.0, 4.0)}, -1, 7.0, 0.0, 4.0, 7.0, 0.0);
 
-    // 3. Low first, the low itself: sampled at 2.25, sold at its mark 2.
+    // expectation corrected: 1.25 -> 3, because the open at 4 precedes the low.
     run_unit_call("low-first-off-tick", {
         bar(0, 1.0, 1.0, 1.0, 1.0),
         bar(1, 1.0, 1.0, 1.0, 1.0),
         bar(2, 4.0, 8.0, 2.25, 4.0),
         bar(3, 4.0, 4.0, 4.0, 4.0),
-        bar(4, 4.0, 4.0, 4.0, 4.0)}, -1, 1.25, 0.0, 4.0, 7.0, 0.0);
+        bar(4, 4.0, 4.0, 4.0, 4.0)}, -1, 3.0, 0.0, 4.0, 7.0, 0.0);
 
-    // 4. High first, the call at the first extreme: the high as sampled is
-    //    counted, the low printed after the call is not.
+    // expectation corrected: 1.0625 -> 1 and .375 -> 0 for both paths below,
+    // because the high and low mark at 2 and 1.
     run_unit_call("first-extreme-high", {
         bar(0, 1.0, 1.0, 1.0, 1.0),
         bar(1, 1.0, 1.0, 1.0, 1.0),
         bar(2, 1.375, 2.0625, 0.625, 1.0),
         bar(3, 1.0, 1.0, 1.0, 1.0),
-        bar(4, 1.0, 1.0, 1.0, 1.0)}, -1, 1.0625, 0.0, 1.0, 1.0625, 0.375);
+        bar(4, 1.0, 1.0, 1.0, 1.0)}, -1, 1.0, 0.0, 1.0, 1.0, 0.0);
 
-    // 5. The adverse side carried: .25 from the entry bar, not the later .375.
+    // expectation corrected: .25 -> 0, because the entry bar's .75 marks at 1.
     run_unit_call("adverse-carried", {
         bar(0, 1.0, 1.0, 1.0, 1.0),
         bar(1, 1.0, 1.0, 0.75, 1.0),
         bar(2, 1.375, 2.0625, 0.625, 1.0),
         bar(3, 1.0, 1.0, 1.0, 1.0),
-        bar(4, 1.0, 1.0, 1.0, 1.0)}, -1, 1.0625, 0.25, 1.0, 1.0625, 0.375);
+        bar(4, 1.0, 1.0, 1.0, 1.0)}, -1, 1.0, 0.0, 1.0, 1.0, 0.0);
 
     // 6. The open's call, booked from the calculation: the rule set on bar 1
     //    is lifted on bar 2, whose open is the call.
@@ -288,25 +287,29 @@ int main() {
         bar(3, 4.0, 4.0, 4.0, 4.0),
         bar(4, 4.0, 4.0, 4.0, 4.0)}, 1, 3.0, 0.0, 4.0, 7.0, 0.0);
 
-    // 7. Two sales in one bar: 4 lots at the open, then the 4 lots owed to the
-    //    high, booked from the calculation on the smaller lot.
+    // 7. Three sales in one bar: 4 lots at the open, then 20 lots at the
+    //    high and 20 more at the low, each from the smaller lot.
     {
         const double units = 99999.000048;
         const double sold = 0.000004;
-        const double rest = units - 2.0 * sold;
+        const double owed = 0.000020;
+        const double rest = units - sold - 2.0 * owed;
         LongLot book(9999.9000055, 0.1, units);
         book.close_bar = 2;
-        run_row("two-sales", book, {
+        run_row("three-sales", book, {
             bar(0, 0.11, 0.11, 0.11, 0.11),
             bar(1, 0.11, 0.11, 0.11, 0.11),
             bar(2, 2.01, 3.01, 0.91, 1.01),
             bar(3, 1.01, 1.01, 1.01, 1.01)}, 0.1, {
             {"open call", true, 2, sold, 1e-10, 2.0, (2.0 - 0.1) * sold,
              (2.0 - 0.1) * sold, 0.0, 1e-12},
-            {"owed sale", true, 2, sold, 1e-10, 3.0, (3.0 - 0.1) * sold,
-             (3.01 - 0.1) * sold, 0.0, 1e-12},
+            // Both later sales and the rest see the high's tick, 3.
+            {"high sale", true, 2, owed, 1e-10, 3.0, (3.0 - 0.1) * owed,
+             (3.0 - 0.1) * owed, 0.0, 1e-12},
+            {"low sale", true, 2, owed, 1e-10, 0.9, (0.9 - 0.1) * owed,
+             (3.0 - 0.1) * owed, 0.0, 1e-12},
             {"rest", false, 3, rest, 1e-9, 1.0, (1.0 - 0.1) * rest,
-             (3.01 - 0.1) * rest, 0.0, 1e-6}});
+             (3.0 - 0.1) * rest, 0.0, 1e-6}});
     }
 
     std::printf("test_margin_call_long_tick_excursion: %d passed, %d failed\n", passed, failed);

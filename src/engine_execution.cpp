@@ -286,9 +286,8 @@ CloseSplit tolerant_close_split(const PyramidEntry& lot, double requested,
 // order, but the survivor and any flow across zero come from counts.
 // Only an order on the step grid is counted; rounding noise within the grid
 // test still counts as on it. An order really off the grid (a whole off-grid
-// lot, or a size the terms admit off the grid) takes the exact walk. So does
-// the rest of a walk from the first lot off the grid: no amount off the grid
-// is rounded to a step, so that lot keeps its exact value.
+// lot, or a size the terms admit off the grid) takes the exact walk. So
+// does a book with any fractional lot, from the start of the walk.
 class LotRemainder {
 public:
     static double step(const IExecutionConsumer* consumer) {
@@ -296,7 +295,18 @@ public:
         return spec ? spec->quantity_grid.value_or(0.0) : 0.0;
     }
 
-    LotRemainder(double requested, double step) : balance_(requested, step) {}
+    static order_action::BookSteps counts(double requested, double step,
+            const std::vector<PyramidEntry>& lots, const execution::CloseScope& scope,
+            const std::unordered_set<std::uint64_t>* selected = nullptr) {
+        if (!order_action::on_quantity_grid(requested, step)) return {};
+        return order_action::BookSteps::from(lots, step, [&](const PyramidEntry& lot) {
+            return selected ? selected->count(lot.entry_incarnation) != 0
+                            : selected_for_close(scope, lot);
+        });
+    }
+
+    LotRemainder(double requested, order_action::BookSteps book)
+        : book_(book), balance_(requested, book.step()) {}
 
     CloseSplit take(const PyramidEntry& lot, bool closes, bool flatten, double requested,
                     double tolerance, double& closed, double& remaining) {
@@ -308,11 +318,6 @@ public:
             return next_close_split(lot, closes, flatten, requested, closed, remaining);
         }
         if (!balance_.unspent()) return {execution::Status::Applied, 0.0, lot.qty};
-        if (!order_action::on_quantity_grid(lot.qty, balance_.step())) {
-            balance_.exact();
-            remaining = requested - closed;
-            return take(lot, closes, flatten, requested, tolerance, closed, remaining);
-        }
         const double amount = balance_.take(lot.qty, requested, closed);
         return {execution::Status::Applied, amount, balance_.kept()};
     }
@@ -322,21 +327,12 @@ public:
         if (!closes || flatten) return;
         if (balance_.counted()) {
             remaining = balance_.remaining();
+            if (balance_.unspent()) closed = book_.units(closed);
         } else if (tolerance > 0.0 && closed != 0.0 && remaining > 0.0
                    && remaining <= tolerance) {
             closed = requested;
             remaining = 0.0;
         }
-    }
-
-    // An opening follows a walk that closed every lot, so the walk counted
-    // when the order and every lot are on the grid.
-    template <class Lots>
-    static bool counts(double requested, double step, const Lots& lots) {
-        if (!order_action::on_quantity_grid(requested, step)) return false;
-        for (const auto& lot : lots)
-            if (!order_action::on_quantity_grid(lot.qty, step)) return false;
-        return true;
     }
 
     // A step count already includes the entire order. Only continuous
@@ -346,6 +342,7 @@ public:
     }
 
 private:
+    order_action::BookSteps book_;
     order_action::StepBalance balance_;
 };
 
@@ -463,9 +460,10 @@ bool BacktestEngine::NativeSettlementStage::OneLot::stage(
     if (!flatten && requested == 0.0) return false;
     if ((flatten || reduce) && lots.empty()) return false;
     const double step = LotRemainder::step(engine.execution_consumer_slot_.ptr.get());
-    if (reduce && !order_action::plan(signed_held, order_action::Reduce{allocation_requested}, step))
+    const auto book = LotRemainder::counts(requested, step, lots, book_or_opening);
+    if (reduce && !order_action::plan(signed_held, order_action::Reduce{allocation_requested}, book))
         return false;
-    if (transact && !order_action::plan(signed_held, *transact, step)) return false;
+    if (transact && !order_action::plan(signed_held, *transact, book)) return false;
 
     incoming = transact && transact->signed_units < 0.0
         ? PositionSide::SHORT : PositionSide::LONG;
@@ -477,7 +475,7 @@ bool BacktestEngine::NativeSettlementStage::OneLot::stage(
         const bool closes_member = (flatten || reduce || opposite)
             && selected_for_close(book_or_opening, lots.front());
         const double tolerance = engine.native_quantity_tolerance_;
-        LotRemainder rest(allocation_requested, step);
+        LotRemainder rest(allocation_requested, book);
         const auto split = rest.take(lots.front(), closes_member, flatten,
                                      allocation_requested, tolerance, closed, remaining);
         // An addition keeps the lot whole and a partial close keeps a part of
@@ -490,8 +488,7 @@ bool BacktestEngine::NativeSettlementStage::OneLot::stage(
     }
     // A Ready stage of this shape closes the lot or opens: it has an effect.
     opening = !transact ? 0.0 : opposite
-        ? LotRemainder::opening(*transact, remaining,
-                                LotRemainder::counts(allocation_requested, step, lots))
+        ? LotRemainder::opening(*transact, remaining, book.step() > 0.0)
         : requested;
     return finish(engine, fill, quote_fx);
 }
@@ -840,7 +837,10 @@ execution::Status BacktestEngine::allocate_native_settlement_closes(
         stage.survivors.reserve(pyramid_entries_.size());
     stage.closing_indices.reserve(stage.closes ? pyramid_entries_.size() : 0);
     stage.closing_quantities.reserve(stage.closes ? pyramid_entries_.size() : 0);
-    LotRemainder rest(stage.allocation_requested, LotRemainder::step(execution_consumer_slot_.ptr.get()));
+    const auto book = LotRemainder::counts(stage.requested,
+        LotRemainder::step(execution_consumer_slot_.ptr.get()), pyramid_entries_,
+        book_or_opening, stage.use_selected ? &stage.selected_ids : nullptr);
+    LotRemainder rest(stage.allocation_requested, book);
     double closed = 0.0;
     for (size_t index = 0; index < pyramid_entries_.size(); ++index) {
         const auto& lot = pyramid_entries_[index];
@@ -940,9 +940,6 @@ void BacktestEngine::stage_native_settlement(
         fail(selection.status);
         return;
     }
-    stage.selected_held = selection.held;
-    stage.allocation_requested = stage.scoped && reduce
-        ? std::min(stage.requested, selection.held) : stage.requested;
     const double signed_held = position_side_ == PositionSide::SHORT
         ? -selection.held : selection.held;
     if (!stage.flatten && stage.requested == 0.0) { no_effect(); return; }
@@ -951,12 +948,17 @@ void BacktestEngine::stage_native_settlement(
         return;
     }
     const double step = LotRemainder::step(execution_consumer_slot_.ptr.get());
+    const auto book = LotRemainder::counts(stage.requested, step, pyramid_entries_,
+        book_or_opening, stage.use_selected ? &stage.selected_ids : nullptr);
+    stage.selected_held = selection.held;
+    stage.allocation_requested = stage.scoped && reduce
+        ? std::min(stage.requested, book.units(selection.held)) : stage.requested;
     if (reduce && !order_action::plan(signed_held,
-            order_action::Reduce{stage.allocation_requested}, step)) {
+            order_action::Reduce{stage.allocation_requested}, book)) {
         fail(Status::UnrepresentableQuantity);
         return;
     }
-    if (transact && !order_action::plan(signed_held, *transact, step)) {
+    if (transact && !order_action::plan(signed_held, *transact, book)) {
         fail(Status::UnrepresentableQuantity);
         return;
     }
@@ -975,8 +977,7 @@ void BacktestEngine::stage_native_settlement(
         return;
     }
     stage.opening = !transact ? 0.0 : !stage.opposite ? stage.requested
-        : stage.survivors.empty() ? LotRemainder::opening(*transact, remaining,
-            LotRemainder::counts(stage.allocation_requested, step, pyramid_entries_))
+        : stage.survivors.empty() ? LotRemainder::opening(*transact, remaining, book.step() > 0.0)
         : remaining;
     if (stage.opening > 0.0 && stage.opposite && !stage.survivors.empty()) {
         fail(Status::UnrepresentableQuantity);
@@ -1452,6 +1453,14 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
         if (stage.survivors.empty()) {
             reset_position_state_to_flat();
         } else {
+            if (execution_consumer_slot_.ptr) {
+                auto& consumer = as_native_consumer(*execution_consumer_slot_.ptr);
+                for (std::size_t i = stage.closing_indices.size(); i-- > 0;) {
+                    const auto index = stage.closing_indices[i];
+                    if (stage.closing_quantities[i] == pyramid_entries_[index].qty)
+                        consumer.forget_fee_marks(index);
+                }
+            }
             pyramid_entries_ = std::move(stage.survivors);
             position_qty_ = stage.after_qty;
             position_entry_price_ = stage.after_price;

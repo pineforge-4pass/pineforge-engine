@@ -18,8 +18,11 @@
 //   1. the control, the note as the adapter took it: units T, favorable 3 a
 //      unit, adverse 0. The called unit reports the 3 it carried.
 //   2. the bound: the note claims a favorable 100 and an adverse 50 a unit,
-//      more than the lot ever sampled. The called unit reports what the lot
-//      holds at the bar's calculation, 7 and 0, not the claim.
+//      more than the lot ever sampled. The called unit reports the 3 and 0
+//      it carried up to the call, not the claim. Recorded on TradingView,
+//      2026-12-13: a margin call's row has the run-up only up to the call;
+//      what the bar does later is not in it. The old value, 7, the lot's
+//      run-up at the bar's calculation, had no TradingView reading.
 //   3. the scaling: the note is of a lot twice as large with the same 3 a
 //      unit, as if half of it had been closed since the bar opened. The
 //      called unit reports 3, the noted 6 T scaled to the T the lot holds,
@@ -176,7 +179,7 @@ int main() {
     // 1. The control: the note as taken.
     run_row("as-noted", kNaN, kNaN, kNaN, 3.0);
     // 2. The bound: a note above the lot is held to the lot.
-    run_row("bounded", kNaN, 100.0 * kUnits, 50.0 * kUnits, 7.0);
+    run_row("bounded", kNaN, 100.0 * kUnits, 50.0 * kUnits, 3.0);
     // 3. The scaling: a note of twice the units is halved.
     run_row("scaled", 2.0 * kUnits, 6.0 * kUnits, kNaN, 3.0);
     std::printf("test_margin_call_long_tick_excursion_bounds: %d passed, %d failed\n",

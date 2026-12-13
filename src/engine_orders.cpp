@@ -11,6 +11,7 @@
  */
 
 #include "engine_internal.hpp"
+#include "native_execution_consumer.hpp"
 #include <pineforge/order_action.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/detail/scratch_file.hpp>
@@ -187,8 +188,20 @@ Trade BacktestEngine::build_close_trade_with_costs(const PyramidEntry& pe, doubl
         trade.max_drawdown = owned.adverse;
         return trade;
     }
-    double runup = std::max(pe.max_runup * slice, fill_fav);
-    double drawdown = std::max(pe.max_drawdown * slice, -fill_fav);
+    const NativeExecutionConsumer::FeeMarks* marks = nullptr;
+    if (entry_commission > 0 && execution_consumer_slot_.ptr && !pyramid_entries_.empty())
+        marks = as_native_consumer(*execution_consumer_slot_.ptr).fee_marks(
+            static_cast<std::size_t>(&pe - pyramid_entries_.data()));
+    const bool repeat = marks && marks->last == fill_price;
+    const auto adverse = [&](double carried) {
+        if (!marks) return std::max(carried * slice, -fill_fav);
+        // Before the first losing or flat mark, the worst move can be
+        // a gain. An immediate exit at entry leaves no mark at all.
+        const double worst = marks->least_gain * close_qty;
+        return repeat ? -worst : std::max(-worst, -fill_fav);
+    };
+    double runup = repeat ? pe.max_runup * slice : std::max(pe.max_runup * slice, fill_fav);
+    const double drawdown = adverse(pe.max_drawdown);
     // A priced (stop / limit / trail) exit fills mid-bar, before that bar's
     // own per-trade extreme sampling, so a bar-path extreme the modeled path
     // reaches ahead of the fill is seen by nothing else. The one such extreme
@@ -202,15 +215,8 @@ Trade BacktestEngine::build_close_trade_with_costs(const PyramidEntry& pe, doubl
     }
     // The kernel's own model only -- an excursion owner's answer is recorded
     // above as given, on whatever basis the owner reports.
-    // Excursions are reported on the NET open-profit basis: open profit at
-    // the entry tick is already -commission, so the entry-leg commission
-    // shrinks the favorable extreme, floored at 0, and grows the adverse
-    // one. ADR-0001 Section B rules this settlement convention; its
-    // calibration record is TradingView's export of
-    // pyramid-cash-fractional-commission-01 (every trade differs from the
-    // gross excursion by exactly qty * cash_per_contract, both columns) and
-    // the corpus's 757k rows (none exports a negative favorable excursion).
-    // Both fields remain >= 0 here.
+    // Subtract the closed units' entry fee from each move before
+    // flooring the two reported magnitudes. The exit fee affects P&L only.
     // runup/drawdown are quote-currency (price-diff × qty); convert to
     // account currency via account_currency_fx_ (default 1.0, no-op) before
     // combining with entry_commission, which is already account-currency
@@ -231,8 +237,9 @@ Trade BacktestEngine::build_close_trade_with_costs(const PyramidEntry& pe, doubl
             std::isnan(pe.sampled_max_runup) ? pe.max_runup : pe.sampled_max_runup;
         const double sampled_carried_drawdown =
             std::isnan(pe.sampled_max_drawdown) ? pe.max_drawdown : pe.sampled_max_drawdown;
-        double sampled_runup = std::max(sampled_carried_runup * slice, fill_fav);
-        const double sampled_drawdown = std::max(sampled_carried_drawdown * slice, -fill_fav);
+        double sampled_runup = repeat ? sampled_carried_runup * slice
+                                      : std::max(sampled_carried_runup * slice, fill_fav);
+        const double sampled_drawdown = adverse(sampled_carried_drawdown);
         if (context.preceding_exit_trail_peak) {
             const double peak = *context.preceding_exit_trail_peak;
             const double peak_fav = (was_long ? (peak - pe.price) : (pe.price - peak)) * close_qty;
@@ -336,6 +343,8 @@ void BacktestEngine::validate_close_trade_counters(const Trade* rows, size_t cou
 // (commit_prepared_native_settlement_stage, engine_execution.cpp), and
 // reset_run_state starts every run from it.
 void BacktestEngine::reset_position_state_to_flat() {
+    if (execution_consumer_slot_.ptr)
+        as_native_consumer(*execution_consumer_slot_.ptr).clear_fee_marks();
     position_side_ = PositionSide::FLAT;
     position_cycle_seq_ = 0;
     position_entry_price_ = 0.0;

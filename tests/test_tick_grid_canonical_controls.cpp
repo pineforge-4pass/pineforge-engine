@@ -169,8 +169,7 @@ bool check(const Case& row, Input input) {
     // bar 2 at its product, one unit. DelayedTouch moves that print to bar 3.
     // UnreachedStop removes activation; UntouchedLimit removes every
     // eligible print: either gives zero trades. BetterPrint falsifies price,
-    // DoubleQuantity falsifies qty=1, EarlierClose falsifies exit_bar=4+1.
-    // Closing at close 4 first executes on open 5, so the trade is closed.
+    // DoubleQuantity falsifies qty=1, EarlierClose falsifies exit_bar=4.
     const bool fills = input != Input::UnreachedStop && input != Input::UntouchedLimit;
     const int expected_count = fills ? 1 : 0;
     const int expected_bar = fills ? (input == Input::DelayedTouch ? 3 : 2) : -1;
@@ -178,7 +177,8 @@ bool check(const Case& row, Input input) {
         ? (input == Input::BetterPrint ? (row.is_long ? row.tick : 200.0) : row.product)
         : kNa;
     const double expected_qty = input == Input::DoubleQuantity ? 2 * 1.0 : 1.0;
-    const int expected_exit = input == Input::EarlierClose ? 3 + 1 : 4 + 1;
+    // expectation corrected: 4/5 -> 3/4, because the closing print can fill the order.
+    const int expected_exit = input == Input::EarlierClose ? 3 : 4;
     Probe probe(row, input);
     std::string error;
     try {
