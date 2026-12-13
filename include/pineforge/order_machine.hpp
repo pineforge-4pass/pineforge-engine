@@ -7,9 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
-#include <map>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -155,7 +153,6 @@ struct Order {
     // shows the oldest lot closed first.
     std::optional<Scope> close;
     Ticket place = 0;
-    bool current = false; // called in the running calculation
     // StopLimit: the stop has been reached. Recorded: the limit works on
     // after the price has left the stop again, on later bars too, so the
     // price alone can't tell it.
@@ -174,7 +171,7 @@ struct State {
     std::vector<Order> orders;
     std::vector<BookLot> book;
     std::vector<Cover> cover;
-    std::vector<std::string> seen; // first lot of each id, including ids no longer held
+    std::vector<std::string> seen; // first lot or first accepted exit naming it, whichever came first
     Ticket tail = 0; // last ticket given
     double here = 0; // chart price, before conversion to ticks
 };
@@ -200,7 +197,7 @@ struct Fill {
 
 struct Market {
     double step = 0; // quantity step
-    double tick = 0; // price tick
+    double tick = 0; // caller supplies minmove / pricescale
     double slippage = 0; // price against the order, for market orders and stops
     double through = 0;  // distance a move must go past a limit
     // A level this far past a tick still lies on it. TradingView's is
@@ -263,8 +260,7 @@ public:
 // Exits on each lot: one call can still work on one lot and sleep on another.
 class Machine {
 public:
-    Machine(Market market, Rank rank, Money* money = nullptr)
-        : market_(market), rank_(std::move(rank)), money_(money) {}
+    Machine(Market market, Rank rank, Money* money = nullptr);
 
     void start();
     void entry(Call call, Side side, double units, std::size_t cap, Price price = {});
@@ -298,31 +294,8 @@ public:
     Steps projected() const;
 
 private:
-    struct Turn {
-        Order order;
-        Ticket owner, exit;
-        std::size_t leg = 0;
-    };
-
-    struct Round {
-        double price;
-        From from = From::NextPoint;
-        std::optional<double> through = {};
-        Ticket after = 0;
-        bool on_the_way = false;
-        std::vector<Turn> turn = {}, later = {};
-        std::map<Ticket, bool> collected = {}; // still the same order?
-        std::set<Ticket> made = {}; // exits remade in this pass of the trails
-
-        bool eligible(const Call& call) const {
-            return from == From::NextPoint || call.from == From::ThisPoint;
-        }
-    };
-
-    struct GroupEffect {
-        bool removed = false;
-        std::set<std::pair<Ticket, Price::Kind>> zeroed;
-    };
+    struct Turn;
+    struct Round;
 
     Market market_;
     Rank rank_;
@@ -340,13 +313,13 @@ private:
     void play(const Order& order, Steps change, Ticket owner = 0);
     std::vector<Order>::iterator previous(const std::string& key);
     void place(Order next, std::optional<std::size_t> cap = {});
-    GroupEffect act(const Group& group, const Turn* filled = nullptr, Round* round = nullptr);
+    bool act(const Group& group, const Turn* filled = nullptr, Round* round = nullptr);
     std::vector<Lot*> ranked(const Scope& scope);
     void attach(Lot& lot, const Cover& call, Round& round, bool birth);
     void review(Lot& lot, Round& round, Exit* called = nullptr, const Cover* terms = nullptr,
-                const GroupEffect* effect = nullptr, bool birth = false);
+                bool birth = false);
     void make(Lot& lot, Exit& exit, Round& round, Steps wanted, Steps units,
-              bool repeated, const Cover* terms, const GroupEffect* effect);
+              bool repeated, const Cover* terms);
     bool advance(Lot& lot, Exit& exit, Round& round, bool again);
     bool trails(Round& round);
     void open(const Fill& fill, Round& round);

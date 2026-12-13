@@ -60,6 +60,8 @@ public:
     struct Kept {
         bool traded = false;  // something traded since the last calculation's point
         bool called = false;  // the last point's orders still await their round
+        // Derived, not measured: no recorded program needs this mark; one
+        // derived row does (a limit touched at a quiet point with a distance past it).
     };
     Kept kept() const;
     void restore(Kept kept);

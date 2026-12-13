@@ -15,6 +15,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -903,6 +904,20 @@ void trail_place(Side side) {
     }
 }
 
+// Derived from the rule; the old value had no TradingView reading.
+// The new start is already past. In 4.1 S filled before T, one each.
+void past_trail_start(Side side) {
+    auto m = holding(side, 2);
+    const auto other = opposite(side);
+    const double stop = side == Side::Buy ? 98 : 102;
+    const double past = side == Side::Buy ? 99 : 101;
+    const auto one = QuantityIntent::units(1);
+    m.exit({"T", "T", 4}, {}, one, {{Price::Trail, 100, false, 2}});
+    m.exit({"S", "S", 4}, {}, one, {{Price::Stop, stop}});
+    m.exit({"T", "T", 4}, {}, one, {{Price::Trail, past, false, 2}});
+    expect_fills(m.point(stop), {{"T", other, 1, stop}, {"S", other, 1, stop}});
+}
+
 // Recorded on TradingView with other numbers: an improvement or the
 // first start wakes a sleeping trail and with it the other exits of its
 // lot. A stop on its own keeps sleeping.
@@ -1083,21 +1098,25 @@ void trail_last_bit(Side side) {
     expect_fills(m.point(stop), {{"S", other, 1, stop}, {"T", other, 1, stop}});
 }
 
-// A call leaves the trail asleep at a better price. It must wake
-// before the immediate orders are collected, even without a fill.
+// The immediate limit can reduce the stop only if the closing look
+// wakes the trail before the limit trades.
 void closing_look(Side side) {
     const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
     auto m = holding(side, 3);
-    m.exit({"T", "T", 4, 0, From::ThisPoint}, {}, QuantityIntent::all(),
+    const Group group{Group::Reduce, "pair"};
+    m.exit({"T", "T", 4, 0, From::NextPoint, group}, {}, QuantityIntent::units(2),
            {{Price::Trail, 2, true, 2}});
     expect_fills(m.point(price(2)), {});
     expect_fills(m.point(price(6), true), {});
     m.start();
     m.order({"Q", "Q", 2}, opposite(side), 1);
-    expect_fills(m.this_point(), {});
+    m.order({"L", "L", 2, 0, From::ThisPoint, group}, opposite(side), 1, {Price::Limit, price(6)});
+    expect_fills(m.this_point(), {{"L", opposite(side), 1, price(6)}});
     const auto& x = m.lots().at(0).exits.at(0);
-    expect(!x.asleep && x.trail.best == price(6) && x.work.at(0).steps == 2,
-           "missed the look after the closing calls");
+    expect(!x.asleep && x.trail.best == price(6) && x.work.at(0).steps == 1,
+           "the trail woke after the limit");
+    m.cancel("Q");
+    expect_fills(m.point(price(4)), {{"T", opposite(side), 1, price(4)}});
 }
 
 // Recorded on TradingView: an armed trail follows each better point.
@@ -1462,6 +1481,56 @@ void two_closes(Side side) {
     m.close({"D", "D", 3, 1, From::ThisPoint}, {"H"}, QuantityIntent::units(2));
     m.close({"C", "C", 3, 2, From::ThisPoint}, {"H"}, QuantityIntent::all());
     expect_fills(m.this_point(), {{"D", opposite(side), 2, 100}, {"C", opposite(side), 3, 100}});
+}
+
+// Rule 7: the oldest lot in the displayed list need not be the lot
+// that a named close took. Each calculation trades at its closing price.
+void named_close_on_close(Side side) {
+    Machine m({0.01, 1}, lot_rank);
+    const auto on_close = [&] {
+        expect_fills(m.this_point(), {});
+        return m.jump(100);
+    };
+    expect_fills(m.point(100), {});
+    m.start();
+    m.entry({"Z", "Z", 1}, side, 1, 2);
+    const auto first = on_close();
+    expect_fills(first, {{"Z", side, 100, 100}});
+    for (Steps size : {100, 101}) {
+        m.start();
+        m.entry({"L41", "L41", 1}, side, size / 100.0, 2);
+        const auto opened = on_close();
+        expect_fills(opened, {{"L41", side, size, 100}});
+        m.start();
+        m.close({"C", "C", 3}, {"L41"}, QuantityIntent::all());
+        const auto closed = on_close();
+        expect_fills(closed, {{"C", opposite(side), size, 100}});
+        expect_cut(closed[0], opened[0].lot, size);
+        expect(m.lots().size() == 1 && m.lots()[0].number == first[0].lot
+               && m.lots()[0].id == "Z" && m.lots()[0].steps == (side == Side::Buy ? 100 : -100),
+               "named close spent the older lot or left part of the named lot");
+    }
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+// A and Q share a slot. In 4.1 Q opened last so X took Q's two before A's one.
+void rank_before_open(Side side) {
+    auto m = empty_machine();
+    const auto all = QuantityIntent::all();
+    m.start();
+    m.exit({"W", "W", 4}, {"A"}, all, {{Price::Stop, 100}}); // nothing to cover
+    m.order({"A", "A", 2}, side, 1);
+    m.order({"Q", "Q", 2}, side, 2);
+    m.exit({"W", "W", 4}, {"Q"}, all, {{Price::Stop, 100}});
+    m.cancel("W"); // Q keeps its place
+    const auto opened = m.jump(100);
+    expect_fills(opened, {{"A", side, 1, 100}, {"Q", side, 2, 100}});
+    m.start();
+    m.exit({"X", "X", 4}, {}, all, {{Price::Stop, 100}});
+    const auto fills = m.jump(100);
+    expect_fills(fills, {{"X", opposite(side), 1, 100}, {"X", opposite(side), 2, 100}});
+    expect_cut(fills[0], opened[0].lot, 1);
+    expect_cut(fills[1], opened[1].lot, 2);
 }
 
 // Derived, not measured: the rank gets even the ids whose lots are gone.
@@ -2261,6 +2330,59 @@ void cut_after_zero(Side side) {
     }
 }
 
+// Derived from the rule; the old value had no TradingView reading.
+// O's cut cannot renew Y. In 4.1 cancelling X before another fill
+// still left Y at zero, so only O traded.
+void cancel_after_reduction(Side side) {
+    auto m = holding(side, 4);
+    const auto other = opposite(side);
+    const double far = side == Side::Buy ? 102 : 98;
+    m.order(member("O", reduce), other, 2, {Price::Limit, 100});
+    m.exit({"X", "X", 4}, {}, QuantityIntent::units(1), {{Price::Limit, far}});
+    m.exit(member("Y", reduce, 4), {}, QuantityIntent::units(2), {{Price::Limit, 100}});
+    expect_fills(m.point(100), {{"O", other, 2, 100}});
+    m.start();
+    m.cancel("X");
+    expect_fills(m.jump(100), {{"Y", other, 2, 100}});
+}
+
+// Derived from the rule; the old value had no TradingView reading.
+// A lowers B and C to one each. B then takes the collected C to zero.
+// In 4.1 C's fill renewed D, which traded three instead of one.
+void collected_at_zero(Side side) {
+    auto m = holding(side, 6);
+    const auto other = opposite(side);
+    const auto price = [side](double loss) { return side == Side::Buy ? 100 - loss : 100 + loss; };
+    m.exit(member("A", reduce, 4), {}, QuantityIntent::units(1), {{Price::Limit, 100}});
+    m.exit(member("B", reduce, 4), {}, QuantityIntent::units(2), {{Price::Stop, price(2)}});
+    m.exit(member("C", reduce, 4), {}, QuantityIntent::units(2), {{Price::Stop, price(1)}});
+    m.exit({"D", "D", 4}, {}, QuantityIntent::all(), {{Price::Stop, price(3)}});
+    expect_fills(m.point(100), {{"A", other, 1, 100}});
+    expect_fills(m.jump(price(2)), {{"B", other, 1, price(2)}, {"C", other, 1, price(2)}});
+    expect_fills(m.point(price(3)), {{"D", other, 1, price(3)}});
+}
+
+// The first cut leaves four on each price. Moving just the limit
+// restores seven there. The next cut takes only the stop to zero.
+void cut_one_price(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    const auto other = opposite(side);
+    auto m = holding(side, 10);
+    const auto bracket = [&](double gain) {
+        m.exit(member("Y", reduce, 4), {}, QuantityIntent::units(7),
+               {{Price::Limit, price(gain)}, {Price::Stop, price(-2)}});
+    };
+    bracket(5);
+    m.order(member("A", reduce), other, 3, {Price::Limit, price(1)});
+    expect_fills(m.point(price(1)), {{"A", other, 3, price(1)}});
+    m.start();
+    bracket(6);
+    m.order(member("B", reduce), other, 4, {Price::Limit, price(2)});
+    expect_fills(m.point(price(2)), {{"B", other, 4, price(2)}});
+    expect_fills(m.point(price(-2)), {});
+    expect_fills(m.point(price(6)), {{"Y", other, 3, price(6)}});
+}
+
 // Recorded: a working exit spends its own reservation.
 // The other exit keeps the units the group left, even after a miss.
 void same_lot(Side side) {
@@ -2327,10 +2449,12 @@ void grouped_trail(Side side) {
     expect_fills(stop, {{"Y", other, 7, price(3)}});
     expect(stop[0].leg == 0 && stop[0].call.text == 32, "gap filled the farther stop");
 
-    // A different activation on the same tick starts a fresh trail.
+    // Recorded on TradingView in December 2026 with other numbers:
+    // a new start resets the trail, but the same stop now keeps its place.
     update(changed, 4.75);
-    expect(changed.lots().at(0).exits.at(0).work.at(0).place > moved,
-           "rounded activation kept the old place");
+    const auto& fresh = changed.lots().at(0).exits.at(0);
+    expect(fresh.trail.place > moved && fresh.work.at(0).place == moved,
+           "new activation must move the trail but keep the same stop");
     expect_fills(changed.point(price(9)), {{"Y", other, 7, price(9)}});
 }
 
@@ -2459,8 +2583,8 @@ void refused_member(Side side) {
 }
 
 // Recorded on TradingView in December 2026 with other numbers:
-// the better price restores the five units. They exhaust the other
-// group member. Derived: resume with a market leg due now.
+// the better price restores five units on the stop but leaves the
+// limit reduced. Derived: resume with a market leg due now.
 void resume_group(Side side) {
     const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
     const auto other = opposite(side);
@@ -2469,7 +2593,7 @@ void resume_group(Side side) {
     const auto j = add_lot(m, side, "J", 3);
     m.exit(member("X", reduce, 4), {"H"}, QuantityIntent::units(3), {{Price::Limit, price(6)}});
     m.exit(member("Y", reduce, 4), {"H"}, QuantityIntent::all(),
-           {{Price::Trail, price(6), false, 4, 11}});
+           {{Price::Trail, price(6), false, 4, 11}, {Price::Limit, price(15)}});
     expect_fills(m.point(price(6)), {{"X", other, 3, price(6)}});
     expect_fills(m.point(price(12)), {});
     expect_fills(m.point(price(11)), {});
@@ -2483,7 +2607,7 @@ void resume_group(Side side) {
     const auto resume = [&](Machine& machine) {
         const auto& y = machine.lots().at(0).exits.at(0);
         expect(y.call.group == reduce && y.trail.best == price(12)
-               && y.made == 5 && y.work.at(0).steps == 5
+               && y.made == 5 && y.work.at(0).steps == 2 && y.work.at(1).steps == 5
                && std::abs(machine.held()) == 8 && std::abs(machine.projected()) == 7,
                "lost the remade trail or the pending market leg");
         const auto now = machine.this_point();
@@ -3092,6 +3216,106 @@ void refused_margin(Side side) {
     expect_fills(m.point(100), {});
 }
 
+template<class Run>
+void expect_invalid(const std::string& name, Run run) {
+    try {
+        run();
+    } catch (const std::invalid_argument& error) {
+        const std::string text = error.what();
+        const auto got = text.find(", got ");
+        expect(text.find("order machine: " + name + " must be ") == 0
+               && got != std::string::npos && got + 6 < text.size(),
+               "wrong error for " + name + ": " + text);
+        return;
+    }
+    throw std::runtime_error("accepted invalid " + name);
+}
+
+void caller_values() {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    expect_invalid("Market::step", [=] { Machine({inf, 1}, lot_rank); });
+    expect_invalid("Market::tick", [] { Machine({1, 0}, lot_rank); });
+    expect_invalid("Market::slippage", [] { Machine({1, 0.25, 0.3}, lot_rank); });
+    expect_invalid("Market::through", [] { Machine({1, 0.25, 0, 0.4}, lot_rank); });
+    expect_invalid("Market::slack", [] { Machine({1, 1, 0, 0, 0.5}, lot_rank); });
+    expect_invalid("Rank", [] { Machine({1, 1}, {}); });
+
+    auto m = holding(Side::Buy, 2);
+    const Call call{"rest", "rest"};
+    const auto all = QuantityIntent::all();
+    m.order(call, Side::Sell, 1, {Price::Stop, 95});
+    m.exit(call, {}, all, {{Price::Limit, 105}});
+    const auto snapshot = [&] {
+        const auto& s = m.state();
+        const auto& lot = s.lots.at(0);
+        const auto& exit = lot.exits.at(0);
+        const auto& order = s.orders.at(0);
+        const auto& book = s.book.at(0);
+        const auto& cover = s.cover.at(0);
+        return std::make_tuple(s.here, s.tail, s.seen, s.lots.size(), lot.number, lot.steps,
+            lot.exits.size(), exit.asleep, exit.work.at(0).steps, exit.work.at(0).level,
+            s.orders.size(), order.call.key, order.place, order.steps, order.price.level,
+            s.book.size(), book.id, book.lot, book.steps, s.cover.size(), cover.call.key,
+            cover.waiting, cover.legs.size(), cover.legs.at(0).level);
+    };
+    const auto before = snapshot();
+    const auto reject = [&](const std::string& name, auto run) {
+        expect_invalid(name, run);
+        expect(snapshot() == before, "rejecting " + name + " changed the machine");
+    };
+    reject("units", [&] { m.entry(call, Side::Buy, -1, 2); });
+    reject("units", [&] { m.order(call, Side::Sell, inf); });
+    reject("Price::level", [&] { m.entry(call, Side::Buy, 1, 2, {Price::Stop, nan}); });
+    reject("Price::level", [&] { m.order(call, Side::Sell, 1, {Price::Limit, inf}); });
+    reject("Price::level", [&] { m.order(call, Side::Sell, 1, {Price::StopLimit, nan, 1}); });
+    reject("Price::limit", [&] { m.order(call, Side::Sell, 1, {Price::StopLimit, 1, nan}); });
+    reject("Price::kind", [&] { m.order(call, Side::Sell, 1, {Price::Trail}); });
+    auto capped = call;
+    capped.highest = nan;
+    reject("Call::highest", [&] { m.entry(capped, Side::Buy, 1, 2); });
+    reject("Call::highest", [&] { m.order(capped, Side::Sell, 1); });
+    reject("Call::highest", [&] { m.close(capped, {}, all); });
+    reject("Call::highest", [&] { m.exit(capped, {}, all, {}); });
+    reject("QuantityIntent::units()", [&] { m.close(call, {}, QuantityIntent::units(-1)); });
+    reject("QuantityIntent::units()", [&] { m.exit(call, {}, QuantityIntent::units(nan), {}); });
+    reject("Leg::level", [&] { m.exit(call, {}, all, {{Price::Limit, inf}}); });
+    reject("Leg::level", [&] { m.exit(call, {}, all, {{Price::Limit, 1}, {Price::Stop, nan}}); });
+    reject("Leg::level", [&] { m.exit(call, {}, all, {{Price::Trail, nan}}); });
+    reject("Leg::offset", [&] { m.exit(call, {}, all, {{Price::Trail, 1, false, -1}}); });
+    reject("Leg::kind", [&] { m.exit(call, {}, all, {{Price::StopLimit}}); });
+
+    reject("price", [&] { m.jump(nan); });
+    reject("price", [&] { m.point(inf); });
+    reject("price", [&] { m.look(nan); });
+    reject("price", [&] { m.margin_call(-inf); });
+    reject("from", [&] { m.next(nan, 1); });
+    reject("to", [&] { m.next(1, inf); });
+
+    struct Replies final : Money {
+        Allowed allowed{1};
+        Due due;
+        Allowed asked(const Asked&) override { return allowed; }
+        Due booked(const Booked&, Steps) override { return due; }
+        Due look(double, Steps) override { return due; }
+    } money;
+    Machine desk({1, 1}, lot_rank, &money);
+    money.allowed = {-1};
+    expect_invalid("Allowed::units", [&] { desk.order(call, Side::Buy, 1); });
+    money.allowed = {1, false, nan};
+    expect_invalid("Allowed::highest", [&] { desk.order(call, Side::Buy, 1); });
+    money.allowed = {1};
+    const auto bad_due = [&](const char* name, Due due) {
+        money.due = due;
+        expect_invalid(name, [&] { desk.look(1); });
+        auto opening = desk;
+        opening.order(call, Side::Buy, 1);
+        expect_invalid(name, [&] { opening.jump(1); });
+    };
+    bad_due("Due::steps", {-1});
+    bad_due("Due::highest", {1, nan});
+}
+
 bool calls_and_points() {
     const struct { const char* name; void (*run)(Side); } rows[] = {
         {"booked lots", booked_lots},
@@ -3126,6 +3350,7 @@ bool calls_and_points() {
         {"trail start", trail_start},
         {"trail between points", trail_between_points},
         {"trail place", trail_place},
+        {"past trail start", past_trail_start},
         {"sleeping trail", sleeping_trail},
         {"trail terms", trail_terms},
         {"trail start ticks", trail_start_ticks},
@@ -3151,6 +3376,8 @@ bool calls_and_points() {
         {"half after a turn", half_after_a_turn},
         {"close at call", close_at_call},
         {"two closes", two_closes},
+        {"named close on close", named_close_on_close},
+        {"rank before open", rank_before_open},
         {"rank history", rank_history},
         {"same price twice", same_price_twice},
         {"priced at call", priced_at_call},
@@ -3183,6 +3410,9 @@ bool calls_and_points() {
         {"finished exit", finished_exit},
         {"zero claim", zero_claim},
         {"cut after zero", cut_after_zero},
+        {"cancel after reduction", cancel_after_reduction},
+        {"collected at zero", collected_at_zero},
+        {"cut one price", cut_one_price},
         {"same lot", same_lot},
         {"grouped trail", grouped_trail},
         {"lowered stop-limit", lowered_stop_limit},
@@ -3193,6 +3423,12 @@ bool calls_and_points() {
         {"resume group", resume_group},
     };
     bool good = true;
+    try {
+        caller_values();
+    } catch (const std::exception& error) {
+        std::cout << "FAIL caller values: " << error.what() << '\n';
+        good = false;
+    }
     try {
         orders_at_open();
     } catch (const std::exception& error) {
