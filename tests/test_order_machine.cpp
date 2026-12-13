@@ -481,6 +481,29 @@ void cancel_and_wake(Side side) {
     expect_fills(m.jump(100), {{"X", opposite(side), 3, 100}});
 }
 
+// Derived, not measured: withdrawing a sleeping bracket resets the
+// book once. A second withdrawal must leave a later play in place.
+void second_withdrawal(Side side) {
+    const auto other = opposite(side);
+    const double direction = side == Side::Buy ? 1 : -1;
+    const double stop = 100 - direction * 2;
+    auto m = holding(side, 6);
+    m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(),
+           {{Price::Limit, 100 + direction * 3}, {Price::Stop, stop}});
+    m.order({"A", "A", 2, 2}, other, 2);
+    expect(m.lots().at(0).exits.at(0).asleep && std::abs(m.projected()) == 4,
+           "first order did not put the bracket to sleep");
+    m.cancel("X");
+    expect(m.cover().empty() && m.lots()[0].exits.empty() && m.projected() == m.held(),
+           "withdrawing cover did not restore the book");
+    m.order({"B", "B", 2, 3}, other, 1);
+    m.cancel("X");
+    expect(std::abs(m.projected()) == 5 && m.lots()[0].exits.empty(),
+           "second withdrawal changed the book or brought the bracket back");
+    expect_fills(m.jump(stop), {{"A", other, 2, stop}, {"B", other, 1, stop}});
+    expect(std::abs(m.held()) == 3, "the bracket spent units after withdrawal");
+}
+
 void expect_cut(const Fill& fill, Ticket lot, Steps steps) {
     expect(fill.taken.size() == 1 && fill.taken[0].lot == lot
            && fill.taken[0].steps == steps, "wrong lot or quantity for " + fill.call.key);
@@ -695,6 +718,34 @@ void refused_fill(Side side) {
     later.start();
     later.cancel("absent");
     expect_fills(later.jump(100), {{"X", other, 3, 100}});
+}
+
+// Derived, not measured: a stop reached at the open sleeps from the
+// entry call, whether the price lets the entry trade or not.
+void entry_against_a_stop(Side side) {
+    const auto other = opposite(side);
+    const double stop = side == Side::Buy ? 98 : 102;
+    for (Steps own : {1, 4}) {
+        auto m = holding(side, 5);
+        m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(), {{Price::Stop, stop}});
+        expect(m.next(100, stop) == stop, "missing stop before the entry");
+        auto refused = m;
+        Call call{"T", "T", 1, 2, From::NextPoint, {}, 0, stop};
+        m.entry(call, other, own, 2);
+        call.highest = stop - 1;
+        refused.entry(call, other, own, 2);
+        expect(m.lots().at(0).exits.at(0).asleep && refused.lots().at(0).exits.at(0).asleep,
+               "entry left the stop working until the open");
+
+        expect_fills(m.jump(stop), {{"T", other, 5 + own, stop}});
+        expect(m.lots().size() == 1 && m.lots()[0].id == "T" && std::abs(m.held()) == own
+               && m.lots()[0].exits.empty() && m.cover().empty(), "new lot inherited the stop");
+        expect_fills(refused.jump(stop), {{"T", other, 0, stop, true}});
+        expect(refused.lots().at(0).exits.at(0).asleep && std::abs(refused.held()) == 5
+               && refused.book().at(0).id == "T" && std::abs(refused.projected()) == own,
+               "refusal woke the stop or undid the entry's play");
+        expect_fills(refused.point(stop), {});
+    }
 }
 
 // Derived, not measured: only a move has to go through a limit.
@@ -1158,6 +1209,115 @@ void distance_from_opening(Side side) {
     const double stop = second - direction * 3;
     expect_fills(m.point(limit), {{"X", opposite(side), 2, limit}});
     expect_fills(losing.point(stop), {{"X", opposite(side), 3, stop}});
+}
+
+// Recorded on TradingView with other numbers: a call waits through a turn.
+// Derived, not measured: the waiting entry turns the holding back.
+void waiting_across_a_turn(Side side) {
+    const auto other = opposite(side);
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    auto m = holding(side, 5);
+    m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(),
+           {{Price::Limit, price(3)}, {Price::Stop, price(-3)}});
+    m.entry({"P", "P", 1, 2}, side, 6, 3, {Price::Stop, price(4)});
+    m.exit({"Y", "Y", 4, 3}, {"P"}, QuantityIntent::all(),
+           {{Price::Limit, price(7)}, {Price::Stop, price(2)}});
+    const auto& exits = m.lots().at(0).exits;
+    expect(exits.size() == 1 && exits[0].call.key == "X" && exits[0].legs.size() == 2
+           && !exits[0].asleep && m.cover().at(1).waiting, "waiting call worked on H");
+    m.entry({"T", "T", 1, 4}, other, 2, 3);
+    expect(exits.at(0).asleep, "entry left H's exit working");
+    expect_fills(m.jump(100), {{"T", other, 7, 100}});
+    expect(m.lots().size() == 1 && m.lots()[0].id == "T" && m.lots()[0].exits.empty()
+           && m.cover().size() == 1 && m.cover()[0].waiting && m.cover()[0].scope.id == "P",
+           "turn lost waiting cover or gave T an exit");
+    m.start();
+    const auto& waiting = m.cover().at(0);
+    expect(waiting.waiting && waiting.legs.at(0).level == price(7)
+           && waiting.legs.at(1).level == price(2) && m.next(100, price(7)) == price(4),
+           "expected the entry before either exit");
+    const auto fills = m.point(price(4));
+    expect_fills(fills, {{"P", side, 6, price(4)}});
+    const auto& p = m.lots().at(0);
+    expect(fills[0].opened == 4 && p.id == "P" && p.exits.size() == 1
+           && p.exits[0].call.key == "Y" && !p.exits[0].asleep && !m.cover().at(0).waiting
+           && p.exits[0].work.at(0).steps == 4 && p.exits[0].work.at(1).steps == 4
+           && m.next(price(4), price(7)) == price(7) && m.next(price(4), 100) == price(2),
+           "P did not get just its own four-unit exit");
+    m.start();
+    m.entry({"T", "T", 1, 5}, other, 1, 3);
+    expect_fills(m.jump(price(2)), {{"T", other, 5, price(2)}});
+    expect(m.lots().size() == 1 && m.lots()[0].exits.empty() && m.cover().empty(),
+           "P's exit survived its full close");
+}
+
+// Derived, not measured: the replacement gets the waiting bracket.
+// The next lot of the same name needs its own call for the new prices.
+void replacement_and_fresh_cover(Side side) {
+    const auto other = opposite(side);
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    auto m = empty_machine();
+    m.point(100);
+    m.start();
+    m.entry({"H", "H", 1, 1}, side, 5, 2, {Price::Limit, price(-6)});
+    m.exit({"X", "X", 4, 2}, {"H"}, QuantityIntent::all(),
+           {{Price::Limit, price(3)}, {Price::Stop, price(-2)}});
+    expect_fills(m.jump(100), {});
+    m.start();
+    m.entry({"H", "H", 1, 3}, side, 5, 2);
+    expect_fills(m.jump(100), {{"H", side, 5, 100}});
+    m.start();
+    const auto& x = m.lots().at(0).exits.at(0);
+    expect(!x.asleep && x.work.at(0).steps == 5 && x.work.at(1).steps == 5
+           && m.next(100, price(3)) == price(3) && m.next(100, price(-2)) == price(-2),
+           "replacement did not get both prices");
+    m.entry({"H", "H", 1, 4}, other, 3, 2);
+    expect(x.asleep && !m.next(100, price(3)) && !m.next(100, price(-2)),
+           "a price still worked after the entry took the lot");
+    const auto turn = m.jump(100);
+    expect_fills(turn, {{"H", other, 8, 100}});
+    expect(m.lots().size() == 1 && m.lots()[0].exits.empty() && m.cover().empty(),
+           "the new H inherited X");
+    m.start();
+    m.exit({"X", "X", 4, 5}, {"H"}, QuantityIntent::all(),
+           {{Price::Limit, price(-6)}, {Price::Stop, price(5)}});
+    expect_fills(m.point(price(3)), {});
+    expect_fills(m.point(price(-2)), {});
+    expect(m.next(100, price(5)) == price(5) && m.next(100, price(-6)) == price(-6),
+           "new bracket kept an old level");
+    const auto fills = m.point(price(-6));
+    expect_fills(fills, {{"X", side, 3, price(-6)}});
+    expect_cut(fills[0], turn[0].lot, 3);
+    expect(m.lots().empty() && m.cover().empty(), "fresh cover outlived its lot");
+}
+
+// Derived, not measured: neither the named nor the general exit can
+// claim any of the new holding when a later close asks for half.
+void half_after_a_turn(Side side) {
+    const auto other = opposite(side);
+    const double stop = side == Side::Buy ? 97 : 103;
+    auto m = holding(side, 5);
+    m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::units(2), {{Price::Stop, stop}});
+    m.exit({"Y", "Y", 4, 2}, {}, QuantityIntent::all(), {{Price::Stop, stop}});
+    const auto& exits = m.lots().at(0).exits;
+    expect(!exits.at(0).asleep && exits[0].work.at(0).steps == 2
+           && !exits.at(1).asleep && exits[1].work.at(0).steps == 3,
+           "expected two stops sharing five units");
+    m.entry({"H", "H", 1, 3}, other, 8, 2);
+    expect(exits[0].asleep && exits[1].asleep, "a stop stayed awake on the spent lot");
+    const auto turn = m.jump(stop);
+    expect_fills(turn, {{"H", other, 13, stop}});
+    expect(m.lots().size() == 1 && m.lots()[0].exits.empty() && m.cover().empty(),
+           "the old holding left a claim on the new one");
+    m.start();
+    m.close({"C", "C", 3, 4}, {}, QuantityIntent::fraction(1, 2));
+    const auto fills = m.jump(100);
+    expect_fills(fills, {{"C", side, 4, 100}});
+    expect_cut(fills[0], turn[0].lot, 4);
+    m.start();
+    expect(m.book().size() == 1 && m.book()[0].lot == turn[0].lot
+           && std::abs(m.book()[0].steps) == 4 && m.lots().at(0).exits.empty()
+           && m.cover().empty(), "old cover returned after the half close");
 }
 
 // Recorded on TradingView: the close trades at the end of the calculation.
@@ -2683,6 +2843,7 @@ bool calls_and_points() {
         {"first scope", first_scope},
         {"cancel leftover", cancel_leftover},
         {"cancel and wake", cancel_and_wake},
+        {"second withdrawal", second_withdrawal},
         {"later lots", later_lots},
         {"end of cover", end_of_cover},
         {"held lots", held_lots},
@@ -2691,6 +2852,7 @@ bool calls_and_points() {
         {"fill prices", fill_prices},
         {"highest price", highest_price},
         {"refused fill", refused_fill},
+        {"entry against a stop", entry_against_a_stop},
         {"through a limit", through_limit},
         {"stop-limit", stop_limit},
         {"repeat a stop-limit", repeat_stop_limit},
@@ -2710,6 +2872,9 @@ bool calls_and_points() {
         {"withdraw a close", withdraw_close},
         {"exit after withdrawal", exit_after_withdrawal},
         {"distance from opening", distance_from_opening},
+        {"waiting across a turn", waiting_across_a_turn},
+        {"replacement and fresh cover", replacement_and_fresh_cover},
+        {"half after a turn", half_after_a_turn},
         {"close at call", close_at_call},
         {"two closes", two_closes},
         {"rank history", rank_history},
