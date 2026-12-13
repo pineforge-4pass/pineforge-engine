@@ -325,11 +325,15 @@ inline void exercise(Shape shape) {
                     && first.trade.entry_time == second.trade.entry_time,
                     "mixed fills did not share one chart bar and entry");
         }
-        // expectation corrected: Open then High -> High then Open, because
-        // the gap opens the next lower bar after the first limit fills.
-        require(reference.ledger()[6].exit_id == "intrabar"
-                && reference.ledger()[7].exit_id == "open",
-                "the High fill must precede the next lower bar's Open fill");
+        // Derived from rule 1, not measured
+        // expectation corrected: open, intrabar -> intrabar, open, because
+        // the first smaller bar crosses 101 before the next opens above 103.
+        const auto intrabar = reference.ledger()[6];
+        const auto open = reference.ledger()[7];
+        require(intrabar.exit_id == "intrabar" && intrabar.exit_price == 101.0
+                && intrabar.qty == 1.0 && open.exit_id == "open"
+                && open.exit_price == 104.0 && open.qty == 1.0,
+                "expected one unit at 101 before one at the next open of 104");
     } else if (shape == Shape::SameBarClose) {
         for (const Host* host : {&reference, &streamed}) {
             require(host->mixed_fills.size() == 2, "expected High then Close bracket fills");

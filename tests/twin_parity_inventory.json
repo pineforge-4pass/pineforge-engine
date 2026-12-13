@@ -199,10 +199,10 @@
     },
     "test_calc_on_order_fills": {
       "baseAssertions": 242,
-      "reason": "the chart-path endpoint row follows the R5 PAR-ORDERS-3 TradingView tapes (pa3-f4-stop-w1-mkt-*): a market add placed by the recalculation on a stop entry's fill exactly at a bar's first extreme fills at that extreme, not at the next waypoint; the entry-bar through-stop rows follow the R5 W4-ENG-POOC-SAMEPASS TradingView tapes (w4-f19c-{long,short}-plain-coof cells LA and SA): a stop already through the open fill that recalculated executes at that fill, not on the next bar; the entry-bar through-limit rows follow the R5 TAIL-D TradingView tape (tests/fixtures/coof_open_limit td-fp17-coof-open cells LA and LE): a limit at or through the open print the recalculation of the open fill places fills at that print on the entry bar, ahead of a valid stop sibling, not on the next bar; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
+      "reason": "the chart-path endpoint row follows the R5 PAR-ORDERS-3 TradingView tapes (pa3-f4-stop-w1-mkt-*): a market add placed by the recalculation on a stop entry's fill exactly at a bar's first extreme fills at that extreme, not at the next waypoint; the entry-bar through-stop rows follow the R5 W4-ENG-POOC-SAMEPASS TradingView tapes (w4-f19c-{long,short}-plain-coof cells LA and SA): a stop already through the open fill that recalculated executes at that fill, not on the next bar; the entry-bar through-limit rows follow the R5 TAIL-D TradingView tape (tests/fixtures/coof_open_limit td-fp17-coof-open cells LA and LE): a limit at or through the open print the recalculation of the open fill places fills at that print on the entry bar, ahead of a valid stop sibling, not on the next bar; rule 4 checks the entry limit at each call, so the next bar fills both First at 105 and Carry at 108",
       "twin": "test_calc_on_order_fills_l4c.cpp",
-      "twinAssertionSha256": "efee2e11d298aef5221157fb6961fc78c95103c44115cd873b9eb53e4ef34d1e",
-      "twinAssertions": 254
+      "twinAssertionSha256": "d78f0329e9ffca279192dd4b9c8daa337af30c02c1452bef40a3135541c8deeb",
+      "twinAssertions": 257
     },
     "test_carried_pooc_short_margin_state": {
       "baseAssertions": 43,

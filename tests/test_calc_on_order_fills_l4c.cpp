@@ -567,9 +567,9 @@ void test_fill_recalc_priced_entries_bypass_legacy_bar_throttle() {
     }
 }
 
-// The stop sent at the opening fill stays above the high. The close
-// sends a nearer stop. Both are waiting when the next bar opens.
-class RecalcPricedCarryProbe final : public CoofBase {
+// The opening fill calls Carry, which stays above this bar's high. The
+// closing calculation adds First. Both stops wait for the next bar.
+class RecalcCarriedStopsProbe final : public CoofBase {
 public:
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0 && position_side_ == PositionSide::FLAT) {
@@ -584,9 +584,9 @@ public:
     }
 };
 
-void test_carried_stops_from_fill_and_close_trade_in_price_order() {
-    std::printf("test_carried_stops_from_fill_and_close_trade_in_price_order\n");
-    RecalcPricedCarryProbe p;
+void test_recalc_and_close_stops_fill_in_price_order_on_next_bar() {
+    std::printf("test_recalc_and_close_stops_fill_in_price_order_on_next_bar\n");
+    RecalcCarriedStopsProbe p;
     Bar bars[] = {
         {100.0, 101.0, 99.0, 100.0, 1000.0,   900'000},
         {100.0, 106.0, 90.0, 100.0, 1000.0, 1'800'000},
@@ -595,8 +595,12 @@ void test_carried_stops_from_fill_and_close_trade_in_price_order() {
     p.run(bars, 3);
 
     CHECK(p.last_error().empty());
-    // expectation corrected: 2 -> 3, because both resting stops trade
-    // on the rise from the next open, the nearer one first.
+    // Follows the recorded rule: rule 4 (order machine version 5)
+    // expectation corrected: 2 -> 3 lots, because both stops were allowed
+    // at their calls and the path from 100 to 110 reaches both.
+    CHECK((p.open_lot_ids() == std::vector<std::string>{"L0", "First", "Carry"}));
+    CHECK((p.open_lot_prices() == std::vector<double>{100.0, 105.0, 108.0}));
+    CHECK(p.signed_size() == 3.0);
     const auto lots = p.native_open_lots(bars[2].close);
     CHECK(lots.size() == 3);
     if (lots.size() == 3) {
@@ -1714,7 +1718,7 @@ int main() {
     test_stop_limit_activation_survives_segment_split();
     test_stop_limit_activation_commits_only_through_consumed_cursor();
     test_fill_recalc_priced_entries_bypass_legacy_bar_throttle();
-    test_carried_stops_from_fill_and_close_trade_in_price_order();
+    test_recalc_and_close_stops_fill_in_price_order_on_next_bar();
     test_close_cleanup_does_not_leak_into_new_position_cycle();
     test_recalc_wrong_side_entry_bar_legs_fill_at_the_open();
     test_recalc_through_stop_fills_before_valid_limit_leg();

@@ -1,11 +1,8 @@
-// An id has one working order. A new call of the id ends the older order
-// first; whether the new one is then sent is a separate question. So a
-// refused call leaves nothing under the id, whatever refused it. A direction
-// that isn't allowed has its own test, test_allowed_direction_at_call.
-//
-// One call changes nothing: an order of the same function and the same kind
-// of price that costs no more than the equity at the calling close but more
-// than that at its own price. There the older order stays.
+// An id has one working order. A call with no units ends the older order.
+// A refusal for lack of funds keeps it if the function, order kind, group
+// and group name match. An entry cut to zero at the close has no units;
+// a plain order that costs too much there is refused instead.
+// A direction that isn't allowed has its own test, test_allowed_direction_at_call.
 
 #include "entry_amount_fixture.hpp"
 
@@ -117,7 +114,7 @@ const Row rows[] = {
     {"price, a sell limit after a limit", 3, false, {entry, 100, -5, none}, {entry, 199, -3, none}, false, 100, -5, Sides::Sell},
     {"price, a sell limit after a limit, same bar", 3, false, {entry, 100, -5, none}, {entry, 199, -3, none}, true, 100, -5, Sides::Sell},
     {"price, the same sell limit", 3, false, {entry, 100, -3, none}, {entry, 199, -3, none}, true, 100, -3, Sides::Sell},
-    // The same second call after an order of another kind is no change.
+    // A refusal after an order of another kind ends the older order.
     {"price, a buy stop after a stop-limit", 3, false, {entry, 100, 5, 4}, {entry, 199, none, 3}, false, 0, 0, Sides::Buy},
     {"price, a buy stop after a market order", 3, false, {entry, 100}, {entry, 199, none, 3}, true, 0, 0, Sides::Buy},
     {"price, a sell limit after a market order", 3, false, {entry, 100}, {entry, 199, -3, none}, true, 0, 0, Sides::Sell},
@@ -129,9 +126,11 @@ const Row rows[] = {
     {"a smaller sell limit", 3, false, {entry, 100, -5, none}, {entry, 40, -3, none}, false, 40, -3, Sides::Sell},
     {"a buy stop too dear at the close", 3, false, {entry, 100, none, 5}, {entry, 220, none, 3}, false, 0, 0, Sides::Buy},
 
-    // Derived from the same rule, not measured.
+    // Derived from rule 5, not measured
     {"plain order, money", 1, true, {order, 10, none, 3}, {order, 400}, false, 0, 0},
-    {"plain order, money, the same stop", 1, true, {order, 10, none, 3}, {order, 400, none, 3}, false, 0, 0},
+    // expectation corrected: no fill -> 10 at the original stop, because
+    // rule 19b refuses the 400 units without replacing the matching stop.
+    {"plain order, money, the same stop", 1, true, {order, 10, none, 3}, {order, 400, none, 3}, false, 10, 3},
     {"plain order, step", 1, true, {order, 10, none, 3}, {order, 0.5}, false, 0, 0},
     {"plain order, price, a buy stop after a stop", 3, false, {order, 100, none, 5}, {order, 199, none, 3}, false, 100, 5, Sides::Buy},
     {"plain order after an entry, price", 3, false, {entry, 100, none, 5}, {order, 199, none, 3}, false, 0, 0, Sides::Buy},
