@@ -1,5 +1,7 @@
 #pragma once
 
+#include <pineforge/market_driver.hpp>
+
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -149,7 +151,11 @@ public:
 
 private:
     friend struct OrderLinkTest; // tests hand fills to the run directly
+    friend class PineScheduler;
 
+    // During Calculate, so_far.close gives the price. Equal prices can
+    // still belong to different points of the chart walk.
+    NativePathPhase calculation_phase() const;
     void finish_bar();
     struct Run; // src/source/order_link_run.hpp
     PineStrategyHost& host_;

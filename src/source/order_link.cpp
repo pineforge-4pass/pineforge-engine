@@ -233,6 +233,10 @@ void OrderLink::Run::update_open_excursions() {
     }
 }
 
+NativePathPhase OrderLink::calculation_phase() const {
+    return run_->phase;
+}
+
 void OrderLink::Run::calculate(double price, bool at_close) {
     here = price;
     closing = at_close;

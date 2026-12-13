@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -945,6 +946,35 @@ OrderLink::ChartBar PineScheduler::chart_path(const Bar& bar, const NativeDecisi
 
 void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& context,
                                    bool suppress_close, PineStrategyHost& host) {
+    // Only the script body sees the fill reply. Restore the driver's
+    // closing point before the checkpoint restore and on exceptions.
+    struct FillCalculation {
+        PineExecutionAdapter& adapter;
+        NativeExecutionConsumer::CalculationScope calculation;
+
+        FillCalculation(PineStrategyHost& host, NativePathPhase phase, double price)
+            : adapter(host.adapter_), calculation(detail::run_consumer(host)) {
+            // CalculationScope publishes its own mutable copy through a
+            // read-only view. The driver's execution frame stays at the close.
+            auto& point = *const_cast<NativeCurrentPointView*>(detail::live_callback_point(host));
+            point.price = price;
+            point.quote_kind = NativeCurrentQuoteKind::MarketDecision;
+            auto& coordinate = point.decision.coordinate;
+            coordinate.path_phase = phase;
+            coordinate.provenance = phase == NativePathPhase::Open
+                ? NativePriceProvenance::ModeledOHLCOpen : NativePriceProvenance::Confirmed;
+
+            adapter.coof_context_ = point.decision;
+            adapter.coof_fill_target_print_ = point.price;
+            adapter.coof_recalc_active_ = true;
+        }
+        ~FillCalculation() {
+            adapter.coof_recalc_active_ = false;
+            adapter.coof_fill_target_print_ = std::numeric_limits<double>::quiet_NaN();
+            adapter.coof_context_ = {};
+        }
+    };
+
     const bool coof = host.scheduler_coof_enabled();
     bool first = true;
     const auto calculate = [&](const OrderLink::Piece& so_far, bool closing) {
@@ -979,6 +1009,10 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
             host.barstate_islast_ = false;
             host.selected_clear_suppressed_evaluation(bar.timestamp);
         } else {
+            // The last stretch belongs to the ordinary closing calculation.
+            std::optional<FillCalculation> reply;
+            if (coof && !closing)
+                reply.emplace(host, host.link_.calculation_phase(), so_far.close);
             publish_calculation(working, host);
             last_published_script_open_ms_ = bar.timestamp;
             if (history_mode_) finish_history_calculation(working, closing, host);
