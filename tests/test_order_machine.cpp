@@ -15,6 +15,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -3117,6 +3118,106 @@ void refused_margin(Side side) {
     expect_fills(m.point(100), {});
 }
 
+template<class Run>
+void expect_invalid(const std::string& name, Run run) {
+    try {
+        run();
+    } catch (const std::invalid_argument& error) {
+        const std::string text = error.what();
+        const auto got = text.find(", got ");
+        expect(text.find("order machine: " + name + " must be ") == 0
+               && got != std::string::npos && got + 6 < text.size(),
+               "wrong error for " + name + ": " + text);
+        return;
+    }
+    throw std::runtime_error("accepted invalid " + name);
+}
+
+void caller_values() {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    expect_invalid("Market::step", [=] { Machine({inf, 1}, lot_rank); });
+    expect_invalid("Market::tick", [] { Machine({1, 0}, lot_rank); });
+    expect_invalid("Market::slippage", [] { Machine({1, 0.25, 0.3}, lot_rank); });
+    expect_invalid("Market::through", [] { Machine({1, 0.25, 0, 0.4}, lot_rank); });
+    expect_invalid("Market::slack", [] { Machine({1, 1, 0, 0, 0.5}, lot_rank); });
+    expect_invalid("Rank", [] { Machine({1, 1}, {}); });
+
+    auto m = holding(Side::Buy, 2);
+    const Call call{"rest", "rest"};
+    const auto all = QuantityIntent::all();
+    m.order(call, Side::Sell, 1, {Price::Stop, 95});
+    m.exit(call, {}, all, {{Price::Limit, 105}});
+    const auto snapshot = [&] {
+        const auto& s = m.state();
+        const auto& lot = s.lots.at(0);
+        const auto& exit = lot.exits.at(0);
+        const auto& order = s.orders.at(0);
+        const auto& book = s.book.at(0);
+        const auto& cover = s.cover.at(0);
+        return std::make_tuple(s.here, s.tail, s.seen, s.lots.size(), lot.number, lot.steps,
+            lot.exits.size(), exit.asleep, exit.work.at(0).steps, exit.work.at(0).level,
+            s.orders.size(), order.call.key, order.place, order.steps, order.price.level,
+            s.book.size(), book.id, book.lot, book.steps, s.cover.size(), cover.call.key,
+            cover.waiting, cover.legs.size(), cover.legs.at(0).level);
+    };
+    const auto before = snapshot();
+    const auto reject = [&](const std::string& name, auto run) {
+        expect_invalid(name, run);
+        expect(snapshot() == before, "rejecting " + name + " changed the machine");
+    };
+    reject("units", [&] { m.entry(call, Side::Buy, -1, 2); });
+    reject("units", [&] { m.order(call, Side::Sell, inf); });
+    reject("Price::level", [&] { m.entry(call, Side::Buy, 1, 2, {Price::Stop, nan}); });
+    reject("Price::level", [&] { m.order(call, Side::Sell, 1, {Price::Limit, inf}); });
+    reject("Price::level", [&] { m.order(call, Side::Sell, 1, {Price::StopLimit, nan, 1}); });
+    reject("Price::limit", [&] { m.order(call, Side::Sell, 1, {Price::StopLimit, 1, nan}); });
+    reject("Price::kind", [&] { m.order(call, Side::Sell, 1, {Price::Trail}); });
+    auto capped = call;
+    capped.highest = nan;
+    reject("Call::highest", [&] { m.entry(capped, Side::Buy, 1, 2); });
+    reject("Call::highest", [&] { m.order(capped, Side::Sell, 1); });
+    reject("Call::highest", [&] { m.close(capped, {}, all); });
+    reject("Call::highest", [&] { m.exit(capped, {}, all, {}); });
+    reject("QuantityIntent::units()", [&] { m.close(call, {}, QuantityIntent::units(-1)); });
+    reject("QuantityIntent::units()", [&] { m.exit(call, {}, QuantityIntent::units(nan), {}); });
+    reject("Leg::level", [&] { m.exit(call, {}, all, {{Price::Limit, inf}}); });
+    reject("Leg::level", [&] { m.exit(call, {}, all, {{Price::Limit, 1}, {Price::Stop, nan}}); });
+    reject("Leg::level", [&] { m.exit(call, {}, all, {{Price::Trail, nan}}); });
+    reject("Leg::offset", [&] { m.exit(call, {}, all, {{Price::Trail, 1, false, -1}}); });
+    reject("Leg::kind", [&] { m.exit(call, {}, all, {{Price::StopLimit}}); });
+
+    reject("price", [&] { m.jump(nan); });
+    reject("price", [&] { m.point(inf); });
+    reject("price", [&] { m.look(nan); });
+    reject("price", [&] { m.margin_call(-inf); });
+    reject("from", [&] { m.next(nan, 1); });
+    reject("to", [&] { m.next(1, inf); });
+
+    struct Replies final : Money {
+        Allowed allowed{1};
+        Due due;
+        Allowed asked(const Asked&) override { return allowed; }
+        Due booked(const Booked&, Steps) override { return due; }
+        Due look(double, Steps) override { return due; }
+    } money;
+    Machine desk({1, 1}, lot_rank, &money);
+    money.allowed = {-1};
+    expect_invalid("Allowed::units", [&] { desk.order(call, Side::Buy, 1); });
+    money.allowed = {1, false, nan};
+    expect_invalid("Allowed::highest", [&] { desk.order(call, Side::Buy, 1); });
+    money.allowed = {1};
+    const auto bad_due = [&](const char* name, Due due) {
+        money.due = due;
+        expect_invalid(name, [&] { desk.look(1); });
+        auto opening = desk;
+        opening.order(call, Side::Buy, 1);
+        expect_invalid(name, [&] { opening.jump(1); });
+    };
+    bad_due("Due::steps", {-1});
+    bad_due("Due::highest", {1, nan});
+}
+
 bool calls_and_points() {
     const struct { const char* name; void (*run)(Side); } rows[] = {
         {"booked lots", booked_lots},
@@ -3219,6 +3320,12 @@ bool calls_and_points() {
         {"resume group", resume_group},
     };
     bool good = true;
+    try {
+        caller_values();
+    } catch (const std::exception& error) {
+        std::cout << "FAIL caller values: " << error.what() << '\n';
+        good = false;
+    }
     try {
         orders_at_open();
     } catch (const std::exception& error) {

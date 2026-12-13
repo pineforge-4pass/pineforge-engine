@@ -3,13 +3,53 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <set>
+#include <sstream>
+#include <stdexcept>
 #include <tuple>
 #include <utility>
 
 namespace pineforge::order_machine {
 namespace {
+
+// A wrong value from the caller would look like a wrong rule.
+template<class Value>
+void check(bool valid, const char* name, const char* requirement, Value value) {
+    if (valid) return;
+    std::ostringstream text;
+    text.precision(std::numeric_limits<double>::max_digits10);
+    text << "order machine: " << name << " must be " << requirement << ", got " << value;
+    throw std::invalid_argument(text.str());
+}
+
+void check_finite(const char* name, double value) {
+    check(std::isfinite(value), name, "finite", value);
+}
+
+void check_amount(const char* name, double value) {
+    check(std::isfinite(value) && value >= 0, name, "finite and at least 0", value);
+}
+
+void check_highest(const Call& call) {
+    if (call.highest)
+        check(!std::isnan(*call.highest), "Call::highest", "a number other than NaN", *call.highest);
+}
+
+void check_order(const Call& call, double units, Price price) {
+    check_highest(call);
+    check_amount("units", units);
+    check(price.kind != Price::Trail, "Price::kind", "Market, Stop, Limit or StopLimit", price.kind);
+    if (price.kind != Price::Market) check_finite("Price::level", price.level);
+    if (price.kind == Price::StopLimit) check_finite("Price::limit", price.limit);
+}
+
+void check_reduction(const Call& call, const QuantityIntent& wish) {
+    check_highest(call);
+    if (wish.kind() == QuantityIntent::Kind::Units)
+        check_amount("QuantityIntent::units()", wish.units());
+}
 
 Steps sign(Side side) { return side == Side::Buy ? 1 : -1; }
 
@@ -187,6 +227,24 @@ bool Price::reached(Side side, double price) const {
     return reached_above(side) ? price >= level : price <= level;
 }
 
+Machine::Machine(Market market, Rank rank, Money* money)
+    : market_(market), rank_(std::move(rank)), money_(money) {
+    check(std::isfinite(market.step) && market.step > 0,
+          "Market::step", "a finite number above 0", market.step);
+    check(std::isfinite(market.tick) && market.tick > 0,
+          "Market::tick", "a finite number above 0", market.tick);
+    check(std::isfinite(market.slack) && market.slack >= 0 && 2 * market.slack < market.tick,
+          "Market::slack", "finite, at least 0 and below half a tick", market.slack);
+    const auto distance = [&](const char* name, double value) {
+        check(std::isfinite(value) && value >= 0
+              && std::abs(value - std::round(value / market.tick) * market.tick) <= market.slack,
+              name, "a finite, nonnegative whole number of ticks", value);
+    };
+    distance("Market::slippage", market.slippage);
+    distance("Market::through", market.through);
+    check(static_cast<bool>(rank_), "Rank", "a callable function", static_cast<bool>(rank_));
+}
+
 double Machine::mark(double price) const {
     return order_action::nearest_tick(price, market_.tick, 0).mark;
 }
@@ -223,6 +281,9 @@ std::vector<Order>::iterator Machine::waiting() {
 }
 
 void Machine::update(std::vector<Order>::iterator old, Due due) {
+    check(due.steps >= 0, "Due::steps", "at least 0", due.steps);
+    if (due.steps > 0)
+        check(!std::isnan(due.highest), "Due::highest", "a number other than NaN", due.highest);
     auto& orders = state_.orders;
     if (old != orders.end()) {
         if (due.steps && !due.sent) {
@@ -247,6 +308,7 @@ void Machine::booked(const Booked& lot) {
 }
 
 void Machine::look(double price) {
+    check_finite("price", price);
     if (!money_) return;
     const auto old = waiting();
     const auto due = money_->look(price, old == state_.orders.end() ? 0 : old->steps);
@@ -282,14 +344,17 @@ void Machine::refuse(const std::string& key) {
 }
 
 void Machine::entry(Call call, Side side, double units, std::size_t cap, Price price) {
+    check_order(call, units, price);
     place({std::move(call), side, cut(units), price, {}, 0, true}, cap);
 }
 
 void Machine::order(Call call, Side side, double units, Price price) {
+    check_order(call, units, price);
     place({std::move(call), side, cut(units), price, {}, 0, true});
 }
 
 void Machine::close(Call call, Scope scope, QuantityIntent wish) {
+    check_reduction(call, wish);
     Steps held = 0;
     std::size_t count = 0;
     for (auto& lot : state_.lots) {
@@ -336,6 +401,9 @@ void Machine::place(Order next, std::optional<std::size_t> cap) {
     if (money_ && !next.close) {
         const auto answer = money_->asked({cap.has_value(), next.side, own, next.steps,
                                            next.price, held(), mark(state_.here)});
+        check(answer.units >= 0, "Allowed::units", "at least 0", answer.units);
+        check(!std::isnan(answer.highest), "Allowed::highest", "a number other than NaN",
+              answer.highest);
         if (answer.refused && same) return;
         next.steps = answer.refused ? 0 : answer.units;
         next.call.highest = answer.highest;
@@ -555,6 +623,12 @@ void Machine::attach(Lot& lot, const Cover& call, Round& round, bool birth) {
 }
 
 void Machine::exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg> legs) {
+    check_reduction(call, wish);
+    for (const auto& leg : legs) {
+        check(leg.kind != Price::StopLimit, "Leg::kind", "Market, Limit, Stop or Trail", leg.kind);
+        if (leg.kind != Price::Market) check_finite("Leg::level", leg.level);
+        if (leg.kind == Price::Trail) check_amount("Leg::offset", leg.offset);
+    }
     const auto mine = ranked(scope);
     const bool market = at_market(legs);
     if (market) {
@@ -670,6 +744,8 @@ Fill Machine::fill(const Turn& due, Round& round) {
 }
 
 std::optional<double> Machine::next(double from, double to) const {
+    check_finite("from", from);
+    check_finite("to", to);
     from = mark(from);
     to = mark(to);
     std::optional<double> first;
@@ -693,11 +769,13 @@ std::optional<double> Machine::next(double from, double to) const {
 }
 
 std::vector<Fill> Machine::jump(double price) {
+    check_finite("price", price);
     state_.here = price;
     return trade(From::NextPoint, std::nullopt, false, take_call());
 }
 
 std::vector<Fill> Machine::point(double price, bool on_the_way) {
+    check_finite("price", price);
     state_.here = price;
     return trade(From::NextPoint, market_.through, on_the_way);
 }
@@ -707,6 +785,7 @@ std::vector<Fill> Machine::this_point() {
 }
 
 std::vector<Fill> Machine::margin_call(double price) {
+    check_finite("price", price);
     auto call = take_call();
     if (!call) return {};
     // Only the exits made by these fills may follow the call here.

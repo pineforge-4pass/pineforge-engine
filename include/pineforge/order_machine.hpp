@@ -261,8 +261,7 @@ public:
 // Exits on each lot: one call can still work on one lot and sleep on another.
 class Machine {
 public:
-    Machine(Market market, Rank rank, Money* money = nullptr)
-        : market_(market), rank_(std::move(rank)), money_(money) {}
+    Machine(Market market, Rank rank, Money* money = nullptr);
 
     void start();
     void entry(Call call, Side side, double units, std::size_t cap, Price price = {});
