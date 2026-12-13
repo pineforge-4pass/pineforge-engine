@@ -1,3 +1,4 @@
+#include <pineforge/selected_window.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <array>
@@ -55,6 +56,47 @@ struct Script final : source::PineStrategyHost {
     std::vector<double> positions, averages;
     std::vector<int> closed;
 };
+
+void old_adapter_submit_stops_run() {
+    Script script([](Script& host, int bar) {
+        if (bar == 0) {
+            source::PineExecutionAdapter adapter(host);
+            adapter.order("old", true, 1);
+        }
+    });
+    script.run(bars.data(), static_cast<int>(bars.size()));
+    assert(script.native_state().kind == NativeLifecycleKind::Failed);
+    assert(script.last_error() == "an order came from the old path");
+    assert(script.positions.size() == 1 && script.native_fills == 0);
+    assert(script.native_working_requests().empty());
+}
+
+void replay_then_finish_partly_open(bool buy) {
+    Script script([buy](Script& host, int bar) {
+        if (bar == 0) host.strategy_order("earlier", !buy, 1);
+        if (bar == 1) host.strategy_entry("held", buy, none, none, 3);
+        if (bar == 4) host.strategy_close("held", "trim", 1);
+    });
+    const pf_selected_window_config_v1 window{
+        sizeof(pf_selected_window_config_v1), 1, bars[2].timestamp, bars.back().timestamp + 60'000};
+    const int status = strategy_set_selected_window_v1(static_cast<BacktestEngine*>(&script), &window);
+    assert(status == 0);
+    script.play();
+    assert(script.native_state().kind == NativeLifecycleKind::Completed);
+    const double side = buy ? 1 : -1;
+    assert((script.positions == std::vector<double>{0, 0, 3 * side, 3 * side, 3 * side, 2 * side}));
+
+    // The last open fills the close. Only the remaining units get a final mark.
+    assert(script.trade_count() == 1 && script.report_trade_count() == 2);
+    const auto closed = script.get_trade(0);
+    const auto open = script.get_report_trade(1);
+    assert(closed.entry_id == "held" && closed.entry_time == window.start_ms);
+    assert(closed.entry_price == bars[2].open && closed.exit_price == bars.back().open);
+    assert(!closed.open_at_end && closed.qty == 1 && closed.exit_time == bars.back().timestamp);
+    assert(open.entry_incarnation == closed.entry_incarnation && open.open_at_end);
+    assert(open.qty == 2 && open.exit_price == bars.back().close);
+    assert(script.live_position_size() == 2 * side);
+}
 
 void hold_then_close(bool buy) {
     Script script([buy](Script& host, int bar) {
@@ -118,7 +160,9 @@ void turn_and_stay_open(bool buy) {
 } // namespace
 
 int main() {
+    old_adapter_submit_stops_run();
     for (bool buy : {true, false}) {
+        replay_then_finish_partly_open(buy);
         hold_then_close(buy);
         limit_waits_three_bars(buy);
         turn_and_stay_open(buy);
