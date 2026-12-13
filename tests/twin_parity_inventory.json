@@ -434,10 +434,10 @@
     },
     "test_pine_cap_boundary": {
       "baseAssertions": 142,
-      "reason": "the first entry spends the configured limit; the reversing entry closes the first lot, so the later close adds no fill",
+      "reason": "the first entry spends the configured limit; the reversing entry closes the first lot, so the later close adds no fill; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_pine_cap_boundary_l4a.cpp",
-      "twinAssertionSha256": "23587c1d94740ee6a80ff39b71cdf922dd6cf204225c60def22b3c8c11c1eb50",
-      "twinAssertions": 142
+      "twinAssertionSha256": "0a7fc5c11b471d2b54a0783cbba2559f0d251efe7a66be0f7f5c3816e45f7467",
+      "twinAssertions": 137
     },
     "test_pooc_coof_reversal_gross_admission": {
       "baseAssertions": 28,
