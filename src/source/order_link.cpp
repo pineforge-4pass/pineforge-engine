@@ -125,6 +125,8 @@ void OrderLink::bar(const ChartBar& bar, const std::function<void(bool)>& calcul
         run.risk.day(run.account.equity(bar.open), booked);
     }
 
+    // A new bar starts a new point even at the previous close's price.
+    run.fresh.clear();
     run.at_point = true;
     run.walk.open(bar.open);
     const bool low_first = bar.open - bar.low <= bar.high - bar.open;
@@ -168,11 +170,13 @@ void OrderLink::Run::calculate(double price, bool at_close) {
 }
 
 bool OrderLink::Run::passed(double price) {
+    // An empty stretch can visit the opening price again. Count the
+    // opening fees only once the path leaves that point.
+    if (!at_point && price != here) fresh.clear();
     here = price;
     double equity = account.equity(price);
     for (const auto& lot : account.state().lots)
         if (std::find(fresh.begin(), fresh.end(), lot.number) != fresh.end()) equity += lot.fee;
-    fresh.clear();
     at_point = false;
     if (!risk.passed(machine, settings, equity, limit_ref, std::exchange(to_close, false)))
         return false;
@@ -186,7 +190,13 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
     settle(fill);
     if (fill.opened) {
         openings[fill.lot] = last_opening;
-        if (at_point) fresh.push_back(fill.lot);
+        // A move can fill both on the way and at its destination. Use
+        // the chart point, not the execution price adjusted for slippage.
+        if (!at_point && here != machine.state().here) {
+            fresh.clear();
+            here = machine.state().here;
+        }
+        fresh.push_back(fill.lot);
     }
 
     // The account closes the same trades in the same order. It hands out
