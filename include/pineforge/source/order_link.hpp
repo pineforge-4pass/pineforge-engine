@@ -55,7 +55,7 @@ public:
     // twice has one place.
     void close(const std::string& entry_id, const std::string& comment, double qty,
                double percent, bool immediately, std::uint64_t place);
-    void close_all();
+    void close_all(const std::string& comment = {});
 
     struct Exit {
         std::string id, from_entry;

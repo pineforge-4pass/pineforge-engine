@@ -258,7 +258,7 @@ public:
             // At the level the orders have had their turn. Z fills one bar later.
             standing_ = native_events(0).size();
             strategy_cancel_all();
-            close_all("Z");
+            strategy_close_all("Z");
         }
     }
 
@@ -406,7 +406,6 @@ private:
     };
     std::vector<Waiting> waiting_;
     std::vector<std::string> queue_;
-    std::map<std::uint64_t, std::string> close_names_;
     std::string problem_;
     Trades observed_;
     int rows_ = 0;
@@ -532,9 +531,7 @@ private:
 
     std::string name_of(const std::string& comment, const std::string& id, std::uint64_t incarnation) {
         if (!comment.empty()) return comment;
-        const auto it = close_names_.find(incarnation);
-        if (id == "__close__" && it != close_names_.end()) return it->second;
-        problem_ = "expected order comment or known close_all, got '" + id +
+        problem_ = "expected order comment, got '" + id +
                    "' with empty comment, incarnation " + std::to_string(incarnation);
         return {};
     }
@@ -553,17 +550,6 @@ private:
         }
     }
 
-    void close_all(const std::string& name) {
-        strategy_close_all();
-        // close_all has no comment. A replacement gets a new incarnation;
-        // if the call did nothing, emplace keeps the old one's name.
-        for (const auto& row : native_working_requests()) {
-            const auto& order = *row.definition;
-            if (order.request.label == "__close__" && order.request.comment.empty())
-                close_names_.emplace(order.handle.incarnation, name);
-        }
-    }
-
     void send(const Call& call) {
         switch (call.kind) {
         case Kind::Entry:
@@ -575,7 +561,7 @@ private:
         case Kind::Close:
             strategy_close(call.id, call.name, call.units, call.percent, false, call.token);
             break;
-        case Kind::CloseAll: close_all(call.name); break;
+        case Kind::CloseAll: strategy_close_all(call.name); break;
         case Kind::Cancel: strategy_cancel(call.id); break;
         case Kind::CancelAll: strategy_cancel_all(); break;
         }

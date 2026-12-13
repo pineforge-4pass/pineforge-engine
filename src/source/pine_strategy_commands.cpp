@@ -86,7 +86,7 @@ void PineStrategyHost::strategy_close(const std::string& id, const std::string& 
     orders().close(id, comment, qty, qty_percent, immediately, callsite_token);
 }
 
-void PineStrategyHost::strategy_close_all() {
+void PineStrategyHost::strategy_close_all(const std::string& comment) {
     if (detail::capture_pre_roll_command(*this, current_bar_.timestamp, config_, [] {
             return detail::IntentCloseAll{};
         })) {
@@ -96,7 +96,10 @@ void PineStrategyHost::strategy_close_all() {
         return;
     adapter_.set_configuration(config_);
     admit_strategy_close_all();
-    orders().close_all();
+    if constexpr (order_machine_decides)
+        link_.close_all(comment);
+    else
+        adapter_.close_all();
 }
 
 void PineStrategyHost::strategy_exit(const std::string& id, const std::string& from_entry,

@@ -516,7 +516,7 @@ public:
     void strategy_close(const std::string& id, const std::string& comment,
                         double qty, double qty_percent, bool immediately,
                         std::uint64_t callsite_token);
-    void strategy_close_all();
+    void strategy_close_all(const std::string& comment = {});
     void strategy_exit(const std::string& id, const std::string& from_entry,
                        double limit_price, double stop_price,
                        double trail_points = std::numeric_limits<double>::quiet_NaN(),

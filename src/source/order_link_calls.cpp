@@ -85,11 +85,12 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
     pine::orders::close(run.machine, run.settings, run.moment(), call);
 }
 
-void OrderLink::close_all() {
+void OrderLink::close_all(const std::string& comment) {
     auto& run = *run_;
     if (run.risk.refuses()) return;
     pine::orders::CloseCall call{};
-    call.ref = run.note(Run::Note::CloseAll, "", "");
+    call.text = run.text(comment);
+    call.ref = run.note(Run::Note::CloseAll, "", comment);
     pine::orders::close_all(run.machine, run.settings, run.moment(), call);
 }
 
