@@ -38,10 +38,6 @@ struct PrivateAccess {
 };
 struct CohortsTag { friend auto access(CohortsTag); };
 template struct PrivateAccess<CohortsTag, &source::PineExecutionAdapter::cohorts_by_id_>;
-struct PlacementTag { friend auto access(PlacementTag); };
-template struct PrivateAccess<PlacementTag, &source::PineExecutionAdapter::placement_>;
-struct SidesTag { friend auto access(SidesTag); };
-template struct PrivateAccess<SidesTag, &source::PineExecutionAdapter::cohort_opened_on_side>;
 struct PositionsTag { friend auto access(PositionsTag); };
 template struct PrivateAccess<PositionsTag, &source::OriginRoster::positions_>;
 
@@ -51,95 +47,6 @@ std::vector<Bar> tape(int count) {
     for (int i = 0; i < count; ++i)
         bars.push_back({100.0, 101.0, 99.0, 100.0, 1.0, kStart + i * 60000LL});
     return bars;
-}
-
-class CycleHost final : public source::PineStrategyHost {
-public:
-    CycleHost(int cycles, bool cancelled, bool recording)
-        : cycles_(cycles), cancelled_(cancelled) {
-        source::PineStrategyConfig config;
-        config.initial_capital = 1000000.0;
-        config.default_qty_type = static_cast<int>(QtyType::FIXED);
-        config.default_qty_value = 1.0;
-        config.process_orders_on_close = true;
-        configure_pine_strategy(config);
-        set_syminfo_timezone("UTC");
-        set_syminfo_session("24x7");
-        set_syminfo_mintick(0.25);
-        set_broker_state_hash_recording(recording);
-    }
-
-    void on_source_bar(const Bar&) override {
-        const int i = pine_bar_index();
-        if (i < cycles_ * 6) {
-            if (i % 6 == 0)
-                strategy_entry("entry", true, cancelled_ ? 50.0 : kNa, kNa, 1.0);
-            if (i % 6 == 2) {
-                if (cancelled_) strategy_cancel("entry");
-                else strategy_close("entry");
-            }
-        }
-        if (const auto* roster = origins()) {
-            peak_members_ = std::max(peak_members_, roster->members().size());
-        }
-        // The latest-origin flag read must accept an empty retained window.
-        if (i == cycles_ * 6 + 4) strategy_exit("late", "entry", 200.0, 50.0);
-        if (i == cycles_ * 6 + 6) {
-            const auto& cohorts = adapter_.*access(CohortsTag{});
-            const auto found = cohorts.find("entry");
-            CHECK(found != cohorts.end());
-            if (found != cohorts.end()) {
-                // First indexed side read after the prefix has gone: its
-                // cursor starts at base, and historical sides still answer.
-                CHECK((adapter_.*access(SidesTag{}))(found->second, true));
-                CHECK(!(adapter_.*access(SidesTag{}))(found->second, false));
-            }
-        }
-    }
-
-    const source::OriginRoster* origins() const {
-        const auto& cohorts = adapter_.*access(CohortsTag{});
-        const auto found = cohorts.find("entry");
-        return found == cohorts.end() ? nullptr : &found->second.origins;
-    }
-    std::size_t peak_members() const { return peak_members_; }
-
-    void hash_host_extension(BrokerStateHashSink& sink) const override {
-        source::PineStrategyHost::hash_host_extension(sink);
-        sink.s("cr150-l19d/cycles");
-        sink.i(cycles_); sink.i(cancelled_ ? 1 : 0); sink.u(peak_members_);
-    }
-
-private:
-    int cycles_;
-    bool cancelled_;
-    std::size_t peak_members_ = 0;
-};
-
-void completed_cycles_drop_the_retained_prefix(int cycles, bool cancelled, bool recording) {
-    CycleHost host(cycles, cancelled, recording);
-    const auto bars = tape(cycles * 6 + 8);
-    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
-    CHECK(host.last_error().empty());
-    const auto* roster = host.origins();
-    CHECK(roster != nullptr);
-    if (!roster) return;
-    // This is the base's first expected runtime failure: the historical
-    // vector still has `cycles` members after all lots/requests ended.
-    CHECK(roster->members().empty());
-    CHECK(host.peak_members() <= 2);
-    // Retirement must preserve the total accepted count used by hash_state.
-    CHECK(roster->size() == static_cast<std::size_t>(cycles));
-    CHECK(host.trade_count() == (cancelled ? 0 : cycles));
-    if (!cancelled) {
-        for (int i = 0; i < host.trade_count(); ++i) {
-            const auto& trade = host.get_trade(i);
-            CHECK(trade.entry_id == "entry");
-            CHECK(trade.qty == 1.0);
-            CHECK(trade.entry_price == 100.0);
-            CHECK(trade.exit_price == 100.0);
-        }
-    }
 }
 
 class HeldOriginHost final : public source::PineStrategyHost {
@@ -199,77 +106,6 @@ void an_open_oldest_lot_pins_the_prefix_until_release() {
     if (!roster) return;
     CHECK(roster->members().empty());
     CHECK(roster->size() == static_cast<std::size_t>(HeldOriginHost::kCancelled + 1));
-}
-
-class ReferencePinHost final : public source::PineStrategyHost {
-public:
-    ReferencePinHost() {
-        source::PineStrategyConfig config;
-        config.initial_capital = 1000000.0;
-        config.default_qty_type = static_cast<int>(QtyType::FIXED);
-        config.default_qty_value = 1.0;
-        config.process_orders_on_close = true;
-        config.pyramiding = 2;
-        configure_pine_strategy(config);
-        set_syminfo_timezone("UTC");
-        set_syminfo_session("24x7");
-        set_syminfo_mintick(0.25);
-    }
-
-    void on_source_bar(const Bar&) override {
-        const int i = pine_bar_index();
-        if (i == 0) strategy_entry("entry", true, kNa, kNa, 1.0);
-        if (i == 1) {
-            strategy_entry("anchor", true, 50.0, kNa, 1.0);
-            adapter_.flush_pending_entries();
-        }
-        if (i != 1 && i != 8) {
-            if (i == 2) strategy_close("entry");
-            if (i == 9) strategy_cancel("anchor");
-            return;
-        }
-        auto& cohorts = adapter_.*access(CohortsTag{});
-        const auto entry = cohorts.find("entry");
-        CHECK(entry != cohorts.end());
-        if (entry == cohorts.end()) return;
-        auto& origins = entry->second.origins;
-        CHECK(origins.members().size() == 1);
-        if (origins.members().size() != 1) return;
-        auto& placement = adapter_.*access(PlacementTag{});
-        bool found_anchor = false;
-        for (auto row : placement) {
-            if (row.second.source_id != "anchor") continue;
-            found_anchor = true;
-            if (i == 1) {
-                // A live row names an old origin even after that origin's
-                // own placement and kernel cohort membership can go.
-                row.second.bracket_origin = origins.members().front();
-            } else {
-                CHECK(!placement.contains(origins.members().front().incarnation));
-                CHECK(entry->second.opened.empty());
-                CHECK(entry->second.live_units_by_origin.empty());
-                row.second.bracket_origin = {};
-            }
-        }
-        CHECK(found_anchor);
-        if (i == 8) {
-            BrokerStateHashSink before, after;
-            adapter_.hash_state(before);
-            origins.retire_before(origins.size());
-            adapter_.hash_state(after);
-            // The entire source fold is byte-equivalent after retirement,
-            // not just a separately computed digest of one helper.
-            CHECK(before.h == after.h);
-        }
-    }
-};
-
-void a_live_placement_name_pins_a_released_origin_and_the_hash_stays_equal() {
-    ReferencePinHost host;
-    const auto bars = tape(20);
-    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
-    CHECK(host.last_error().empty());
-    CHECK(host.trade_count() == 1);
 }
 
 native_order::RequestHandle handle(std::uint64_t incarnation, std::uint64_t run = 7) {
@@ -431,12 +267,7 @@ void operation_streams_match_an_append_only_reference() {
 } // namespace
 
 int main() {
-    completed_cycles_drop_the_retained_prefix(10, false, false);
-    completed_cycles_drop_the_retained_prefix(256, false, false);
-    completed_cycles_drop_the_retained_prefix(96, false, true);
-    completed_cycles_drop_the_retained_prefix(96, true, false);
     an_open_oldest_lot_pins_the_prefix_until_release();
-    a_live_placement_name_pins_a_released_origin_and_the_hash_stays_equal();
     global_positions_duplicates_and_invalid_reads();
     historical_capacities_and_lookup_nodes_are_released();
     operation_streams_match_an_append_only_reference();

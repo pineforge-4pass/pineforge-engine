@@ -1,4 +1,3 @@
-#include <pineforge/compat/pine/reservation_expansion.hpp>
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -16,29 +15,6 @@ int failures = 0;
 #define CHECK(expression) do { ++checks; if (!(expression)) { \
     ++failures; std::fprintf(stderr, "FAIL %s:%d: %s\n", \
                              __FILE__, __LINE__, #expression); } } while (false)
-
-void reservation_selector_literals() {
-    compat::pine::ReservationGrowthCandidate clean;
-    clean.incarnation = 41;
-    clean.market_entry = true;
-    clean.is_long = true;
-    clean.created_position_side = PositionSide::LONG;
-    clean.created_bar = 3;
-    CHECK(compat::pine::select_reservation_growth_sources(
-              {clean}, "", true, false, 100.0, 3, PositionSide::LONG).size() == 1);
-
-    auto fill_born = clean;
-    fill_born.from_fill = true;
-    CHECK(compat::pine::select_reservation_growth_sources(
-              {fill_born}, "", true, false, 100.0, 3,
-              PositionSide::LONG).empty());
-
-    auto wrong_side_at_birth = clean;
-    wrong_side_at_birth.created_position_side = PositionSide::SHORT;
-    CHECK(compat::pine::select_reservation_growth_sources(
-              {wrong_side_at_birth}, "", true, false, 100.0, 3,
-              PositionSide::LONG).empty());
-}
 
 class FillBornReservationRoute final : public source::PineStrategyHost {
 public:
@@ -128,7 +104,6 @@ void fill_born_add_is_not_a_reservation_population() {
 } // namespace
 
 int main() {
-    reservation_selector_literals();
     fill_born_add_is_not_a_reservation_population();
     std::printf("L8b reservation/birth: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

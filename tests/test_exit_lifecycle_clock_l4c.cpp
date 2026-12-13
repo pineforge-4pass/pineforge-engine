@@ -5,7 +5,6 @@
 // Native lifecycle clocks and a literal engine hook/rebind control.
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
-#include <pineforge/compat/pine/exit_lifecycle.hpp>
 #include <cstdio>
 #include <functional>
 using namespace pineforge;

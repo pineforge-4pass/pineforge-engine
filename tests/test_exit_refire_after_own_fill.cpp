@@ -23,21 +23,12 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <variant>
 #include <vector>
 
 namespace {
 
 using namespace pineforge;
-
-using ExitMemberSignature = void (source::PineExecutionAdapter::*)(
-    const source::SourceId&, const source::SourceId&,
-    double, double, double, double, double, double,
-    const std::string&, double, const std::string&, double, double);
-static_assert(std::is_same_v<decltype(&source::PineExecutionAdapter::exit),
-                             ExitMemberSignature>,
-              "PineExecutionAdapter::exit must retain its original public signature");
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kOpeningQty = 256.0;

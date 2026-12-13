@@ -1423,6 +1423,7 @@ private:
     // requested value before the retained boundary input is fed.
     void publish_security_eval_state_at_calling_boundary(SecurityEvalState& state);
     void scheduler_record_range_end(const Bar&);
+    void record_applied_range_end();
     void present_report(ReportC*) const override;
     // Pine presentation re-marks owning trade/equity arrays, including an
     // unbound host's future terminal quote. No bounded-state adapter exists.

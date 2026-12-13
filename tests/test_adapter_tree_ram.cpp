@@ -49,18 +49,6 @@ namespace no = pineforge::native_order;
 using detail::ScratchManifest;
 using detail::ScratchResource;
 using detail::ScratchSlab;
-using Adapter = source::PineExecutionAdapter;
-template<class Tag, auto Member> struct Access {
-    friend auto access(Tag) { return Member; }
-};
-struct Cohorts { friend auto access(Cohorts); };
-struct CohortFor { friend auto access(CohortFor); };
-struct CohortSides { friend auto access(CohortSides); };
-struct Placements { friend auto access(Placements); };
-template struct Access<Cohorts, &Adapter::cohorts_by_id_>;
-template struct Access<CohortFor, &Adapter::cohort_for>;
-template struct Access<CohortSides, &Adapter::cohort_opened_on_side>;
-template struct Access<Placements, &Adapter::placement_>;
 constexpr double kNa = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kStart = 1736121600000LL;
 
@@ -479,88 +467,6 @@ public:
     bool checked = false;
 };
 
-class StaleCohortSideHost final : public TreeHost {
-public:
-    StaleCohortSideHost() : TreeHost(owner(true, 128, 16384, 4, 4)) {}
-
-    void on_source_bar(const Bar&) override {
-        if (pine_bar_index() != 0) return;
-        bind_trees();
-        auto& table = adapter_.*access(Cohorts{});
-        (void)(adapter_.*access(CohortFor{}))("old-sides");
-        auto old = table.find("old-sides");
-        require(old != table.end(), "old side-cache cohort was created");
-        const auto old_address = &old->second;
-        for (std::uint64_t i = 0; i < 20; ++i)
-            old->second.origins.push_back({{"stale-sides", 1}, 100 + i});
-        require(!(adapter_.*access(CohortSides{}))(old->second, true),
-                "old side-cache cohort has no opening placement");
-
-        // This is the lifecycle that used to leave a pointer-keyed folded
-        // entry behind: the retained member window becomes empty before the
-        // row is spilled, outside retire_origin_prefixes.
-        old->second.origins.retire_before(old->second.origins.size());
-        old = table.end(); // release the iterator pin before the explicit spill
-        table.spill();
-
-        auto fresh = table.end();
-        for (std::size_t attempt = 0; attempt < 64; ++attempt) {
-            std::string id = "new-00000";
-            auto value = attempt;
-            for (int digit = 8; digit >= 4; --digit) {
-                id[static_cast<std::size_t>(digit)]
-                    = static_cast<char>('0' + value % 10);
-                value /= 10;
-            }
-            (void)(adapter_.*access(CohortFor{}))(id);
-            auto candidate = table.find(id);
-            if (&candidate->second == old_address) {
-                fresh = std::move(candidate);
-                break;
-            }
-            candidate = table.end();
-            table.spill();
-        }
-#if defined(__SANITIZE_ADDRESS__)
-        constexpr bool address_sanitizer = true;
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
-        constexpr bool address_sanitizer = true;
-#else
-        constexpr bool address_sanitizer = false;
-#endif
-#else
-        constexpr bool address_sanitizer = false;
-#endif
-        if constexpr (address_sanitizer) {
-            if (fresh == table.end()) {
-                // ASAN's quarantine prevents reproducing the stale-pointer
-                // precondition here. Release and debug retain the red-capable
-                // address-reuse witness; ASAN still exercises the full fold.
-                (void)(adapter_.*access(CohortFor{}))("new-asan");
-                fresh = table.find("new-asan");
-            }
-            require(fresh != table.end(), "the replacement cohort was created");
-        } else {
-            require(fresh != table.end(),
-                    "the replacement cohort reuses the spilled row address");
-        }
-        for (std::uint64_t i = 0; i < 20; ++i)
-            fresh->second.origins.push_back({{"stale-sides", 1}, 1000 + i});
-        source::PlacementSnapshot opening;
-        opening.opening = true;
-        opening.is_long = true;
-        opening.source_id = "new-sides";
-        opening.command_sequence = 1;
-        (adapter_.*access(Placements{})).try_emplace(1000, std::move(opening));
-        require((adapter_.*access(CohortSides{}))(fresh->second, true),
-                "handle-keyed side cache folds the replacement cohort from zero");
-        checked = true;
-    }
-
-    bool checked = false;
-};
-
 class RankRefusalHost final : public TreeHost {
 public:
     explicit RankRefusalHost(bool byte_limit) : TreeHost(owner(true, 1, 1, byte_limit ? 1 : 0, 0)) {}
@@ -630,11 +536,6 @@ void adapter_capacity_before_command_and_financial_commit() {
     require(close_all.last_error().empty() && close_all.checked,
             close_all.last_error().empty() ? "close-all second-side cohort ticket witness completed"
                                           : close_all.last_error().c_str());
-    StaleCohortSideHost stale_sides;
-    stale_sides.run(bars.data(), 1);
-    require(stale_sides.last_error().empty() && stale_sides.checked,
-            stale_sides.last_error().empty() ? "handle-keyed cohort side cache witness completed"
-                                            : stale_sides.last_error().c_str());
     for (const bool bytes : {false, true}) {
         RankRefusalHost ranks(bytes);
         ranks.run(bars.data(), static_cast<int>(bars.size()));

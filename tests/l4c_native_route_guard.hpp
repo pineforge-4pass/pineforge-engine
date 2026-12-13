@@ -386,9 +386,6 @@ public:
     bool l4c_named_entry_cancel_active(const std::string& id) const noexcept {
         return adapter_.fixture_named_entry_cancel_active(id);
     }
-    void l4c_remove_entry_without_named_cancel(const std::string& id) {
-        adapter_.fixture_remove_entry_without_named_cancel(id);
-    }
     std::uint64_t& l4c_exit_leg_event_seq() noexcept { return l4c_exit_leg_event_seq_; }
 
 private:

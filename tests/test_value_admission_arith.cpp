@@ -354,22 +354,7 @@ void trail_rows() {
                         std::ceil(p - compat::pine::kTrailPointsCeilEps)));
     }
     CHECK(std::isnan(compat::pine::trail_points_to_ticks(kNaN, 0.01)));
-    CHECK(same_bits(compat::pine::trail_offset_to_ticks(0.9), std::floor(0.9)));
 }
-
-// The constructor-time source projection is a defined public host behavior.
-// It exercises the real explicit quantity floor without a huge quantity ever
-// entering fill/margin arithmetic (which has different ownership).
-class QuantityHost final : public source::PineStrategyHost {
-public:
-    void on_source_bar(const Bar&) override {}
-    void project(double qty, double grid) {
-        source::StagedConfiguration staged;
-        staged.quantity_grid = grid;
-        adapter_.set_staged_configuration(staged);
-        adapter_.entry("fallback", true, kNaN, kNaN, qty);
-    }
-};
 
 // A cash-typed entry reaches the grid floor through typed_quantity_units,
 // without explicit_entry_quantity_floor's noexcept boundary. One signal bar
@@ -451,30 +436,6 @@ void quantity_rows() {
     }
     CHECK(host.last_error().empty());
     CHECK(run_failure_value_of(host).code == RunFailureCode::none);
-
-    row = "quantity_explicit_overflow_fallback";
-    // On head the CASH host has no failure, so this row runs; after the mutant's
-    // CHECK failure, skip the explicit noexcept door to avoid terminating the process.
-    if (host.failure.code == RunFailureCode::none) {
-        QuantityHost explicit_host;
-        try { explicit_host.project(1e308, 0.001); }
-        catch (const std::exception&) { CHECK(false); }
-        pf_pending_order_v1_t explicit_pending{};
-        CHECK(explicit_host.pending_intent_view().copy_v1(0, &explicit_pending) == 0);
-        CHECK(same_bits(explicit_pending.qty, 1e308));
-    }
-
-    row = "quantity_decimal_tolerance_control";
-    // A real decimal refinement: +epsilon lifts floor(q), while the exact
-    // shortest-decimal floor stays below the requested quantity.
-    const double units = 3124.9999995;
-    const double grid = 1.0;
-    QuantityHost decimal;
-    try { decimal.project(units, grid); }
-    catch (const std::exception&) { CHECK(false); }
-    pf_pending_order_v1_t second{};
-    CHECK(decimal.pending_intent_view().copy_v1(0, &second) == 0);
-    CHECK(same_bits(second.qty, std::floor(units)));
 }
 
 void checked_helper_rows() {

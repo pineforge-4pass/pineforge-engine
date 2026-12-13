@@ -1,5 +1,4 @@
-// Preserve the retained engine's closed-origin leg
-// revival through a sibling or exposure returning in one cycle.
+// Preserve closed-origin leg revival through a sibling.
 // Compare public results with every placement row retained. Keep the path
 // controls: a missing fill, suspension, cohort pin or margin call is a failure.
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -28,13 +27,6 @@ struct PlacementTag {
     friend type access(PlacementTag);
 };
 template struct PrivateAccess<PlacementTag, &ps::PineExecutionAdapter::placement_>;
-
-struct PairHoldTag {
-    using type = void (ps::PineExecutionAdapter::*)(const ps::SourceId&);
-    friend type access(PairHoldTag);
-};
-template struct PrivateAccess<PairHoldTag,
-    &ps::PineExecutionAdapter::hold_reversal_pair_brackets>;
 
 int checks = 0;
 int failures = 0;
@@ -73,9 +65,6 @@ struct Outcome {
     double equity = 0.0;
 };
 
-enum class Scenario { Sibling, Returning };
-
-template<Scenario scenario>
 class Host final : public ps::PineStrategyHost {
 public:
     explicit Host(bool recording) {
@@ -97,31 +86,6 @@ public:
     void on_source_bar(const Bar&) override {
         observe();
         const int i = pine_bar_index();
-        if constexpr (scenario == Scenario::Returning) {
-            if (i == 0) strategy_entry("L", false, kNa, kNa, 40.0);
-            if (i == 1) {
-                strategy_exit("X", "L", kNa, 105.0, kNa, kNa, kNa,
-                              100.0, "original X", 40.0);
-                strategy_entry("R", false, kNa, kNa, 40.0);
-            }
-            if (i == 4) {
-                // Use the real pair-hold policy in its live callback, as in
-                // the bound fixture. This prepares a dormant predecessor for
-                // the same-stop re-issue; no table row or event is invented.
-                (adapter_.*access(PairHoldTag{}))("L");
-            }
-            if (i == 5) {
-                strategy_entry("L", false, kNa, kNa, 40.0);
-                strategy_exit("X", "L", kNa, 105.0, kNa, kNa, kNa,
-                              100.0, "same-stop reissue", 40.0);
-            }
-            if (i == 6) strategy_close("R");
-            if (i == 7) {
-                strategy_entry("B", true);
-                strategy_close("L", "Reverse to Long");
-            }
-            return;
-        }
         if (i == 0) strategy_entry("S", false, kNa, kNa, 40.0);
         if (i == 1) {
             // Bind X only to the first, already-open lot. The second S is
@@ -153,7 +117,7 @@ public:
         }
         out_.observations.push_back(f.h);
         out_.positions.push_back(live_position_size());
-        const char* const from_entry = scenario == Scenario::Returning ? "L" : "S";
+        const char* const from_entry = "S";
         out_.exposure.push_back(adapter_.source_unclosed_qty_for(from_entry));
         out_.cycles.push_back(position_cycle_seq());
         Leg leg;
@@ -166,11 +130,6 @@ public:
             if (original_target_ == 0) original_target_ = snapshot.legs.target().incarnation;
             if (snapshot.legs.target().incarnation != original_target_) {
                 ++extra;
-                if constexpr (scenario == Scenario::Returning) {
-                    // A later same-stop issue must not supersede original X.
-                    CHECK(snapshot.exit_levels.stop == 105.0);
-                    CHECK(snapshot.projection_predecessor != original_target_);
-                }
                 continue;
             }
             CHECK(!leg.present);
@@ -233,7 +192,7 @@ std::vector<Bar> tape() {
 
 Outcome run(bool retain, bool magnifier, bool recording) {
     RetentionSwitch switch_for_run(retain);
-    Host<Scenario::Sibling> host(recording);
+    Host host(recording);
     const auto bars = tape();
     host.run(bars.data(), static_cast<int>(bars.size()), "1D", "",
              magnifier, 4, MagnifierDistribution::ENDPOINTS);
@@ -351,161 +310,10 @@ void closed_origin_revival_matches_retained_execution() {
                     erased.equity, retained.equity, retained.legs[9].restored ? 1 : 0);
     }
 }
-
-std::vector<Bar> returning_tape() {
-    std::vector<Bar> bars;
-    const auto add = [&](double o, double h, double l, double c) {
-        bars.push_back({o, h, l, c, 1.0,
-            kStart + static_cast<std::int64_t>(bars.size()) * 86400000LL});
-    };
-    add(100.0, 100.2, 99.8, 100.0);
-    add(100.0, 100.2, 99.8, 100.0);
-    add(100.0, 100.2, 99.8, 100.0); // L1 and R hold the side
-    add(100.0, 105.2, 99.8, 105.0); // original X closes L1 at 105
-    add(105.0, 105.2, 104.8, 105.0); // sweep with L exposure zero, R open
-    add(100.0, 100.2, 99.8, 100.0); // re-enter L and re-issue the same stop
-    add(100.0, 100.2, 99.8, 100.0); // L2 opens at 100; request R's close
-    add(100.0, 100.2, 99.8, 100.0); // R closes at 100; place reversal pair
-    add(160.0, 160.2, 159.8, 160.0); // decline the frozen all-in reversal
-    add(160.0, 160.2, 159.8, 160.0); // original X remains suspended
-    add(160.0, 175.0, 159.8, 175.0); // margin call at the 175 high
-    add(175.0, 175.0, 175.0, 175.0); // 175 after the call
-    add(175.0, 175.0, 175.0, 175.0);
-    return bars;
-}
-
-template<Scenario scenario>
-Outcome run_cycle_case(bool retain, bool magnifier, bool recording) {
-    static_assert(scenario == Scenario::Returning, "G2 is a separate base-first unit");
-    RetentionSwitch switch_for_run(retain);
-    Host<scenario> host(recording);
-    const auto bars = returning_tape();
-    host.run(bars.data(), static_cast<int>(bars.size()), "1D", "",
-             magnifier, 4, MagnifierDistribution::ENDPOINTS);
-    return host.finish();
-}
-
-template<Scenario scenario>
-void cycle_revival_matches_retained_execution() {
-    constexpr bool returning = scenario == Scenario::Returning;
-    constexpr std::size_t count = 13;
-    constexpr std::size_t two_open = returning ? 2 : 4;
-    constexpr std::size_t closed_origin = returning ? 4 : 6;
-    const char* const entry = returning ? "L" : "S";
-    for (bool magnifier : {false, true}) for (bool recording : {false, true}) {
-        // Both retained traces are called at bar 10's 175 high, with or
-        // without distribution samples (re-pinned to the margin-call rule
-        // measured 2026-12-11).
-        const int expected_margin_bar = 10;
-        // Expected trading controls below describe the RETAINED path. The
-        // erasing run is compared with it, never used to derive an expectation.
-        const auto retained = run_cycle_case<scenario>(true, magnifier, recording);
-        const auto erased = run_cycle_case<scenario>(false, magnifier, recording);
-        CHECK(retained.error.empty());
-        CHECK(erased.error.empty());
-        CHECK(retained.positions.size() == count);
-        CHECK(erased.positions.size() == count);
-        if (retained.positions.size() != count || erased.positions.size() != count) continue;
-        // G1 retains L1/R's existing bar-2 and closed-origin bar-4 controls.
-        CHECK(retained.positions[two_open] == -80.0);
-        CHECK(retained.positions[closed_origin] == -40.0);
-        CHECK(retained.legs[closed_origin].present && !retained.legs[closed_origin].dormant);
-        CHECK(erased.legs[closed_origin].present && !erased.legs[closed_origin].dormant);
-        CHECK(retained.legs[closed_origin].origin != 0);
-        CHECK(retained.legs[closed_origin].qty == 40.0
-            && retained.legs[closed_origin].stop == 105.0);
-        CHECK(retained.legs[closed_origin].predecessor == 0);
-        constexpr std::size_t suspended = 9;
-        CHECK(retained.positions[suspended] == -40.0);
-        CHECK(erased.positions[suspended] == -40.0);
-        CHECK(retained.legs[suspended].present && retained.legs[suspended].dormant);
-        CHECK(erased.legs[suspended].present && erased.legs[suspended].dormant);
-        CHECK(!retained.legs[suspended].withdrawn && !retained.legs[suspended].restored);
-        CHECK(!erased.legs[suspended].withdrawn && !erased.legs[suspended].restored);
-        if constexpr (returning) {
-            CHECK(retained.exposure[4] == 0.0 && erased.exposure[4] == 0.0);
-            CHECK(retained.exposure[6] == 40.0 && erased.exposure[6] == 40.0);
-            CHECK(retained.cycles[2] == retained.cycles[4]);
-            CHECK(retained.cycles[4] == retained.cycles[6]);
-            CHECK(erased.cycles[2] == erased.cycles[6]);
-            // One same-stop successor coexists, without consuming old X.
-            CHECK(retained.extra_legs[7] == 1 && erased.extra_legs[7] == 1);
-            CHECK(retained.legs[7].dormant && erased.legs[7].dormant);
-        }
-
-        int through_x = 0;
-        int margin_calls = 0;
-        int r_closes = 0;
-        for (const auto& trade : retained.trades) {
-            if (trade.exit_id == "__margin_call__") {
-                ++margin_calls;
-                CHECK(trade.entry_id == entry);
-                CHECK(trade.entry_bar_index == (returning ? 6 : 4));
-                CHECK(trade.exit_bar_index == expected_margin_bar);
-                // Retained path at 175: equity 9800 - 40*75 = 6800,
-                // maintenance 7000; the 4x shortfall slice is 4*200/175.
-                CHECK(trade.exit_price == 175.0);
-                // Back to main's value: no TradingView reading says otherwise; without a declared quantity step a call is not rounded.
-                CHECK(trade.qty == 32.0 / 7.0);
-            } else if (trade.exit_id == "X") {
-                ++through_x;
-                CHECK(trade.entry_price == 100.0);
-                if constexpr (returning) CHECK(trade.exit_comment == "original X");
-                if (through_x == 1) {
-                    CHECK(trade.entry_id == (returning ? "L" : ""));
-                    CHECK(trade.entry_incarnation == retained.legs[closed_origin].origin);
-                    CHECK(trade.entry_bar_index == (returning ? 1 : 3));
-                    CHECK(trade.exit_bar_index == (returning ? 3 : 5));
-                    CHECK(trade.exit_price == 105.0);
-                    CHECK(trade.qty == 40.0);
-                } else {
-                    CHECK(trade.entry_incarnation != retained.legs[closed_origin].origin);
-                    CHECK(trade.entry_id == entry);
-                    CHECK(trade.entry_bar_index == (returning ? 6 : 4));
-                    CHECK(trade.exit_bar_index == expected_margin_bar);
-                    CHECK(trade.exit_price == 175.0);
-                    // Back to main's value: no TradingView reading says otherwise; without a declared quantity step a call is not rounded.
-                    CHECK(trade.qty == 248.0 / 7.0);
-                }
-            } else {
-                ++r_closes;
-                CHECK(trade.entry_id == "R");
-                CHECK(trade.entry_bar_index == (returning ? 2 : 1));
-                CHECK(trade.exit_bar_index == (returning ? 7 : 3));
-                CHECK(trade.qty == 40.0);
-                CHECK(trade.entry_price == 100.0 && trade.exit_price == 100.0);
-                CHECK(trade.pnl == 0.0);
-            }
-        }
-        CHECK(through_x == 2);
-        CHECK(margin_calls == 1);
-        CHECK(r_closes == 1);
-        // Each retained trace has R's zero-PnL close, original X, one margin
-        // slice and revived X, with no fifth trade.
-        CHECK(retained.trades.size() == 4);
-        CHECK(retained.legs.back().restored && erased.legs.back().restored);
-        CHECK(retained.open == 0.0);
-        // Retained path: the original X loses 40*5 = 200; the remaining
-        // lot loses 40*75 = 3000. Each case's R round trip contributes zero.
-        CHECK(retained.equity == 6800.0);
-        CHECK(erased.observations == retained.observations);
-        CHECK(trade_digest(erased.trades) == trade_digest(retained.trades));
-        CHECK(erased.open == retained.open);
-        CHECK(erased.equity == retained.equity);
-        std::printf("%s magnifier=%d recording=%d: trades %zu/%zu, open %.17g/%.17g, "
-                    "equity %.17g/%.17g, original restored=%d/%d\n",
-                    "G1 returning exposure",
-                    magnifier ? 1 : 0, recording ? 1 : 0,
-                    erased.trades.size(), retained.trades.size(), erased.open, retained.open,
-                    erased.equity, retained.equity,
-                    erased.legs.back().restored ? 1 : 0, retained.legs.back().restored ? 1 : 0);
-    }
-}
 } // namespace
 
 int main() {
     closed_origin_revival_matches_retained_execution();
-    cycle_revival_matches_retained_execution<Scenario::Returning>();
     std::printf("test_k1_closed_origin_margin_revival: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

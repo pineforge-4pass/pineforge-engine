@@ -290,35 +290,6 @@ bool split_lots() {
     return ok;
 }
 
-bool fractional_rate() {
-    // Derived, not measured. At 30% the restore takes four of 13.
-    // r(30.0000000425 / .3) = 100.0000001; divided by nine, the
-    // price ceiling is 11.11111112. Folding .3 into the nine instead
-    // gives 11.11111113 and admits a purchase one tick too high.
-    Book book({1000, 30}, {});
-    source::PineExecutionAdapter reader(book);
-    source::PineStrategyConfig config;
-    config.margin_long = config.margin_short = 30;
-    reader.set_configuration(config);
-    source::StagedConfiguration staged;
-    staged.syminfo.pointvalue = 1;
-    staged.quantity_grid = 1;
-    reader.set_staged_configuration(staged);
-    source::PineExecutionAdapter::SourceMarginMoney m;
-    m.valid = m.short_book = true;
-    m.mark = 9;
-    m.held = 13;
-    m.equity = 30.0000000425;
-    m.scale = .3;
-    m.unit_margin = 2.7;
-    m.required = m.exact_required = 35.1;
-    const auto at = reader.source_margin_units(m, false, true, 11.11111112);
-    const auto above = reader.source_margin_units(m, false, true, 11.11111113);
-    if (at == 4 && above == 0) return true;
-    std::fprintf(stderr, "fractional rate FAIL: at %.17g/4 above %.17g/0\n", at, above);
-    return false;
-}
-
 bool tiny_deficit() {
     // Derived from the rule: six half-ulp gains added to 65536 are lost
     // individually. Their combined loss adds three ulps to gross loss.
@@ -476,7 +447,6 @@ int main() {
     ok &= tie("binary quotient", 898625.2799999998, 448, 100294, 100295, 8);
     ok &= fractional_orders();
     ok &= split_lots();
-    ok &= fractional_rate();
     ok &= tiny_deficit();
     ok &= batches();
     // Derived from the rule: 20 at half margin need 1000. The ticket

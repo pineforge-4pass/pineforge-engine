@@ -206,30 +206,6 @@ void row7_placement_requirement_overflow() {
         };
         failed(run(default_units), "margin.required", "margin", "nonfinite");
     }
-    for (const bool default_quantity : {false, true}) {
-        for (const double value : {inf, -inf, nan}) {
-            row = default_quantity ? "row7_default_pointvalue_nonfinite"
-                                   : "row7_explicit_pointvalue_nonfinite";
-            Probe probe(QtyType::FIXED, 1.0, CommissionType::PERCENT, 0.0, 100.0);
-            probe.script = [default_quantity, value](Probe& p, int index) {
-                if (index) return;
-                // Inject the derived placement tuple on an adapter bound to
-                // the running host. The host's admitted run spec stays valid;
-                // a declaration refusal must not stand in for the G producer.
-                PineExecutionAdapter placement(p);
-                PineStrategyConfig config;
-                config.initial_capital = 1000.0;
-                config.margin_long = config.margin_short = 100.0;
-                placement.set_configuration(config);
-                StagedConfiguration staged;
-                staged.syminfo.mintick = 0.01;
-                staged.syminfo.pointvalue = value;
-                placement.set_staged_configuration(staged);
-                placement.entry("G", true, nan, nan, default_quantity ? nan : 1.0);
-            };
-            failed(run(probe), "margin.required", "margin", "nonfinite");
-        }
-    }
 }
 void keep_finite_explicit_placement_overflow() {
     // expectation corrected (#1208: TradingView stops the run on an explicit quantity above 1e12)

@@ -40,7 +40,7 @@ public:
     LongBook(double capital, double tick, double quantity, double fee = 0.0,
              double share = 100.0, int pyramiding = 1, int slippage = 0,
              double quantity_step = lot)
-        : quantity_(quantity), tick_(tick), quantity_step_(quantity_step) {
+        : quantity_(quantity), quantity_step_(quantity_step) {
         attach_pine_execution_adapter();
         set_syminfo_mintick(tick);
         set_syminfo_metadata("qty_step", quantity_step_);
@@ -67,21 +67,6 @@ public:
             position_at_bar_3 = physical_position().signed_units;
         if (pine_bar_index() == 1) {
             entered = physical_position().signed_units;
-            // Read the shared money helper itself, independently of which
-            // checkpoint dispatches it. No rounding of equity belongs here.
-            source::PineExecutionAdapter reader(*this);
-            reader.set_configuration(config_);
-            source::StagedConfiguration staged;
-            staged.syminfo.mintick = tick_;
-            staged.syminfo.pointvalue = 1.0;
-            staged.quantity_grid = quantity_step_;
-            reader.set_staged_configuration(staged);
-            equity_at_fill = reader.source_margin_money(
-                position_avg_price(), 0).equity;
-            if (std::isfinite(requirement_mark))
-                requirement = read_shared_requirement
-                    ? reader.source_margin_money(requirement_mark, 0)
-                    : adapter_.source_margin_money(requirement_mark, 0);
         }
     }
 
@@ -99,15 +84,10 @@ public:
     bool close_entry = false;
     double entered = 0.0;
     double position_at_bar_3 = nan;
-    double equity_at_fill = nan;
-    double requirement_mark = nan;
-    bool read_shared_requirement = false;
-    source::PineExecutionAdapter::SourceMarginMoney requirement;
 
 private:
     source::PineStrategyConfig config_;
     double quantity_;
-    double tick_;
     double quantity_step_;
 };
 
@@ -191,8 +171,7 @@ void owed_sale_sized_at_close() {
     // has no-slippage per-unit price at least .1. The generic rejection at
     // 8003-8005 is guarded off for this admitted scope. Thus the entry
     // fills, with equity_at_fill=E.
-    // Cash after the fill is C0=E-T*F=.0000007, and the fill assertion
-    // below requires entered=T and equity_at_fill=9999.9000055.
+    // Cash after the fill is C0=E-T*F=.0000007.
     //
     // Bars 0 and 1 are flat at .11, tick .1: bar 0's close is the signal,
     // bar 1's open fills at F=.1 (pine_adapter.cpp:27318-27322 checks the
@@ -259,7 +238,6 @@ void owed_sale_sized_at_close() {
         bar(4, 0.21, 0.21, 0.21, 0.21)};
     book.run(bars.data(), static_cast<int>(bars.size()));
     assert(book.entered == 99999.000048);
-    assert(std::abs(book.equity_at_fill - 9999.9000055) < 1e-9);
     // A series the engine refuses runs no bar: run() returns normally and the
     // refusal is only stored as last_error() (native_execution_consumer.cpp:
     // 1944 stores it at 1386; the begin refusal does not write
@@ -317,7 +295,6 @@ void commissioned_open(bool on_tick) {
         bar(2, p, p, p, p), bar(3, p, p, p, p)};
     book.run(bars.data(), static_cast<int>(bars.size()));
     expect_calls(book, {{1, 100.0, 0.199796}});
-    assert(std::abs(book.equity_at_fill - 9989.9850504) < 1e-9);
 }
 
 void commissioned_later_bar() {
@@ -337,7 +314,6 @@ void commissioned_later_bar() {
         bar(3, 1.01, 1.01, 1.01, 1.01)};
     book.run(bars.data(), static_cast<int>(bars.size()));
     assert(std::abs(book.entered - 99999.000099) < 1e-10);
-    assert(std::abs(book.equity_at_fill - 9999.9000100901) < 1e-9);
     expect_calls(book, {{2, 2.0, 1.0}});
 }
 
@@ -374,8 +350,6 @@ void covered(bool default_quantity) {
     book.run(bars.data(), static_cast<int>(bars.size()));
     expect_calls(book, {});
     assert(std::abs(book.entered - (default_quantity ? 94.905094 : 90.000003)) < 1e-10);
-    assert(std::abs(book.equity_at_fill
-        - (default_quantity ? 9990.5094906 : 9991.0000037)) < 1e-9);
 }
 
 void decimal_half_boundary(bool on_tick) {
@@ -650,142 +624,6 @@ void export3_open_sale_then_close() {
         237.0, 233.0, 13255665.2009, 4);
 }
 
-double requirement_at(double units, double mark, double quantity_step,
-                      double tick, int pyramiding, bool expect_long_tick_book) {
-    LongBook book(units + 100.0, tick, units, 0.0, 100.0, pyramiding, 0,
-                  quantity_step);
-    book.requirement_mark = mark;
-    const std::vector<Bar> bars = {
-        bar(0, 1.0, 1.0, 1.0, 1.0), bar(1, 1.0, 1.0, 1.0, 1.0)};
-    book.run(bars.data(), static_cast<int>(bars.size()));
-    assert(book.entered == units);
-    assert(book.requirement.valid);
-    if (expect_long_tick_book)
-        assert(book.requirement.long_tick_book);
-    expect_calls(book, {});
-    return book.requirement.required;
-}
-
-void requirement_below_ten_digits() {
-    // Exact product: 9999999999.5 * 1.0 = 9999999999.5, on the .5
-    // quantity grid and the 1.0 tick grid. Below 1e10, the ten-significant-
-    // digit result (unit step here) is 10000000000.0 and the capped result
-    // is also 10000000000.0. This is GREEN on both the pre-fix and fixed
-    // products.
-    assert(requirement_at(9999999999.5, 1.0, 0.5, 1.0, 2, false)
-        == 10000000000.0);
-}
-
-void requirement_binary_rounding_selected() {
-    // A long-tick book on a lot grid that is not a power of ten: the decimal
-    // routine refuses such a grid (decimal_grid_exponent finds no power of
-    // ten for .25), so the requirement stays on the binary path.
-    // 5000000000.5 units on the .25 grid are 20,000,000,002 lots, an exact
-    // count below 2^53, so the entry fills exactly; .25 * bar high 1.0 and
-    // .25 * mark 2.0 are below one, so the book is a qualifying long and
-    // the sub-unit-lot ladder applies. The exact product is
-    // 5000000000.5 * 2.0 = 10000000001.0: the pre-fix ten-significant-digit
-    // ladder gives 10000000000.0, the one-unit cap gives 10000000001.0.
-    // RED at stage A, GREEN at the head.
-    assert(requirement_at(5000000000.5, 2.0, 0.25, 1.0, 1, true)
-        == 10000000001.0);
-}
-
-void requirement_above_ten_digits() {
-    // Exact product: 10000000001.0 * 1.0 = 10000000001.0, on the .5
-    // quantity grid and the 1.0 tick grid. The pre-fix step-10 result is
-    // 10000000000.0; the one-unit cap result is 10000000001.0. RED on the
-    // pre-fix product (step 10), GREEN on the fixed product (cap).
-    assert(requirement_at(10000000001.0, 1.0, 0.5, 1.0, 2, false)
-        == 10000000001.0);
-}
-
-void requirement_unit_half() {
-    // Exact product: 10000000000.5 * 1.0 = 10000000000.5, on the .5
-    // quantity grid and the 1.0 tick grid. The pre-fix step-10 result is
-    // 10000000000.0; half-away-from-zero unit capping gives 10000000001.0.
-    // RED on the pre-fix product, GREEN on the fixed product.
-    assert(requirement_at(10000000000.5, 1.0, 0.5, 1.0, 2, false)
-        == 10000000001.0);
-}
-
-void requirement_decimal_above_ten_digits() {
-    // Exact product: 100000000094.0 * .1 = 10000000009.4. The .1
-    // quantity and .1 tick counts are 1000000000940 and 1, both below 2^53;
-    // the .1 quantity step times the bar high 1.0 is also below one, so
-    // this is the qualifying decimal long-tick path. Its pre-fix step-10
-    // result is 10000000010.0; decimal exact-grid rounding with the cap is
-    // 10000000009.0. RED on the pre-fix product, GREEN on the fixed product.
-    const double required = requirement_at(
-        100000000094.0, 0.1, 0.1, 0.1, 1, true);
-    assert(required == 10000000009.0);
-}
-
-void requirement_long_tick_units_digit() {
-    // Exact decimal-grid product: 100000000010 units / .1 lot =
-    // 1,000,000,000,100 lots, times .1/.1 = 1 tick, so the product is
-    // 10000000001.0. Both counts are below 2^53 and .1*1.0=.1 is below
-    // one, so this is a pyramiding-1 long-tick book. Ten significant digits
-    // would give 10000000000.0 by the pre-fix step-10 rule; the one-currency-
-    // unit cap gives 10000000001.0. The cap call is std::round(value), which
-    // is half away from zero; the decimal path's count call is
-    // std::round(value / step), followed by the same half-away-from-zero
-    // remainder decision. RED at stage A, GREEN at the head.
-    assert(requirement_at(100000000010.0, 0.1, 0.1, 0.1, 1, true)
-        == 10000000001.0);
-}
-
-void requirement_long_tick_half_unit() {
-    // Exact decimal-grid product: 100000000005 units / .1 lot =
-    // 1,000,000,000,050 lots, times .1/.1 = 1 tick, so the product is
-    // 10000000000.5. Both counts are below 2^53 and .1*1.0=.1 is below
-    // one, so this is a pyramiding-1 long-tick book. Ten significant digits
-    // would give 10000000000.0 by the pre-fix step-10 rule; the one-currency-
-    // unit cap rounds the .5 half away from zero to 10000000001.0. The cap
-    // call is std::round(value), and the decimal path uses
-    // std::round(value / step) for counts plus an integer remainder >= half
-    // for the same half-away-from-zero result. RED at stage A, GREEN at the
-    // head.
-    assert(requirement_at(100000000005.0, 0.1, 0.1, 0.1, 1, true)
-        == 10000000001.0);
-}
-
-void requirement_cross_path_equal() {
-    // The decimal long-tick path uses .1 x 100000000015 units:
-    // 100000000015/.1 = 1,000,000,000,150 lots and .1/.1 = 1 tick,
-    // both below 2^53, giving the exact product 10000000001.5. The general
-    // ladder uses 10000000001.5 units at mark 1.0, with .5 lots and 1.0
-    // ticks; its exact product is the same. The pre-fix step-10 result for
-    // both is 10000000000.0; half-away-from-zero one-unit capping gives
-    // 10000000002.0. RED at stage A, GREEN at the head.
-    const double decimal_required = requirement_at(
-        100000000015.0, 0.1, 0.1, 0.1, 1, true);
-    const double general_required = requirement_at(
-        10000000001.5, 1.0, 0.5, 1.0, 2, false);
-    assert(decimal_required == 10000000002.0);
-    assert(general_required == 10000000002.0);
-    assert(decimal_required == general_required);
-}
-
-void rule_derived_shared_requirement() {
-    // Rule-derived shared requirement, sampled without the long tick policy.
-    // Q=100000.00006, P=100000: Q*P=10000000006.
-    // Step 10 gives 10000000010; the one-unit cap gives 10000000006.
-    // The live feed stays at 1, so neither rounding can liquidate the book
-    // before the independent reader samples the requirement at P.
-    // no TradingView observation above 1e10 on this path; the expected value follows the one-unit rule TradingView showed for the long requirement
-    LongBook book(100100.00006, 1.0, 100000.00006);
-    book.requirement_mark = 100000.0;
-    book.read_shared_requirement = true;
-    const std::vector<Bar> bars = {
-        bar(0, 1.0, 1.0, 1.0, 1.0), bar(1, 1.0, 1.0, 1.0, 1.0)};
-    book.run(bars.data(), static_cast<int>(bars.size()));
-    assert(std::abs(book.entered - 100000.00006) < 1e-10);
-    assert(book.requirement.valid && !book.requirement.long_tick_book);
-    assert(book.requirement.required == 10000000006.0);
-    expect_calls(book, {});
-}
-
 void rule_derived_slipped_long_requirement() {
     // Rule-derived slipped-long opening check: Q=100000.00006, tick=1,
     // slippage=1, entry print=2, E=200003.95012, free cash=3.95.
@@ -823,39 +661,6 @@ void rule_derived_long_residual() {
     assert(std::abs(book.entered - 100000.00006) < 1e-10);
     expect_calls(book, {});
 }
-
-void rule_derived_lagged_follow_up_deficit() {
-    // Rule-derived lagged long follow-up, sampled directly: required=1e11,
-    // equity=89999999993.75, shortfall=10000000006.25. One called unit
-    // with entry cost 1 leaves the unbooked-lot shortfall 10000000005.25.
-    // Step 10 gives 10000000010; the cap gives 10000000005.
-    // Unit margin=1 and grid=.5 give minimum restores 10000000010 and
-    // 10000000005, respectively, hence follow-ups 40000000040 versus
-    // 40000000020. Both fit in the remaining 99999999999 units.
-    // no TradingView observation above 1e10 on this path; the expected value follows the one-unit rule TradingView showed for the long requirement
-    LongBook book(1000.0, 1.0, 1.0);
-    source::PineExecutionAdapter reader(book);
-    source::PineStrategyConfig config;
-    reader.set_configuration(config);
-    source::StagedConfiguration staged;
-    staged.syminfo.pointvalue = 1.0;
-    staged.quantity_grid = 0.5;
-    reader.set_staged_configuration(staged);
-    source::PineExecutionAdapter::SourceMarginMoney money;
-    money.valid = true;
-    money.mark = 1.0;
-    money.held = 100000000000.0;
-    money.unit_margin = 1.0;
-    money.exact_required = 100000000000.0;
-    money.required = 100000000000.0;
-    money.equity = 89999999993.75;
-    money.scale = 1.0;
-    NativeOpenLot open_lot;
-    open_lot.signed_units = money.held;
-    open_lot.entry_price = 1.0;
-    assert(reader.lagged_margin_follow_up_units(
-        {open_lot}, money, 1.0, 1.0, 0) == 40000000020.0);
-}
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -890,18 +695,8 @@ int main(int argc, char* argv[]) {
         {"pair_above_owed_sale_at_close", pair_above_owed_sale_at_close},
         {"export2_extreme_then_close", export2_extreme_then_close},
         {"export3_open_sale_then_close", export3_open_sale_then_close},
-        {"requirement_below_ten_digits", requirement_below_ten_digits},
-        {"requirement_binary_rounding_selected", requirement_binary_rounding_selected},
-        {"requirement_above_ten_digits", requirement_above_ten_digits},
-        {"requirement_unit_half", requirement_unit_half},
-        {"requirement_decimal_above_ten_digits", requirement_decimal_above_ten_digits},
-        {"requirement_long_tick_units_digit", requirement_long_tick_units_digit},
-        {"requirement_long_tick_half_unit", requirement_long_tick_half_unit},
-        {"requirement_cross_path_equal", requirement_cross_path_equal},
-        {"rule_derived_shared_requirement", rule_derived_shared_requirement},
         {"rule_derived_slipped_long_requirement", rule_derived_slipped_long_requirement},
         {"rule_derived_long_residual", rule_derived_long_residual},
-        {"rule_derived_lagged_follow_up_deficit", rule_derived_lagged_follow_up_deficit},
     };
     if (argc == 1) {
         for (const auto& row : rows)

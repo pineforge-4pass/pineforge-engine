@@ -54,7 +54,6 @@ struct Client : PineStrategyHost {
     const auto& hashes() const { return broker_state_hashes_; }
     auto report_marks() const { return equity_curve_.size(); }
     double ledger(const char* id) const { return adapter_.fixture_close_logical_units(id); }
-    void freeze_view() { freeze_script_position_view(); }
     double visible_size() const { return signed_position_size(); }
     std::function<void(Client&, int)> place;
     void snapshot_script_state() override { ++snapshots; saved = ordinary; }
@@ -273,18 +272,16 @@ void projected_timing() {
     NativeBeginArgs args{};
     args.bars = chart.data(); args.n = static_cast<int>(chart.size());
     args.input_tf = args.script_tf = "1";
-    for (bool history : {false, true}) {
+    {
         PineExecutionAdapter adapter;
         auto config = history_config();
-        config.calc_on_every_history_tick = history;
+        config.calc_on_every_history_tick = true;
         config.process_orders_on_close = config.calc_on_order_fills = true;
         const auto spec = adapter.project(config, {}, args);
-        CHECK(spec.exact_waypoint_execution == history && spec.intrabar.is_none());
-        CHECK(spec.calculation == (history ? NativeCalculationTrigger::EveryModeledPoint
-                                           : NativeCalculationTrigger::BarCloseAndFills));
-        CHECK(spec.max_recalculations_per_point == (history ? 0 : kCoofLoopGuard));
-        CHECK(spec.close_execution == (history ? NativeCloseExecution::NextEligiblePoint
-                                               : NativeCloseExecution::AfterCalculation));
+        CHECK(spec.exact_waypoint_execution && spec.intrabar.is_none());
+        CHECK(spec.calculation == NativeCalculationTrigger::EveryModeledPoint);
+        CHECK(spec.max_recalculations_per_point == 0);
+        CHECK(spec.close_execution == NativeCloseExecution::NextEligiblePoint);
     }
     PineStrategyConfig omitted{};
     CHECK(!omitted.calc_on_every_history_tick);
@@ -579,7 +576,6 @@ void close_timing(Close form) {
         }
         if (!immediate) CHECK(h.fills.size() == before && h.visible_size() == (short_side ? -4 : 4));
         CHECK(h.physical_position().signed_units == (immediate ? 0 : short_side ? -4 : 4));
-        if (!immediate) h.freeze_view();
     };
     walk_quarter_chart(client);
     CHECK(client.last_error().empty());

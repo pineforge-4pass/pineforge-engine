@@ -284,6 +284,9 @@ struct PlacementSnapshot {
     // negative after they close, zero before the first opening. This lets
     // a resting order measure elapsed openings without binding to closed lots.
     std::int64_t opening_at_placement = 0;
+    void capture_cycle(std::int64_t live, std::int64_t last_opened) noexcept {
+        opening_at_placement = live ? live : -last_opened;
+    }
     std::int64_t placement_cycle() const noexcept {
         return std::max<std::int64_t>(0, opening_at_placement);
     }
@@ -1666,25 +1669,6 @@ public:
                           NativePathOrder path_order = NativePathOrder::Auto,
                           std::vector<NativeInstrumentFeed>* instrument_feeds = nullptr) const;
 
-    void exit_cancel_bracket(const SourceId& exit_id, const SourceId& from_entry,
-                             const std::string& comment = {});
-    void cancel(const SourceId& id);
-    void cancel_all();
-    void order(const SourceId& id, bool is_long, double qty,
-               double limit_price = std::numeric_limits<double>::quiet_NaN(),
-               double stop_price = std::numeric_limits<double>::quiet_NaN(),
-               const std::string& oca_name = {}, int oca_type = 0, const std::string& comment = {});
-
-    native_order::ExecutionTerms resolve_terms(const NativeExecutionTermsFacts&) const;
-    // anchor_relative_exits runs at the end of a source
-    // evaluation: every queued relative strategy.exit whose parent entry is a
-    // live kernel request is submitted as that parent's anchored bracket
-    // child. resolve_anchored_level is the kernel's once-per-arm level hook:
-    // the kernel computes fill + ticks on the tick ladder, and TradingView's
-    // spelling of that ladder point and its trigger projection (the half-tick
-    // threshold exit() also applies) are restated there.
-    void anchor_relative_exits();
-    std::optional<double> resolve_anchored_level(const NativeAnchoredLevelView&) const;
     // How many relative legs this run placed as anchored kernel children, how
     // many of those the fill-point re-run adopted as its own request, and how
     // many were withdrawn instead (parent ended, definition changed, or the
@@ -1707,7 +1691,6 @@ public:
     // Read-only source scratch ticket, called after exit admission and before
     // financial commit. Host held-units publication must follow validation.
     void preflight_id_pair_precommit(const NativePrecommitView&) const;
-    NativePrecommitVerdict validate_precommit(const NativePrecommitView&) const;
     // Money at a mark for the remaining source checkpoints and readers.
     // The kernel's position checks read the account directly.
     struct SourceMarginMoney {
@@ -1724,35 +1707,9 @@ public:
         bool short_book = false;
         bool long_tick_book = false;
     };
-    SourceMarginMoney source_margin_money(double mark_price,
-                                          std::int64_t sub_bar_open_ms) const;
-    // `print`, when finite, is the price the call executes at: its one-unit
-    // band and the short gate are priced there instead of at the mark moved
-    // by the exit side's slippage.
-    double source_margin_units(const SourceMarginMoney&, bool opening_checkpoint, bool gated = true,
-                               double print = std::numeric_limits<double>::quiet_NaN()) const;
-    double lagged_margin_follow_up_units(const std::vector<NativeOpenLot>& lots,
-                                         const SourceMarginMoney& money, double called,
-                                         double fill, std::int64_t sub_bar_open_ms) const;
-    double source_margin_fill_price(double fire, bool close_is_buy) const;
-    double kernel_margin_fill_price(double print, bool buy) const;
-
-    bool source_margin_rounded_tie_veto() const;
     bool margin_check_allowed(const NativeMarginCheckPoint&) const;
     std::optional<NativeMarginDecision> resolve_margin_requirement(
         const NativeMarginRequirementView&) const;
-    bool position_has_margin_terms() const;
-    void apply_open_margin_schedule(const Bar&, const Bar&, bool, const NativeDecisionContext&);
-    void on_bar_open(const Bar&, const NativeDecisionContext&);
-    void on_tick(const Bar&, const NativeTickContext&);
-    // Called from the generic calculation callback before the source script
-    // runs, at the executable decision point on_bar_close then sees.
-    void on_bar_close_before_script(const Bar&, const NativeDecisionContext&);
-    // Called from the generic calculation callback after the source script
-    // has returned while the current decision point remains executable.
-    void on_bar_close(const Bar&, const NativeDecisionContext&);
-    void on_applied(const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&);
-    void on_print_end(const NativeDecisionContext&);
 
     // Fixture/public projection of the chart-timezone day decomposition used
     // by the risk and intraday-cap ledgers.  It carries no generic-kernel
@@ -1810,16 +1767,6 @@ public:
     }
     bool take_intraday_loss_relabel(std::uint64_t ordinal) noexcept;
     void set_margin_call_enabled(bool enabled) noexcept;
-    // Moved out of PyramidEntry: the physical
-    // lots opened by request incarnation `incarnation` came from a
-    // same-direction MARKET pyramid add — not the base open, not a priced
-    // entry.  When a from_entry priced bracket exit fills on such an add's OWN
-    // entry bar, and after it in TV's open-tick fill sequence, the exit covers
-    // (scratches) the add dur-0.  The reader also gates on
-    // `entry_bar_index == bar`, so prior-bar slices are never covered.  This
-    // is TradingView provenance, so it is adapter state keyed by the lot's
-    // entry incarnation rather than a field on the generic lot.
-    void mark_market_pyramid_add(std::uint64_t incarnation);
     void enable_intraday_cap() noexcept;
     void attach_execution_adapter() noexcept;
     bool calc_on_order_fills() const noexcept { return config_.calc_on_order_fills; }
@@ -1831,7 +1778,6 @@ public:
         return coof_recalc_active_ && coof_context_.coordinate.path_phase == NativePathPhase::Close;
     }
     PineCancellationReceipt* fixture_mutable_cancellation(int index) noexcept;
-    void fixture_remove_entry_without_named_cancel(const SourceId&);
     void begin_source_evaluation() noexcept;
     const std::vector<HistoryTickCoverage>& history_tick_coverage() const noexcept {
         return history_coverage_;
@@ -1839,14 +1785,6 @@ public:
     bool fixture_named_entry_cancel_active(const SourceId& id) const noexcept {
         return named_entry_cancel_tokens_.find(id) != named_entry_cancel_tokens_.end();
     }
-    std::vector<native_order::RequestHandle> take_first_open_newborns();
-    // Ordinary POOC same-direction adds are held until the source evaluation
-    // closes, so a later close_all in that same evaluation settles first and
-    // the add opens the next source position at the same close point.
-    void flush_pending_entries();
-    void release_delayed_orders(
-        bool explicit_brackets_only = false,
-        double current_open = std::numeric_limits<double>::quiet_NaN());
     struct ExitGroupWork;
     std::uint64_t command_sequence_for_exit(const SourceId& exit_id,
                                             const SourceId& from_entry = {}) const;
@@ -2034,7 +1972,6 @@ private:
         // when a later exit of the same entry, neither void nor made at the
         // fill, is sized: it then holds a share and ranks those legs.
         std::uint64_t reservation_sequence = 0;
-        bool has_ranked_share(const SourceId& entry) const;
         std::uint64_t placement_evaluation = 0;
     };
 
@@ -2173,74 +2110,6 @@ private:
     double quantize_percent_exit_units(double requested,
                                        double available) const noexcept;
     double active_staged_fx(std::int64_t) const noexcept;
-    bool submit_margin_call_slice(double mark_price, const NativeDecisionContext&);
-    bool submit_margin_call_units(double mark_price, const NativeDecisionContext&,
-                                  double units,
-                                  bool force_execution_price = true,
-                                  std::optional<double> resolved_execution_price = std::nullopt);
-    bool submit_tv_money_long_margin_call(const Bar&, const NativeDecisionContext&,
-                                          int* fired_waypoint = nullptr,
-                                          bool through_close_point = true);
-    bool long_tick_margin_scope() const;
-    void observe_long_tick_margin_bar(const Bar&);
-    bool unified_admission_scope(const PlacementSnapshot&, bool market_or_stop,
-                                 double signed_units, double units) const;
-    bool unified_admission_terms(const PlacementSnapshot&, const NativeExecutionTermsFacts&,
-                                 bool market_or_stop, bool opposite,
-                                 native_order::ExecutionTerms& result) const;
-    bool unified_fill_admits(const PlacementSnapshot&, const NativePrecommitView&) const;
-    bool pinned_lot_grid() const;
-    bool slipped_pooc_opening_money_scope(
-        const Bar&, const NativeDecisionContext&) const;
-    bool submit_slipped_pooc_opening_money_call(
-        const Bar&, const NativeDecisionContext&);
-    bool schedule_tv_money_long_margin_before_trail(
-        const Bar&, const NativeDecisionContext&);
-    std::optional<std::int64_t> flat_sibling_placement(std::size_t min_lots) const;
-    std::size_t add_sibling_lots(std::int64_t placed) const;
-    bool whole_unit_follow_up_due(double called_units, double mark) const;
-    bool margin_follow_up_scope() const noexcept;
-    double margin_follow_up_units(double called_units, double fill,
-                                  std::int64_t sub_bar_open_ms) const;
-    void follow_margin_call(double called_units, double fill, double current,
-                            const NativeDecisionContext&);
-    bool short_call_vetoed(const SourceMarginMoney&, double units, bool opening_checkpoint,
-                           double print = std::numeric_limits<double>::quiet_NaN()) const;
-    // The opening-call schedule after a process_orders_on_close close fill
-    // (MarginOpeningSwitches): its scope, the call sized at the close and the
-    // calls the open takes after it.
-    bool close_sized_open_call_scope(bool short_book, bool several_lots = false) const;
-    double close_sized_open_units(double close_mark, double print,
-                                  std::int64_t sub_bar_open_ms) const;
-    bool run_close_sized_open_calls(double units, double opening_mark,
-                                    const NativeDecisionContext&);
-    double open_print_follow_up_units(double held_before, double equity_before, double entry,
-                                      double called, double fill, bool short_book,
-                                      std::int64_t sub_bar_open_ms) const;
-    double open_print_lot_follow_up_units(const std::vector<std::pair<double, double>>& taken,
-                                          double equity_before, double held_before, double fill,
-                                          bool short_book, std::int64_t sub_bar_open_ms) const;
-    bool lagged_short_scope() const noexcept;
-    double lagged_short_follow_up_units(const std::vector<std::pair<double, double>>& taken,
-                                        double equity_before, double held_before, double fill,
-                                        std::int64_t sub_bar_open_ms) const;
-    double call_short_with_lagged_follow_up(double mark, double units,
-                                            const NativeDecisionContext&);
-    bool whole_share_lag_scope() const noexcept;
-    double whole_share_lag_units(const std::vector<std::pair<double, double>>& taken,
-                                 double equity_before, double held_before, double fill,
-                                 std::int64_t sub_bar_open_ms) const;
-    void execute_owed_short_follow_up(int point, double price, const NativeDecisionContext&);
-    void hold_owed_close_follow_up(double close, const NativeDecisionContext&);
-    void book_owed_close_follow_up(const Bar&, const NativeDecisionContext&);
-    void schedule_lagged_short_follow_up(const native_order::ExecutionAppliedEvent&,
-                                         const NativeDecisionContext&);
-    bool pending_veto_point_first(const Bar&, const NativeDecisionContext&, double opening_mark);
-    void record_close_call_after_script(double book_before, double called,
-                                        const NativeDecisionContext&);
-    void apply_frozen_reversal_close(const PlacementSnapshot&, const NativeExecutionTermsFacts&,
-                                     native_order::ExecutionTerms&) const;
-    native_order::ExecutionTerms resolve_source_terms(const NativeExecutionTermsFacts&) const;
     bool frozen_reversal_closes(const PlacementSnapshot&, double signed_units) const noexcept;
     bool sequential_pair_member(const PlacementSnapshot&) const;
     static bool prior_cycle_close_only(const PlacementSnapshot&, double signed_units,
@@ -2248,83 +2117,22 @@ private:
     std::optional<native_order::OpeningShape> opposite_opening_shape(
         const PlacementSnapshot&, std::uint64_t target_incarnation, double signed_units,
         bool market_trigger, std::int32_t created_side, bool after_close, int fill_bar = -1) const;
-    bool declined_reversal_at_open(const Bar&) const;
-    bool plain_reversal_admitted_at_open(native_order::RequestHandle, const Bar&,
-                                         const NativeDecisionContext&) const;
-    bool schedule_margin_call_path(const Bar&, const NativeDecisionContext&);
-    bool close_point_margin_scope() const noexcept;
-    void withdraw_waypoint_margin_calls();
-    bool rest_waypoint_margin_call(const Bar&, int from, int to, const NativeDecisionContext&);
-    bool close_point_margin_call(const Bar&, const NativeDecisionContext&, bool cancelled);
-    bool book_close_point_call(double mark, double units, const NativeDecisionContext&,
-                               bool queued, double reference_mark = 0.0);
-    void close_point_follow_up(double mark, double called_units, const NativeDecisionContext&);
-    void note_close_all_after_margin(const NativeDecisionContext&);
-    bool close_point_margin_call_at_open(const Bar&, const Bar& prior,
-                                         const NativeDecisionContext&);
-    double source_margin_one_unit(const SourceMarginMoney&) const;
-    bool source_margin_unit_restores(const SourceMarginMoney&, double fill) const;
-    void defer_declined_reversal_exits_at_adverse(const Bar&,
-                                                  const NativeDecisionContext&,
-                                                  bool margin_scheduled);
-    bool intraday_loss_breached(double mark_price) const;
-    std::size_t waiting_order_count() const noexcept;
-    void cancel_all_except(std::uint64_t keep_incarnation);
-    bool submit_intraday_loss_close(double mark_price, const NativeDecisionContext&,
-                                    bool execute_current, bool use_limit = false);
-    void schedule_intraday_loss_path(const Bar&, const NativeDecisionContext&); bool cap_first_bar_adverse(const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&, bool day_start_bar);
-    void update_risk_state(double mark_price);
-    bool intraday_loss_orders_blocked() const noexcept;
     compat::pine::CapClock cap_clock(const NativeDecisionContext&) const;
     compat::pine::Calculation cap_calculation(const NativeDecisionContext&) const;
-    bool cap_placement_denied(const NativeDecisionContext&);
-    void observe_intraday_cap(const native_order::ExecutionAppliedEvent&,
-                              const PlacementSnapshot&, const NativeDecisionContext&);
-    void execute_cap_close_now(const compat::pine::CloseNow&);
-    void execute_due_cap_close(const NativeDecisionContext&);
     bool short_seed_context_is_live() const noexcept;
     IExecutionConsumer* bound_consumer() const noexcept;
-    // The consumed definitions identify which legs acquired units at this fill.
-    std::vector<PendingRelativeExit> materialize_relative_exits(
-        PlacementSnapshot, const native_order::ExecutionAppliedEvent&);
-    double standing_exit_price(const PendingRelativeExit&, PineOrderFamily) const;
-    void withdraw_anchored_relative_legs(const SourceId* exit_id,
-                                         const SourceId* from_entry);
-    void withdraw_anchored_relative_readers(const detail::ScratchByteSource* exit_id,
-                                            const detail::ScratchByteSource* from_entry);
-    bool anchorable_relative_exit(const PendingRelativeExit&,
-                                  native_order::RequestHandle& parent,
-                                  bool& parent_long) const;
     struct RelativeLegShape {
         PineOrderFamily family = PineOrderFamily::ExitLimit;
         native_order::Trigger trigger = native_order::Limit{};
         double signed_ticks = 0.0;
         double operand_ticks = 0.0;
     };
-    std::vector<RelativeLegShape> relative_leg_shapes(const PendingRelativeExit&,
-                                                      bool parent_long) const;
-    bool armed_relative_legs_adoptable(const PlacementSnapshot& opening,
-                                       const native_order::ExecutionAppliedEvent&,
-                                       const std::vector<PendingRelativeExit>&) const;
-    // TradingView's trigger projection of an exit level, one spelling for
-    // exit() and for the kernel's arm hook: the limit leg's tick-quantized
-    // threshold (raw on-grid under calc_on_order_fills) and the one-shot
-    // trail activation touch.
-    double exit_limit_trigger(double limit_price, double tick, bool exit_is_buy) const noexcept;
-    double one_shot_trail_trigger(double activation, double source_trail_offset, double tick,
-                                  bool exit_is_buy, bool quantized_activation) const noexcept;
-    void materialize_pending_bracket_legs(
-        const native_order::ExecutionAppliedEvent&);
     bool source_path_uses_high_first(const Bar&) const noexcept;
     // Reserved zero in the adapter layout and digest.
     enum class OpenBracketFill : std::uint8_t { Other };
     bool fixed_unmargined_market_batch_scope() const;
-    void reroute_fixed_entries_before_request(bool invalidate_batch = true);
     bool keeps_sequential_sizing(bool is_long, double position) const noexcept;
     void reset_projection() noexcept;
-    void reroute_incomplete_fixed_batch(bool invalidate_batch);
-    void flush_pending_same_bar_commands(bool flat_pair_follows = false,
-                                         bool invalidate_batch = true);
     // The placement-time default quantity: the core's own conversion, read as
     // a query (NativeStrategyHost::native_sized_units) and floored by the
     // source.  The source's money band and affordability gates consume the
@@ -2388,70 +2196,17 @@ private:
     static bool same_projected_order(const PlacementSnapshot& left,
                                      const PlacementSnapshot& right) noexcept;
     void apply_open_market_admission(const NativeDecisionContext&);
-    // A carried trailing stop reached on the bar's tick-built path: the
-    // trail's distance re-priced for one bar, then restored (pine_adapter.cpp).
-    void retune_carried_trails_for_tick_reach(const Bar&, const NativeDecisionContext&);
-    void restore_carried_trail_retunes();
-    void fill_pooc_close_entries(double raw_close, const NativeDecisionContext&);
-    void flush_pooc_marketable_exit_fills(const Bar&, const NativeDecisionContext&);
-    // Exit legs wait for the calculation's orders at the closing print.
-    void fill_pooc_close_exits(double raw_close, const NativeDecisionContext&);
-    bool pooc_close_order_pending(const NativeDecisionContext&) const;
-    // A from_entry "" exit without a quantity that is the book's only exit:
-    // it closes its percentage of the position it fills against.
-    bool fill_time_global_exit(const PlacementSnapshot&) const;
-    bool per_entry_exit_scope(bool named = false) const;
-    detail::ExitScratchRows<PerEntryExitChild> per_entry_open_entries(
-        bool long_side, const SourceId& from_entry = {}) const;
-    detail::ExitScratchRows<native_order::RequestHandle> per_entry_child_legs(
-        const SourceId& exit_id, std::uint64_t origin) const;
-    detail::ExitScratchRows<native_order::RequestHandle> scoped_per_entry_child_legs(
-        const SourceId& exit_id, std::uint64_t origin, const SourceId& from_entry) const;
-    bool named_per_entry_scope(const SourceId& exit_id, const SourceId& from_entry) const;
-    void end_named_per_entry_exit(const SourceId& exit_id, const SourceId& from_entry);
-    bool per_entry_exit_call(const SourceId& exit_id, const SourceId& from_entry, double limit,
-                             double stop, double trail_points, double trail_offset,
-                             double trail_price, double qty_percent, const std::string& comment,
-                             double qty, const std::string& oca_name, double profit_ticks,
-                             double loss_ticks, std::uint64_t command_sequence,
-                             std::uint64_t command_ordinal, double intent_percent);
-    void submit_per_entry_child(const PerEntryExit& exit, const PerEntryExitChild& child,
-                                std::uint64_t command_sequence, std::uint64_t command_ordinal = 0,
-                                std::optional<PineOrderFamily> only_leg = std::nullopt);
-    void per_entry_exits_at_entry_fill(const PlacementSnapshot& opening,
-                                       const native_order::ExecutionAppliedEvent& event);
-    void per_entry_exits_after_fill(const std::optional<PlacementSnapshot>& placement,
-                                    const native_order::ExecutionAppliedEvent& event);
-    void end_per_entry_exit(std::size_t index);
-    void cancel_working_legs(
-        const detail::ExitScratchRows<native_order::RequestHandle>& legs, bool retire_ended = false);
     void record_market_review(admission::Checkpoint, int,
                               const std::vector<native_order::RequestHandle>&);
     void copy_margin_receipt(PlacementSnapshot&) const;
-    void apply_reversal_gap_bracket_policy(
-        const Bar&, const NativeDecisionContext&, bool defer_trails = false);
     struct OpeningStopFill {
         native_order::RequestHandle handle;
         native_order::Group group;
         double signed_units, price;
     };
-    bool at_opening_print(const NativeCoordinate&) const;
-    bool has_queued_open_return(bool reversal_is_buy) const;
-    NativePrecommitVerdict precommit_verdict(const NativePrecommitView&) const;
-    bool crossed_open_stop(const PlacementSnapshot&, const native_order::Request&, bool buy,
-                           double print, int bar) const;
-    void order_open_stop_reversals(double print, const NativeDecisionContext&);
-    void remember_crossed_stops(const NativePrecommitView&) const;
-    void fill_crossed_stops(const std::vector<OpeningStopFill>&);
-    void reaccept_gapped_bracket_behind_same_id_add(
-        const Bar&, const NativeDecisionContext&);
-    void apply_terminal_explicit_market_policy(const NativeDecisionContext&, bool at_close = true);
     bool margins_disabled() const noexcept;
     // What became of a call that places an order.
     enum class CallResult { Accepted, Refused, RefusedAtPrice };
-    CallResult place_order(const SourceId& id, bool is_long, double qty, double limit_price,
-                           double stop_price, const std::string& oca_name, int oca_type,
-                           const std::string& comment);
 
     // @source-state begin
     NativeStrategyHost* host_ = nullptr;
@@ -2845,9 +2600,6 @@ private:
         }
     };
     RetiredRowScratch retired_row_scratch_;
-    void remember_live(const native_order::RequestHandle&, PlacementSnapshot&&);
-    void forget_live(const native_order::RequestHandle&) noexcept;
-    void requeue_live(const native_order::RequestHandle&);
     void clear_live() noexcept;
     void erase_placement(std::uint64_t);
     void count_live(const PlacementSnapshot&, bool adding) noexcept;
@@ -2855,19 +2607,11 @@ private:
     bool has_live_family(PineOrderFamily) const noexcept;
     bool has_live_exit_policy() const noexcept;
     bool has_live_trail_policy() const noexcept;
-    bool bind_bracket_to_market_turn();
-    void release_market_turn_brackets(const NativeDecisionContext&);
-    void order_same_point_entries(); // Finish bracket binding.
-    double pending_opposite_market_units(bool is_long, std::int64_t script_open_ms, const SourceId& id) const;
     bool same_point_pair_scope() const;
-    bool same_point_two_leg_book(const SourceId& id, std::int64_t script_open_ms) const;
     void finish_admission_bar();
-    void on_bar_close_policy(const Bar&, const NativeDecisionContext&);
     void fold_admission_events() const;
     std::uint64_t checked_live_key(const SourceId&) const;
     detail::LiveSourceHandle live_source_value(native_order::RequestHandle, const SourceId&) const;
-    void cancel_reversal_exit_owners(const std::vector<SourceId>& preserved,
-                                    detail::ExitScratchRows<SourceId>& selection);
     // Diagnostic only; never folded into continuation state.
     mutable std::uint64_t projected_raw_pending_calls_ = 0;
     // A disposable projection of current raw positions, never row pointers.
@@ -2960,24 +2704,15 @@ private:
         std::int64_t broker_expiry = std::numeric_limits<std::int64_t>::max();
     };
     RetirementGate retirement_gate_;
-    void note_long_tick_open_lot(const Bar&);
-    bool submit_long_tick_margin_units(const Bar&, const double* path, int point, double mark,
-                                       const NativeDecisionContext&, double units);
     void invalidate_retirement() noexcept { retirement_gate_.certified = false; }
     bool capture_retirement_inputs(RetirementInputs&) const;
     void observe_retirement_expiry(const PlacementSnapshot&, std::int64_t interval) noexcept;
     void sweep_retired_rows(const NativeDecisionContext&, RetirementWork&);
     void finish_retirement_phases();
     bool open_lots_include_raw_order() const;
-    bool closed_lot_exit_cancelled_this_bar(std::int64_t script_bar, int bar_index,
-                                            double held) const;
-    bool another_child_fills_on_leg(const PlacementSnapshot&, const native_order::ExecutionAppliedEvent&,
-                                    const NativeDecisionContext&, bool closing_long) const;
 #ifndef NDEBUG
     std::array<std::uint64_t, 3> retirement_validation_state() const;
 #endif
-    // Whether a margin call of the refusal's bar and position was booked before it; no state.
-    bool margin_call_came_first(const native_order::MatchRejectedEvent& event) const;
 };
 
 } // namespace pineforge::source

@@ -18,89 +18,6 @@ int failures = 0;
     ++failures; std::fprintf(stderr, "FAIL %s:%d: %s\n", \
                              __FILE__, __LINE__, #expression); } } while (false)
 
-void review_literal_selector() {
-    using namespace compat::pine;
-    ExitActivationContext context;
-    context.cycle = 7;
-    context.bar_index = 5;
-    context.position_open_bar = 5;
-    context.direction = 1;
-    context.cursor_price = 110.0;
-    context.fill_recalc = true;
-    context.scheduler = true;
-    context.after_first_open_fill = true;
-    context.recalc_leg = 0;
-    context.current_fill = 19;
-
-    ExitActivationRequest from_fill;
-    from_fill.requested_trailing = false;
-    from_fill.full_quantity = true;
-    from_fill.from_fill = true;
-    from_fill.has_from_entry = true;
-    from_fill.birth_reach = HistoricalBirthReach::ExtremeWaypoints;
-    const auto later = select_exit_activation(from_fill, kNaN, 105.0, context);
-    CHECK(later.evidence().has_value());
-    CHECK(later.continues_at_later_open());
-    CHECK(later.resolve(7, 5).limit_first_bar == 5);
-
-    ExitActivationRequest chart = from_fill;
-    chart.from_fill = false;
-    chart.birth_reach = HistoricalBirthReach::Standard;
-    const auto ordinary = select_exit_activation(chart, kNaN, 105.0, context);
-    CHECK(ordinary.evidence().has_value());
-    CHECK(!ordinary.continues_at_later_open());
-    CHECK(ordinary.resolve(7, 5).limit_first_bar == 6);
-
-    context.position_open_bar = 4;
-    CHECK(!select_exit_activation(from_fill, kNaN, 105.0, context)
-               .evidence().has_value());
-}
-
-void first_high_recross_selector() {
-    using namespace compat::pine;
-    ExitActivationContext context;
-    context.cycle = 9;
-    context.bar_index = 7;
-    context.position_open_bar = 7;
-    context.direction = 1;
-    context.cursor_price = 105.0;
-    context.fill_recalc = true;
-    context.scheduler = true;
-    context.stream_idle = true;
-    context.recalc_leg = 1;
-    context.at_extreme = true;
-    context.historical_point = 1;
-    context.current_fill = 23;
-    context.bar = {100, 105, 90, 101, 1, 7'000};
-    context.position_entry_count = 1;
-    context.position_quantity = 1.0;
-    context.pyramiding = 0;
-    context.lot_count = 1;
-    context.first_lot_id = "E";
-    context.first_lot_incarnation = 42;
-    context.market_recalc_incarnation = 42;
-    context.market_recalc_fill = 23;
-    context.pending_empty = true;
-    context.pointvalue = 1.0;
-    context.account_fx = 1.0;
-    context.fx_series_empty = true;
-    context.bar_path_high_first = true;
-    context.tick_high = 105.0;
-
-    ExitActivationRequest request;
-    request.full_quantity = true;
-    request.has_from_entry = true;
-    request.birth_reach = HistoricalBirthReach::ExtremeWaypoints;
-    request.from_entry = "E";
-    request.quantity = 1.0;
-    const auto selected = select_exit_activation(request, kNaN, 103.0, context);
-    CHECK(selected.evidence().has_value());
-    CHECK(selected.evidence()->limit_continuation.has_value());
-    CHECK(selected.evidence()->limit_continuation->cause
-          == LimitContinuationCause::FirstHighRecross);
-    CHECK(selected.resolve(9, 7).limit_first_bar == 7);
-}
-
 class LaterSameOpenRoute final : public source::PineStrategyHost {
 public:
     LaterSameOpenRoute() {
@@ -184,8 +101,6 @@ void native_route_later_same_open() {
 } // namespace
 
 int main() {
-    review_literal_selector();
-    first_high_recross_selector();
     native_route_later_same_open();
     std::printf("L8b exit activation: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

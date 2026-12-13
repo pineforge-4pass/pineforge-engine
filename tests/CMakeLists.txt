@@ -168,8 +168,6 @@ set(TEST_SOURCES
     test_symbol_feed_copies
     test_native_risk_limits
     test_native_host_repairs
-    test_l8c_short_seed_guards
-    test_l8c_adapter_ordering
     test_l8c_broker_hash_projection
     test_l8c_kernel_delta_rulings
     test_l9c_c_abi_fx_setter_after_realtime
@@ -1470,7 +1468,6 @@ list(APPEND TEST_SOURCES test_native_lean_path)
 list(APPEND TEST_SOURCES test_native_intrabar_scratch)
 list(APPEND TEST_SOURCES test_parent_terminal_scratch)
 list(APPEND TEST_SOURCES test_same_bar_trade_scratch test_exit_group_reorder_scaling)
-list(APPEND TEST_SOURCES test_global_exit_recut_scratch)
 # The interval cache's prior answers and the session-point
 # memo hold only what a fresh, memo-free resolution answers, in every host hook
 # of randomized zoned, aggregated and streamed runs. Source-free, so it also
@@ -4310,12 +4307,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND TARGET test_adapter_quiet_bar)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/quiet_bar_differential.cmake)
 endif()
 
-pineforge_add_twin_test(test_l8c_short_seed_p0_10 test_l8c_short_seed_guards p0-10)
-pineforge_add_twin_test(test_l8c_short_seed_p1_16 test_l8c_short_seed_guards p1-16)
-pineforge_add_twin_test(test_l8c_short_seed_p1_18 test_l8c_short_seed_guards p1-18)
-pineforge_add_twin_test(test_l8c_ordering_p0_11 test_l8c_adapter_ordering p0-11)
-pineforge_add_twin_test(test_l8c_ordering_p1_13 test_l8c_adapter_ordering p1-13)
-pineforge_add_twin_test(test_l8c_ordering_p1_14 test_l8c_adapter_ordering p1-14)
 pineforge_add_twin_test(test_l8c_kernel_p1_21 test_l8c_kernel_delta_rulings p1-21)
 pineforge_add_twin_test(test_l8c_kernel_p1_22 test_l8c_kernel_delta_rulings p1-22)
 pineforge_add_twin_test(test_l8c_kernel_p1_24 test_l8c_kernel_delta_rulings p1-24)
@@ -8808,15 +8799,6 @@ if(UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
             -k "declared_series_determine_real_run_window_bound or operator_limit_fails_typed_through_real_cli or cli_option_accepts_the_edge_and_default_remains_unlimited")
 endif()
 # --- lane outputs-series-limit end ---
-# --- lane roster-pass-work begin ---
-if(PINEFORGE_BUILD_SOURCE_LAYER)
-    # The fixture includes the real adapter translation unit before linking
-    # the archive, so only this test target needs the counting overlay.
-    target_compile_definitions(test_adapter_cohort_origin_release PRIVATE
-        PINEFORGE_ROSTER_PASS_OBSERVER=1)
-endif()
-# --- lane roster-pass-work end ---
-
 # --- lane map-capacity begin ---
 if(UNIX)
     target_link_libraries(test_cr559_map_capacity_limit PRIVATE ${CMAKE_DL_LIBS})

@@ -3040,6 +3040,14 @@ void source::PineStrategyHost::present_report(ReportC* out) const {
     amend_report_replay_point(last.time_ms, report::EquityBasis::terminal_quote, out->net_profit);
 }
 
+void source::PineStrategyHost::record_applied_range_end() {
+    if (scheduler_.terminal_source_bar() || barstate_islast_) {
+        const Bar terminal = scheduler_.current_script_bar()
+            ? *scheduler_.current_script_bar() : current_bar_;
+        scheduler_record_range_end(terminal);
+    }
+}
+
 void source::PineStrategyHost::scheduler_record_range_end(const Bar& terminal_bar) {
     range_end_trades_.clear();
     // On the chart timeframe a probe's suppressed tail is the array's last bar and keeps the rows

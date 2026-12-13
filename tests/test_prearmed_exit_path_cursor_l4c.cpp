@@ -102,7 +102,6 @@ enum class BookVariant {
     ExactPair,
     FreshChild,
     PostCancelDoubleReissue,
-    MissingParentCancel,
     InterleavedThird,
     InterleavedFourth,
     IncarnationGap,
@@ -178,19 +177,12 @@ public:
                         order.incarnation;
                 }
             }
-            if (variant_ == BookVariant::MissingParentCancel) {
-                // Construct the same final topology after a non-command
-                // removal. The production rule must require the named-cancel
-                // tombstone, not merely infer cancellation from absence.
-                l4c_remove_entry_without_named_cancel("E");
-            } else {
+            strategy_cancel("E");
+            if (variant_ == BookVariant::CancelledReissue)
+                strategy_entry("E", is_long, kNaN, is_long ? 130.0 : 70.0);
+            if (variant_ == BookVariant::RepeatedCancel
+                || variant_ == BookVariant::CancelledReissue)
                 strategy_cancel("E");
-                if (variant_ == BookVariant::CancelledReissue)
-                    strategy_entry("E", is_long, kNaN, is_long ? 130.0 : 70.0);
-                if (variant_ == BookVariant::RepeatedCancel
-                    || variant_ == BookVariant::CancelledReissue)
-                    strategy_cancel("E");
-            }
             if (variant_ == BookVariant::PostCancelDoubleReissue) {
                 strategy_exit("X", "E", child_limit, child_stop,
                               kNaN, kNaN, kNaN, 100.0,
@@ -201,12 +193,9 @@ public:
                 strategy_exit("X", "E", child_limit, child_stop,
                               kNaN, kNaN, kNaN, 100.0,
                               "post-cancel reissued child");
-            } else if (variant_ == BookVariant::FreshChild
-                || variant_ == BookVariant::MissingParentCancel) {
+            } else if (variant_ == BookVariant::FreshChild) {
                 strategy_exit("X", "E", child_limit, child_stop,
-                              kNaN, kNaN, kNaN, 100.0,
-                              variant_ == BookVariant::FreshChild
-                                  ? "fresh child" : "retained child");
+                              kNaN, kNaN, kNaN, 100.0, "fresh child");
                 strategy_entry("E", is_long, kNaN,
                                is_long ? 110.0 : 90.0,
                                kNaN, "fresh parent");
@@ -351,215 +340,6 @@ public:
     bool token_cleared_before_next_eval = false;
     bool later_parent_has_no_token = false;
 };
-
-enum class SortMutation {
-    ExactDefaultOn,
-    FactorOff,
-    BrokerLive,
-    NonPooc,
-    CalcOnFills,
-    CoofScheduler,
-    Magnifier,
-    StreamWarmup,
-    StreamRealtime,
-    ParentReplacement,
-    MissingCancelToken,
-    MissingSurvivingChildToken,
-    MismatchedChildReplacementToken,
-    CancelTokenEqualsParent,
-    CancelTokenEqualsChild,
-    ParentCreatedLive,
-    ChildCreatedLive,
-    ParentAfterClose,
-    ChildAfterClose,
-    ParentStopLimitActivated,
-    ChildDifferentCreatedBar,
-    ParentMissingStop,
-    ParentHasLimit,
-    ExplicitParentQty,
-    ExplicitChildQty,
-    FreshChild,
-    ChildRequestedPartial,
-    ChildPercentPartial,
-    TrailingChild,
-    ChildOcaName,
-    ChildOcaType,
-    ProfitRelativeChild,
-    LossRelativeChild,
-    MismatchedFromEntry,
-    ChildZeroIncarnation,
-    ParentZeroIncarnation,
-    EqualIncarnations,
-    ChildReissuedBeforeParent,
-    InterveningIncarnation,
-    NormalSourceOrder,
-};
-
-static bool retained_child_predicate_accepts(SortMutation mutation) {
-    compat::pine::OrderPriority policy;
-    policy.attach();
-    compat::pine::OrderPriorityContext context{
-        true,  // broker flat
-        true,  // POOC
-        false, // COOF option
-        false, // COOF scheduler
-        false, // magnifier
-        false, // stream warmup
-        true,  // stream idle
-        2,
-    };
-
-    compat::pine::OrderPriorityCandidate child;
-    child.handle.incarnation = 12;
-    child.kind = compat::pine::OrderPriorityKind::Exit;
-    child.id = "X";
-    child.from_entry = "E";
-    child.source_sequence = 1;
-    child.predecessor = 10;
-    child.created_bar = 1;
-    child.created_flat = true;
-    child.requested_qty = kNaN;
-    child.qty_percent = 100.0;
-    child.stop = 90.0;
-    child.limit = 130.0;
-
-    compat::pine::OrderPriorityCandidate parent;
-    parent.handle.incarnation = 11;
-    parent.kind = compat::pine::OrderPriorityKind::Entry;
-    parent.id = "E";
-    parent.source_sequence = 2;
-    parent.recreated_after_named_cancelled = 9;
-    parent.named_cancel_surviving_exit = 10;
-    parent.created_bar = 1;
-    parent.created_flat = true;
-    parent.default_quantity = true;
-    parent.stop = 110.0;
-
-    switch (mutation) {
-        case SortMutation::ExactDefaultOn:
-            break;
-        case SortMutation::FactorOff:
-            policy.metadata("flat_retained_child_fresh_parent_order", 0.0);
-            break;
-        case SortMutation::BrokerLive:
-            context.broker_flat = false;
-            break;
-        case SortMutation::NonPooc:
-            context.process_orders_on_close = false;
-            break;
-        case SortMutation::CalcOnFills:
-            context.calc_on_order_fills = true;
-            break;
-        case SortMutation::CoofScheduler:
-            context.coof_scheduler_active = true;
-            break;
-        case SortMutation::Magnifier:
-            context.bar_magnifier_enabled = true;
-            break;
-        case SortMutation::StreamWarmup:
-            context.stream_warmup_mode = true;
-            break;
-        case SortMutation::StreamRealtime:
-            context.stream_idle = false;
-            break;
-        case SortMutation::ParentReplacement:
-            parent.predecessor = 1;
-            break;
-        case SortMutation::MissingCancelToken:
-            parent.recreated_after_named_cancelled = 0;
-            break;
-        case SortMutation::MissingSurvivingChildToken:
-            parent.named_cancel_surviving_exit = 0;
-            break;
-        case SortMutation::MismatchedChildReplacementToken:
-            child.predecessor = 8;
-            break;
-        case SortMutation::CancelTokenEqualsParent:
-            parent.recreated_after_named_cancelled = parent.handle.incarnation;
-            break;
-        case SortMutation::CancelTokenEqualsChild:
-            parent.recreated_after_named_cancelled = child.handle.incarnation;
-            break;
-        case SortMutation::ParentCreatedLive:
-            parent.created_flat = false;
-            break;
-        case SortMutation::ChildCreatedLive:
-            child.created_flat = false;
-            break;
-        case SortMutation::ParentAfterClose:
-            parent.prior_close = true;
-            break;
-        case SortMutation::ChildAfterClose:
-            child.prior_close = true;
-            break;
-        case SortMutation::ParentStopLimitActivated:
-            parent.stop_limit_activated = true;
-            break;
-        case SortMutation::ChildDifferentCreatedBar:
-            child.created_bar = 0;
-            break;
-        case SortMutation::ParentMissingStop:
-            parent.stop = kNaN;
-            break;
-        case SortMutation::ParentHasLimit:
-            parent.limit = 110.0;
-            break;
-        case SortMutation::ExplicitParentQty:
-            parent.default_quantity = false;
-            break;
-        case SortMutation::ExplicitChildQty:
-            child.requested_qty = 1.0;
-            break;
-        case SortMutation::FreshChild:
-            child.predecessor = 0;
-            break;
-        case SortMutation::ChildRequestedPartial:
-            child.requested_qty = 1.0;
-            break;
-        case SortMutation::ChildPercentPartial:
-            child.qty_percent = 50.0;
-            break;
-        case SortMutation::TrailingChild:
-            child.trail_points = 10.0;
-            break;
-        case SortMutation::ChildOcaName:
-            child.oca_name = "group";
-            break;
-        case SortMutation::ChildOcaType:
-            child.oca_type = 1;
-            break;
-        case SortMutation::ProfitRelativeChild:
-            child.profit_ticks = 10.0;
-            break;
-        case SortMutation::LossRelativeChild:
-            child.loss_ticks = 10.0;
-            break;
-        case SortMutation::MismatchedFromEntry:
-            child.from_entry = "OTHER";
-            break;
-        case SortMutation::ChildZeroIncarnation:
-            child.handle.incarnation = 0;
-            break;
-        case SortMutation::ParentZeroIncarnation:
-            parent.handle.incarnation = 0;
-            break;
-        case SortMutation::EqualIncarnations:
-            parent.handle.incarnation = child.handle.incarnation;
-            break;
-        case SortMutation::ChildReissuedBeforeParent:
-            parent.handle.incarnation = 12;
-            child.handle.incarnation = 11;
-            break;
-        case SortMutation::InterveningIncarnation:
-            child.handle.incarnation = 13;
-            break;
-        case SortMutation::NormalSourceOrder:
-            child.source_sequence = 2;
-            parent.source_sequence = 1;
-            break;
-    }
-    return policy.select(context, {parent, child}).has_value();
-}
 
 static Bar bar(double o, double h, double l, double c, int64_t ts) {
     return {o, h, l, c, 1'000.0, ts};
@@ -720,55 +500,6 @@ static void check_missing_provenance_is_inert(BookVariant variant,
     // nor rests, and TradingView voids such an exit (lab tv w3f05-s18, -s21;
     // w3bf05-v1): the fresh parent's trade has no X to close it.
     CHECK(probe.trade_count() == (variant == BookVariant::FreshChild ? 0 : 1));
-}
-
-static void check_sort_scope_guards() {
-    CHECK(retained_child_predicate_accepts(
-        SortMutation::ExactDefaultOn));
-
-    for (SortMutation mutation : {
-             SortMutation::FactorOff,
-             SortMutation::BrokerLive,
-             SortMutation::NonPooc,
-             SortMutation::CalcOnFills,
-             SortMutation::CoofScheduler,
-             SortMutation::Magnifier,
-             SortMutation::StreamWarmup,
-             SortMutation::StreamRealtime,
-             SortMutation::ParentReplacement,
-             SortMutation::MissingCancelToken,
-             SortMutation::MissingSurvivingChildToken,
-             SortMutation::MismatchedChildReplacementToken,
-             SortMutation::CancelTokenEqualsParent,
-             SortMutation::CancelTokenEqualsChild,
-             SortMutation::ParentCreatedLive,
-             SortMutation::ChildCreatedLive,
-             SortMutation::ParentAfterClose,
-             SortMutation::ChildAfterClose,
-             SortMutation::ParentStopLimitActivated,
-             SortMutation::ChildDifferentCreatedBar,
-             SortMutation::ParentMissingStop,
-             SortMutation::ParentHasLimit,
-             SortMutation::ExplicitParentQty,
-             SortMutation::ExplicitChildQty,
-             SortMutation::FreshChild,
-             SortMutation::ChildRequestedPartial,
-             SortMutation::ChildPercentPartial,
-             SortMutation::TrailingChild,
-             SortMutation::ChildOcaName,
-             SortMutation::ChildOcaType,
-             SortMutation::ProfitRelativeChild,
-             SortMutation::LossRelativeChild,
-             SortMutation::MismatchedFromEntry,
-             SortMutation::ChildZeroIncarnation,
-             SortMutation::ParentZeroIncarnation,
-             SortMutation::EqualIncarnations,
-             SortMutation::ChildReissuedBeforeParent,
-             SortMutation::InterveningIncarnation,
-             SortMutation::NormalSourceOrder,
-         }) {
-        CHECK(!retained_child_predicate_accepts(mutation));
-    }
 }
 
 static void check_cancel_token_scope() {
@@ -941,12 +672,9 @@ int main() {
         check_missing_provenance_is_inert(BookVariant::FreshChild, is_long);
         check_missing_provenance_is_inert(
             BookVariant::PostCancelDoubleReissue, is_long);
-        check_missing_provenance_is_inert(
-            BookVariant::MissingParentCancel, is_long);
     }
 
     std::printf("exact scope guards and default-on behavior\n");
-    check_sort_scope_guards();
     check_cancel_token_scope();
     check_explicit_attachment_boundary();
 

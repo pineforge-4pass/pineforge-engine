@@ -3,8 +3,6 @@
 #define signed_position_size live_position_size
 #include "oracle_fixture_config_shim.hpp"
 
-#include <pineforge/compat/pine/exit_lifecycle.hpp>
-
 #include <cmath>
 #include <cstdio>
 #include <limits>
