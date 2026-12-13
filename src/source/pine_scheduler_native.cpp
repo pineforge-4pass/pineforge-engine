@@ -854,7 +854,9 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
         if (first) ++host.source_bar_index_;
         host.current_bar_ = working;
         host.bar_index_ = host.source_bar_index_;
-        host.barstate_islast_ = host.source_bar_index_ == host.source_last_bar_index_;
+        // A stream's retained input ends at the warmup, not at the chart's last bar.
+        host.barstate_islast_ = host.stream_is_realtime()
+            || (!retains_stream() && host.source_bar_index_ == host.source_last_bar_index_);
         if (suppress_close && closing) {
             host.barstate_islast_ = false;
             host.selected_clear_suppressed_evaluation(bar.timestamp);
