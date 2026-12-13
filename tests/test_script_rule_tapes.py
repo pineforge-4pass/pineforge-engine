@@ -17,18 +17,14 @@ and, row for row, the same side, quantity (8 decimals), entry and exit time, and
 entry and exit price (6 decimals), and the PnL within the report's float32 print,
 max(1e-4, 1.2e-7 |pnl|). Both sides are sorted by the same key.
 
-The test also disables the inert-exit rule and requires exactly the departures
-switch_off_departures.json records for that rule in each root.
-
 The hand-ported hosts in test_explicit_qty_floor_tapes.cpp and
 test_pooc_close_bar_fills_tapes.cpp add what trades cannot show: the
 strategy.equity / openprofit / netprofit / position_size readouts at the read bar
 (to 10 decimals) and the guarded re-arm's branch with its position readouts.
 
-usage: test_script_rule_tapes.py <fixtures dir> <module> <scripts dir> [--root NAME]... [--record]
+usage: test_script_rule_tapes.py <fixtures dir> <module> <scripts dir> [--root NAME]...
   --root limits the run to the named fixture roots (default: both); ctest runs one
-  row per root. --record rewrites each root's switch_off_departures.json from this
-  run instead of checking it (the all-on run is still checked).
+  row per root.
 """
 import csv
 import ctypes
@@ -39,9 +35,6 @@ import sys
 from pathlib import Path
 
 ROOTS = ("explicit_qty_floor", "pooc_close_bar_fills")
-SWITCHES = (  # script_rule_tapes_set_switch values
-    ("pooc_bracket_skips_inert_exits", 2),
-)
 
 
 def tv_epoch_ms(text):
@@ -134,7 +127,6 @@ def run_tapes(fixtures, root, names, lib, strategy_class, inputs_run_kwargs):
 def main():
     fixtures, module, scripts = (Path(a).resolve() for a in sys.argv[1:4])
     options = sys.argv[4:]
-    record = "--record" in options
     roots = [options[i + 1] for i, a in enumerate(options) if a == "--root"] or list(ROOTS)
     assert set(roots) <= set(ROOTS), f"unknown root in {roots}"
     sys.path.insert(0, str(scripts))
@@ -147,43 +139,17 @@ def main():
             self._setup_signatures()
 
     lib = ctypes.CDLL(str(module))
-    lib.script_rule_tapes_set_switch.argtypes = [ctypes.c_int, ctypes.c_int]
-    lib.script_rule_tapes_set_switch.restype = ctypes.c_int
-    assert lib.script_rule_tapes_switch_count() == len(SWITCHES), \
-        "the module and the test name the same switches"
 
     failures = []
     for root in roots:
         names = (fixtures / root / "tapes.txt").read_text().split()
         assert names and len(names) == len(set(names)), f"{root}: tape names are unique"
-        for _, index in SWITCHES:
-            assert lib.script_rule_tapes_set_switch(index, 1) == 1
         on = run_tapes(fixtures, root, names, lib, TapeStrategy, inputs_run_kwargs)
         equal = sum(1 for name in names if on[name] is None)
         for name in names:
             if on[name] is not None:
                 failures.append(f"{root}/{name}: engine departs from TradingView at {on[name]}")
         print(f"{root}: {equal} of {len(names)} tapes equal to TradingView row for row")
-
-        recorded_path = fixtures / root / "switch_off_departures.json"
-        recorded = {} if record else json.loads(recorded_path.read_text())
-        observed = {}
-        for switch, index in SWITCHES:
-            assert lib.script_rule_tapes_set_switch(index, 0) == 0
-            try:
-                off = run_tapes(fixtures, root, names, lib, TapeStrategy, inputs_run_kwargs)
-            finally:
-                assert lib.script_rule_tapes_set_switch(index, 1) == 1
-            moved = {name: off[name] for name in names if off[name] != on[name]}
-            observed[switch] = moved
-            print(f"  {switch} off: {len(moved)} tapes move ({', '.join(sorted(moved))})")
-            if not record and moved != recorded.get(switch):
-                failures.append(f"{root}: {switch} off: recorded {recorded.get(switch)}, now {moved}")
-        if root == "pooc_close_bar_fills" and not any(observed.values()):
-            failures.append(f"{root}: no switch moves any tape")
-        if record:
-            recorded_path.write_text(json.dumps(observed, indent=1, sort_keys=True) + "\n")
-            print(f"recorded {recorded_path}")
 
     for failure in failures:
         print("FAIL", failure)

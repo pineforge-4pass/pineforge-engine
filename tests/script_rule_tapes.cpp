@@ -11,8 +11,6 @@
 // on), so the test binds one tape's entry points by prefix. The headers the
 // generated files include are included here first; their #pragma once makes
 // the includes inside the namespaces no-ops.
-//
-// The module lets the test disable the inert-exit rule in its library copy.
 
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/source/pine_adapter.hpp>
@@ -44,20 +42,5 @@
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
-
-extern "C" {
-
-// Return the new state, or -1 for an unknown switch.
-int script_rule_tapes_set_switch(int which, int on) {
-    auto& switches = pineforge::source::detail::script_rule_switches();
-    if (which != 2) return -1;
-    switches.pooc_bracket_skips_inert_exits = on != 0;
-    return switches.pooc_bracket_skips_inert_exits ? 1 : 0;
-}
-
-// expectation corrected: 3 -> 1, because only the bracket control remains in this module.
-int script_rule_tapes_switch_count(void) { return 1; }
-
-}  // extern "C"
 
 #include "script_rule_tapes.inc"

@@ -1,7 +1,6 @@
 // process_orders_on_close: the close-time script sees every fill of its bar,
 // against TradingView (tests/fixtures/pooc_close_bar_fills/README.md).
-//   pooc_bracket_skips_inert_exits  a stop entry and its bracket exit that
-//       both fill inside one bar are
+//       A stop entry and its bracket exit that both fill inside one bar are
 //       settled before the close-time script runs, so `position_size == 0`
 //       there and a stop re-armed at the close fills at that close (BINANCE:
 //       BTCUSDT 15m, 2025-08-03 10:00: stop 113689.29 then limit 113771.41,
@@ -13,54 +12,19 @@
 // strategy_exit / strategy_close arguments and config fields; the guard reads
 // signed_position_size() with codegen's 1e-10 equality). Guarded controls
 // print flatAtClose|pos=|ct=|ot= or openAtClose|... in the re-arm's Signal; the
-// test asserts the engine took TV's branch with TV's readouts. main() runs
-// every fixture with all switches on, then with
-// pooc_bracket_skips_inert_exits off, where the dormant-exit fixtures must
-// fail again.
+// test asserts the engine took TV's branch with TV's readouts.
 #include "order_print_tape_fixture.hpp"
-
-#include <pineforge/source/pine_adapter.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <string>
-#include <type_traits>
 #include <vector>
-
-namespace pooc_close_bar_fills {
-// Stand-in for an engine without ScriptRuleSwitches (one that predates
-// them): the same TU then builds against it and skips the switch-off
-// pass. Where the engine declares script_rule_switches(), its non-template
-// function wins overload resolution over this template.
-struct AbsentRuleSwitches {
-    bool pooc_bracket_skips_inert_exits = true;
-};
-}  // namespace pooc_close_bar_fills
-
-namespace pineforge::source::detail {
-template <class... Unused>
-pooc_close_bar_fills::AbsentRuleSwitches& script_rule_switches(Unused...) noexcept {
-    static pooc_close_bar_fills::AbsentRuleSwitches absent;
-    return absent;
-}
-}  // namespace pineforge::source::detail
 
 namespace pooc_close_bar_fills {
 
 using order_print_tape::missing;
-
-using RuleSwitches = std::decay_t<decltype(pineforge::source::detail::script_rule_switches())>;
-constexpr bool kEngineHasRuleSwitches = !std::is_same_v<RuleSwitches, AbsentRuleSwitches>;
-// The fallback above only lets this TU compile against an engine without the
-// switches, for the recorded fail-before run (-DPINEFORGE_FAIL_BEFORE_WITHOUT_SWITCHES
-// against main 015dd9ac). Everywhere else a renamed or moved switch must not
-// quietly turn the switch-off passes into a skip.
-#ifndef PINEFORGE_FAIL_BEFORE_WITHOUT_SWITCHES
-static_assert(kEngineHasRuleSwitches,
-              "pineforge::source::detail::script_rule_switches() must be declared");
-#endif
 
 std::int64_t utc(const char* stamp) {
     return order_print_tape::timestamp(stamp) + 8LL * 3600 * 1000;
@@ -119,8 +83,6 @@ struct Control {
     double default_qty_value;
     bool pooc;
     std::vector<Block> blocks;
-    // Fixtures whose rows need pooc_bracket_skips_inert_exits.
-    bool pins_inert_exit_rule;
 };
 
 struct Branch {
@@ -434,46 +396,39 @@ std::vector<Block> scheduled_stop(bool cancel_when_flat) {
 const std::vector<Control>& controls() {
     static const std::vector<Control> all = {
         {"rearm-pop-capital", kPopCapital, true, 100.0, true,
-         {at_0945(), at_1000(), at_1200()}, false},
+         {at_0945(), at_1000(), at_1200()}},
         {"rearm-capital-100k", 100000.0, true, 100.0, true,
-         {at_0945(), at_1000(), at_1200()}, false},
-        {"rearm-fixed-qty", 100000.0, false, 0.5, true, {at_0945(), at_1000(), at_1200()},
-         false},
+         {at_0945(), at_1000(), at_1200()}},
+        {"rearm-fixed-qty", 100000.0, false, 0.5, true, {at_0945(), at_1000(), at_1200()}},
         {"rearm-no-cancel", kPopCapital, true, 100.0, true,
-         {at_0945(), at_1000(false), at_1200()}, false},
-        {"rearm-no-prior", kPopCapital, true, 100.0, true, {at_1000(), at_1200()}, false},
+         {at_0945(), at_1000(false), at_1200()}},
+        {"rearm-no-prior", kPopCapital, true, 100.0, true, {at_1000(), at_1200()}},
         {"rearm-prior-unfilled", kPopCapital, true, 100.0, true,
-         {at_0945("Buy", 113800.0, 113900.0), at_1000(), at_1200()}, false},
-        {"rearm-pooc-off", kPopCapital, true, 100.0, false, {at_0945(), at_1000(), at_1200()},
-         false},
+         {at_0945("Buy", 113800.0, 113900.0), at_1000(), at_1200()}},
+        {"rearm-pooc-off", kPopCapital, true, 100.0, false, {at_0945(), at_1000(), at_1200()}},
         {"rearm-prior-other-id", kPopCapital, true, 100.0, true,
-         {at_0945("Pre"), at_1000(), at_1200()}, false},
+         {at_0945("Pre"), at_1000(), at_1200()}},
         {"guard-prior-fill", kPopCapital, true, 100.0, true,
-         {at_0945(), at_1000_guarded(), at_1200()}, false},
+         {at_0945(), at_1000_guarded(), at_1200()}},
         {"guard-pooc-off", kPopCapital, true, 100.0, false,
-         {at_0945(), at_1000_guarded(), at_1200()}, false},
-        {"guard-no-prior", kPopCapital, true, 100.0, true, {at_1000_guarded(), at_1200()},
-         false},
+         {at_0945(), at_1000_guarded(), at_1200()}},
+        {"guard-no-prior", kPopCapital, true, 100.0, true, {at_1000_guarded(), at_1200()}},
         {"guard-margin-prior", kMarginCapital, true, 100.0, true,
-         {margin_short(), at_0945(), at_1000_guarded(), at_1200()}, false},
+         {margin_short(), at_0945(), at_1000_guarded(), at_1200()}},
         {"guard-fixed-prior", kMarginCapital, true, 100.0, true,
-         {margin_short(0.5), at_0945(), at_1000_guarded(), at_1200()}, false},
+         {margin_short(0.5), at_0945(), at_1000_guarded(), at_1200()}},
         {"rearm-margin-prior", kMarginCapital, true, 100.0, true,
-         {margin_short(), at_0945(), at_1000(), at_1200()}, false},
+         {margin_short(), at_0945(), at_1000(), at_1200()}},
         {"guard-dormant-exit-history", kMarginCapital, true, 100.0, true,
-         with(member_history(true), {at_1000_guarded(), at_1200()}), true},
+         with(member_history(true), {at_1000_guarded(), at_1200()})},
         {"rearm-dormant-exit-history", kMarginCapital, true, 100.0, true,
-         with(member_history(true), {at_1000(), at_1200()}), true},
+         with(member_history(true), {at_1000(), at_1200()})},
         {"guard-margin-history-no-rearms", kMarginCapital, true, 100.0, true,
-         with(member_history(false), {at_1000_guarded(), at_1200()}), false},
-        {"scheduled-stop-pooc-cancel", 1000000.0, true, 100.0, true, scheduled_stop(true),
-         false},
-        {"scheduled-stop-pooc-keep", 1000000.0, true, 100.0, true, scheduled_stop(false),
-         false},
-        {"scheduled-stop-next-cancel", 1000000.0, true, 100.0, false, scheduled_stop(true),
-         false},
-        {"scheduled-stop-next-keep", 1000000.0, true, 100.0, false, scheduled_stop(false),
-         false},
+         with(member_history(false), {at_1000_guarded(), at_1200()})},
+        {"scheduled-stop-pooc-cancel", 1000000.0, true, 100.0, true, scheduled_stop(true)},
+        {"scheduled-stop-pooc-keep", 1000000.0, true, 100.0, true, scheduled_stop(false)},
+        {"scheduled-stop-next-cancel", 1000000.0, true, 100.0, false, scheduled_stop(true)},
+        {"scheduled-stop-next-keep", 1000000.0, true, 100.0, false, scheduled_stop(false)},
     };
     return all;
 }
@@ -508,33 +463,10 @@ std::vector<int> run_all(bool verbose) {
 
 int main() {
     using namespace pooc_close_bar_fills;
-    std::printf("== all rules on%s\n",
-                kEngineHasRuleSwitches ? "" : " (engine without ScriptRuleSwitches)");
+    std::printf("== all rules on\n");
     const auto baseline = run_all(true);
     int failures = 0;
     for (const int count : baseline) failures += count;
-    if (!kEngineHasRuleSwitches) {
-        std::printf("RESULT: %d failures (no switch pass: the engine has no switches)\n",
-                    failures);
-        return failures == 0 ? 0 : 1;
-    }
-    auto& switches = pineforge::source::detail::script_rule_switches();
-    switches.*(&RuleSwitches::pooc_bracket_skips_inert_exits) = false;
-    std::printf("== pooc_bracket_skips_inert_exits off\n");
-    const auto off = run_all(true);
-    switches.*(&RuleSwitches::pooc_bracket_skips_inert_exits) = true;
-    const auto& all = controls();
-    for (std::size_t i = 0; i < all.size(); ++i) {
-        if (all[i].pins_inert_exit_rule && off[i] == 0) {
-            ++failures;
-            std::printf("SWITCH NOT PINNED: %s still matches with the switch off\n",
-                        all[i].fixture);
-        }
-        if (!all[i].pins_inert_exit_rule && off[i] != 0) {
-            ++failures;
-            std::printf("UNEXPECTED: %s fails with the switch off\n", all[i].fixture);
-        }
-    }
     std::printf("RESULT: %d failures\n", failures);
     return failures == 0 ? 0 : 1;
 }

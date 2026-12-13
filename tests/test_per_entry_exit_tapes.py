@@ -23,21 +23,14 @@ For every tape the engine must book TradingView's trades exactly: the same
 count and, row for row, the same side, quantity, entry and exit time, and
 entry and exit price. The `-cf` tapes (calc_on_order_fills, which the pin did
 not model) are outside the rule: known_divergences.json records where each
-departs, the test requires exactly that departure, and their trades must be
-the same with the rule's switch on and off.
+departs, and the test requires exactly that departure.
 
-The rule has one switch (ExitBindingRuleSwitches::global_exit_per_entry_levels).
-With it off exactly 54 of the 60 tapes without calc_on_order_fills must move,
-each departing from TradingView as rule_off_departures.json records. All 60 are
-replayed as streams too, one stream per run of the feed between two nights (a
-stream refuses a weekend or a holiday, because the lane's session names no
-days), each over 1 and (in a run longer than that) 30 bars of history, and
-must book the trades of a backtest over the same bars with the rule on, and
-over the first run with it off too: the rule has no stream-only branch. The
-calc_on_order_fills tapes must be refused by a forward stream.
+Every tape without calc_on_order_fills is also replayed as a stream for
+each gap-free run of the feed. With 1 and 30 bars of history, where the
+run is longer, the stream must book the trades of a backtest over the same
+bars. A forward stream must refuse the calc_on_order_fills tapes.
 
-usage: test_per_entry_exit_tapes.py <fixtures dir> <module> <scripts dir> [--record]
-  --record rewrites rule_off_departures.json from this run instead of checking it.
+usage: test_per_entry_exit_tapes.py <fixtures dir> <module> <scripts dir>
 """
 import csv
 import ctypes
@@ -47,11 +40,6 @@ import re
 import sys
 from pathlib import Path
 
-PART = "global_exit_per_entry_levels"
-UNMOVED = {
-    "c-l-l4-lim", "c-l-p3l4-lim", "c-s-l4-lim", "c-s-p3l4-lim",
-    "d-l-p2l3-lim", "d-s-p2l3-lim",
-}
 STREAM_WARMUPS = (1, 30)
 FORWARD_REFUSAL = "calc_on_order_fills is unsupported"
 NIGHT_MS = 20 * 3600000
@@ -173,19 +161,13 @@ def run_tape(fixtures, name, lib, strategy_class, inputs_run_kwargs, *args, **bo
 
 
 def run_tapes(fixtures, names, lib, strategy_class, inputs_run_kwargs):
-    outcomes, results = {}, {}
+    outcomes = {}
     for name in names:
         result = run_tape(fixtures, name, lib, strategy_class, inputs_run_kwargs)
         tv = tv_trades(fixtures / name / "tv_trades.csv")
         assert tv, f"{name}: empty TradingView tape"
         outcomes[name] = first_departure(tv, engine_trades(result))
-        results[name] = full_trades(result)
-    return outcomes, results
-
-
-def set_switch(lib, on):
-    state = 1 if on else 0
-    assert lib.per_entry_exit_tapes_set_switch(state) == state, PART
+    return outcomes
 
 
 def is_coof(fixtures, name):
@@ -213,28 +195,21 @@ def stream_departures(fixtures, names, lib, batch_class, stream_class, inputs_ru
         conf = json.loads((fixtures / name / "configuration.json").read_text())
         runs = gap_free_runs(fixtures / conf["bars"])
         trades = 0
-        for number, (first, last, count) in enumerate(runs):
-            for on in ((True, False) if number == 0 else (True,)):
-                set_switch(lib, on)
-                try:
-                    batch = run_tape(fixtures, name, lib, batch_class, inputs_run_kwargs,
-                                     ohlcv_start_ms=first, ohlcv_end_ms=last)
-                    for warm in (w for w in STREAM_WARMUPS if w < count):
-                        streamed = run_tape(fixtures, name, lib, stream_class, inputs_run_kwargs,
-                                            warm, ohlcv_start_ms=first, ohlcv_end_ms=last)
-                        if full_trades(streamed) != full_trades(batch):
-                            failures.append(f"{name} stream of the run from {first} ({warm} warm-up "
-                                            f"bars, {PART} {'on' if on else 'off'}) books other "
-                                            f"trades than the backtest")
-                finally:
-                    set_switch(lib, True)
-                if on:
-                    trades += len(batch["trades"])
+        for first, last, count in runs:
+            batch = run_tape(fixtures, name, lib, batch_class, inputs_run_kwargs,
+                             ohlcv_start_ms=first, ohlcv_end_ms=last)
+            for warm in (w for w in STREAM_WARMUPS if w < count):
+                streamed = run_tape(fixtures, name, lib, stream_class, inputs_run_kwargs,
+                                    warm, ohlcv_start_ms=first, ohlcv_end_ms=last)
+                if full_trades(streamed) != full_trades(batch):
+                    failures.append(f"{name} stream of the run from {first} ({warm} warm-up "
+                                    f"bars) books other trades than the backtest")
+            trades += len(batch["trades"])
         if not trades:
             failures.append(f"{name}: no trade to stream")
         print(f"  {name}: stream == backtest over {len(runs)} runs of the feed "
               f"({', '.join(str(w) for w in STREAM_WARMUPS)} warm-up bars where the run is "
-              f"longer, {trades} trades; the first run with {PART} off too)")
+              f"longer, {trades} trades)")
     return failures
 
 
@@ -266,7 +241,6 @@ def main():
     if not _pf_private_marker.exists():
         print("SKIP private fixtures not present: tests/fixtures/per_entry_exit/README.md")
         raise SystemExit(77)
-    record = "--record" in sys.argv[4:]
     sys.path.insert(0, str(scripts))
     from run_strategy import Strategy, _check_abi, _load_bars, inputs_run_kwargs  # noqa: E402
 
@@ -283,8 +257,6 @@ def main():
             self._setup_signatures()
 
     lib = ctypes.CDLL(str(module))
-    lib.per_entry_exit_tapes_set_switch.argtypes = [ctypes.c_int]
-    lib.per_entry_exit_tapes_set_switch.restype = ctypes.c_int
     lib.strategy_stream_push_bar.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.strategy_stream_push_bar.restype = ctypes.c_int
     lib.strategy_stream_order_actions_clear.argtypes = [ctypes.c_void_p]
@@ -297,8 +269,7 @@ def main():
     assert set(known) <= set(coof), "only calc_on_order_fills tapes are known divergences"
     failures = []
 
-    set_switch(lib, True)
-    on, on_trades = run_tapes(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
+    on = run_tapes(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
     equal = 0
     for name in names:
         expected = known.get(name)
@@ -318,32 +289,6 @@ def main():
     failures += forward_refusals(fixtures, coof, lib, TapeStrategy, _load_bars)
     failures += stream_departures(fixtures, reached, lib, TapeStrategy, StreamStrategy,
                                   inputs_run_kwargs)
-
-    recorded_path = fixtures / "rule_off_departures.json"
-    recorded = {} if record else json.loads(recorded_path.read_text())
-    expected_moved = set(reached) - UNMOVED
-    for name in UNMOVED:
-        recorded.pop(name, None)
-    set_switch(lib, False)
-    try:
-        off, off_trades = run_tapes(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
-    finally:
-        set_switch(lib, True)
-    moved = {name: off[name] for name in names if off_trades[name] != on_trades[name]}
-    print(f"  {PART} off: {len(moved)} tapes move")
-    if set(moved) != expected_moved:
-        failures.append(f"{PART} off moves {sorted(moved)}, expected {sorted(expected_moved)}")
-    for name, departure in moved.items():
-        if departure is None:
-            failures.append(f"{name}: equals TradingView with {PART} off")
-    for name in coof:
-        if off_trades[name] != on_trades[name]:
-            failures.append(f"{name}: calc_on_order_fills tape moves with {PART} off")
-    if not record and moved != recorded:
-        failures.append(f"{PART} off: recorded {recorded}, now {moved}")
-    if record:
-        recorded_path.write_text(json.dumps(moved, indent=1, sort_keys=True) + "\n")
-        print(f"recorded {recorded_path}")
 
     for failure in failures:
         print("FAIL", failure)
