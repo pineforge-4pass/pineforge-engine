@@ -1511,6 +1511,7 @@ private:
     void adapter_label_bracket_trades(
         const native_order::ExecutionAppliedEvent&, bool from_bracket);
     bool adapter_has_open_entry_id(const std::string&) const;
+    void scheduler_seal_closed_rows(std::int64_t script_bar_ts, std::int64_t position_open);
     void scheduler_publish_source_bar(const Bar&, bool first_tick,
                                       bool advance_source_index = true);
     void scheduler_publish_suppressed_tail(const Bar&);

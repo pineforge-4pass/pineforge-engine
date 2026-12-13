@@ -1296,6 +1296,9 @@ void source::PineStrategyHost::on_native_applied(
         const NativeDecisionContext& context) {
     if (source_prepare_failed_) return;
     if constexpr (order_machine_decides) {
+        // A flat, fresh opening or reversal ends the preceding position's
+        // spill, even if the next opening has the same chart timestamp.
+        if (event.cycle_before != event.cycle_after) adapter_.position_tail_spill_.reset();
         // The link already counted the fill and named its rows at settlement.
         if (event.closed_trade_count) {
             const auto phase = static_cast<std::uint8_t>(event.cursor.point.path_phase);
@@ -4213,6 +4216,54 @@ void source::PineStrategyHost::update_extended_session_day(const NativeDecisionC
     session_islastbar_ = after ? !(post(*after) && same_day(*after)) : run_end;
 }
 
+void source::PineStrategyHost::scheduler_seal_closed_rows(
+        std::int64_t script_bar_ts, std::int64_t position_open) {
+    // Publish only the immutable prefix, once at this script-bar boundary.
+    // Sorting and global-child re-cutting need the last exit-time block
+    // and its predecessor.
+    auto& consumer = detail::run_consumer(*this);
+    if ((config_.calc_on_every_history_tick && !scheduler_.is_last_tick())
+        || !consumer.streams_closed_rows(*this) || !consumer.begin_closed_row_seal(script_bar_ts))
+        return;
+    const std::size_t base = trades_.base();
+    auto prefix = consumer.closed_trade_prefix();
+    if (prefix.base != base)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                       "source trade seal has a mismatched base");
+    const bool can_swap = adapter_.short_seed_.final_short.incarnation != 0
+        && adapter_.config_.default_qty_type != static_cast<int>(QtyType::FIXED);
+    const std::size_t next = consumer.closed_rows_sealable(trades_,
+        adapter_.exit_phase_final_, trades_.size(), script_bar_ts,
+        can_swap ? std::optional<std::uint64_t>(adapter_.short_seed_.materialize_long.incarnation)
+                 : std::nullopt);
+    if (next == base) return;
+    if (next - base > adapter_.trade_exit_phase_.size())
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                       "source trade seal exceeds resident exit phases");
+    for (std::size_t index = base; index < next; ++index) {
+        prefix.exit_phase_digest = PineExecutionAdapter::fold_exit_phase(
+            prefix.exit_phase_digest, adapter_.trade_exit_phase_[index - base]);
+    }
+    // The adapter reads its own opening mark for the spill. Supply the
+    // book's mark only for that call: the adapter hashes its own state.
+    {
+        struct RestoreOpen {
+            std::int64_t& mark;
+            std::int64_t previous;
+            ~RestoreOpen() { mark = previous; }
+        };
+        auto& mark = adapter_.position_open_script_bar_;
+        const RestoreOpen restore{mark, std::exchange(mark, position_open)};
+        adapter_.preserve_position_tail_before_seal(
+            next, consumer.report_scratch_directory(*this));
+    }
+    consumer.seal_closed_rows(*this, next, prefix.exit_phase_digest);
+    for (std::size_t offset = 0; offset < next - base; ++offset)
+        consumer.fold_sealed_exit_phase(adapter_.trade_exit_phase_[offset]);
+    adapter_.trade_exit_phase_.erase(adapter_.trade_exit_phase_.begin(),
+        adapter_.trade_exit_phase_.begin() + (next - base));
+}
+
 void source::PineStrategyHost::scheduler_publish_source_bar(
         const Bar& bar, bool, bool advance_source_index) {
     current_bar_ = bar;
@@ -4264,42 +4315,7 @@ void source::PineStrategyHost::scheduler_publish_source_bar(
         if (const auto moved = sort_same_bar_exit_trades(trades_, adapter_))
             native_closed_rows_amended(*moved);
     }
-    // Publish only the immutable prefix, once at this script-bar
-    // boundary. Keep the last exit-time block AND its predecessor: sorting
-    // and global-child re-cutting both inspect that predecessor.
-    auto& consumer = detail::run_consumer(*this);
-    if ((!config_.calc_on_every_history_tick || chart_commit)
-        && consumer.streams_closed_rows(*this) && consumer.begin_closed_row_seal(bar.timestamp)) {
-        const std::size_t base = trades_.base();
-        auto prefix = consumer.closed_trade_prefix();
-        if (prefix.base != base)
-            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                           "source trade seal has a mismatched base");
-        const bool can_swap = adapter_.short_seed_.final_short.incarnation != 0
-            && adapter_.config_.default_qty_type != static_cast<int>(QtyType::FIXED);
-        const std::size_t next = consumer.closed_rows_sealable(trades_,
-            adapter_.exit_phase_final_, trades_.size(), bar.timestamp,
-            can_swap ? std::optional<std::uint64_t>(adapter_.short_seed_.materialize_long.incarnation)
-                     : std::nullopt);
-        if (next - base > adapter_.trade_exit_phase_.size())
-            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                           "source trade seal exceeds resident exit phases");
-        for (std::size_t index = base; index < next; ++index) {
-            prefix.exit_phase_digest = PineExecutionAdapter::fold_exit_phase(
-                prefix.exit_phase_digest, adapter_.trade_exit_phase_[index - base]);
-        }
-        if (next > base) {
-            // L18: spill the position tail of the whole prefix, in forward row
-            // order, before the seal retires its storage; a throw seals nothing.
-            adapter_.preserve_position_tail_before_seal(
-                next, consumer.report_scratch_directory(*this));
-            consumer.seal_closed_rows(*this, next, prefix.exit_phase_digest);
-            for (std::size_t offset = 0; offset < next - base; ++offset)
-                consumer.fold_sealed_exit_phase(adapter_.trade_exit_phase_[offset]);
-            adapter_.trade_exit_phase_.erase(adapter_.trade_exit_phase_.begin(),
-                adapter_.trade_exit_phase_.begin() + (next - base));
-        }
-    }
+    scheduler_seal_closed_rows(bar.timestamp, adapter_.position_open_script_bar_);
     adapter_.observe_terminal_receipts();
     // ab9714be src/source/pine_scheduler.cpp:242,258: under
     // process_orders_on_close the orders that were already resting fill at step 1

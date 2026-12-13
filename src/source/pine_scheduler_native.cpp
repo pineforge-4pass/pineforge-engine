@@ -888,6 +888,10 @@ void PineScheduler::publish_calculation(const Bar& bar, PineStrategyHost& host) 
         ambient, host.chart_day_partition_.empty() ? nullptr : &host.chart_day_partition_);
     const bool capturing = host.selected_begin_evaluation(bar.timestamp);
     const detail::IntentCaptureScope capture_scope(host, capturing);
+    // The link dates the physical position at its opening chart bar. Fills
+    // from the calculation below belong to a later publication.
+    host.scheduler_seal_closed_rows(bar.timestamp, host.position_side_ == PositionSide::FLAT
+        ? std::numeric_limits<std::int64_t>::min() : host.position_entry_time_);
     internal::AmbientEmaSeedingScope ema_scope(ambient, host.chart_ema_na_warmup_);
     internal::AmbientBarContextScope bar_scope(ambient, host.pine_bar_index(), bar_index_offset());
     host.on_source_bar(bar);
