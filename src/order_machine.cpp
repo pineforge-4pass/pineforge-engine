@@ -426,7 +426,8 @@ std::vector<Lot*> Machine::ranked(const Scope& scope) {
 Exit Machine::make_exit(const Lot& lot, const Cover& call) {
     TrailState trail;
     auto legs = priced_legs(lot, call.legs, market_.tick, trail, state_.here);
-    return {++state_.tail, call.call, amount(call.wish, lot.size), std::move(legs), {}, trail, false};
+    const auto number = ++state_.tail;
+    return {number, number, call.call, amount(call.wish, lot.size), std::move(legs), {}, trail, false};
 }
 
 void Machine::review(Lot& lot, const Cover* called) {
@@ -445,7 +446,7 @@ void Machine::review(Lot& lot, const Cover* called) {
         const Steps asked = update && called->wish.kind() == QuantityIntent::Kind::Units
             ? x.plan : made;
         const Steps previous = !x.asleep && !x.work.empty() ? x.work.front().steps : 0;
-        if (x.asleep) x.number = ++state_.tail;
+        if (x.asleep) x.order = ++state_.tail;
         const auto prior_trail = x.trail;
         auto legs = update ? priced_legs(lot, called->legs, market_.tick, x.trail, state_.here)
                            : x.legs;
@@ -539,8 +540,8 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
         for (auto& lot : state_.lots) {
             if (lot.number != due.owner) continue;
             erase_if(lot.exits, [&](const Exit& x) {
-                if (x.call.key != order.call.key) return false;
-                stands = x.number == due.exit && working(x);
+                if (x.number != due.exit) return false;
+                stands = x.order == due.asked && working(x);
                 return true;
             });
             break;
@@ -665,9 +666,9 @@ std::vector<Fill> Machine::rounds(Round round, From from, std::optional<double> 
     std::vector<Fill> fills;
     auto& turn = round.turn;
     auto& later = round.later;
-    // A collected order can outlive a sleep and wake. The same exit on
-    // that lot gets only one turn, even when its working order is new.
-    std::set<std::pair<Ticket, std::string>> collected;
+    // A collected order can outlive a sleep and wake. The same exit
+    // gets only one turn, even when its working order is new.
+    std::set<Ticket> collected;
     const auto earlier = [](const Turn& a, const Turn& b) {
         return priority(a.order) < priority(b.order);
     };
@@ -685,10 +686,10 @@ std::vector<Fill> Machine::rounds(Round round, From from, std::optional<double> 
                 Order order{x.call, side, work.made, work.steps, *leg, {}, work.place, false};
                 order.call.text = x.legs[i].text;
                 if (!reached || priority(order) < priority(reached->order))
-                    reached = Turn{std::move(order), lot.number, x.number, i};
+                    reached = Turn{std::move(order), lot.number, x.number, x.order, i};
             }
             if (!reached || (reached->order.price.kind == Price::Limit) != limits) continue;
-            if (!limits && !collected.emplace(lot.number, x.call.key).second) continue;
+            if (!limits && !collected.insert(x.number).second) continue;
             batch.push_back(std::move(*reached));
         }
     };

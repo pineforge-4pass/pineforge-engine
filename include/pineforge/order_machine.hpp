@@ -109,7 +109,10 @@ struct Working {
 };
 
 struct Exit {
+    // Recorded: a lot that opens under a call for its id and one for all
+    // lots gets two exits of one id, and both trade. So the id can't name one.
     Ticket number = 0;
+    Ticket order = 0; // the order it has now, another one after a sleep
     Call call;
     Steps plan = 0; // younger exits get what the older plans leave
     std::vector<Leg> legs; // prices on this lot's ticks
@@ -278,6 +281,7 @@ private:
     struct Turn {
         Order order;
         Ticket owner, exit;
+        Ticket asked = 0; // the exit's order when it was collected
         std::size_t leg = 0;
     };
 

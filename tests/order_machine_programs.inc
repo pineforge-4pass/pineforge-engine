@@ -109,6 +109,12 @@
 {"3", "level", "-", "-", "order:P:buy:2:lim@ exit:Y:D:quarter:buy:stp@ entry:A:sell:3:stp@ order:Q:sell:2:stp@ order:Q:sell:2:stp@ exit:X:Q:all:buy:lim@", "0 0 0 0 0 0", "1:buy:2:lim@ 3:sell:3:stp@ 5:sell:2:stp@", "3>1:2 3>6:1 5>6:1 5>Z:1", "-", "6:waiting", "-"},
 {"3", "level", "R+4 S+4", "-", "exit:Y:R:all:sell:lim@ exit:V:*:half:sell:lim@ entry:C:buy:2:stp@ exit:X:S:1:sell:lim@", "R+4/S+4 R+4/S+4 R+4/S+4 R+4/S+4", "3:buy:2:stp@", "3>Z:2 S1>1:4 S2>2:1 S2>2:2 S2>4:1", "1@S1:4 2@S1:0 2@S2:2 4@S2:1", "1:covering 2:covering 4:covering", "-"},
 
+// One exit id called for a lot's id and for all lots: a new lot has both.
+{"4", "level", "B-3", "-", "exit:X:B:2:buy:lim@ exit:X:*:all:buy:lim@ entry:B:sell:3:stp@", "B-3 B-3 B-3", "3:sell:3:stp@", "3>1:2 3>2:1 S1>2:3", "2@S1:3", "1:covering 2:covering", "-"},
+{"3", "open", "P+2", "-", "entry:B:buy:2:stpfar exit:Y:P:all:sell:stpfar exit:Y:P:1:sell:lim3 order:P:buy:3:mkt exit:Y:*:all:sell:lim4 exit:X:C:all:sell:stp4", "P+2 P+2 P+2 P+2/P+3 P+2/P+3 P+2/P+3", "1:buy:2:stpfar 4:buy:3:mkt", "4>5:1 4>5:2 S1>3:1 S1>5:1", "5@S1:2", "3:covering 5:covering", "-"},
+{"4", "open, five bars", "E-2 B-1", "-", "exit:X:*:all:buy:lim1@ exit:X:B:2:buy:stpfar@ | - | exit:X:B:half:buy:stp1@ entry:B:sell:3:mkt | - | close_all", "E-2/B-1 E-2/B-1 | - | B-1 B-1/B-3 | - | 0", "e1:buy:0.5:mkt", "S1>a1:2 S2>c1:0.5 S2>c1:0.5 c2>a1:1.5 c2>c1:1 c2>e1:0.5", "-", "a1:covering", "-"},
+{"4", "open, five bars", "B+1 B+3", "-", "exit:Y:B:2:sell:stp2@ exit:Y:*:all:sell:stp2@ entry:B:buy:3:mkt | entry:C:buy:1:mkt cancel:Y | order:Q:sell:3:mkt cancel:P | - | exit:X:E:1:sell:lim2@ order:Q:sell:3:mkt", "B+1/B+3 B+1/B+3 B+1/B+3/B+3 | C+1 C+1 | Q-2 Q-2 | - | Q-2 Q-2/Q-3", "e2:sell:3:mkt", "S1>a2:1 S2>a2:3 a3>a1:2 a3>a2:1 b1>c1:1 c1>Z:2 e2>Z:3", "-", "-", "-"},
+
 // Both close rules, with the rule after the ids that had a lot before.
 // The trades were recorded on TradingView. The book, orders, exits and
 // cover come from the order machine, just before the last round of fills.
