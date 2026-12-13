@@ -129,12 +129,7 @@ void OrderLink::start(double open, Stamp stamp) {
     run.so_far = {open, open, open, open};
     run.rate = host_.account_currency_fx_at(stamp.time_ms);
     run.account.rate(run.rate);
-    if (new_day) {
-        const auto& state = run.account.state();
-        double booked = state.gain - state.loss;
-        for (const auto& lot : state.lots) booked -= lot.fee;
-        run.risk.day(run.account.equity(open), booked);
-    }
+    if (new_day) run.risk.day(run.account.equity(open));
 }
 
 void OrderLink::open(double price, const Calculate& calculate) {

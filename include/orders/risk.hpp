@@ -24,19 +24,19 @@ public:
 
     RiskLimits limits;
 
-    void day(double equity, double booked) {
+    void day(double equity) {
         fills_ = 0;
         fills_reached_ = loss_reached_ = false;
-        day_equity_ = equity;
 
+        // Compare opening equities, including the profit on lots still held.
         // The first day has no preceding day's result to judge.
-        if (!std::isnan(day_booked_)) {
-            losing_days_ = booked < day_booked_ ? losing_days_ + 1 : 0;
+        if (!std::isnan(day_equity_)) {
+            losing_days_ = equity < day_equity_ ? losing_days_ + 1 : 0;
             if (limits.losing_days > 0 &&
                 losing_days_ >= static_cast<std::size_t>(limits.losing_days))
                 reach(Reason::LosingDays, streak_reached_);
         }
-        day_booked_ = booked;
+        day_equity_ = equity;
     }
 
     void filled(const om::Fill& fill, double equity) {
@@ -124,7 +124,6 @@ private:
 
     double peak_;
     double day_equity_ = none;
-    double day_booked_ = none;
     std::size_t fills_ = 0;
     std::size_t losing_days_ = 0;
     bool fills_reached_ = false;

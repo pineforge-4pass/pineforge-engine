@@ -526,25 +526,37 @@ void opening_fee(int d, bool on_close) {
 }
 
 void losing_day(int d) {
-    Strategy s;
-    s.declaration().commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
-    s.declaration().commission_value = 1;
-    s.begin();
-    s.play(flat(0, 51), [&](const Piece&, bool) {
-        s.link.most_losing_days(1);
-        s.enter("held", d, 1);
-    });
-    s.play(flat(1, 51));
-    // No closed trades on day zero, but its one fee is a booked loss.
-    // Even a two-point favorable gap cannot change that day's result.
-    check("overnight holding", d, s.signed_position_size());
-    s.play(flat(2, 51 + d * 2, 1));
-    if (check("one losing day", 1u, s.closed_trade_count())) {
-        const auto trade = s.closed_trade(0);
-        check("next opening", 51 + d * 2, trade.exit_price);
-        check("streak comment", "Close Position (Max consecutive loss days)", trade.exit_comment);
+    for (bool favorable_gap : {true, false}) {
+        Strategy s;
+        s.declaration().commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+        s.declaration().commission_value = 1;
+        s.begin();
+        s.play(flat(0, 51), [&](const Piece&, bool) {
+            s.link.most_losing_days(1);
+            s.enter("held", d, 1);
+        });
+        s.play(flat(1, 51));
+        check("overnight holding", d, s.signed_position_size());
+        // Day zero includes the open profit at the next opening, less the entry fee.
+        s.play(flat(2, favorable_gap ? 51 + d * 2 : 51, 1));
+        if (favorable_gap) {
+            // expectation corrected: 1 close -> 0, because the gap earns 2 against a fee of 1.
+            // derived from the recorded losing-day rule, not measured on TradingView
+            check("no losing day", 0u, s.closed_trade_count());
+            check("held after favorable gap", d, s.signed_position_size());
+        } else {
+            // Without a gap the fee alone makes day zero lose 1.
+            // derived from the recorded losing-day rule, not measured on TradingView
+            check("flat after streak close", 0, s.signed_position_size());
+            if (check("one losing day", 1u, s.closed_trade_count())) {
+                const auto trade = s.closed_trade(0);
+                check("next day", 2, trade.exit_bar_index);
+                check("next opening", 51, trade.exit_price);
+                check("streak comment", "Close Position (Max consecutive loss days)", trade.exit_comment);
+            }
+        }
+        s.link.end();
     }
-    s.link.end();
 }
 
 void untracked_trade(int d) {
