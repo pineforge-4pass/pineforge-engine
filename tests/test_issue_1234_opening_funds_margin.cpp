@@ -154,7 +154,7 @@ void check(const char* row, const Order& order, const Outcome& want) {
     if (failures == before) std::printf("%s: PASS\n", row);
 }
 
-using Prints = std::array<double, 6>;  // Six 10-second prints per chart minute.
+using Prints = std::array<double, 6>;  // Six 10-second opens per chart minute.
 
 Prints point_prints(double price) {
     return {price, price, price, price, price, price};
@@ -163,25 +163,39 @@ Prints point_prints(double price) {
 enum class Observation { SeparateClose, Fill, Refusal, Call, NoCall };
 
 // The first call on the entry bar defaults to the entry price.
+// Giving a smaller bar a different close can put the stop inside a move.
 // clear_fill_bar also requires, with the magnifier, no margin call anywhere on the fill bar.
 void short_row(const char* row, const Order& order, Observation observation,
                double call_size = 0.0, const Prints* fill_path = nullptr,
-               double call_price = missing, bool clear_fill_bar = false) {
+               double call_price = missing, const Prints* closes = nullptr, bool clear_fill_bar = false) {
     const int before = failures;
-    const auto path = fill_path ? *fill_path : point_prints(order.next_open);
-    const double fill = !std::isfinite(order.stop) ? path.front()
-        : order.buy ? std::max(order.stop, path.front()) : std::min(order.stop, path.front());
-    for (const bool magnified : {false, true}) {
-        const char* mode = magnified ? "10S magnifier" : "OHLC";
+    const auto opens = fill_path ? *fill_path : point_prints(order.next_open);
+    const double fill = !std::isfinite(order.stop) ? opens.front()
+        : order.buy ? std::max(order.stop, opens.front()) : std::min(order.stop, opens.front());
+    const double next_point = std::isfinite(call_price) ? call_price : fill;
+    struct Walk {
+        const char* mode;
+        bool magnified;
+        const Prints& ends;
+        double want_price;
+    };
+    std::vector<Walk> walks{{"OHLC", false, opens, next_point}, {"10S opens", true, opens, fill}};
+    if (closes) walks.push_back({"10S crossing", true, *closes, next_point});
+    for (const auto& [mode, magnified, ends, want_price] : walks) {
         EntrySequence strategy(order);
         std::vector<Bar> bars;
         for (int i = 0; i < 5; ++i) {
             const auto time = (i + 1) * 60'000;
-            const auto prints = i == 3 ? path : point_prints(
-                i < 2 ? order.prior_price : i == 2 ? signal_price : path.back());
+            const auto prints = i == 3 ? opens : point_prints(
+                i < 2 ? order.prior_price : i == 2 ? signal_price : opens.back());
             if (magnified) {
-                for (int j = 0; j < 6; ++j)
-                    bars.push_back({prints[j], prints[j], prints[j], prints[j], 0.0, time + j * 10'000});
+                // A flat bar with volume is a full bar, even at a chart boundary.
+                for (std::size_t j = 0; j < prints.size(); ++j) {
+                    const double open = prints[j];
+                    const double close = i == 3 ? ends[j] : open;
+                    bars.push_back({open, std::max(open, close), std::min(open, close), close,
+                                    1.0, time + static_cast<std::int64_t>(j) * 10'000});
+                }
             } else {
                 const auto extrema = std::minmax_element(prints.begin(), prints.end());
                 bars.push_back({prints.front(), *extrema.second, *extrema.first, prints.back(), 0.0, time});
@@ -251,7 +265,6 @@ void short_row(const char* row, const Order& order, Observation observation,
             }
         }
         const double want = observation == Observation::NoCall ? 0.0 : call_size;
-        const double want_price = std::isfinite(call_price) ? call_price : fill;
         if (first_call != want || (first_call != 0.0 && first_price != want_price)) {
             std::fprintf(stderr, "%s (%s): FAIL first call on entry bar: %.17g at %.17g expected %.17g at %.17g\n",
                          row, mode, first_call, first_price, want, want_price);
@@ -347,15 +360,17 @@ int main() {
     // Measured on TradingView with owned scripts (2026-12-04, 2026-12-05)
     short_row("T4 stop reversal gaps at open", stop, Observation::Call, 1, &gap);
 
+    // expectation corrected: 21 -> 20 when a smaller bar opens at 20,
+    // because the opening look follows the turn at that price. Crossing
+    // 20 on the way to the high still puts the next look at 21.
     const Prints rise{19, 19, 20, 21, 21, 21};
+    const Prints through{19, 21, 20, 21, 21, 21};
     // Derived, not measured. The fill look omits the opening half of the fee:
     // 225 - 20 - 10 = 195 < 200. At 21, equity is 225 - 20 - 20 + 10 = 195.
     // The shortage of 15 is below one unit, so the first call takes one.
-    // expectation corrected: 20 -> 21 with the magnifier, because the call
-    // waits for the next path point, as it does without the magnifier.
     short_row("Q1 stop turn short by its own fee",
               {225, -10, true, 10, 19, CommissionType::CASH_PER_ORDER, 20, 20, false, 20, 1},
-              Observation::Call, 1, &rise, 21);
+              Observation::Call, 1, &rise, 21, &through);
     // TradingView recorded this shape on 2026-12-05: a long stop turns a
     // smaller short inside a magnified bar with a fee per order.
     // Derived, not measured: 235 - 30 = 205 before the turn. Its fee is
@@ -366,7 +381,7 @@ int main() {
     // share at the fill would give 200 - (175 + 10) = 15, only one at 20.
     short_row("Q2 stop turn closes fewer units than it opens",
               {235, -5, true, 10, 19, CommissionType::CASH_PER_ORDER, 30, 20, false, 20, 1},
-              Observation::Call, 4, &rise, 21);
+              Observation::Call, 4, &rise, 21, &through);
 
     // Market turn at 20. After the seed fee and the whole turning ticket,
     // sf=10000-(10100-20-220)=140; at Q=11, sf=11000-(11100-20-240)=160. Both < m=1000.
