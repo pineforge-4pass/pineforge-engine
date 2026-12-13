@@ -779,6 +779,59 @@ void repeat_stop_limit(Side side) {
     repeat(stop, limit, 2, false);
 }
 
+// Recorded on TradingView with other numbers: a zero distance trades at
+// the start itself. A positive distance follows the next turning point.
+void trail_start(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    for (double offset : {0.0, 2.0}) {
+        auto m = holding(side, 3);
+        m.exit({"T", "T", 4}, {"H"}, QuantityIntent::all(), {{Price::Trail, 5, true, offset}});
+        expect(m.next(100, price(6)) == price(5), "walk missed the start");
+        const auto start = m.point(price(5), true);
+        if (!offset) {
+            expect_fills(start, {{"T", opposite(side), 3, price(5)}});
+            continue;
+        }
+        expect_fills(start, {});
+        expect(m.lots().at(0).exits.at(0).trail.best == price(5), "did not arm at the start");
+        expect_fills(m.point(price(6)), {});
+        expect(m.next(price(6), 100) == price(4), "missed stop after the turn");
+        expect_fills(m.point(price(4), true), {{"T", opposite(side), 3, price(4)}});
+    }
+}
+
+// Recorded on TradingView with other numbers: a limit on the way
+// takes its unit without moving the trail on the other two.
+void trail_between_points(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    auto m = holding(side, 3);
+    m.exit({"T", "T", 4}, {"H"}, QuantityIntent::units(2), {{Price::Trail, 5, true, 1}});
+    m.exit({"L", "L", 4}, {"H"}, QuantityIntent::units(1), {{Price::Limit, price(7)}});
+    expect_fills(m.point(price(5), true), {});
+    const auto& trail = m.lots().at(0).exits.at(0);
+    const auto place = trail.work.at(0).place;
+    expect(trail.trail.best == price(5) && place, "missed the first trail price");
+    expect_fills(m.point(price(7), true), {{"L", opposite(side), 1, price(7)}});
+    expect(trail.trail.best == price(5) && trail.work.at(0).place == place,
+           "another order moved the trail");
+    expect_fills(m.point(price(9)), {});
+    expect(trail.trail.best == price(9), "missed the turning point");
+    expect_fills(m.point(price(8), true), {{"T", opposite(side), 2, price(8)}});
+}
+
+// Recorded on TradingView with other numbers: half a tick goes up
+// in price, which is towards the opening on the short side.
+void trail_start_ticks(Side side) {
+    const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
+    for (double distance : {4.5, 4.4}) {
+        auto m = holding(side, 3);
+        m.exit({"T", "T", 4}, {"H"}, QuantityIntent::all(), {{Price::Trail, distance, true, 0}});
+        const auto start = price(distance == 4.5 && side == Side::Buy ? 5 : 4);
+        expect(m.next(100, price(6)) == start, "wrong tick for the start");
+        expect_fills(m.point(start, true), {{"T", opposite(side), 3, start}});
+    }
+}
+
 // Recorded on TradingView: an armed trail follows each better point.
 void trail_prices(Side side) {
     const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
@@ -860,7 +913,7 @@ void next_level(Side side) {
     m.jump(100);
     m.start();
     m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(), {{Price::Trail, 10, true, 4}});
-    expect(!m.next(100, price(12)), "unarmed trail offered a fill");
+    expect(m.next(100, price(12)) == price(10), "missed the start before the turn");
     expect_fills(m.point(price(12)), {});
     m.order({"A", "A", 2, 2}, side, 1, {Price::Stop, price(16)});
     m.order({"B", "B", 2, 3}, opposite(side), 1, {Price::Stop, price(5)});
@@ -886,8 +939,11 @@ void resume_machine(Side side) {
     m.exit({"X", "X", 4, 2}, {"H"}, QuantityIntent::all(), {{Price::Trail, 10, true, 4}});
     m.order({"A", "A", 2, 3}, side, 2, {Price::StopLimit, price(12), price(9)});
     m.exit({"Z", "Z", 4, 4}, {"A"}, QuantityIntent::all(), {{Price::Stop, price(7)}});
-    expect(m.next(100, price(14)) == price(12) && !m.orders().at(0).armed,
+    expect(m.next(100, price(14)) == price(10) && !m.orders().at(0).armed,
            "looking for a stop changed the order");
+    expect_fills(m.point(price(10), true), {});
+    expect(m.next(price(10), price(14)) == price(12) && !m.orders().at(0).armed,
+           "missed the stop after the start");
     expect_fills(m.point(price(12)), {});
     expect_fills(m.point(price(11)), {});
     m.start();
@@ -2345,6 +2401,9 @@ bool calls_and_points() {
         {"through a limit", through_limit},
         {"stop-limit", stop_limit},
         {"repeat a stop-limit", repeat_stop_limit},
+        {"trail start", trail_start},
+        {"trail between points", trail_between_points},
+        {"trail start ticks", trail_start_ticks},
         {"trail prices", trail_prices},
         {"trail memory", trail_memory},
         {"trail stop", trail_stop},

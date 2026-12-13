@@ -37,7 +37,8 @@ inline Price on_tick(Price price, Side side, double tick) {
         return (above ? std::ceil(ticks - near_tick) : std::floor(ticks + near_tick)) * tick;
     };
     const bool above = price.reached_above(side);
-    price.level = round_level(price.level, above);
+    price.level = price.kind == Price::Trail ? std::floor(price.level / tick + 0.5) * tick
+                                             : round_level(price.level, above);
     if (price.kind == Price::StopLimit) price.limit = round_level(price.limit, !above);
     return price;
 }
@@ -263,7 +264,7 @@ public:
     void cancel_all();
     std::optional<double> next(double from, double to) const; // exclude from, include to
     std::vector<Fill> jump(double price);  // first price after a gap
-    std::vector<Fill> point(double price); // reached on the way
+    std::vector<Fill> point(double price, bool on_the_way = false);
     std::vector<Fill> this_point();
 
     // A point look can put exits to sleep. Take a waiting call either
@@ -315,7 +316,7 @@ private:
     void review(Lot& lot, const Cover* called = nullptr);
     void open(const Fill& fill);
     Fill fill(const Turn& due, std::optional<double> through, Round& round);
-    std::vector<Fill> trade(From from, std::optional<double> through,
+    std::vector<Fill> trade(From from, std::optional<double> through, bool on_the_way,
                             std::optional<Order> call = {});
     std::vector<Fill> rounds(Round round, From from, std::optional<double> through,
                              Ticket after);

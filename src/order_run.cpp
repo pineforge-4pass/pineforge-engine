@@ -41,7 +41,7 @@ void Run::advance(double price) {
     // its own visit, even when it is a level or the stretch is empty.
     while (const auto level = machine_.next(machine_.state().here, price)) {
         if (*level == price) break;
-        deliver(machine_.point(*level));
+        deliver(machine_.point(*level, true));
     }
     deliver(machine_.point(price));
 }

@@ -75,12 +75,13 @@ bool working(const Exit& exit) {
         [](const Working& work) { return work.steps > 0; });
 }
 
-void follow(TrailState& trail, const Leg& leg, Side side, double price) {
+bool follow(TrailState& trail, const Leg& leg, Side side, double price, bool on_the_way = false) {
+    if (on_the_way && (trail.armed || price != leg.level)) return false;
     const Price better{Price::Trail, trail.armed ? trail.best : leg.level};
-    if (better.reached(side, price)) {
-        trail.armed = true;
-        trail.best = price;
-    }
+    if (!better.reached(side, price) || (trail.armed && price == trail.best)) return false;
+    trail.armed = true;
+    trail.best = price;
+    return true;
 }
 
 std::optional<Price> working_leg(const Leg& leg, const TrailState& trail, Side side, double tick) {
@@ -603,11 +604,13 @@ std::optional<double> Machine::next(double from, double to) const {
     for (const auto& lot : lots()) {
         const auto side = exit_side(lot);
         for (const auto& x : lot.exits) {
-            if (x.asleep) continue;
             for (std::size_t i = 0; i < x.legs.size(); ++i) {
                 if (!x.work[i].steps) continue;
-                const auto price = working_leg(x.legs[i], x.trail, side, market_.tick);
-                if (price) consider(*price, side);
+                const auto& leg = x.legs[i];
+                if (leg.kind == Price::Trail && !x.trail.armed)
+                    consider({Price::Trail, leg.level}, side);
+                else if (!x.asleep)
+                    consider(*working_leg(leg, x.trail, side, market_.tick), side);
             }
         }
     }
@@ -616,16 +619,16 @@ std::optional<double> Machine::next(double from, double to) const {
 
 std::vector<Fill> Machine::jump(double price) {
     state_.here = price;
-    return trade(From::NextPoint, std::nullopt, take_call());
+    return trade(From::NextPoint, std::nullopt, false, take_call());
 }
 
-std::vector<Fill> Machine::point(double price) {
+std::vector<Fill> Machine::point(double price, bool on_the_way) {
     state_.here = price;
-    return trade(From::NextPoint, market_.through);
+    return trade(From::NextPoint, market_.through, on_the_way);
 }
 
 std::vector<Fill> Machine::this_point() {
-    return trade(From::ThisPoint, std::nullopt);
+    return trade(From::ThisPoint, std::nullopt, false);
 }
 
 std::vector<Fill> Machine::margin_call(double price) {
@@ -637,17 +640,22 @@ std::vector<Fill> Machine::margin_call(double price) {
     return rounds(std::move(round), From::NextPoint, std::nullopt, state_.tail);
 }
 
-std::vector<Fill> Machine::trade(From from, std::optional<double> through,
+std::vector<Fill> Machine::trade(From from, std::optional<double> through, bool on_the_way,
                                  std::optional<Order> call) {
     Round round{{}, {}, state_.here};
     if (call) round.later.push_back({std::move(*call), 0, 0});
     auto fills = rounds(std::move(round), from, through, 0);
-    // Every collection at this point tests the old stop. Only then can
-    // this price arm a trail or improve its best, even on a quiet point.
+    // Finish all orders at the old prices before any trail looks.
+    bool moved = false;
     for (auto& lot : state_.lots)
         for (auto& x : lot.exits)
-            for (const auto& leg : x.legs)
-                if (leg.kind == Price::Trail) follow(x.trail, leg, exit_side(lot), state_.here);
+            for (std::size_t i = 0; i < x.legs.size(); ++i)
+                if (x.legs[i].kind == Price::Trail && x.work[i].steps)
+                    moved |= follow(x.trail, x.legs[i], exit_side(lot), state_.here, on_the_way);
+    if (moved) {
+        auto more = rounds({{}, {}, state_.here}, from, through, 0);
+        for (auto& fill : more) fills.push_back(std::move(fill));
+    }
     return fills;
 }
 

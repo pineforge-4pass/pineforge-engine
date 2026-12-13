@@ -194,6 +194,31 @@ void trailing_exit(Side side, bool on_close) {
     b.expect(__LINE__, expected);
 }
 
+// Recorded on TradingView with other numbers: the trail sees its
+// start and the turn, but not the other exit's price between them.
+void trail_past_limit(Side side) {
+    struct Path : Bar {
+        using Bar::Bar;
+        void filled(const Fill& fill) override {
+            Bar::filled(fill);
+            if (fill.call.key == "limit")
+                require(machine.lots().at(0).exits.at(0).trail.best == price(5),
+                        "the limit moved the trail");
+        }
+    };
+    Path b(side, {});
+    b.hold("lot", 3);
+    b.machine.exit(call("trail"), {"lot"}, QuantityIntent::units(2),
+                   {{Price::Trail, 5, true, 1}});
+    b.machine.exit(call("limit"), {"lot"}, QuantityIntent::units(1),
+                   {{Price::Limit, b.price(7)}});
+    b.open(0);
+    b.move(-2);
+    b.move(9);
+    b.close(3);
+    b.expect(__LINE__, {{"limit", 7, -1}, {"trail", 8, -2}, closing(3, 0, 0)});
+}
+
 // Recorded on TradingView. The entry brings a calculation at the
 // second extreme. Its own stop or limit trades on the last stretch.
 void covered_entry(Side side, bool on_close, bool stop) {
@@ -880,6 +905,7 @@ int main() {
     try {
         for (auto side : {Side::Buy, Side::Sell}) {
             closing_only(side);
+            trail_past_limit(side);
             second_extreme(side);
             short_at_open(side);
             short_at_close(side);
