@@ -1,0 +1,54 @@
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <iomanip>
+#include <iostream>
+
+namespace {
+constexpr double kDeclaredTick = 0.1;
+
+class Strategy final : public pineforge::source::PineStrategyHost {
+public:
+    void on_source_bar(const pineforge::Bar&) override {}
+
+    bool check(double price, double expected_accounting, double expected_round) const {
+        const double tick = price_tick_at(price);
+        const double booked = accounting_price(price);
+        const double rounded = round_to_mintick(price);
+        if (tick == kDeclaredTick && syminfo_mintick_ == tick &&
+            booked == expected_accounting && rounded == expected_round)
+            return true;
+
+        std::cerr << std::setprecision(17) << "price " << price
+                  << ", banded " << !price_tick_table().empty()
+                  << ": tick " << tick << ", script tick " << syminfo_mintick_
+                  << " (expected " << kDeclaredTick << "), accounting " << booked
+                  << " (expected " << expected_accounting << "), rounded " << rounded
+                  << " (expected " << expected_round << ")\n";
+        return false;
+    }
+
+    bool check_prices() const {
+        // Accounting uses the tick product on the grid and keeps off-grid prices.
+        return check(0.3, 3 * kDeclaredTick, 3 * kDeclaredTick) &&
+               check(1.0, 1.0, 1.0) &&
+               check(1.25, 1.25, 13 * kDeclaredTick) &&
+               check(2.14, 2.14, 21 * kDeclaredTick);
+    }
+};
+}  // namespace
+
+int main() {
+    Strategy strategy;
+    strategy.set_syminfo_mintick(kDeclaredTick);
+    if (!strategy.check_prices()) return 1;
+
+    // Every band differs from the declared tick, including at the threshold.
+    const double thresholds[] = {1.0, 2.0};
+    const double ticks[] = {0.125, 0.25, 0.5};
+    strategy.set_price_tick_table(thresholds, ticks, 2);
+    if (strategy.price_tick_table().empty()) {
+        std::cerr << "NOT COMPARED: expected three price bands, got none\n";
+        return 1;
+    }
+    return strategy.check_prices() ? 0 : 1;
+}
