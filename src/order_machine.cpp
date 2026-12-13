@@ -434,14 +434,9 @@ void Machine::number(Order& order, std::string& call_name) {
 void Machine::look(double price) {
     check_finite("price", price);
     if (!money_) return;
-    // A call that lost its place can still join the next round.
-    // If the account looks first, only a fresh shortage can send it.
-    Steps pending = 0;
-    for (const auto& order : orders())
-        if (order.margin && order.place) pending += order.steps;
     const Steps position = held();
     const Steps available = std::abs(position);
-    const auto due = money_->look(mark(price), std::min(pending, available));
+    const auto due = money_->look(mark(price), std::min(waiting(), available));
     update(due, position, available);
     if (due.steps) {
         std::string call_name;
@@ -468,15 +463,11 @@ void Machine::account_close(Call call) {
     for (auto& lot : state_.lots) sleep_exits(lot);
 }
 
-void Machine::take_call(std::vector<Turn>& turns, From from) {
+void Machine::take_call(std::vector<Turn>& turns) {
     // Collect the whole call before its first fill can send another.
     std::string call_name;
     for (auto& order : state_.orders) {
         if (!order.margin) continue;
-        if (!order.place) {
-            if (from == From::ThisPoint) return;
-            order.place = ++state_.tail;
-        }
         Order call = std::move(order);
         if (call.close) {
             if (lots().empty()) continue;
@@ -764,13 +755,9 @@ std::vector<Outcome> Machine::cancel(const std::string& id) {
 std::vector<Outcome> Machine::cancel_all() {
     std::vector<Outcome> result;
     Withdrawals withdrawals{result, state_.here};
-    erase_if(state_.orders, [&](const Order& order) {
-        if (order.margin) return false;
-        withdrawals.order(order);
-        return true;
-    });
-    // The account's order waits for a place behind the new orders.
-    for (auto& order : state_.orders) order.place = 0;
+    for (const auto& order : orders())
+        if (!order.margin) withdrawals.order(order);
+    state_.orders.clear();
     for (const auto& c : cover()) withdrawals.cover(c.call);
     state_.cover.clear();
     state_.groups.clear();
@@ -1157,7 +1144,7 @@ std::vector<Fill> Machine::this_point() {
 std::vector<Fill> Machine::immediate(Ticket since) {
     Round round{mark(state_.here), state_.here, From::ThisPoint};
     round.print.since = since;
-    take_call(round.later, From::ThisPoint);
+    take_call(round.later);
     // The closing calculation remakes each lot's exit behind the
     // orders just placed. A single order for the book keeps its place.
     for (auto& due : round.later)
@@ -1169,7 +1156,7 @@ std::vector<Fill> Machine::margin_call(double price) {
     check_finite("price", price);
     // Only the exits made by these fills may follow the call here.
     Round round{mark(price), price};
-    take_call(round.turn, From::ThisPoint);
+    take_call(round.turn);
     if (round.turn.empty()) return {};
     round.after = state_.tail;
     round.print.since = state_.tail;

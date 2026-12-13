@@ -190,7 +190,7 @@ struct Order {
     // first would miss 57 programs, even though the displayed trade list
     // shows the oldest lot closed first.
     std::optional<Scope> close;
-    Ticket place = 0; // zero until queued, including a call waiting behind new orders
+    Ticket place = 0; // zero until queued
     // StopLimit: the stop has been reached. Recorded: the limit works on
     // after the price has left the stop again, on later bars too, so the
     // price alone can't tell it.
@@ -382,7 +382,7 @@ private:
     void update(Due due, Steps direction, Steps available = std::numeric_limits<Steps>::max());
     void number(Order& order, std::string& call_name);
     void booked(const Booked& lot);
-    void take_call(std::vector<Turn>& turns, From from = From::NextPoint);
+    void take_call(std::vector<Turn>& turns);
     void play(const Order& order, Steps change, Ticket owner = 0, const Round* round = nullptr);
     void sleep_exits(Lot& lot, const Round* round = nullptr);
     Ticket join(const Group& group, Ticket place);

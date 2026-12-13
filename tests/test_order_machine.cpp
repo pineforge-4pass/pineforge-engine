@@ -2854,23 +2854,25 @@ void ask_again(Side side) {
     const auto other = opposite(side);
     m.entry({"C", "C", 1, 4}, other, 11, 1);
     const auto& turn = money.questions.back();
-    // The rule is recorded on TradingView (cancel_all leaves the waiting margin call); the prices here are our own.
+    // The rule is recorded on TradingView.
     expect(turn.own == 11 && turn.units == 23 && turn.held == m.held()
-           && m.orders().size() == 2 && m.orders().front().margin
+           && m.orders().size() == 1 && !m.orders().front().margin
            && m.orders().back().steps == 12, "entry lost the part that closes");
     m.cancel_all();
     m.order({"D", "D", 2, 5}, other, 12);
     m.order({"D", "D", 2, 6}, other, 1);
     const auto& plain = money.questions.back();
+    // The rule is recorded on TradingView.
     expect(!plain.entry && plain.own == 1 && plain.units == 1 && plain.held == m.held()
-           && m.orders().size() == 2 && m.orders().front().margin
+           && m.orders().size() == 1 && !m.orders().front().margin
            && m.orders().back().call.ref == 5 && std::isinf(*m.orders().back().call.highest),
            "plain order left too much or lost the whole close");
     const auto count = money.questions.size();
     m.close({"C", "C", 3, 7}, {}, QuantityIntent::all());
     m.exit({"X", "X", 4, 8}, {}, QuantityIntent::all(), {{Price::Stop, 100}});
     expect(money.questions.size() == count, "asked about a close or an exit");
-    expect_fills(m.jump(100), {{"D", other, 12, 100}, {"", other, 8, 100, false, true}});
+    // The rule is recorded on TradingView.
+    expect_fills(m.jump(100), {{"D", other, 12, 100}});
 }
 
 Trade margin_trade(Side side, Steps steps, double price) {
@@ -3083,9 +3085,9 @@ void resume_call(Side side) {
     Machine restored(saved.market, lot_rank, &saved);
     restored.restore(m.state());
     m.cancel_all();
-    // The rule is recorded on TradingView (cancel_all leaves the waiting margin call); the prices here are our own.
     expect_fills(m.margin_call(100), {});
-    expect(waiting_call(m).steps == 16, "cancel all lost the original account's call");
+    // The rule is recorded on TradingView.
+    expect(m.orders().empty(), "cancel all kept the original account's call");
     restored.start();
     restored.cancel("");
     expect(waiting_call(restored).steps == 16

@@ -169,6 +169,69 @@ void refused_call_name() {
     CHECK(next.size() == 1 && next[0].margin && next[0].steps == 16);
     CHECK(next[0].call.lot_id == "Margin call 1");
 }
+
+// The rule is recorded on TradingView; the prices here are our own.
+struct CancellingDesk : Desk, Host {
+    Ticket close_place = 0;
+    std::vector<Fill> fills;
+
+    CancellingDesk() : Desk(true) {}
+
+    bool passed(double) override { return false; }
+    void filled(const Fill& fill) override { fills.push_back(fill); }
+    void calculate(double, bool) override {
+        if (close_place) return;
+        CHECK(machine.orders().size() == 1);
+        const auto old = machine.orders().front();
+        CHECK(old.margin && old.steps == 4 && old.call.lot_id == "Margin call 0");
+        machine.cancel_all();
+        CHECK(machine.orders().empty());
+        machine.close({"cut", "cut"}, {}, QuantityIntent::units(2));
+        CHECK(machine.orders().size() == 1);
+        close_place = machine.orders().front().place;
+        CHECK(close_place > old.place);
+    }
+
+    Ticket replacement(Steps steps) const {
+        const auto& call = machine.orders().back();
+        CHECK(call.margin && call.steps == steps && call.place > close_place);
+        CHECK(call.call.lot_id == "Margin call 1");
+        return call.place;
+    }
+};
+
+// The rule is recorded on TradingView; the prices here are our own.
+void cancel_inside_bar() {
+    CancellingDesk d;
+    Run run(d.machine, {false, true}, d);
+    run.open(132);
+    run.move(141);
+    CHECK(d.fills.size() == 1 && d.fills[0].place == d.close_place);
+    CHECK(d.fills[0].price == 132 && d.fills[0].steps == 2 && d.machine.held() == -14);
+    // Fourteen now need 987 against 834. This look calls for eight.
+    CHECK(d.machine.orders().size() == 1);
+    const auto next = d.replacement(8);
+    run.move(121);
+    CHECK(d.fills.size() == 2 && d.fills[1].place == next);
+    CHECK(d.fills[1].margin && d.fills[1].call.lot_id == "Margin call 1");
+    CHECK(d.fills[1].price == 141 && d.fills[1].steps == 8 && d.machine.held() == -6);
+}
+
+// The rule is recorded on TradingView; the prices here are our own.
+void cancel_at_close() {
+    CancellingDesk d;
+    Run run(d.machine, {}, d);
+    run.open(128);
+    run.close(132);
+    CHECK(d.fills.empty() && d.machine.held() == -16);
+    CHECK(d.machine.orders().size() == 2 && d.machine.orders().front().place == d.close_place);
+    const auto next = d.replacement(4);
+    run.open(130);
+    CHECK(d.fills.size() == 2 && d.fills[0].place == d.close_place && d.fills[1].place == next);
+    CHECK(d.fills[0].price == 130 && d.fills[0].steps == 2);
+    CHECK(d.fills[1].margin && d.fills[1].call.lot_id == "Margin call 1");
+    CHECK(d.fills[1].price == 130 && d.fills[1].steps == 4 && d.machine.held() == -10);
+}
 } // namespace
 
 int main() {
@@ -179,6 +242,8 @@ int main() {
         {"successive call names", call_names},
         {"split call names ANY", split_call_names},
         {"refused call name FIFO", refused_call_name},
+        {"cancel inside bar", cancel_inside_bar},
+        {"cancel at close", cancel_at_close},
         {"closing queue ANY", [] { closing_queue(false); }},
         {"closing queue FIFO", [] { closing_queue(true); }},
     };
