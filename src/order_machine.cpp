@@ -411,13 +411,17 @@ void Machine::look(double price) {
     check_finite("price", price);
     if (!money_) return;
     const auto old = waiting();
-    // A point sees the balance after every fill. Only the steps still
-    // held can carry over from a look between those fills.
+    // A shortage between fills can outlast the lots that caused it.
+    // At the halt both the size and the side come from what is held now.
     const Steps position = held();
     const Steps pending = old == state_.orders.end() ? 0 : std::min(old->steps, std::abs(position));
     const auto due = money_->look(mark(price), pending);
     update(old, due, position);
-    if (due.steps) number(*waiting());
+    if (due.steps) {
+        auto& call = *waiting();
+        call.side = position > 0 ? Side::Sell : Side::Buy;
+        number(call);
+    }
     if (due.sent)
         for (auto& lot : state_.lots) sleep_exits(lot);
 }
@@ -1122,7 +1126,7 @@ std::vector<Fill> Machine::immediate(Ticket since) {
 }
 
 std::vector<Fill> Machine::closing_call(double price, Ticket since) {
-    auto call = take_call();
+    auto call = take_call(From::ThisPoint);
     if (!call) return {};
     // Nothing else arms or trades in the closing call's turn.
     Round round{mark(price), price};

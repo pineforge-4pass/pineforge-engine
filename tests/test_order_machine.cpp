@@ -2975,6 +2975,30 @@ void opening_balance(Side side) {
     }
 }
 
+// The rule is recorded on TradingView; the prices here are our own.
+// The first fee leaves 2360 for 76 units costing 2432. The second
+// fill calls for eight, but the limit turns the position before the look.
+void call_after_turn_at_halt(Side side) {
+    const auto other = opposite(side);
+    Account money({1, 1}, 2560, 1, 5);
+    Machine m(money.market, lot_rank, &money);
+    m.look(32);
+    m.start();
+    m.order({"first", "first"}, side, 40);
+    m.order({"second", "second"}, side, 36);
+    m.order({"across", "across"}, other, 79, {Price::Limit, 32});
+    const auto fills = m.jump(32);
+    expect_fills(fills, {{"first", side, 40, 32}, {"second", side, 36, 32},
+                         {"across", other, 79, 32}});
+    expect(waiting_call(m).steps == 8 && fills.back().opened == 3,
+           "expected a shortage before the limit turned the position");
+    m.look(32);
+    const auto call = m.margin_call(32);
+    expect_fills(call, {margin_trade(side, 3, 32)});
+    expect_cut(call.front(), fills.back().lot, 3);
+    expect(m.held() == 0, "the call did not close the lot at the halt");
+}
+
 // Derived, not measured: at half margin a fee of 2 leaves 200 missing.
 Machine full_account(Account& money, Side side) {
     Machine m(money.market, lot_rank, &money);
@@ -3589,6 +3613,7 @@ bool calls_and_points() {
         {"refused replacement", refused_replacement},
         {"ask again", ask_again},
         {"opening balance", opening_balance},
+        {"call after turn at halt", call_after_turn_at_halt},
         {"call after close", call_after_close},
         {"market turns", market_turns},
         {"waiting between points", waiting_between_points},

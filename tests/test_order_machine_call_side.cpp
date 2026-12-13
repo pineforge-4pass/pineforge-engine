@@ -52,7 +52,8 @@ struct Desk {
         CHECK(fill.opened == opened && machine.held() == balance);
         CHECK(fill.lot == fill.place && !machine.lots().empty());
         const auto& lot = machine.lots().back();
-        CHECK(lot.id.empty() && lot.number == fill.lot);
+        // derived from the rule; the old value had no TradingView reading
+        CHECK(!lot.id.empty() && lot.id == fill.call.lot_id && lot.number == fill.lot);
         CHECK(lot.steps == (side == Side::Buy ? opened : -opened));
         const auto& booked = account.state().lots;
         CHECK(booked.size() == machine.lots().size());
