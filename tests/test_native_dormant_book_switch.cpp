@@ -127,11 +127,13 @@ public:
         trace.add(170, native_continuation_hash());
         trace.add(171, broker_state_hash());
         saw_signal = true;
-        // Observe first, then cancel every entry, including the signal's
-        // remaining unit, so this row needs only the one partial gap fill.
+        // The gap reached every entry at once. The signal has had its turn, so
+        // its remaining unit is working again and can be cancelled. The others
+        // wait for their turn at this price and can no longer be withdrawn.
         for (std::size_t i = 0; i < entries_.size(); ++i)
-            require(cancel(entries_[i]).status == no::CancelStatus::Cancelled,
-                    "spilled-close entry cancellation refused");
+            require(cancel(entries_[i]).status
+                        == (i == 0 ? no::CancelStatus::Cancelled : no::CancelStatus::NotWorking),
+                    "spilled-close cancellation answer differs");
     }
 
 private:

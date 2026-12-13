@@ -72,9 +72,9 @@
     "class": "D",
     "evidence": "R4 73817c1d; close() paired frozen reversal commands; introducing/current blame 73817c1d",
     "predicate": "Actual partial close and exact ShortSeed qualification, no mode",
-    "old": "        && !coof_recalc_active_ && !stream_mode_ && !cap.active()",
-    "new": "        && !coof_recalc_active_ && !cap.active()",
-    "window": "    const bool batched_pooc_fifo = default_fifo_close\n        && !immediately && config_.process_orders_on_close\n        && !config_.calc_on_order_fills\n        && !coof_recalc_active_ && !cap.active()\n        && !reversal_pair;\n    if (batched_pooc_fifo) {\n        const bool enqueued = enqueue_pooc_fifo_close("
+    "old": "        && !coof_recalc_active_ && !stream_mode_",
+    "new": "        && !coof_recalc_active_",
+    "window": "    const bool batched_pooc_fifo = default_fifo_close\n        && !immediately && config_.process_orders_on_close\n        && !config_.calc_on_order_fills\n        && !coof_recalc_active_\n        && !reversal_pair;\n    if (batched_pooc_fifo) {\n        const bool enqueued = enqueue_pooc_fifo_close("
   },
   {
     "file": "src/source/pine_adapter.cpp",

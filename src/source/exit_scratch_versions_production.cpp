@@ -38,8 +38,7 @@ constexpr std::uint64_t history_placement_schema = 5;
 //   1. the schema word: 4 with no optional field, 5 with the history suffix
 //      alone (both keep their earlier bytes), 6 for a flagged record;
 //   2. schema 6 only: the flags word;
-//   3. the positional fields, with requested_qty_percent after qty_percent,
-//      closing_loss_reentry after pending_bound_exit and
+//   3. the positional fields, with requested_qty_percent after qty_percent and
 //      coplaced_stop_over_pyramiding after projection_opposite_market_predecessor
 //      only when their respective bits are set; a request's destination
 //      follows its anchor only when the destination bit is set;
@@ -51,12 +50,11 @@ constexpr std::uint64_t history_placement_schema = 5;
 constexpr std::uint64_t flagged_placement_schema = 6;
 constexpr std::uint64_t history_flag = 1;        // the history suffix
 constexpr std::uint64_t coplaced_stop_flag = 2;  // coplaced_stop_over_pyramiding
-constexpr std::uint64_t closing_loss_flag = 4;   // closing_loss_reentry
+// Bit 4 named a field that no longer exists; no later field takes it.
 constexpr std::uint64_t requested_percent_flag = 8;
 constexpr std::uint64_t request_amount_flag = 16;
 constexpr std::uint64_t destination_flag = 32;
-constexpr std::uint64_t placement_flags = coplaced_stop_flag | closing_loss_flag
-    | requested_percent_flag;
+constexpr std::uint64_t placement_flags = coplaced_stop_flag | requested_percent_flag;
 constexpr std::uint64_t later_flags = placement_flags | request_amount_flag | destination_flag;
 enum : std::uint64_t {
     sequence_kind = 2, placement_kind = 3, request_kind = 4, pending_kind = 5
@@ -108,7 +106,6 @@ class PayloadOutput {
 public:
     static constexpr bool reading = false;
     bool has_request_amount = false;
-    bool has_closing_loss_field = false;
     bool has_requested_percent = false;
     bool has_destination = false;
     explicit PayloadOutput(std::uint64_t offset = 0, ScratchBuffer destination = {}) noexcept
@@ -163,7 +160,6 @@ class PayloadInput {
 public:
     static constexpr bool reading = true;
     bool has_request_amount = false;
-    bool has_closing_loss_field = false;
     bool has_requested_percent = false;
     bool has_destination = false;
     PayloadInput(const CommandScratchStore& store, ScratchHandle handle, std::uint64_t size) noexcept
@@ -450,10 +446,6 @@ template<class Archive, class T> void payload_fields(Archive& a, T& v) {
         }
         a(v.is_long, v.immediately, v.opening, v.filled_exit, v.deferred_cohort, v.reservation_deferred_to_pending_entry,
           v.void_issue, v.void_global_issue, v.pending_bound_exit);
-        if (a.has_closing_loss_field) {
-            a(v.closing_loss_reentry);
-            if (!v.closing_loss_reentry) a.invalid();
-        }
         // Keep the offsets of later fields in existing scratch records.
         bool retired_close_word = false;
         bool retired_reservation_word = false;
@@ -704,10 +696,6 @@ template<class Archive, class T> void history_placement_fields(Archive& a, T& v)
     }
 }
 
-template<class T> bool has_closing_loss_reentry(const T&) noexcept { return false; }
-bool has_closing_loss_reentry(const PlacementSnapshot& v) noexcept {
-    return v.closing_loss_reentry;
-}
 template<class T> bool has_requested_percent(const T&) noexcept { return false; }
 bool has_requested_percent(const PlacementSnapshot& v) noexcept {
     return !std::isnan(v.requested_qty_percent);
@@ -716,7 +704,6 @@ bool has_requested_percent(const PlacementSnapshot& v) noexcept {
 template<class T> std::uint64_t optional_field_flags(const T& v) noexcept {
     return (has_history_placement(v) ? history_flag : 0)
         | (has_coplaced_stop(v) ? coplaced_stop_flag : 0)
-        | (has_closing_loss_reentry(v) ? closing_loss_flag : 0)
         | (has_requested_percent(v) ? requested_percent_flag : 0);
 }
 std::uint64_t optional_field_flags(const native_order::Request& v) noexcept {
@@ -749,7 +736,6 @@ private:
             const std::uint64_t flags = (std::uint64_t{0} | ... | optional_field_flags(value));
             const bool history = (flags & history_flag) != 0;
             output.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
-            output.has_closing_loss_field = (flags & closing_loss_flag) != 0;
             output.has_requested_percent = (flags & requested_percent_flag) != 0;
             output.has_request_amount = (flags & request_amount_flag) != 0;
             output.has_destination = (flags & destination_flag) != 0;
@@ -795,7 +781,6 @@ template<class... T> void read_payload(const CommandScratchStore& store, Scratch
     }
     const bool history = (flags & history_flag) != 0;
     input.has_coplaced_field = (flags & coplaced_stop_flag) != 0;
-    input.has_closing_loss_field = (flags & closing_loss_flag) != 0;
     input.has_requested_percent = (flags & requested_percent_flag) != 0;
     input.has_request_amount = (flags & request_amount_flag) != 0;
     input.has_destination = (flags & destination_flag) != 0;

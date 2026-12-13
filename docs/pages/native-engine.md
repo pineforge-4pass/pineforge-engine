@@ -30,6 +30,7 @@ default that is the established behaviour. The surface is **not** close-only.
 | `on_native_recalculate` (`native_host.hpp:933`) | every calculation of the run, tagged with its reason; the default forwards to `on_native_bar` | *Calculation timing* |
 | `on_native_sub_bar` (`native_host.hpp:948`) | after each retained lower-timeframe sub-bar's whole path | *Sub-bars* |
 | `on_native_applied` (`native_host.hpp:958`) | after each applied execution — the calculate-on-fill point | *Native requests* |
+| `on_native_print_end` (`native_host.hpp:1439`) | once after the fills at a print, before the next price | *Native requests* |
 | `on_native_margin_call` (`native_host.hpp:1021`) | right after the `on_native_applied` of a kernel liquidation's own fill | *Margin and liquidation* |
 
 **The answering hooks** — each is consulted, and each has a default that is
@@ -616,6 +617,15 @@ submissions. Notifications never automatically execute newborn requests and
 have no semantic 64-execution cap. Failure after a physical commit discards the
 host; a failed host cannot retry.
 
+Override the protected C++ hook `on_native_print_end(context)` to act on
+the book left by all fills at a price. A print with no fills makes no call.
+Two orders filled at the same level on a continuous path share one call;
+the next level gets its own, even on the same leg. Each sampled or observed
+print is distinct, even if the price repeats. The last fill's decision
+point is current. You can submit, replace, cancel and execute orders here.
+An `execute_current` fill gets its usual `on_native_applied` notification
+without starting another end callback for the same print.
+
 The engine fields a run projects from its spec (the capital, point value, FX
 scalar and curve, tick, commission and the instrument and zone strings) are
 compared with the applied spec before every in-callback execution
@@ -716,8 +726,9 @@ lot's identity (`ordinal`, `entry_incarnation`, `cycle`), its booking facts
 (`entry_commission`) and three fields marked at `mark`: `unrealized_pnl` —
 the lot's own term of `native_marked_equity(mark)`, fee-net, so the realized
 balance plus the rows is the marked equity — and the gross
-`favorable_excursion` / `adverse_excursion` the kernel has sampled along the
-delivered path with `mark` folded in. It reads only what the book holds and
+`favorable_excursion` / `adverse_excursion` the kernel has sampled at every
+print and fill the lot was open for, on whole ticks where the run fills on
+them, with `mark` folded in. It reads only what the book holds and
 moves nothing (no fill, no hash, no row); a NaN `mark` keeps the booking facts
 and leaves `unrealized_pnl` NaN. It is the `strategy.opentrades.*` surface of
 a bare host; the field-by-field map is in
@@ -1752,7 +1763,10 @@ At **one** point, in this order and no other:
    applied and still delivered to `on_native_applied`; only the calculation
    it would have driven is dropped. `native_recalculation_count()` and
    `native_recalculations_skipped()` report both totals.
-4. With `EveryModeledPoint`, one `Tick` recalculation after the point's
+4. When no more orders match at this price, `on_native_print_end` runs
+   once if any filled. Each fill has had its margin check by then. The
+   matcher continues with the orders still working.
+5. With `EveryModeledPoint`, one `Tick` recalculation after the point's
    matching is finished. `on_native_tick` stays the observation hook and
    still runs **before** the print is matched.
 

@@ -530,11 +530,41 @@ bool absorbed_pending_delta(double total, double delta) noexcept {
         && total + delta == total;
 }
 
-TriggerState trigger_state_from(const Trigger& trigger) {
+Side side_from_opened(double opened_units) noexcept {
+    return opened_units < 0.0 ? Side::Short : Side::Long;
+}
+
+// The side of an amount is known at submission. A close without a side
+// gets it from its owner instead, when the binding is available.
+std::optional<Side> declared_side(const OrderIntent& intent) noexcept {
+    if (const auto* tx = as_transact(intent)) return side_from_opened(tx->signed_units);
+    if (const auto* turn = as_reverse_to(intent)) return side_from_opened(turn->signed_units);
+    if (const auto* sized = as_host_sized(intent)) return sized->side;
+    if (const auto* sized = as_sized(intent)) return sized->side;
+    return std::nullopt;
+}
+
+TriggerState trigger_state_from(Trigger& trigger, const OrderIntent& intent, double tick) {
     if (std::holds_alternative<Market>(trigger)) return MarketReady{};
-    if (std::holds_alternative<Limit>(trigger)) return LimitReady{};
-    if (std::holds_alternative<Stop>(trigger)) return StopIdle{};
-    if (std::holds_alternative<StopLimit>(trigger)) return StopLimitPending{};
+    const auto side = declared_side(intent);
+    const auto level = [side, tick](double price, bool adverse) {
+        return side ? NativeExecutionConsumer::executable_level(
+                          price, tick, (*side == Side::Long) == adverse)
+                    : price;
+    };
+    if (auto* limit = std::get_if<Limit>(&trigger)) {
+        limit->price = level(limit->price, false);
+        return LimitReady{};
+    }
+    if (auto* stop = std::get_if<Stop>(&trigger)) {
+        stop->price = level(stop->price, true);
+        return StopIdle{};
+    }
+    if (auto* pair = std::get_if<StopLimit>(&trigger)) {
+        pair->stop = level(pair->stop, true);
+        pair->limit = level(pair->limit, false);
+        return StopLimitPending{};
+    }
     return TrailWaitArm{};
 }
 
@@ -542,18 +572,6 @@ bool fillable_state(const TriggerState& state) noexcept {
     return std::holds_alternative<MarketReady>(state) || std::holds_alternative<LimitReady>(state)
         || std::holds_alternative<StopActive>(state) || std::holds_alternative<StopLimitLive>(state)
         || std::holds_alternative<TrailActive>(state);
-}
-
-Side side_from_opened(double opened_units) noexcept {
-    return opened_units < 0.0 ? Side::Short : Side::Long;
-}
-
-std::optional<Side> declared_side(const OrderIntent& intent) noexcept {
-    if (const auto* tx = as_transact(intent)) return side_from_opened(tx->signed_units);
-    if (const auto* turn = as_reverse_to(intent)) return side_from_opened(turn->signed_units);
-    if (const auto* sized = as_host_sized(intent)) return sized->side;
-    if (const auto* sized = as_sized(intent)) return sized->side;
-    return std::nullopt;
 }
 
 // A close trades against its bound position. Until it binds, or when only
@@ -3347,6 +3365,16 @@ WorkingRequestCore::TargetKind WorkingRequestCore::classify(
     return TargetKind::Live;
 }
 
+bool WorkingRequestCore::due(const RequestHandle& handle) const noexcept {
+    const auto& batch = instance_->due;
+    return std::find(batch.begin(), batch.end(), handle) != batch.end();
+}
+
+WorkingRequestCore::TargetKind WorkingRequestCore::working_target(
+        const RequestHandle& handle, std::size_t* live_index) {
+    return due(handle) ? TargetKind::NotWorking : classify(handle, live_index);
+}
+
 // classify and find_live once a re-priced request is live (repriced_position).
 WorkingRequestCore::TargetKind WorkingRequestCore::classify_repriced(
         uint64_t incarnation, std::size_t* live_index) const noexcept {
@@ -4528,12 +4556,13 @@ BookClose kept_book_close(const PositionNonflat& book, const EvaluationContext& 
 }
 }  // namespace
 
-LiveRequest WorkingRequestCore::make_live(DefinitionRef definition, const CommandContext& context,
-                                          EventId accepted) const {
+LiveRequest WorkingRequestCore::make_live(const std::shared_ptr<RequestDefinition>& definition,
+                                          const CommandContext& context, EventId accepted) const {
     LiveRequest live;
-    live.definition = std::move(definition);
+    live.trigger_state = trigger_state_from(definition->request.trigger,
+                                            definition->request.intent, instance_->trigger_tick);
+    live.definition = definition;
     const Request& request = live.request();
-    live.trigger_state = trigger_state_from(request.trigger);
     live.allowance = AllowanceUnset{};
     live.pending = PendingNone{};
     // Placement-time sizing measurements are carried only for the intent that
@@ -4952,7 +4981,7 @@ PreparedReplace WorkingRequestCore::prepare_replace(const RequestHandle& target,
     RequestHandle staged_target = target;
     Request staged = request;
     std::size_t live_index = 0;
-    const TargetKind kind = classify(staged_target, &live_index);
+    const TargetKind kind = working_target(staged_target, &live_index);
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     MutationPlan plan = begin_plan();
     auto impl = std::make_unique<PreparedReplace::Impl>();
@@ -5138,7 +5167,7 @@ PreparedCancel WorkingRequestCore::prepare_cancel(const RequestHandle& target,
     require_identity(identity_);
     RequestHandle staged_target = target;
     std::size_t live_index = 0;
-    const TargetKind kind = classify(staged_target, &live_index);
+    const TargetKind kind = working_target(staged_target, &live_index);
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     MutationPlan plan = begin_plan();
     auto impl = std::make_unique<PreparedCancel::Impl>();
@@ -5241,7 +5270,7 @@ CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace_as(
     RequestHandle staged_target = target;
     Request staged = request;
     std::size_t live_index = 0;
-    const TargetKind kind = classify(staged_target, &live_index);
+    const TargetKind kind = working_target(staged_target, &live_index);
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     begin_direct();
     if (kind != TargetKind::Live) {
@@ -5425,7 +5454,7 @@ CommandInstalled<CancelResult> WorkingRequestCore::apply_cancel(
     require_identity(identity_);
     RequestHandle staged_target = target;
     std::size_t live_index = 0;
-    const TargetKind kind = classify(staged_target, &live_index);
+    const TargetKind kind = working_target(staged_target, &live_index);
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     begin_direct();
     if (kind != TargetKind::Live) {

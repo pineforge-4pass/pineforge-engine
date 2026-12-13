@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -12,9 +13,8 @@ struct OrderRiskDay { int64_t key; };
 inline bool operator==(OrderRiskDay a, OrderRiskDay b) { return a.key == b.key; }
 inline bool operator!=(OrderRiskDay a, OrderRiskDay b) { return !(a == b); }
 
-// One counted, committed close can lend its quota slot to one designated
-// opposite order. The two operations still emit separate broker fill events,
-// FIFO rows and callbacks. A slot is never identified by a reusable Pine ID.
+// Retained for callers of the old quota API and its state hash. Orders
+// reported by the broker no longer share a slot.
 struct CloseQuotaTransfer {
     OrderRiskDay day;
     uint64_t close_fill;
@@ -53,10 +53,14 @@ public:
             && transfer_->close_fill == latest_committed_fill;
     }
 
-    // The established policy charges a matched attempt BEFORE dispatch. It
-    // can charge a no-op; factor A filters only its proven MARKET subset at
-    // the caller. Do not silently reinterpret this as a committed-fill count.
-    // Both charging methods require the caller's positive configured limit.
+    // Count each fill, even beyond the limit. Only the end of the print
+    // can latch the day. Stop at the largest representable daily limit.
+    void count_fill(OrderRiskDay day) {
+        enter_day(day);
+        if (!latched_ && charged_slots_ < std::numeric_limits<int>::max()) ++charged_slots_;
+    }
+
+    // Legacy callers can still reserve a slot for a specific successor.
     QuotaAdmission admit_matched_attempt(OrderRiskDay day, int limit, int bar,
                                         uint64_t incarnation,
                                         uint64_t latest_committed_fill) {
@@ -65,7 +69,7 @@ public:
                                            latest_committed_fill);
         if (latched_ && !inherited) return QuotaAdmission::Blocked;
         if (inherited) expire_transfer();
-        else ++charged_slots_;
+        else count_fill(day);
         return charged_slots_ >= limit ? QuotaAdmission::ReachedLimit
                                        : QuotaAdmission::BelowLimit;
     }
@@ -77,7 +81,7 @@ public:
         enter_day(day);
         expire_transfer();
         if (latched_) return;
-        ++charged_slots_;
+        count_fill(day);
         if (inheritor != 0) {
             transfer_ = CloseQuotaTransfer{day, close_fill, source_bar, inheritor};
         }

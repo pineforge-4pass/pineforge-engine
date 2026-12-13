@@ -300,6 +300,9 @@ public:
     // walks, and the one a question asked from a host callback is answered
     // in (BacktestEngine::declare_opened_lot_entry_bar_mask).
     bool path_high_first(const Bar& bar) const;
+    // Project a level and test a point on the same ladder the matcher uses.
+    static double executable_level(double price, double tick, bool upward) noexcept;
+    static bool reaches_level(double price, double level, double tick, bool upward) noexcept;
     native_order::SubmitResult submit(BacktestEngine& engine, const native_order::Request& request);
     native_order::ReplaceResult replace(BacktestEngine& engine,
                                         const native_order::RequestHandle& target,
@@ -1010,14 +1013,15 @@ private:
     NativeCurrentPointView execution_anchor(const native_order::MatchCursor& cursor,
                                             double resolved) const;
     void enqueue_applied_notification(AppliedNotification notification);
-    // With nothing queued a drain delivers, counts and re-arms nothing: the
-    // queue is empty only after its own clear(), which also rewinds the head
-    // (the reused per-pump storage), so every caller's empty drain is a branch.
+    // The last delivered notification holds the current print open until
+    // the matcher has exhausted its price, including any tied candidates.
     void drain_applied_notifications(BacktestEngine& engine) {
-        if (!applied_notifications_.empty() || !point_guards_)
+        if (notification_head_ < applied_notifications_.size() || !point_guards_)
             drain_queued_notifications(engine);
     }
     void drain_queued_notifications(BacktestEngine& engine);
+    void finish_fill_print(BacktestEngine& engine);
+    void invoke_print_end(BacktestEngine& engine, const NativeCurrentPointView& point);
     void invoke_applied_callback(BacktestEngine& engine, const AppliedNotification& notification);
     void finish_callback(BacktestEngine& engine, uint64_t ordinal);
     std::vector<native_order::OpeningObservation> read_openings(
@@ -1161,10 +1165,9 @@ private:
         std::uint64_t book_at = 0;
         std::uint64_t book_generation = 0;
     };
-    // Where a non-Evaluate row of match_path came from at its point: the row's
-    // request, trigger state, side and level when it was scanned, and whether
-    // its hit landed on the level. A later rescan of the same request at the
-    // same key inherits `at_level` and `trigger_level` from it.
+    // Where a match came from, including a hit at the point whose allowance
+    // is still pending. Only the execution cursor joins a fill batch. A
+    // later scan of the same crossing remembers whether it hit the level.
     struct MatchProvenance {
         native_order::RequestHandle handle;
         std::uint64_t point_ordinal = 0;
@@ -1175,6 +1178,8 @@ private:
         double t = 0.0;
         double raw_price = 0.0;
         bool at_level = false;
+        // The execution cursor, distinct from a trigger's activation.
+        std::optional<double> fill;
     };
     // The candidate rows match_path keeps at its cursor while allowance
     // refreshes follow one another (the retained request-candidate index). The buffer keeps its
@@ -1584,14 +1589,13 @@ private:
     void end_position_margin() noexcept;
     // match_path's no-live-request branch, taken in front of the call (the
     // optional-hook and quiet-point changes): a point with nothing live has no trigger, allowance, trail,
-    // receipt or callback work, so matching it is opening its epoch and, on a
-    // segment, the one excursion the path applies to an open position. Every
+    // receipt or callback work, so matching it opens its epoch and marks
+    // the open lots at the print, just as the full path does. Every
     // test match_path makes before that branch is made here first -- a failed
     // run, a CurrentExecution point, no spec, an FX-roll check that could act
     // -- and any one of them hands the point to match_path whole. Answers
     // whether it matched the point.
-    bool match_quiet_point(BacktestEngine& engine, const NativeDriverPoint& point,
-                           bool continuous, double to_price) {
+    bool match_quiet_point(BacktestEngine& engine, const NativeDriverPoint& point) {
         if (!quiet_point_match_ || !requests_.live().empty()
             || point.coordinate.provenance == NativePriceProvenance::CurrentExecution
             || (staged_fx_curve_ && margin_model() != nullptr) || failed()
@@ -1600,7 +1604,7 @@ private:
         }
         note_quiet_match_point();
         open_point_epoch();
-        if (continuous) apply_excursion(engine, to_price);
+        apply_excursion(engine, point.raw_price);
         return true;
     }
     void match_path(BacktestEngine& engine, const NativeDriverPoint& point,
@@ -2485,6 +2489,7 @@ private:
     // declare_precommit_hook): both, until it declares otherwise.
     bool bar_open_hook_ = true;
     bool precommit_hook_ = true;
+    bool whole_tick_fills_ = false;
     // pump_ambient's block, the block it covers while it is installed, and
     // the switch and count (the per-pump state cache). Library state held for one pump,
     // never run state, folded into nothing.

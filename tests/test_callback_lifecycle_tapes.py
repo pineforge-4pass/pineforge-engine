@@ -21,8 +21,8 @@ yet, each with its reason and the first row where the engine departs. For
 those the test requires exactly that first departure, so a change that moves
 one, for better or worse, fails here until the file is updated.
 
-Each rule has a switch (src/compat/pine/callback_lifecycle_rules.hpp). The test then
-clears each switch in turn and requires exactly the departures
+For the remaining switches (src/compat/pine/callback_lifecycle_rules.hpp),
+the test clears each in turn and requires exactly the departures
 rule_off_departures.json records for it: the tapes that rule decides, and
 nothing else. That pins the rule-to-tape map and keeps every OFF branch run.
 
@@ -346,8 +346,9 @@ def main():
     failures.extend(stream_departures(fixtures, lib, TapeStrategy, StreamStrategy, inputs_run_kwargs,
                                       dict(RULES)))
 
-    forward = sorted(json.loads((fixtures / "rule_off_departures.json").read_text())
-                     .get(FORWARD_RULE, {}))
+    recorded_path = fixtures / "rule_off_departures.json"
+    recorded = json.loads(recorded_path.read_text())
+    forward = sorted(recorded.get(FORWARD_RULE, {}))
     refused = forward_refusals(fixtures, forward, lib, TapeStrategy, _load_bars)
     failures += refused
     if forward and not refused:
@@ -356,8 +357,6 @@ def main():
     elif not forward:
         failures.append(f"{FORWARD_RULE}: no tape to replay forward")
 
-    recorded_path = fixtures / "rule_off_departures.json"
-    recorded = {} if record else json.loads(recorded_path.read_text())
     observed = {}
     for rule, index in RULES:
         assert lib.callback_lifecycle_tapes_set_rule(index, 0) == 0

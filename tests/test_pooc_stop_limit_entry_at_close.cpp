@@ -88,7 +88,6 @@ public:
     int pending() const { return pending_order_count(); }
     void use_ticks() { ticks_ = true; }
     int input_offset() const { return ticks_ ? 1 : 0; }
-    int close_fill_bar(int submitted_bar) const { return submitted_bar + (ticks_ ? 1 : 0); }
 
 private:
     Entry entry_;
@@ -134,11 +133,9 @@ void check_trade(const Probe& probe, int index, int entry, double price, int exi
     const auto trade = probe.get_trade(index);
     // The tick stream's one warmup bar precedes constructed input index zero.
     entry += probe.input_offset();
-    // In this raw-label tick stream, advance_time seals the slot at
-    // (j+2)*hour, the order's birth-time floor. Its quote is the last print at
-    // (j+1)*hour+3*hour/4, before that floor. The next open is the first
-    // eligible print, so a close submitted on j fills on j+1, plus warmup.
-    const int exit = probe.close_fill_bar(exit_submission) + probe.input_offset();
+    // expectation corrected: j+1 -> j, because the last print prices the
+    // match at the end of the slot. Only the warmup shifts the index.
+    const int exit = exit_submission + probe.input_offset();
     if (trade.entry_bar_index != entry || trade.entry_price != price) {
         char diagnostic[200];
         std::snprintf(diagnostic, sizeof diagnostic,
@@ -161,11 +158,9 @@ void check_close_entries(Input mode, Entry kind, bool is_long = true, int slippa
     // the final exit is at 90 instead of 110, still on bar 110.
     // Unequal reached levels are stop=C-direction*0.5, limit=C+direction.
     // A pure stop alone slips by direction*slippage*tick; a limit never does.
-    // In ticks, orders born at closes 0,50,100 first see opens 1,51,101.
-    // Opens 1 and 51 are 100. The last open gaps to 110 (90 short): a pure
-    // stop fills there, while every limit here waits for the first return
-    // print, low104=100 (high104=100 short). No tick interpolates at 101.
-    // Market closes submitted on 10,60,110 first see opens 11,61,111.
+    // expectation corrected: tick entries 1,51,101 (stops) or 1,51,104
+    // (limits) -> 0,50,100, because the closing match reaches their
+    // levels before the next open can gap away from 100.
     Probe probe(kind, is_long, slippage);
     const auto input = bars(is_long);
     run(probe, input, mode);
@@ -175,14 +170,11 @@ void check_close_entries(Input mode, Entry kind, bool is_long = true, int slippa
     // Express slipped prints as tick counts: 100/0.01=10000 entry ticks,
     // with +/-slippage for an entry, and the opposite sign for a market exit.
     for (int i = 0; i < 3; ++i) {
-        const int entry = mode == Input::Ticks
-            ? (i == 2 && kind != Entry::Stop ? 104 : entries[i] + 1) : entries[i];
-        const double basis = mode == Input::Ticks ? input[entry].open : 100;
+        const double basis = input[entries[i]].close;
         const double price = kind == Entry::Stop
-            ? (basis/kTick + (is_long ? 1 : -1)*slippage)*kTick : 100;
-        check_trade(probe, i, entry, price, exits[i]);
-        const double exit_quote = mode == Input::Ticks
-            ? input[probe.close_fill_bar(exits[i])].open : input[exits[i]].close;
+            ? (basis/kTick + (is_long ? 1 : -1)*slippage)*kTick : basis;
+        check_trade(probe, i, entries[i], price, exits[i]);
+        const double exit_quote = input[exits[i]].close;
         const double exit_price =
             (exit_quote/kTick - (is_long ? 1 : -1)*slippage)*kTick;
         require(probe.get_trade(i).exit_price == exit_price, "exit close price differs");
@@ -208,7 +200,7 @@ void check_unreached_stop(Input mode) {
     // but 110 exceeds its 100+1=101 limit. Lows 109 on 101..103 cannot fill;
     // bar 104 first crosses 101 on its way to low 100. The next exit is 110.
     // Tick input has no print at 101: its first print <=limit101 is low104
-    // itself, 100, so it buys at that better price and exits at open111.
+    // itself, 100, so it buys at that better price and exits at close110.
     Probe probe(Entry::UnreachedStop);
     run(probe, bars(), mode);
     require(probe.trade_count() == 1, "unreached stop must wait for the gap and return");
@@ -237,9 +229,8 @@ void check_gap(Input mode) {
     check_trade(probe, 0, 104, 100, 110);
 
     // Input mutant: low103=limit100 moves the first touch from104 to103.
-    // Raising only bar111 to close110+1 separates the next-open market exit
-    // (ticks:111) from the submitted close (modeled:110), without changing
-    // the entry or exit command schedule.
+    // expectation corrected: 111 -> 110, because the market exit fills
+    // at close110 even when the next open is a point higher.
     auto earlier_input = bars();
     earlier_input[103].low = 100;
     auto& next_open = earlier_input[111];
@@ -249,8 +240,7 @@ void check_gap(Input mode) {
     run(earlier, earlier_input, mode);
     require(earlier.trade_count() == 1, "earlier gap return must fill once");
     check_trade(earlier, 0, 103, 100, 110);
-    const double exit_quote = mode == Input::Ticks ? next_open.open : earlier_input[110].close;
-    require(earlier.get_trade(0).exit_price == exit_quote, "market exit quote differs");
+    require(earlier.get_trade(0).exit_price == earlier_input[110].close, "market exit quote differs");
     require(earlier.remaining() == 0, "earlier gap return must leave a flat final book");
 }
 
@@ -274,73 +264,61 @@ void check_activated_stop_limit_rests_as_limit(Input mode, bool is_long) {
     // so ordinary limit matching enters at that price on 1. Neither side's
     // stop can be reached again. The first scheduled close is 10, at the same
     // price, leaving one closed unit trade, no pending order and a flat book.
-    // Tick input cannot activate at the placement close: that quote precedes
-    // the birth-time floor. Every subsequent long print is <stop100, and
-    // every short print is >stop100. Both must remain pending without a fill.
+    // expectation corrected: 0 trades, 1 pending -> 1 trade, 0 pending,
+    // because the closing match activates the stop even on tick input.
+    // No later print reaches that stop again.
     auto input = activated_limit_bars(is_long);
     Probe probe(Entry::BelowLimit, is_long);
     run(probe, input, mode);
-    const bool ticks = mode == Input::Ticks;
-    const int expected_trades = ticks ? 0 : 1;
-    require(probe.trade_count() == expected_trades, ticks
-        ? "unreached tick stop must remain pending without a trade"
-        : (is_long
-            ? "long activated stop-limit must rest as a limit: expected one closed trade"
-            : "short activated stop-limit must rest as a limit: expected one closed trade"));
+    require(probe.trade_count() == 1, is_long
+        ? "long activated stop-limit must rest as a limit: expected one closed trade"
+        : "short activated stop-limit must rest as a limit: expected one closed trade");
     const double limit = 100 + (is_long ? -kTick : kTick);
     // A market close books floor(close/tick+0.5)*tick, not the raw print.
     // With zero slippage this is 9999*0.01 long or 10001*0.01 short.
     const double exit_price = std::floor(input[10].close/kTick + 0.5)*kTick;
-    if (!ticks) {
-        check_trade(probe, 0, 1, limit, 10);
-        require(probe.get_trade(0).exit_price == exit_price,
-                "activated limit must exit at the scheduled close price");
-    }
+    check_trade(probe, 0, 1, limit, 10);
+    require(probe.get_trade(0).exit_price == exit_price,
+            "activated limit must exit at the scheduled close price");
     require(probe.remaining() == 0, "activated limit must leave a flat final book");
-    require(probe.pending() == (ticks ? 1 : 0), "stop-limit pending count differs");
+    require(probe.pending() == 0, "stop-limit pending count differs");
 
     // Input mutant: an open one tick better than the limit gives 99.98 long
     // or 100.02 short: (100/0.01 +/- 2)*0.01 expresses executable tick prices.
     // Ordinary gap improvement changes the entry price, while the unchanged
     // close10 still exits at 99.99 or 100.01.
-    // The better tick print moves farther from the unreached stop, so it
-    // cannot activate that pending order either; zero trades stays required.
     const double better_open = (100/kTick + (is_long ? -2 : 2))*kTick;
     input[1].open = input[1].high = input[1].low = input[1].close = better_open;
     Probe improved(Entry::BelowLimit, is_long);
     run(improved, input, mode);
-    require(improved.trade_count() == expected_trades, "better open trade count differs");
-    if (!ticks) {
-        check_trade(improved, 0, 1, better_open, 10);
-        require(improved.get_trade(0).exit_price == exit_price,
-                "better entry must retain the scheduled exit price");
-    }
+    require(improved.trade_count() == 1, "better open trade count differs");
+    check_trade(improved, 0, 1, better_open, 10);
+    require(improved.get_trade(0).exit_price == exit_price,
+            "better entry must retain the scheduled exit price");
     require(improved.remaining() == 0, "better open must leave a flat final book");
-    require(improved.pending() == (ticks ? 1 : 0), "better open pending count differs");
+    require(improved.pending() == 0, "better open pending count differs");
 
-    if (ticks) {
-        // Input mutant: print100 at open1 reaches the pending stop. The later
-        // better print99.98/100.02 first reaches its live limit99.99/100.01.
-        // This must change zero trades to one, with entry1 at the better
-        // print and the close10 command executing at open11.
+    if (mode == Input::Ticks) {
+        // A second print at the stop cannot fill the resting limit.
+        // Only the later, better print on bar 1 reaches it.
         input[1].open = 100;
         input[1].high = std::max(100.0, better_open);
         input[1].low = std::min(100.0, better_open);
         Probe reached(Entry::BelowLimit, is_long);
         run(reached, input, mode);
-        require(reached.trade_count() == 1, "later stop print must activate and fill once");
+        require(reached.trade_count() == 1, "repeated stop print must leave one fill");
         check_trade(reached, 0, 1, better_open, 10);
         require(reached.get_trade(0).exit_price == exit_price,
-                "later activation must retain the scheduled exit quote");
-        require(reached.remaining() == 0, "later activation must leave a flat final book");
-        require(reached.pending() == 0, "filled later activation must leave no pending entry");
+                "later touch must retain the scheduled exit quote");
+        require(reached.remaining() == 0, "later touch must leave a flat final book");
+        require(reached.pending() == 0, "later touch must leave no pending entry");
     }
 }
 
 void check_activated_limit_without_touch(Input mode) {
     // Distance d=1 for ticks, 0.01 for modeled bars: buy limit L=100-d.
     // Close0=stop100 reaches the stop but exceeds L=99 (ticks), 99.99 (modeled).
-    // Ticks first activate at eligible open1=100; modeled activates at close0.
+    // Both inputs activate at close0.
     // Every later low is 100>L: activation permits resting, not a fill.
     // Only bar0 places an order within bars0..11; with no fill or cancellation
     // it remains the single pending order, with zero trades and zero position.
@@ -357,7 +335,7 @@ void check_activated_limit_without_touch(Input mode) {
     require(probe.pending() == 1, "untouched activated limit must remain pending");
 
     // Input mutant: low2=L first reaches the live buy limit on 2, at L.
-    // Close10=100 exits modeled; ticks exit at open11=100 (reported bar12).
+    // Close10=100 exits both (reported bar 11 with tick warmup).
     input[2].low = limit;
     Probe touched(Entry::BelowLimit, true, 0, false, limit_distance);
     run(touched, input, mode);
@@ -373,7 +351,7 @@ void check_activated_limit_cancelled_before_touch(Input mode) {
     const double limit_distance = mode == Input::Ticks ? 1 : kTick;
     const double limit = 100-limit_distance;
     auto input = activated_limit_bars(true, limit_distance);
-    // Close0=stop100>L; ticks activate at open1=100, modeled at close0.
+    // Close0=stop100>L activates the stop for both inputs.
     // Bar1 stays flat100, so low1>L. The script cancels at close1,
     // before bar2's first limit touch. Bars2..11 remain L, so a cancelled
     // live limit produces zero trades, zero position and zero pending orders.
@@ -385,13 +363,13 @@ void check_activated_limit_cancelled_before_touch(Input mode) {
     require(cancelled.pending() == 0, "cancelled activated limit must leave no pending order");
 
     // Script mutant: without cancellation the same first touch is open2,
-    // hence entry2@L, exit10@L modeled; ticks report entry3@99, exit12@99
-    // from open11=L. Cancellation is discriminating for both input modes.
+    // hence entry2@L, exit10@L modeled; ticks report entry3@99, exit11@99
+    // with the warmup. Cancellation is discriminating for both input modes.
     Probe retained(Entry::BelowLimit, true, 0, false, limit_distance);
     run(retained, input, mode);
     require(retained.trade_count() == 1, "uncancelled activated limit must fill on the later touch");
     check_trade(retained, 0, 2, limit, 10);
-    // Market exit rounds L to floor(L/0.01+0.5)*0.01; open11=close10=L.
+    // Market exit rounds close10=L to floor(L/0.01+0.5)*0.01.
     const double exit_price = std::floor(input[10].close/kTick + 0.5)*kTick;
     require(retained.get_trade(0).exit_price == exit_price,
             "uncancelled limit must exit at the scheduled close price");

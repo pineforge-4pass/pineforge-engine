@@ -1288,18 +1288,19 @@ void source::PineStrategyHost::on_native_applied(
     // presents). TradingView dates every magnified fill at its chart bar's
     // open, 218 of 218 on H-MEASURE's sixteen tapes; ab9714be kept a sub-bar
     // fill's own instant, and so did this adapter for all but the close
-    // points until the order-schedule correction. A realtime print keeps its own
-    // instant, as it does on the chart timeframe, and so does a stream's
-    // quiet carried interval, whose context still names the bar before it.
-    // The kernel's own instant, which its FX lookup, decision floor and
-    // ordering read, is untouched (lane F1).
+    // points until the order-schedule correction. A completed bar's closing
+    // match can also fall after its label on the chart timeframe. Use the
+    // same chart date there. Actual prints and carried opens keep their
+    // own instants, as does the kernel for matching and conversion.
     const auto provenance = context.coordinate.provenance;
     const bool modeled_point = provenance == NativePriceProvenance::Confirmed
         || provenance == NativePriceProvenance::ModeledOHLCOpen
         || provenance == NativePriceProvenance::ModeledOHLCClose
         || provenance == NativePriceProvenance::Calculation
         || provenance == NativePriceProvenance::AfterCalculationClose;
-    if (aggregated && modeled_point) {
+    if ((aggregated && modeled_point) || (provenance == NativePriceProvenance::AfterCalculationClose
+        && context.coordinate.completion == NativeCompletionKind::Confirmed
+        && context.coordinate.effective_time_ms != context.script_bar_open_ms)) {
         const std::int64_t script_open = context.script_bar_open_ms;
         if (event.opened_units != 0.0) {
             for (auto& lot : pyramid_entries_) {
@@ -1431,6 +1432,10 @@ void source::PineStrategyHost::on_native_applied(
     // The observer seam: once per applied event, after every row this event
     // produced has settled. Empty unless a host overrides it.
     on_native_applied_event(event, context);
+}
+
+void source::PineStrategyHost::on_native_print_end(const NativeDecisionContext& context) {
+    if (!source_prepare_failed_) adapter_.on_print_end(context);
 }
 
 void source::PineStrategyHost::record_applied_range_end() {

@@ -250,8 +250,6 @@ struct PlacementSnapshot {
     // and a cancel and re-entry of the id. Cleared when the id fills, which
     // binds the exit to that fill's lot.
     bool pending_bound_exit = false;
-    // This entry survived the session's loss block at the closing print.
-    bool closing_loss_reentry = false;
     // The opening that owns this leg and the units it can close. A tick
     // bracket takes its level from that opening; a named percentage target
     // takes its quantity from it. FIFO can book either against an older lot.
@@ -1608,8 +1606,6 @@ struct PineRiskState {
     double observed_max_drawdown = 0.0;
     double fill_peak_equity = std::numeric_limits<double>::quiet_NaN();
     std::int64_t intraday_block_day = std::numeric_limits<std::int64_t>::min();
-    bool intraday_cancel_pending = false;
-    bool intraday_reentry_pending = false;
 };
 
 // The source-risk CONFIGURATION alone, for the selected-window replay bracket
@@ -1897,7 +1893,7 @@ public:
     // has returned while the current decision point remains executable.
     void on_bar_close(const Bar&, const NativeDecisionContext&);
     void on_applied(const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&);
-    void source_batch_end();
+    void on_print_end(const NativeDecisionContext&);
 
     // Fixture/public projection of the chart-timezone day decomposition used
     // by the risk and intraday-cap ledgers.  It carries no generic-kernel
@@ -2498,7 +2494,6 @@ private:
     bool intraday_loss_breached(double mark_price) const;
     std::size_t waiting_order_count() const noexcept;
     void cancel_all_except(std::uint64_t keep_incarnation);
-    void close_intraday_loss_reentry();
     bool submit_intraday_loss_close(double mark_price, const NativeDecisionContext&,
                                     bool execute_current, bool use_limit = false);
     void schedule_intraday_loss_path(const Bar&, const NativeDecisionContext&); bool cap_first_bar_adverse(const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&, bool day_start_bar);
@@ -2506,13 +2501,9 @@ private:
     bool intraday_loss_orders_blocked() const noexcept;
     compat::pine::CapClock cap_clock(const NativeDecisionContext&) const;
     compat::pine::Calculation cap_calculation(const NativeDecisionContext&) const;
-    compat::pine::MatchedAttempt cap_attempt(
-        const PlacementSnapshot&, std::uint64_t incarnation,
-        const native_order::ExecutionAppliedEvent* applied = nullptr) const;
     bool cap_placement_denied(const NativeDecisionContext&);
     void observe_intraday_cap(const native_order::ExecutionAppliedEvent&,
                               const PlacementSnapshot&, const NativeDecisionContext&);
-    void observe_intraday_cap_noop(bool is_long, const NativeDecisionContext&);
     void execute_cap_close_now(const compat::pine::CloseNow&);
     void execute_due_cap_close(const NativeDecisionContext&);
     void maybe_activate_short_seed_plan();

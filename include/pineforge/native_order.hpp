@@ -2087,6 +2087,9 @@ public:
     bool cohort_contains(CohortHandle cohort, const RequestHandle& opening) const;
     void stage_close_order(CloseOrder order) const noexcept { instance_->staged_close_order = order; }
     void set_close_order(CloseOrder order) const noexcept { instance_->close_order = order; }
+    // A host may book its own fills on the tick ladder without asking the
+    // matcher to change fill prices or trigger levels.
+    void stage_whole_tick_fills() const noexcept { instance_->staged_whole_tick_fills = true; }
 
     /// R1 producer convenience: prepare then install one command. Bound opening
     /// enrollment requires CommandContext observations via prepare_submit.
@@ -2481,7 +2484,7 @@ private:
     /// copy that becomes the stored definition.
     static std::optional<RequestRejectReason> resolve_tick_spellings(
             Request& request, const CommandContext& context);
-    LiveRequest make_live(DefinitionRef definition,
+    LiveRequest make_live(const std::shared_ptr<RequestDefinition>& definition,
                           const CommandContext& context,
                           EventId accepted) const;
     ExecutionScope cohort_fill_scope(SelectedExposure&& covered) const;
@@ -2580,6 +2583,10 @@ private:
     /// the book changes without a command committing -- so every command
     /// reads and writes its row where the resident book keeps it.
     TargetKind classify(const RequestHandle& handle, std::size_t* live_index);
+    // Matching still needs a live request after its point has reached it.
+    // Only the working part of that book accepts cancellation or replacement.
+    TargetKind working_target(const RequestHandle& handle, std::size_t* live_index);
+    bool due(const RequestHandle& handle) const noexcept;
     bool bump_epoch() noexcept;
     void require_epoch_room() const;
     void clear_unbound() noexcept;
@@ -2591,10 +2598,15 @@ private:
         // its close order before the run and when its settings change.
         CloseOrder staged_close_order = CloseOrder::OwnFirst;
         CloseOrder close_order = CloseOrder::OwnFirst;
+        bool staged_whole_tick_fills = false;
         std::exception_ptr resident_read_failure;
         LimitPenetrationPolicy staged_limit_penetration{};
         LimitPenetrationPolicy limit_penetration{};
         double quantity_step = 0.0;
+        // Derived from the run's trigger grid, just like the matcher's tick.
+        double trigger_tick = 0.0;
+        // Scratch for this fill's callbacks. No membership survives the drain.
+        std::vector<RequestHandle> due;
     };
     struct MutationPlan {
         std::weak_ptr<InstanceBinding> instance;
