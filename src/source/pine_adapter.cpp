@@ -634,7 +634,17 @@ double source_fifo_close_units(double units, const std::vector<NativeOpenLot>& l
     return units;
 }
 
-bool source_fifo_close_needs_resolution(double units,
+// A booked lot, a sum and a grid product can spell the same amount
+// differently. Only compare counts where settlement counts both amounts.
+bool same_book_steps(double left, double right, double step) noexcept {
+    const auto count = [step](double units) {
+        return std::copysign(order_action::held_step_count(units, step), units);
+    };
+    return order_action::StepBalance::count_pair(left, right, step)
+        && count(left) == count(right);
+}
+
+bool source_fifo_close_needs_resolution(double units, double step,
                                         const std::vector<PyramidEntry>& lots,
                                         const std::vector<double>& preceding_closes) {
     if (!std::isfinite(units) || units <= 0.0) return false;
@@ -647,7 +657,7 @@ bool source_fifo_close_needs_resolution(double units,
             prefix += quantity;
             if (prefix == units) return false;
             if (std::abs(prefix - units) <= internal::kQtyEpsilon)
-                return true;
+                return !same_book_steps(prefix, units, step);
             if (prefix > units + internal::kQtyEpsilon) break;
         }
         return false;
@@ -8317,8 +8327,10 @@ bool PineExecutionAdapter::same_order(
     const double held = detail::run_position(require_host()).signed_units;
     const auto before = working_movement(standing, order, held);
     const auto now = working_movement(call, request, held);
-    return before && now && before->signed_units == now->signed_units
-        && before->roundoff == now->roundoff;
+    return before && now
+        && ((before->signed_units == now->signed_units && before->roundoff == now->roundoff)
+            || same_book_steps(before->signed_units, now->signed_units,
+                               staged_.quantity_grid.value_or(0.0)));
 }
 
 // A call that repeats its order exactly keeps that order's place in the
@@ -8401,8 +8413,13 @@ order_action::PositionProjection PineExecutionAdapter::projection_after_replacem
     if (!played) return projected;
     if (!corrects_replaced_order(*prior, row) || !contributes_now(row))
         projected.keep(std::move(*played));
-    else if (auto next = book_play(row, request))
+    else if (auto next = book_play(row, request)) {
+        // A correction of zero must not open a projected lot.
+        if (same_book_steps(played->units.signed_units, next->units.signed_units,
+                            staged_.quantity_grid.value_or(0.0)))
+            next->units = played->units;
         projected.replace(std::move(*played), std::move(*next));
+    }
     return projected;
 }
 
@@ -10043,10 +10060,12 @@ PineExecutionAdapter::CloseCallsiteState& PineExecutionAdapter::enqueue_pooc_fif
         // The old call already played against its own id. Only the change
         // in size plays against the new id, even if the order keeps its place.
         const double held = detail::run_position(require_host()).signed_units;
+        const double played = same_book_steps(site.target, target, staged_.quantity_grid.value_or(0.0))
+            ? site.target : target;
         projection_.replace(
             {site.queue_sequence, {-std::copysign(site.target, held)}, true, site.id},
-            {command_ordinal, {-std::copysign(target, held)}, true, id});
-        if (site.target != target) site.queue_sequence = command_ordinal;
+            {command_ordinal, {-std::copysign(played, held)}, true, id});
+        if (site.target != played) site.queue_sequence = command_ordinal;
     } else {
         site.active = true;
         site.token = token;
@@ -10093,6 +10112,10 @@ void PineExecutionAdapter::flush_pending_closes() {
         for (const auto& lot : lots) {
             if (qty_closed >= qty_limit - internal::kQtyEpsilon) break;
             if (!std::isfinite(lot.second) || lot.second <= 0.0) return std::nullopt;
+            // Settlement drains this prefix by count, without binding
+            // the order to lots another fill might take first.
+            if (same_book_steps(qty_closed + lot.second, qty_limit,
+                                staged_.quantity_grid.value_or(0.0))) return std::nullopt;
             const double close_qty = std::min(lot.second, qty_limit - qty_closed);
             if (lot.second - close_qty > internal::kQtyEpsilon) return std::nullopt;
             ++prefix_size;
@@ -11005,7 +11028,8 @@ void PineExecutionAdapter::close(const SourceId& id, const std::string& comment,
     const bool fractional_fifo_book = default_fifo_close && close_pine_view
         && close_pine_view->pyramid_entries_.size() > 1U
         && source_fifo_close_needs_resolution(
-            frozen_qty, close_pine_view->pyramid_entries_, preceding_fifo_closes);
+            frozen_qty, staged_.quantity_grid.value_or(0.0),
+            close_pine_view->pyramid_entries_, preceding_fifo_closes);
     const bool host_sized = !immediately
         && (fractional_fifo_book || deferred || (std::isnan(frozen_qty) && !default_fifo_close));
     native_order::Request request;
