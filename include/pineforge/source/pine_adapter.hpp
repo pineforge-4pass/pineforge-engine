@@ -2170,6 +2170,8 @@ private:
     // keeps its host-resolved intent.
     bool core_sizing_price_matches(const PineSizingSnapshot&, bool is_long) const;
     double default_market_sizing_price(double mark, bool is_long) const noexcept;
+    native_order::Group group_for(const std::string&, int, std::int64_t = 0,
+                                  bool exit_family = false) const;
     PineSizingSnapshot sizing_snapshot() const;
     std::uint64_t key_for(const SourceId&, const SourceId& = {}) const noexcept;
     void refresh_pending_view() noexcept;
