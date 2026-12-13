@@ -1038,7 +1038,9 @@ Fill Machine::fill(const Turn& due, Round& round) {
     if ((!round.limit_shift || kind == Price::Stop) && order.call.highest && price > *order.call.highest) {
         result.steps = 0;
         result.refused = true;
-        leave(order.call.group, order.team, &round);
+        // A refusal cancels the other members but trades no units to reduce.
+        if (order.call.group.kind == Group::Cancel) act(order.call.group, &due, &round);
+        else leave(order.call.group, order.team, &round);
         return result;
     }
     act(order.call.group, &due, &round);

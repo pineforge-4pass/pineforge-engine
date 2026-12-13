@@ -100,11 +100,12 @@ std::optional<double> Account::liquidation_price() const {
 Allowed Account::asked(const Asked& call) {
     const Steps direction = call.side == Side::Buy ? 1 : -1;
     const double rate = margin(terms_, rate_, direction);
-    if (!rate) return {call.units};
+    const Steps along = direction * call.held;
+    const Steps opposite = std::max<Steps>(0, -along);
+    if (!rate && call.units >= opposite) return {call.units};
 
     const double here = mark(call.here, market_);
     const double funds = equity(here);
-    const Steps along = direction * call.held;
     const Steps same = std::max<Steps>(0, along);
     const auto cost = [&](Steps steps) { return steps * market_.step * here * rate; };
     Steps units = call.units;
@@ -112,9 +113,11 @@ Allowed Account::asked(const Asked& call) {
     if (!units) return {};
     if (money_round(cost(std::abs(along + units))) > funds) return {0, true};
 
-    const Steps opening = units - std::max<Steps>(0, -along);
-    if (opening <= 0) return {units};
-    const double ceiling = highest(funds - cost(same), rate, opening, market_);
+    // Positive: free money pays for new units. Negative: the whole
+    // equity must carry the units left on the other side.
+    const Steps net = units - opposite;
+    const double price_rate = net < 0 ? margin(terms_, rate_, call.held) : rate;
+    const double ceiling = highest(funds - cost(same), price_rate, std::abs(net), market_);
     // Quote the limit where the stop can first arm it. Only the limit trades.
     double at = here;
     Price quote = call.price;
