@@ -1,6 +1,5 @@
 #include "order_words.hpp"
 
-#include <pineforge/order_action.hpp>
 #include <pineforge/order_run.hpp>
 
 #include <algorithm>
@@ -16,7 +15,6 @@
 namespace {
 using namespace order_words;
 using namespace pineforge::order_machine;
-using pineforge::QuantityIntent;
 
 struct Program {
     std::string cap, rule, before, calls, bars, fills;
@@ -28,23 +26,6 @@ const Program programs[] = {
 };
 
 constexpr double step = 0.01;
-
-QuantityIntent wish(const std::string& text) {
-    if (text == "all") return QuantityIntent::all();
-    if (text == "half") return QuantityIntent::fraction(1, 2);
-    if (text == "quarter") return QuantityIntent::fraction(1, 4);
-    const auto units = number<double>(text);
-    return units > 0 && pineforge::order_action::asked_step_count(units, step) == 0
-        ? QuantityIntent::all() : QuantityIntent::units(units);
-}
-
-std::string close_key(const std::string& line) {
-    if (line == "all") return "Close position order";
-    if (line.compare(0, 4, "line") != 0) invalid("close line", line);
-    const auto n = number<int>(line.substr(4));
-    if (!n) invalid("line starting at one", line);
-    return "Close entry(s) order strategy.close_" + std::to_string(n - 1);
-}
 
 Group group_of(const std::string& word) {
     const auto pair = split(word, '=');
@@ -100,23 +81,6 @@ Price order_price(const std::vector<Leg>& legs) {
     return {Price::StopLimit, legs[stop].level, legs[1 - stop].level};
 }
 
-std::string kind(Price::Kind price) {
-    if (price == Price::Market) return "mkt";
-    if (price == Price::Limit) return "lim";
-    if (price == Price::StopLimit) return "sl";
-    return "stp"; // includes a trail
-}
-
-std::string amount(Steps steps) {
-    auto digits = std::to_string(steps);
-    const auto start = steps < 0 ? 1U : 0U;
-    while (digits.size() < start + 3) digits.insert(start, 1, '0');
-    digits.insert(digits.size() - 2, 1, '.');
-    while (digits.back() == '0') digits.pop_back();
-    if (digits.back() == '.') digits.pop_back();
-    return digits;
-}
-
 struct Result {
     std::string fills, position;
 };
@@ -152,7 +116,7 @@ class Player : public Host {
         if (all || (w[0] == "close" && w.size() == 4)) {
             const auto key = close_key(all ? "all" : w[3]);
             const Scope scope{all ? "" : w[1]};
-            const auto size = all ? QuantityIntent::all() : wish(w[2]);
+            const auto size = all ? QuantityIntent::all() : wish(w[2], step);
             const Call call{key, key, 3, ref, From::NextPoint, {}, text};
             kinds.push_back("mkt");
             if (!any_) return machine_.close(call, scope, size);
@@ -174,7 +138,7 @@ class Player : public Host {
         auto legs = prices(w[fields - 1], exit, text);
         if (exit) {
             for (const auto& leg : legs) kinds.push_back(kind(leg.kind));
-            return machine_.exit(call, {w[2] == "*" ? "" : w[2]}, wish(w[3]), std::move(legs));
+            return machine_.exit(call, {w[2] == "*" ? "" : w[2]}, wish(w[3], step), std::move(legs));
         }
         const auto price = order_price(legs);
         kinds.push_back(kind(price.kind));
@@ -196,7 +160,7 @@ class Player : public Host {
         char tick[64];
         const auto end = std::to_chars(tick, tick + sizeof tick, fill.price, std::chars_format::fixed);
         if (end.ec != std::errc{}) invalid("tick", std::to_string(fill.price));
-        fills_.push_back(std::to_string(bar_) + ":" + call.name + ":" + sign + amount(fill.steps)
+        fills_.push_back(std::to_string(bar_) + ":" + call.name + ":" + sign + amount(fill.steps, 2)
                          + "@" + std::string(tick, end.ptr) + ":" + call.kinds.at(fill.leg));
     }
 
@@ -210,17 +174,12 @@ public:
             if (!list.empty() && list.back() == ' ') list.pop_back();
         }
 
-        // Leave just the order in which these ids first had lots.
         for (auto id : words(p.before)) {
             if (id.empty()) invalid("lot id", p.before);
             // The underscore in strategy.close_0 is part of the id.
             const auto suffix = id.find("strategy.close_");
             std::replace(id.begin(), id.begin() + std::min(suffix, id.size()), '_', ' ');
-            for (auto side : {Side::Buy, Side::Sell}) {
-                machine_.start();
-                machine_.order({id, id, 2, 0}, side, step);
-                machine_.jump(1);
-            }
+            remember(machine_, id, step);
         }
     }
 
@@ -239,7 +198,7 @@ public:
             run.move(low_first ? high : low);
             run.close(close);
         }
-        return {join(fills_), amount(machine_.held())};
+        return {join(fills_), amount(machine_.held(), 2)};
     }
 };
 
