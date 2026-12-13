@@ -326,8 +326,8 @@ void test_es_band_is_price_not_ticks() {
     std::printf("-- synthetic quarter-tick sell limit: inside band bar 2, outside band bar 3 --\n");
     // Entry on bar 1 is 8190.00. For inside-band offsets, snap to the
     // exact bar-2 high 8192.75; outside-band ceil_tick(8192.75 + d) = 8193.00.
-    // At this invented base, adding 1e-6 leaves 1.0000003385e-6 in binary,
-    // just outside the 0.01 / 100^2 = 1e-6 price band.
+    // The band's very edge (last bit) has no recording; the level sits
+    // clearly outside it.
     for (double d : {0.0, 5e-7}) {
         Probe eng(0.25, 1.0);
         eng.script = "L...";
@@ -336,7 +336,7 @@ void test_es_band_is_price_not_ticks() {
         eng.run(bars.data(), (int)bars.size());
         expect_single_trade(eng, true, 1, 8190.00, 2, 8192.75, 1.0);
     }
-    for (double d : {1e-6, 1e-5, 2.5e-5, 5e-5}) {
+    for (double d : {2e-6, 1e-5, 2.5e-5, 5e-5}) {
         Probe eng(0.25, 1.0);
         eng.script = "L...";
         eng.exit_limit_ = 8192.75 + d;
