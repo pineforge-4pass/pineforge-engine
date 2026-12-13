@@ -66,7 +66,29 @@ double Account::equity(double price) const {
     double open = 0;
     for (const auto& lot : state_.lots)
         open += result(lot.price, price, lot.steps * market_.step, terms_, rate_) - lot.fee;
-    return terms_.capital + (state_.gain - state_.loss) + open;
+    return closed_equity() + open;
+}
+
+std::optional<double> Account::liquidation_price() const {
+    // Solve assess's need = equity before rounding. Only closed trades
+    // contribute fees to the level; the look itself also charges open fees.
+    Steps position = 0;
+    double open_at_zero = 0;
+    for (const auto& lot : state_.lots) {
+        position += lot.steps;
+        open_at_zero += result(lot.price, 0, lot.steps * market_.step, terms_, rate_);
+    }
+    const double rate = margin(terms_, rate_, position);
+    if (!position || !(rate > 0) || !std::isfinite(rate)) return std::nullopt;
+
+    // Per unit, one price point adds rate to need and a signed point to equity.
+    const double point = terms_.point_value * rate_;
+    const double slope = rate - (position > 0 ? point : -point);
+    if (std::abs(slope) < 1e-12 * point) return std::nullopt;
+    const double level = (closed_equity() + open_at_zero)
+        / (std::abs(position) * market_.step * slope);
+    if (!std::isfinite(level)) return std::nullopt;
+    return level;
 }
 
 Allowed Account::asked(const Asked& call) {

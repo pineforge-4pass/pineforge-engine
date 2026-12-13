@@ -3,6 +3,7 @@
 #include <pineforge/order_machine.hpp>
 
 #include <limits>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -33,6 +34,10 @@ public:
 
     // Everything booked so far, with the open lots at this price.
     double equity(double price) const;
+
+    // Where the current lots meet their margin requirement, before open
+    // fees and rounding. No price for a flat book or parallel slopes.
+    std::optional<double> liquidation_price() const;
 
     Allowed asked(const Asked& call) override;
     Due booked(const Booked& lot, Steps waiting) override;
@@ -70,6 +75,7 @@ public:
     void restore(State state) { state_ = std::move(state); }
 
 private:
+    double closed_equity() const { return terms_.capital + (state_.gain - state_.loss); }
     void count(double price);
 
     Market market_;

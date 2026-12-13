@@ -720,6 +720,9 @@ public:
     }
     bool margin_call_enabled() const { return margin_call_enabled_; }
 
+    // Raw level from the account that decides this run's margin calls.
+    std::optional<double> native_liquidation_price() const;
+
     // Live-runtime tail (spec §3.1, ABI v4; default off): treat the final bar
     // as still forming and skip the range-end row until the flag is cleared.
     // In a chart callback barstate.islast tests bar_index == last_bar_index.
@@ -964,8 +967,7 @@ protected:
                                            const Series<double>& fallback) const {
         return source_input_series(key, fallback);
     }
-    // Generated strategy.margin_liquidation_price reads this: the kernel's
-    // native_liquidation_price() in TradingView's tick spelling.
+    // Generated strategy.margin_liquidation_price reads the level on the tick grid.
     double margin_liquidation_price() const;
     void fixture_publish_source_series(const Bar& bar, bool new_history_slot) {
         scheduler_.fixture_publish_source_series(bar, new_history_slot);

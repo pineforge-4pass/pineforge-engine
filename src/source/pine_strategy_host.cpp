@@ -495,13 +495,13 @@ std::uint64_t source::PineStrategyHost::broker_state_hash_projection() const {
     return broker_state_hash_from_execution_hash(execution);
 }
 
+std::optional<double> source::PineStrategyHost::native_liquidation_price() const {
+    if constexpr (order_machine_decides) return link_.liquidation_price();
+    return NativeStrategyHost::native_liquidation_price();
+}
+
 double source::PineStrategyHost::margin_liquidation_price() const {
-    // The level is the kernel's (native_liquidation_price, solved from closed
-    // money alone: project() declares NativeLiquidationLevelBase::RealizedOnly),
-    // and na where it has none -- a flat book, a run without a margin model.
-    // TradingView's spelling is the one thing kept here (design row MG8): the
-    // level rounded onto the tick grid away from the position, down for a
-    // long, up for a short.
+    // TradingView rounds away from the position: down for a long, up for a short.
     const std::optional<double> level = native_liquidation_price();
     if (!level) return na<double>();
     double liquidation = *level;

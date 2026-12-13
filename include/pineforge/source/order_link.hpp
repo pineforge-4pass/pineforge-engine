@@ -116,6 +116,8 @@ public:
     // Plays one bar: these steps in the order of its path.
     void bar(const ChartBar& bar, const Calculate& calculate);
 
+    std::optional<double> liquidation_price() const;
+
     // How far an open trade has run up and drawn down by now: for so many
     // of its units, less their fee. opening is the entry_incarnation of the
     // host's lot. Both are zero for a trade the machine has already closed;

@@ -272,6 +272,11 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
     risk.filled(fill, account.equity(fill.price));
 }
 
+std::optional<double> OrderLink::liquidation_price() const {
+    if (!run_ || !host_.margin_call_enabled()) return std::nullopt;
+    return run_->account.liquidation_price();
+}
+
 ClosedLotExcursion OrderLink::excursion(std::uint64_t opening, double units, double fee) const {
     if (!run_) return {};
     for (const auto& lot : run_->account.state().lots) {
