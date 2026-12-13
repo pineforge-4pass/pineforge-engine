@@ -4993,14 +4993,19 @@ void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const 
                 book_steps(engine, spec.quantity_grid, held));
 }
 
-// The waiting order enters the book as one of its market orders. The
-// batch that takes it ranks it by side and age with the others.
+// Limit the call to what it can close when it joins the book. A carried
+// call joins before the round's fills; a call they send joins afterwards.
 std::optional<native_order::RequestHandle> NativeExecutionConsumer::queue_waiting_margin(
         BacktestEngine& engine, const NativeCoordinate& at) {
     if (!has_position_margin() || failed()) return std::nullopt;
     auto& waiting = static_cast<PositionMarginState&>(*host_state_).waiting;
     if (waiting.units == 0.0) return std::nullopt;
-    const auto call = std::exchange(waiting, {});
+    auto call = std::exchange(waiting, {});
+    const double held = position(engine).signed_units;
+    const auto book = book_steps(engine, spec_ptr()->quantity_grid, held);
+    const double cap = book.step() > 0.0 ? book.count * book.step() : std::abs(held);
+    if (cap == 0.0 || (held > 0.0) == (call.units > 0.0)) return std::nullopt;
+    if (std::abs(call.units) > cap) call.units = std::copysign(cap, call.units);
     native_order::RequestHandle target;
     if (!kernel_submit_liquidation(engine, 0.0, std::abs(call.units), at.effective_time_ms,
             at.interval_index, &target, native_order::RequestOrigin::KernelLiquidation,
@@ -7513,12 +7518,6 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
                                 resolved_price, execution_fx, before - paid - profit, margin_book);
                     paid += applied.current_ticket * (row.qty / applied.closed_units);
                 }
-                // Cap a call from an earlier lot of this fill at the final
-                // holding. A call from a different fill keeps its quantity.
-                const double cap = margin_book.step() > 0.0
-                    ? margin_book.count * margin_book.step() : std::abs(held);
-                if (state.waiting.sent == applied.ordinal && std::abs(state.waiting.units) > cap)
-                    state.waiting.units = std::copysign(cap, -held);
             }
         }
         NativeAccountObservation observation;
