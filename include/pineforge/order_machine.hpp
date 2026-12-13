@@ -43,14 +43,13 @@ inline Price on_tick(Price price, Side side, double tick) {
     return price;
 }
 
-// A group is the name and the kind. Its members are orders with a price
-// and the priced legs of exits.
+// A market call keeps its name for corrections but belongs to no group.
 struct Group {
     enum Kind { None, Cancel, Reduce } kind = None;
     std::string name;
 
     bool operator==(const Group& other) const {
-        return kind == other.kind && name == other.name;
+        return kind == other.kind && (kind == None || name == other.name);
     }
 };
 
@@ -318,9 +317,7 @@ private:
     std::optional<Order> take_call();
     void play(const Order& order, Steps change, Ticket owner = 0);
     std::vector<Order>::iterator previous(const std::string& key);
-    std::vector<Order>::iterator replace(Order& next);
-    bool ask(Order& next, bool entry, Steps own, std::vector<Order>::iterator old);
-    void place(Order order, std::vector<Order>::iterator old);
+    void place(Order next, std::optional<std::size_t> cap = {});
     GroupEffect act(const Group& group, const Turn* filled = nullptr, Round* round = nullptr);
     std::vector<Lot*> ranked(const Scope& scope);
     Exit make_exit(const Lot& lot, const Cover& call);

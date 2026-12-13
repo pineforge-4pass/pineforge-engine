@@ -1731,6 +1731,47 @@ void outside_group(Side side) {
     }
 }
 
+// Recorded on TradingView in December 2026 with other numbers: the name
+// matters for a market correction, but the kind of group does not.
+void market_correction(Side side) {
+    auto m = empty_machine();
+    m.start();
+    m.entry(member("A", reduce, 1), side, 3, 1);
+    for (const auto& group : {reduce, cancel}) {
+        auto copy = m;
+        copy.entry(member("A", group, 1), side, 2, 1);
+        expect(copy.projected() == (side == Side::Buy ? 2 : -4),
+               "correction did not play the difference");
+        expect_fills(copy.jump(12), {{"A", side, 2, 12}});
+    }
+    m.entry(member("A", separate, 1), side, 2, 1);
+    expect(m.orders().empty() && std::abs(m.projected()) == 3,
+           "another name bypassed the entry limit or undid the first play");
+}
+
+void market_place(Side side) {
+    auto m = empty_machine();
+    m.start();
+    m.entry(member("A", reduce, 1), side, 2, 1);
+    m.order({"B", "B", 2}, side, 1);
+    m.start();
+    m.entry(member("A", separate, 1), side, 2, 1);
+    expect(std::abs(m.projected()) == 2, "later call did not play its full size");
+    expect_fills(m.jump(12), {{"A", side, 2, 12}, {"B", side, 1, 12}});
+}
+
+void capped_member(Side side) {
+    auto m = empty_machine();
+    m.start();
+    const auto a = member("A", cancel, 1);
+    const Price stop{Price::Stop, 12};
+    m.entry(a, side, 2, 1, stop);
+    m.order(member("B", cancel), side, 1, stop);
+    m.order({"M", "M", 2}, side, 1);
+    m.entry(a, side, 2, 1, stop);
+    expect_fills(m.jump(12), {{"M", side, 1, 12}});
+}
+
 void withdraw_collected(Side side) {
     const double easier = side == Side::Buy ? 99 : 101;
     auto m = empty_machine();
@@ -2137,6 +2178,31 @@ void grouped_trail(Side side) {
     expect_fills(changed.point(price(9)), {{"Y", other, 7, price(9)}});
 }
 
+// Recorded on TradingView in December 2026 with other numbers: lowering
+// an armed order makes it wait for the stop again. At the stop it arms
+// again in the same round, behind orders already waiting at the limit.
+void lowered_stop_limit(Side side) {
+    const double direction = side == Side::Buy ? 1 : -1;
+    const double stop = 12, limit = stop - 2 * direction;
+    auto m = empty_machine();
+    m.start();
+    m.order(member("B", reduce), side, 5, {Price::StopLimit, stop, limit});
+    m.order(member("A", reduce), side, 2, {Price::Limit, stop - direction});
+    expect_fills(m.point(stop), {});
+    expect_fills(m.point(stop - direction), {{"A", side, 2, stop - direction}});
+    expect_fills(m.point(limit), {});
+    expect_fills(m.point(stop), {});
+    expect_fills(m.point(limit), {{"B", side, 3, limit}});
+
+    Machine at_stop({1, 1, 1}, lot_rank);
+    at_stop.start();
+    at_stop.order(member("B", reduce), side, 5, {Price::StopLimit, stop, stop});
+    at_stop.order(member("A", reduce), side, 2, {Price::Stop, stop});
+    at_stop.order({"L", "L", 2}, side, 1, {Price::Limit, stop});
+    expect_fills(at_stop.point(stop), {{"A", side, 2, stop + direction},
+                                      {"L", side, 1, stop}, {"B", side, 3, stop}});
+}
+
 // Recorded on TradingView with other numbers: a repeat restores the
 // full size. Derived, not measured: the stop-limit keeps its arming
 // only when the new units match the units still working.
@@ -2420,6 +2486,38 @@ void booked_lots(Side side) {
         for (std::size_t j = 0; j < b.taken.size(); ++j)
             expect(a.taken[j].lot == b.taken[j].lot && a.taken[j].steps == b.taken[j].steps,
                    "wrong lot in close");
+    }
+}
+
+// Five units fit at 10 but not at 11. Only the same member survives
+// the refusal. Losing a cancel member also takes its neighbour out.
+void refused_replacement(Side side) {
+    for (const auto& group : {cancel, reduce}) {
+        Account money({1, 1}, 50);
+        Machine m(money.market, lot_rank, &money);
+        m.look(10);
+        m.start();
+        const auto a = member("A", group);
+        m.order(a, side, 2, {Price::Stop, 10});
+        m.order(member("B", group), side, 1, {Price::Stop, 10});
+        m.start();
+        const Price stop{Price::Stop, 11};
+        m.order(a, side, 5, stop);
+        expect(m.orders().size() == 2 && m.orders()[0].steps == 2
+               && m.orders()[0].price.level == 10, "refusal changed the same member");
+        const auto gone = [&](const Machine& copy) {
+            if (group == cancel) expect(copy.orders().empty(), "refusal left the cancel group");
+            else expect(copy.orders().size() == 1 && copy.orders()[0].call.key == "B",
+                        "refusal left the wrong reduce member");
+        };
+        auto kind = m;
+        kind.order(a, side, 5, {Price::Limit, 11});
+        gone(kind);
+        auto name = m;
+        name.order(member("A", {group.kind, "N"}), side, 5, stop);
+        gone(name);
+        m.entry(member("A", group, 1), side, 5, 1, stop);
+        gone(m);
     }
 }
 
@@ -2842,6 +2940,7 @@ void refused_margin(Side side) {
 bool calls_and_points() {
     const struct { const char* name; void (*run)(Side); } rows[] = {
         {"booked lots", booked_lots},
+        {"refused replacement", refused_replacement},
         {"ask again", ask_again},
         {"opening balance", opening_balance},
         {"call after close", call_after_close},
@@ -2904,6 +3003,9 @@ bool calls_and_points() {
         {"repeat order", repeat_order},
         {"distinct groups", distinct_groups},
         {"outside group", outside_group},
+        {"market correction", market_correction},
+        {"market place", market_place},
+        {"capped member", capped_member},
         {"withdraw collected", withdraw_collected},
         {"lower own side", lower_own_side},
         {"stop or limit", stop_or_limit},
@@ -2920,6 +3022,7 @@ bool calls_and_points() {
         {"cut after zero", cut_after_zero},
         {"same lot", same_lot},
         {"grouped trail", grouped_trail},
+        {"lowered stop-limit", lowered_stop_limit},
         {"grouped stop-limit", grouped_stop_limit},
         {"lower in order", lower_in_order},
         {"reduced ceiling", reduced_ceiling},

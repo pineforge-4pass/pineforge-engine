@@ -55,6 +55,7 @@ Steps spend(Lots& lots, Steps change, First first, Record record) {
 
 bool corrects(const Order& old, const Order& next) {
     return old.current && old.call.function == next.call.function
+        && old.call.group.name == next.call.group.name
         && old.price.kind == Price::Market && next.price.kind == Price::Market;
 }
 
@@ -259,50 +260,12 @@ void Machine::refuse(const std::string& key) {
     if (old != state_.orders.end()) state_.orders.erase(old);
 }
 
-// Replacing a member withdraws its cancel group even if the new
-// order will have no units. A change of price or size alone does not.
-std::vector<Order>::iterator Machine::replace(Order& next) {
-    if (next.price.kind == Price::Market) next.call.group = {};
-    const auto old = previous(next.call.key);
-    if (old == state_.orders.end() || old->call.group.kind != Group::Cancel
-        || same_member(terms(*old), terms(next))) return old;
-    const auto group = old->call.group;
-    act(group);
-    return state_.orders.end();
-}
-
-bool Machine::ask(Order& next, bool entry, Steps own, std::vector<Order>::iterator old) {
-    next.price = on_tick(next.price, next.side, market_.tick);
-    if (!money_) return true;
-    const auto answer = money_->asked({entry, next.side, own, next.steps, next.price, held(),
-                                       state_.here});
-    if (answer.refused) {
-        if (old != state_.orders.end() && old->price.kind != next.price.kind)
-            state_.orders.erase(old);
-        return false;
-    }
-    next.steps = answer.units;
-    next.call.highest = answer.highest;
-    return true;
-}
-
 void Machine::entry(Call call, Side side, double units, std::size_t cap, Price price) {
-    const Steps own = cut(units);
-    Order next{std::move(call), side, own, price, {}, 0, true};
-    const auto old = replace(next);
-    const Steps on_side = projected() * sign(side);
-    if (on_side < 0) next.steps -= on_side;
-    if (!ask(next, true, own, old)) return;
-    if (on_side > 0 && book().size() >= cap && !(old != state_.orders.end() && corrects(*old, next)))
-        next.steps = 0;
-    place(std::move(next), old);
+    place({std::move(call), side, cut(units), price, {}, 0, true}, cap);
 }
 
 void Machine::order(Call call, Side side, double units, Price price) {
-    const Steps own = cut(units);
-    Order next{std::move(call), side, own, price, {}, 0, true};
-    const auto old = replace(next);
-    if (ask(next, false, own, old)) place(std::move(next), old);
+    place({std::move(call), side, cut(units), price, {}, 0, true});
 }
 
 void Machine::close(Call call, Scope scope, QuantityIntent wish) {
@@ -319,9 +282,7 @@ void Machine::close(Call call, Scope scope, QuantityIntent wish) {
     const Steps have = std::abs(held);
     const Steps steps = std::min({amount(wish, have), have, -sign(side) * projected()});
     if (steps <= 0) return;
-    Order next{std::move(call), side, steps, {}, std::move(scope), 0, true};
-    const auto old = replace(next);
-    place(std::move(next), old);
+    place({std::move(call), side, steps, {}, std::move(scope), 0, true});
 }
 
 void Machine::play(const Order& order, Steps change, Ticket owner) {
@@ -341,32 +302,47 @@ void Machine::play(const Order& order, Steps change, Ticket owner) {
     }
 }
 
-void Machine::place(Order next, std::vector<Order>::iterator old) {
+void Machine::place(Order next, std::optional<std::size_t> cap) {
     auto& orders = state_.orders;
+    if (next.price.kind == Price::Market) next.call.group.kind = Group::None;
+    next.price = on_tick(next.price, next.side, market_.tick);
+    const Steps own = next.steps;
+    const Steps on_side = cap ? projected() * sign(next.side) : 0;
+    if (on_side < 0) next.steps -= on_side;
+    const auto old = previous(next.call.key);
     const bool found = old != orders.end();
-    if (!next.steps) {
-        if (found) orders.erase(old);
-        return;
+    const bool same = found && same_member(terms(*old), terms(next));
+    if (money_ && !next.close) {
+        const auto answer = money_->asked({cap.has_value(), next.side, own, next.steps,
+                                           next.price, held(), state_.here});
+        if (answer.refused && same) return;
+        next.steps = answer.refused ? 0 : answer.units;
+        next.call.highest = answer.highest;
     }
-    if (next.price.kind == Price::Market) {
+    const bool correction = found && corrects(*old, next);
+    if (on_side > 0 && book().size() >= *cap && !correction) next.steps = 0;
+    if (next.steps && next.price.kind == Price::Market) {
         // A correction changes the magnitude already played, irrespective
         // of side. Replacing an order never undoes its earlier play.
-        if (found && corrects(*old, next)) {
-            play(next, next.steps - old->steps);
-            next.close = old->close; // the fill still starts in the first scope
-        } else {
-            play(next, sign(next.side) * next.steps);
-        }
+        play(next, correction ? next.steps - old->steps : sign(next.side) * next.steps);
+        if (correction) next.close = old->close; // the fill still starts in the first scope
     }
     if (found) {
-        if (same_price(terms(*old), terms(next)) && old->steps == next.steps) {
+        if (next.steps && old->steps == next.steps && same_price(terms(*old), terms(next))) {
             next.place = old->place;
             next.armed = old->armed;
+            next.call.group = std::move(old->call.group);
             *old = std::move(next);
             return;
         }
-        orders.erase(old);
+        if (old->call.group.kind == Group::Cancel && !(next.steps && same)) {
+            const auto group = old->call.group;
+            act(group);
+        } else {
+            orders.erase(old);
+        }
     }
+    if (!next.steps) return;
     next.place = ++state_.tail;
     orders.push_back(std::move(next));
 }
@@ -400,6 +376,7 @@ Machine::GroupEffect Machine::act(const Group& group, const Turn* filled, Round*
     for (auto& order : state_.orders) {
         if (!(order.call.group == group)) continue;
         lower(order.steps, order.side);
+        order.armed = false;
         if (order.steps) queue.push_back({false, order.place, &order.place});
     }
     for (auto& lot : state_.lots) {
@@ -805,12 +782,15 @@ std::vector<Fill> Machine::rounds(Round round, From from, std::optional<double> 
             batch.push_back(std::move(*reached));
         }
     };
-    for (auto& o : state_.orders) {
-        if (o.price.kind != Price::StopLimit || o.armed || !ready(o)
-            || !reached_at_point(o.price, o.side)) continue;
-        o.armed = true;
-        price_changed(o.place, state_.tail);
-    }
+    const auto arm = [&] {
+        for (auto& o : state_.orders) {
+            if (o.price.kind != Price::StopLimit || o.armed || !ready(o)
+                || !reached_at_point(o.price, o.side)) continue;
+            o.armed = true;
+            price_changed(o.place, state_.tail);
+        }
+    };
+    arm();
     // No new plain order can be submitted during a point. Move the
     // reached markets and stops out of the working queue just once.
     erase_if(state_.orders, [&](const Order& o) {
@@ -831,6 +811,7 @@ std::vector<Fill> Machine::rounds(Round round, From from, std::optional<double> 
     for (;;) {
         auto next = next_on_side();
         if (next == turn.end()) {
+            arm(); // a reduction can put a limit back at its stop
             for (const auto& lot : lots()) collect(lot, false, later);
             std::sort(later.begin(), later.end(), earlier);
             for (auto& due : later) turn.push_back(std::move(due));
