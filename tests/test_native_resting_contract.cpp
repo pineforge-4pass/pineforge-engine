@@ -183,9 +183,30 @@ void close_lifetime() {
   scenario="C5 close cannot cross cycle";Host c;c.begin=[](Host& x){put(x,tx(5));};start(c,"R2-C5");c.tick(0,100);
   auto reverse=tx(-6);reverse.trigger=no::Limit{105};auto rev=put(c,reverse);
   auto closing=rd(5);closing.capacity=no::PointBudget{2};auto old=put(c,closing);
-  c.tick(1,100);near(c.physical_position().signed_units,3);c.tick(2,105);near(c.physical_position().signed_units,-3);
-  CHECK(fills(c,old).size()==1);auto ce=cancellations(c,old);CHECK(ce.size()==1);
-  if(ce.size()==1){CHECK(ce[0].reason==no::CancelReason::OwnerGone);auto rf=fills(c,rev);CHECK(rf.size()==1);if(rf.size()==1)CHECK(ce[0].cause && ce[0].cause->ordinal==rf[0].ordinal);}
+  c.tick(1,100);near(c.physical_position().signed_units,3);
+  // Derived from the rule: the reference platform has no budget per point.
+  // expectation corrected: 1 fill, -3 -> 2 fills, -5, because the market
+  // close goes first again, leaving one unit for the limit to reverse.
+  c.tick(2,105);near(c.physical_position().signed_units,-5);
+  const auto cf=fills(c,old), rf=fills(c,rev);
+  CHECK(cf.size()==2);CHECK(rf.size()==1);
+  if(cf.size()==2 && rf.size()==1) {
+    CHECK(cf[1].closed_units==2 && !cf[1].terminal);
+    CHECK(cf[1].cursor.point.ordinal==rf[0].cursor.point.ordinal && cf[1].ordinal<rf[0].ordinal);
+    bool one_left=false;
+    for(const auto& row:c.native_events(0)) {
+      if(row.account && row.ordinal==cf[1].ordinal) one_left=row.account->signed_units==1;
+    }
+    CHECK(one_left);
+    CHECK(rf[0].closed_units==1 && rf[0].opened_units==-5);
+  }
+  const auto ce=cancellations(c,old);CHECK(ce.size()==1);
+  if(ce.size()==1) {
+    const auto* left=std::get_if<no::RemainingProjectionUnits>(&ce[0].unexecuted);
+    CHECK(left && left->q==1);
+    CHECK(ce[0].reason==no::CancelReason::OwnerGone);
+    if(rf.size()==1) CHECK(ce[0].cause && ce[0].cause->ordinal==rf[0].ordinal);
+  }
   finish(c);
 }
 void cancel_cohorts() {

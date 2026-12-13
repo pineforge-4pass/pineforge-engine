@@ -1146,8 +1146,16 @@ private:
         ActivateStopLimit = 2,
         BeginTrail = 3,
         ActivateTrail = 4,
-        Fill = 5,
+        FillMarket = 5,
+        FillLimit = 6,
     };
+    static bool is_fill(MatchKind kind) noexcept {
+        return kind == MatchKind::FillMarket || kind == MatchKind::FillLimit;
+    }
+    static bool joins_batch(MatchKind kind) noexcept {
+        return kind == MatchKind::FillMarket || kind == MatchKind::ActivateStop
+            || kind == MatchKind::ActivateStopLimit || kind == MatchKind::ActivateTrail;
+    }
     struct MatchCandidate {
         native_order::RequestHandle handle;
         // The queue sequence breaks ties within a rank and price.
@@ -1157,7 +1165,7 @@ private:
         uint64_t call_ordinal = 0;
         double t = 0.0;
         double price = 0.0;
-        MatchKind kind = MatchKind::Fill;
+        MatchKind kind = MatchKind::FillMarket;
         std::optional<double> trigger_level;
         bool at_level = false;
         bool shared_cursor_collision = false;
@@ -1165,21 +1173,21 @@ private:
         std::uint64_t book_at = 0;
         std::uint64_t book_generation = 0;
     };
-    // Where a match came from, including a hit at the point whose allowance
-    // is still pending. Only the execution cursor joins a fill batch. A
-    // later scan of the same crossing remembers whether it hit the level.
+    // Keep the crossing for pricing even when the order is still working.
+    // An Evaluate row here is a market or stop hit awaiting its allowance.
     struct MatchProvenance {
         native_order::RequestHandle handle;
         std::uint64_t point_ordinal = 0;
-        MatchKind kind = MatchKind::Fill;
+        MatchKind kind = MatchKind::FillMarket;
         std::size_t trigger_state_index = 0;
         bool is_buy = false;
         std::optional<double> trigger_level;
         double t = 0.0;
         double raw_price = 0.0;
         bool at_level = false;
-        // The execution cursor, distinct from a trigger's activation.
-        std::optional<double> fill;
+        bool due_at(double cursor) const noexcept {
+            return t == cursor && (kind == MatchKind::Evaluate || joins_batch(kind));
+        }
     };
     // The candidate rows match_path keeps at its cursor while allowance
     // refreshes follow one another (the retained request-candidate index). The buffer keeps its
@@ -1196,7 +1204,7 @@ private:
     // rest into that heap.
     class MatchRows {
     public:
-        // Geometry selects the batch. Rank orders only that batch.
+        // Compare within a queue. The earliest crossing always wins.
         static bool precedes(const MatchCandidate& row, const MatchCandidate& other) noexcept {
             return std::tie(row.t, row.point_priority, row.level_priority,
                             row.call_ordinal, row.priority, row.kind)

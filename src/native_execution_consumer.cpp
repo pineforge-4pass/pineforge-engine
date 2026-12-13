@@ -7824,8 +7824,8 @@ void NativeExecutionConsumer::match_path(
     // passes a row over exactly when the full evaluation would find no hit:
     //   Absent          no hit, or a trigger that does not price the state it
     //                   is in; the full evaluation passes the row over.
-    //   Hit             `hit` and `kind` hold the crossing. `fill` is
-    //                   the executable point, which can be later or absent.
+    //   Hit             `hit` and `kind` hold the next crossing. A stop-limit
+    //                   gets a new search as a limit once its stop activates.
     //   Unpriced        a state no level gates (a market request, an activated
     //                   stop or trail); it is due at its eligible start.
     //   Unrepresentable a tracked trail whose offset names no stop from its
@@ -7861,7 +7861,7 @@ void NativeExecutionConsumer::match_path(
     auto reach_trigger = [&](const native_order::LiveRequest& live, bool buy,
                              bool include_current, const native_matching::GeometricHit& start,
                              std::optional<native_matching::GeometricHit>& hit,
-                             Kind& kind, std::optional<double>& fill) -> TriggerReach {
+                             Kind& kind) -> TriggerReach {
         const auto& trigger = live.request().trigger;
         const auto& state = live.trigger_state;
         if (std::holds_alternative<native_order::StopIdle>(state)) {
@@ -7870,17 +7870,12 @@ void NativeExecutionConsumer::match_path(
             hit = native_matching::first_region_entry(
                 from_price, to_price, start, stop->price, !buy, include_current, grid);
             kind = Kind::ActivateStop;
-            if (hit) fill = hit->t;
         } else if (std::holds_alternative<native_order::StopLimitPending>(state)) {
             const auto* sl = std::get_if<native_order::StopLimit>(&trigger);
             if (!sl) return TriggerReach::Absent;
             hit = native_matching::first_region_entry(
                 from_price, to_price, start, sl->stop, !buy, include_current, grid);
             kind = Kind::ActivateStopLimit;
-            if (hit) {
-                const auto execution = limit_hit(live, buy, true, *hit);
-                if (execution) fill = execution->t;
-            }
         } else if (std::holds_alternative<native_order::TrailWaitArm>(state)) {
             const auto* trail = std::get_if<native_order::Trail>(&trigger);
             if (!trail) return TriggerReach::Absent;
@@ -7904,16 +7899,15 @@ void NativeExecutionConsumer::match_path(
                 from_price, to_price, start, track->best, trail->offset, buy, grid,
                 ladder_tick());
             kind = Kind::ActivateTrail;
-            if (hit) fill = hit->t;
         } else if (std::holds_alternative<native_order::LimitReady>(state)
                    || std::holds_alternative<native_order::StopLimitLive>(state)) {
             hit = limit_hit(live, buy, include_current, start);
-            kind = Kind::Fill;
-            if (hit) fill = hit->t;
+            kind = Kind::FillLimit;
         } else if (std::holds_alternative<native_order::MarketReady>(state)
                    || std::holds_alternative<native_order::StopActive>(state)
                    || std::holds_alternative<native_order::TrailActive>(state)) {
-            fill = start.t;
+            hit = start;
+            kind = Kind::FillMarket;
             return TriggerReach::Unpriced;
         } else {
             return TriggerReach::Absent;
@@ -8022,6 +8016,9 @@ void NativeExecutionConsumer::match_path(
     constexpr std::size_t kKeepRowsFrom = 4;
     auto& rows = match_rows_;
     rows.clear();
+    // Only the first limit can fill before a fresh scan. Keep it apart
+    // from the queue so a market or stop at its price can go first.
+    std::optional<Candidate> first_limit;
     bool rescan_winner_only = false;
     // The request a row was scanned from, held for its reader. In a book that
     // is all resident a refresh updates its row in place, so between a scan
@@ -8086,6 +8083,7 @@ void NativeExecutionConsumer::match_path(
         auto book_row = live_requests.end();
         std::shared_ptr<const native_order::LiveRequest> rescanned;
         std::shared_ptr<const native_order::LiveRequest> winner_held;
+        std::shared_ptr<const native_order::LiveRequest> limit_held;
         if (winner_only) {
             // The refreshed winner's row is the first one: take it off and
             // scan that one request again. Its index names it in a book that
@@ -8100,7 +8098,10 @@ void NativeExecutionConsumer::match_path(
         }
         const bool keep_rows = winner_only || (match_row_reuse_
             && (dormant.fast() ? dormant.active_rows() : live_requests.size()) >= kKeepRowsFrom);
-        if (!winner_only) rows.clear();
+        if (!winner_only) {
+            rows.clear();
+            first_limit.reset();
+        }
         const uint64_t scan_generation = requests_.book_generation();
         for (std::size_t snapshot_index = 0; snapshot_index < snapshot_size; ++snapshot_index) {
             if (!winner_only && dormant.skip(snapshot_index)) continue;
@@ -8178,9 +8179,8 @@ void NativeExecutionConsumer::match_path(
                     ? requests_.working_is_buy(*live, cohort_side)
                     : request_is_buy(engine, *live);
                 std::optional<native_matching::GeometricHit> reach;
-                Kind reach_kind = Kind::Fill;
-                std::optional<double> fill;
-                if (reach_trigger(*live, floor_buy, include_current, floor_start, reach, reach_kind, fill)
+                Kind reach_kind = Kind::FillMarket;
+                if (reach_trigger(*live, floor_buy, include_current, floor_start, reach, reach_kind)
                     == TriggerReach::Absent) {
                     continue;
                 }
@@ -8223,9 +8223,8 @@ void NativeExecutionConsumer::match_path(
             const bool buy = facts.needs_close_bind
                 ? engine.position_side_ == PositionSide::SHORT : facts.is_buy;
             std::optional<native_matching::GeometricHit> hit;
-            std::optional<double> fill;
-            Kind kind = Kind::Fill;
-            const auto reach = reach_trigger(*live, buy, include_current, start, hit, kind, fill);
+            Kind kind = Kind::FillMarket;
+            const auto reach = reach_trigger(*live, buy, include_current, start, hit, kind);
             if (needs_evaluation(*live, facts)) {
                 erase_provenance_for(handle);
                 // Refresh the binding before taking a ranked turn.
@@ -8233,10 +8232,10 @@ void NativeExecutionConsumer::match_path(
                 row.t = start.t;
                 row.price = start.price;
                 row.kind = Kind::Evaluate;
-                if (fill == start.t) {
+                if (hit && hit->t == start.t && joins_batch(kind)) {
                     candidate_provenance.push_back({handle, P, row.kind,
                         live->trigger_state.index(), buy, level_for(*live, row.kind, buy),
-                        start.t, start.price, false, fill});
+                        start.t, start.price, false});
                 }
             } else {
                 switch (reach) {
@@ -8252,16 +8251,11 @@ void NativeExecutionConsumer::match_path(
                         erase_provenance_for(handle);
                         continue;
                     }
-                    // Driver eligibility already excludes an unpriced
-                    // market on a nonmatching excursion. A matching leg
-                    // begins at its origin unless a destination was named.
-                    hit = start;
-                    kind = Kind::Fill;
                     break;
                 case TriggerReach::Hit:
                     break;
                 }
-                if (kind == Kind::Fill) {
+                if (is_fill(kind)) {
                     if (const auto* units = std::get_if<native_order::AllowanceUnits>(&live->allowance)) {
                         if (units->point_ordinal == P && units->left == 0.0) {
                             erase_provenance_for(handle);
@@ -8301,9 +8295,8 @@ void NativeExecutionConsumer::match_path(
                     const double levels[] = {0.0, level, -level, level, -level};
                     static_assert(std::size(levels) == std::variant_size_v<native_order::Trigger>);
                     row.level_priority = levels[trigger.index()];
-                    // A trail that starts at this point is reached from the
-                    // profit side: its turn is among the limits there. One
-                    // without a start price has run since it was placed.
+                    // A trail armed here takes its rank from the arm price
+                    // on the profit side. Its trigger is still a stop.
                     const auto* trail = std::get_if<native_order::Trail>(&trigger);
                     const auto* tracking =
                         std::get_if<native_order::TrailTrack>(&live->trigger_state);
@@ -8323,11 +8316,10 @@ void NativeExecutionConsumer::match_path(
                         *live, row.kind, buy, row.trigger_level, row.t)) {
                     row.at_level = row.at_level || retained->at_level;
                     retained->at_level = row.at_level;
-                    retained->fill = fill;
                 } else {
                     candidate_provenance.push_back({handle, P, row.kind,
                         live->trigger_state.index(), buy, row.trigger_level,
-                        row.t, row.price, row.at_level, fill});
+                        row.t, row.price, row.at_level});
                 }
                 if (row.at_level && row.trigger_level) {
                     row.shared_cursor_collision = native_matching::double_bits(row.price)
@@ -8335,10 +8327,15 @@ void NativeExecutionConsumer::match_path(
                 }
             }
             row.live_index = winner_only ? winner_index : snapshot_index;
-            if (keep_rows) rows.keep(row);
-            if (!winner || MatchRows::precedes(row, *winner)) {
-                winner = row;
-                if (!winner_only) winner_held = dormant.fast() ? unowned_live(*live) : book_row.hold();
+            const bool limit = row.kind == Kind::FillLimit;
+            if (keep_rows && !limit) rows.keep(row);
+            auto& best = limit ? first_limit : winner;
+            if (!best || MatchRows::precedes(row, *best)) {
+                best = row;
+                if (!winner_only) {
+                    auto& held = limit ? limit_held : winner_held;
+                    held = dormant.fast() ? unowned_live(*live) : book_row.hold();
+                }
             }
         }
         if (winner_only) {
@@ -8346,6 +8343,18 @@ void NativeExecutionConsumer::match_path(
             winner.reset();
             if (const auto* first = rows.first()) winner = *first;
         }
+        if (first_limit && (!winner || MatchRows::precedes(*first_limit, *winner))) {
+            // An allowance refresh can stand ahead of a market or stop.
+            // Only a hit at this same cursor makes the limit wait.
+            const bool batch_waiting = winner && winner->t == first_limit->t
+                && std::any_of(candidate_provenance.begin(), candidate_provenance.end(),
+                    [&](const CandidateProvenance& row) { return row.due_at(first_limit->t); });
+            if (!batch_waiting) {
+                winner = *first_limit;
+                winner_held = std::move(limit_held);
+            }
+        }
+        limit_held.reset();
         // Only the next scan knows that this price is spent. An activation
         // or a refused order at the same cursor is still part of this print.
         if (!applied_notifications_.empty() && (!winner || winner->t > t_cursor)) {
@@ -8519,7 +8528,7 @@ void NativeExecutionConsumer::match_path(
             }
             continue;
         }
-        if (winner->kind != Kind::Fill) {
+        if (!is_fill(winner->kind)) {
             native_order::TriggerTransition transition;
             if (winner->kind == Kind::ActivateStop) {
                 transition = native_order::ActivateStop{path_cursor, winner->price};
@@ -8560,14 +8569,13 @@ void NativeExecutionConsumer::match_path(
                     CandidateProvenance transfer;
                     transfer.handle = winner->handle;
                     transfer.point_ordinal = P;
-                    transfer.kind = Kind::Fill;
+                    transfer.kind = Kind::FillMarket;
                     transfer.trigger_state_index = activated->trigger_state.index();
                     transfer.is_buy = buy;
-                    transfer.trigger_level = level_for(*activated, Kind::Fill, buy);
+                    transfer.trigger_level = level_for(*activated, transfer.kind, buy);
                     transfer.t = winner->t;
                     transfer.raw_price = winner->price;
                     transfer.at_level = winner->at_level;
-                    transfer.fill = winner->t;
                     candidate_provenance.push_back(std::move(transfer));
                 }
             }
@@ -8613,16 +8621,15 @@ void NativeExecutionConsumer::match_path(
         } else if (!std::holds_alternative<native_order::MarketReady>(live->trigger_state)) {
             throw std::logic_error("native nonfillable state reached matched coordinator");
         }
-        // A segment can contain several fill points. Only the other fills
-        // reached at this cursor have left the working queue. The winner's
-        // unspent quantity, if any, is working again after its turn.
+        // Only markets and stops reached here leave the working queue.
+        // Limits and the winner's unspent quantity can still be changed.
         auto& due = requests_.instance_->due;
         struct BatchScope {
             std::vector<native_order::RequestHandle>& handles;
             ~BatchScope() { handles.clear(); }
         } batch{due};
         for (const auto& reached : candidate_provenance) {
-            if (reached.fill == t_cursor && reached.handle != winner->handle)
+            if (reached.due_at(t_cursor) && reached.handle != winner->handle)
                 due.push_back(reached.handle);
         }
         const auto anchor = execution_anchor(path_cursor, resolved);
