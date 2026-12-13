@@ -57,7 +57,9 @@ int main() {
         }
         if (starts_with(line, "## ")) {
             const auto heading = std::string_view(line).substr(3);
-            headings.emplace_back(heading.substr(0, heading.find_first_of(" \t")));
+            // Check the whole first heading; only the version matters for dated releases.
+            headings.emplace_back(headings.empty() ? heading :
+                                  heading.substr(0, heading.find_first_of(" \t")));
         } else if (!headings.empty() && starts_with(line, "- ") && line.size() > 2 &&
                    (sections_with_entries.empty() || sections_with_entries.back() != headings.back())) {
             sections_with_entries.push_back(headings.back());
@@ -84,8 +86,9 @@ int main() {
     }
 
     // Check the affected release range in order, allowing newer releases above it.
-    const std::array<const char*, 5> releases = {
-        "1.14.0", "1.13.0", "1.12.0", "1.11.0", "1.10.0",
+    // expectation corrected: 5 -> 7, because 1.15.0 and 1.16.0 have shipped.
+    const std::array<const char*, 7> releases = {
+        "1.16.0", "1.15.0", "1.14.0", "1.13.0", "1.12.0", "1.11.0", "1.10.0",
     };
     const auto anchor = std::find(headings.begin(), headings.end(), "1.9.1");
     auto position = headings.begin();
@@ -120,7 +123,7 @@ int main() {
             return 1;
         }
     }
-    std::cout << "PASS: CHANGELOG.md files the 1.10.0 through 1.14.0 releases "
+    std::cout << "PASS: CHANGELOG.md files the 1.10.0 through 1.16.0 releases "
                  "and both layout stamp changes under their release headings\n";
     return 0;
 }

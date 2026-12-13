@@ -30,10 +30,13 @@ from __future__ import annotations
 import contextlib
 import io
 from pathlib import Path
+import re
+from string import Template
 import tempfile
 import unittest
 
 import check_doc_lint as guard
+from release_version import next_version, parse_version
 
 HEADER = """#pragma once
 namespace pineforge {
@@ -679,6 +682,74 @@ class MustNotFireH(unittest.TestCase):
 
     def test_a_native_domain_recorded_as_history(self) -> None:
         self.assert_clean('The baseline stood at `native-consumer/v7`. <!-- verified HEAD -->\n')
+
+
+class ReleaseExamples(unittest.TestCase):
+    """Check the published examples with a different major, without fetching artifacts."""
+
+    def read(self, relative: str) -> str:
+        path = guard.ROOT / relative
+        self.assertTrue(path.is_file(), f'NOT COMPARED: {relative} missing; expected a file')
+        text = path.read_text(encoding='utf-8')
+        self.assertTrue(text.strip(), f'NOT COMPARED: {relative} empty; expected content')
+        return text
+
+    def setUp(self) -> None:
+        version = self.read('VERSION').strip()
+        self.release = next_version(parse_version(version).numeric, 'major').numeric
+
+    def test_readme_survives_a_version_bump(self) -> None:
+        text = self.read('README.md')
+        self.assertIn('](VERSION)', text)
+        problems = guard.stale_numbers(guard.ROOT / 'README.md', text, {}, self.release)
+        self.assertEqual([p.why for p in problems], [])
+
+    def test_cmake_package_requests(self) -> None:
+        page = self.read('docs/pages/integration-cmake.md')
+        smoke = self.read('cmake/smoke_consumer/CMakeLists.txt')
+        request = re.compile(r'^find_package\(PineForge\b[^)]*\)', re.M)
+        minimal = request.findall(smoke)
+        self.assertEqual(len(minimal), 1, f'NOT COMPARED: smoke requests={minimal}; expected one')
+        requests = request.findall(page.split('## Linking', 1)[0])
+        expected = [
+            minimal[0],
+            f'find_package(PineForge {self.release} REQUIRED)',
+            f'find_package(PineForge {self.release} EXACT REQUIRED)',
+        ]
+        self.assertEqual(len(requests), len(expected), 'NOT COMPARED: CMake example count')
+        for call, want in zip(requests, expected):
+            with self.subTest(example=call):
+                actual = Template(call).substitute(PINEFORGE_REQUIRED_VERSION=self.release)
+                self.assertEqual(actual, want)
+        prose = ' '.join(line for _, line in guard.code_free(page))
+        self.assertNotRegex(prose, r'\bminimum\s+`\d+\.x`')
+
+    def test_pkg_config_reports_the_installed_package(self) -> None:
+        page = self.read('docs/pages/integration-cmake.md')
+        fields = re.findall(r'^Version:\s*(\S+)', page, re.M)
+        self.assertEqual([v.replace('@PineForge_VERSION@', self.release) for v in fields],
+                         [self.release])
+        self.assertRegex(page, r'configure_file\([^)]*pineforge\.pc\.in\s+pineforge\.pc\s+@ONLY\)')
+
+    def test_archive_download_uses_the_requested_release(self) -> None:
+        page = self.read('docs/pages/install.md')
+        example = page.partition('## Prebuilt tarballs')[2].partition('```bash')[2].partition('```')[0]
+        self.assertTrue(example.strip(), 'NOT COMPARED: empty example; expected tarball commands')
+        self.assertNotRegex(example, r'(?m)^\s*V=')
+        archive = f'pineforge-v{self.release}-linux-x86_64.tar.gz'
+        commands = [Template(line).substitute(V=self.release) for line in example.splitlines()
+                    if line.startswith(('curl ', 'sha256sum ', 'tar '))]
+        self.assertEqual([line.split('/download/')[-1] for line in commands], [
+            f'v{self.release}/{archive}', f'v{self.release}/{archive}.sha256',
+            f'sha256sum -c {archive}.sha256', f'tar -xzf {archive}',
+        ])
+
+    def test_docker_pair_uses_one_release(self) -> None:
+        page = self.read('docker/README.md')
+        tags = re.findall(r'^docker pull .*pineforge-release:(engine[^"\s]+)', page, re.M)
+        self.assertEqual([Template(tag).substitute(V=self.release) for tag in tags],
+                         [f'engine{self.release}-codegen{self.release}'])
+
 
 class Derivation(unittest.TestCase):
     """The live epoch set and the stated counts come from the tree, never from a list."""

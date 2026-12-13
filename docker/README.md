@@ -30,9 +30,17 @@ pair; same-version pairing starts at 1.0.0), for Linux `amd64` and `arm64`.
 
 ```bash
 docker pull ghcr.io/pineforge-4pass/pineforge-release:latest
-# or pin a hub release (its own X.Y.Z) or an engine/codegen pair:
+# or pin a hub release (its own X.Y.Z):
 docker pull ghcr.io/pineforge-4pass/pineforge-release:X.Y.Z
-docker pull ghcr.io/pineforge-4pass/pineforge-release:engine1.0.0-codegen1.0.0
+```
+
+To pin the engine and codegen together, set `V` to their shared release
+without the leading `v`, including any prerelease suffix. From the root
+of the matching engine checkout, use `V=$(cat VERSION)`.
+
+```bash
+: "${V:?Set V to the shared engine and codegen release}"
+docker pull "ghcr.io/pineforge-4pass/pineforge-release:engine${V}-codegen${V}"
 ```
 
 A stable release is tagged `X.Y.Z`, `X.Y`, `latest`,

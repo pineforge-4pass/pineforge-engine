@@ -11,7 +11,7 @@ projects pull it in with one `find_package` call.
 cmake_minimum_required(VERSION 3.16)
 project(my_strategy_runner LANGUAGES C CXX)   # the archive is C++: link with CXX
 
-find_package(PineForge 1.0 REQUIRED)             # v1.0.0 or any later 1.x
+find_package(PineForge REQUIRED)
 
 add_executable(runner runner.c)
 target_link_libraries(runner PRIVATE PineForge::pineforge)
@@ -45,24 +45,26 @@ Or set `CMAKE_PREFIX_PATH=/opt/pineforge`.
 
 ## Version selection
 
+The minimal example accepts any installed version. To select a version,
+pass `-DPINEFORGE_REQUIRED_VERSION=X.Y.Z` to CMake, replacing `X.Y.Z` with
+the numeric release you need. Use **one** of these calls in place of the
+unversioned call above:
+
 ```cmake
-find_package(PineForge 1.0 REQUIRED)          # 1.0.0 or any later 1.x.y
-find_package(PineForge 1.0.0 EXACT REQUIRED)  # 1.0.0 only (MAJOR.MINOR.PATCH, see below)
+find_package(PineForge ${PINEFORGE_REQUIRED_VERSION} REQUIRED)
+# Or, to require the exact numeric version:
+find_package(PineForge ${PINEFORGE_REQUIRED_VERSION} EXACT REQUIRED)
 ```
 
-The package config is `SameMajorVersion`: a minimum pins its major version, so
-`find_package(PineForge 0.14 REQUIRED)` does not find a 1.x install, and
-`1.0` does not find a 0.x one. From 1.0.0, within a major version PineForge guarantees C
-ABI back-compat — see [ABI stability](@ref abi_stability) — so a minimum `1.x`
-(any compatible later 1.x.y) is the recommended pin from 1.0.0. The version
-file is `write_basic_package_version_file(... COMPATIBILITY SameMajorVersion)`
-over the numeric MAJOR.MINOR.PATCH: a request is met by an install of its
-major version at or above it, so against v1.0.0 a minimum `1.0` or `1` finds
-it and `0.13`, `1.1` or `2.0` do not. v1.0.0's tarballs and a
-`-DPINEFORGE_VERSION_SOURCE=FILE` build install as the `VERSION` file,
-`1.0.0`; a git clone with tags configures from `git describe` (the default
-`AUTO`), as `1.0.0` at the `v1.0.0` tag and `1.0.0-<n>-g<sha>` past it, which
-`find_package` compares as `1.0.0`.
+The first call uses `SameMajorVersion`: choose the minimum you support
+within the major version you intend to use. CMake accepts that release
+or a newer one in the same major. To move to a new major, update the
+requested version and check [ABI stability](@ref abi_stability).
+
+Release tarballs and builds configured with `-DPINEFORGE_VERSION_SOURCE=FILE`
+take their version from `VERSION`. In a tagged Git checkout, the default
+`AUTO` mode uses `git describe`, so the full version can include a commit
+count and hash after the tag.
 
 `find_package` compares MAJOR.MINOR.PATCH only. A release candidate `X.Y.Z-rc.N`
 installs as `PineForge_VERSION` `X.Y.Z` with `PineForge_VERSION_FULL`
@@ -93,21 +95,29 @@ add `-fbracket-depth=1024`, the package's other consumer option.
 
 ## Linking from pkg-config
 
-PineForge does **not** ship a `pkg-config` `.pc` file (the CMake config
-is the canonical surface). If you need one, generate it from the
-`PineForgeConfig.cmake` properties at install time, or hand-roll one:
+PineForge does **not** ship a `pkg-config` `.pc` file. To generate one
+for your installation, save this template as `pineforge.pc.in` and set
+`prefix` to your install prefix:
 
 ```ini
-# pineforge.pc
+# pineforge.pc.in
 prefix=/usr/local
 includedir=${prefix}/include
 libdir=${prefix}/lib
 
 Name: pineforge
 Description: Deterministic PineScript v6 backtest runtime
-Version: 1.0.0
+Version: @PineForge_VERSION@
 Cflags: -I${includedir} -ffp-contract=off
 Libs: -L${libdir} -lpineforge -lstdc++ -lm
+```
+
+After `find_package`, use the installed package's numeric version.
+`@ONLY` preserves the `${prefix}`, `${includedir}` and `${libdir}`
+references for `pkg-config`:
+
+```cmake
+configure_file(pineforge.pc.in pineforge.pc @ONLY)
 ```
 
 ## Loading a compiled strategy .so

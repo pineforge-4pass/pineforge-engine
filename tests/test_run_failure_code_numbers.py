@@ -149,22 +149,21 @@ def test_run_failure_generator_appends_after_released_numbers():
 
 
 def test_run_failure_generator_orders_later_release_groups_numerically():
-    catalogue, _ = registry.load_catalog(ROOT)
+    # Start with a code already shipped in 2.0.0. Appending a later group
+    # must preserve its number even if a new name sorts ahead of it.
+    catalogue = {"codes": {"existing_code": {"since": "2.0.0"}}}
     current = numbers(registry.render_codes_header(catalogue))
     future = {**catalogue, "codes": dict(catalogue["codes"])}
-    for name, since in (("aaa_tenth_release", "10.0.0"),
-                        ("zzz_second_release", "2.0.0"),
-                        ("aaa_second_release", "2.0.0")):
-        future["codes"][name] = {
-            "class": "unsupported", "retryable": False, "args": {},
-            "english": ["Future mode."], "description": "A future mode.",
-            "since": since,
-        }
+    # Both groups follow the fixture. Lexical order would put 10 before 3.
+    for name, since in (("aaa_later", "10.0.0"),
+                        ("zzz_earlier", "3.2.1"),
+                        ("aaa_earlier", "3.2.1")):
+        future["codes"][name] = {"since": since}
     appended = numbers(registry.render_codes_header(future))
     assert {name: appended.get(name) for name in current} == current
     first = max(current.values()) + 1
     assert [appended[name] for name in (
-        "aaa_second_release", "zzz_second_release", "aaa_tenth_release",
+        "aaa_earlier", "zzz_earlier", "aaa_later",
     )] == [first, first + 1, first + 2]
 
 
