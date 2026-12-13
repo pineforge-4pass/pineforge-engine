@@ -63,6 +63,10 @@ inline double trail_points_to_ticks(double trail_points, double mintick) {
     return std::ceil(trail_points - kTrailPointsCeilMintickScale * mintick);
 }
 
+inline double trail_offset_to_ticks(double trail_offset) {
+    return std::floor(trail_offset);  // exact; NaN stays NaN
+}
+
 // The broker keeps trailing levels ON the tick grid: an activation level
 // entry -/+ N ticks and a trailing level best -/+ K ticks are tick counts,
 // and a bar extreme landing exactly on the level TOUCHES it. Built in
