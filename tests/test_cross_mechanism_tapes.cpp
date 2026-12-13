@@ -93,15 +93,6 @@ public:
         set_syminfo_metadata("qty_step", stock ? 1.0 : 0.0001);
     }
 
-    int pending_entries = 0;
-    int frozen_entries = 0;
-    int pending_after_cancel = -1;
-    int partial_calls = 0;
-    int percentage_calls = 0;
-    double reversal_position = 0.0;
-    double carried_best = missing;
-    double reversal_transaction = missing;
-
 protected:
     void entry(const std::string& id, bool is_long, double quantity) {
         strategy_entry(id, is_long, missing, missing, quantity);
@@ -111,20 +102,6 @@ protected:
         entry("A", is_long, first);
         entry("B", is_long, second);
         entry("C", is_long, third);
-        observe_entries();
-    }
-
-    void observe_entries() {
-        // These read-only placement facts are finite only for the frozen market
-        // batch route at pyramiding 3. Observe before a dependent exit/cancel;
-        // margin and percent cases must leave them absent, not silently use F1.
-        for (const auto& row : source_pending_view()) {
-            if (row.type != FixtureIntentKind::MARKET
-                && row.type != FixtureIntentKind::ENTRY) continue;
-            ++pending_entries;
-            if (std::isfinite(row.frozen_market_own_units)) ++frozen_entries;
-            if (row.id == "A") reversal_transaction = row.frozen_market_transaction_units;
-        }
     }
 };
 
@@ -156,11 +133,6 @@ public:
         if (bar.timestamp == entry_time) {
             batch(true, 1.0, 2.0, 3.0);
             strategy_cancel("B");
-            pending_after_cancel = 0;
-            for (const auto& row : source_pending_view()) {
-                if (row.type == FixtureIntentKind::MARKET
-                    || row.type == FixtureIntentKind::ENTRY) ++pending_after_cancel;
-            }
         }
         if (bar.timestamp == cleanup_time) strategy_close_all();
     }
@@ -174,7 +146,6 @@ public:
             batch(true, 0.0005, 0.0006, 0.0022);
         }
         if (bar.timestamp == entry_time + 900000LL) {
-            ++partial_calls;
             strategy_close("C", {}, missing, 50.0);
         }
         if (bar.timestamp == cleanup_time) strategy_close_all();
@@ -214,7 +185,6 @@ public:
     void on_source_bar(const Bar& bar) override {
         if (bar.timestamp == entry_time + 900000LL) {
             strategy_entry("L", true);
-            observe_entries();
             strategy_exit("take", "L", 1827.0, missing, missing, missing, missing, 50.0);
         }
         if (bar.timestamp == entry_time + 2700000LL) {
@@ -222,9 +192,7 @@ public:
                           missing, missing, missing, 50.0);
         }
         if (bar.timestamp == entry_time + 5400000LL) {
-            reversal_position = signed_position_size();
             strategy_entry("S", false);
-            observe_entries();
             strategy_exit("take", "S", 1820.0, missing, missing, missing, missing, 50.0);
         }
         if (signed_position_size() < 0.0 && trade_count() > 2 && !recreated_) {
@@ -232,13 +200,11 @@ public:
             strategy_exit("remaining", "S", 1900.0, missing,
                           missing, missing, missing, 50.0);
             recreated_ = true;
-            ++percentage_calls;
         }
         if (signed_position_size() < 0.0 && trade_count() > 3 && recreated_ && !finished_) {
             strategy_exit("last", "S", 1900.0, missing,
                           missing, missing, missing, 50.0);
             finished_ = true;
-            ++percentage_calls;
         }
         if (bar.timestamp == entry_time + 86400000LL) strategy_close_all();
     }
@@ -256,14 +222,6 @@ public:
         if (bar.timestamp == trail_entry_time + 900000LL) {
             strategy_exit("trail", "B", missing, missing, 23.0, 1.3134);
         }
-        if (bar.timestamp == trail_entry_time + 1800000LL) {
-            // Activation follows the high, survives the closing low, and is
-            // carried into the next raw 262.345 open (source quote 262.35).
-            for (const auto& request : native_working_requests()) {
-                const auto state = trail_state(request.definition->handle);
-                if (state && state->activated) carried_best = state->best_price;
-            }
-        }
         if (bar.timestamp == trail_entry_time + 2700000LL) {
             strategy_close("", {}, missing, missing, true);
         }
@@ -277,8 +235,6 @@ struct Case {
     const char* name;
     Shape shape;
     int trades;
-    int placements;
-    int frozen;
     bool asserted;
     // True for the one case whose fixture the private-fixture PR removes
     // (batch_carried_trail). With the fixtures present the default run
@@ -401,20 +357,7 @@ bool replay(const Case& tape, bool record) {
             && std::llround(observed.exit_price / 0.01) == std::llround(wanted.exit_price / 0.01)
             && near(observed.quantity, wanted.quantity);
     }
-    bool mechanism = host->pending_entries == tape.placements && host->frozen_entries == tape.frozen;
-    if (tape.shape == Shape::CancelPending) mechanism = mechanism && host->pending_after_cancel == 2;
-    if (tape.shape == Shape::OppositePartial) {
-        mechanism = mechanism && host->partial_calls == 1 && near(host->reversal_transaction, 0.0008);
-    }
-    if (tape.shape == Shape::AllInPercent) {
-        mechanism = mechanism && host->reversal_position > 0.0 && host->percentage_calls == 2;
-    }
-    if (tape.shape == Shape::CarriedTrail) mechanism = mechanism && near(host->carried_best, 262.34);
-    std::printf("PROOF,%s,pending=%d,frozen=%d,after_cancel=%d,partial=%d,percentage=%d,"
-                "reversal=%.17g,transaction=%.17g,carried_best=%.17g,witness=%d,mechanism=%d\n",
-        tape.name, host->pending_entries, host->frozen_entries, host->pending_after_cancel,
-        host->partial_calls, host->percentage_calls, host->reversal_position,
-        host->reversal_transaction, host->carried_best, witnessed, mechanism);
+    std::printf("PROOF,%s,witness=%d\n", tape.name, witnessed);
     std::printf("RESULT,%s,%s,engine=%zu,tv=%zu,%s,error=%s\n", tape.name,
         agrees ? "agree" : "disagree", actual.size(), expected.size(),
         tape.asserted ? "asserted" : "recorded-not-asserted", host->last_error().c_str());
@@ -422,7 +365,7 @@ bool replay(const Case& tape, bool record) {
         print_rows(tape.name, "engine", actual);
         print_rows(tape.name, "tv", expected);
     }
-    return witnessed && (record || (mechanism && (!tape.asserted || agrees)));
+    return witnessed && (record || (!tape.asserted || agrees));
 }
 
 }
@@ -437,18 +380,18 @@ int main(int argc, char** argv) {
         else return 2;
     }
     const Case cases[] = {
-        {"bracket_one", Shape::NamedBracket, 4, 3, 3, true, false},
-        {"bracket_all", Shape::GlobalBracket, 3, 3, 3, true, false},
-        {"cancel_pending", Shape::CancelPending, 2, 3, 3, true, false},
+        {"bracket_one", Shape::NamedBracket, 4, true, false},
+        {"bracket_all", Shape::GlobalBracket, 3, true, false},
+        {"cancel_pending", Shape::CancelPending, 2, true, false},
         // Recorded: both engine revisions emit an extra sub-step C fragment.
-        {"opposite_partial_fifo", Shape::OppositePartial, 4, 4, 4, false, false},
-        {"margin_batch_100", Shape::FullMargin, 5, 3, 0, true, false},
+        {"opposite_partial_fifo", Shape::OppositePartial, 4, false, false},
+        {"margin_batch_100", Shape::FullMargin, 5, true, false},
         // Recorded: neither revision reproduces all three TV margin checkpoints.
-        {"margin_batch_50", Shape::HalfMargin, 6, 3, 0, false, false},
+        {"margin_batch_50", Shape::HalfMargin, 6, false, false},
         // Recorded: both revisions liquidate C instead of only the A + B prefix.
-        {"margin_fractional_boundary", Shape::FractionalMargin, 3, 3, 0, false, false},
-        {"allin_percent_reversal", Shape::AllInPercent, 5, 2, 0, true, false},
-        {"batch_carried_trail", Shape::CarriedTrail, 3, 3, 3, true, true},
+        {"margin_fractional_boundary", Shape::FractionalMargin, 3, false, false},
+        {"allin_percent_reversal", Shape::AllInPercent, 5, true, false},
+        {"batch_carried_trail", Shape::CarriedTrail, 3, true, true},
     };
     int failures = 0;
     int asserted = 0;

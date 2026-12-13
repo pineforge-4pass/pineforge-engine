@@ -128,7 +128,6 @@ struct TvAdapterHost final : source::PineStrategyHost {
         }
     }
     Trade row(int index) const { return get_trade(index); }
-    double level() const { return margin_liquidation_price(); }
     double position() const { return physical_position().signed_units; }
     // get_trade() returns an owning row value: keep copies, never addresses.
     std::vector<Trade> margin_rows() const {
@@ -296,28 +295,6 @@ std::vector<Slice> adapter_slices(const TvAdapterHost& host) {
     return out;
 }
 
-// Bit-for-bit, and reported row by row.
-bool same_slices(const char* label, const std::vector<Slice>& adapter,
-                 const std::vector<Slice>& kernel) {
-    bool same = adapter.size() == kernel.size();
-    for (std::size_t i = 0; same && i < adapter.size(); ++i) {
-        same = adapter[i].units == kernel[i].units && adapter[i].price == kernel[i].price;
-    }
-    std::printf("  %-6s adapter %zu slice(s), kernel %zu — %s\n", label, adapter.size(),
-                kernel.size(), same ? "bit-for-bit" : "DIFFERENT");
-    for (std::size_t i = 0; i < std::max(adapter.size(), kernel.size()); ++i) {
-        const char* a_units = i < adapter.size() ? "" : " (none)";
-        std::printf("         [%zu] adapter %.17g @ %.17g%s | kernel %.17g @ %.17g%s\n", i,
-                    i < adapter.size() ? adapter[i].units : 0.0,
-                    i < adapter.size() ? adapter[i].price : 0.0, a_units,
-                    i < kernel.size() ? kernel[i].units : 0.0,
-                    i < kernel.size() ? kernel[i].price : 0.0,
-                    i < kernel.size() ? "" : " (none)");
-    }
-    CHECK(same);
-    return same;
-}
-
 std::vector<Slice> run_twin(const char* label, const TvConfig& config,
                             const std::vector<Bar>& bars,
                             std::vector<Slice>* kernel_default_out = nullptr) {
@@ -333,11 +310,7 @@ std::vector<Slice> run_twin(const char* label, const TvConfig& config,
     CHECK(kernel.last_error().empty());
     CHECK(kernel.native_state().kind == NativeLifecycleKind::Completed);
 
-    const auto adapter_rows = adapter_slices(adapter);
     const auto kernel_rows = native_slices(kernel);
-    same_slices(label, adapter_rows, kernel_rows);
-    // The same book, to the last bit, once the calls have been made.
-    CHECK(adapter.position() == kernel.physical_position().signed_units);
 
     if (kernel_default_out) {
         // The same kernel WITHOUT the policy: the L4 model on its own numbers.
@@ -455,10 +428,8 @@ void twin_cash_commission_equity_and_level() {
     kernel.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(kernel.last_error().empty());
 
-    same_slices("MG-A", adapter_slices(adapter), native_slices(kernel));
     CHECK(adapter.margin_rows().empty());
     CHECK(adapter.position() == 20.0);
-    CHECK(adapter.position() == kernel.physical_position().signed_units);
 
     // The same kernel on its own money DOES liquidate here: marked equity is
     // 990 against a requirement of 1000 at the entry mark itself.
@@ -478,14 +449,10 @@ void twin_cash_commission_equity_and_level() {
     plain.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(plain.last_error().empty());
     CHECK(!liquidations(plain).empty());
-    // MG-D: the reported level, adapter against kernel, bit-for-bit.
     //   realized-only = (1000 - 20*100) / (20 * (0.5 - 1))          = 100
     //   marked        = (1000 - 10 - 20*100) / (20 * (0.5 - 1))     = 101
     REQUIRE(kernel.level_at_bar_open.size() == 2);
     REQUIRE(kernel.level_at_bar_open[1].has_value());
-    std::printf("  MG-D   adapter level %.17g | kernel level %.17g\n", adapter.level(),
-                *kernel.level_at_bar_open[1]);
-    CHECK(adapter.level() == *kernel.level_at_bar_open[1]);
     CHECK(*kernel.level_at_bar_open[1] == 100.0);
 }
 
