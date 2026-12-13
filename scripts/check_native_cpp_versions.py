@@ -277,6 +277,9 @@ BAR_VIEW_READS = {
         '(void)cursor.next(retained_.bars[cursor.position()]);',
         '&& context.input_index + 1 < static_cast<int>(retained_.bars.size())) {',
         'next_input_ms = retained_.bars[static_cast<std::size_t>(context.input_index + 1)].timestamp;',
+        # The day of the risk limits is that of the chart bar's first input.
+        'clock.timestamp = first_input >= 0 && static_cast<std::size_t>(first_input) < retained_.bars.size()',
+        '? retained_.bars[static_cast<std::size_t>(first_input)].timestamp : input_ms;',
         '&& !retained_.bars.empty() && calendar_period_for(retained_.script_tf) == CalendarPeriod::DAY',
         'const auto next_stamp = session_period_open_ms(retained_.bars.back().timestamp + 86400000LL,',
     ),
