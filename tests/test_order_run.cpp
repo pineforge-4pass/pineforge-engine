@@ -978,8 +978,8 @@ void smaller_bars(Side side, bool smaller) {
     }
 }
 
-// Derived, not measured. At the smaller opening the ordinary close
-// is older than the waiting call in the one round of their side.
+// Derived, not measured. The look sent its call before the script
+// could answer, so the call is the older one in the round they share.
 void one_round(Side side) {
     Funds funds({4});
     Bar b(side, {false, true}, &funds);
@@ -994,7 +994,7 @@ void one_round(Side side) {
     }};
     b.open(0);
     b.open(-2);
-    b.expect(__LINE__, {calc(0, 12, 1), {"take", -2, -12}, {"margin", -2, -4},
+    b.expect(__LINE__, {calc(0, 12, 1), {"margin", -2, -4}, {"take", -2, -12},
                         calc(-2, -4, 1)});
 }
 
