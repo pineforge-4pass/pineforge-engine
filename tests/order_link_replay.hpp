@@ -780,12 +780,29 @@ inline bool read_line(std::istream& input, std::string& line) {
     return true;
 }
 
+// The last column can be absent. Supply its default only after checking
+// the row against the actual header, so a short row is still an error.
+struct Header {
+    const char* required;
+    const char* last;
+    const char* fallback;
+    const char* extension = "";
+};
+
 template<class Format>
 bool table(std::istream& input, const std::string& name, bool required) {
     std::string line;
-    const auto columns = read_line(input, line) ? Format::columns(line) : 0U;
-    if (!columns) {
-        std::cout << "NOT COMPARED " << name << ": expected " << Format::header
+    read_line(input, line);
+    const auto& header = Format::header;
+    auto fields = split(line, '\t');
+    const auto columns = fields.size();
+    const char* fallback = nullptr;
+    if (fields.back() == header.last) fields.pop_back();
+    else fallback = header.fallback;
+    const auto prefix = order_words::join(fields, "\t");
+    if (prefix != header.required && prefix != std::string(header.required) + header.extension) {
+        std::cout << "NOT COMPARED " << name << ": expected " << header.required
+                  << " with optional '" << header.last << "'"
                   << ", got '" << line << "'\n";
         return false;
     }
@@ -793,12 +810,13 @@ bool table(std::istream& input, const std::string& name, bool required) {
     Pairs pairs;
     while (read_line(input, line)) {
         ++counts.read;
-        const auto row = split(line, '\t');
+        auto row = split(line, '\t');
+        const auto width = row.size();
         std::string verdict = "not played";
         try {
-            if (row.size() != columns || std::find(row.begin(), row.end(), "") != row.end())
+            if (width != columns || std::find(row.begin(), row.end(), "") != row.end())
                 invalid(std::to_string(columns) + " nonempty fields", line);
-            number<int>(row[2]);
+            if (fallback) row.emplace_back(fallback);
             const auto p = Format::program(row);
             auto expected = Format::recording(p, row);
             Difference diff;
@@ -829,7 +847,7 @@ bool table(std::istream& input, const std::string& name, bool required) {
             std::cout << " not played: " << error.what() << '\n';
         }
         if constexpr (Format::has_close_rule) {
-            if (row.size() == columns) Format::pair(pairs, row, verdict);
+            if (width == columns) Format::pair(pairs, row, verdict);
         }
     }
     if (input.bad() || !input.eof() || !counts.read) {

@@ -7,22 +7,21 @@ using namespace order_link_replay;
 
 const Table tables[] = {
 #include "order_link_programs.inc"
+    {"named programs",
+     "set\ttest\tn\tcap\tfills at\topen lots\tresting since an earlier bar\tcalls\t"
+     "book after each call\torders at the end\ttrades\tclose rule\n"
+     "fixed\tfit\tonce\t3\topen\tB+4\t-\tclose:B:all:Q\t0\t1:sell:4:mkt\tS1>1:4\tFIFO\n"
+     "fixed\tfit\ttwice\t3\topen\tB+4\t-\tclose:B:all:Q close:B:all:Q\t0 0\t"
+     "1:sell:4:mkt\tS1>1:4\tFIFO\n"},
 };
 
 struct Trades {
     using Host = Player;
     static constexpr bool has_close_rule = true;
-    static constexpr const char* header = "a version 3.6 header";
-
-    static unsigned columns(const std::string& line) {
-        const std::string prefix =
-            "set\ttest\tn\tcap\tfills at\topen lots\tresting since an earlier bar\tcalls\t"
-            "book after each call\torders at the end\ttrades";
-        if (line == prefix + "\tclose rule") return 12;
-        if (line == prefix + "\texits at the end\tcover at the end\tids before\tbars\tclose rule")
-            return 16;
-        return 0;
-    }
+    static constexpr Header header{
+        "set\ttest\tn\tcap\tfills at\topen lots\tresting since an earlier bar\tcalls\t"
+        "book after each call\torders at the end\ttrades",
+        "close rule", "FIFO", "\texits at the end\tcover at the end\tids before\tbars"};
 
     static Program program(const Words& row) { return Program(row, row.size() == 16); }
     static Result recording(const Program& p, const Words& row) { return recorded(p, row[10]); }

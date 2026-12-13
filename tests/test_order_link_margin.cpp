@@ -3,6 +3,7 @@
 #include "order_link_replay.hpp"
 
 #include <array>
+#include <charconv>
 #include <optional>
 
 namespace {
@@ -253,13 +254,76 @@ std::array<double, N> readings(const std::string& text, const std::string& field
     return result;
 }
 
+// Convert the host's balance after partial closes back to the same
+// decimal quantity the machine prints from whole steps.
+std::string trade_units(double quantity, double step_size) {
+    char digits[64];
+    const auto end = std::to_chars(digits, digits + sizeof digits, step_size,
+                                   std::chars_format::fixed);
+    if (end.ec != std::errc{}) invalid("step", value(step_size));
+    std::string step_text(digits, end.ptr);
+    const auto dot = step_text.find('.');
+    const auto places = dot == std::string::npos ? 0 : step_text.size() - dot - 1;
+    if (places) step_text.erase(dot, 1);
+    const auto steps = std::llround(std::abs(quantity) / step_size);
+    return order_words::amount(steps * number<machine::Steps>(step_text), places);
+}
+
+struct RecordedTrade {
+    std::string text;
+    double units;
+    machine::Steps entry, exit;
+    std::optional<std::pair<double, double>> excursions;
+};
+
+RecordedTrade read_trade(const std::string& text) {
+    const auto parts = split(text, ':');
+    const auto trade = split(parts.front(), '@');
+    const auto prices = split(trade.back(), '>');
+    const auto figures = split(parts.back(), '/');
+    if (parts.size() != 2 || trade.size() != 2 || prices.size() != 2 || figures.size() != 2)
+        invalid("units@entry>exit:run-up/drawdown", text);
+    RecordedTrade result{text, number<double>(trade[0]), number<machine::Steps>(prices[0]),
+                         number<machine::Steps>(prices[1]), std::nullopt};
+    if (parts[1] != "?/?")
+        result.excursions.emplace(number<double>(figures[0]), signed_number(figures[1]));
+    return result;
+}
+
+Difference trade_difference(const MoneyProgram& p, const MoneyPlayer& host,
+                            const std::vector<RecordedTrade>& trades) {
+    const auto count = host.closed_trade_count();
+    if (trades.size() != count)
+        return {"closed trades", std::to_string(trades.size()), std::to_string(count)};
+    const auto equal = [](double expected, double actual) {
+        return std::abs(expected - actual) <= std::max(0.6e-6, 1.2e-7 * std::abs(expected));
+    };
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& want = trades[i];
+        const auto got = host.closed_trade(i);
+        const auto size = trade_units(got.qty, p.quantity_step);
+        const auto entry = std::round(got.entry_price / p.price_tick);
+        const auto exit = std::round(got.exit_price / p.price_tick);
+        // The host stores drawdown as a magnitude; the recording signs it.
+        const auto drawdown = -got.max_drawdown;
+        if (want.units == number<double>(size) && want.entry == entry && want.exit == exit &&
+            (!want.excursions || (equal(want.excursions->first, got.max_runup) &&
+                                  equal(want.excursions->second, drawdown)))) continue;
+        return {"trade[" + std::to_string(i) + "]", want.text,
+                size + "@" + value(entry) + ">" + value(exit) + ":" +
+                value(got.max_runup) + "/" + value(drawdown)};
+    }
+    return {};
+}
+
 struct Recording {
     std::vector<Fill> fills;
     std::array<double, closes> position;
-    std::array<double, equity_bars.size()> equity;
+    std::optional<std::array<double, equity_bars.size()>> equity;
+    std::vector<RecordedTrade> trades;
 };
 
-Difference compare(const MoneyProgram&, MoneyPlayer& host, const Recording& expected) {
+Difference compare(const MoneyProgram& p, MoneyPlayer& host, const Recording& expected) {
     auto diff = first_fill(expected.fills, host.fills());
     if (!diff.column.empty()) return diff;
     for (int bar = 0; bar < closes; ++bar) {
@@ -267,9 +331,9 @@ Difference compare(const MoneyProgram&, MoneyPlayer& host, const Recording& expe
         if (!(std::abs(want - got) < 1e-9))
             return {"position at close[" + std::to_string(bar) + "]", value(want), value(got)};
     }
-    for (std::size_t i = 0; i < equity_bars.size(); ++i) {
+    for (std::size_t i = 0; expected.equity && i < equity_bars.size(); ++i) {
         const auto bar = equity_bars[i];
-        const auto want = expected.equity[i], got = host.equity[bar];
+        const auto want = (*expected.equity)[i], got = host.equity[bar];
         // The recording prints ten decimal places. Allow for the last
         // bits of summing the lots and their charges in account currency.
         if (!(std::abs(want - got) < 1e-7)) {
@@ -279,31 +343,59 @@ Difference compare(const MoneyProgram&, MoneyPlayer& host, const Recording& expe
             return {"equity at close[" + std::to_string(bar) + "]", recorded.str(), played.str()};
         }
     }
-    return {};
+    if (expected.trades.empty()) return {};
+    return trade_difference(p, host, expected.trades);
 }
 
 struct Money {
     using Host = MoneyPlayer;
     static constexpr bool has_close_rule = false;
-    static constexpr const char* header =
+    static constexpr Header header{
         "set\ttest\tn\taccount\tcap\torders on close\tids before\tlots before\tbars\tcalls\t"
         "fills\tposition at each close\tmargin calls\ttouches\tdecides\tfirst extreme\traw bars\t"
-        "equity at each close";
+        "equity at each close", "trades", "-"};
 
-    static unsigned columns(const std::string& line) { return line == header ? 18 : 0; }
     static MoneyProgram program(const Words& row) { return MoneyProgram(row); }
     static Recording recording(const MoneyProgram&, const Words& row) {
         auto fills = read_fills(row[10], closes + 1);
         const auto calls = std::count_if(fills.begin(), fills.end(),
                                          [](const Fill& f) { return f.name == "Margin"; });
-        if (calls != number<int>(row[12]))
+        if (row[12] != "-" && calls != number<int>(row[12]))
             invalid(std::to_string(calls) + " margin calls from the fills", row[12]);
-        return {std::move(fills), readings<closes>(row[11], "position"),
-                readings<equity_bars.size()>(row[17], "equity")};
+        Recording result{std::move(fills), readings<closes>(row[11], "position"), {}, {}};
+        if (row[17] != "-") result.equity = readings<equity_bars.size()>(row[17], "equity");
+        for (const auto& trade : words(row[18])) result.trades.push_back(read_trade(trade));
+        return result;
     }
 };
+
+// The first embedded program sells at the high and buys back at the
+// last open. With no fees, its best gain is the fall to the lowest low.
+bool money_readings() {
+    std::istringstream sample(tables[0].text);
+    std::string header, row;
+    read_line(sample, header);
+    read_line(sample, row);
+    const auto fields = split(row, '\t');
+    const auto fills = read_fills(fields.at(10), closes + 1);
+    const auto& sale = fills.at(0);
+    const auto& cover = fills.at(1);
+    const MoneyProgram p(fields);
+    const auto low = std::min_element(p.bars.begin() + sale.bar, p.bars.end(),
+                                      [](const Bar& a, const Bar& b) { return a.low < b.low; });
+    const auto gain = -sale.units * (sale.ticks * p.price_tick - low->low);
+    const auto trade = value(-sale.units) + "@" + value(sale.ticks) + ">" + value(cover.ticks)
+                     + ":" + value(gain) + "/0";
+    std::istringstream with_trades(header + "\ttrades\n" + row + "\t" + trade + "\n");
+    std::istringstream without_equity(header + "\n" + row.substr(0, row.rfind('\t')) + "\t-\n");
+    const bool trades = table<Money>(with_trades, "closed trades", true);
+    const bool positions = table<Money>(without_equity, "fills and positions", true);
+    return trades && positions;
+}
 } // namespace
 
 int main() {
-    return order_link_replay::replay<Money>(tables, "PINEFORGE_ORDER_PROGRAMS_MARGIN");
+    const bool readings = money_readings();
+    const int result = order_link_replay::replay<Money>(tables, "PINEFORGE_ORDER_PROGRAMS_MARGIN");
+    return readings ? result : 1;
 }

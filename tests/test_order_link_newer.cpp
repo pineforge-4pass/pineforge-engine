@@ -740,16 +740,9 @@ Difference compare(const Program& p, FillPlayer& host, const Tape& expected) {
 struct Fills {
     using Host = FillPlayer;
     static constexpr bool has_close_rule = true;
-    static constexpr const char* header = "a whole-bar header";
-
-    static unsigned columns(const std::string& line) {
-        const std::string prefix =
-            "set\ttest\tn\tcap\tclose rule\tids before\tcalls\tbars\tfills\tposition at the end"
-            "\tnote\tdecides";
-        if (line == prefix) return 12;
-        if (line == prefix + "\torders trade") return 13;
-        return 0;
-    }
+    static constexpr Header header{
+        "set\ttest\tn\tcap\tclose rule\tids before\tcalls\tbars\tfills\tposition at the end"
+        "\tnote\tdecides", "orders trade", "next open"};
     static Program program(const Words& row) { return read_program(row); }
     static Tape recording(const Program&, const Words& row) { return read_tape(row); }
 
