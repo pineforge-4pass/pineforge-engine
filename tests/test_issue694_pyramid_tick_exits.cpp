@@ -8,10 +8,9 @@
  *
  * A profit or loss given in ticks is a distance from an entry's own fill
  * price, so each fill of "L" has its own bracket: 500.00 away from its own
- * price, for its own quantity. A bracket that fills closes the oldest open
- * trade (first in, first out), and fills once. An entry whose order the
- * script places after the exit's last call has no bracket until the exit is
- * called again.
+ * price, for its own quantity. FIFO reports the oldest open trade first.
+ * While a named exit covers the position, a later entry with that id
+ * gets its own bracket at the fill.
  *
  * Every row drives the real source host over real bars and reads the trades
  * the engine closed. The expected exits are computed here from the row's own
@@ -600,13 +599,8 @@ int main() {
                       expect(second, second + 1000.0 * kTick, 1.0, true, 3, 5)});
     }
 
-    // ---- The call that precedes the entry does not cover it -----------------
-    // Each bar calls strategy.exit first and strategy.entry second, so the
-    // second entry's order is younger than the exit's last call when it fills
-    // on bar 3: it has no bracket on that bar, whose low (93) is below its own
-    // 94. The call at bar 3's close gives it one. Bar 4 opens below 94: that
-    // stop fills at the open and closes the older trade; the older entry's
-    // own stop at 90 then closes the newer trade.
+    // The standing exit covers the second entry as soon as it fills.
+    // FIFO lists the older trade at the new stop and the newer one at 90.
     {
         const std::vector<Bar> bars = cutoff_bars();
         const double older = bars[1].open;
@@ -615,7 +609,8 @@ int main() {
                      script_of(true, true, {{0, 1.0}, {2, 1.0}},
                                [](int) { return ticks(kNaN, 1000.0); }),
                      bars,
-                     {expect(older, bars[4].open, 1.0, true, 1, 4),
+                     // Derived, not measured: rules 9 and 12a give the new lot a 104 - 10 stop before bar 3 reaches 93.
+                     {expect(older, newer - 1000.0 * kTick, 1.0, true, 1, 3),
                       expect(newer, older - 1000.0 * kTick, 1.0, true, 3, 4)});
         check_trades("long.pending-add-gets-stop-at-fill", "red-on-base",
                      script_of(true, false, {{0, 1.0}, {2, 1.0}},

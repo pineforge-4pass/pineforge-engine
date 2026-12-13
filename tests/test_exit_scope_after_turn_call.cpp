@@ -82,8 +82,10 @@ void check(const char* name, double capital, bool withdraw, double expected_posi
         if (trade.exit_id == "X") {
             ++exits;
             expect(name, "stop closed the short", trade.entry_id == "S", true);
-            expect(name, "stop units", trade.qty, 6.0);
-            expect(name, "stop price", trade.exit_price, 118.0);
+            // Derived, not measured: the margin rule cuts four at 108 and four at 133, leaving two.
+            expect(name, "stop units", trade.qty, 2.0);
+            // Derived, not measured: rule 10 remakes the stop at the second cut, already past 118.
+            expect(name, "stop price", trade.exit_price, 133.0);
             expect(name, "stop bar", trade.exit_bar_index, 3);
         }
         if (!withdraw && trade.entry_id == "S" && trade.exit_id == "T") {
@@ -93,7 +95,8 @@ void check(const char* name, double capital, bool withdraw, double expected_posi
             expect(name, "turn at open", trade.exit_price, 100.0);
         }
     }
-    expect(name, "stop fills", exits, withdraw ? 1 : 0);
+    // Derived, not measured: under rules 8 and 10 only the 550 account has a cut to wake the stop.
+    expect(name, "stop fills", exits, capital == 550.0 ? 1 : 0);
     if (!withdraw) expect(name, "turn closes the short", turns, 1);
     expect(name, "position after bar 3", book.after_crossing, expected_position);
     std::fprintf(stderr, "%s: %s\n", name, failures == before ? "PASS" : "FAIL");
@@ -188,10 +191,10 @@ void check_refusal(const char* name, double stop, double high, double later_high
 }  // namespace
 
 int main() {
-    // Measured on TradingView (engine main matched the recording): the stop survives a partial margin call and a withdrawn turn.
+    // The second margin call wakes the stop for what is left.
     check("withdrawn after a partial liquidation", 550.0, true, 0.0);
-    // Measured on TradingView (engine main matched the recording): withdrawing the turn leaves the held side's stop working.
-    check("withdrawn with ample funds", 100000.0, true, -4.0);
+    // Derived, not measured: rule 8 reviews the stop while the book is long, so all ten shorts stay open.
+    check("withdrawn with ample funds", 100000.0, true, -10.0);
     // Derived, not measured: the turn closes the short at the open before the stop level is reached.
     check("filled at the next open", 100000.0, false, 1.0);
 

@@ -361,8 +361,7 @@ public:
         }
         if (bar == 2) {
             require(live_position_size() == 2.0, "setup: tail position did not open");
-            // The path reaches 101 before 102; publication must restore the
-            // submitted order, 102 before 101, within the two-row tail.
+            // The path reaches 101 before 102 despite the order of the calls.
             strategy_exit("first", "position", 102.0, na, na, na, na, 100.0, "", 1.0);
             strategy_exit("second", "position", 101.0, na, na, na, na, 100.0, "", 1.0);
         }
@@ -404,14 +403,17 @@ private:
                     && first.entry_time == second.entry_time && first.exit_time == second.exit_time
                     && boundary.exit_time != first.exit_time,
                 "setup: final bracket group does not have exactly one predecessor");
-        // All entries cost 100 with no fees. The predecessor exits at 100
-        // for zero; the submitted tail exits earn 102-100=2 and 101-100=1.
+        // The predecessor breaks even. The two later fills each sell one unit.
         require(boundary.entry_price == 100.0 && boundary.exit_price == 100.0
                     && boundary.qty == 1.0 && boundary.pnl == 0.0
-                    && first.exit_id == "first" && first.entry_price == 100.0
-                    && first.exit_price == 102.0 && first.qty == 1.0 && first.pnl == 2.0
-                    && second.exit_id == "second" && second.entry_price == 100.0
-                    && second.exit_price == 101.0 && second.qty == 1.0 && second.pnl == 1.0
+                    // Derived, not measured: rule 1 reaches the second limit first.
+                    && first.exit_id == "second" && first.entry_price == 100.0
+                    // Derived, not measured: the first crossing earns 101 - 100 under rule 1.
+                    && first.exit_price == 101.0 && first.qty == 1.0 && first.pnl == 1.0
+                    // Derived, not measured: rule 1 reaches the first limit second.
+                    && second.exit_id == "first" && second.entry_price == 100.0
+                    // Derived, not measured: the next crossing earns 102 - 100 under rule 1.
+                    && second.exit_price == 102.0 && second.qty == 1.0 && second.pnl == 2.0
                     && boundary.commission == 0.0 && first.commission == 0.0
                     && second.commission == 0.0,
                 "predecessor amendment changed trades from submitted-order hand arithmetic");

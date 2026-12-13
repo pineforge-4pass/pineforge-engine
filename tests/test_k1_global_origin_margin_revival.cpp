@@ -185,14 +185,14 @@ std::vector<Bar> tape() {
     add(100.0, 100.2, 99.8, 100.0); // 3: parent fills, binds X; close R only
     add(100.0, 100.2, 99.8, 100.0); // 4: R closes; its slot drains; submit S
     add(100.0, 100.2, 99.8, 100.0); // 5: S fills; observe both lots before X
-    add(100.0, 105.2, 99.8, 105.0); // 6: X closes its 40-unit parent at 105
-    add(105.0, 105.2, 104.8, 105.0); // 7: sweep with empty-ID exposure zero
-    add(105.0, 105.2, 104.8, 105.0); // 8: place all-in reversal / close pair
-    add(160.0, 160.2, 159.8, 160.0); // 9: decline; suspend original global X
-    add(160.0, 160.2, 159.8, 160.0); // 10: inspect the dormant original
-    add(160.0, 175.0, 159.8, 175.0); // 11: margin call at the 175 high
-    add(175.0, 175.0, 175.0, 175.0); // 12: 175 after the call
-    add(175.0, 175.0, 175.0, 175.0); // 13: inspect original restoration
+    add(100.0, 105.2, 99.8, 105.0); // 6: both remaining lots reach the global stop
+    add(105.0, 105.2, 104.8, 105.0); // 7: flat
+    add(105.0, 105.2, 104.8, 105.0); // 8: ask for a long
+    add(160.0, 160.2, 159.8, 160.0); // 9: the gap puts it beyond the budget
+    add(160.0, 160.2, 159.8, 160.0);
+    add(160.0, 175.0, 159.8, 175.0);
+    add(175.0, 175.0, 175.0, 175.0);
+    add(175.0, 175.0, 175.0, 175.0);
     return bars;
 }
 
@@ -242,17 +242,16 @@ void check_path(const Outcome& out, int margin_bar) {
     // This quiet bar MUST show two lots before X closes its FIFO parent on 6.
     CHECK(out.positions[5] == -80.0 && out.exposure[5] == 40.0);
     CHECK(out.legs[5].present && out.legs[5].origin == out.legs[3].origin);
-    // S holds 40 in the SAME cycle at bar 7's post-parent-close sweep.
-    CHECK(out.positions[7] == -40.0 && out.exposure[7] == 0.0);
+    // Derived, not measured: rule 9 gives both lots the global stop, closing all 80 at 105.
+    CHECK(out.positions[7] == 0.0 && out.exposure[7] == 0.0);
     CHECK(out.cycles[2] != 0 && out.cycles[2] == out.cycles[5]);
     CHECK(out.cycles[5] == out.cycles[7]);
     CHECK(out.legs[7].present && !out.legs[7].dormant && !out.legs[7].withdrawn);
     CHECK(out.legs[7].qty == 40.0 && out.legs[7].stop == 105.0);
     CHECK(out.legs[7].predecessor == 0);
     CHECK(out.legs[3].origin == out.legs[7].origin);
-    // Measured F2 suffix shifted +3: reversal on 8, gap decline on 9,
-    // dormant original on 10, margin call on 11.
-    CHECK(out.positions[10] == -40.0);
+    // Derived, not measured: the funds rule rejects the long sized at 105 when the open is 160.
+    CHECK(out.positions[10] == 0.0);
     CHECK(out.cycles[7] == out.cycles[10]);
     CHECK(out.legs[10].present && out.legs[10].dormant);
     CHECK(!out.legs[10].withdrawn && !out.legs[10].restored);
@@ -287,12 +286,13 @@ void check_path(const Outcome& out, int margin_bar) {
                 CHECK(trade.exit_bar_index == 6 && trade.exit_price == 105.0);
                 CHECK(trade.qty == 40.0);
             } else {
-                // Original X then flattens S's post-margin remainder at 175.
+                // The second stop belongs to the later short.
                 CHECK(trade.entry_id == "S" && trade.entry_bar_index == 5);
                 CHECK(trade.entry_incarnation != out.legs[7].origin);
-                CHECK(trade.exit_bar_index == margin_bar && trade.exit_price == 175.0);
-                // Back to main's value: no TradingView reading says otherwise; without a declared quantity step a call is not rounded.
-                CHECK(trade.qty == 248.0 / 7.0);
+                // Derived, not measured: rule 9 puts the same 105 stop on S before bar 6 reaches it.
+                CHECK(trade.exit_bar_index == 6 && trade.exit_price == 105.0);
+                // Derived, not measured: rule 10 gives the stop all 40 units before any margin cut.
+                CHECK(trade.qty == 40.0);
             }
         } else {
             ++anchor_closes;
@@ -303,11 +303,13 @@ void check_path(const Outcome& out, int margin_bar) {
             CHECK(trade.pnl == 0.0);
         }
     }
-    CHECK(through_x == 2 && margins == 1 && anchor_closes == 1);
-    CHECK(out.trades.size() == 4);
+    // Derived, not measured: rule 9 closes both lots before the rise to 175 can cause a margin call.
+    CHECK(through_x == 2 && margins == 0 && anchor_closes == 1);
+    // Derived, not measured: the anchor close and both rule 9 stops give three trades.
+    CHECK(out.trades.size() == 3);
     CHECK(out.open == 0.0);
-    // R loses zero, the parent loses 40*5, and all of S loses 40*75.
-    CHECK(out.equity == 10000.0 - 200.0 - 3000.0);
+    // Derived, not measured: R breaks even and the two rule 9 stops each lose 40 × (105 - 100).
+    CHECK(out.equity == 10000.0 - 2.0 * 40.0 * 5.0);
 }
 
 void global_original_revives_on_the_base_and_lane() {

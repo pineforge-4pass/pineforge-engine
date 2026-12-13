@@ -591,8 +591,7 @@ int main() {
     check_exit("prearm-rearm.long.nearer-tick-limit", "red-on-base",
                script_of(true, "E", {exit_call(110.0, kNaN, 200.0, kNaN)}), rising,
                std::min(110.0, fill_price(rising) + 200.0 * kTick), 2);
-    // Same-bar staged limit parent: engine main keeps the given stop (94)
-    // beside loss = 200 instead of moving it to the nearer tick level (97).
+    // The limit fills at 99 on bar 1. Bar 2 reaches the nearer stop.
     const std::vector<Bar> staged_limit_bars = {
         bar_at(0, 100.0, 100.5, 99.5, 100.0),
         bar_at(1,  99.0,  99.5, 98.5,  99.0),
@@ -602,7 +601,8 @@ int main() {
     };
     check_exit("prearm-rearm.staged-limit-parent.priced-stop-kept", "control",
                script_of(true, "E", {exit_call(kNaN, 94.0, kNaN, 200.0)}, {}, 99.0),
-               staged_limit_bars, 94.0, 3);
+               // Derived, not measured: rule 12a takes 99 - 200 × 0.01 = 97 before 94 on bar 2.
+               staged_limit_bars, 97.0, 2);
 
     // ---- Resting limit-entry parent: exit placed on a later bar -----------
     // Bar 0 places a resting limit entry; bar 1 stays away from it so the

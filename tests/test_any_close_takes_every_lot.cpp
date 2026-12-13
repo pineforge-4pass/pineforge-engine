@@ -121,9 +121,9 @@ const Row rows[] = {
     {"half of each, then an order that takes the rest", missing, 50, Beside::Order, true,
      {{"A", 4, 0}, {"A", 6, 0}}, 5, 5},
 
-    // Derived, not measured.
     {"the same line then asks for all", 2, missing, Beside::CloseAgain, true,
-     {{"A", 4, 4}, {"A", 6, 6}}, 0},
+     // Derived, not measured: rule 7 leaves 10 - 2 - 2 = 6 in the book; the repeated close takes 4 then 2.
+     {{"A", 4, 4}, {"A", 6, 2}}, 4},
 };
 
 std::string text(const std::vector<double>& units) {
