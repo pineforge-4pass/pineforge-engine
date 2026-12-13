@@ -87,10 +87,14 @@ Allowed Account::asked(const Asked& call) {
     const Steps opening = units - std::max<Steps>(0, -along);
     if (opening <= 0) return {units};
     const double ceiling = highest(funds - cost(same), rate, opening, market_);
-    // The stop of a stop-limit only arms its limit.
-    const Price quote = call.price.kind == Price::StopLimit
-        ? Price{Price::Limit, call.price.limit} : call.price;
-    const double level = quote.reached(call.side, here) ? here : quote.level;
+    // Quote the limit where the stop can first arm it. Only the limit trades.
+    double at = here;
+    Price quote = call.price;
+    if (quote.kind == Price::StopLimit) {
+        if (!quote.reached(call.side, here)) at = quote.level;
+        quote = {Price::Limit, call.price.limit};
+    }
+    const double level = quote.reached(call.side, at) ? at : quote.level;
     const double slip = quote.kind == Price::Limit ? 0 : market_.slippage;
     if (mark(level + direction * slip, market_) > ceiling) return {0, true};
     return {units, false, ceiling};
