@@ -1,19 +1,25 @@
-#include <pineforge/bar.hpp>
-#include <pineforge/source/pine_strategy_host.hpp>
+#include <orders/closes.hpp>
+#include <orders/entries.hpp>
+#include <orders/plain.hpp>
+#include <pineforge/market_driver.hpp>
+#include <pineforge/order_money.hpp>
+#include <pineforge/order_run.hpp>
+
+#include "order_words.hpp"
 
 #include <cmath>
-#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <limits>
-#include <variant>
 #include <vector>
 
 namespace {
-using namespace pineforge;
-namespace no = native_order;
-using Phase = NativePathPhase;
+namespace om = pineforge::order_machine;
+namespace orders = pine::orders;
+using pineforge::Bar;
+using om::Side;
+using Phase = pineforge::NativePathPhase;
 constexpr double market = std::numeric_limits<double>::quiet_NaN();
 
 struct Terms {
@@ -22,53 +28,12 @@ struct Terms {
     double percent_fee = 0;
     double margin = 50;
     int slip = 0;
+    double fee_per_unit = 0;
 };
 
 struct Reading {
     int bar;
     double position, equity;
-};
-
-class Book final : public source::PineStrategyHost {
-public:
-    using Script = void (*)(Book&, int);
-
-    Book(Terms terms, int watch, Script script) : watch_(watch), script_(script) {
-        attach_pine_execution_adapter();
-        source::PineStrategyConfig config;
-        config.initial_capital = terms.capital;
-        config.process_orders_on_close = terms.on_close;
-        config.margin_long = config.margin_short = terms.margin;
-        config.commission_type = static_cast<int>(CommissionType::PERCENT);
-        config.commission_value = terms.percent_fee;
-        config.slippage = terms.slip;
-        config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
-        config.default_qty_value = 100;
-        configure_pine_strategy(config);
-        set_syminfo_string("tickerid", "AAA:XXX");
-        set_syminfo_mintick(1);
-        set_syminfo_pointvalue(1);
-        set_syminfo_metadata("qty_step", 1);
-        fixture_retain_all_events();
-    }
-
-    void on_source_bar(const Bar& bar) override {
-        const int i = pine_bar_index();
-        if (i == watch_) {
-            position = signed_position_size();
-            equity = current_equity() + open_profit(bar.close);
-            if (const auto point = current_execution_point())
-                calculation = point->decision.coordinate.ordinal;
-        }
-        script_(*this, i);
-    }
-
-    double position = market, equity = market;
-    std::uint64_t calculation = 0;
-
-private:
-    int watch_;
-    Script script_;
 };
 
 // Keep the two boundaries in the sequence: both attempts at the close
@@ -88,53 +53,135 @@ struct Step {
 
 Bar flat(double p) { return {p, p, p, p, 1, 0}; }
 
-bool check(const char* name, Terms terms, Book::Script script, std::vector<Bar> bars,
+// A native driver ordinal covers the whole bar. Observe the walk itself:
+// it delivers refusals too, and the account looks between closing rounds.
+class Book final : public om::Host, public om::Money {
+public:
+    using Script = void (*)(Book&, int);
+
+    Book(Terms terms, int watch, Script script)
+        : market_{1, 1, double(terms.slip)},
+          account_(market_, {terms.capital, 1, terms.margin / 100, terms.margin / 100,
+                             terms.fee_per_unit ? om::Terms::PerUnit : om::Terms::Percent,
+                             terms.fee_per_unit ? terms.fee_per_unit : terms.percent_fee}),
+          machine_(market_, order_words::lot_rank, this),
+          walk_(machine_, {false, false, terms.on_close}, *this),
+          watch_(watch), script_(script) {
+        settings_.slippage = terms.slip;
+        settings_.size_kind = orders::SizeKind::PercentOfEquity;
+        settings_.size = 100;
+        settings_.fee_kind = terms.fee_per_unit ? orders::FeeKind::PerUnit : orders::FeeKind::Percent;
+        settings_.fee = terms.fee_per_unit ? terms.fee_per_unit : terms.percent_fee;
+    }
+
+    void play(const Bar& bar) {
+        ++bar_;
+        looks_after_script_ = 0;
+        calculated_ = false;
+        phase_ = Phase::Open;
+        from_ = to_ = bar.open;
+        walk_.open(bar.open);
+        const bool low_first = bar.open - bar.low <= bar.high - bar.open;
+        move(low_first ? Phase::Low : Phase::High, low_first ? bar.low : bar.high);
+        move(low_first ? Phase::High : Phase::Low, low_first ? bar.high : bar.low);
+        move(Phase::Close, bar.close);
+    }
+
+    void entry(const orders::OrderCall& call) { orders::entry(machine_, settings_, at_, call); }
+    void order(const orders::OrderCall& call) { orders::order(machine_, settings_, at_, call); }
+    void close(const orders::CloseCall& call) { orders::close(machine_, settings_, at_, call); }
+    void close_all() { orders::close_all(machine_, settings_, at_, {}); }
+    void cancel_all() { orders::cancel_all(machine_); }
+    double live_position_size() const { return double(machine_.held()); }
+
+    std::vector<Step> actual;
+    double position = market, equity = market;
+    int calculations = 0;
+    bool unexpected_refusal = false;
+
+private:
+    om::Market market_;
+    om::Account account_;
+    om::Machine machine_;
+    om::Run walk_;
+    orders::Settings settings_{1, 1, 1};
+    orders::Moment at_{};
+    int watch_;
+    Script script_;
+    bool calculated_ = false;
+    int looks_after_script_ = 0;
+    int bar_ = -1;
+    Phase phase_ = Phase::None;
+    double from_ = 0, to_ = 0;
+    om::Steps requested_ = 0;
+
+    void move(Phase phase, double price) {
+        phase_ = phase;
+        from_ = to_;
+        to_ = price;
+        if (phase == Phase::Close) walk_.close(price);
+        else walk_.move(price);
+    }
+
+    om::Allowed asked(const om::Asked& call) override { return account_.asked(call); }
+    om::Due booked(const om::Booked& lot, om::Steps waiting) override {
+        return account_.booked(lot, waiting);
+    }
+    om::Due look(double price, om::Steps waiting) override {
+        const auto due = account_.look(price, waiting);
+        // The first look after the script sends the next call. The
+        // second belongs to on_close, just before Run delivers its fills.
+        if (calculated_ && ++looks_after_script_ == 2) {
+            if (bar_ == watch_) actual.push_back({OnClose, bar_, phase_});
+        } else {
+            requested_ = due.steps;
+        }
+        return due;
+    }
+    bool passed(double) override { return false; }
+    void calculate(double price, bool closing) override {
+        ++calculations;
+        calculated_ = true;
+        at_ = {price, account_.equity(price), 1, closing};
+        if (bar_ == watch_) {
+            position = live_position_size();
+            equity = at_.equity;
+            actual.push_back({Calculate, bar_, phase_});
+        }
+        script_(*this, bar_);
+    }
+    void filled(const om::Fill& fill) override {
+        const double t = from_ == to_ ? 0 : (machine_.state().here - from_) / (to_ - from_);
+        const int sign = fill.side == Side::Buy ? 1 : -1;
+        if (fill.refused) {
+            // A refusal has no booked units. Check the attempted buy against
+            // the price limit and retain its requested size from the look.
+            if (!fill.margin || fill.steps || !fill.call.highest || fill.price <= *fill.call.highest)
+                unexpected_refusal = true;
+            actual.push_back({Refused, bar_, phase_, 0, double(sign * requested_), 0, t});
+        } else {
+            double closed = 0;
+            for (const auto& cut : fill.taken) closed += cut.steps;
+            actual.push_back({fill.margin ? Call : Order, bar_, phase_, fill.price, closed,
+                              double(sign * fill.opened), t});
+        }
+    }
+};
+
+bool check(const char* name, Terms terms, Book::Script script, const std::vector<Bar>& bars,
            Reading want, std::initializer_list<Step> expected, double final_position) {
     Book book(terms, want.bar, script);
-    int count = 0;
-    for (auto& bar : bars) bar.timestamp = ++count * 60'000;
-    book.run(bars.data(), count, "1", "1");
-    if (book.last_run_status() || !book.last_error().empty()
-        || book.script_bars_processed() != count || !book.calculation) {
-        std::fprintf(stderr, "%s NOT COMPARED: status %d/0, error '%s'/'', bars %lld/%d, "
-                     "calculation %d/1\n", name, book.last_run_status(), book.last_error().c_str(),
-                     static_cast<long long>(book.script_bars_processed()), count,
-                     int(book.calculation != 0));
+    for (const auto& bar : bars) book.play(bar);
+    if (book.calculations != static_cast<int>(bars.size()) || std::isnan(book.position)) {
+        std::fprintf(stderr, "%s NOT COMPARED: calculations %d/%zu, watched bar %d, position %g/%g\n",
+                     name, book.calculations, bars.size(), want.bar, book.position, want.position);
         return false;
     }
-    std::vector<Step> actual;
-    const Step calculation{Calculate, want.bar, Phase::Close};
-    bool seen = false;
-    for (const auto& row : book.native_events(0)) {
-        if (!seen && row.ordinal > book.calculation) {
-            actual.push_back(calculation);
-            seen = true;
-        }
-        if (row.driver && row.driver->coordinate.interval_index == want.bar
-            && row.driver->coordinate.provenance == NativePriceProvenance::AfterCalculationClose)
-            actual.push_back({OnClose, want.bar, Phase::Close});
-        if (!row.command) continue;
-        if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
-            const bool call = fill->definition->origin == no::RequestOrigin::KernelLiquidation;
-            actual.push_back({call ? Call : Order, fill->interval_index(), fill->cursor.point.path_phase,
-                              fill->resolved_price, fill->closed_units, fill->opened_units,
-                              fill->cursor.t});
-        } else if (const auto* reject = std::get_if<no::MatchRejectedEvent>(&*row.command)) {
-            const auto* flow = std::get_if<no::Transact>(&reject->request().intent);
-            if (reject->definition->origin != no::RequestOrigin::KernelLiquidation
-                || reject->reason != no::MatchRejectReason::InitialMargin || !flow) {
-                std::fprintf(stderr, "%s FAIL: unexpected rejection at bar %d, origin %d reason %d\n",
-                             name, reject->cursor.point.interval_index,
-                             int(reject->definition->origin), int(reject->reason));
-                return false;
-            }
-            const auto& point = reject->cursor.point;
-            // A rejected buy has a requested quantity but no booked price.
-            actual.push_back({Refused, point.interval_index, point.path_phase, 0, flow->signed_units,
-                              0, reject->cursor.t});
-        }
+    if (book.unexpected_refusal) {
+        std::fprintf(stderr, "%s FAIL: expected only margin refusals above the price limit\n", name);
+        return false;
     }
-    if (!seen) actual.push_back(calculation);
+    const auto& actual = book.actual;
     if (book.position != want.position || book.equity != want.equity) {
         std::fprintf(stderr, "%s FAIL: at calculation position %.17g/%.17g equity %.17g/%.17g\n",
                      name, book.position, want.position, book.equity, want.equity);
@@ -170,8 +217,8 @@ bool check(const char* name, Terms terms, Book::Script script, std::vector<Bar> 
 }
 
 void turn(Book& s, int i) {
-    if (i == 0) s.strategy_entry("seed", false, market, market, 100);
-    if (i == 1) s.strategy_entry("turn", true, market, 1000, 500);
+    if (i == 0) s.entry({"seed", Side::Sell, 100});
+    if (i == 1) s.entry({"turn", Side::Buy, 500, market, 1000});
 }
 
 const std::vector<Bar> turn_bars{flat(900), flat(900), {900, 1250, 890, 1100, 1, 0}};
@@ -227,22 +274,22 @@ constexpr Step closing_batch{OnClose, 1, Phase::Close};
 constexpr Reading before_sale{1, 20, 885};
 
 void enter(Book& s, int i) {
-    if (i == 0) s.strategy_entry("long", true, market, 100, 20);
+    if (i == 0) s.entry({"long", Side::Buy, 20, market, 100});
 }
 
 void add_three(Book& s, int i) {
     enter(s, i);
-    if (i == 1) s.strategy_order("add", true, 3);
+    if (i == 1) s.order({"add", Side::Buy, 3});
 }
 
 void add_one(Book& s, int i) {
     enter(s, i);
-    if (i == 1) s.strategy_order("add", true, 1);
+    if (i == 1) s.order({"add", Side::Buy, 1});
 }
 
 void close_position(Book& s, int i) {
     enter(s, i);
-    if (i == 1) s.strategy_close_all();
+    if (i == 1) s.close_all();
 }
 
 bool close_alone(const char* name) {
@@ -281,8 +328,8 @@ bool cancel_at_close(const char* name) {
     return check(name, {1005}, [](Book& s, int i) {
         enter(s, i);
         if (i == 1) {
-            s.strategy_cancel_all();
-            s.strategy_order("trim", false, 3);
+            s.cancel_all();
+            s.order({"trim", Side::Sell, 3});
         }
     }, stop_bars, before_sale, {stop, read_close, {Order, 2, Phase::Open, 101, 3},
                                {Call, 2, Phase::Open, 101, 4}}, 13);
@@ -327,24 +374,37 @@ constexpr Step high_refusal{Refused, 1, Phase::Close, 0, 1, 0, 0};
 constexpr Step close_refusal{Refused, 1, Phase::Close, 0, 1};
 
 void sell(Book& s, int i) {
-    if (i == 0) s.strategy_entry("short", false);
+    if (i == 0) s.entry({"short", Side::Sell});
 }
 
 bool retry_after_buy(const char* name) {
-    // Derived from the rule; the shape of a recorded case: a buy makes the retry fit.
-    // Close: e = 1706 - 15 * 6 = 1616. Short 1695 - 1616 = 79 < 113
-    // calls one. At 113 + 3 = 116, 14 * 116 = 1624 > 1616 and
-    // 1616 / 14 < 116, though 14 * 115 = 1610 would fit.
-    // The next look sends one again. Buy two: before booking their loss,
-    // 1706 - 13 * 9 = 1589 > 13 * 116 = 1508, so that call stands.
-    // Retry: 12 * 116 = 1392 < 1616 and 1616 / 12 > 116. The close
-    // now has 1616 - 3 * 3 = 1607 > 12 * 113, leaving 12 short.
+    // Derived, not measured. To affect the retry, buy before the next
+    // account look. A fee of 75 per unit keeps that look short.
+    // 2831 / (107 + 75) gives 15; after the opening fee, 1706 remains.
+    // At 113, equity 1616 cannot carry 14 * 116. The immediate cover
+    // leaves 1616 - 2 * (3 + 75) = 1460, short of 13 * 113 by 9.
+    // The new call fits: 12 * 116 = 1392. After its fee and slippage,
+    // 1382 covers 12 * 113. Both buys trade on this bar at 116.
+    return check(name, {2831, true, 0, 100, 3, 75}, [](Book& s, int i) {
+        sell(s, i);
+        if (i == 1) s.close({"short", 0, 2, market, true});
+    }, short_bars, {1, -15, 1616},
+       // The immediate buy precedes the second round. Its place is
+       // derived from the rule; the old value had no TradingView reading.
+       {short_fill, high_refusal, read_close, close_refusal,
+        {Order, 1, Phase::Close, 116, 2}, closing_batch, {Call, 1, Phase::Close, 116, 1}}, -12);
+}
+
+bool buy_in_same_round(const char* name) {
+    // Derived, not measured. A plain buy trades before the retry but
+    // both were collected together. The price test still uses 14 * 116
+    // = 1624 > 1616. After the buy, 1610 covers 13 * 113.
     return check(name, slipped, [](Book& s, int i) {
         sell(s, i);
-        if (i == 1) s.strategy_order("cover", true, 2);
+        if (i == 1) s.order({"cover", Side::Buy, 2});
     }, short_bars, {1, -15, 1616},
        {short_fill, high_refusal, read_close, close_refusal, closing_batch,
-        {Order, 1, Phase::Close, 116, 2}, {Call, 1, Phase::Close, 116, 1}}, -12);
+        {Order, 1, Phase::Close, 116, 2}, close_refusal}, -13);
 }
 
 bool retry_without_buy(const char* name) {
@@ -369,8 +429,8 @@ bool final_leg(const char* name) {
     // At 101 the sale of 20 closes 19 and opens one short, needing
     // 101 / 2 against 945 + 19 * 5 = 1040.
     return check(name, {1025}, [](Book& s, int i) {
-        if (i == 0) s.strategy_entry("return", true, 100, 102, 20);
-        if (i == 1) s.strategy_close_all();
+        if (i == 0) s.entry({"return", Side::Buy, 20, 100, 102});
+        if (i == 1) s.close_all();
     }, {flat(95), {95, 110, 93, 96, 1, 0}, flat(101)}, {1, 20, 945},
        {{Order, 1, Phase::Close, 100, 0, 20}, read_close, {Call, 1, Phase::Close, 96, 1},
         {Order, 2, Phase::Open, 101, 19, -1}}, -1);
@@ -393,6 +453,7 @@ int main(int argc, char** argv) {
         {"add_on_close", add_on_close},
         {"close_on_close", close_on_close},
         {"retry_after_buy", retry_after_buy},
+        {"buy_in_same_round", buy_in_same_round},
         {"retry_without_buy", retry_without_buy},
         {"final_leg", final_leg},
     };

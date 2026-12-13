@@ -1,4 +1,3 @@
-#include <pineforge/run_failure.hpp>
 #include <pineforge/source/order_link.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -372,9 +371,14 @@ void margin_fill(const ChartBar& day) {
     // At the low of 100 the ten units need 500 and have 495.
     s.link.bar(day, [](const OrderLink::Piece&, bool) {});
     s.link.end();
-    check("one margin call", 1u, s.closed_trade_count());
-    if (s.closed_trade_count() == 1)
-        check("the call settles at the low", 100, s.closed_trade(0).exit_price);
+    check("NOT COMPARED: expected one margin trade", 1u, s.closed_trade_count());
+    if (s.closed_trade_count() != 1) return;
+    // Derived: the five missing are less than one unit's margin.
+    const auto trade = s.closed_trade(0);
+    check("margin exit", "Margin call", trade.exit_comment);
+    check("the call settles at the low", 100, trade.exit_price);
+    check("called units", 1, trade.qty);
+    check("remaining units", 9, s.signed_position_size());
 }
 
 void separate_open(ChartBar day) {
