@@ -2,18 +2,13 @@
 //
 // The small book is the next-open settled-slot reversal of
 // test_coof_close_entry_pyramiding_slot. The large book adds 150 short
-// sell-limit entries of distinct ids that never fill. Each of them is a
-// same-side pure limit when the probe below is judged, so the slot count
-// meets 150 handles that reach its settled-origin check before it meets the
-// settled short. No public work counter covers the host's open-lot visit:
-// this row checks the admitted and refused results at that size. It does
-// not measure the cost of the visit.
+// sell-limit entries of distinct ids that never fill. They must still be
+// waiting when the script asks for another short, without using any slots.
 //
 // Feed: 40 hourly bars, bar i has O = 100 + 2i, H = O + 3, L = O - 2,
 // C = O + 1. The highest high is H39 = 178 + 3 = 181.
 // Settings: fixed quantity 1, zero commission and slippage, next-open
-// processing, calc_on_order_fills on, and the ANY close rule, so the slot
-// count decides alone (no FIFO ledger record count replaces it).
+// processing, calc_on_order_fills on, and the ANY close rule.
 // Pyramiding P is 1, 2 or 200.
 //
 // Script, in ordinary calculations:
@@ -25,20 +20,11 @@
 //     Both execute at O21 = 142. Limit companion: a full close and a short
 //     sell limit at C20 - 1 = 140, executable at O21 = 142 and filled there.
 //   bar 30: close all, at O31 = 162.
-// The close's fill callback on bar 21 sees the short settled (position -2,
-// one lot) while the short's own applied notification is still queued.
-// That callback submits the probe: a short sell limit of 3 at
+// The calculation after both fills on bar 21 sees the short (position -2,
+// one lot). It submits the probe: a short sell limit of 3 at
 // O[k] + 2 = 102 + 2k, with id "short" (the same id) or "additional".
 //
-// Slots occupied when the probe is judged:
-//   short lots in cohort opened lists: none, as the short's notification
-//     is still queued;
-//   each rest: a pure limit of another id that never filled, so no cohort
-//     lists it as opened and no open lot has its origin. 0 each, 0 in all;
-//   the short: as a pending market entry of another id it counts 1. For the
-//     same id, or as a pure limit, its open lot (origin its incarnation,
-//     2 units) is in the book, so it is settled and counts 1.
-// The total is 1 with or without the rests. The probe is admitted iff
+// Only the filled short occupies a slot. The probe is admitted iff
 // 1 < P: refused at P = 1, admitted at P = 2 and at P = 200, as the small
 // book is refused at 1 and admitted at 2.
 //
@@ -66,10 +52,10 @@
 #include <cstdio>
 #include <limits>
 #include <string>
-#include <variant>
 #include <vector>
 
 #include <pineforge/bar.hpp>
+#include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 namespace {
@@ -82,7 +68,6 @@ constexpr std::int64_t kHour = 3'600'000;
 constexpr int kRests = 150;
 constexpr double kRestLimit = 1000.0;
 constexpr double kMintick = 0.01;               // the probe's syminfo mintick
-constexpr double kRestLevelTolerance = 1e-9;    // the threshold is grid +- 0.5 tick: exact to rounding
 int checks = 0;
 int failures = 0;
 
@@ -134,22 +119,16 @@ public:
             && point->decision.coordinate.provenance == NativePriceProvenance::Calculation;
     }
 
-    // Working requests labelled rest<k> that are sell limits at the rest level.
-    // The adapter hands the core a limit trigger at its trigger threshold, and
-    // for a sell limit that threshold sits half a tick below the grid level the
-    // call gave (source_trigger_threshold in src/source/pine_adapter.cpp: the
-    // grid plus (upward ? -0.5 : 0.5) times the tick, upward for a sell limit).
-    // Measured: 999.995 for a call at 1000 with a mintick of 0.01. The rest
-    // level is therefore matched at that threshold, not at the call's level.
-    // Identity is the label and the limit kind; the probe places only sells.
+    // The pending view reports the sell limit itself.
     int working_rests() const {
         int count = 0;
-        for (const auto& row : native_working_requests()) {
-            if (!row.definition) continue;
-            const auto& request = row.definition->request;
-            const auto* level = std::get_if<native_order::Limit>(&request.trigger);
-            if (level && std::fabs(level->price - (kRestLimit - 0.5 * kMintick)) < kRestLevelTolerance
-                && request.label.rfind("rest", 0) == 0)
+        const auto& view = pending_intent_view();
+        const int size = view.size();
+        for (int i = 0; i < size; ++i) {
+            pf_pending_order_v1_t row{};
+            if (view.copy_v1(i, &row) != 0) return -1;
+            if (!row.is_long && row.limit_price == kRestLimit && std::isnan(row.stop_price)
+                && row.qty == 1.0 && std::string(row.id) == "rest" + std::to_string(count))
                 ++count;
         }
         return count;
@@ -265,8 +244,11 @@ void check_case(int cap, bool first_limit, bool same_id, int limit_bar) {
         {"short", false, 2.0, 21, 31, 142.0, 162.0, -40.0},
     };
     if (admitted) {
-        expected.push_back({same_id ? "short" : "additional", false, 3.0, limit_bar, 31,
-                            probe_limit, 162.0, (probe_limit - 162.0) * 3.0});
+        // ANY closes "additional" before "short", oldest first within
+        // one id. Waiting entries have never opened and do not affect it.
+        expected.insert(same_id ? expected.end() : expected.begin() + 1,
+                        TradeRow{same_id ? "short" : "additional", false, 3.0, limit_bar, 31,
+                                 probe_limit, 162.0, (probe_limit - 162.0) * 3.0});
     }
 
     std::vector<TradeRow> books[2];
@@ -287,8 +269,7 @@ void check_case(int cap, bool first_limit, bool same_id, int limit_bar) {
             CHECK(t.entry_time == kStart + t.entry_bar_index * kHour);
             CHECK(t.exit_time == kStart + t.exit_bar_index * kHour);
         }
-        // The probe was judged in the close's fill callback, before the
-        // short's notification, with the whole book working.
+        // Both opening fills precede the calculation that submits the probe.
         CHECK(p.submitted);
         CHECK(p.submission_bar == 21);
         CHECK(p.submission_size == -2.0);
