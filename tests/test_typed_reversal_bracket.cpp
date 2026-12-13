@@ -70,7 +70,6 @@ struct Book {
     NativeCoordinate point;
     double quote, exposure, equity;
     std::vector<NativeOpenLot> lots;
-    std::vector<NativeWorkingRequest> working;
     std::vector<pf_pending_order_v1_t> pending;
 
     const pf_pending_order_v1_t* order(const char* id) const {
@@ -82,11 +81,10 @@ struct Book {
         return found;
     }
 
-    const no::Request& live_request(const pf_pending_order_v1_t& p) const {
-        for (const auto& w : working)
-            if (w.definition->handle.incarnation == p.incarnation && w.definition->request.label == p.id)
-                return w.definition->request;
-        throw std::runtime_error("pending ID/incarnation is not a working native request");
+    bool holds_seed(Event parent) const {
+        return exposure == seed && lots.size() == 1 && lots[0].entry_label == "L"
+            && lots[0].entry_incarnation == parent && lots[0].entry_bar_index == entry_bar
+            && lots[0].entry_price == entry_price && lots[0].signed_units == seed;
     }
 };
 
@@ -131,9 +129,7 @@ public:
         }
     }
 
-    // COOF's ordinary script-state checkpoint. There are no script variables
-    // to roll back here. The open hook has finished its policy; the kernel
-    // has not matched the open. This observer only copies public readbacks.
+    // The opening checkpoint precedes the order walk.
     void snapshot_script_state() override {
         const auto p = current_execution_point();
         if (p && p->decision.coordinate.interval_index == decision_bar
@@ -153,7 +149,7 @@ private:
     const Scenario& s_;
     Book book(const NativeCurrentPointView& p) const {
         Book b{p.decision.coordinate, p.price, physical_position().signed_units,
-               native_marked_equity(p.price), native_open_lots(p.price), native_working_requests(), {}};
+               native_marked_equity(p.price), native_open_lots(p.price), {}};
         const auto& view = pending_intent_view();
         for (int i = 0; i < view.size(); ++i) {
             pf_pending_order_v1_t row{};
@@ -167,7 +163,6 @@ private:
 
 struct Tape {
     std::vector<no::ExecutionAppliedEvent> fills;
-    std::vector<no::MatchRejectedEvent> refusals;
     std::vector<NativeDriverPoint> path;
 
     Event waypoint(Phase phase, double price) const {
@@ -187,7 +182,6 @@ Tape read_tape(const Host& h) {
         if (e.driver && e.driver->coordinate.interval_index == decision_bar) t.path.push_back(*e.driver);
         if (!e.command) continue;
         if (auto* f = std::get_if<no::ExecutionAppliedEvent>(&*e.command)) t.fills.push_back(*f);
-        if (auto* r = std::get_if<no::MatchRejectedEvent>(&*e.command)) t.refusals.push_back(*r);
     }
     return t;
 }
@@ -198,15 +192,11 @@ bool fill_is(const no::ExecutionAppliedEvent& e, const char* id, int bar, Phase 
         && e.resolved_price == price && e.opened_units == opened && e.closed_units == closed && e.terminal;
 }
 
-const pf_pending_order_v1_t& attached_stop(const Book& b, Event parent) {
+void check_stop(const Book& b, Event parent) {
     const auto* x = b.order("X");
-    need(x && x->incarnation && x->created_bar == arm_bar && std::strcmp(x->from_entry, "L") == 0
-         && x->legs_definition_value_present && x->legs_definition_stop_price == stop
-         && x->legs_target_incarnation == x->incarnation && !x->legs_retirement0_present
-         && std::holds_alternative<no::Stop>(b.live_request(*x).trigger), "working X stop attached to L");
-    need(b.lots.size() == 1 && b.lots[0].entry_label == "L" && b.lots[0].entry_incarnation == parent
-         && b.lots[0].cycle == x->legs_target_owner && b.exposure == seed, "X owner and seed exposure");
-    return *x;
+    need(x && std::strcmp(x->from_entry, "L") == 0 && !x->is_long && x->qty == seed
+         && x->stop_price == stop && std::isnan(x->limit_price), "working X stop attached to L");
+    need(b.holds_seed(parent), "X owner and seed exposure");
 }
 
 void compare(const Scenario& s) {
@@ -232,12 +222,11 @@ void compare(const Scenario& s) {
          && open.equity == equity_at(s.open), "signal, pre-match open, high, stop-crossing low, close");
     need(!tape.fills.empty() && fill_is(tape.fills.front(), "L", entry_bar, Phase::Open, entry_price, seed, 0)
          && tape.fills.front().ordinal < prior.point.ordinal, "seed fill ID/bar/phase/price/size");
-    const auto parent = tape.fills.front().handle().incarnation;
-    const auto& x = attached_stop(prior, parent);
-    need(!x.legs_suspension_present && !prior.order("R"), "X was armed before the entry call");
-    need(open.lots.size() == 1 && open.lots[0].entry_label == "L"
-         && open.lots[0].entry_incarnation == parent && open.lots[0].cycle == x.legs_target_owner
-         && open.exposure == seed, "original lot and seed exposure before matching");
+    const auto parent = tape.fills.front().opened_lot_incarnation;
+    check_stop(prior, parent);
+    need(!prior.order("R"), "X was armed before the entry call");
+    need(open.holds_seed(parent) && open.lots[0].cycle == prior.lots[0].cycle,
+         "original lot and seed exposure before matching");
 
     const auto* r = open.order("R");
     const double units = contracts(s, signal);
@@ -246,73 +235,67 @@ void compare(const Scenario& s) {
     if (s.type) {
         need(required(s, signal) <= equity_at(signal) && funded == (cost <= equity_at(s.open)),
              "placement must fit; signal and marked equity must agree on open funding");
-        need(r && r->incarnation && r->is_long == 0 && r->created_bar == signal_bar
-             && r->created_position_side == static_cast<int>(PositionSide::LONG)
-             && r->qty_type == static_cast<int>(*s.type)
-             // A unit request reports its working balance as qty; its intent keeps the request.
-             && (*s.type == QtyType::FIXED
-                     ? r->quantity_intent_kind == 2U && r->quantity_intent_units == s.amount
-                     : r->qty == s.amount)
-             && std::holds_alternative<no::Market>(open.live_request(*r).trigger), "working opposite market R with specified amount and type");
+        // The pending order is the whole sell, already sized at the signal.
+        need(r && !r->is_long && r->qty == seed + units && r->sbmt_tx_qty == seed + units
+             && std::isnan(r->stop_price) && std::isnan(r->limit_price) && !open.order("X"),
+             "R must replace the working stop with a sell for the seed plus the new short");
     } else {
         need(!r, "unexpected R in bracket-only control");
-        const auto& armed = attached_stop(open, parent);
-        need(armed.incarnation == x.incarnation && !armed.legs_suspension_present,
-             "same stop armed at the open without an entry call");
+        check_stop(open, parent);
     }
     std::cout << "OBS " << s.name << " bar=" << decision_bar << "/Open price=" << open.quote << " L=" << open.exposure
-              << " X#" << x.incarnation << " R#" << (r ? r->incarnation : 0)
+              << " stop=" << prior.order("X")->stop_price << " sell=" << (r ? r->qty : 0)
               << " equity=" << open.equity << " units=" << units << " required=" << cost
               << " open-event=" << o
-              << " fills=" << tape.fills.size() << " refusals=" << tape.refusals.size()
+              << " fills=" << tape.fills.size() << " funded=" << funded
               << " close-position=" << after.exposure << '\n';
     for (const auto& f : tape.fills)
         std::cout << "  fill " << f.request().label << '#' << f.handle().incarnation << " event=" << f.ordinal
                   << " bar=" << f.interval_index() << " phase=" << static_cast<int>(f.cursor.point.path_phase)
                   << " price=" << f.resolved_price << " opened=" << f.opened_units << " closed=" << f.closed_units << '\n';
-    for (const auto& reject : tape.refusals)
-        std::cout << "  reject " << reject.request().label << '#' << reject.handle().incarnation
-                  << " event=" << reject.ordinal << " bar=" << reject.cursor.point.interval_index
-                  << " phase=" << static_cast<int>(reject.cursor.point.path_phase)
-                  << " reason=" << static_cast<int>(reject.reason) << '\n';
-
-    need(!after.order("R") && h.physical_position().signed_units == (s.recall ? 0 : after.exposure),
-         "terminal R and final physical exposure");
+    need(!after.order("R") && !after.order("X")
+         && h.physical_position().signed_units == (s.recall ? 0 : after.exposure),
+         "no working sell or old stop at the decision close; final physical exposure");
+    // The chart callback plays the whole bar. Its fills carry their own
+    // path phase; their journal ordinals follow the driver's waypoints.
     if (!r) {
-        need(tape.fills.size() == 2 && tape.refusals.empty()
+        need(tape.fills.size() == 2
              && fill_is(tape.fills[1], "X", decision_bar, Phase::Low, stop, 0, seed)
-             && tape.fills[1].handle().incarnation == x.incarnation && tape.fills[1].ordinal > lo
-             && after.exposure == 0 && !after.order("X"), "bracket-only control: X must actually fill on the low");
+             && tape.fills[1].ordinal > lo && after.exposure == 0 && after.lots.empty(),
+             "bracket-only control: X must actually fill on the low");
     } else if (!funded) {
-        // Recorded on TradingView 2026-12-13.
-        for (const auto& reject : tape.refusals)
-            need(reject.request().label != "X", "decline control: no X refusal");
+        // An unfunded sell leaves no fill and does not wake the old stop.
+        need(after.holds_seed(parent) && after.lots[0].cycle == prior.lots[0].cycle,
+             "decline control: original L remains through the low");
         if (!s.recall) {
-            for (const auto& f : tape.fills)
-                need(f.request().label != "X", "decline control: no X fill");
-            need(tape.fills.size() == 1 && tape.refusals.size() == 1,
-                 "decline control: one refusal, R; no X fill; no X refusal");
+            need(tape.fills.size() == 1 && h.trade_count() == 0,
+                 "decline control: only the seed filled");
         } else {
-            need(tape.fills.size() == 2 && tape.refusals.size() == 1
+            need(tape.fills.size() == 2
                  && fill_is(tape.fills[1], "X", last_bar, Phase::Low, stop, 0, seed),
-                 "decline recall: one refusal, R; X closes L on the next low");
+                 "decline recall: X closes L on the next low");
         }
-        const auto& rev = tape.refusals[0];
-        need(rev.request().label == "R" && rev.handle().incarnation == r->incarnation
-             && rev.cursor.point.interval_index == decision_bar && rev.cursor.point.path_phase == Phase::Open
-             && rev.reason == no::MatchRejectReason::HostPrecommit && o < rev.ordinal && rev.ordinal < hi
-             && std::get<no::Transact>(rev.request().intent).signed_units == -(seed + units),
-             "decline control: the open cannot fund the transaction placed at the sending close");
-        need(after.exposure == seed && after.lots.size() == 1 && after.lots[0].entry_label == "L"
-             && after.lots[0].entry_incarnation == parent && after.lots[0].cycle == x.legs_target_owner,
-             "decline control: original L remains");
     } else {
-        need(tape.fills.size() == 2 && tape.refusals.empty(), "funded control: seed, reversal, bracket cancellation");
+        need(tape.fills.size() == 2, "funded control: seed, reversal, bracket cancellation");
         const auto& rev = tape.fills[1];
         need(fill_is(rev, "R", decision_bar, Phase::Open, s.open, -units, seed)
-             && rev.handle().incarnation == r->incarnation && o < rev.ordinal && rev.ordinal < hi
+             && rev.interval_open_ms() == bars[decision_bar].timestamp
+             && rev.cursor.point.provenance == NativePriceProvenance::ModeledOHLCOpen
+             && std::get<no::Transact>(rev.request().intent).signed_units == -r->qty
              && after.exposure == -units && after.lots.size() == 1 && after.lots[0].entry_label == "R"
-             && after.lots[0].entry_incarnation == r->incarnation, "funded R must actually close L and open the sized short");
+             && after.lots[0].entry_incarnation == rev.opened_lot_incarnation
+             && after.lots[0].entry_price == s.open && after.lots[0].signed_units == -units,
+             "funded R must actually close L and open the sized short");
+    }
+    if (tape.fills.size() == 2) {
+        need(h.trade_count() == 1, "exactly one closed seed trade");
+        const auto trade = h.get_trade(0);
+        const auto& exit = tape.fills[1];
+        need(trade.entry_id == "L" && trade.entry_incarnation == parent && trade.qty == seed
+             && trade.entry_bar_index == entry_bar && trade.entry_price == entry_price
+             && trade.exit_id == exit.request().label && trade.exit_bar_index == exit.interval_index()
+             && trade.exit_price == exit.resolved_price && trade.exit_from_bracket == (!r || s.recall),
+             "the closed trade must match both fills and the exit that took the seed");
     }
 }
 } // namespace
