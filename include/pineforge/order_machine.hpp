@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <map>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -133,6 +134,7 @@ struct Exit {
     // Asleep preserves the plan without spending a projected close twice.
     // Working keeps its claim even when the book later shows fewer units.
     bool asleep = false;
+    Ticket team = 0; // the group of the standing prices, even at zero units
 };
 
 struct Lot {
@@ -167,6 +169,7 @@ struct Order {
     // price alone can't tell it.
     bool armed = false;
     bool margin = false;  // waiting for the account's turn; close takes the whole balance
+    Ticket team = 0; // collected orders keep the group they joined
 
     Price working_price() const {
         return armed ? Price{Price::Limit, price.limit} : price;
@@ -184,6 +187,8 @@ struct State {
     std::unordered_map<std::string, std::size_t> seen_at; // position of each id in seen
     Ticket tail = 0; // last ticket given
     double here = 0; // chart price, before conversion to ticks
+    // A name can be free while a previous group still has working members.
+    std::map<std::pair<Group::Kind, std::string>, Ticket> groups;
 };
 
 struct Taken {
@@ -341,7 +346,10 @@ private:
     void update(std::vector<Order>::iterator old, Due due);
     void booked(const Booked& lot);
     std::optional<Order> take_call();
-    void play(const Order& order, Steps change, Ticket owner = 0);
+    void play(const Order& order, Steps change, Ticket owner = 0, const Round* round = nullptr);
+    void sleep_exits(Lot& lot, const Round* round = nullptr);
+    Ticket join(const Group& group, Ticket place);
+    void leave(const Group& group, Ticket team, const Round* round = nullptr);
     std::vector<Order>::iterator previous(const std::string& key);
     std::vector<Outcome> place(Order next, std::optional<std::size_t> cap = {});
     bool act(const Group& group, const Turn* filled, Round* round,
