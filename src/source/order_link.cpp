@@ -170,7 +170,7 @@ void OrderLink::jump_to_close(double price, const Calculate& calculate) {
 }
 
 const Bar* OrderLink::first_source_bar(const NativeDecisionContext& context, const Bar* fallback) const {
-    // At the chart callback the driver names the last smaller bar.
+    // At the chart callback the driver names the last source row.
     // Its span includes the boundary prints omitted from chart pieces.
     const Bar* last = host_.scheduler_.lower_path_bar_at(host_, context);
     return last ? last - context.sub_index : fallback;
@@ -180,11 +180,19 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
     const auto& driver = detail::run_consumer(host_);
     const auto* point = driver.current_point();
     const Bar* first = point ? first_source_bar(point->decision, nullptr) : nullptr;
-    const auto count = first ? static_cast<std::size_t>(point->decision.sub_index) + 1 : bar.pieces.size();
-    const auto prices_at = [&](std::size_t i) {
-        if (first) return first[i];
-        const auto& p = bar.pieces[i];
-        return Bar{p.open, p.high, p.low, p.close, 0.0, bar.time_ms};
+    // The scheduler has already separated the chart prints from the
+    // smaller bars. Each print still has a source row for its fills.
+    const auto count = bar.pieces.size();
+    std::size_t offset = 0, last = 0;
+    if (first) {
+        offset = first->open != bar.pieces.front().open;
+        last = static_cast<std::size_t>(point->decision.sub_index);
+    }
+    const auto use_source = [&](std::size_t i) {
+        if (first) {
+            run_->source_time_ms = first[i].timestamp;
+            run_->source_index = static_cast<int>(i);
+        }
     };
     // A smaller bar can straddle two charts. The running range ends
     // with the chart's own prices, not the union of the smaller bars.
@@ -196,15 +204,16 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
     // Compare the prints before rounding. A separate chart open takes
     // waiting orders, then the first piece opens with what the look
     // and the calculation at the chart open sent.
-    if (bar.open != prices_at(0).open) {
+    if (bar.open != bar.pieces.front().open) {
+        use_source(0);
         open(bar.open, calculate);
     }
     for (std::size_t i = 0; i < count; ++i) {
-        const Bar piece = prices_at(i);
-        run_->source_time_ms = piece.timestamp;
-        run_->source_index = static_cast<int>(i);
+        const auto& piece = bar.pieces[i];
+        use_source(offset + i);
         open(piece.open, calculate);
-        const bool high_first = driver.path_high_first(piece);
+        const bool high_first = driver.path_high_first(
+            {piece.open, piece.high, piece.low, piece.close, 0.0, run_->source_time_ms});
         // Equal prices still have distinct destinations on the walk.
         run_->phase = high_first ? NativePathPhase::High : NativePathPhase::Low;
         move(high_first ? piece.high : piece.low, calculate);
@@ -217,6 +226,7 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
         run_->phase = NativePathPhase::Close;
         move(piece.close, calculate);
     }
+    use_source(last);
     jump_to_close(bar.close, at_close);
 }
 
