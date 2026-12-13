@@ -371,6 +371,66 @@ std::vector<Leg> passed_limit(Side held) {
     return {{Price::Limit, held == Side::Buy ? 99.0 : 101.0}};
 }
 
+Ticket add_lot(Machine& m, Side side, const std::string& id, Steps units) {
+    m.start();
+    m.order({id, id, 2, 0}, side, units);
+    const auto fills = m.jump(100);
+    expect_fills(fills, {{id, side, units, 100}});
+    m.start();
+    return fills.front().lot;
+}
+
+// Derived, not measured: the correction spends against the second scope
+// in the book, but the first scope still has first claim at the fill.
+void first_scope(Side side) {
+    auto m = empty_machine();
+    const auto a = add_lot(m, side, "A", 3);
+    add_lot(m, side, "B", 2);
+    m.close({"C", "C", 3, 1}, {"A"}, QuantityIntent::units(1));
+    m.close({"C", "C", 3, 2}, {"B"}, QuantityIntent::units(2));
+    const auto& book = m.book();
+    expect(book.at(0).steps == (side == Side::Buy ? 2 : -2)
+           && book.at(1).steps == (side == Side::Buy ? 2 : -1),
+           "correction did not play the difference against the new scope");
+    const auto fills = m.jump(100);
+    expect_fills(fills, {{"C", opposite(side), 2, 100}});
+    expect(fills[0].call.ref == 2 && fills[0].taken.size() == 1
+           && fills[0].taken[0].lot == a && fills[0].taken[0].steps == 2,
+           "correction lost the first scope or the last call");
+}
+
+// Derived, not measured: closing one whole lot ends the named call.
+// Its remaining order can still be withdrawn without resetting the book.
+void cancel_leftover(Side side) {
+    auto m = holding(side, 2);
+    add_lot(m, side, "H", 5);
+    m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(),
+           {{Price::Limit, side == Side::Buy ? 110.0 : 90.0}});
+    m.order({"O", "O", 2, 2}, opposite(side), 2, {Price::Stop, 100});
+    expect_fills(m.jump(100), {{"O", opposite(side), 2, 100}});
+    expect(m.cover().empty() && m.lots().at(0).exits.size() == 1, "missing leftover");
+    m.start();
+    m.order({"P", "P", 2, 3}, side, 1);
+    m.cancel("X");
+    expect(m.lots()[0].exits.empty() && m.book().size() == 2 && m.book()[1].id == "P",
+           "withdrawing a leftover reset the book or left its order");
+}
+
+// Derived, not measured: even a miss wakes the exit with three units.
+void cancel_and_wake(Side side) {
+    auto m = holding(side, 5);
+    m.exit({"X", "X", 4, 1}, {}, QuantityIntent::all(), passed_limit(side));
+    m.order({"O", "O", 2, 2}, opposite(side), 2);
+    expect(m.lots()[0].exits.at(0).asleep, "order did not put the exit to sleep");
+    m.cancel("missing");
+    expect(!m.lots()[0].exits[0].asleep && m.lots()[0].exits[0].steps == 3
+           && std::abs(m.book().at(0).steps) == 3, "miss did not use the book it found");
+    m.cancel("O");
+    expect(m.orders().empty() && std::abs(m.book().at(0).steps) == 5,
+           "withdrawing an order did not restore the holding");
+    expect_fills(m.jump(100), {{"X", opposite(side), 3, 100}});
+}
+
 // Recorded on TradingView: only the market order and the stop slip.
 void fill_prices(Side side) {
     const double direction = side == Side::Buy ? 1 : -1;
@@ -907,6 +967,9 @@ void shares(Side side) {
 
 bool calls_and_points() {
     const struct { const char* name; void (*run)(Side); } rows[] = {
+        {"first scope", first_scope},
+        {"cancel leftover", cancel_leftover},
+        {"cancel and wake", cancel_and_wake},
         {"fill prices", fill_prices},
         {"highest price", highest_price},
         {"refused fill", refused_fill},

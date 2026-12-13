@@ -3,8 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <tuple>
-#include <unordered_set>
 #include <utility>
 
 namespace pineforge::order_machine {
@@ -205,8 +205,12 @@ void Machine::place(Order next, std::vector<Order>::iterator old) {
     if (next.price.kind == Price::Market) {
         // A correction changes the magnitude already played, irrespective
         // of side. Replacing an order never undoes its earlier play.
-        play(next, found && corrects(*old, next) ? next.steps - old->steps
-                                                : sign(next.side) * next.steps);
+        if (found && corrects(*old, next)) {
+            play(next, next.steps - old->steps);
+            next.close = old->close; // the fill still starts in the first scope
+        } else {
+            play(next, sign(next.side) * next.steps);
+        }
     }
     if (found) {
         if (old->call.function == next.call.function && old->steps == next.steps
@@ -228,10 +232,10 @@ void Machine::cancel(const std::string& id) {
     const auto matches = [&](const auto& item) { return item.call.key == id; };
     bool removed = erase_if(state_.orders, matches);
     removed |= erase_if(state_.cover, matches);
-    for (auto* lot : ranked({})) {
-        removed |= erase_if(lot->exits, matches);
-        review(*lot, before);
-    }
+    // A call can end while its orders on other lots keep working.
+    // Withdrawing those alone does not undo earlier plays.
+    for (auto& lot : state_.lots) erase_if(lot.exits, matches);
+    for (auto* lot : ranked({})) review(*lot, before);
     if (removed) reset_book();
 }
 
@@ -274,6 +278,7 @@ void Machine::review(Lot& lot, Steps projected, const Cover* called) {
 
         const Steps steps = std::min(wanted, available);
         const bool keep = !x.asleep && steps == x.steps;
+        if (x.asleep) x.number = ++state_.tail;
         if (update) {
             auto legs = priced_legs(lot, called->legs, market_.tick, x.trail, state_.here);
             std::vector<Ticket> places;
@@ -348,8 +353,8 @@ Fill Machine::fill(const Due& due, std::optional<double> through) {
         for (auto& lot : state_.lots) {
             if (lot.number != due.owner) continue;
             erase_if(lot.exits, [&](const Exit& x) {
-                if (x.number != due.exit) return false;
-                stands = x.steps > 0;
+                if (x.call.key != order.call.key) return false;
+                stands = !x.asleep && x.number == due.exit && x.steps > 0;
                 return true;
             });
             break;
@@ -440,7 +445,9 @@ std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
     };
     std::vector<Fill> fills;
     std::vector<Due> turn, later;
-    std::optional<std::unordered_set<Ticket>> collected;
+    // A collected order can outlive a sleep and wake. The same exit on
+    // that lot gets only one turn, even when its working order is new.
+    std::set<std::pair<Ticket, std::string>> collected;
     const auto earlier = [](const Due& a, const Due& b) {
         return priority(a.order) < priority(b.order);
     };
@@ -457,10 +464,7 @@ std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
                 if (!reached || priority(order) < priority(*reached)) reached = std::move(order);
             }
             if (!reached || (reached->price.kind == Price::Limit) != limits) continue;
-            if (!limits) {
-                if (!collected) collected.emplace();
-                if (!collected->insert(x.number).second) continue;
-            }
+            if (!limits && !collected.emplace(lot.number, x.call.key).second) continue;
             batch.push_back({std::move(*reached), lot.number, x.number});
         }
     };
