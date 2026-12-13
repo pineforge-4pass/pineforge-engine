@@ -2854,20 +2854,23 @@ void ask_again(Side side) {
     const auto other = opposite(side);
     m.entry({"C", "C", 1, 4}, other, 11, 1);
     const auto& turn = money.questions.back();
+    // The rule is recorded on TradingView (cancel_all leaves the waiting margin call); the prices here are our own.
     expect(turn.own == 11 && turn.units == 23 && turn.held == m.held()
-           && m.orders().at(0).steps == 12, "entry lost the part that closes");
+           && m.orders().size() == 2 && m.orders().front().margin
+           && m.orders().back().steps == 12, "entry lost the part that closes");
     m.cancel_all();
     m.order({"D", "D", 2, 5}, other, 12);
     m.order({"D", "D", 2, 6}, other, 1);
     const auto& plain = money.questions.back();
     expect(!plain.entry && plain.own == 1 && plain.units == 1 && plain.held == m.held()
-           && m.orders().at(0).call.ref == 5 && std::isinf(*m.orders()[0].call.highest),
+           && m.orders().size() == 2 && m.orders().front().margin
+           && m.orders().back().call.ref == 5 && std::isinf(*m.orders().back().call.highest),
            "plain order left too much or lost the whole close");
     const auto count = money.questions.size();
     m.close({"C", "C", 3, 7}, {}, QuantityIntent::all());
     m.exit({"X", "X", 4, 8}, {}, QuantityIntent::all(), {{Price::Stop, 100}});
     expect(money.questions.size() == count, "asked about a close or an exit");
-    expect_fills(m.jump(100), {{"D", other, 12, 100}});
+    expect_fills(m.jump(100), {{"D", other, 12, 100}, {"", other, 8, 100, false, true}});
 }
 
 Trade margin_trade(Side side, Steps steps, double price) {
@@ -2930,14 +2933,15 @@ void orders_at_open() {
     }
 }
 
-// Recorded on TradingView: the close pays for 100. A second 60 leaves 20 short.
+// The rule is recorded on TradingView (a margin call keeps its side and units); the prices here are our own.
+// The close pays for 100. A second 60 leaves 20 short.
 void opening_balance(Side side) {
     const auto other = opposite(side);
     const Steps direction = side == Side::Buy ? 1 : -1;
     const struct { Steps against, call, left; bool second; } rows[] = {
         {0, 80, 40, true}, {10, 40, 70, true}, {25, 80, 15, true},
-        {35, 80, 5, true}, {45, 75, 0, true}, {60, 60, 0, true},
-        {75, 45, 0, true}, {110, 80, 40, true}, {90, 0, -30, false},
+        {35, 80, 5, true}, {45, 80, -5, true}, {60, 80, -20, true},
+        {75, 80, -35, true}, {110, 80, 40, true}, {90, 0, -30, false},
     };
     for (const auto& row : rows) {
         Account money({1, 1}, 10000);
@@ -3046,8 +3050,8 @@ void waiting_between_points(Side side) {
     expect_fills(m.margin_call(better), {});
 }
 
-// Derived, not measured: restore the account separately. Take the side
-// and size from the position at the turn, even after it changes sign.
+// The rule is recorded on TradingView (a margin call keeps its side and units); the prices here are our own.
+// Restore the account separately and turn the position before the call trades.
 void resume_call(Side side) {
     Account money({1, 1}, 5000, 0.5, 2);
     auto m = full_account(money, side);
@@ -3055,7 +3059,9 @@ void resume_call(Side side) {
     Machine restored(saved.market, lot_rank, &saved);
     restored.restore(m.state());
     m.cancel_all();
+    // The rule is recorded on TradingView (cancel_all leaves the waiting margin call); the prices here are our own.
     expect_fills(m.margin_call(100), {});
+    expect(waiting_call(m).steps == 16, "cancel all lost the original account's call");
     restored.start();
     restored.cancel("");
     expect(waiting_call(restored).steps == 16
@@ -3064,9 +3070,11 @@ void resume_call(Side side) {
     const auto other = opposite(side);
     restored.order({"T", "T", 2, 2}, other, 107);
     expect_fills(restored.point(100), {{"T", other, 107, 100}});
-    expect_fills(restored.margin_call(100), {margin_trade(side, 7, 100)});
-    expect(restored.lots().empty() && saved.waiting_at_fill.back() == 0
-           && saved.lots.empty() && money.lots.size() == 1, "restored the wrong account");
+    expect_fills(restored.margin_call(100), {margin_trade(other, 16, 100)});
+    const Steps held = other == Side::Buy ? 23 : -23;
+    expect(restored.held() == held && saved.waiting_at_fill.back() == 0
+           && saved.lots.size() == 2 && saved.lots[0].steps + saved.lots[1].steps == held
+           && money.lots.size() == 1, "restored the wrong account");
 }
 
 // Recorded on TradingView: the old call keeps its price test beside a stop.

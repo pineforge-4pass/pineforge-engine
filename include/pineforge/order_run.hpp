@@ -43,11 +43,12 @@ public:
 //   - The chart close owns the last stretch's calculation. If the last
 //     smaller close differs, visit it before jumping to the chart print;
 //     only a script running at every point calculates at both.
-//     At the print itself: the margin call, another look, the trails,
-//     the immediate closes and, with orders on close, all others and one
-//     more look. Then Host::passed() once more. What is left waits for
+//     At the print itself: the margin call alone, the immediate closes,
+//     another look, the trails and, with orders on close, all others and
+//     one more look. Then Host::passed() once more. What is left waits for
 //     the next opening, and so does what that last passed() sends.
 //
+// A trail's first visit to its start adds a stop without a calculation.
 // A stretch may have no length. The end of a bar is a point of its own
 // even when the price is there already. The caller decides whether to
 // put back the orders between prices of a live bar, with restore().
@@ -66,8 +67,7 @@ public:
     struct Kept {
         bool traded = false;  // something traded since the last calculation's point
         bool called = false;  // the last point's orders still await their round
-        // Derived, not measured: no recorded program needs this mark; one
-        // derived row does (a limit touched at a quiet point with a distance past it).
+        Ticket since = 0; // end of the round before the last calculation
     };
     Kept kept() const;
     void restore(Kept kept);
@@ -79,9 +79,10 @@ private:
     Kept kept_;
 
     void deliver(const std::vector<Fill>& fills);
-    void advance(double price, bool high_or_low);
-    void point(double price, bool closing, bool allows_fill_calculation = true);
-    void closing_print(double price);
+    Machine::Print advance(double price, bool high_or_low);
+    void point(double price, bool closing, Ticket since,
+               bool allows_fill_calculation = true);
+    void closing_print(double price, Machine::Print print);
 };
 
 } // namespace pineforge::order_machine

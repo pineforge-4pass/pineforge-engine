@@ -103,6 +103,7 @@ struct Cover {
     // Waiting survives a flat position so a pending opening gets its exit.
     // Covering ends there or the next holding would inherit an old exit.
     bool waiting = false;
+    Ticket number = 0; // shared by all the lots of this call
 };
 
 struct TrailState {
@@ -110,6 +111,27 @@ struct TrailState {
     double start = 0, offset = 0;
     std::optional<double> best;
     Ticket place = 0; // no place without a claim
+    // A fill can spend the halt without the price ever visiting it.
+    enum class Halt { Pending, Visited, Spent };
+    Halt halt = Halt::Pending;
+    std::optional<double> booked; // equal to the best until its first improvement
+
+    bool pending() const { return place && halt == Halt::Pending; }
+};
+
+// What a single price was made with, before the group took any units.
+struct ExitRecord {
+    double level;
+    Steps units;
+    std::size_t text, call_text;
+    std::optional<double> start, distance;
+    double offset;
+
+    bool matches(double price, Steps granted, std::size_t comment,
+                 const Call& call, const TrailState& trail) const {
+        return level == price && units == granted && text == comment && call_text == call.text
+            && start == trail.price && distance == trail.distance && offset == trail.offset;
+    }
 };
 
 // A limit and a stop can have different reductions from the same group.
@@ -119,6 +141,10 @@ struct Working {
     std::size_t leg;
     Ticket place = 0;
     Steps steps = 0;
+    std::size_t ref = 0, text = 0; // the order that will fill
+    std::optional<ExitRecord> record = {};
+    double called_level = 0; // last resolved terms, even if the order was kept
+    std::size_t called_text = 0;
 };
 
 struct Exit {
@@ -135,6 +161,7 @@ struct Exit {
     // Working keeps its claim even when the book later shows fewer units.
     bool asleep = false;
     Ticket team = 0; // the group of the standing prices, even at zero units
+    Ticket cover = 0;
 };
 
 struct Lot {
@@ -163,12 +190,12 @@ struct Order {
     // first would miss 57 programs, even though the displayed trade list
     // shows the oldest lot closed first.
     std::optional<Scope> close;
-    Ticket place = 0;
+    Ticket place = 0; // zero until queued, including a call waiting behind new orders
     // StopLimit: the stop has been reached. Recorded: the limit works on
     // after the price has left the stop again, on later bars too, so the
     // price alone can't tell it.
     bool armed = false;
-    bool margin = false;  // waiting for the account's turn; close takes the whole balance
+    bool margin = false;  // a waiting call keeps its terms; close takes the whole balance
     Ticket team = 0; // collected orders keep the group they joined
 
     Price working_price() const {
@@ -189,6 +216,7 @@ struct State {
     double here = 0; // chart price, before conversion to ticks
     // A name can be free while a previous group still has working members.
     std::map<std::pair<Group::Kind, std::string>, Ticket> groups;
+    Ticket margin_calls = 0; // orders made, including those that never trade
 };
 
 struct Taken {
@@ -328,7 +356,14 @@ public:
     Steps projected() const;
 
 private:
-    enum class Visit { Point, OnTheWay, Extreme };
+    friend class Run;
+    enum class Visit { Point, OnTheWay, Extreme, Calculation };
+    // The calculation and both closing looks share one chart print.
+    struct Print {
+        std::optional<double> at; // start visited here, if any
+        std::vector<Ticket> born; // exits attached to lots at this print
+        Ticket since = 0; // end of the previous round at this price
+    };
     struct Turn;
     struct Round;
     struct Withdrawals;
@@ -343,9 +378,10 @@ private:
     Steps amount(const QuantityIntent& wish, Steps basis) const;
     void reset_book();
     std::vector<Order>::iterator waiting();
-    void update(std::vector<Order>::iterator old, Due due);
+    void update(std::vector<Order>::iterator old, Due due, Steps direction);
+    void number(Order& order);
     void booked(const Booked& lot);
-    std::optional<Order> take_call();
+    std::optional<Order> take_call(From from = From::NextPoint);
     void play(const Order& order, Steps change, Ticket owner = 0, const Round* round = nullptr);
     void sleep_exits(Lot& lot, const Round* round = nullptr);
     Ticket join(const Group& group, Ticket place);
@@ -362,6 +398,21 @@ private:
                        bool repeated, const Cover* terms);
     bool advance(Lot& lot, Exit& exit, Round& round, bool again);
     bool trails(Round& round);
+    std::vector<Fill> move_to(double price, Visit visit);
+    bool start_at(double tick) const;
+    bool stands(double tick, Print& print);
+    void made_here(Round& round, std::vector<Fill>& fills);
+    void drain(Round& round, std::vector<Fill>& fills);
+    void second(Round& round, std::vector<Fill>& fills);
+    bool steps(Round& round, std::vector<Fill>& fills);
+    std::vector<Fill> halt(double price, Visit visit, double previous,
+                           std::optional<double> shift, Print& print);
+    std::vector<Fill> reply(Ticket since);
+    std::vector<Fill> between(double price);
+    void closing_look(const Print& print);
+    std::vector<Fill> on_close(Print print);
+    std::vector<Fill> closing_call(double price, Ticket since);
+    std::vector<Fill> immediate(Ticket since);
     void open(const Fill& fill, Round& round);
     Fill fill(const Turn& due, Round& round);
     void collect(const Lot& lot, const Exit& exit, Round& round, bool limits, double through = 0);

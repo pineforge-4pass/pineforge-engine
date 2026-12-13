@@ -82,23 +82,95 @@ void high_on_tick() {
     w.expect_exit(8061 * tick);
 }
 
-void opening_tick() {
+// Derived from the recorded rule (trails see the chart's own price at the open); the old value had no TradingView reading.
+void raw_open() {
     Walk w(Side::Buy, 80.41);
     w.to_high(80.635);
     w.run.close(80.61);
     w.run.open(80.705);
-    w.expect_trail(8071 * tick, 8068 * tick);
+    w.expect_trail(80.705, 8067 * tick);
     w.run.move(80.675);
-    w.expect_exit(8068 * tick);
+    w.expect_trail(80.705, 8067 * tick);
     w.run.move(80.75);
     w.run.close(80.74);
+    w.expect_trail(80.75, 8072 * tick);
+}
+
+void high_just_short() {
+    Walk w(Side::Buy, 80.41);
+    w.run.open(80.45);
+    w.run.move(80.40);
+    w.run.move(80.606);
+    w.expect_trail(8061 * tick, 8058 * tick);
+    w.run.close(80.575);
+    w.expect_exit(8058 * tick);
+}
+
+void low_just_short() {
+    Walk w(Side::Sell, 80.59);
+    w.run.open(80.55);
+    w.run.move(80.60);
+    w.run.move(80.394);
+    w.expect_trail(8039 * tick, 8042 * tick);
+    w.run.close(80.425);
+    w.expect_exit(8042 * tick);
+}
+
+void open_below_tick() {
+    Walk w(Side::Buy, 80.41);
+    w.to_high(80.70);
+    w.run.close(80.69);
+    w.expect_trail(80.70, 8067 * tick);
+    w.run.open(80.7451);
+    w.expect_trail(80.7451, 8071 * tick);
+    w.run.move(80.7451);
+    w.run.move(80.715);
+    w.run.close(80.735);
+    w.expect_trail(80.7451, 8071 * tick);
+}
+
+// A fraction is part of the best even with no offset. A sell stop
+// still goes down to the next tick, not up to the nearest one.
+void zero_offset() {
+    Walk w(Side::Buy, 80.41);
+    w.machine.exit({"trail", "trail"}, {"lot"}, pineforge::QuantityIntent::all(),
+                   {{Price::Trail, 80.61, false, 0}});
+    w.run.open(80.627);
+    w.expect_trail(80.627, 8062 * tick);
+    w.run.move(80.62);
+    w.expect_exit(8062 * tick);
+}
+
+// The exit's own look cannot spend the last bit. After a close is
+// cancelled, the joint look can restore the units at the same stop.
+void joint_look() {
+    struct Closing : Walk {
+        using Walk::Walk;
+        void calculate(double, bool) override {
+            machine.exit({"trail", "trail"}, {"lot"}, pineforge::QuantityIntent::all(),
+                         {{Price::Trail, 12.30, false, 0}});
+            machine.close({"cut", "cut"}, {}, pineforge::QuantityIntent::all());
+            machine.cancel("cut");
+        }
+    };
+    Closing w(Side::Sell, 12.40);
+    w.run.open(12.40);
+    w.run.close(12.28);
+    w.expect_trail(1228 * tick, 1228 * tick);
+    require(w.machine.lots().at(0).exits.at(0).work.at(0).steps == 1,
+            "joint look missed the last bit");
+    w.run.open(12.31);
+    w.expect_exit(1231 * tick);
 }
 } // namespace
 
 int main() {
     const struct { const char* name; void (*run)(); } rows[] = {
         {"raw high", raw_high}, {"raw low", raw_low},
-        {"high on tick", high_on_tick}, {"opening tick", opening_tick},
+        {"high on tick", high_on_tick}, {"raw open", raw_open},
+        {"high just short", high_just_short}, {"low just short", low_just_short},
+        {"open below tick", open_below_tick}, {"zero offset", zero_offset},
+        {"joint look", joint_look},
     };
     int status = 0;
     for (const auto& row : rows) {

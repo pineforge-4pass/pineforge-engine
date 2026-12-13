@@ -1,5 +1,7 @@
 #include <pineforge/order_run.hpp>
 
+#include <utility>
+
 namespace pineforge::order_machine {
 
 Run::Run(Machine& machine, When when, Host& host)
@@ -16,62 +18,64 @@ void Run::deliver(const std::vector<Fill>& fills) {
     }
 }
 
-void Run::point(double price, bool closing, bool allows_fill_calculation) {
-    machine_.look(price);
+void Run::point(double price, bool closing, Ticket since,
+                bool allows_fill_calculation) {
+    kept_.since = since;
     kept_.called = host_.passed(price);
     if (closing || when_.every_point ||
         (allows_fill_calculation && when_.after_fills && kept_.traded)) {
         machine_.start();
         host_.calculate(price, closing);
-        kept_ = {false, true};
+        kept_.traded = false;
+        kept_.called = true;
     }
 }
 
 void Run::open(double price) {
-    deliver(machine_.jump(price));
-    point(price, false);
+    Machine::Print print;
+    deliver(machine_.halt(price, Machine::Visit::Point, machine_.state().here, {}, print));
+    point(price, false, print.since);
 }
 
-void Run::advance(double price, bool high_or_low) {
+Machine::Print Run::advance(double price, bool high_or_low) {
     const double here = machine_.state().here;
-    // A waiting call trades in one round with what was sent here. A round
-    // at a quiet point would fill a merely touched limit.
-    deliver(kept_.called ? machine_.jump(here) : machine_.margin_call(here));
+    deliver(machine_.reply(kept_.since));
 
-    // Each round can change which level is next. Leave the end for
-    // its own visit, even when it is a level or the stretch is empty.
+    // A start at the very end of a move precedes the chart print.
+    const double end = machine_.mark(price);
     while (const auto level = machine_.next(machine_.state().here, price)) {
-        if (*level == machine_.mark(price)) break;
-        deliver(machine_.point(*level, true));
+        if (*level == end && !machine_.start_at(end)) break;
+        deliver(machine_.between(*level));
     }
-    deliver(high_or_low ? machine_.extreme(price) : machine_.point(price));
+    const auto visit = high_or_low ? Machine::Visit::Extreme : Machine::Visit::Point;
+    Machine::Print print;
+    deliver(machine_.halt(price, visit, here, machine_.market_.through, print));
+    return print;
 }
 
 void Run::move(double price, bool allows_fill_calculation) {
-    advance(price, true);
-    point(price, false, allows_fill_calculation);
+    const auto print = advance(price, true);
+    point(price, false, print.since, allows_fill_calculation);
 }
 
 void Run::close(double price) {
-    advance(price, false);
-    closing_print(price);
+    closing_print(price, advance(price, false));
 }
 
 void Run::jump_to_close(double price) {
-    deliver(machine_.jump(price));
-    closing_print(price);
+    Machine::Print print;
+    deliver(machine_.halt(price, Machine::Visit::Point, machine_.state().here, {}, print));
+    closing_print(price, std::move(print));
 }
 
-void Run::closing_print(double price) {
-    point(price, true);
-    deliver(machine_.margin_call(price));
-    machine_.look(price);
-    // The trails see the closing calls before any of them can trade.
-    deliver(machine_.this_point());
-    if (when_.on_close) {
-        deliver(machine_.jump(price));
-        machine_.look(price);
-    }
+void Run::closing_print(double price, Machine::Print print) {
+    point(price, true, print.since);
+    // Everything after the calculation belongs to one round here.
+    deliver(machine_.closing_call(price, print.since));
+    deliver(machine_.immediate(print.since));
+    machine_.closing_look(print);
+    if (when_.on_close) deliver(machine_.on_close(print));
+    machine_.stands(machine_.mark(price), print);
     // The last orders wait for the next opening. Only trades at that
     // opening can earn a calculation there.
     host_.passed(price);
