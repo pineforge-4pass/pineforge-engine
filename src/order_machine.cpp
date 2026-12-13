@@ -364,40 +364,63 @@ void Machine::reset_book() {
         if (lot.steps) state_.book.push_back({lot.id, lot.steps, lot.number});
 }
 
-std::vector<Order>::iterator Machine::waiting() {
-    return std::find_if(state_.orders.begin(), state_.orders.end(),
-                        [](const Order& order) { return order.margin; });
+Steps Machine::waiting() const {
+    Steps total = 0;
+    for (const auto& order : orders())
+        if (order.margin) total += order.steps;
+    return total;
 }
 
-void Machine::update(std::vector<Order>::iterator old, Due due, Steps direction) {
+void Machine::update(Due due, Steps direction, Steps available) {
     check(due.steps >= 0, "Due::steps", "at least 0", due.steps);
-    if (due.steps > 0)
-        check(!std::isnan(due.highest), "Due::highest", "a number other than NaN", due.highest);
+    if (due.steps > 0 && due.highest)
+        check(!std::isnan(*due.highest), "Due::highest", "a number other than NaN", *due.highest);
+    due.steps = std::min(due.steps, available);
     auto& orders = state_.orders;
-    if (old != orders.end()) {
-        if (due.steps && !due.sent) {
-            old->steps = due.steps;
-            old->call.highest = due.highest;
+    // A carried call keeps its places and owners. A point can cut the
+    // total still waiting, but a later fill cannot redistribute it.
+    if (due.steps && !due.sent) {
+        Steps left = due.steps;
+        for (auto& order : orders) {
+            if (!order.margin) continue;
+            order.steps = reserve(left, order.steps);
+            if (order.call.highest) order.call.highest = due.highest;
+        }
+        if (!left) {
+            erase_if(orders, [](const Order& o) { return o.margin && !o.steps; });
             return;
         }
-        orders.erase(old);
     }
+    erase_if(orders, [](const Order& o) { return o.margin; });
     if (!due.steps) return;
-    Order call;
-    call.margin = true;
-    call.side = direction > 0 ? Side::Sell : Side::Buy;
-    call.steps = due.steps;
-    call.call.highest = due.highest;
-    call.place = ++state_.tail;
-    orders.push_back(std::move(call));
+    const auto send = [&](Steps steps, Ticket owner) {
+        Order call;
+        call.margin = true;
+        call.side = direction > 0 ? Side::Sell : Side::Buy;
+        call.steps = steps;
+        call.call.highest = due.highest;
+        call.place = ++state_.tail;
+        call.owner = owner;
+        orders.push_back(std::move(call));
+    };
+    if (due.highest) {
+        send(due.steps, 0);
+    } else {
+        // One call spends one size across the lots in exit order.
+        Steps left = due.steps;
+        for (const auto* lot : ranked({})) {
+            if (!left) break;
+            const Steps part = reserve(left, std::abs(lot->steps));
+            if (part) send(part, lot->number);
+        }
+    }
     reset_book();
 }
 
 void Machine::booked(const Booked& lot) {
-    const auto old = waiting();
     // A look between cuts sees the side of the lots being booked,
     // even when the fill has already spent the last one.
-    update(old, money_->booked(lot, old == state_.orders.end() ? 0 : old->steps), lot.steps);
+    update(money_->booked(lot, waiting()), lot.steps);
 }
 
 void Machine::number(Order& order) {
@@ -410,17 +433,18 @@ void Machine::number(Order& order) {
 void Machine::look(double price) {
     check_finite("price", price);
     if (!money_) return;
-    const auto old = waiting();
     // A shortage between fills can outlast the lots that caused it.
     // At the halt both the size and the side come from what is held now.
     const Steps position = held();
-    const Steps pending = old == state_.orders.end() ? 0 : std::min(old->steps, std::abs(position));
-    const auto due = money_->look(mark(price), pending);
-    update(old, due, position);
+    const Steps available = std::abs(position);
+    const auto due = money_->look(mark(price), std::min(waiting(), available));
+    update(due, position, available);
     if (due.steps) {
-        auto& call = *waiting();
-        call.side = position > 0 ? Side::Sell : Side::Buy;
-        number(call);
+        for (auto& order : state_.orders) {
+            if (!order.margin) continue;
+            order.side = position > 0 ? Side::Sell : Side::Buy;
+            number(order);
+        }
     }
     if (due.sent)
         for (auto& lot : state_.lots) sleep_exits(lot);
@@ -432,31 +456,34 @@ void Machine::account_close(Call call) {
     const auto position = held();
     const auto units = std::abs(position);
     if (!units) return;
-    update(waiting(), {units, std::numeric_limits<double>::infinity(), true}, position);
+    update({units, std::numeric_limits<double>::infinity(), true}, position);
     auto& order = state_.orders.back();
     order.call = std::move(call);
     order.close = Scope{};
     for (auto& lot : state_.lots) sleep_exits(lot);
 }
 
-std::optional<Order> Machine::take_call(From from) {
-    const auto old = waiting();
-    if (old == state_.orders.end()) return {};
-    if (!old->place) {
-        if (from == From::ThisPoint) return {};
-        old->place = ++state_.tail;
+void Machine::take_call(std::vector<Turn>& turns, From from) {
+    // Collect the whole call before its first fill can send another.
+    for (auto& order : state_.orders) {
+        if (!order.margin) continue;
+        if (!order.place) {
+            if (from == From::ThisPoint) return;
+            order.place = ++state_.tail;
+        }
+        Order call = std::move(order);
+        if (call.close) {
+            if (lots().empty()) continue;
+            call.steps = std::abs(held());
+            call.side = exit_side(lots().front());
+            call.margin = false; // the caller's close keeps its own fill reason
+        } else {
+            number(call);
+        }
+        const Ticket owner = call.owner;
+        turns.push_back({std::move(call), owner, 0});
     }
-    Order call = std::move(*old);
-    state_.orders.erase(old);
-    if (call.close) {
-        if (lots().empty()) return {};
-        call.steps = std::abs(held());
-        call.side = exit_side(lots().front());
-        call.margin = false; // the caller's close keeps its own fill reason
-    } else {
-        number(call);
-    }
-    return call;
+    erase_if(state_.orders, [](const Order& o) { return o.margin; });
 }
 
 void Machine::start() {
@@ -979,7 +1006,7 @@ Fill Machine::fill(const Turn& due, Round& round) {
     Fill result{order.call, order.side, order.steps, price, {}, 0, 0, due.owner, due.leg,
                 order.margin, false, order.place, 0, working};
     bool stands = false;
-    if (due.owner) {
+    if (due.exit) {
         for (auto& lot : state_.lots) {
             if (lot.number != due.owner) continue;
             erase_if(lot.exits, [&](const Exit& x) {
@@ -1014,7 +1041,7 @@ Fill Machine::fill(const Turn& due, Round& round) {
             });
             return;
         }
-        if (due.owner) {
+        if (due.exit) {
             lot.done.push_back(order.call.key);
             if (lot.number != due.owner) {
                 const auto same_id = [&](const Exit& x) { return x.call.key == order.call.key; };
@@ -1087,7 +1114,9 @@ std::vector<Fill> Machine::jump(double price) {
     check_finite("price", price);
     state_.here = price;
     // A jump must reach the same distance as a move, but trades at the opening price.
-    return trade({mark(price), price}, market_.through, take_call());
+    Round round{mark(price), price};
+    take_call(round.later);
+    return trade(std::move(round), market_.through);
 }
 
 std::vector<Fill> Machine::point(double price, bool on_the_way) {
@@ -1126,23 +1155,23 @@ std::vector<Fill> Machine::immediate(Ticket since) {
 }
 
 std::vector<Fill> Machine::closing_call(double price, Ticket since) {
-    auto call = take_call(From::ThisPoint);
-    if (!call) return {};
     // Nothing else arms or trades in the closing call's turn.
     Round round{mark(price), price};
     round.print.since = since;
-    return {fill({std::move(*call), 0, 0}, round)};
+    take_call(round.turn, From::ThisPoint);
+    std::vector<Fill> fills;
+    for (const auto& due : round.turn) fills.push_back(fill(due, round));
+    return fills;
 }
 
 std::vector<Fill> Machine::margin_call(double price) {
     check_finite("price", price);
-    auto call = take_call(From::ThisPoint);
-    if (!call) return {};
     // Only the exits made by these fills may follow the call here.
     Round round{mark(price), price};
+    take_call(round.turn, From::ThisPoint);
+    if (round.turn.empty()) return {};
     round.after = state_.tail;
     round.print.since = state_.tail;
-    round.turn.push_back({std::move(*call), 0, 0});
     return rounds(round);
 }
 
@@ -1217,9 +1246,8 @@ bool Machine::stands(double tick, Print& print) {
     return found;
 }
 
-std::vector<Fill> Machine::trade(Round round, double through, std::optional<Order> call) {
+std::vector<Fill> Machine::trade(Round round, double through) {
     round.print.since = state_.tail;
-    if (call) round.later.push_back({std::move(*call), 0, 0});
     if (round.from == From::ThisPoint) trails(round);
     auto fills = rounds(round, through);
     const bool start = stands(round.price, round.print);
@@ -1237,7 +1265,7 @@ void Machine::drain(Round& round, std::vector<Fill>& fills) {
 }
 
 void Machine::second(Round& round, std::vector<Fill>& fills) {
-    if (auto call = take_call()) round.later.push_back({std::move(*call), 0, 0});
+    take_call(round.later);
     drain(round, fills);
 }
 
@@ -1268,9 +1296,7 @@ std::vector<Fill> Machine::halt(double price, Visit visit, double previous,
     state_.here = price;
     Round round{mark(price), price, From::NextPoint, shift, visit};
     round.previous = previous;
-    if (!shift) {
-        if (auto call = take_call()) round.later.push_back({std::move(*call), 0, 0});
-    }
+    if (!shift) take_call(round.later);
     std::vector<Fill> fills;
     while (steps(round, fills)) second(round, fills);
     print = std::move(round.print);

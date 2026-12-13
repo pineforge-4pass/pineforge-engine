@@ -197,6 +197,7 @@ struct Order {
     bool armed = false;
     bool margin = false;  // a waiting call keeps its terms; close takes the whole balance
     Ticket team = 0; // collected orders keep the group they joined
+    Ticket owner = 0; // a queued exit keeps its lot until its turn
 
     Price working_price() const {
         return armed ? Price{Price::Limit, price.limit} : price;
@@ -299,7 +300,7 @@ struct Allowed {
 
 struct Due {
     Steps steps = 0; // zero clears the waiting call
-    double highest = 0;
+    std::optional<double> highest = 0; // absent for market exits on individual lots
     bool sent = false; // a new call, even if its size is the same
 };
 
@@ -377,11 +378,11 @@ private:
     Steps cut(double units) const;
     Steps amount(const QuantityIntent& wish, Steps basis) const;
     void reset_book();
-    std::vector<Order>::iterator waiting();
-    void update(std::vector<Order>::iterator old, Due due, Steps direction);
+    Steps waiting() const;
+    void update(Due due, Steps direction, Steps available = std::numeric_limits<Steps>::max());
     void number(Order& order);
     void booked(const Booked& lot);
-    std::optional<Order> take_call(From from = From::NextPoint);
+    void take_call(std::vector<Turn>& turns, From from = From::NextPoint);
     void play(const Order& order, Steps change, Ticket owner = 0, const Round* round = nullptr);
     void sleep_exits(Lot& lot, const Round* round = nullptr);
     Ticket join(const Group& group, Ticket place);
@@ -416,7 +417,7 @@ private:
     void open(const Fill& fill, Round& round);
     Fill fill(const Turn& due, Round& round);
     void collect(const Lot& lot, const Exit& exit, Round& round, bool limits, double through = 0);
-    std::vector<Fill> trade(Round round, double through, std::optional<Order> call = {});
+    std::vector<Fill> trade(Round round, double through);
     std::vector<Fill> rounds(Round& round, double through = 0);
 };
 

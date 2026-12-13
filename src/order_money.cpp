@@ -54,6 +54,7 @@ Due assess(const Account& account, const Market& market, const Terms& terms, dou
         const double cut = steps ? 4 * steps : std::round(1 / market.step);
         waiting = cut >= held ? held : static_cast<Steps>(cut);
     }
+    if (!terms.oldest_first) return {waiting, std::nullopt, missing > 0};
     return {waiting, highest(equity, rate, held - waiting, market), missing > 0};
 }
 
