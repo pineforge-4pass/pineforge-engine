@@ -83,14 +83,16 @@ void equal_fits(Side side) {
     CHECK(m.held() == 0);
 }
 
-// Recorded on TradingView with other numbers: use the reducing order's rate.
+// Recorded on TradingView with other numbers: the reducing order's rate is higher.
 void reduction(Side side) {
     const bool buy = side == Side::Buy;
     Desk d({200, 1, buy ? 0.3 : 1, buy ? 1 : 0.3});
     d.hold(side, 4); // 4 * 100 * 0.3 = 120
-    d.m.order({"small", "small"}, opposite(side), 1);
+    const auto cut = d.m.order({"small", "small"}, opposite(side), 1).at(0);
+    CHECK(cut.what == Outcome::What::Refused && cut.why == Outcome::Why::Money);
     CHECK(d.m.orders().empty()); // 3 * 100 * 1 > 200
     d.m.order({"half", "half"}, opposite(side), 2);
+    CHECK(d.m.orders().at(0).call.highest > 100); // the price test still uses 0.3
     fills(d.m.jump(100), {{"half", opposite(side), 2, 100}});
     CHECK(d.m.held() == sign(side) * (4 - 2));
 }
@@ -106,6 +108,18 @@ void dearer_held_side(Side side) {
     const auto cut = d.m.order({"cut", "cut"}, opposite(side), 1, quote).at(0);
     CHECK(cut.what == Outcome::What::Refused && cut.why == Outcome::Why::Money);
     CHECK(d.m.orders().empty());
+}
+
+// The rule is recorded on TradingView; the prices here are our own.
+void cheaper_turn(Side side) {
+    const bool buy = side == Side::Buy;
+    Desk d({200, 1, buy ? 1 : 0.5, buy ? 0.5 : 1});
+    d.hold(side, 2);
+    d.m.order({"turn", "turn"}, opposite(side), 6);
+    // Four on the new side need 200. The old side's rate would demand 400.
+    CHECK(d.m.orders().at(0).call.highest == 100);
+    fills(d.m.jump(100), {{"turn", opposite(side), 6, 100}});
+    CHECK(d.m.held() == sign(opposite(side)) * 4);
 }
 
 // Derived, not measured: the slipped price can refuse the entire request.
@@ -662,6 +676,7 @@ int main() {
             equal_fits(side);
             reduction(side);
             dearer_held_side(side);
+            cheaper_turn(side);
             slipped_price(side, 0);
             slipped_price(side, 1);
             older_order(side);
