@@ -12815,7 +12815,10 @@ void PineExecutionAdapter::exit_with_reservation_sequence(
     const double book_basis = fifo_named_entry
         ? std::min(std::abs(physical.signed_units), cohort_exposure_for(from_entry))
         : std::abs(physical.signed_units);
-    const double claim = awaits_named_lot ? 0.0 : book_basis + pending_parent_units;
+    // Until the first lot opens, its exit calls wait for the fill.
+    // They cannot reserve the projected entry's units against each other.
+    const double claim = book_basis > 0.0 && !awaits_named_lot
+        ? book_basis + pending_parent_units : 0.0;
     // A named close takes its own entry's units first. The projected
     // position already includes that movement, so cap the two remainders
     // against each other. Keep the original claim for admission below.
