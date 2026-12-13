@@ -201,45 +201,6 @@ std::uint64_t fnv_string(std::string_view value) noexcept {
     return fnv_append(1469598103934665603ULL, value.data(), value.size());
 }
 
-// java.lang.String.hashCode of a UTF-8 id: h = 31 * h + u over its UTF-16 code
-// units, wrapping at 32 bits. False for a malformed UTF-8 sequence: a bad lead
-// or continuation byte, an overlong form, an encoded surrogate or a code point
-// past U+10FFFF (none of which a Pine string can hold).
-bool java_string_hash(std::string_view text, std::uint32_t& hash) noexcept {
-    std::uint32_t h = 0;
-    for (std::size_t i = 0; i < text.size();) {
-        const auto lead = static_cast<unsigned char>(text[i]);
-        std::uint32_t point = 0;
-        std::size_t width = 0;
-        if (lead < 0x80) { point = lead; width = 1; }
-        else if ((lead & 0xE0) == 0xC0) { point = lead & 0x1FU; width = 2; }
-        else if ((lead & 0xF0) == 0xE0) { point = lead & 0x0FU; width = 3; }
-        else if ((lead & 0xF8) == 0xF0) { point = lead & 0x07U; width = 4; }
-        else return false;
-        if (i + width > text.size()) return false;
-        for (std::size_t k = 1; k < width; ++k) {
-            const auto next = static_cast<unsigned char>(text[i + k]);
-            if ((next & 0xC0) != 0x80) return false;
-            point = (point << 6) | (next & 0x3FU);
-        }
-        if ((width == 2 && point < 0x80U) || (width == 3 && point < 0x800U)
-            || (width == 4 && (point < 0x10000U || point > 0x10FFFFU))
-            || (point >= 0xD800U && point <= 0xDFFFU)) {
-            return false;
-        }
-        i += width;
-        if (point >= 0x10000U) {
-            point -= 0x10000U;
-            h = 31U * h + (0xD800U + (point >> 10));
-            h = 31U * h + (0xDC00U + (point & 0x3FFU));
-        } else {
-            h = 31U * h + point;
-        }
-    }
-    hash = h;
-    return true;
-}
-
 void copy_pending_string(std::string_view value, char* out, std::uint8_t* truncated,
                          std::uint64_t* hash) noexcept {
     *hash = fnv_string(value);
@@ -2014,7 +1975,16 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
         for (const auto& lot : pine->pyramid_entries_) root(lot.entry_incarnation);
     }
     for (const auto& handle : first_open_newborns_) root(handle.incarnation);
-    for (const auto& row : live_by_source_key_) root(row.second.incarnation);
+    for (const auto& row : live_by_source_key_) {
+#ifdef PINEFORGE_TEST_SOURCE_KEY_MASK
+        // The strict fixture checks the identities already held by the adapter.
+        if (row.second.identity.shape == detail::LiveSourceIdentity::Shape::Unverified) {
+            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                          "Pine live source key spelling is not represented");
+        }
+#endif
+        root(row.second.incarnation);
+    }
     auto& live_groups = sweep.live_groups;
     auto& source_bars = sweep.source_bars;
     const auto queued_snapshot = [&](const PlacementSnapshot& snapshot) {
@@ -2528,55 +2498,6 @@ void PineExecutionAdapter::permute_exit_phase_rows(
         if (target - base >= trade_exit_phase_.size() && permuted[i] == none) continue;
         set_exit_phase(target, permuted[i]);
     }
-}
-
-
-std::optional<std::vector<std::uint32_t>> PineExecutionAdapter::global_exit_child_ranks(
-        const std::vector<SourceId>& ids) const {
-    const auto buckets_for = [](std::uint32_t peak) {
-        std::uint32_t capacity = 16;
-        while (static_cast<std::uint64_t>(peak) * 16U > static_cast<std::uint64_t>(capacity) * 13U)
-            capacity *= 2;
-        return capacity;
-    };
-    const std::uint32_t capacity = buckets_for(exit_rank_peak_);
-    if (capacity > 32 || buckets_for(exit_rank_alt_peak_) != capacity) return std::nullopt;
-    std::vector<std::uint32_t> bucket(exit_rank_keys_.size());
-    std::vector<std::uint32_t> load(capacity, 0);
-    bool supported = true;
-    exit_rank_keys_.for_each_inserted([&](const auto& key, auto age) {
-        std::uint32_t hash = 0;
-        if (!java_string_hash(key, hash)) { supported = false; return; }
-        bucket[age] = (hash ^ (hash >> 16)) & (capacity - 1);
-        // A bin of eight would make java.util.HashMap treeify or resize. The
-        // count is of entry ids only: a transient close key landing in a bin
-        // of seven would do the same, which no tape reaches.
-        if (++load[bucket[age]] >= 8) supported = false;
-    });
-    if (!supported) return std::nullopt;
-    std::vector<std::size_t> ages;
-    ages.reserve(ids.size());
-    for (const auto& id : ids) {
-        const auto found = exit_rank_keys_.find(id);
-        if (!found) return std::nullopt;
-        const auto age = static_cast<std::size_t>(exit_rank_keys_.get(*found));
-        if (capacity > 16) {
-            for (const auto other : ages)
-                if (bucket[other] == bucket[age]) return std::nullopt;
-        }
-        ages.push_back(age);
-    }
-    std::vector<std::uint32_t> ranks;
-    ranks.reserve(ids.size());
-    for (const auto age : ages) {
-        std::uint32_t rank = 0;
-        for (std::size_t other = 0; other < bucket.size(); ++other) {
-            if (bucket[other] < bucket[age] || (bucket[other] == bucket[age] && other > age))
-                ++rank;
-        }
-        ranks.push_back(rank);
-    }
-    return ranks;
 }
 
 void PineExecutionAdapter::set_exit_phase(std::size_t trade_index, std::uint8_t phase) {
@@ -3528,16 +3449,6 @@ void PineExecutionAdapter::set_cache_policy_for_run(const CacheDefaults& policy)
     consumed_partial_exit_cycles_.set_cache_capacity(policy.consumed_cycle_pages);
 }
 
-PineExecutionAdapter::CohortTable::iterator
-PineExecutionAdapter::require_cohort(const SourceId& id) {
-    auto found = cohorts_by_id_.find(id);
-    if (found == cohorts_by_id_.end()) {
-        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                      "accepted opening has no source cohort");
-    }
-    return found;
-}
-
 } // namespace pineforge::source
 
 // Keep the new storage wiring together, away from part A's
@@ -3612,21 +3523,6 @@ void bind_id_pair_scratch_tables(source::PineExecutionAdapter& adapter,
 
 namespace pineforge::source {
 
-void PineExecutionAdapter::require_cohort_ticket(const SourceId* prospective) const {
-    cohorts_by_id_.require_inserts([&](auto&& visit) {
-        if (prospective) visit(*prospective);
-        for (const auto& row : pending_same_bar_commands_)
-            if (row.opening) visit(row.snapshot.source_id);
-        for (const auto& row : pending_entries_) visit(row.snapshot.source_id);
-        for (const auto& row : pending_coof_requests_)
-            if (row.opening) visit(row.snapshot.source_id);
-        for (const auto& row : delayed_market_orders_)
-            if (row.snapshot.family == PineOrderFamily::Entry
-                || row.snapshot.family == PineOrderFamily::Order)
-                visit(row.snapshot.source_id);
-    });
-}
-
 void PineExecutionAdapter::require_exit_rank_key(const SourceId& id) const {
     // Preserve the 27/28 cutoff: an ignored 28th key needs no ticket, even
     // when its string would exceed the admitted aggregate byte allowance.
@@ -3644,51 +3540,6 @@ void PineExecutionAdapter::require_tree_precommit(const NativePrecommitView& vie
         && (row->second.family == PineOrderFamily::Entry
             || row->second.family == PineOrderFamily::Order))
         require_exit_rank_key(row->second.source_id);
-}
-
-} // namespace pineforge::source
-
-namespace pineforge::source {
-
-std::uint64_t PineExecutionAdapter::checked_live_key(const SourceId& spelling) const {
-    const auto key = key_for(spelling);
-    const auto existing = live_by_source_key_.find(key);
-    if (existing == live_by_source_key_.end()) return key;
-    // Unrepresented keys retain the original hash-only insert/replace/read/erase.
-    if (existing->second.identity.shape == detail::LiveSourceIdentity::Shape::Unverified)
-        return key;
-    const auto previous = placement_.find(existing->second.incarnation);
-    if (previous == placement_.end()) {
-        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                      "Pine live source key has no placement");
-    }
-    if (!existing->second.identity.matches(spelling, previous->second.source_id,
-                                           previous->second.from_entry)) {
-        throw coded<std::logic_error>(RunFailureCode::engine_invariant,
-                                      {{"reason", "order_key_hash_collision"}},
-                                      "Pine live source key collision");
-    }
-    return key;
-}
-
-detail::LiveSourceHandle PineExecutionAdapter::live_source_value(
-        native_order::RequestHandle handle, const SourceId& spelling) const {
-    const auto row = placement_.find(handle.incarnation);
-    if (row == placement_.end()) {
-        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                      "Pine live source key has no placement");
-    }
-    const auto& snapshot = row->second;
-    const detail::LiveSourceHandle value{handle, spelling, snapshot.source_id, snapshot.from_entry};
-#ifdef PINEFORGE_TEST_SOURCE_KEY_MASK
-    // Only the test adapter objects define this seam; the shipped object has
-    // no missing-spelling throw path, runtime switch, diagnostic state or log.
-    if (value.identity.shape == detail::LiveSourceIdentity::Shape::Unverified) {
-        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                      "Pine live source key spelling is not represented");
-    }
-#endif
-    return value;
 }
 
 } // namespace pineforge::source
@@ -3897,13 +3748,6 @@ int PineExecutionAdapter::projected_raw_pending_next(int raw) const noexcept {
     if (!projected_pending_valid_)
         return raw < projected_raw_pending_size() - 1 ? raw + 1 : -1;
     return projected_pending_next_[static_cast<std::size_t>(raw)];
-}
-
-int PineExecutionAdapter::projected_level_resolved(
-        const PlacementSnapshot& snapshot) const noexcept {
-    if (snapshot.from_entry.empty()) return 1;
-    const auto cohort = cohorts_by_id_.find_resident(snapshot.from_entry);
-    return cohort != cohorts_by_id_.end() && !cohort->second.opened.empty() ? 1 : 0;
 }
 
 } // namespace pineforge::source

@@ -1770,12 +1770,6 @@ public:
     void permute_exit_phases(std::size_t start, const std::vector<std::size_t>& indices);
     void permute_exit_phase_rows(std::size_t start, std::size_t count,
                                 const std::function<std::size_t(std::size_t)>& source_at); ExitGroupWork exit_group_work() const noexcept;
-    // The place of each of `ids` among the children one global strategy.exit
-    // fill closes, in TradingView's entry-id table (exit_rank_keys_); nullopt
-    // where the pinned table does not reach (PineStrategyHost::
-    // order_global_exit_children).
-    std::optional<std::vector<std::uint32_t>> global_exit_child_ranks(
-        const std::vector<SourceId>& ids) const;
     void hash_state(BrokerStateHashSink&) const;
     // The v4 folds of one dropped-close receipt and one exit phase, onto a
     // running digest (pine_state_hash.cpp).
@@ -2042,7 +2036,6 @@ private:
 
     NativeStrategyHost& require_host() const;
     bool modeled_input() const;
-    void require_cohort_ticket(const SourceId* prospective = nullptr) const;
     // Erases the placement rows no reader can reach again
     // (pine_adapter.cpp explains the rule); run at every bar open.
     void erase_retired_rows(const NativeDecisionContext&);
@@ -2156,7 +2149,6 @@ private:
     // 192 KiB per adapter, not per engine. One adapter owns each cache;
     // these private disk read caches are never shared across threads.
     CohortTable cohorts_by_id_{pineforge::detail::IdTableReadCache::kCacheBytes};
-    CohortTable::iterator require_cohort(const SourceId&);
     PlacementTable placement_{pineforge::detail::IdTableReadCache::kPairCacheBytes};
     std::unordered_map<std::uint64_t, detail::LiveSourceHandle> live_by_source_key_;
     std::unordered_map<std::uint64_t, BracketRoster> bracket_families_;
@@ -2363,11 +2355,7 @@ private:
     void certify_exit_group(const TradeLedger&, std::size_t start, bool ordered = true);
     void finish_exit_group_sort(::pineforge::detail::CommandScratchStore&,
                                 const ::pineforge::detail::ScratchStoreStats&) noexcept;
-    // TradingView's entry-id table (global_exit_child_ranks): every entry id
-    // in the order of its first fill, never removed, with a running digest,
-    // and the most keys it ever held counting one transient key per live
-    // strategy.close / close_all order -- and, for the alternative the tapes
-    // leave open, per live strategy.order market order too.
+    // Retain the scratch table and its hash fields. The book orders exit children.
     ::pineforge::detail::DiskIdTable<std::uint32_t> exit_rank_keys_{
         pineforge::detail::IdTableReadCache::kCacheBytes};
     std::uint64_t exit_rank_keys_digest_ = 1469598103934665603ULL;
@@ -2493,8 +2481,6 @@ private:
     bool has_live_exit_policy() const noexcept;
     bool has_live_trail_policy() const noexcept;
     void fold_admission_events() const;
-    std::uint64_t checked_live_key(const SourceId&) const;
-    detail::LiveSourceHandle live_source_value(native_order::RequestHandle, const SourceId&) const;
     // Diagnostic only; never folded into continuation state.
     mutable std::uint64_t projected_raw_pending_calls_ = 0;
     // A disposable projection of current raw positions, never row pointers.
@@ -2508,7 +2494,6 @@ private:
     bool ensure_projected_pending_index() const;
     int projected_pending_next(int index) const noexcept;
     int projected_raw_pending_next(int raw) const noexcept;
-    int projected_level_resolved(const PlacementSnapshot&) const noexcept;
     // Bump the version before mutation. Do not keep the returned reference
     // across another pending_write of the same container.
     template<class Row> Row& pending_write(Row& row) noexcept {

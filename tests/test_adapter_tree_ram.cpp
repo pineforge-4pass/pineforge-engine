@@ -129,9 +129,6 @@ public:
         adapter_.hash_state(sink);
         return sink.h;
     }
-    std::optional<std::vector<std::uint32_t>> ranks(const std::vector<std::string>& ids) const {
-        return adapter_.global_exit_child_ranks(ids);
-    }
     bool pending(const char* id, const char* from) const {
         const auto& view = pending_intent_view();
         for (int i = 0; i < view.size(); ++i) {
@@ -165,21 +162,22 @@ void compare_runs(const TreeHost& disk, const TreeHost& ram) {
 
 class MultiHost final : public TreeHost {
 public:
-    explicit MultiHost(bool ram) : TreeHost(owner(ram, 3, 3, 3, 3), true, true) {}
+    explicit MultiHost(bool ram) : TreeHost(owner(ram, 3, 3, 3, 3), true, true) {
+        // ANY lets each child close its own lot, exposing the book's order.
+        fixture_configuration().close_entries_rule_any = true;
+    }
     void on_source_bar(const Bar&) override {
         const int i = pine_bar_index();
-        if (i == 0) { bind_trees(); rank_at_three.reset(); }
+        if (i == 0) bind_trees();
         if (i == 0) strategy_entry("A", true);
         if (i == 2) strategy_entry("Q", true);
         if (i == 4) strategy_entry("B", true);
-        if (i == 5) rank_at_three = ranks({"A", "Q", "B"});
         if (i == 6) strategy_exit("global", "", 100.5, 99.5);
         if (i == 10) strategy_entry("A", true);
         if (i == 12) strategy_entry("B", false);
         if (i == 15) strategy_close("B");
         sample();
     }
-    std::optional<std::vector<std::uint32_t>> rank_at_three;
 };
 
 void multi_entry_and_global_child_order() {
@@ -189,12 +187,16 @@ void multi_entry_and_global_child_order() {
         { ProbeScope scope(disk.operations); disk.run(bars.data(), static_cast<int>(bars.size())); }
         { ProbeScope scope(ram.operations); ram.run(bars.data(), static_cast<int>(bars.size())); }
         compare_runs(disk, ram);
-        // Java hashes A=65,Q=81,B=66 map to buckets 1,1,2 in 16 buckets.
-        // Equal-bucket replay is newest first: Q before A, then B.
-        const std::vector<std::uint32_t> expected{1, 0, 2};
-        require(disk.rank_at_three && ram.rank_at_three
-                && *disk.rank_at_three == expected && *ram.rank_at_three == expected,
-                "global_exit_child_ranks keeps bucket order and reverse age within a bucket");
+        // A and Q share a place in the initial table. The newer Q goes first.
+        const std::vector<std::string> expected{"Q", "A", "B"};
+        for (const auto* host : {&disk, &ram}) {
+            std::vector<std::string> children;
+            for (int i = 0; i < host->trade_count(); ++i) {
+                const auto trade = host->get_trade(i);
+                if (trade.exit_id == "global") children.push_back(trade.entry_id);
+            }
+            require(children == expected, "one global exit closes Q, A and B in order");
+        }
         // Three distinct one-byte ids: Coh=1+96*3+3=292; Rank=1+60*3+3=184.
         require(ram.slab()->region(ScratchResource::cohort).capacity == 292
                 && ram.slab()->region(ScratchResource::cohort).logical_extent == 292
@@ -336,13 +338,11 @@ public:
         if (i < 28) strategy_entry(rank_id(i), true);
         if (i == 27) extent_at_27 = slab() ? slab()->region(ScratchResource::exit_rank).logical_extent : 0;
         if (i == 28) {
-            ignored_key_has_no_rank = !ranks({rank_id(27)}).has_value();
             extent_at_28 = slab() ? slab()->region(ScratchResource::exit_rank).logical_extent : 0;
             strategy_close_all();
         }
         sample();
     }
-    bool ignored_key_has_no_rank = false;
     std::uint64_t extent_at_27 = 0, extent_at_28 = 0;
 };
 
@@ -356,9 +356,15 @@ void twenty_eighth_rank_key_is_ignored() {
     require(ram.extent_at_27 == 1648 && ram.extent_at_28 == 1648
             && ram.slab()->region(ScratchResource::exit_rank).capacity == 1648,
             "27/28 cutoff preserves the exact Rank extent");
-    require(disk.ignored_key_has_no_rank && ram.ignored_key_has_no_rank,
-            "unsupported 28th rank key has no successful child order");
     require(ram.trade_count() == 28, "the ignored rank key still opens and closes a real trade");
+    for (const auto* host : {&disk, &ram}) {
+        std::vector<std::string> closed;
+        for (int i = 0; i < host->trade_count(); ++i)
+            closed.push_back(host->get_trade(i).entry_id);
+        for (int i = 0; i < 28; ++i)
+            require(std::count(closed.begin(), closed.end(), rank_id(i)) == 1,
+                    "close-all covers every entry once, including the 64-byte id");
+    }
 }
 
 struct TreeSnapshot {
