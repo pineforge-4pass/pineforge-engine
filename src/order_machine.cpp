@@ -347,13 +347,31 @@ void Machine::look(double price) {
         for (auto& lot : state_.lots) sleep_exits(lot);
 }
 
+// Order machine 4.4, rules 2d and 2f: send at the account look and
+// take the order in the second round, even with a calculation between.
+void Machine::account_close(Call call) {
+    const auto units = std::abs(held());
+    if (!units) return;
+    update(waiting(), {units, std::numeric_limits<double>::infinity(), true});
+    auto& order = state_.orders.back();
+    order.call = std::move(call);
+    order.close = Scope{};
+    for (auto& lot : state_.lots) sleep_exits(lot);
+}
+
 std::optional<Order> Machine::take_call() {
     const auto old = waiting();
     if (old == state_.orders.end()) return {};
     Order call = std::move(*old);
     state_.orders.erase(old);
     if (lots().empty()) return {};
-    call.steps = std::min(call.steps, std::abs(held()));
+    const auto units = std::abs(held());
+    if (call.close) {
+        call.steps = units;
+        call.margin = false; // the caller's close keeps its own fill reason
+    } else {
+        call.steps = std::min(call.steps, units);
+    }
     call.side = exit_side(lots().front());
     return call;
 }

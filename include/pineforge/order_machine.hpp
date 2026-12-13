@@ -166,7 +166,7 @@ struct Order {
     // after the price has left the stop again, on later bars too, so the
     // price alone can't tell it.
     bool armed = false;
-    bool margin = false;  // a waiting call takes its side at its turn
+    bool margin = false;  // waiting for the account's turn; close takes the whole balance
 
     Price working_price() const {
         return armed ? Price{Price::Limit, price.limit} : price;
@@ -310,6 +310,7 @@ public:
     // A point look can put exits to sleep. Take a waiting call either
     // by itself here or with the market orders at the next jump.
     void look(double price);
+    void account_close(Call call); // like a margin call, for all units held at its turn
     std::vector<Fill> margin_call(double price);
 
     const State& state() const { return state_; }

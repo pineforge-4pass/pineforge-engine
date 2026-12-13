@@ -51,15 +51,19 @@ public:
         return true;
     }
 
-    void filled(const om::Fill& fill, double equity) {
+    void filled(const om::Fill& fill) {
         if (fill.refused) return;
         if (!risk_close(fill.call)) {
             ++fills_;
             if (at_cap()) reach(Reason::FillsPerDay, fills_reached_);
         }
+    }
 
-        // Only a trade that took units can set or draw down the peak.
-        if (fill.taken.empty()) return;
+    // Recorded on TradingView: mark the whole book, including all fees,
+    // at the first account look after one or more fills took units.
+    void drawdown(std::size_t closed, double equity) {
+        if (closed == closed_at_look_) return;
+        closed_at_look_ = closed;
         peak_ = std::max(peak_, equity);
         if (limits.drawdown > 0) {
             const double limit = limits.drawdown_in_percent
@@ -68,10 +72,10 @@ public:
         }
     }
 
-    // closing: the price of this look is the bar's close. Nothing of the bar
-    // is left behind it, so the close trades there and not at the next open.
+    enum class Look { Point, ClosingPrint, AfterClose };
+
     bool passed(om::Machine& machine, const Settings& settings, double equity, std::size_t ref,
-                bool closing = false) {
+                Look look) {
         // A calculation may have set the cap after the fills it counts.
         if (at_cap()) reach(Reason::FillsPerDay, fills_reached_);
         const bool held = machine.held() != 0;
@@ -82,19 +86,29 @@ public:
                 reach(Reason::LossPerDay, loss_reached_);
         }
 
+        // Orders on the close have spent the last round. Keep the reason,
+        // not a size: the next open's first round can change the holding.
+        if (pending_ == Reason::Drawdown && look == Look::AfterClose) return false;
+
         // A flat round spends the close too: a later opening must survive.
         const Reason due = pending_;
         pending_ = Reason::None;
         if (due == Reason::None || !held) return false;
 
+        last_ = due;
+        const auto key = keys_[static_cast<std::size_t>(due) - 1];
+        if (due == Reason::Drawdown) {
+            machine.account_close({key, key, Function::Close, ref});
+            return true;
+        }
+
+        const bool closing = look == Look::ClosingPrint;
         machine.start();
         CloseCall call{};
         call.ref = ref;
         call.immediately = closing;
         detail::send_close(machine, settings, {machine.state().here, equity, 1, closing},
-                           call, keys_[static_cast<std::size_t>(due) - 1], {},
-                           pineforge::QuantityIntent::all());
-        last_ = due;
+                           call, key, {}, pineforge::QuantityIntent::all());
         return true;
     }
 
@@ -135,6 +149,7 @@ private:
     }
 
     double peak_;
+    std::size_t closed_at_look_ = 0;
     double day_equity_ = none;
     std::size_t fills_ = 0;
     std::size_t losing_days_ = 0;

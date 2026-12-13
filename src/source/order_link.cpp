@@ -255,14 +255,20 @@ bool OrderLink::Run::passed(double price) {
     so_far.low = std::min(so_far.low, price);
     so_far.close = price;
     double equity = account.equity(price);
+    risk.drawdown(closed, equity);
+    // Only the daily loss ignores the fees of lots fresh at this price.
     for (const auto& lot : account.state().lots)
         if (std::find(fresh.begin(), fresh.end(), lot.number) != fresh.end()) equity += lot.fee;
+    using Look = pine::orders::Risk::Look;
+    const auto look = to_close ? Look::ClosingPrint
+                               : (closing ? Look::AfterClose : Look::Point);
     at_point = false;
-    closing = false;
-    if (!risk.passed(machine, settings, equity, limit_ref, std::exchange(to_close, false)))
-        return false;
+    closing = to_close = false;
+    if (!risk.passed(machine, settings, equity, limit_ref, look)) return false;
     notes[limit_ref].comment = limit_comment(risk.reason());
-    return true;
+    // Like a margin call, the account close trades alone unless the
+    // script calculates here. Only ordinary orders need a full round.
+    return risk.reason() != pine::orders::Risk::Reason::Drawdown;
 }
 
 void OrderLink::Run::filled(const order_machine::Fill& fill) {
@@ -299,7 +305,7 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
         update_open_excursions();
         detail::run_consumer(host).publish_settled_execution(host, std::move(event), rate);
     }
-    risk.filled(fill, account.equity(fill.price));
+    risk.filled(fill);
 }
 
 std::optional<double> OrderLink::liquidation_price() const {
