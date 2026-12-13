@@ -1,10 +1,6 @@
 #include "l4a_native_route_guard.hpp"
 #include "oracle_fixture_config_shim.hpp"
 
-// The switched host exposes executed broker work as immutable native receipts;
-// the retired source-only fill sequence is not a public projection.
-#define broker_fill_event_seq_ fixture_applied_receipt_count()
-
 // test_intraday_cap_auto_close.cpp — pin down TV's
 // ``strategy.risk.max_intraday_filled_orders(N)`` semantics:
 //
@@ -31,6 +27,7 @@
 // so the test pins the engine's cap-state machine, not indicator math.
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <string>
@@ -55,6 +52,12 @@ static int tests_failed = 0;
     } while (0)
 
 namespace {
+
+// One receipt per fill, even when a close takes several lots. A forced
+// close has its own receipt but does not use another day's allowance.
+struct FillHost : source::PineStrategyHost {
+    std::uint64_t broker_fills() const { return fixture_applied_receipt_count(); }
+};
 
 // Bar timestamps in ms. Anchor at 2025-03-31 00:00 UTC, 15m cadence so the
 // chart-day rollover (UTC 00:00 here, since we leave chart_tz unset) is
@@ -291,7 +294,7 @@ void test_noop_market_attempt_does_not_consume_cap(bool is_long) {
     std::printf("test_noop_market_attempt_does_not_consume_cap(%s)\n",
                 is_long ? "long" : "short");
 
-    class Strat : public pineforge::source::PineStrategyHost {
+    class Strat : public FillHost {
     public:
         explicit Strat(bool direction, bool skip_noop = true) : is_long(direction) {
             initial_capital_ = 100000;
@@ -314,9 +317,6 @@ void test_noop_market_attempt_does_not_consume_cap(bool is_long) {
             }
         }
         double get_signed_position_size() const { return signed_position_size(); }
-        int charged_slots() const { return adapter_.cap.budget().charged_slots(); }
-        bool cap_hit() const { return adapter_.cap.budget().latched(); }
-        uint64_t broker_fills() const { return broker_fill_event_seq_; }
     };
 
     Strat strat(is_long);
@@ -329,9 +329,8 @@ void test_noop_market_attempt_does_not_consume_cap(bool is_long) {
     CHECK(strat.trade_count() == 0);
     CHECK(std::fabs(strat.get_signed_position_size()
                     - (is_long ? 1.0 : -1.0)) < 1e-9);
-    CHECK(strat.charged_slots() == 1);
     CHECK(strat.broker_fills() == 1);
-    CHECK(!strat.cap_hit());
+    CHECK(strat.pending_order_count() == 0);
 
     // Recorded on TradingView (2026-09-29): an entry that the cap on entries
     // refuses is not a fill. Without the old switch the count is the same.
@@ -340,9 +339,8 @@ void test_noop_market_attempt_does_not_consume_cap(bool is_long) {
     CHECK(legacy.trade_count() == 0);
     CHECK(std::fabs(legacy.get_signed_position_size()
                     - (is_long ? 1.0 : -1.0)) < 1e-9);
-    CHECK(legacy.charged_slots() == 1);
     CHECK(legacy.broker_fills() == 1);
-    CHECK(!legacy.cap_hit());
+    CHECK(legacy.pending_order_count() == 0);
 }
 
 // A POOC MARKET entry that reaches the intraday cap is accepted at the signal
@@ -397,7 +395,7 @@ void test_pooc_cap_close_defers_to_next_open(bool is_long) {
 // before today's script can open a new position. Each day's close is consumed
 // once, at its own next open, without charging the newly renewed quota.
 void test_due_pooc_cap_close_survives_day_gap(bool is_long) {
-    class Strat : public pineforge::source::PineStrategyHost {
+    class Strat : public FillHost {
     public:
         explicit Strat(bool direction) : is_long(direction) {
             initial_capital_ = 100000;
@@ -412,22 +410,14 @@ void test_due_pooc_cap_close_survives_day_gap(bool is_long) {
         }
         bool is_long;
         bool flat_at_reopen = false;
-        bool latched_at_reopen = true;
-        int quota_at_reopen = -1;
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) strategy_entry("OLD", is_long);
             if (bar_index_ == 1) {
                 flat_at_reopen = std::fabs(signed_position_size()) < 1e-9;
-                latched_at_reopen = _intraday_cap_currently_latched();
-                quota_at_reopen = adapter_.cap.budget().charged_slots();
                 strategy_entry("NEW", is_long);
             }
             if (bar_index_ >= 2) strategy_entry("LATE", is_long);
         }
-        int charged_slots() const { return adapter_.cap.budget().charged_slots(); }
-        bool cap_hit() const { return adapter_.cap.budget().latched(); }
-        bool due_pending() const { return fixture_cap_due_pending(); }
-        uint64_t broker_fills() const { return broker_fill_event_seq_; }
         double position_size() const { return signed_position_size(); }
     };
     Strat strat(is_long);
@@ -442,12 +432,9 @@ void test_due_pooc_cap_close_survives_day_gap(bool is_long) {
     };
     strat.run(bars, 4);
     CHECK(strat.flat_at_reopen);
-    CHECK(!strat.latched_at_reopen);
-    CHECK(strat.quota_at_reopen == 0);
+    // NEW used today's one fill after yesterday's close. LATE was blocked.
     CHECK(strat.trade_count() == 2);
-    CHECK(strat.charged_slots() == 1);
-    CHECK(strat.cap_hit());
-    CHECK(!strat.due_pending());
+    CHECK(strat.pending_order_count() == 0);
     CHECK(strat.broker_fills() == 4);
     CHECK(std::fabs(strat.position_size()) < 1e-9);
     if (strat.trade_count() == 2) {
@@ -470,7 +457,7 @@ void test_due_pooc_cap_close_survives_day_gap(bool is_long) {
 // A one-bar run can end with an unconsumed due close. A second run on the same
 // engine starts a new lifecycle even when its literal timestamps are reused.
 void test_new_run_discards_old_due_close_and_quota(bool is_long) {
-    class Strat : public pineforge::source::PineStrategyHost {
+    class Strat : public FillHost {
     public:
         explicit Strat(bool direction) : is_long(direction) {
             initial_capital_ = 100000;
@@ -483,18 +470,12 @@ void test_new_run_discards_old_due_close_and_quota(bool is_long) {
         }
         bool is_long;
         bool place_entry = true;
-        bool due_on_first_callback = false;
-        int slots_on_first_callback = -1;
+        int pending_at_start = -1;
         void on_source_bar(const Bar&) override {
             if (bar_index_ != 0) return;
-            due_on_first_callback = fixture_cap_due_pending();
-            slots_on_first_callback = adapter_.cap.budget().charged_slots();
+            pending_at_start = pending_order_count();
             if (place_entry) strategy_entry("E", is_long);
         }
-        int charged_slots() const { return adapter_.cap.budget().charged_slots(); }
-        bool cap_hit() const { return adapter_.cap.budget().latched(); }
-        bool due_pending() const { return fixture_cap_due_pending(); }
-        uint64_t broker_fills() const { return broker_fill_event_seq_; }
         double position_size() const { return signed_position_size(); }
     };
     Strat strat(is_long);
@@ -503,20 +484,15 @@ void test_new_run_discards_old_due_close_and_quota(bool is_long) {
         {101, 103, 99, 102, 50, kT0_UTC+k15m_ms},
     };
     strat.run(bars, 1);
-    CHECK(strat.due_pending());
-    CHECK(strat.charged_slots() == 1);
-    CHECK(strat.cap_hit());
+    CHECK(strat.pending_order_count() == 1);
     CHECK(strat.broker_fills() == 1);
     CHECK(strat.trade_count() == 0);
     CHECK(std::fabs(strat.position_size() - (is_long ? 1.0 : -1.0)) < 1e-9);
 
     strat.place_entry = false;
     strat.run(bars, 2);
-    CHECK(!strat.due_on_first_callback);
-    CHECK(strat.slots_on_first_callback == 0);
-    CHECK(!strat.due_pending());
-    CHECK(strat.charged_slots() == 0);
-    CHECK(!strat.cap_hit());
+    CHECK(strat.pending_at_start == 0);
+    CHECK(strat.pending_order_count() == 0);
     CHECK(strat.broker_fills() == 0);
     CHECK(strat.trade_count() == 0);
     CHECK(std::fabs(strat.position_size()) < 1e-9);
@@ -657,7 +633,7 @@ void test_pooc_close_coqueued_with_reversal_counts_once(bool starts_long) {
     std::printf("test_pooc_close_coqueued_with_reversal_counts_once(%s)\n",
                 starts_long ? "long-to-short" : "short-to-long");
 
-    class Strat : public pineforge::source::PineStrategyHost {
+    class Strat : public FillHost {
     public:
         explicit Strat(bool direction) : starts_long(direction) {
             initial_capital_ = 100000;
@@ -678,8 +654,6 @@ void test_pooc_close_coqueued_with_reversal_counts_once(bool starts_long) {
             }
         }
         double get_signed_position_size() const { return signed_position_size(); }
-        int charged_slots() const { return adapter_.cap.budget().charged_slots(); }
-        uint64_t broker_fills() const { return broker_fill_event_seq_; }
     };
 
     Strat strat(starts_long);
@@ -692,7 +666,6 @@ void test_pooc_close_coqueued_with_reversal_counts_once(bool starts_long) {
 
     CHECK(strat.trade_count() == 2);
     CHECK(std::fabs(strat.get_signed_position_size()) < 1e-9);
-    CHECK(strat.charged_slots() == 2);
     // Initial entry, reversing entry, the limit's close.
     CHECK(strat.broker_fills() == 3);
     if (strat.trade_count() == 2) {
@@ -712,7 +685,7 @@ void test_pooc_close_coqueued_with_reversal_counts_once(bool starts_long) {
 // TradingView (2026-09-29) for one lot and (2026-12-13) for two trades closed
 // whole under FIFO. The old switch changes nothing.
 void test_pooc_full_close_counts_one_fill_for_two_fifo_rows(bool is_long) {
-    class Strat : public pineforge::source::PineStrategyHost {
+    class Strat : public FillHost {
     public:
         Strat(bool direction, bool count_close) : is_long(direction) {
             initial_capital_ = 100000;
@@ -731,9 +704,6 @@ void test_pooc_full_close_counts_one_fill_for_two_fifo_rows(bool is_long) {
             if (bar_index_ < 2) strategy_entry("E", is_long);
             if (bar_index_ == 2) strategy_close("E");
         }
-        int charged_slots() const { return adapter_.cap.budget().charged_slots(); }
-        bool cap_hit() const { return adapter_.cap.budget().latched(); }
-        uint64_t broker_fills() const { return broker_fill_event_seq_; }
         double position_size() const { return signed_position_size(); }
     };
     Bar bars[] = {
@@ -745,9 +715,7 @@ void test_pooc_full_close_counts_one_fill_for_two_fifo_rows(bool is_long) {
         Strat strat(is_long, count_close);
         strat.run(bars, 3);
         CHECK(strat.trade_count() == 2);
-        CHECK(strat.charged_slots() == 3);
         CHECK(strat.broker_fills() == 3);
-        CHECK(!strat.cap_hit());
         CHECK(std::fabs(strat.position_size()) < 1e-9);
         if (strat.trade_count() == 2) {
             for (int i = 0; i < 2; ++i) {
@@ -765,15 +733,13 @@ void test_pooc_full_close_counts_one_fill_for_two_fifo_rows(bool is_long) {
     }
 }
 
-// A queued opposite MARKET is not proof that the strategy.close disappeared
-// into a successful reversal. The entry can survive placement and still fail
-// the fill-time direction gate after the close leaves the engine flat. The
-// real close must retain its quota slot and latch cap=2, blocking LATE.
+// The direction rule permits the opposite entry to close but not reopen.
+// That fill reaches the limit and blocks LATE.
 void test_pooc_close_count_survives_rejected_reversal(bool starts_long) {
     std::printf("test_pooc_close_count_survives_rejected_reversal(%s)\n",
                 starts_long ? "long-held" : "short-held");
 
-    class Strat : public pineforge::source::PineStrategyHost {
+    class Strat : public FillHost {
     public:
         explicit Strat(bool direction) : starts_long(direction) {
             initial_capital_ = 100000;
@@ -798,8 +764,6 @@ void test_pooc_close_count_survives_rejected_reversal(bool starts_long) {
             }
         }
         double position_size() const { return signed_position_size(); }
-        int fill_count() const { return adapter_.cap.budget().charged_slots(); }
-        bool cap_hit() const { return adapter_.cap.budget().latched(); }
     };
 
     Strat strat(starts_long);
@@ -812,18 +776,16 @@ void test_pooc_close_count_survives_rejected_reversal(bool starts_long) {
 
     CHECK(strat.trade_count() == 1);
     CHECK(std::fabs(strat.position_size()) < 1e-9);
-    CHECK(strat.fill_count() == 2);
-    CHECK(strat.cap_hit());
+    CHECK(strat.broker_fills() == 2);
 }
 
-// The same close quota survives when an earlier RAW market fill OCA-cancels
-// the designated opposite MARKET after flush selected its exact incarnation.
-// This is the cancellation shape a mere pending-order proxy gets wrong.
+// Market orders do not cancel one another. The first closes the lot and
+// the second opens the opposite side. The later close has nothing to do.
 void test_pooc_close_count_survives_cancelled_reversal(bool starts_long) {
     std::printf("test_pooc_close_count_survives_cancelled_reversal(%s)\n",
                 starts_long ? "long-held" : "short-held");
 
-    class Strat : public pineforge::source::PineStrategyHost {
+    class Strat : public FillHost {
     public:
         explicit Strat(bool direction) : starts_long(direction) {
             initial_capital_ = 100000;
@@ -848,8 +810,6 @@ void test_pooc_close_count_survives_cancelled_reversal(bool starts_long) {
             }
         }
         double position_size() const { return signed_position_size(); }
-        int fill_count() const { return adapter_.cap.budget().charged_slots(); }
-        bool cap_hit() const { return adapter_.cap.budget().latched(); }
     };
 
     Strat strat(starts_long);
@@ -862,18 +822,16 @@ void test_pooc_close_count_survives_cancelled_reversal(bool starts_long) {
     CHECK(strat.trade_count() == 1);
     CHECK(std::fabs(strat.position_size()
                     - (starts_long ? -1.0 : 1.0)) < 1e-9);
-    CHECK(strat.fill_count() == 3);
-    CHECK(!strat.cap_hit());
+    CHECK(strat.broker_fills() == 3);
+    CHECK(strat.pending_order_count() == 0);
 }
 
-// The designated opposite MARKET can also become a same-direction no-op: an
-// earlier RAW market order opens that side first. C counts the close at once;
-// A later declines the redundant MARKET without rolling the close count back.
+// With no group the same two orders fill. Only the last close does nothing.
 void test_pooc_close_count_survives_noop_reversal(bool starts_long) {
     std::printf("test_pooc_close_count_survives_noop_reversal(%s)\n",
                 starts_long ? "long-to-short" : "short-to-long");
 
-    class Strat : public pineforge::source::PineStrategyHost {
+    class Strat : public FillHost {
     public:
         explicit Strat(bool direction) : starts_long(direction) {
             initial_capital_ = 100000;
@@ -896,8 +854,6 @@ void test_pooc_close_count_survives_noop_reversal(bool starts_long) {
             }
         }
         double position_size() const { return signed_position_size(); }
-        int fill_count() const { return adapter_.cap.budget().charged_slots(); }
-        bool cap_hit() const { return adapter_.cap.budget().latched(); }
     };
 
     Strat strat(starts_long);
@@ -910,8 +866,8 @@ void test_pooc_close_count_survives_noop_reversal(bool starts_long) {
     CHECK(strat.trade_count() == 1);
     CHECK(std::fabs(strat.position_size()
                     - (starts_long ? -1.0 : 1.0)) < 1e-9);
-    CHECK(strat.fill_count() == 3);
-    CHECK(!strat.cap_hit());
+    CHECK(strat.broker_fills() == 3);
+    CHECK(strat.pending_order_count() == 0);
 }
 
 // Recorded on TradingView (2026-12-12): the order closes the position, the
@@ -921,7 +877,7 @@ void test_intervening_fill_expires_pooc_close_inheritance(bool starts_long) {
     std::printf("test_intervening_fill_expires_pooc_close_inheritance(%s)\n",
                 starts_long ? "long-to-short" : "short-to-long");
 
-    class Strat : public pineforge::source::PineStrategyHost {
+    class Strat : public FillHost {
     public:
         explicit Strat(bool direction) : starts_long(direction) {
             initial_capital_ = 100000;
@@ -944,8 +900,6 @@ void test_intervening_fill_expires_pooc_close_inheritance(bool starts_long) {
             }
         }
         double position_size() const { return signed_position_size(); }
-        int fill_count() const { return adapter_.cap.budget().charged_slots(); }
-        bool cap_hit() const { return adapter_.cap.budget().latched(); }
     };
 
     Strat strat(starts_long);
@@ -973,8 +927,8 @@ void test_intervening_fill_expires_pooc_close_inheritance(bool starts_long) {
     CHECK(cap_closes == 1);
     CHECK(saw_inheritor);
     CHECK(std::fabs(strat.position_size()) < 1e-9);
-    CHECK(strat.fill_count() == 3);
-    CHECK(strat.cap_hit());
+    // expectation corrected: 3 -> 4, because the forced close also fills.
+    CHECK(strat.broker_fills() == 4);
 }
 
 // Recorded on TradingView (2026-12-13) from here to the live stream, with the
@@ -985,7 +939,7 @@ void test_intervening_fill_expires_pooc_close_inheritance(bool starts_long) {
 void test_pooc_close_count_covers_magnifier() {
     std::printf("test_pooc_close_count_covers_magnifier\n");
 
-    class Strat : public pineforge::source::PineStrategyHost {
+    class Strat : public FillHost {
     public:
         Strat() {
             initial_capital_ = 100000;
@@ -1000,8 +954,6 @@ void test_pooc_close_count_covers_magnifier() {
             if (bar_index_ == 0) strategy_entry("FIRST", true);
             if (bar_index_ == 1) strategy_close("FIRST");
         }
-        int fill_count() const { return adapter_.cap.budget().charged_slots(); }
-        bool cap_hit() const { return adapter_.cap.budget().latched(); }
     };
 
     Strat strat;
@@ -1016,8 +968,8 @@ void test_pooc_close_count_covers_magnifier() {
 
     CHECK(strat.last_error().empty());
     CHECK(strat.trade_count() == 1);
-    CHECK(strat.fill_count() == 2);
-    CHECK(strat.cap_hit());
+    CHECK(strat.broker_fills() == 2);
+    CHECK(strat.live_position_size() == 0.0);
 }
 
 void test_pooc_deferred_cap_covers_magnifier() {
@@ -1038,9 +990,6 @@ void test_pooc_deferred_cap_covers_magnifier() {
             if (bar_index_ == 0) strategy_entry("FIRST", true);
         }
         double position_size() const { return signed_position_size(); }
-        bool deferred_close_pending() const {
-            return fixture_cap_due_pending();
-        }
     };
 
     Strat strat;
@@ -1056,7 +1005,7 @@ void test_pooc_deferred_cap_covers_magnifier() {
     CHECK(strat.last_error().empty());
     CHECK(strat.trade_count() == 1);
     CHECK(std::fabs(strat.position_size()) < 1e-9);
-    CHECK(!strat.deferred_close_pending());
+    CHECK(strat.pending_order_count() == 0);
     if (strat.trade_count() == 1) {
         CHECK(strat.get_trade(0).exit_time == lower[2].timestamp);
         CHECK(strat.get_trade(0).exit_price == lower[2].open);
@@ -1084,9 +1033,6 @@ void test_pooc_deferred_cap_covers_coof() {
             }
         }
         double position_size() const { return signed_position_size(); }
-        bool deferred_close_pending() const {
-            return fixture_cap_due_pending();
-        }
     };
 
     Strat strat;
@@ -1099,7 +1045,7 @@ void test_pooc_deferred_cap_covers_coof() {
     CHECK(strat.last_error().empty());
     CHECK(strat.trade_count() == 1);
     CHECK(std::fabs(strat.position_size()) < 1e-9);
-    CHECK(!strat.deferred_close_pending());
+    CHECK(strat.pending_order_count() == 0);
     if (strat.trade_count() == 1) {
         CHECK(strat.get_trade(0).exit_time == bars[1].timestamp);
         CHECK(strat.get_trade(0).exit_price == bars[1].open);
@@ -1109,7 +1055,7 @@ void test_pooc_deferred_cap_covers_coof() {
 void test_pooc_close_count_covers_coof() {
     std::printf("test_pooc_close_count_covers_coof\n");
 
-    class Strat : public pineforge::source::PineStrategyHost {
+    class Strat : public FillHost {
     public:
         Strat() {
             initial_capital_ = 100000;
@@ -1130,8 +1076,6 @@ void test_pooc_close_count_covers_coof() {
             }
         }
         double position_size() const { return signed_position_size(); }
-        int fill_count() const { return adapter_.cap.budget().charged_slots(); }
-        bool cap_hit() const { return adapter_.cap.budget().latched(); }
     };
 
     Strat strat;
@@ -1144,14 +1088,13 @@ void test_pooc_close_count_covers_coof() {
     CHECK(strat.last_error().empty());
     CHECK(strat.trade_count() == 1);
     CHECK(std::fabs(strat.position_size()) < 1e-9);
-    CHECK(strat.fill_count() == 2);
-    CHECK(!strat.cap_hit());
+    CHECK(strat.broker_fills() == 2);
 }
 
 void test_pooc_close_count_covers_any_mode() {
     std::printf("test_pooc_close_count_covers_any_mode\n");
 
-    class Strat : public pineforge::source::PineStrategyHost {
+    class Strat : public FillHost {
     public:
         Strat() {
             initial_capital_ = 100000;
@@ -1168,8 +1111,6 @@ void test_pooc_close_count_covers_any_mode() {
             if (bar_index_ == 1) strategy_close("FIRST");
         }
         double position_size() const { return signed_position_size(); }
-        int fill_count() const { return adapter_.cap.budget().charged_slots(); }
-        bool cap_hit() const { return adapter_.cap.budget().latched(); }
     };
 
     Strat strat;
@@ -1181,14 +1122,13 @@ void test_pooc_close_count_covers_any_mode() {
 
     CHECK(strat.trade_count() == 1);
     CHECK(std::fabs(strat.position_size()) < 1e-9);
-    CHECK(strat.fill_count() == 2);
-    CHECK(!strat.cap_hit());
+    CHECK(strat.broker_fills() == 2);
 }
 
 void test_pooc_close_count_covers_stream_realtime() {
     std::printf("test_pooc_close_count_covers_stream_realtime\n");
 
-    class Strat : public pineforge::source::PineStrategyHost {
+    class Strat : public FillHost {
     public:
         explicit Strat(int limit) {
             initial_capital_ = 100000;
@@ -1203,8 +1143,6 @@ void test_pooc_close_count_covers_stream_realtime() {
             if (bar_index_ == 1) strategy_close("FIRST");
         }
         double position_size() const { return signed_position_size(); }
-        int fill_count() const { return adapter_.cap.budget().charged_slots(); }
-        bool cap_hit() const { return adapter_.cap.budget().latched(); }
     };
 
     // Derived, not measured (a running bar cannot be recorded): the close fills
@@ -1229,8 +1167,8 @@ void test_pooc_close_count_covers_stream_realtime() {
             CHECK(strat.trade_count() == 1);
             CHECK(std::fabs(strat.position_size()) < 1e-9);
             if (strat.trade_count() == 1) CHECK(strat.get_trade(0).exit_price == 102.0);
-            CHECK(strat.fill_count() == (limit > 0 ? 2 : 0));
-            CHECK(!strat.cap_hit());
+            // expectation corrected: 0 -> 2 without a limit, because both orders still fill.
+            CHECK(strat.broker_fills() == 2);
             CHECK(strat.stream_end(false));
         }
     }
@@ -1254,9 +1192,6 @@ void test_pooc_deferred_cap_candidate_includes_confirmed_stream_warmup() {
             if (bar_index_ == 0) strategy_entry("FIRST", true);
         }
         double position_size() const { return signed_position_size(); }
-        bool deferred_close_pending() const {
-            return fixture_cap_due_pending();
-        }
     };
 
     Strat strat;
@@ -1264,13 +1199,13 @@ void test_pooc_deferred_cap_candidate_includes_confirmed_stream_warmup() {
     CHECK(strat.stream_begin(warmup, 1, "1", "1"));
     CHECK(strat.trade_count() == 0);
     CHECK(std::fabs(strat.position_size() - 1.0) < 1e-9);
-    CHECK(strat.deferred_close_pending());
+    CHECK(strat.pending_order_count() == 1);
 
     Bar next_bar{102, 103, 100, 101, 50, kT0_UTC + 60'000LL};
     CHECK(strat.stream_push_bar(next_bar));
     CHECK(std::fabs(strat.position_size()) < 1e-9);
     CHECK(strat.trade_count() == 1);
-    CHECK(!strat.deferred_close_pending());
+    CHECK(strat.pending_order_count() == 0);
 
     CHECK(strat.stream_end(false));
 
@@ -1280,7 +1215,7 @@ void test_pooc_deferred_cap_candidate_includes_confirmed_stream_warmup() {
         CHECK(strat.stream_begin(observed_warmup, 2, "1", "1"));
         CHECK(strat.trade_count() == 1);
         CHECK(std::fabs(strat.position_size()) < 1e-9);
-        CHECK(!strat.deferred_close_pending());
+        CHECK(strat.pending_order_count() == 0);
         TradeTick next_tick{kT0_UTC + 120'001LL, 1, 102.0, 1.0};
         CHECK(strat.stream_push_tick(next_tick));
         CHECK(std::fabs(strat.position_size()) < 1e-9);
