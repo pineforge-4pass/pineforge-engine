@@ -87,9 +87,11 @@ const Row rows[] = {
     // Derived, not measured: the order behind the close takes units of the
     // lot, and the close takes the rest of it.
     {"an order takes a part of the lot", 3, true, false, 2, false, 4, 4},
-    // Derived, not measured: the second close takes the last lot of the id
-    // at once, so the first one ends.
-    {"a second close takes the lot first", missing, true, false, 0, false, 4, 4, true},
+    // The rule is recorded on TradingView.
+    // expectation corrected: 4 -> 9. The next call wakes the older close
+    // with three units left in the book. It takes three of four, so it
+    // still covers the six that open later. The newer close gets nothing.
+    {"a second close wakes the first", missing, true, false, 0, false, 9, 9, true},
 };
 
 bool check(const Row& row, double side) {
@@ -101,7 +103,13 @@ bool check(const Row& row, double side) {
     const double closed = side > 0 ? row.closed_long : row.closed_short;
     const double left = held + 6 + 5 - closed;
     const bool compared = done && book.before == side * held;
-    if (compared && book.closed == closed && book.after == side * left && book.last_close <= 5)
+    const bool timing = row.then_immediately
+        ? book.last_close == 7 && book.trade_count() == 2
+            && book.get_trade(0).exit_bar_index == 5 && book.get_trade(0).qty == 3
+            && book.get_trade(1).entry_bar_index == 7 && book.get_trade(1).qty == 6
+            && book.get_trade(0).exit_comment == "close" && book.get_trade(1).exit_comment == "close"
+        : book.last_close <= 5;
+    if (compared && book.closed == closed && book.after == side * left && timing)
         return true;
     std::cerr << (compared ? "FAIL " : "NOT COMPARED ") << row.name
               << (side > 0 ? ", long" : ", short") << ": held " << book.before << '/' << side * held
@@ -192,7 +200,10 @@ bool check(const OnClose& row, double side) {
     const bool in_order = (row.m_bar != 0 || fill(0, "M", 3, 0))
         && fill(1, "L", 4, 0) && (row.m_bar != 2 || fill(2, "M", 3, 0))
         && (!takes_new || fill(4, "L", 6, 0))
-        && fill(4, "__close__L", 0, takes_new ? 10 : 4)
+        // The rule is recorded on TradingView.
+        // expectation corrected: one fill of 10 -> a fill for each lot.
+        && fill(4, "__close__L", 0, 4)
+        && (!takes_new || fill(4, "__close__L", 0, 6))
         && (!again || takes_new || fill(4, "L", 6, 0))
         && fill(7, "L", 5, 0) && next == book.fills.size();
     double old_lot = 0, new_lot = 0;

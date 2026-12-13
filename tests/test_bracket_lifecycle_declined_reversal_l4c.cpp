@@ -254,7 +254,7 @@ namespace {
 // 122.22 @90); bar2 opens 91 -> the LONG reversal DECLINES (122.22*91 =
 // 11122.2 > 11000; margin_long stays 100) and kills the short's bracket.
 // bar3 spikes to an adverse high 170: equity 3000 < required 3400 ->
-// q_min = 100 - 3000/34 = 11.7647..., slice 4x = 47.0588... (a PARTIAL),
+// 400 / 34 buys 117647 whole steps. Four times that is 47.0588,
 // booked "Margin call" @170; the slice then revives the bracket at its
 // original stop. The bracket is armed on the ENTRY's signal bar (the tape's
 // entry-bound shape): it defers with qty=NaN and the fill side executes a
@@ -308,11 +308,13 @@ static void test_revive_B_margin_call_partial_revives() {
     CHECK(p.trade_count() == 2);
     if (p.trade_count() == 2) {
         CHECK(p.x_comment(0) == std::string("Margin call"));
-        CHECK_NEAR(p.t_size(0), -47.0588235294, 1e-6);
+        // The rule is recorded on TradingView.
+        // expectation corrected: 47.0588235294 -> 47.0588 before subtracting.
+        CHECK(p.t_size(0) == -4 * 117647 * 0.0001);
         CHECK_NEAR(p.x_price(0), 170.0, 1e-9);
         CHECK(p.x_bar(0) == 3);
         CHECK(p.x_id(1) == std::string("X"));         // revived bracket fill
-        CHECK_NEAR(p.t_size(1), -52.9411764706, 1e-6);
+        CHECK(p.t_size(1) == -(1000000 - 4 * 117647) * 0.0001);
         CHECK_NEAR(p.x_price(1), 180.0, 1e-9);        // ORIGINAL armed price
         CHECK(p.x_bar(1) == 4);
     }
@@ -331,12 +333,14 @@ static void test_cascade_marketable_revived_stop() {
     CHECK(p.trade_count() == 2);
     if (p.trade_count() == 2) {
         CHECK(p.x_comment(0) == std::string("Margin call"));
-        CHECK_NEAR(p.t_size(0), -47.0588235294, 1e-6);
+        // The rule is recorded on TradingView.
+        // The same whole steps trade when the stop is already reached.
+        CHECK(p.t_size(0) == -4 * 117647 * 0.0001);
         CHECK_NEAR(p.x_price(0), 170.0, 1e-9);        // NOT the 165 open
         CHECK(p.x_bar(0) == 3);
         CHECK(p.x_id(1) == std::string("X"));
         CHECK(p.x_comment(1) != std::string("Margin call"));
-        CHECK_NEAR(p.t_size(1), -52.9411764706, 1e-6);
+        CHECK(p.t_size(1) == -(1000000 - 4 * 117647) * 0.0001);
         CHECK_NEAR(p.x_price(1), 170.0, 1e-9);        // MC event price
         CHECK(p.x_bar(1) == 3);                       // same bar as the slice
     }

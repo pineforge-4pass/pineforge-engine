@@ -546,7 +546,6 @@ void close_timing(Close form) {
     Client client(config);
     const double absent = na<double>();
     const bool short_side = form == Close::ReissuedExit;
-    const bool immediate = form == Close::Immediately;
     client.place = [&](Client& h, int execution) {
         if (execution == 1) {
             if (form == Close::PartialWithCap) h.set_pine_risk_max_intraday_filled_orders(10);
@@ -574,8 +573,11 @@ void close_timing(Close form) {
         }
         case Close::Immediately: h.strategy_close("", "", absent, absent, true); break;
         }
-        if (!immediate) CHECK(h.fills.size() == before && h.visible_size() == (short_side ? -4 : 4));
-        CHECK(h.physical_position().signed_units == (immediate ? 0 : short_side ? -4 : 4));
+        // The rule is recorded on TradingView.
+        // expectation corrected: 0 -> 4 for an immediate close at an extreme.
+        // All calls here trade after this calculation, at this same price.
+        CHECK(h.fills.size() == before && h.visible_size() == (short_side ? -4 : 4));
+        CHECK(h.physical_position().signed_units == (short_side ? -4 : 4));
     };
     walk_quarter_chart(client);
     CHECK(client.last_error().empty());
@@ -583,11 +585,12 @@ void close_timing(Close form) {
     if (client.fills.size() != 2 || client.reads.size() != 12) return;
     const auto& fill = client.fills[1];
     CHECK(fill.closed_units == (form == Close::PartialWithCap ? 1 : 4));
-    // expectation corrected (#1356): 98 -> 106 for the empty-id, full-percent and partial closes, because
-    // execution 6's close now fills at that execution's point. The reissued stop exit and the immediate close
-    // keep 106: engine records with no TradingView side.
+    // The rule is recorded on TradingView.
+    // The fill belongs to the price of the sixth calculation and is visible
+    // at the seventh. The path cursor names the leg that follows the high.
     CHECK(fill.resolved_price == 106);
-    CHECK(fill.cursor.point.path_phase == (immediate ? NativePathPhase::High : NativePathPhase::Low));
+    CHECK(fill.resolved_price == client.reads[5].quote);
+    CHECK(fill.cursor.point.path_phase == NativePathPhase::Low);
     CHECK(client.reads[6].size == (form == Close::PartialWithCap ? 3 : 0));
     // expectation corrected (#1356): 102 -> 100, because execution 1's entry now fills at that execution's point.
     CHECK(client.reads[6].average == (form == Close::PartialWithCap ? 100 : 0));

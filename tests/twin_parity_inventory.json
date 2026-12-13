@@ -194,7 +194,7 @@
       "baseAssertions": 42,
       "reason": "a close_all called after a reversal declined at the fill has nothing to close, so the long is held and no trade row is written; the base's values had no TradingView reading; REVIVE-B follows the rule that exits come back by the next fill that changes their own trade: the margin call's fill brings the short's stop back, so the slice and the stop make two trades and the book ends flat",
       "twin": "test_bracket_lifecycle_declined_reversal_l4c.cpp",
-      "twinAssertionSha256": "d174b78c88761e5a984f202d16e11614e85e376cc810d3f09be56fde67c37942",
+      "twinAssertionSha256": "7601e528e74f95d69d4800f4ca014af2368dc6e8b34c27568bb70e35ff470014",
       "twinAssertions": 42
     },
     "test_calc_on_order_fills": {

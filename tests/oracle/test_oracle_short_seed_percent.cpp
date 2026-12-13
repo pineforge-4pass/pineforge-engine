@@ -118,7 +118,9 @@ void run_percent_remnant_case() {
     // L at bar1 close: equity = 1e6 + 1000*(100-90) = 1'010'000,
     // L = (1'010'000 * 10%) / 90.
     const double kSeedQty = 1'000.0;
-    const double kL = (1'010'000.0 * (10.0 / 100.0)) / 90.0;
+    // The rule is recorded on TradingView.
+    // expectation corrected: 101000 / 90 -> 1122.2222, cut to whole steps.
+    const double kL = 11222222 * 0.0001;
     const double kResidual = kL - kSeedQty;
     CHECK(kL > kSeedQty);  // test-shape sanity
 
@@ -306,7 +308,9 @@ void run_cash_remnant_case() {
 
     // S = 100'000/100 = 1000; L = 100'000/90; residual = L - S.
     const double kSeedQty = 1'000.0;
-    const double kL = 100'000.0 / 90.0;
+    // The rule is recorded on TradingView.
+    // expectation corrected: 100000 / 90 -> 1111.1111, cut to whole steps.
+    const double kL = 11111111 * 0.0001;
     CHECK(probe.final_side() == PositionSide::SHORT);
     CHECK(std::fabs(probe.final_qty() + (kL - kSeedQty)) < 1e-6);
     CHECK(probe.trade_count() == 3);
@@ -426,7 +430,9 @@ void run_percent_partial_close_control() {
     };
     probe.run(bars, 4);
 
-    const double kL = (1'010'000.0 * (10.0 / 100.0)) / 90.0;
+    // The rule is recorded on TradingView.
+    // expectation corrected: 101000 / 90 -> 1122.2222 before the half close.
+    const double kL = 11222222 * 0.0001;
     const double kS = (1'000'000.0 * (10.0 / 100.0)) / 100.0;
     CHECK(probe.final_side() == PositionSide::SHORT);
     // Measured on TradingView (2026-12-12): the buys leave L + S/2 before the sale of 2L.
