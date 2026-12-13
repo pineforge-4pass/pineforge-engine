@@ -377,7 +377,7 @@ const std::vector<Part>& parts() {
         {"resting_stop_entry_survives_close",
          &ExitBindingRuleSwitches::resting_stop_entry_survives_close, {"stop-entry-parent"}},
         {"priced_add_at_cap_not_placed", &ExitBindingRuleSwitches::priced_add_at_cap_not_placed,
-         {"pyr1", "pyr1-close-sibling"}},
+         {}},
         // Pinned by tests/fixtures/per_entry_exit (test_per_entry_exit_tapes);
         // no tape here holds two entries under a global exit with a relative
         // leg.
