@@ -75,7 +75,7 @@ public:
                 mirror ? 120 : 80, nan, nan, nan, 100, "", nan, "");
         }
         if (bar_index_ == 2) {
-            if (long_only_at_race) risk_direction_ = RiskDirection::LONG_ONLY;
+            if (long_only_at_race) set_pine_risk_direction(RiskDirection::LONG_ONLY);
             for (int i=0; i<(replace_after_sibling ? 1 : calls); ++i) first();
             if (sibling) {
                 strategy_entry("Last", mirror, nan, nan, nan, "");
