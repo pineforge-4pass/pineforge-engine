@@ -2610,7 +2610,8 @@ void call_after_close(Side side) {
            "the round did not own the call before the close");
 }
 
-// Derived, not measured: once covered again, both market orders fit.
+// Recorded on TradingView: buys first, then the older order of a side.
+// Derived, not measured: the sizes and prices.
 void market_turns(Side side) {
     Account money({1, 1}, 5000, 0.5, 2);
     auto m = full_account(money, side);
@@ -2623,8 +2624,8 @@ void market_turns(Side side) {
     const Trade a{"A", side, 2, price}, b{"B", other, 5, price};
     const auto call = margin_trade(other, 16, price);
     const auto fills = m.jump(price);
-    if (side == Side::Buy) expect_fills(fills, {a, b, call});
-    else expect_fills(fills, {b, call, a});
+    if (side == Side::Buy) expect_fills(fills, {a, call, b});
+    else expect_fills(fills, {call, b, a});
     expect(std::abs(m.held()) == 81, "wrong balance after three market orders");
 }
 

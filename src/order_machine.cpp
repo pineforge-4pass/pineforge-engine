@@ -164,7 +164,7 @@ auto priority(const Order& order) {
     const bool limit = price.kind == Price::Limit;
     const bool buy = order.side == Side::Buy;
     const double harder = buy == limit ? price.level : -price.level;
-    return std::make_tuple(limit, !buy, price.kind == Price::Stop, order.margin, harder, order.place);
+    return std::make_tuple(limit, !buy, price.kind == Price::Stop, harder, order.place);
 }
 
 } // namespace

@@ -584,6 +584,29 @@ void short_at_open(Side side) {
     }
 }
 
+// Recorded on TradingView. A waiting call and the order sent at its
+// point trade in one round: buys first, then the older order of a side.
+void reply_beside_call(Side side) {
+    for (bool adds : {true, false}) {
+        Funds funds({}, {2});
+        Bar b(side, {true}, &funds);
+        b.script = {
+            [&] { b.machine.entry(call("lot"), side, 10, 1); },
+            [&] { b.machine.order(call("reply"), adds ? side : b.opposite, 1); }
+        };
+        b.open(0);
+        b.close(0);
+        b.open(1);
+        b.move(5);
+        const Event margin{"margin", 1, -2};
+        const Event reply{"reply", 1, adds ? 1 : -1};
+        const bool first = adds && side == Side::Buy;
+        b.expect(__LINE__, {closing(0, 0, 0), {"lot", 1, 10}, calc(1, 10, 1),
+                            first ? reply : margin, first ? margin : reply,
+                            adds ? calc(5, 9, 2) : calc(5, 7, 1)});
+    }
+}
+
 // Recorded on TradingView. The closing calculation sees the whole
 // position. Only cancelling everything removes the waiting call;
 // the second look then puts it behind the orders just sent.
@@ -908,6 +931,7 @@ int main() {
             trail_past_limit(side);
             second_extreme(side);
             short_at_open(side);
+            reply_beside_call(side);
             short_at_close(side);
             only_touched(side);
             same_price(side);

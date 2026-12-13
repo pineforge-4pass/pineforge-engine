@@ -33,9 +33,9 @@ void Run::open(double price) {
 
 void Run::advance(double price) {
     const double here = machine_.state().here;
-    deliver(machine_.margin_call(here));
-    // A second round at a quiet point would fill a merely touched limit.
-    if (kept_.called) deliver(machine_.jump(here));
+    // A waiting call trades in one round with what was sent here. A round
+    // at a quiet point would fill a merely touched limit.
+    deliver(kept_.called ? machine_.jump(here) : machine_.margin_call(here));
 
     // Each round can change which level is next. Leave the end for
     // its own visit, even when it is a level or the stretch is empty.
