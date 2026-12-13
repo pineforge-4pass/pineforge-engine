@@ -742,9 +742,11 @@ bool table(const char* path, Results& results) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 1) return play_all(programs, "program");
-    if (argc == 2 && std::string(argv[1]) == "--one-order")
-        return play_all(one_order_programs, "one order program");
+    if (argc == 1) {
+        // Both sets run even when the first one fails.
+        const int recorded = play_all(programs, "program");
+        return play_all(one_order_programs, "one order program") | recorded;
+    }
     if (argc != 2) {
         std::cout << "NOT COMPARED: expected zero or one table path, got " << argc - 1 << '\n';
         return 1;
