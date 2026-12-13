@@ -1166,6 +1166,11 @@ protected:
     // the code reads as the census formula it was fitted to.
     // Money is not rounded here at all: ten-significant-digit money is the
     // source adapter's own arithmetic, and the kernel's money is exact.
+    // The symbol's declared tick applies at every price, even with price bands.
+    double price_tick_at(double price) const {
+        (void)price;
+        return syminfo_.mintick;
+    }
     double accounting_price(double price) const {
         return internal::accounting_price(price, syminfo_.mintick);
     }
