@@ -60,7 +60,9 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <limits>
 #include <string>
@@ -392,20 +394,16 @@ public:
     std::vector<std::uint64_t> transcript;
     long carried_bindings = 0;
     long commands = 0;
-    // R5 lane V19-D (Family::Revival): margin calls seen, and per bar the
-    // exit legs the table holds -- (incarnation, placement bar, stop,
-    // dormant, restored by a margin revival) -- read after the callback.
-    struct Leg {
-        std::uint64_t incarnation = 0;
-        std::int32_t bar = 0;
-        double stop = 0.0;
-        bool dormant = false;
-        bool restored = false;
-        bool candidate = false;
-    };
-    long margin_calls = 0;
-    std::vector<long> margin_calls_by_bar;
-    std::vector<std::vector<Leg>> legs_by_bar;
+    using Stops = std::vector<std::pair<double, double>>; // price and working units
+    using Liquidations = std::vector<std::tuple<int, double, double>>; // bar, price, units
+    std::vector<Stops> stops_by_bar;
+    Liquidations liquidations;
+
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext&) override {
+        if (fill.definition->origin == native_order::RequestOrigin::KernelLiquidation)
+            liquidations.emplace_back(fill.interval_index(), fill.resolved_price, fill.closed_units);
+    }
 
     void on_source_bar(const Bar& bar) override {
         switch (config_.family) {
@@ -416,21 +414,14 @@ public:
         }
         transcript.push_back(observe());
         if (config_.family == Family::Revival) {
-            margin_calls_by_bar.push_back(margin_calls);
-            std::vector<Leg> legs;
-            for (const auto& row : adapter_.*access(PlacementTag{})) {
-                const auto& value = row.second;
-                if (value.family != source::PineOrderFamily::ExitStop) continue;
-                Leg leg;
-                leg.incarnation = row.first;
-                leg.bar = value.projection_created_bar;
-                leg.stop = value.exit_levels.stop;
-                leg.dormant = value.legs.dormant();
-                leg.restored = value.restored_after_margin;
-                leg.candidate = value.legs.target().incarnation != 0;
-                legs.push_back(leg);
+            auto& stops = stops_by_bar.emplace_back();
+            const auto& view = pending_intent_view();
+            for (int i = 0; i < view.size(); ++i) {
+                pf_pending_order_v1_t order{};
+                CHECK(view.copy_v1(i, &order) == 0);
+                if (std::strcmp(order.id, "X") == 0)
+                    stops.emplace_back(order.stop_price, order.qty);
             }
-            legs_by_bar.push_back(std::move(legs));
         }
     }
 
@@ -498,7 +489,6 @@ private:
             if (row.ordinal > event_cursor_) event_cursor_ = row.ordinal;
             if (!row.command) continue;
             fold_command(f, *row.command);
-            if (std::holds_alternative<native_order::MarginCallEvent>(*row.command)) ++margin_calls;
             if (const auto* replaced = std::get_if<native_order::ReplacedEvent>(&*row.command))
                 carried_bindings += replaced->successor_definition->kept_binding.has_value();
         }
@@ -804,19 +794,9 @@ private:
         if (rng_.percent(3)) { ++commands; strategy_exit_cancel_bracket("rel", "CL"); }
     }
 
-    // R5 lane V19-D: a short whose stop exit a declined reversal pair holds
-    // dormant, a margin call on a later rally, and the exit cancelled and
-    // re-placed in between -- tests/test_dropped_reversal_mc_first_l4c.cpp's
-    // pair (an all-in long and strategy.close of the short, dropped at a gap
-    // open) and margin call, with the exit's history in front of the revival.
-    //   1 the exit placed with the entry (re-bound at the fill, no origin),
-    //     cancelled, re-placed on four later bars at other stops;
-    //   2 as 1, never re-placed: the revival restores the cancelled leg;
-    //   3 a quantity exit placed after the fill (bound to its origin, which
-    //     stays opened), cancelled, re-placed on four later bars at other
-    //     stops (each re-placement replacing the last);
-    //   4 as 3, never re-placed.
-    // 0 plays the same moves at seeded bars and levels, both sides.
+    // A turn refused at the gap leaves the short's stop asleep. Before
+    // the rally the script replaces it, cancels it or leaves it alone.
+    // Try both a waiting exit and one placed after the short opens.
     void revival(const Bar& bar) {
         const int i = pine_bar_index();
         const double position = live_position_size();
@@ -898,9 +878,10 @@ struct Outcome {
     std::uint64_t placed = 0;
     std::uint64_t erased = 0;
     std::string error;
-    long margin_calls = 0;
-    std::vector<long> margin_calls_by_bar;
-    std::vector<std::vector<ScriptHost::Leg>> legs_by_bar;
+    ScriptHost::Liquidations liquidations;
+    std::vector<ScriptHost::Stops> stops_by_bar;
+    std::vector<Trade> closed;
+    double position = 0.0;
 };
 
 Outcome run_script(const Config& config) {
@@ -927,9 +908,11 @@ Outcome run_script(const Config& config) {
     out.erased = source::detail::retired_rows_erased() - erased_before;
 #endif
     out.error = host.last_error();
-    out.margin_calls = host.margin_calls;
-    out.margin_calls_by_bar = host.margin_calls_by_bar;
-    out.legs_by_bar = host.legs_by_bar;
+    out.liquidations = std::move(host.liquidations);
+    out.stops_by_bar = std::move(host.stops_by_bar);
+    out.position = host.live_position_size();
+    if (config.family == Family::Revival)
+        for (int i = 0; i < out.trades; ++i) out.closed.push_back(host.get_trade(i));
     return out;
 }
 
@@ -986,65 +969,17 @@ int reissue_binding_main() {
 #endif
 
 #ifndef PINEFORGE_V19E_HARVEST
-// R5 lane V19-D witness: a margin revival reads the same legs whatever the
-// sweep erased (INT21's evidence gap for V19-E's K3 pin, and V19-D's K1
-// release).
-//
-// revive_brackets_after_margin restores the dormant exit legs of the current
-// position cycle unless a row of the cycle supersedes one (names it as its
-// predecessor, or re-places it at a later bar at another stop). K3 keeps the
-// first such re-placement of a candidate and lets the later ones go; K1 now
-// releases a candidate bound to no askable origin once one supersedes it.
-// Each Family::Revival run is played with the erasure on and with every row
-// retained: the transcripts (every command event, pending-order row, working
-// request, position, equity, trade, the equity curve and the admission
-// journal) must be equal. The directed variants hold what the revival saw:
-//   1 the reference revival skips the dormant leg for its re-placements; the
-//     erasing run released the leg itself (K1) and every re-placement but
-//     the live one before the margin call;
-//   2 and 4 nothing supersedes the leg, but the script cancelled it on bar
-//     4: neither run restores it, and the margin call's is the one trade
-//     (expectation corrected: restored, 2 trades -> not restored, 1 trade,
-//     because TradingView never revives an exit strategy.cancel withdrew --
-//     recorded, see tests/test_adapter_margin_revival_cancel.cpp);
-//   5 and 6 are 2 and 4 with the exit left standing: both runs restore it,
-//     and it closes the rest of the short at the margin-call price;
-//   3 a gap in an earlier version: the erasing run holds the dormant leg (K1: its
-//     origin is opened) and its first re-placement (K3) while the second
-//     and third are erased, and the revival skips the leg as the reference
-//     does.
-// A leg the script withdrew (strategy.cancel, live or
-// dormant: every leg retired) is no revival candidate, and K1 holds it only
-// while its origin is live or opened. So variant 2's erasing run no longer
-// holds the cancelled dynamic leg (it has no origin; expectation corrected:
-// held dormant -> erased), while variant 4's, bound to the opened short, is
-// held as before; and variant 3's cancel on bar 4 withdraws the dormant leg,
-// so K3 keeps no re-placement for it and the first one goes with the others
-// (expectation corrected: held -> erased). Every run still equals its
-// retaining twin, and no trade moves.
-// The seeded runs play the same moves on random tapes, both sides; across
-// them margin calls land, revivals restore legs, and dormant candidates the
-// reference still holds are gone from the erasing run.
-//
-// Before the change (GCC 13, Release, with the carry switch off), 2 of 115
-// checks fail, variant 1's leg_erased == nullptr and find(at_erased, 4,
-// 129.0) == nullptr: K1 held the superseded leg and K3 its first
-// re-placement. Every run matched its retaining twin there too: the K3 part
-// of the evidence held before the change too, and is now tested.
+// Compare the full transcripts with and without retention. A liquidation
+// is an applied fill. Its trade must precede any stop it brings back.
 int margin_revival_main() {
-    const auto find = [](const std::vector<ScriptHost::Leg>& legs, std::int32_t bar,
-                         double stop) -> const ScriptHost::Leg* {
-        for (const auto& leg : legs)
-            if (leg.bar == bar && leg.stop == stop) return &leg;
-        return nullptr;
-    };
     const auto both = [](const Config& config, Outcome& erased, Outcome& kept) {
         erased = run_script(config);
         source::detail::set_retain_retired_rows(true);
         kept = run_script(config);
         source::detail::set_retain_retired_rows(false);
         const bool same = erased.transcript == kept.transcript && erased.digest == kept.digest
-            && erased.error == kept.error && erased.trades == kept.trades;
+            && erased.error == kept.error && erased.trades == kept.trades
+            && erased.position == kept.position && erased.liquidations == kept.liquidations;
         if (!same) {
             std::fprintf(stderr, "revival variant=%d seed=%llu: erasing run != retaining run\n",
                          config.variant, static_cast<unsigned long long>(config.seed));
@@ -1060,76 +995,52 @@ int margin_revival_main() {
         Outcome kept;
         CHECK(both(config, erased, kept));
         CHECK(erased.error.empty());
-        // One margin call, on the rally bar.
-        CHECK(erased.margin_calls == 1);
-        CHECK(erased.margin_calls_by_bar.size() > kMarginBar);
-        if (erased.margin_calls_by_bar.size() <= kMarginBar) continue;
-        CHECK(erased.margin_calls_by_bar[kMarginBar - 1] == 0);
-        CHECK(erased.margin_calls_by_bar[kMarginBar] == 1);
-        const auto& at_erased = erased.legs_by_bar[kMarginBar];
-        const auto& at_kept = kept.legs_by_bar[kMarginBar];
-        // The leg the pair held dormant: placed on bar 2 at 105.
-        const ScriptHost::Leg* leg_kept = find(at_kept, 2, 105.0);
-        const ScriptHost::Leg* leg_erased = find(at_erased, 2, 105.0);
-        CHECK(leg_kept != nullptr);
-        if (!leg_kept) continue;
-        CHECK(leg_kept->candidate);
-        // Before the margin call both runs held it dormant.
-        const ScriptHost::Leg* before = find(kept.legs_by_bar[kMarginBar - 1], 2, 105.0);
-        CHECK(before && before->dormant);
-        if (variant == 1 || variant == 3) {
-            // Skipped: still dormant, never restored, and one trade (the
-            // margin call's).
-            CHECK(leg_kept->dormant && !leg_kept->restored);
-            CHECK(erased.trades == 1);
-            // The reference holds every re-placement.
-            for (int bar = 4; bar <= 7; ++bar) CHECK(find(at_kept, bar, 125.0 + bar) != nullptr);
-            // The erasing run: the second and third re-placements are gone,
-            // the live one is held.
-            CHECK(find(at_erased, 5, 130.0) == nullptr);
-            CHECK(find(at_erased, 6, 131.0) == nullptr);
-            CHECK(find(at_erased, 7, 132.0) != nullptr);
-        }
-        if (variant == 1) {
-            // K1 released the leg (no origin), and with it K3's pin.
-            CHECK(leg_erased == nullptr);
-            CHECK(find(at_erased, 4, 129.0) == nullptr);
-        }
-        if (variant == 3) {
-            // K1 keeps the leg (its origin is opened); the cancel withdrew it,
-            // so K3 keeps no re-placement for it (the
-            // first re-placement was held before).
-            CHECK(leg_erased && leg_erased->dormant && !leg_erased->restored);
-            CHECK(find(at_erased, 4, 129.0) == nullptr);
-        }
-        if (variant == 2 || variant == 4) {
-            // Cancelled: still dormant, never restored, and the margin call's
-            // is the one trade (expectation corrected: restored, 2 trades ->
-            // not restored, 1 trade -- see the note above).
-            CHECK(leg_kept->dormant && !leg_kept->restored);
-            CHECK(erased.trades == 1);
-        }
-        if (variant == 2) {
-            // Withdrawn and bound to no origin: K1 released it (it
-            // was held dormant before).
-            CHECK(leg_erased == nullptr);
-        }
-        if (variant == 4) {
-            // Withdrawn, but bound to the opened short: K1 holds it.
-            CHECK(leg_erased && leg_erased->dormant && !leg_erased->restored);
-        }
-        if (variant == 5 || variant == 6) {
-            // Left standing: restored in both runs, and it closed the rest of
-            // the short.
-            CHECK(leg_kept->restored);
-            CHECK(leg_erased && leg_erased->restored);
-            CHECK(erased.trades == 2);
+        const bool replaced = variant == 1 || variant == 3;
+        const bool standing = variant == 5 || variant == 6;
+        const int expected = standing ? 2 : 1;
+        // At 116 the shortfall is 9280 - 8720. In steps of 0.0001,
+        // 560 / 116 gives 48275 whole steps, and the call takes four times that.
+        constexpr double called = 193100 * 0.0001;
+        constexpr double remaining = 606900 * 0.0001;
+        const ScriptHost::Liquidations expected_call{{kMarginBar, 116.0, called}};
+        for (const auto* run : {&erased, &kept}) {
+            CHECK(run->liquidations == expected_call);
+            CHECK(run->trades == expected);
+            CHECK(run->stops_by_bar.size() == 11);
+            if (run->trades != expected || run->stops_by_bar.size() != 11) {
+                std::fprintf(stderr, "NOT COMPARED: trades %d/%d, bars %zu/11\n",
+                             run->trades, expected, run->stops_by_bar.size());
+                continue;
+            }
+            const auto& stops = run->stops_by_bar;
+            CHECK(stops[2].empty() && stops[3].empty());
+            for (std::size_t bar = 4; bar < kMarginBar; ++bar) {
+                const ScriptHost::Stops want = replaced
+                    ? ScriptHost::Stops{{125.0 + bar, 80.0}} : ScriptHost::Stops{};
+                CHECK(stops[bar] == want);
+            }
+            const ScriptHost::Stops after = replaced
+                ? ScriptHost::Stops{{132.0, remaining}} : ScriptHost::Stops{};
+            for (std::size_t bar = kMarginBar; bar < stops.size(); ++bar)
+                CHECK(stops[bar] == after);
+
+            const Trade& call = run->closed.front();
+            CHECK(!call.is_long && call.entry_id == "S" && call.entry_bar_index == 2);
+            CHECK(call.entry_price == 100.0 && call.exit_bar_index == kMarginBar);
+            CHECK(call.close_cause == execution::CloseCause::Liquidation);
+            CHECK(call.exit_comment == "Margin call" && call.exit_price == 116.0 && call.qty == called);
+            CHECK(run->position == (standing ? 0.0 : -remaining));
+            if (standing) {
+                const Trade& stop = run->closed.back();
+                CHECK(!stop.is_long && stop.entry_id == "S" && stop.exit_id == "X");
+                CHECK(stop.exit_from_bracket && stop.exit_bar_index == kMarginBar);
+                CHECK(stop.exit_price == call.exit_price && stop.qty == remaining);
+            }
         }
     }
     constexpr int kRevivalSeeds = 48;
     long margin_calls = 0;
-    long restored = 0;
-    long released = 0;
+    bool stop_after_call = false;
     long trades = 0;
     for (int seed = 1; seed <= kRevivalSeeds; ++seed) {
         Config config;
@@ -1140,31 +1051,30 @@ int margin_revival_main() {
         Outcome erased;
         Outcome kept;
         CHECK(both(config, erased, kept));
-        margin_calls += kept.margin_calls;
+        CHECK(kept.error.empty());
+        CHECK(kept.transcript.size() == static_cast<std::size_t>(config.bars));
+        margin_calls += static_cast<long>(kept.liquidations.size());
         trades += kept.trades;
-        std::vector<std::uint64_t> revived;
-        for (std::size_t bar = 0; bar < kept.legs_by_bar.size(); ++bar) {
-            for (const auto& leg : kept.legs_by_bar[bar]) {
-                if (leg.restored) revived.push_back(leg.incarnation);
-                if (!leg.candidate || !leg.dormant) continue;
-                const auto& held = erased.legs_by_bar[bar];
-                if (std::none_of(held.begin(), held.end(), [&](const ScriptHost::Leg& other) {
-                        return other.incarnation == leg.incarnation;
-                    })) {
-                    ++released;
-                }
-            }
+        // The script holds one lot at a time. Match each notification
+        // to the trade it closed, including their order within a bar.
+        ScriptHost::Liquidations booked;
+        const Trade* previous = nullptr;
+        for (const auto& trade : kept.closed) {
+            if (trade.close_cause == execution::CloseCause::Liquidation)
+                booked.emplace_back(trade.exit_bar_index, trade.exit_price, trade.qty);
+            if (previous && previous->close_cause == execution::CloseCause::Liquidation
+                && previous->entry_incarnation == trade.entry_incarnation
+                && trade.exit_from_bracket && trade.exit_id == "X")
+                stop_after_call = true;
+            previous = &trade;
         }
-        std::sort(revived.begin(), revived.end());
-        restored += std::unique(revived.begin(), revived.end()) - revived.begin();
+        CHECK(booked == kept.liquidations);
     }
     CHECK(margin_calls > kRevivalSeeds);
-    CHECK(restored > 0);
-    CHECK(released > 0);
+    CHECK(stop_after_call);
     std::printf("test_adapter_margin_revival_erasure: 6 directed runs, %d seeded (%ld trades, "
-                "%ld margin calls, %ld legs restored, %ld dormant-candidate bar-rows erased); "
-                "%d checks, %d failures\n",
-                kRevivalSeeds, trades, margin_calls, restored, released, checks, failures);
+                "%ld margin calls); %d checks, %d failures\n",
+                kRevivalSeeds, trades, margin_calls, checks, failures);
     return failures == 0 ? 0 : 1;
 }
 #endif
