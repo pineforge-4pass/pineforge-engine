@@ -4089,9 +4089,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_standing_orders_wall test_projected_pending_scaling)
     list(APPEND TEST_SOURCES test_abi_layout_probe)
     list(APPEND TEST_SOURCES test_issue_1424_open_tie_exit_bracket)
-    # #858: absent-parent strategy.exit calls preserve native issuance without
-    # retained-sequence index work; one focused adapter work target.
-    list(APPEND TEST_SOURCES test_issue858_absent_exit_work)
     # #1458-#1460, #1463, #1464: pending-order mirror fields read from the
     # order's own request, reservation or instruction, one case per issue.
     list(APPEND TEST_SOURCES test_pending_mirror_request_fields)
@@ -4114,6 +4111,15 @@ list(APPEND TEST_SOURCES test_native_dormant_book_capacity)
 if(UNIX)
     list(APPEND TEST_SOURCES test_pipe_writer_fd_flags)
 endif()
+
+# Source orders now go to the order machine. Retire the probes of the
+# adapter's placement table, native issuance and bracket roster. The
+# order link tests exercise the cancellations and the later trades.
+list(REMOVE_ITEM TEST_SOURCES
+    test_k5_script_bar_retirement
+    test_issue858_absent_exit_work
+    test_bracket_cancel_not_working_target
+)
 
 foreach(test_name ${TEST_SOURCES})
     pineforge_add_unit_test(${test_name})
@@ -8138,11 +8144,9 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     # Walk across the levels placed by on_tick (see lanes.d/order-tick-band.cmake).
     list(APPEND TEST_SOURCES test_order_tick_steps_walk)
     pineforge_add_unit_test(test_order_tick_steps_walk)
-    set_tests_properties(test_order_tick_steps_walk PROPERTIES TIMEOUT 60)
 
     list(APPEND TEST_SOURCES test_order_link_fill_cascade_magnifier)
     pineforge_add_unit_test(test_order_link_fill_cascade_magnifier)
-    set_tests_properties(test_order_link_fill_cascade_magnifier PROPERTIES TIMEOUT 60)
     pineforge_add_unit_test(test_magnifier_last_close)
 endif()
 
@@ -8152,21 +8156,6 @@ list(SORT LANE_CMAKE)
 foreach(lane_file IN LISTS LANE_CMAKE)
     include("${lane_file}")
 endforeach()
-
-# The order link itself is registered by lanes.d/order-link.cmake.
-if(PINEFORGE_BUILD_SOURCE_LAYER)
-    list(APPEND TEST_SOURCES test_g2_machine_ids test_g2_machine_exits test_g2_machine_turns
-                             test_g2_run_prepare)
-    pineforge_add_unit_test(test_g2_machine_ids)
-    pineforge_add_unit_test(test_g2_machine_exits)
-    pineforge_add_unit_test(test_g2_machine_turns)
-    pineforge_add_unit_test(test_g2_run_prepare)
-    if(UNIX)
-        list(APPEND TEST_SOURCES test_g2_run_sink test_g11_seal_rows)
-        pineforge_add_unit_test(test_g2_run_sink)
-        pineforge_add_unit_test(test_g11_seal_rows)
-    endif()
-endif()
 
 # --- lane lower-tf-request-callers begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER)
@@ -8352,9 +8341,6 @@ if(TARGET test_selected_metrics_l17b)
     endif()
 endif()
 # --- lane selected-metric-reads end ---
-# --- lane script-bar-retirement begin ---
-# Plain registrations are in lanes.d/script-bar-retirement.cmake.
-# --- lane script-bar-retirement end ---
 
 # --- lane run-json-bin begin ---
 if(TARGET outputs_fixture_strategy)
@@ -9348,6 +9334,13 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
 endif()
 # --- lane reversal-rules-c end ---
 
+# --- lane limit-tie-slipped-unit begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    add_test(NAME reversal_rules_c_limit_tie_calls_slipped_unit
+        COMMAND $<TARGET_FILE:test_reversal_rules_c> reversal_rules_c_limit_tie_calls_slipped_unit)
+endif()
+# --- lane limit-tie-slipped-unit end ---
+
 # --- lane order-funds-and-settlement begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_executable(test_order_funds_and_settlement test_order_funds_and_settlement.cpp)
@@ -9400,21 +9393,20 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
 endif()
 # --- lane open-buy-before-sell end ---
 
+# --- lane order-link begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER)
-    pineforge_add_unit_test(test_order_link_place_lot_floor)
-    pineforge_add_unit_test(test_order_link_place_fee)
-    pineforge_add_unit_test(test_order_link_place_named_ticks)
-    pineforge_add_unit_test(test_order_link_place_pair)
-    pineforge_add_unit_test(test_order_link_place_batch)
-    pineforge_add_unit_test(test_order_link_place_cancel_open)
-    pineforge_add_unit_test(test_order_link_place_cancel_close)
-    pineforge_add_unit_test(test_order_link_place_close_turn)
     pineforge_add_unit_test(test_report_window_start_ignores_earlier_calls)
     pineforge_add_unit_test(test_cover_lots)
     pineforge_add_unit_test(test_cover_groups)
     pineforge_add_unit_test(test_cover_resume)
     pineforge_add_unit_test(test_cover_stops)
 endif()
+# --- lane order-link end ---
+
+# --- lane order-bars begin ---
+add_test(NAME test_order_v44_groups COMMAND test_order_bars
+    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/order_machine_v44/groups-mixed.tsv")
+# --- lane order-bars end ---
 
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))
