@@ -54,6 +54,7 @@ pine::orders::Settings order_settings(const PineStrategyConfig& config,
     settings.margins_off = config.margin_long == 0 && config.margin_short == 0;
     settings.close_by_id = config.close_entries_rule_any;
     settings.slack = market.slack;
+    settings.unit = market.unit;
     return settings;
 }
 
@@ -84,10 +85,15 @@ void OrderLink::begin() {
 
 OrderLink::Run::Run(PineStrategyHost& owner)
     : host(owner),
-      market{host.qty_step_ > 0 ? host.qty_step_ : undeclared_step, host.syminfo_.mintick,
-             host.config_.slippage * host.syminfo_.mintick,
-             host.config_.backtest_fill_limits_assumption * host.syminfo_.mintick,
-             tick_slack(host.price_grid_decimals(), host.kLevelGridBandPoints)},
+      market([this] {
+          const int decimals = host.price_grid_decimals();
+          return order_machine::Market{
+              host.qty_step_ > 0 ? host.qty_step_ : undeclared_step, host.syminfo_.mintick,
+              host.config_.slippage * host.syminfo_.mintick,
+              host.config_.backtest_fill_limits_assumption * host.syminfo_.mintick,
+              tick_slack(decimals, host.kLevelGridBandPoints),
+              decimals < 0 ? 0 : 1.0 / std::pow(10.0, decimals)};
+      }()),
       settings(order_settings(host.config_, market, host.syminfo_.pointvalue)),
       terms{host.config_.initial_capital, settings.point_value,
             host.config_.margin_long / 100, host.config_.margin_short / 100,

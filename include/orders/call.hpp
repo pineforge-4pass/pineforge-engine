@@ -33,6 +33,7 @@ struct Settings {
     double most_units = infinity;
     bool close_by_id = false;
     double slack = om::Market{}.slack;  // A level this far past a tick lies on it.
+    double unit = 0;  // The price step, 1 / pricescale; 0 = the tick is the price step.
 };
 
 struct Moment {

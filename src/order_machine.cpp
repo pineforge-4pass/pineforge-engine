@@ -165,7 +165,7 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, const
             if (!p.level || d * (value - *p.level) < 0 || (value == *p.level && !leg.from_opening))
                 p = {kind, value, i};
         }
-        if (p.level) p.level = on_tick({kind, *p.level}, side, market.tick, market.slack).level;
+        if (p.level) p.level = on_tick({kind, *p.level}, side, market.tick, market.slack, market.unit).level;
         return p;
     };
     std::vector<Working> work;
@@ -184,7 +184,7 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, const
             next.best = now;
         if (next.best) {
             const double p = on_tick({Price::Stop, *next.best + sign(side) * next.offset}, side,
-                                     market.tick, market.slack).level;
+                                     market.tick, market.slack, market.unit).level;
             if (!stop.level || sign(side) * (p - *stop.level) <= 0)
                 stop = {Price::Stop, p, start.leg};
         } else if (!stop.level) stop.leg = start.leg;
@@ -449,7 +449,7 @@ struct Machine::Withdrawals {
 std::vector<Outcome> Machine::place(Order next, std::optional<std::size_t> cap) {
     auto& orders = state_.orders;
     if (next.price.kind == Price::Market) next.call.group.kind = Group::None;
-    next.price = on_tick(next.price, next.side, market_.tick, market_.slack);
+    next.price = on_tick(next.price, next.side, market_.tick, market_.slack, market_.unit);
     const Steps own = next.steps;
     const Steps on_side = cap ? projected() * sign(next.side) : 0;
     if (on_side < 0) next.steps -= on_side;

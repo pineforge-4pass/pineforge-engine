@@ -30,13 +30,21 @@ struct Price {
     bool reached(Side side, double price) const;
 };
 
-// Recorded on TradingView: a level at most `slack` past a tick lies on
-// it, any other one goes to the tick that is harder to reach.
-inline Price on_tick(Price price, Side side, double tick, double slack) {
+// Compare the distance past the last tick with the band in price steps.
+// Subtracting the band before rounding can lose the last bit of a level
+// just outside it. Without a separate price step, use the tick.
+inline Price on_tick(Price price, Side side, double tick, double slack, double unit = 0) {
     if (price.kind == Price::Market || !(tick > 0) || !std::isfinite(tick)) return price;
+    const double step = unit == 0 ? tick : unit;
+    const double minmove = std::round(tick / step);
+    const double band = slack / step;
     const auto round_level = [=](double level, bool above) {
-        const double ticks = level / tick, allowed = slack / tick;
-        return (above ? std::ceil(ticks - allowed) : std::floor(ticks + allowed)) * tick;
+        const double direction = above ? 1 : -1;
+        const double y = direction * (level / step);
+        const double k = std::floor(y / minmove);
+        const double last = k * minmove;
+        const double placed = y - last <= band ? last : (k + 1) * minmove;
+        return direction * placed * step;
     };
     const bool above = price.reached_above(side);
     price.level = round_level(price.level, above);
@@ -219,6 +227,7 @@ struct Market {
     // A level this far past a tick still lies on it. TradingView's is
     // 0.01 / pricescale^2. This one covers no more than a last bit.
     double slack = 1e-9;
+    double unit = 0; // the price step, 1 / pricescale; 0 = the tick is the price step
 };
 
 // count is the number of distinct ids seen. younger is how many came

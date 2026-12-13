@@ -22,7 +22,7 @@ struct Grid {
 
     double unit() const { return 1.0 / scale; }
     Market market() const {
-        return {1, move / scale, 0, 0, 0.01 / (scale * scale)};
+        return {1, move / scale, 0, 0, 0.01 / (scale * scale), unit()};
     }
 };
 
@@ -36,7 +36,7 @@ void direct(Side side) {
         for (auto kind : {Price::Limit, Price::Stop, Price::Trail}) {
             const double d = Price{kind}.reached_above(side) ? 1 : -1;
             const auto placed = [&](double price) {
-                return on_tick({kind, price}, side, tick, slack).level;
+                return on_tick({kind, price}, side, tick, slack, market.unit).level;
             };
             // The sum can round outwards. Compare the difference from the
             // known tick in price steps to find the last price still on it.
