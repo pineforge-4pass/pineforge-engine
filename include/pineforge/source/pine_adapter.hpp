@@ -2085,7 +2085,6 @@ private:
     // Erases the placement rows no reader can reach again
     // (pine_adapter.cpp explains the rule); run at every bar open.
     void erase_retired_rows(const NativeDecisionContext&);
-    bool needs_retired_lifecycle(const PlacementSnapshot&) const noexcept;
     // Takes out of the kernel's cohort rosters every origin
     // that can no longer be bound, before retiring the adapter's prefix.
     void retire_origin_prefixes();
@@ -2119,7 +2118,6 @@ private:
         bool market_trigger, std::int32_t created_side, bool after_close, int fill_bar = -1) const;
     compat::pine::CapClock cap_clock(const NativeDecisionContext&) const;
     compat::pine::Calculation cap_calculation(const NativeDecisionContext&) const;
-    bool short_seed_context_is_live() const noexcept;
     IExecutionConsumer* bound_consumer() const noexcept;
     struct RelativeLegShape {
         PineOrderFamily family = PineOrderFamily::ExitLimit;
@@ -2130,7 +2128,6 @@ private:
     bool source_path_uses_high_first(const Bar&) const noexcept;
     // Reserved zero in the adapter layout and digest.
     enum class OpenBracketFill : std::uint8_t { Other };
-    bool fixed_unmargined_market_batch_scope() const;
     bool keeps_sequential_sizing(bool is_long, double position) const noexcept;
     void reset_projection() noexcept;
     // The placement-time default quantity: the core's own conversion, read as
@@ -2143,13 +2140,11 @@ private:
     // its ten-significant-digit rounding), whether a percentage fee is
     // reserved out of it, and the lot floor applied to the core's quotient.
     double default_percent_of_equity() const noexcept;
-    double default_sizing_cash(const PineSizingSnapshot&) const;
     // The money behind a percentage of the equity, default or typed. Under a
     // cash commission the equity counts every fee already paid, and the fee
     // of the order itself is left out of the money.
     double percent_sizing_cash(const PineSizingSnapshot&, double percent) const;
     bool charges_cash_fee() const noexcept;
-    bool default_sizing_reserves_percent_fee() const noexcept;
     // A percent-of-equity default quantity under a cash commission (per
     // order or per contract) takes its percentage of strategy.equity and
     // leaves out the fee its own order pays.
@@ -2609,7 +2604,6 @@ private:
     bool has_live_family(PineOrderFamily) const noexcept;
     bool has_live_exit_policy() const noexcept;
     bool has_live_trail_policy() const noexcept;
-    bool same_point_pair_scope() const;
     void finish_admission_bar();
     void fold_admission_events() const;
     std::uint64_t checked_live_key(const SourceId&) const;
@@ -2711,7 +2705,6 @@ private:
     void observe_retirement_expiry(const PlacementSnapshot&, std::int64_t interval) noexcept;
     void sweep_retired_rows(const NativeDecisionContext&, RetirementWork&);
     void finish_retirement_phases();
-    bool open_lots_include_raw_order() const;
 #ifndef NDEBUG
     std::array<std::uint64_t, 3> retirement_validation_state() const;
 #endif

@@ -246,7 +246,6 @@ BAR_VIEW_READS = {
         '} else if (args.bars && args.n > 0) {',
         'path.bars = tradingview_magnifier_bars(',
         'args.bars, args.n, spec.input_tf, spec.script_tf, spec.session,',
-        'const bool inactive_sampler_path = inert != nullptr && inert->bars.empty()',
     ),
     'src/source/pine_scheduler_native.cpp': (
         'if (args.bars && args.n > 0) {',
