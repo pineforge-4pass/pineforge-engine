@@ -131,6 +131,51 @@ void repeat_stop(double start, double offset) {
     require(fills.size() == 1 && fills.front().place == before.work.at(0).place
             && fills.front().steps == 7 && m.held() == 5, "wrong stop fill");
 }
+
+// The rule is recorded on TradingView; the cases here are our own.
+void group_lifetime() {
+    Machine m({1, 1}, in_order);
+    m.start();
+    m.order({"ash", "ash"}, Side::Buy, 19);
+    m.jump(83);
+    m.start();
+    const auto six = QuantityIntent::units(6);
+    m.exit(grouped("trim"), {}, six, {{Price::Limit, 85}});
+    m.exit(grouped("guard"), {}, six, {{Price::Stop, 76}});
+    const auto old = m.lots().at(0).exits.at(1).team;
+    const auto first = m.point(85);
+    require(old && first.size() == 1 && first.front().steps == 6 && m.held() == 13,
+            "expected a six-unit reduction");
+    const auto& guard = m.lots().at(0).exits.at(0);
+    require(guard.plan == 6 && guard.work.at(0).steps == 0 && !guard.team
+            && m.state().groups.empty(), "a spent exit kept the group alive");
+
+    m.start();
+    m.order(grouped("next"), Side::Sell, 2, {Price::Limit, 87});
+    const auto fresh = m.orders().at(0).team;
+    require(fresh && fresh != old, "the next order inherited an empty group");
+    m.exit(grouped("guard"), {}, six, {{Price::Stop, 75}});
+    require(guard.team == fresh && guard.work.at(0).steps == 6,
+            "the restored stop missed the new group");
+    m.point(87);
+    const auto fills = m.point(75);
+    require(fills.size() == 1 && fills.front().steps == 4 && m.held() == 7,
+            "the new group did not reduce the restored stop");
+}
+
+// The rule is recorded on TradingView; the cases here are our own.
+void no_units() {
+    Machine m({1, 1}, in_order);
+    m.start();
+    m.order({"fir", "fir"}, Side::Buy, 9);
+    m.jump(37);
+    m.start();
+    m.exit({"older", "older"}, {}, QuantityIntent::all(), {{Price::Limit, 41}});
+    m.exit(grouped("later"), {}, QuantityIntent::all(), {{Price::Stop, 34}});
+    const auto& later = m.lots().at(0).exits.at(1);
+    require(later.work.at(0).steps == 0 && !later.team && m.state().groups.empty(),
+            "an exit with no available units founded a group");
+}
 } // namespace
 
 int main() {
@@ -139,6 +184,8 @@ int main() {
         name_order();
         repeat_stop(60, 8);
         repeat_stop(58, 6);
+        group_lifetime();
+        no_units();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

@@ -130,9 +130,8 @@ bool at_market(const std::vector<Leg>& legs) {
     return legs.size() == 1 && legs.front().kind == Price::Market;
 }
 
-bool working(const Exit& exit) {
-    return !exit.asleep && std::any_of(exit.work.begin(), exit.work.end(),
-        [](const Working& work) { return work.steps > 0; });
+bool working(const Working& work) {
+    return work.level && work.steps > 0;
 }
 
 Steps reserve(Steps& left, Steps plan) {
@@ -270,7 +269,7 @@ struct Machine::Round {
     std::vector<Turn> turn = {}, later = {};
     std::map<Ticket, bool> collected = {}; // still the order that was collected?
     std::set<Ticket> made = {}; // remade in this pass of the trails
-    std::set<std::pair<Ticket, Price::Kind>> zeroed = {}; // by this fill
+    std::set<std::pair<Ticket, Price::Kind>> reduced = {}; // by this fill
 
     void arrive(double previous, double here) {
         if (visit == Visit::Extreme && here == price && previous != here)
@@ -694,7 +693,7 @@ bool Machine::act(const Group& group, const Turn* filled, Round* round, Withdraw
     }
     for (auto& lot : state_.lots) {
         for (auto& x : lot.exits) {
-            if (!belongs(x) || !working(x)) continue;
+            if (!belongs(x)) continue;
             if (round && round->collected.count(x.number)) withdraw_turns(x.number);
             if (group.kind == Group::Cancel) {
                 if (withdrawals) withdrawals->exit(x.call);
@@ -705,14 +704,17 @@ bool Machine::act(const Group& group, const Turn* filled, Round* round, Withdraw
                 first = std::min(first, work.place);
                 if (!work.steps) continue;
                 lower(work.steps, exit_side(lot));
-                if (!work.steps) round->zeroed.emplace(x.number, work.kind);
+                round->reduced.emplace(x.number, work.kind);
             }
-            if (!working(x)) continue;
+            if (std::none_of(x.work.begin(), x.work.end(), working)) {
+                x.team = 0; // leave below frees the name after all reductions
+                continue;
+            }
             for (auto& work : x.work)
                 queue.push_back({lot.number == filled->owner, first, &work.place});
         }
         if (group.kind == Group::Cancel)
-            erase_if(lot.exits, [&](const Exit& x) { return belongs(x) && working(x); });
+            erase_if(lot.exits, belongs);
     }
     // An exit takes its turn by its oldest leg. Keep its legs together,
     // and put the neighbours of the filling exit last.
@@ -846,9 +848,12 @@ What Machine::make(Lot& lot, Exit& x, Round& round, Steps wanted, Steps units,
             }
             p.record = ExitRecord{*p.level, units, p.text, call.text};
         }
-        // A cut cannot restore a price its own fill just took to zero.
-        if (!repeated && !x.asleep && round.zeroed.count({x.number, p.kind})) {
+        // Reviewing an older record cannot undo this fill's reduction.
+        // A new grant can resize a surviving price, but cannot revive one.
+        if (!repeated && !x.asleep && round.reduced.count({x.number, p.kind})
+            && (!prev->steps || x.made == units)) {
             p.place = prev->place;
+            p.steps = prev->steps;
             continue;
         }
         p.steps = units;
@@ -858,13 +863,11 @@ What Machine::make(Lot& lot, Exit& x, Round& round, Steps wanted, Steps units,
         // The first order after a full reduction stands beside the old record.
         if (same && !prev->steps && prev->record && p.record) p.record = prev->record;
     }
-    // A price is enough, even without units. A trail alone has no price
-    // until it starts. A standing exit keeps its group across price moves.
-    const bool priced = std::any_of(work.begin(), work.end(),
-        [](const Working& p) { return p.level.has_value(); });
-    if (x.team && (!priced || !(x.call.group == call.group)))
+    // A claim can outlive every order in the group.
+    const auto member = std::find_if(work.begin(), work.end(), working);
+    if (x.team && (member == work.end() || !(x.call.group == call.group)))
         leave(x.call.group, std::exchange(x.team, 0), &round);
-    if (priced && !x.team) x.team = join(call.group, work.front().place);
+    if (member != work.end() && !x.team) x.team = join(call.group, member->place);
     if (terms) {
         x.call = call;
         x.legs = legs;
@@ -1092,7 +1095,7 @@ Fill Machine::fill(const Turn& due, Round& round) {
         open(result, round);
         if (money_) booked({result.lot, rest, price, true, order.call.ref, order.steps, {}});
     }
-    round.zeroed.clear();
+    round.reduced.clear();
     return result;
 }
 

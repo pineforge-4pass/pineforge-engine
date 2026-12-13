@@ -158,7 +158,7 @@ struct Exit {
     // Asleep preserves the plan without spending a projected close twice.
     // Working keeps its claim even when the book later shows fewer units.
     bool asleep = false;
-    Ticket team = 0; // the group of the standing prices, even at zero units
+    Ticket team = 0; // only while a price stands with units
     Ticket cover = 0;
 };
 
