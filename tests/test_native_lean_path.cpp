@@ -623,39 +623,52 @@ struct Pin {
 //   ticks/tolerant: fold 8061944436857091436ULL -> 4998538678555132647ULL, continuation 846919043325980180ULL -> 13993327959651084584ULL, broker 1592678755040194757ULL -> 12217191645174421924ULL
 //   stream_bars/canonical: fold 11953185860877643017ULL -> 18237163938887083662ULL, continuation 10711069245673339558ULL -> 9611774026190762267ULL, broker 8891908041682500906ULL -> 15573838043715757138ULL
 //   stream_bars/tolerant: fold 11934789529351532745ULL -> 15155994135821630459ULL, continuation 13544793672722675478ULL -> 14366729700639599495ULL, broker 9748293825336591548ULL -> 2355183941806069394ULL
+// expectation corrected: broker and fold moved for both policies in batch,
+// synthesized, synthesized_every_point, volume_weighted and stream_bars,
+// for canonical margin and subscribed, and for tolerant margin_fx_roll,
+// lower and anchored. Only broker moved for lower/canonical.
+// Two rules stand behind it, both recorded on TradingView on 2026-12-12.
+// Net profit is the sum of all gains plus the sum of all losses: with 150
+// closed trades each of the 52 equities printed while flat agrees to the
+// last digit. Each open lot counts from its own entry, not from the average
+// one: two lots held together. Net profit moves by at most
+// 0.000000000000004 here. Equity moves in margin/canonical alone: its high
+// and low 1012.7499999999999 -> 1012.75, its drawdown
+// 27.000000000000114 -> 27. The other rows move in the net or its rounding
+// bound only. The callback fold samples the broker every fifth bar close.
 constexpr Pin kPins[] = {
-    {"batch/canonical", 4869330070136239774ULL, 13683824150801328619ULL, 645441147686182867ULL, 6ULL},
-    {"batch/tolerant", 236532174204798871ULL, 6583856323563523934ULL, 11583155642269545653ULL, 7ULL},
-    {"margin/canonical", 13939925393230780874ULL, 11152478432656892485ULL, 15660149192563771046ULL, 0ULL},
+    {"batch/canonical", 648736586470736229ULL, 13683824150801328619ULL, 2260766386554522222ULL, 6ULL},
+    {"batch/tolerant", 7051052026445652599ULL, 6583856323563523934ULL, 15538295865988462022ULL, 7ULL},
+    {"margin/canonical", 16768598564823746202ULL, 11152478432656892485ULL, 9861911301133451390ULL, 0ULL},
     {"margin/tolerant", 13348454355116179306ULL, 6740813337545667746ULL, 12943722255468353614ULL, 4ULL},
     {"margin_calculation/canonical", 17315499338220276382ULL, 8834661809346663303ULL, 14811585579437687655ULL, 4ULL},
     {"margin_calculation/tolerant", 5723239580246314693ULL, 10276774653926918749ULL, 2023681119423318649ULL, 1ULL},
     {"margin_fx_roll/canonical", 2831274496394391676ULL, 9578154701274106498ULL, 5582089732151440649ULL, 0ULL},
-    {"margin_fx_roll/tolerant", 6573802990049948706ULL, 16025538280561909661ULL, 15433944558210116333ULL, 5ULL},
+    {"margin_fx_roll/tolerant", 14548939062042907956ULL, 16025538280561909661ULL, 8434037756190372922ULL, 5ULL},
     {"every_point/canonical", 1288698494070099903ULL, 7649803211780520143ULL, 363947875103946916ULL, 9ULL},
     {"every_point/tolerant", 5111959275572125931ULL, 13082515508212803779ULL, 3264027774241235620ULL, 8ULL},
     // Derived from the engine at the call; the old value had no TradingView reading
-    {"synthesized/canonical", 14843661546307449119ULL, 6807252347552346321ULL, 2473363306933014086ULL, 9ULL},
+    {"synthesized/canonical", 17369748005313951414ULL, 6807252347552346321ULL, 15103410253507611520ULL, 9ULL},
     // Derived from the engine at the call; the old value had no TradingView reading
-    {"synthesized/tolerant", 13409782371839911222ULL, 8537721628024273643ULL, 4543279311471225762ULL, 13ULL},
+    {"synthesized/tolerant", 9135592486301865164ULL, 8537721628024273643ULL, 7668175803441422071ULL, 13ULL},
     // Derived from the engine at the call; the old value had no TradingView reading
-    {"synthesized_every_point/canonical", 5421471188627275511ULL, 4386249134320336747ULL, 11570766479421260040ULL, 10ULL},
+    {"synthesized_every_point/canonical", 6950276819672360039ULL, 4386249134320336747ULL, 16727886914818410581ULL, 10ULL},
     // Derived from the engine at the call; the old value had no TradingView reading
-    {"synthesized_every_point/tolerant", 3983193779700270118ULL, 13400766052083131366ULL, 7092386609467636675ULL, 9ULL},
+    {"synthesized_every_point/tolerant", 3858295587684189342ULL, 13400766052083131366ULL, 744532929131099526ULL, 9ULL},
     // Derived from the engine at the call; the old value had no TradingView reading
-    {"volume_weighted/canonical", 633818575201766064ULL, 15509864515867564554ULL, 18188713151549090914ULL, 6ULL},
+    {"volume_weighted/canonical", 15755926989724397671ULL, 15509864515867564554ULL, 5512951914406893901ULL, 6ULL},
     // Derived from the engine at the call; the old value had no TradingView reading
-    {"volume_weighted/tolerant", 11712763077639668815ULL, 10976717278470704992ULL, 4194501835860867057ULL, 7ULL},
+    {"volume_weighted/tolerant", 7252731128356926623ULL, 10976717278470704992ULL, 3266384293321036400ULL, 7ULL},
     // Derived from the engine at the call; the old value had no TradingView reading
-    {"lower/canonical", 5955122255239362247ULL, 9019415816201109423ULL, 7098906872438595989ULL, 6ULL},
+    {"lower/canonical", 5955122255239362247ULL, 9019415816201109423ULL, 2984888980009783404ULL, 6ULL},
     // Derived from the engine at the call; the old value had no TradingView reading
-    {"lower/tolerant", 6802758030863403458ULL, 6378636258704365690ULL, 11348001880507013166ULL, 8ULL},
+    {"lower/tolerant", 17452848402497986072ULL, 6378636258704365690ULL, 3898223762221265458ULL, 8ULL},
     {"aggregated/canonical", 1396747822413031895ULL, 12797104730313941319ULL, 14889514428084432518ULL, 2ULL},
     {"aggregated/tolerant", 7117185535772344992ULL, 11766366471763763331ULL, 13254163597359043135ULL, 0ULL},
-    {"subscribed/canonical", 6364202625539695299ULL, 4931047176382764271ULL, 6733475450118588688ULL, 10ULL},
+    {"subscribed/canonical", 3556391143522730301ULL, 4931047176382764271ULL, 13056187266831841450ULL, 10ULL},
     {"subscribed/tolerant", 9381649267301902678ULL, 9661252812922163786ULL, 4894696391708639575ULL, 10ULL},
     {"anchored/canonical", 9251138406100781075ULL, 1458346142289766758ULL, 4092671712895926116ULL, 7ULL},
-    {"anchored/tolerant", 6454688484738373042ULL, 17206829078289336285ULL, 2720292270731623916ULL, 9ULL},
+    {"anchored/tolerant", 12705661075841681584ULL, 17206829078289336285ULL, 10148135502478186272ULL, 9ULL},
     {"risk/canonical", 13624460749130573548ULL, 2147994460430779064ULL, 6338721214775609710ULL, 4ULL},
     {"risk/tolerant", 3016953813912070338ULL, 17873187058702569131ULL, 9971527879167019270ULL, 3ULL},
     // expectation corrected (#1164): deliver_tick invokes deliver_bar_open_checks on each newly opened script bar (src/native_execution_consumer.cpp:12437, 9459), moving the fold, continuation and broker hashes.
@@ -666,8 +679,8 @@ constexpr Pin kPins[] = {
     // (7252b551) on top of main, two exits and one entry of this scenario fill one print earlier; the trade
     // count stays 4.
     {"ticks/tolerant", 4998538678555132647ULL, 13993327959651084584ULL, 12217191645174421924ULL, 4ULL},
-    {"stream_bars/canonical", 18237163938887083662ULL, 9611774026190762267ULL, 15573838043715757138ULL, 8ULL},
-    {"stream_bars/tolerant", 15155994135821630459ULL, 14366729700639599495ULL, 2355183941806069394ULL, 11ULL},
+    {"stream_bars/canonical", 2661001370623662732ULL, 9611774026190762267ULL, 12709666268918052475ULL, 8ULL},
+    {"stream_bars/tolerant", 8498040261775740181ULL, 14366729700639599495ULL, 17033718183717227843ULL, 11ULL},
 };
 
 struct Scenario {

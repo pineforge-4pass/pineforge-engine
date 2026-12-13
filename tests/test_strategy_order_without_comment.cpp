@@ -273,7 +273,14 @@ void test_the_open_trade_has_no_comment() {
 constexpr std::int64_t kWindowT0 = 1704067200000LL;
 constexpr std::int64_t kWindowMinute = 60000LL;
 // expectation corrected (#1223): 0x94cbaa8d4d309929 -> 0x87c7cf5f6972a27b, because the consumer identity stepped to native-consumer/v10; every fill and comment check did not move.
-constexpr std::uint64_t kRetainedStateHash = 0x1527469fe23e2fdbULL;
+// expectation corrected: 0x1527469fe23e2fdb -> 0xe4325fa53fcb4269.
+// No order has traded here and no amount moves; the state holds fewer words.
+// The net at the day's open replaces the day's result and the last applied
+// ordinal (0x4bb11761d24e681b until then). Two lists that are always empty
+// here are gone with their lengths, the sell stops held back for the opening
+// and the reopenings to place again, and so is the count of openings in an
+// interval. Derived, not measured: TradingView shows none of these words.
+constexpr std::uint64_t kRetainedStateHash = 0xe4325fa53fcb4269ULL;
 
 std::vector<Bar> flat_bars(int count) {
     std::vector<Bar> bars;

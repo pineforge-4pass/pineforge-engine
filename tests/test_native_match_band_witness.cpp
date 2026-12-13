@@ -117,17 +117,24 @@ std::uint64_t trace_digest(const Outcome& outcome) {
 //   row 3: trace 0xe8010d4ed5bb803eull -> 0xab64870b5fbcfb18ull, continuation 0x630b685c961a963cull -> 0x27030a4cf9d3e89dull, broker 0xc981f558a7c4a8fcull -> 0x21ec0f8a93a282bdull
 //   row 4: trace 0x9f93851aa161ad64ull -> 0x107c3360ac411255ull, continuation 0x115caaaa6e7fec40ull -> 0x55023a914f6e7a06ull, broker 0x27313426de630a99ull -> 0xbe5a745366dbcd3eull
 //   row 5: trace 0xfabf941108307d2cull -> 0x10a993f1387b4eb1ull, continuation 0x66c6139cb1e3ef13ull -> 0x15875c093bc31239ull, broker 0x71698a08ab391603ull -> 0x77d546aef32f4324ull
+// expectation corrected: only broker moved in all six books. It folds
+// net profit and the bound of its rounding. Net profit is the sum of all
+// gains plus the sum of all losses. TradingView adds it that way, recorded
+// on 2026-12-12 with 150 closed trades: each of the 52 equities printed
+// while flat agrees to the last digit. Here net profit moves
+// by at most 0.0000000000004 (87.870515624999896 -> 87.870515624999541); no
+// trade, event or continuation moves.
 const Pin kPins[kScenarios] = {
-    {0x46bb91ff166fac99ull, 0x329d42bb2ae0d645ull, 0x28baba2be92253c9ull, 343, 0xfc50af70e6fbd178ull, 3189, 0x50636c7134e712ddull, 681, 181, 470},
+    {0x46bb91ff166fac99ull, 0x329d42bb2ae0d645ull, 0x550b5e120866d627ull, 343, 0xfc50af70e6fbd178ull, 3189, 0x50636c7134e712ddull, 681, 181, 470},
     // Derived from the engine at the call; the old value had no TradingView reading
-    {0x5aa7411268fdcdecull, 0x91777f9b5637cd4cull, 0x3b3661b13542d84bull, 419, 0x035061384ce4a851ull, 5591, 0xef4765aaa4df6c96ull, 1315, 905, 598},
+    {0x5aa7411268fdcdecull, 0x91777f9b5637cd4cull, 0x4d6725a80c227927ull, 419, 0x035061384ce4a851ull, 5591, 0xef4765aaa4df6c96ull, 1315, 905, 598},
     // Derived from the engine at the call; the old value had no TradingView reading
-    {0xdd2512d8a99ddf6full, 0xb3490e9d3dd8a0c3ull, 0xb4a870163b0c43c0ull, 391, 0xad63f1fa3d34f58bull, 3234, 0xc28c69a705a28b32ull, 774, 123, 528},
-    {0xab64870b5fbcfb18ull, 0x27030a4cf9d3e89dull, 0x21ec0f8a93a282bdull, 794, 0x553432ba5afb0756ull, 8826, 0xc007afd9f1d0e5a0ull, 2211, 1214, 1050},
+    {0xdd2512d8a99ddf6full, 0xb3490e9d3dd8a0c3ull, 0x7c3d7dadbbca6b25ull, 391, 0xad63f1fa3d34f58bull, 3234, 0xc28c69a705a28b32ull, 774, 123, 528},
+    {0xab64870b5fbcfb18ull, 0x27030a4cf9d3e89dull, 0x0be96e43d8d327d8ull, 794, 0x553432ba5afb0756ull, 8826, 0xc007afd9f1d0e5a0ull, 2211, 1214, 1050},
     // Derived from the engine at the call; the old value had no TradingView reading
-    {0x509e34ab834da062ull, 0x82ec9ec683f23375ull, 0x768dcb6735b093d6ull, 366, 0x07b8afde66beb2bcull, 3116, 0xe793f91e55f5fa44ull, 666, 158, 500},
+    {0x509e34ab834da062ull, 0x82ec9ec683f23375ull, 0x34f89621231bfb80ull, 366, 0x07b8afde66beb2bcull, 3116, 0xe793f91e55f5fa44ull, 666, 158, 500},
     // Derived from the engine at the call; the old value had no TradingView reading
-    {0x1a5e5757a8768410ull, 0x975f0e7525967ca7ull, 0x0a09b6535ef9a9e3ull, 630, 0x419d9f6ff7266f85ull, 4772, 0xd9400e11c835ee59ull, 1231, 161, 846},
+    {0x1a5e5757a8768410ull, 0x975f0e7525967ca7ull, 0x59ff12fbedac7c0cull, 630, 0x419d9f6ff7266f85ull, 4772, 0xd9400e11c835ee59ull, 1231, 161, 846},
 };
 #endif
 
