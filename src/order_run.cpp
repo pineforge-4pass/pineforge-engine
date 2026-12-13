@@ -31,7 +31,7 @@ void Run::open(double price) {
     point(price, false);
 }
 
-void Run::advance(double price) {
+void Run::advance(double price, bool high_or_low) {
     const double here = machine_.state().here;
     // A waiting call trades in one round with what was sent here. A round
     // at a quiet point would fill a merely touched limit.
@@ -43,16 +43,16 @@ void Run::advance(double price) {
         if (*level == machine_.mark(price)) break;
         deliver(machine_.point(*level, true));
     }
-    deliver(machine_.point(price));
+    deliver(high_or_low ? machine_.extreme(price) : machine_.point(price));
 }
 
 void Run::move(double price) {
-    advance(price);
+    advance(price, true);
     point(price, false);
 }
 
 void Run::close(double price) {
-    advance(price);
+    advance(price, false);
     closing_print(price);
 }
 

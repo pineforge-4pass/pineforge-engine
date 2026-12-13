@@ -277,6 +277,7 @@ public:
     std::optional<double> next(double from, double to) const; // exclude from, include to
     std::vector<Fill> jump(double price);  // first price after a gap
     std::vector<Fill> point(double price, bool on_the_way = false);
+    std::vector<Fill> extreme(double price); // a bar's high or low
     std::vector<Fill> this_point();
 
     // A point look can put exits to sleep. Take a waiting call either
@@ -294,6 +295,7 @@ public:
     Steps projected() const;
 
 private:
+    enum class Visit { Point, OnTheWay, Extreme };
     struct Turn;
     struct Round;
 

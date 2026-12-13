@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_order_machine_trail_raw)
+pineforge_add_unit_test(test_order_machine_trail_raw)

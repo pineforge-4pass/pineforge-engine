@@ -217,7 +217,7 @@ struct Machine::Round {
     From from = From::NextPoint;
     std::optional<double> limit_shift = {}; // only a crossing backs out the distance
     Ticket after = 0;
-    bool on_the_way = false;
+    Visit visit = Visit::Point;
     std::vector<Turn> turn = {}, later = {};
     std::map<Ticket, bool> collected = {}; // still the order that was collected?
     std::set<Ticket> made = {}; // remade in this pass of the trails
@@ -544,7 +544,8 @@ void Machine::make(Lot& lot, Exit& x, Round& round, Steps wanted, Steps units,
     const auto& call = terms ? terms->call : x.call;
     const auto& legs = terms ? terms->legs : x.legs;
     const auto old = x.trail;
-    const auto now = repeated || !round.on_the_way ? std::optional{round.price} : std::nullopt;
+    const auto now = repeated || round.visit != Visit::OnTheWay
+                   ? std::optional{round.price} : std::nullopt;
     auto work = resolve(lot, legs, market_, x.trail, wanted, state_.tail, now);
     const bool same_trail = old.price == x.trail.price && old.distance == x.trail.distance
                          && old.offset == x.trail.offset;
@@ -571,7 +572,7 @@ void Machine::make(Lot& lot, Exit& x, Round& round, Steps wanted, Steps units,
     x.work = std::move(work);
     x.made = units;
     x.asleep = false;
-    if (round.on_the_way) round.made.insert(x.number);
+    if (round.visit == Visit::OnTheWay) round.made.insert(x.number);
     if (now) advance(lot, x, round, false);
 }
 
@@ -778,7 +779,14 @@ std::vector<Fill> Machine::jump(double price) {
 std::vector<Fill> Machine::point(double price, bool on_the_way) {
     check_finite("price", price);
     state_.here = price;
-    return trade({mark(price), From::NextPoint, market_.through, 0, on_the_way}, market_.through);
+    return trade({mark(price), From::NextPoint, market_.through, 0,
+                  on_the_way ? Visit::OnTheWay : Visit::Point}, market_.through);
+}
+
+std::vector<Fill> Machine::extreme(double price) {
+    check_finite("price", price);
+    state_.here = price;
+    return trade({mark(price), From::NextPoint, market_.through, 0, Visit::Extreme}, market_.through);
 }
 
 std::vector<Fill> Machine::this_point() {
@@ -799,12 +807,16 @@ bool Machine::advance(Lot& lot, Exit& x, Round& round, bool again) {
     auto& trail = x.trail;
     if (!trail.place) return false;
     const auto side = exit_side(lot);
-    if (trail.best == round.price) {
+    // Open and close: the tick price is the best; how "better" is asked here comes with the next rules.
+    const double price = round.visit == Visit::Extreme ? state_.here : round.price;
+    if (!trail.best) {
+        if (!Price{Price::Trail, trail.start}.reached(side, round.price)) return false;
+    } else if (*trail.best == price) {
         // Only the joint look can see the last bit beyond a saved tick.
-        if (!again || sign(side) * (state_.here - round.price) >= 0) return false;
-    } else if (!Price{Price::Trail, trail.best.value_or(trail.start)}.reached(side, round.price))
+        if (!again || sign(side) * (state_.here - price) >= 0) return false;
+    } else if (!Price{Price::Trail, *trail.best}.reached(side, price))
         return false;
-    trail.best = round.price;
+    trail.best = price;
     review(lot, round, &x);
     return true;
 }
@@ -814,7 +826,7 @@ bool Machine::trails(Round& round) {
     for (auto& lot : state_.lots)
         for (auto& x : lot.exits)
             if (x.trail.place) exits.push_back({&lot, &x});
-    if (round.on_the_way && std::none_of(exits.begin(), exits.end(), [&](const auto& item) {
+    if (round.visit == Visit::OnTheWay && std::none_of(exits.begin(), exits.end(), [&](const auto& item) {
         const auto& trail = item.second->trail;
         return !trail.best && trail.start == round.price;
     })) return false;

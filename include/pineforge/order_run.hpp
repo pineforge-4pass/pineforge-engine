@@ -76,7 +76,7 @@ private:
     Kept kept_;
 
     void deliver(const std::vector<Fill>& fills);
-    void advance(double price);
+    void advance(double price, bool high_or_low);
     void point(double price, bool closing);
     void closing_print(double price);
 };
