@@ -191,7 +191,7 @@ class Player {
     // The displayed trade list spends the oldest holding first, even
     // when a fill took units from a different lot of the same side.
     void point() {
-        for (const auto& fill : machine_.point(point_price)) {
+        for (const auto& fill : machine_.jump(point_price)) {
             if (fill.price != point_price) invalid("point price", std::to_string(fill.price));
             const auto& name = calls_.at(fill.call.ref).name;
             Steps left = fill.steps;
@@ -260,14 +260,14 @@ class Player {
 
 public:
     Player(int scale, const std::string& before)
-        : scale_(scale), machine_(1.0 / scale, 0.001, lot_rank) {
+        : scale_(scale), machine_({1.0 / scale, 0.001}, lot_rank) {
         // These lots lived and closed before the displayed trade list began.
         if (before == "-") return;
         for (const auto& id : split(before, ',')) {
             for (auto side : {Side::Buy, Side::Sell}) {
                 machine_.start();
                 machine_.order({id, id, 2, 0}, side, 1);
-                machine_.point(point_price);
+                machine_.jump(point_price);
             }
         }
     }
@@ -333,6 +333,7 @@ struct Trade {
     Side side;
     Steps steps;
     double price;
+    bool refused = false;
 };
 
 void expect_fills(const std::vector<Fill>& fills, std::initializer_list<Trade> expected) {
@@ -342,6 +343,9 @@ void expect_fills(const std::vector<Fill>& fills, std::initializer_list<Trade> e
     for (const auto& trade : expected) {
         if (at->call.key != trade.key) invalid(trade.key, at->call.key);
         expect(at->side == trade.side, "wrong side for " + trade.key);
+        expect(at->refused == trade.refused, "wrong refusal for " + trade.key);
+        if (at->refused)
+            expect(at->taken.empty() && !at->opened && !at->lot, "refusal moved units");
         if (at->steps != trade.steps)
             invalid(std::to_string(trade.steps) + " steps", std::to_string(at->steps));
         if (at->price != trade.price)
@@ -351,7 +355,7 @@ void expect_fills(const std::vector<Fill>& fills, std::initializer_list<Trade> e
 }
 
 Machine empty_machine() {
-    return Machine(1, 1, lot_rank);
+    return Machine({1, 1}, lot_rank);
 }
 
 Machine holding(Side side, Steps steps) {
@@ -365,6 +369,89 @@ Machine holding(Side side, Steps steps) {
 
 std::vector<Leg> passed_limit(Side held) {
     return {{Price::Limit, held == Side::Buy ? 99.0 : 101.0}};
+}
+
+// Recorded on TradingView: only the market order and the stop slip.
+void fill_prices(Side side) {
+    const double direction = side == Side::Buy ? 1 : -1;
+    const double slipped = 100 + direction * 2;
+    Machine m({1, 1, 2}, lot_rank);
+    m.start();
+    m.order({"L", "L", 2, 0}, side, 1, {Price::Limit, 100});
+    m.order({"S", "S", 2, 1}, side, 1, {Price::Stop, 100});
+    m.order({"M", "M", 2, 2}, side, 1);
+    expect_fills(m.jump(100), {{"M", side, 1, slipped}, {"S", side, 1, slipped},
+                               {"L", side, 1, 100}});
+
+    // Derived, not measured: a distance starts at the slipped opening.
+    expect(m.lots().at(0).opened_at == slipped, "wrong opening price");
+    m.start();
+    m.exit({"X", "X", 4, 3}, {"M"}, QuantityIntent::all(), {{Price::Limit, 4, true}});
+    expect_fills(m.point(100 + direction * 4), {});
+    const double target = slipped + direction * 4;
+    expect_fills(m.point(target), {{"X", opposite(side), 1, target}});
+}
+
+// Recorded on TradingView: the highest price includes slippage on either side.
+void highest_price(Side side) {
+    const double slipped = side == Side::Buy ? 102 : 98;
+    Machine m({1, 1, 2}, lot_rank);
+    m.start();
+    Call call{"A", "A", 2, 0, From::NextPoint, slipped};
+    m.order(call, side, 1);
+    call.highest = slipped - 1;
+    m.order(call, side, 1);
+    m.order({"B", "B", 2, 1, From::NextPoint, slipped}, side, 1);
+    expect_fills(m.jump(100), {{"A", side, 0, slipped, true}, {"B", side, 1, slipped}});
+    expect(m.orders().empty(), "refused order still waiting");
+    m.start();
+    m.order(call, side, 1, {Price::Stop, 100});
+    expect_fills(m.point(100), {{"A", side, 0, slipped, true}});
+}
+
+// Recorded on TradingView: a refusal takes nothing and leaves its play in the book.
+void refused_fill(Side side) {
+    const auto other = opposite(side);
+    auto m = holding(side, 5);
+    m.exit({"X", "X", 4, 1}, {"H"}, QuantityIntent::all(), passed_limit(side));
+    m.entry({"T", "T", 1, 2, From::NextPoint, 99}, other, 2, 2);
+    auto later = m;
+    expect_fills(m.jump(100), {{"T", other, 0, 100, true}});
+    expect(m.lots().at(0).exits.at(0).asleep && m.book().at(0).id == "T",
+           "refusal woke an exit or reset the book");
+    m.start();
+    m.cancel("absent");
+    expect_fills(m.jump(100), {{"X", other, 5, 100}});
+
+    later.order({"M", "M", 2, 3}, other, 2);
+    expect_fills(later.jump(100), {{"T", other, 0, 100, true}, {"M", other, 2, 100}});
+    expect(later.book().at(0).id == "T" && later.lots().at(0).exits.at(0).steps == 0,
+           "later fill gave the exit units from the refused order");
+    later.start();
+    later.cancel("absent");
+    expect_fills(later.jump(100), {{"X", other, 3, 100}});
+}
+
+// Derived, not measured: only a move has to go through a limit.
+void through_limit(Side side) {
+    const double direction = side == Side::Buy ? 1 : -1;
+    Machine m({1, 1, 0, 2}, lot_rank);
+    m.start();
+    m.order({"L", "L", 2, 0}, side, 1, {Price::Limit, 100});
+    auto at = m;
+    auto past = m;
+    expect_fills(m.point(100 - direction), {});
+    expect_fills(m.point(100 - direction * 2), {{"L", side, 1, 100}});
+    expect_fills(at.jump(100), {{"L", side, 1, 100}});
+    expect_fills(past.jump(100 - direction), {{"L", side, 1, 100 - direction}});
+
+    Machine capped({1, 1, 0, 2}, lot_rank);
+    capped.jump(100);
+    capped.start();
+    capped.order({"L", "L", 2, 1, From::ThisPoint, 99}, side, 1, {Price::Limit, 100});
+    auto now = capped;
+    expect_fills(now.this_point(), {{"L", side, 0, 100, true}});
+    expect_fills(capped.point(100 - direction * 2), {{"L", side, 1, 100}});
 }
 
 // Recorded on TradingView: refusal ends the order but leaves its play.
@@ -480,7 +567,7 @@ void two_closes(Side side) {
 // Derived, not measured: the rank gets even the ids whose lots are gone.
 void rank_history(Side side) {
     Words history;
-    Machine m(1, 1, [&](const std::string& id, const Words& seen) -> std::size_t {
+    Machine m({1, 1}, [&](const std::string& id, const Words& seen) -> std::size_t {
         history = seen;
         return std::find(seen.rbegin(), seen.rend(), id) - seen.rbegin();
     });
@@ -628,6 +715,10 @@ void shares(Side side) {
 
 bool calls_and_points() {
     const struct { const char* name; void (*run)(Side); } rows[] = {
+        {"fill prices", fill_prices},
+        {"highest price", highest_price},
+        {"refused fill", refused_fill},
+        {"through a limit", through_limit},
         {"refused call", refused_call},
         {"zero own units", zero_own_units},
         {"withdraw a close", withdraw_close},

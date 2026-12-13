@@ -42,9 +42,10 @@ struct Call {
     // Recorded: an entry of 3 then a plain order of 4 under the same key
     // make an opposite entry of 2 trade 9, not 6 as a correction would.
     // We compare these numbers for equality without interpreting them.
-    std::uint8_t function;
-    std::size_t ref;
+    std::uint8_t function = 0;
+    std::size_t ref = 0;
     From from = From::NextPoint;
+    std::optional<double> highest = {}; // maximum fill price on either side
 };
 
 struct Scope {
@@ -123,6 +124,14 @@ struct Fill {
     Steps opened;
     Ticket lot; // zero if nothing opened
     Ticket owner; // the exit's own lot, even if it was spent before this fill
+    bool refused = false;
+};
+
+struct Market {
+    double step = 0;
+    double tick = 0;
+    double slippage = 0; // price against the order, for market orders and stops
+    double through = 0;  // distance a move must go past a limit
 };
 
 using Rank = std::function<std::size_t(const std::string& id,
@@ -135,8 +144,7 @@ using Rank = std::function<std::size_t(const std::string& id,
 // Exits on each lot: one call can still work on one lot and sleep on another.
 class Machine {
 public:
-    Machine(double step, double tick, Rank rank)
-        : step_(step), tick_(tick), rank_(std::move(rank)) {}
+    Machine(Market market, Rank rank) : market_(market), rank_(std::move(rank)) {}
 
     void start();
     void entry(Call call, Side side, double units, std::size_t cap, Price price = {});
@@ -146,7 +154,8 @@ public:
     void refuse(const std::string& key);
     void cancel(const std::string& id);
     void cancel_all();
-    std::vector<Fill> point(double price);
+    std::vector<Fill> jump(double price);  // first price after a gap
+    std::vector<Fill> point(double price); // reached on the way
     std::vector<Fill> this_point();
 
     const std::vector<Lot>& lots() const { return lots_; }
@@ -165,8 +174,7 @@ private:
         Ticket owner, exit;
     };
 
-    double step_;
-    double tick_;
+    Market market_;
     Rank rank_;
     // Open lots alone cannot tell the order in which a call visits them.
     // Keep each id from its first lot, even after its last lot is gone.
@@ -188,8 +196,8 @@ private:
     void attach(Lot& lot, const Cover& call);
     void review(Lot& lot, Steps position, const Cover* called = nullptr);
     void open(const Fill& fill);
-    Fill fill(const Due& due, double price);
-    std::vector<Fill> trade(From from);
+    Fill fill(const Due& due, std::optional<double> through);
+    std::vector<Fill> trade(From from, std::optional<double> through);
 };
 
 } // namespace pineforge::order_machine

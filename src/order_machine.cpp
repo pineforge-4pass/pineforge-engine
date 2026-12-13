@@ -12,6 +12,11 @@ namespace {
 
 Steps sign(Side side) { return side == Side::Buy ? 1 : -1; }
 
+Price trigger(Price price, Side side, double through) {
+    if (price.kind == Price::Limit) price.level -= sign(side) * through;
+    return price;
+}
+
 template<class Items, class Predicate>
 bool erase_if(Items& items, Predicate remove) {
     const auto end = std::remove_if(items.begin(), items.end(), remove);
@@ -80,7 +85,7 @@ bool Price::reached(Side side, double price) const {
 }
 
 Steps Machine::cut(double units) const {
-    return static_cast<Steps>(order_action::asked_step_count(units, step_));
+    return static_cast<Steps>(order_action::asked_step_count(units, market_.step));
 }
 
 Steps Machine::amount(const QuantityIntent& wish, Steps basis) const {
@@ -172,7 +177,7 @@ void Machine::place(Order next, std::vector<Order>::iterator old) {
         if (found) orders.erase(old);
         return;
     }
-    next.price = on_tick(next.price, next.side, tick_);
+    next.price = on_tick(next.price, next.side, market_.tick);
     if (next.price.kind == Price::Market) {
         // A correction changes the magnitude already played, irrespective
         // of side. Replacing an order never undoes its earlier play.
@@ -226,7 +231,7 @@ std::vector<Lot*> Machine::ranked(const Scope& scope) {
 void Machine::attach(Lot& lot, const Cover& call) {
     const auto place = ++queue_.tail;
     lot.exits.push_back({place, call.call, amount(call.wish, lot.size), 0,
-                         priced_legs(lot, call.legs, tick_),
+                         priced_legs(lot, call.legs, market_.tick),
                          std::vector<Ticket>(call.legs.size(), place), false});
 }
 
@@ -243,7 +248,7 @@ void Machine::review(Lot& lot, Steps projected, const Cover* called) {
         const Steps steps = std::min(wanted, available);
         const bool keep = !x.asleep && steps == x.steps;
         if (update) {
-            auto legs = priced_legs(lot, called->legs, tick_);
+            auto legs = priced_legs(lot, called->legs, market_.tick);
             std::vector<Ticket> places;
             places.reserve(legs.size());
             for (const auto& leg : legs) {
@@ -305,10 +310,11 @@ void Machine::open(const Fill& fill) {
     review(lot, lot.steps);
 }
 
-Fill Machine::fill(const Due& due, double price) {
+Fill Machine::fill(const Due& due, std::optional<double> through) {
     const auto& order = due.order;
+    const double shift = order.price.kind == Price::Limit ? through.value_or(0) : market_.slippage;
+    const double price = last_price_ + sign(order.side) * shift;
     Fill result{order.call, order.side, order.steps, price, {}, 0, 0, due.owner};
-    const Steps projected = position();
     bool stands = false;
     if (due.owner) {
         for (auto& lot : lots_) {
@@ -321,6 +327,15 @@ Fill Machine::fill(const Due& due, double price) {
             break;
         }
     }
+    // The order is gone. A refusal leaves its play in the book and
+    // spends nothing, even when part of the order could have closed a lot.
+    if ((!through || order.price.kind == Price::Stop)
+        && order.call.highest && price > *order.call.highest) {
+        result.steps = 0;
+        result.refused = true;
+        return result;
+    }
+    const Steps projected = position();
     const Steps rest = spend(lots_, sign(order.side) * order.steps, [&](const Lot& lot) {
         if (due.owner) return lot.number == due.owner;
         return !order.close || order.close->includes(lot.id);
@@ -352,17 +367,25 @@ Fill Machine::fill(const Due& due, double price) {
     return result;
 }
 
+std::vector<Fill> Machine::jump(double price) {
+    last_price_ = price;
+    return trade(From::NextPoint, std::nullopt);
+}
+
 std::vector<Fill> Machine::point(double price) {
     last_price_ = price;
-    return trade(From::NextPoint);
+    return trade(From::NextPoint, market_.through);
 }
 
 std::vector<Fill> Machine::this_point() {
-    return trade(From::ThisPoint);
+    return trade(From::ThisPoint, std::nullopt);
 }
 
-std::vector<Fill> Machine::trade(From from) {
-    const double price = last_price_;
+std::vector<Fill> Machine::trade(From from, std::optional<double> through) {
+    // A jump has no through distance. A move can have a distance of zero.
+    const auto reached_at_point = [&](Price price, Side side) {
+        return trigger(price, side, through.value_or(0)).reached(side, last_price_);
+    };
     const auto eligible = [from](const Call& call) {
         return from == From::NextPoint || call.from == From::ThisPoint;
     };
@@ -380,7 +403,7 @@ std::vector<Fill> Machine::trade(From from) {
             std::optional<Order> reached;
             for (std::size_t i = 0; i < x.legs.size(); ++i) {
                 const Price leg{x.legs[i].kind, x.legs[i].level};
-                if (!leg.reached(side, price)) continue;
+                if (!reached_at_point(leg, side)) continue;
                 reached = Order{x.call, side, x.steps, leg, {}, x.places[i], false};
                 if (leg.kind == Price::Stop) break;
             }
@@ -395,7 +418,7 @@ std::vector<Fill> Machine::trade(From from) {
     // No new plain order can be submitted during a point. Move the
     // reached markets and stops out of the working queue just once.
     erase_if(queue_.orders, [&](const Order& o) {
-        if (!eligible(o.call) || o.price.kind == Price::Limit || !o.price.reached(o.side, price))
+        if (!eligible(o.call) || o.price.kind == Price::Limit || !reached_at_point(o.price, o.side))
             return false;
         later.push_back({o, 0, 0});
         return true;
@@ -417,7 +440,7 @@ std::vector<Fill> Machine::trade(From from) {
             later.clear();
             if (turn.empty()) {
                 for (const auto& o : queue_.orders)
-                    if (eligible(o.call) && o.price.reached(o.side, price))
+                    if (eligible(o.call) && reached_at_point(o.price, o.side))
                         later.push_back({o, 0, 0});
                 for (const auto& lot : lots_) collect(lot, true, later);
                 if (later.empty()) break;
@@ -437,7 +460,7 @@ std::vector<Fill> Machine::trade(From from) {
         }
         const Due due = std::move(*next);
         turn.erase(next);
-        fills.push_back(fill(due, price));
+        fills.push_back(fill(due, through));
         // A newborn lot's reached stops have their size now, even if
         // another fill spends the lot before the next collection.
         if (fills.back().opened) collect(lots_.back(), false, later);
