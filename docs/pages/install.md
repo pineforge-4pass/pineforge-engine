@@ -60,10 +60,13 @@ they are `pineforge-vX.Y.Z-linux-x86_64.tar.gz` and
 each with a `.sha256`. A tarball unpacks to one directory,
 `pineforge-vX.Y.Z-<platform>/`, laid out as the install above (both archives,
 `include/pineforge/`, `lib/cmake/PineForge/`), with `LICENSE`, `NOTICE` and
-`VERSION` beside them:
+`VERSION` beside them.
+
+Set `V` to the release you want, without the leading `v`. From a checkout
+of that release, use `V=$(cat VERSION)`. Then download and verify the archive:
 
 ```bash
-V=1.15.0   # the release you want
+: "${V:?Set V to the PineForge release without the leading v}"
 curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/pineforge-v$V-linux-x86_64.tar.gz
 curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/pineforge-v$V-linux-x86_64.tar.gz.sha256
 sha256sum -c pineforge-v$V-linux-x86_64.tar.gz.sha256
