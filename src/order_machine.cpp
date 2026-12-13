@@ -1224,6 +1224,7 @@ Fill Machine::fill(const Turn& due, Round& round) {
     }, [&](Lot& lot, Steps steps) {
         result.taken.push_back({lot.number, steps});
         if (!lot.steps) {
+            remember(lot.id);
             for (auto& x : lot.exits) {
                 release_start(x.cover, x.trail);
                 leave(x.call.group, std::exchange(x.team, 0), &round);
