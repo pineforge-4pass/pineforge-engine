@@ -507,8 +507,7 @@ void test_the_kernel_drives_the_cadence() {
     CHECK(spec != nullptr);
     if (spec) {
         CHECK(spec->calculation == NativeCalculationTrigger::BarCloseAndFills);
-        // TradingView's guard literal, handed to the generic bound.
-        CHECK(spec->max_recalculations_per_point == source::kCoofLoopGuard);
+        // The adapter's former kCoofLoopGuard allowed 2^20 recalculations per point.
         CHECK(spec->max_recalculations_per_point == (1U << 20));
         // CT4: the COOF callback reads the whole script bar.
         CHECK(spec->open_bar_view == NativeOpenBarView::Complete);
