@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pineforge/native_host.hpp>
+#include <pineforge/source/order_link.hpp>
 #include <pineforge/source/pine_language_state.hpp>
 
 #include <algorithm>
@@ -20,9 +21,8 @@ namespace pineforge::source {
 
 class PineStrategyHost;
 
-// Source cadence over generic native callbacks. The driver remains the sole
-// owner of matching; this class owns only language publication, retained begin
-// data and the Pine calc-on-order-fills callback cadence.
+// The driver supplies chart bars. The scheduler publishes the script's
+// history and runs its calculations as the order link plays each bar.
 class PineScheduler {
 public:
     PineScheduler();
@@ -59,11 +59,7 @@ public:
     void bar_open(const Bar&, const NativeDecisionContext&, PineStrategyHost&);
     void history_tick(const NativeDecisionContext&, PineStrategyHost&);
     void bar(const Bar&, const NativeDecisionContext&, PineStrategyHost&);
-    // Applied-notification bookkeeping only. The calc_on_order_fills
-    // recalculation itself is the kernel's cadence now
-    // (NativeCalculationTrigger::BarCloseAndFills): the consumer drives it
-    // from the same drain iteration, right after this callback returns, and
-    // delivers it as recalculate() below.
+    // The native order path alone delivers applied events and fill callbacks.
     void applied(const native_order::ExecutionAppliedEvent&);
     // Pine's own admission of a fill recalculation, re-checked at the
     // kernel's OrderFill cursor. Pure: it reads the freshly advanced applied
@@ -287,6 +283,9 @@ private:
     void snapshot_coof_script_state(PineStrategyHost&);
     void restore_coof_script_state(PineStrategyHost&);
     void commit_coof_script_state(PineStrategyHost&);
+    void play_chart_bar(const Bar&, const NativeDecisionContext&, bool suppress_close,
+                        PineStrategyHost&);
+    void publish_calculation(const Bar&, PineStrategyHost&);
     bool fill_supplies_close(std::int64_t bar_open) const noexcept {
         // Before commit, only a fill can have published this bar. Its callback
         // stamp names the bar if that fill restored the opening checkpoint.

@@ -751,7 +751,8 @@ void PineScheduler::bar_open(const Bar& value, const NativeDecisionContext& cont
         history_sub_index_ = -1;
         history_point_ordinal_ = 0;
     }
-    if (context.script_bar_open_ms != current_script_open_ms_) {
+    if (context.script_bar_open_ms != current_script_open_ms_
+        || (order_machine_decides && !current_script_bar_valid_)) {
         current_script_open_ms_ = context.script_bar_open_ms;
         saw_open_fill_ = false;
         open_point_fills_ = 0;
@@ -839,9 +840,72 @@ void PineScheduler::history_body(const Bar& working, const NativeDecisionContext
     }
 }
 
+void PineScheduler::publish_calculation(const Bar& bar, PineStrategyHost& host) {
+    // The link has already settled every fill up to this calculation.
+    // Keep the engine's lot count and average when publishing the script.
+    ++host.source_callback_count_;
+    const auto trading_days = host.scoped_trading_days();
+    auto* ambient = detail::run_consumer(host).pump_ambient();
+    internal::AmbientDayPartitionScope partition(
+        ambient, host.chart_day_partition_.empty() ? nullptr : &host.chart_day_partition_);
+    const bool capturing = host.selected_begin_evaluation(bar.timestamp);
+    const detail::IntentCaptureScope capture_scope(host, capturing);
+    internal::AmbientEmaSeedingScope ema_scope(ambient, host.chart_ema_na_warmup_);
+    internal::AmbientBarContextScope bar_scope(ambient, host.pine_bar_index(), bar_index_offset());
+    host.on_source_bar(bar);
+    if (capturing) host.selected_finish_evaluation();
+}
+
+void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& context,
+                                   bool suppress_close, PineStrategyHost& host) {
+    // The first input sets the risk day even when an overnight session
+    // gives the chart a different label.
+    auto clock = host.adapter_.cap_clock(context);
+    const int first_input = context.coordinate.input_interval_index;
+    if (first_input >= 0 && static_cast<std::size_t>(first_input) < retained_.bars.size())
+        clock.timestamp = retained_.bars[static_cast<std::size_t>(first_input)].timestamp;
+    const OrderLink::ChartBar chart_bar{
+        bar.open, bar.high, bar.low, bar.close, bar.timestamp, context.coordinate.interval_index,
+        compat::pine::IntradayCap::risk_day(clock).key};
+
+    const bool coof = host.scheduler_coof_enabled();
+    bool first = true;
+    host.link_.bar(chart_bar, [&](bool closing) {
+        if (coof) {
+            restore_coof_script_state(host);
+            language_.is_first_tick_ = true;
+            language_.is_last_tick_ = true;
+            language_.history_slot_is_new_ = !language_.coof_checkpoint_contains_current_bar_;
+        }
+        publish_series(bar, host);
+        if (first) {
+            host.scheduler_finish_native_fixed_security(bar);
+            if (const auto* spec = detail::run_spec(host); spec && !spec->timeframe_undetected)
+                host.scheduler_update_session_state();
+            ++host.source_bar_index_;
+        }
+        host.current_bar_ = bar;
+        host.bar_index_ = host.source_bar_index_;
+        host.barstate_islast_ = host.source_bar_index_ == host.source_last_bar_index_;
+        if (suppress_close && closing) {
+            host.barstate_islast_ = false;
+            host.selected_clear_suppressed_evaluation(bar.timestamp);
+        } else {
+            publish_calculation(bar, host);
+            last_published_script_open_ms_ = bar.timestamp;
+        }
+        if (first) {
+            host.scheduler_mark_report_point(bar.timestamp);
+            first = false;
+        }
+        if (coof && !closing) restore_coof_script_state(host);
+    });
+    // Every calculation compares with the same preceding chart bar.
+    host.prev_bar_timestamp_ = bar.timestamp;
+}
+
 void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, PineStrategyHost& host) {
-    // P7c: matching advances over every sub-bar; the language callback occurs
-    // only at the terminal sub-bar with the script bar timestamp restored.
+    // Only the terminal sub-bar supplies the full chart prices.
     language_.is_first_tick_ = context.is_terminal_sub_bar;
     language_.is_last_tick_ = context.is_terminal_sub_bar;
     language_.history_slot_is_new_ = context.is_terminal_sub_bar;
@@ -861,9 +925,10 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     }
     const bool evaluate_chart = evaluates_chart_at(context.script_bar_open_ms);
     const bool coof = host.scheduler_coof_enabled();
-    const bool close_from_fill = coof && fill_supplies_close(context.script_bar_open_ms);
-    const bool had_coof_recalc = close_from_fill
-        || coof_callback_script_open_ == context.script_bar_open_ms;
+    const bool close_from_fill = !order_machine_decides && coof
+        && fill_supplies_close(context.script_bar_open_ms);
+    const bool had_coof_recalc = !order_machine_decides
+        && (close_from_fill || coof_callback_script_open_ == context.script_bar_open_ms);
     Bar script_bar = value;
     script_bar.timestamp = context.script_bar_open_ms;
     if (retained_.is_stream && input_is_observed_ticks_
@@ -923,45 +988,42 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     // fed its slice already (recalculate).
     if (uses_aux_security_feed_ && !had_coof_recalc)
         host.scheduler_feed_aux_security(chart_index, evaluate_chart);
-    if (coof && evaluate_chart && !close_from_fill) {
-        restore_coof_script_state(host);
-        language_.is_first_tick_ = true;
-        language_.is_last_tick_ = true;
-        language_.history_slot_is_new_ =
-            !language_.coof_checkpoint_contains_current_bar_;
-    }
-    if (!history_mode_ && evaluate_chart) publish_series(script_bar, host);
-    if (!history_mode_ || !evaluate_chart)
-        host.scheduler_finish_native_fixed_security(script_bar);
-    // The session flags belong to the script bar, not to a callback: a
-    // calc_on_order_fills recalculation that already published this bar set
-    // them (recalculate below) and its close reads the same answer (lane F1).
-    // They are the kernel's session-day facts of the bar (lane F5), which
-    // every callback of the bar carries alike.
-    if (const NativeRunSpec* spec = detail::run_spec(host); spec
-        && !spec->timeframe_undetected && !had_coof_recalc && !history_mode_ && evaluate_chart) {
-        host.scheduler_update_session_state();
-    }
     const bool suppress_probe_tail = host.probe_suppress_tail_logic()
         && expected_source_bars_ > 0
         && source_bar_count_ + 1 >= expected_source_bars_;
     if (!evaluate_chart) {
+        host.scheduler_finish_native_fixed_security(script_bar);
         ++chart_prefix_bars_;
         if (!host.realtime_tail() || host.realtime_tail_horizon_bars_ <= 0)
             host.source_last_bar_index_ = --host.last_bar_index_;
         // The chart has no history slot here, but requests and the report
         // still follow the retained feed's clock.
         host.scheduler_mark_report_point(script_bar.timestamp);
-    } else if (suppress_probe_tail && !close_from_fill) {
-        host.scheduler_publish_suppressed_tail(script_bar);
+    } else if constexpr (order_machine_decides) {
+        play_chart_bar(script_bar, context, suppress_probe_tail, host);
     } else {
-        if (history_mode_) history_body(script_bar, context, true, host);
-        else if (!close_from_fill)
-            host.scheduler_publish_source_bar(script_bar, true, !had_coof_recalc);
-        // The bar a recalculation published early becomes the previous bar
-        // of timeframe.change() only now, after its own close (recalculate).
-        if (had_coof_recalc) host.prev_bar_timestamp_ = script_bar.timestamp;
-        last_published_script_open_ms_ = context.script_bar_open_ms;
+        if (coof && !close_from_fill) {
+            restore_coof_script_state(host);
+            language_.is_first_tick_ = true;
+            language_.is_last_tick_ = true;
+            language_.history_slot_is_new_ = !language_.coof_checkpoint_contains_current_bar_;
+        }
+        if (!history_mode_) {
+            publish_series(script_bar, host);
+            host.scheduler_finish_native_fixed_security(script_bar);
+            if (const auto* spec = detail::run_spec(host); spec
+                && !spec->timeframe_undetected && !had_coof_recalc)
+                host.scheduler_update_session_state();
+        }
+        if (suppress_probe_tail && !close_from_fill) {
+            host.scheduler_publish_suppressed_tail(script_bar);
+        } else {
+            if (history_mode_) history_body(script_bar, context, true, host);
+            else if (!close_from_fill)
+                host.scheduler_publish_source_bar(script_bar, true, !had_coof_recalc);
+            if (had_coof_recalc) host.prev_bar_timestamp_ = script_bar.timestamp;
+            last_published_script_open_ms_ = context.script_bar_open_ms;
+        }
     }
     if (coof && evaluate_chart) commit_coof_script_state(host);
     if (uses_aux_security_feed_) host.scheduler_feed_deferred_aux_security(chart_index);

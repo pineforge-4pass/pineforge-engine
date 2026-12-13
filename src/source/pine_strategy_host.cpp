@@ -825,6 +825,30 @@ void source::PineStrategyHost::restore_caller_fx_series() noexcept {
     chart_bar_fx_staged_ = false;
 }
 
+namespace {
+
+// Risk limits can be declared before a run, when there is no book yet.
+// A replay restores the declarations, never the counts already consumed.
+void apply_link_risk(OrderLink& link, const PineReplayRiskConfig& risk,
+                     const PineReplayRiskConfig& previous = {}) {
+    if (risk.direction != previous.direction)
+        link.allow(risk.direction >= 0, risk.direction <= 0);
+    if (risk.max_cons_loss_days != previous.max_cons_loss_days)
+        link.most_losing_days(risk.max_cons_loss_days);
+    if (risk.max_drawdown != previous.max_drawdown
+        || risk.max_drawdown_percent != previous.max_drawdown_percent)
+        link.most_drawdown(risk.max_drawdown, risk.max_drawdown_percent);
+    if (risk.max_intraday_loss != previous.max_intraday_loss
+        || risk.max_intraday_loss_percent != previous.max_intraday_loss_percent)
+        link.most_loss_per_day(risk.max_intraday_loss, risk.max_intraday_loss_percent);
+    if (risk.cap_configuration.limit != previous.cap_configuration.limit)
+        link.most_fills_per_day(risk.cap_configuration.limit);
+    if (risk.max_position_size != previous.max_position_size)
+        link.most_units(risk.max_position_size);
+}
+
+} // namespace
+
 void source::PineStrategyHost::on_native_run_begin() {
     // The projected run has one price grid, the table's finest tick
     // (PineExecutionAdapter::project), so every band's tick must be a whole
@@ -899,6 +923,11 @@ void source::PineStrategyHost::on_native_run_begin() {
         source_prepare_failed_ = true;
         note_run_failure(*this, "unknown error during Pine script preparation",
                          RunFailureCode::engine_unclassified_error);
+    }
+    if constexpr (order_machine_decides) {
+        if (source_prepare_failed_) return;
+        link_.begin();
+        apply_link_risk(link_, adapter_.capture_replay_risk_config());
     }
 }
 
@@ -1094,7 +1123,7 @@ void source::PineStrategyHost::on_native_tick(
         ? request_chart_caller_for(context.decision.script_interval.open_ms) : 0;
     PineRequestCallerScope caller_scope(*this, input_caller, chart_caller);
     scheduler_.tick(tick, context, *this);
-    adapter_.on_tick(tick, context);
+    if constexpr (!order_machine_decides) adapter_.on_tick(tick, context);
 }
 
 void source::PineStrategyHost::on_native_bar_open(
@@ -1124,7 +1153,7 @@ void source::PineStrategyHost::on_native_bar_open(
     // reads the bar's open: it must see them as the prior bar's orders
     // (selected_replay_at_open). Nothing happens for any other run.
     selected_replay_at_open(bar, context);
-    adapter_.on_bar_open(bar, context);
+    if constexpr (!order_machine_decides) adapter_.on_bar_open(bar, context);
     scheduler_.bar_open(bar, context, *this);
 }
 
@@ -1221,10 +1250,12 @@ void source::PineStrategyHost::on_native_bar(
         ? static_cast<std::int64_t>(context.driver_statistics.sub_bars_processed) : 0;
     diag_magnifier_sample_ticks_processed_ = bar_magnifier_enabled_
         ? static_cast<std::int64_t>(context.driver_statistics.sample_ticks_processed) : 0;
-    adapter_.observe_terminal_receipts();
-    adapter_.on_bar_close_before_script(bar, context);
+    if constexpr (!order_machine_decides) {
+        adapter_.observe_terminal_receipts();
+        adapter_.on_bar_close_before_script(bar, context);
+    }
     scheduler_.bar(bar, context, *this);
-    adapter_.on_bar_close(bar, context);
+    if constexpr (!order_machine_decides) adapter_.on_bar_close(bar, context);
     const int chart_index = context.coordinate.interval_index - scheduler_.chart_prefix_bars();
     if (context.is_terminal_sub_bar
         && chart_index == source_last_bar_index_) {
@@ -1243,11 +1274,7 @@ void source::PineStrategyHost::on_native_bar(
     const bool stream_script = context.is_terminal_sub_bar
         && stream_phase_ == StreamPhase::REALTIME;
     if (recording || last_batch || stream_script) {
-        // ab9714be pine_scheduler.cpp:1753/:1875 records after dispatch_bar,
-        // including the terminal source policy updates.  The native hook
-        // returns through adapter_.on_bar_close after the scheduler callback,
-        // so refresh the continuation snapshot (and the just-appended row)
-        // at that boundary.
+        // Include the final state of this bar in the continuation and its row.
         capture_script_continuation_hash();
     }
 }
@@ -1525,43 +1552,53 @@ void source::PineStrategyHost::set_syminfo_session(const std::string& session) {
     BacktestEngine::set_syminfo_session(session);
 }
 
-// The six risk setters apply live as they always did. While a selected window's
-// pre-roll evaluation captures they also append an ordered row, so the replay
-// can set them again in the script's own order against the saved configuration.
-// The three int arguments cannot represent NaN/infinity; their existing
-// direction/count/cap behavior needs no numeric admission.
+// Keep the configuration for declarations before begin and for the two
+// snapshots around a selected window's pre-roll. Only the order machine
+// applies the limits to orders when it owns the book.
 void source::PineStrategyHost::set_pine_risk_direction(int direction) {
     detail::capture_risk_row(*this, config_, detail::IntentRiskDirection{direction});
     adapter_.set_risk_direction(direction);
+    if (order_machine_decides && detail::live_callback_point(*this))
+        link_.allow(direction >= 0, direction <= 0);
 }
 
 void source::PineStrategyHost::set_pine_risk_max_cons_loss_days(int value) {
     detail::capture_risk_row(*this, config_, detail::IntentRiskMaxConsLossDays{value});
     adapter_.set_risk_max_cons_loss_days(value);
+    if (order_machine_decides && detail::live_callback_point(*this))
+        link_.most_losing_days(value);
 }
 
 void source::PineStrategyHost::set_pine_risk_max_drawdown(double value, bool percent) {
     admit_pine_risk_max_drawdown(value, percent);
     detail::capture_risk_row(*this, config_, detail::IntentRiskMaxDrawdown{value, percent});
     adapter_.set_risk_max_drawdown(value, percent);
+    if (order_machine_decides && detail::live_callback_point(*this))
+        link_.most_drawdown(value, percent);
 }
 
 void source::PineStrategyHost::set_pine_risk_max_intraday_loss(double value, bool percent) {
     admit_pine_risk_max_intraday_loss(value, percent);
     detail::capture_risk_row(*this, config_, detail::IntentRiskMaxIntradayLoss{value, percent});
     adapter_.set_risk_max_intraday_loss(value, percent);
+    if (order_machine_decides && detail::live_callback_point(*this))
+        link_.most_loss_per_day(value, percent);
 }
 
 void source::PineStrategyHost::set_pine_risk_max_intraday_filled_orders(int limit) {
     detail::capture_risk_row(*this, config_, detail::IntentRiskMaxIntradayFilledOrders{limit});
     if (limit > 0) adapter_.cap.adopt_script_count();
     adapter_.cap = limit;
+    if (order_machine_decides && detail::live_callback_point(*this))
+        link_.most_fills_per_day(limit);
 }
 
 void source::PineStrategyHost::set_pine_risk_max_position_size(double value) {
     admit_pine_risk_max_position_size(value);
     detail::capture_risk_row(*this, config_, detail::IntentRiskMaxPositionSize{value});
     adapter_.set_risk_max_position_size(value);
+    if (order_machine_decides && detail::live_callback_point(*this))
+        link_.most_units(value);
 }
 
 int source::PineStrategyHost::pine_bar_index() const {
@@ -1717,7 +1754,7 @@ double source::PineStrategyHost::signed_position_size() const {
     // at its value from before the close for the rest of that bar's calculation.
     // That view is for the run's own calculations. Once the run has finished,
     // none of them is left to read it, so a read then gets the real book.
-    if (detail::run_kind(*this) == NativeLifecycleKind::Completed) {
+    if (order_machine_decides || detail::run_kind(*this) == NativeLifecycleKind::Completed) {
         if (position_side_ == PositionSide::LONG) return position_qty_;
         if (position_side_ == PositionSide::SHORT) return -position_qty_;
         return 0.0;
@@ -1759,6 +1796,7 @@ void source::PineStrategyHost::stage_tick_band(const Bar& bar) {
 }
 
 void source::PineStrategyHost::freeze_script_position_view() {
+    if constexpr (order_machine_decides) return;
     scheduler_.freeze_script_position_view(
         bar_index_, position_side_, position_qty_, pyramid_entries_);
 }
@@ -1768,6 +1806,7 @@ void source::PineStrategyHost::clear_script_position_view() {
 }
 
 void source::PineStrategyHost::hold_script_average_price(double average) {
+    if constexpr (order_machine_decides) return;
     // Only a book the call left flat: any open lot keeps its own average.
     if (position_side_ != PositionSide::FLAT || !std::isfinite(average) || !(average > 0.0))
         return;
@@ -4480,100 +4519,80 @@ void source::PineStrategyHost::selected_clear_suppressed_evaluation(std::int64_t
                                     adapter_.capture_replay_risk_config(), *pre_roll.point);
 }
 
-namespace {
+// Commands keep the saved configuration and skip the trading-window gate.
+// Risk setters have no time gate and capture is already closed.
+struct source::PineStrategyHost::ReplayIntent {
+    PineStrategyHost& host;
 
-// The selected window's replay (selected_replay_at_open) hands each retained
-// row to the adapter's own door with exactly the arguments the script passed.
-// The host's wrappers are never used: they would take the trading-window gate
-// again and copy the live configuration over the row's. The nine command doors
-// first, then the six risk setter statements.
-void replay_intent(source::PineExecutionAdapter& adapter,
-                   const source::detail::IntentEntry& row) {
-    source::admit_strategy_entry(row.id, row.is_long, row.limit_price, row.stop_price,
-                                 row.qty, row.comment, row.oca_name, row.oca_type, row.qty_type);
-    adapter.entry(row.id, row.is_long, row.limit_price, row.stop_price, row.qty, row.comment,
-                  row.oca_name, row.oca_type, row.qty_type);
-}
-void replay_intent(source::PineExecutionAdapter& adapter,
-                   const source::detail::IntentClose& row) {
-    source::admit_strategy_close(row.id, row.comment, row.qty, row.qty_percent, row.immediately);
-    adapter.close(row.id, row.comment, row.qty, row.qty_percent, row.immediately);
-}
-void replay_intent(source::PineExecutionAdapter& adapter,
-                   const source::detail::IntentCloseToken& row) {
-    source::admit_strategy_close_token(row.id, row.comment, row.qty, row.qty_percent,
-                                       row.immediately, row.callsite_token);
-    adapter.close(row.id, row.comment, row.qty, row.qty_percent, row.immediately,
-                  row.callsite_token);
-}
-void replay_intent(source::PineExecutionAdapter& adapter, const source::detail::IntentCloseAll&) {
-    source::admit_strategy_close_all();
-    adapter.close_all();
-}
-void replay_intent(source::PineExecutionAdapter& adapter,
-                   const source::detail::IntentExit& row) {
-    source::admit_strategy_exit(row.id, row.from_entry, row.limit_price, row.stop_price,
-                                row.trail_points, row.trail_offset, row.trail_price,
-                                row.qty_percent, row.comment, row.qty, row.oca_name,
-                                row.profit_ticks, row.loss_ticks,
-                                row.comment_profit, row.comment_loss, row.comment_trailing);
-    adapter.exit_with_leg_comments(row.id, row.from_entry, row.limit_price, row.stop_price,
-                                   row.trail_points, row.trail_offset, row.trail_price, row.qty_percent,
-                                   row.comment, row.qty, row.oca_name, row.profit_ticks, row.loss_ticks,
-                                   row.comment_profit, row.comment_loss, row.comment_trailing);
-}
-void replay_intent(source::PineExecutionAdapter& adapter,
-                   const source::detail::IntentExitCancelBracket& row) {
-    source::admit_strategy_exit_cancel_bracket(row.exit_id, row.from_entry, row.comment);
-    adapter.exit_cancel_bracket(row.exit_id, row.from_entry, row.comment);
-}
-void replay_intent(source::PineExecutionAdapter& adapter,
-                   const source::detail::IntentCancel& row) {
-    source::admit_strategy_cancel(row.id);
-    adapter.cancel(row.id);
-}
-void replay_intent(source::PineExecutionAdapter& adapter,
-                   const source::detail::IntentCancelAll&) {
-    source::admit_strategy_cancel_all();
-    adapter.cancel_all();
-}
-void replay_intent(source::PineExecutionAdapter& adapter,
-                   const source::detail::IntentOrder& row) {
-    source::admit_strategy_order(row.id, row.is_long, row.qty, row.limit_price, row.stop_price,
-                                 row.oca_name, row.oca_type, row.comment);
-    adapter.order(row.id, row.is_long, row.qty, row.limit_price, row.stop_price, row.oca_name,
-                  row.oca_type, row.comment);
-}
-void replay_intent(source::PineExecutionAdapter& adapter,
-                   const source::detail::IntentRiskDirection& row) {
-    // The retained int direction/count/cap rows cannot carry NaN/infinity.
-    adapter.set_risk_direction(row.direction);
-}
-void replay_intent(source::PineExecutionAdapter& adapter,
-                   const source::detail::IntentRiskMaxConsLossDays& row) {
-    adapter.set_risk_max_cons_loss_days(row.value);
-}
-void replay_intent(source::PineExecutionAdapter& adapter,
-                   const source::detail::IntentRiskMaxDrawdown& row) {
-    admit_pine_risk_max_drawdown(row.value, row.percent);
-    adapter.set_risk_max_drawdown(row.value, row.percent);
-}
-void replay_intent(source::PineExecutionAdapter& adapter,
-                   const source::detail::IntentRiskMaxIntradayLoss& row) {
-    admit_pine_risk_max_intraday_loss(row.value, row.percent);
-    adapter.set_risk_max_intraday_loss(row.value, row.percent);
-}
-// As the host setter: the script's own statement adopts the count switches first.
-void replay_intent(source::PineExecutionAdapter& adapter,
-                   const source::detail::IntentRiskMaxIntradayFilledOrders& row) {
-    if (row.limit > 0) adapter.cap.adopt_script_count();
-    adapter.cap = row.limit;
-}
-void replay_intent(source::PineExecutionAdapter& adapter,
-                   const source::detail::IntentRiskMaxPositionSize& row) {
-    admit_pine_risk_max_position_size(row.value);
-    adapter.set_risk_max_position_size(row.value);
-}
+    void operator()(const detail::IntentEntry& row) const {
+        admit_strategy_entry(row.id, row.is_long, row.limit_price, row.stop_price, row.qty,
+                             row.comment, row.oca_name, row.oca_type, row.qty_type);
+        host.send_entry(row.id, row.is_long, row.limit_price, row.stop_price, row.qty,
+                        row.comment, row.oca_name, row.oca_type, row.qty_type);
+    }
+    void operator()(const detail::IntentClose& row) const {
+        admit_strategy_close(row.id, row.comment, row.qty, row.qty_percent, row.immediately);
+        host.orders().close(row.id, row.comment, row.qty, row.qty_percent, row.immediately, 0);
+    }
+    void operator()(const detail::IntentCloseToken& row) const {
+        admit_strategy_close_token(row.id, row.comment, row.qty, row.qty_percent,
+                                   row.immediately, row.callsite_token);
+        host.orders().close(row.id, row.comment, row.qty, row.qty_percent, row.immediately,
+                            row.callsite_token);
+    }
+    void operator()(const detail::IntentCloseAll&) const {
+        admit_strategy_close_all();
+        host.orders().close_all();
+    }
+    void operator()(const detail::IntentExit& row) const {
+        admit_strategy_exit(row.id, row.from_entry, row.limit_price, row.stop_price,
+                            row.trail_points, row.trail_offset, row.trail_price, row.qty_percent,
+                            row.comment, row.qty, row.oca_name, row.profit_ticks, row.loss_ticks,
+                            row.comment_profit, row.comment_loss, row.comment_trailing);
+        host.send_exit(row.id, row.from_entry, row.limit_price, row.stop_price,
+                       row.trail_points, row.trail_offset, row.trail_price, row.qty_percent,
+                       row.comment, row.qty, row.oca_name, row.profit_ticks, row.loss_ticks,
+                       row.comment_profit, row.comment_loss, row.comment_trailing);
+    }
+    void operator()(const detail::IntentExitCancelBracket& row) const {
+        admit_strategy_exit_cancel_bracket(row.exit_id, row.from_entry, row.comment);
+        host.withdraw_exit(row.exit_id, row.from_entry, row.comment);
+    }
+    void operator()(const detail::IntentCancel& row) const {
+        admit_strategy_cancel(row.id);
+        host.orders().cancel(row.id);
+    }
+    void operator()(const detail::IntentCancelAll&) const {
+        admit_strategy_cancel_all();
+        host.orders().cancel_all();
+    }
+    void operator()(const detail::IntentOrder& row) const {
+        admit_strategy_order(row.id, row.is_long, row.qty, row.limit_price, row.stop_price,
+                             row.oca_name, row.oca_type, row.comment);
+        host.send_order(row.id, row.is_long, row.qty, row.limit_price, row.stop_price,
+                        row.oca_name, row.oca_type, row.comment);
+    }
+    void operator()(const detail::IntentRiskDirection& row) const {
+        host.set_pine_risk_direction(row.direction);
+    }
+    void operator()(const detail::IntentRiskMaxConsLossDays& row) const {
+        host.set_pine_risk_max_cons_loss_days(row.value);
+    }
+    void operator()(const detail::IntentRiskMaxDrawdown& row) const {
+        host.set_pine_risk_max_drawdown(row.value, row.percent);
+    }
+    void operator()(const detail::IntentRiskMaxIntradayLoss& row) const {
+        host.set_pine_risk_max_intraday_loss(row.value, row.percent);
+    }
+    void operator()(const detail::IntentRiskMaxIntradayFilledOrders& row) const {
+        host.set_pine_risk_max_intraday_filled_orders(row.limit);
+    }
+    void operator()(const detail::IntentRiskMaxPositionSize& row) const {
+        host.set_pine_risk_max_position_size(row.value);
+    }
+};
+
+namespace {
 
 // A selected replay the engine cannot take, or that a native failure cut short,
 // is the engine's fault and fails the run: it is never skipped quietly. After a
@@ -4611,12 +4630,8 @@ private:
 
 }  // namespace
 
-// The selected window's replay (pine_intent_state.hpp): the last pre-roll
-// evaluation's rows, placed once at the window's first Open, before the adapter
-// reads that bar's open. They are placed as the evaluation placed them, in its
-// own order, each under the configuration and the retained point it was called
-// with, so the Open matcher that follows sees the prior bar's orders. Nothing of
-// the script runs again; nothing is published, matched or executed here.
+// Place the last pre-roll evaluation's rows once, before matching the
+// first open in the window. The script itself does not run again.
 void source::PineStrategyHost::selected_replay_at_open(const Bar& bar,
                                                       const NativeDecisionContext&) {
     pf_selected_window_config_v1 window{};
@@ -4667,12 +4682,16 @@ void source::PineStrategyHost::selected_replay_at_open(const Bar& bar,
     assert_admitted_pine_replay_risk_config(state->start_risk);
     adapter_.restore_replay_risk_config(state->start_risk);
     adapter_.set_configuration(state->start_config);
-    adapter_.begin_source_evaluation();
-    adapter_.observe_terminal_receipts();
-    stop_if_failed();
-    if (!skip_quiet(QuietHook::BracketLegs, adapter_.pending_bracket_legs_.empty())) {
-        adapter_.flush_pending_bracket_legs({}, /*post_calculation=*/false,
-                                           /*pre_script_drain=*/true);
+    if constexpr (order_machine_decides) {
+        apply_link_risk(link_, state->start_risk, state->end_risk);
+    } else {
+        adapter_.begin_source_evaluation();
+        adapter_.observe_terminal_receipts();
+        stop_if_failed();
+        if (!skip_quiet(QuietHook::BracketLegs, adapter_.pending_bracket_legs_.empty())) {
+            adapter_.flush_pending_bracket_legs({}, /*post_calculation=*/false,
+                                               /*pre_script_drain=*/true);
+        }
     }
     stop_if_failed();
 
@@ -4680,8 +4699,7 @@ void source::PineStrategyHost::selected_replay_at_open(const Bar& bar,
     for (detail::PineIntentRow& row : state->rows) {
         state->replay_point = &row.point;
         adapter_.set_configuration(row.config);
-        std::visit([this](const auto& payload) { replay_intent(adapter_, payload); },
-                   row.payload);
+        std::visit(ReplayIntent{*this}, row.payload);
         stop_if_failed();
     }
 
@@ -4691,6 +4709,11 @@ void source::PineStrategyHost::selected_replay_at_open(const Bar& bar,
     adapter_.set_configuration(state->end_config);
     assert_admitted_pine_replay_risk_config(state->end_risk);
     adapter_.restore_replay_risk_config(state->end_risk);
+    if constexpr (order_machine_decides) {
+        // The link has already received each call, including the final limits.
+        state->rows.clear();
+        return;
+    }
     finish_adapter_evaluation();
     stop_if_failed();
 

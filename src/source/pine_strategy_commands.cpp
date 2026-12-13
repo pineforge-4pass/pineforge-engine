@@ -3,7 +3,9 @@
 #include "pine_intent_state.hpp"
 #include "pine_value_admit_doors.hpp"
 
+#include <cmath>
 #include <limits>
+#include <stdexcept>
 
 namespace pineforge::source {
 
@@ -44,8 +46,22 @@ void PineStrategyHost::strategy_entry(const std::string& id, bool is_long,
     adapter_.set_configuration(config_);
     admit_strategy_entry(id, is_long, limit_price, stop_price, qty, comment, oca_name,
                          oca_type, qty_type);
-    adapter_.entry(id, is_long, limit_price, stop_price, qty, comment, oca_name,
-                   oca_type, qty_type);
+    send_entry(id, is_long, limit_price, stop_price, qty, comment, oca_name, oca_type, qty_type);
+}
+
+void PineStrategyHost::send_entry(const std::string& id, bool is_long, double limit_price,
+                                  double stop_price, double qty, const std::string& comment,
+                                  const std::string& oca_name, int oca_type, int qty_type) {
+    if constexpr (order_machine_decides) {
+        // A missing amount uses the declaration. An explicit cash amount
+        // or share of equity must never be taken for a number of units.
+        if (std::isfinite(qty) && qty_type >= 0 && qty_type != static_cast<int>(QtyType::FIXED))
+            throw std::runtime_error("The order machine can't decide this yet: strategy.entry qty_type");
+        link_.entry(id, is_long, limit_price, stop_price, qty, comment, oca_name, oca_type);
+    } else {
+        adapter_.entry(id, is_long, limit_price, stop_price, qty, comment, oca_name,
+                       oca_type, qty_type);
+    }
 }
 
 void PineStrategyHost::strategy_close(const std::string& id, const std::string& comment,
@@ -57,7 +73,7 @@ void PineStrategyHost::strategy_close(const std::string& id, const std::string& 
     }
     adapter_.set_configuration(config_);
     admit_strategy_close(id, comment, qty, qty_percent, immediately);
-    adapter_.close(id, comment, qty, qty_percent, immediately);
+    orders().close(id, comment, qty, qty_percent, immediately, 0);
 }
 
 void PineStrategyHost::strategy_close(const std::string& id, const std::string& comment,
@@ -73,7 +89,7 @@ void PineStrategyHost::strategy_close(const std::string& id, const std::string& 
         return;
     adapter_.set_configuration(config_);
     admit_strategy_close_token(id, comment, qty, qty_percent, immediately, callsite_token);
-    adapter_.close(id, comment, qty, qty_percent, immediately, callsite_token);
+    orders().close(id, comment, qty, qty_percent, immediately, callsite_token);
 }
 
 void PineStrategyHost::strategy_close_all() {
@@ -86,7 +102,7 @@ void PineStrategyHost::strategy_close_all() {
         return;
     adapter_.set_configuration(config_);
     admit_strategy_close_all();
-    adapter_.close_all();
+    orders().close_all();
 }
 
 void PineStrategyHost::strategy_exit(const std::string& id, const std::string& from_entry,
@@ -121,9 +137,26 @@ void PineStrategyHost::strategy_exit_with_leg_comments(
     admit_strategy_exit(id, from_entry, limit_price, stop_price, trail_points, trail_offset,
                         trail_price, qty_percent, comment, qty, oca_name, profit_ticks,
                         loss_ticks, comment_profit, comment_loss, comment_trailing);
-    adapter_.exit_with_leg_comments(id, from_entry, limit_price, stop_price, trail_points,
-                                    trail_offset, trail_price, qty_percent, comment, qty, oca_name,
-                                    profit_ticks, loss_ticks, comment_profit, comment_loss, comment_trailing);
+    send_exit(id, from_entry, limit_price, stop_price, trail_points, trail_offset, trail_price,
+              qty_percent, comment, qty, oca_name, profit_ticks, loss_ticks,
+              comment_profit, comment_loss, comment_trailing);
+}
+
+void PineStrategyHost::send_exit(
+        const std::string& id, const std::string& from_entry, double limit_price, double stop_price,
+        double trail_points, double trail_offset, double trail_price, double qty_percent,
+        const std::string& comment, double qty, const std::string& oca_name,
+        double profit_ticks, double loss_ticks, const std::optional<std::string>& comment_profit,
+        const std::optional<std::string>& comment_loss, const std::optional<std::string>& comment_trailing) {
+    if constexpr (order_machine_decides) {
+        link_.exit({id, from_entry, qty, qty_percent, limit_price, stop_price, trail_price,
+                    profit_ticks, loss_ticks, trail_points, trail_offset, oca_name, comment,
+                    comment_profit, comment_loss, comment_trailing});
+    } else {
+        adapter_.exit_with_leg_comments(id, from_entry, limit_price, stop_price, trail_points,
+                                        trail_offset, trail_price, qty_percent, comment, qty, oca_name,
+                                        profit_ticks, loss_ticks, comment_profit, comment_loss, comment_trailing);
+    }
 }
 
 void PineStrategyHost::strategy_exit_cancel_bracket(const std::string& exit_id,
@@ -138,7 +171,18 @@ void PineStrategyHost::strategy_exit_cancel_bracket(const std::string& exit_id,
         return;
     adapter_.set_configuration(config_);
     admit_strategy_exit_cancel_bracket(exit_id, from_entry, comment);
-    adapter_.exit_cancel_bracket(exit_id, from_entry, comment);
+    withdraw_exit(exit_id, from_entry, comment);
+}
+
+void PineStrategyHost::withdraw_exit(const std::string& exit_id, const std::string& from_entry,
+                                     const std::string& comment) {
+    if constexpr (order_machine_decides) {
+        constexpr double none = std::numeric_limits<double>::quiet_NaN();
+        link_.exit({exit_id, from_entry, none, none, none, none, none, none, none, none, none,
+                    {}, comment, std::nullopt, std::nullopt, std::nullopt});
+    } else {
+        adapter_.exit_cancel_bracket(exit_id, from_entry, comment);
+    }
 }
 
 void PineStrategyHost::strategy_cancel(const std::string& id) {
@@ -149,7 +193,7 @@ void PineStrategyHost::strategy_cancel(const std::string& id) {
     }
     adapter_.set_configuration(config_);
     admit_strategy_cancel(id);
-    adapter_.cancel(id);
+    orders().cancel(id);
 }
 
 void PineStrategyHost::strategy_cancel_all() {
@@ -160,7 +204,7 @@ void PineStrategyHost::strategy_cancel_all() {
     }
     adapter_.set_configuration(config_);
     admit_strategy_cancel_all();
-    adapter_.cancel_all();
+    orders().cancel_all();
 }
 
 void PineStrategyHost::strategy_order(const std::string& id, bool is_long, double qty,
@@ -184,7 +228,17 @@ void PineStrategyHost::strategy_order(const std::string& id, bool is_long, doubl
     adapter_.set_configuration(config_);
     admit_strategy_order(id, is_long, qty, limit_price, stop_price, oca_name, oca_type,
                          comment);
-    adapter_.order(id, is_long, qty, limit_price, stop_price, oca_name, oca_type, comment);
+    send_order(id, is_long, qty, limit_price, stop_price, oca_name, oca_type, comment);
+}
+
+void PineStrategyHost::send_order(const std::string& id, bool is_long, double qty,
+                                  double limit_price, double stop_price,
+                                  const std::string& oca_name, int oca_type,
+                                  const std::string& comment) {
+    if constexpr (order_machine_decides)
+        link_.order(id, is_long, limit_price, stop_price, qty, comment, oca_name, oca_type);
+    else
+        adapter_.order(id, is_long, qty, limit_price, stop_price, oca_name, oca_type, comment);
 }
 
 } // namespace pineforge::source
