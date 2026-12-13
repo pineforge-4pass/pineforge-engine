@@ -93,10 +93,28 @@ public:
         std::int64_t day;     // another value when another day of the risk limits begins
         std::vector<Piece> pieces{{open, high, low, close}};
     };
-    // Each calculation sees only the prices reached so far. The last
-    // calculation of the bar is the one at its close.
-    void bar(const ChartBar& bar,
-             const std::function<void(const Piece& so_far, bool closing)>& calculate);
+
+    // A chart bar may arrive one price at a time. The opening price sets
+    // the day's equity at start; open() is what actually trades there.
+    struct Stamp {
+        std::int64_t time_ms{};
+        int index = -1; // no chart bar in progress
+        std::int64_t day{};
+        std::size_t piece_count = 1; // smaller bars inside; a live bar is one
+    };
+    // Runs the whole script once, on the prices reached so far. The last
+    // calculation of a bar is the one at its close.
+    using Calculate = std::function<void(const Piece& so_far, bool closing)>;
+    bool started() const;
+    void start(double open, Stamp stamp);
+    // Supply the calculation on each step that can call the script.
+    void open(double price, const Calculate& calculate = {});
+    void move(double price, const Calculate& calculate = {});
+    void close_bar(double price, const Calculate& calculate);
+    void jump_to_close(double price, const Calculate& calculate);
+
+    // Plays one bar: these steps in the order of its path.
+    void bar(const ChartBar& bar, const Calculate& calculate);
 
     // How far an open trade has run up and drawn down by now: for so many
     // of its units, less their fee. opening is the entry_incarnation of the
@@ -107,6 +125,7 @@ public:
 private:
     friend struct OrderLinkTest; // tests hand fills to the run directly
 
+    void finish_bar();
     struct Run; // src/source/order_link_run.hpp
     PineStrategyHost& host_;
     std::unique_ptr<Run> run_;

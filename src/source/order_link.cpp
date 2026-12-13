@@ -111,55 +111,82 @@ OrderLink::Run::Run(PineStrategyHost& owner)
                                     "The order machine can't decide this yet: " + name);
 }
 
-void OrderLink::bar(const ChartBar& bar,
-                    const std::function<void(const Piece&, bool)>& calculate) {
+bool OrderLink::started() const {
+    return run_->bar.index >= 0;
+}
+
+void OrderLink::start(double open, Stamp stamp) {
     auto& run = *run_;
-    const bool new_day = run.first_bar || run.bar.day != bar.day;
+    const bool new_day = run.first_bar || run.bar.day != stamp.day;
     run.first_bar = false;
-    run.bar = {bar.time_ms, bar.index, bar.day, bar.pieces.size()};
-    run.so_far = {bar.open, bar.open, bar.open, bar.open};
-    run.script = &calculate;
-    run.rate = host_.account_currency_fx_at(bar.time_ms);
+    run.bar = stamp;
+    run.so_far = {open, open, open, open};
+    run.rate = host_.account_currency_fx_at(stamp.time_ms);
     run.account.rate(run.rate);
     if (new_day) {
         const auto& state = run.account.state();
         double booked = state.gain - state.loss;
         for (const auto& lot : state.lots) booked -= lot.fee;
-        run.risk.day(run.account.equity(bar.open), booked);
+        run.risk.day(run.account.equity(open), booked);
     }
+}
 
-    // A jump starts a new point even at the price of the one before it.
-    const auto new_point = [&run] {
-        run.fresh.clear();
-        run.at_point = true;
-    };
+void OrderLink::open(double price, const Calculate& calculate) {
+    auto& run = *run_;
+    Run::ScriptScope script(run, calculate);
+    run.new_point();
+    run.walk.open(price);
+}
+
+void OrderLink::move(double price, const Calculate& calculate) {
+    auto& run = *run_;
+    Run::ScriptScope script(run, calculate);
+    run.walk.move(price);
+}
+
+void OrderLink::close_bar(double price, const Calculate& calculate) {
+    auto& run = *run_;
+    Run::ScriptScope script(run, calculate);
+    run.to_close = true;
+    run.walk.close(price);
+    finish_bar();
+}
+
+void OrderLink::jump_to_close(double price, const Calculate& calculate) {
+    auto& run = *run_;
+    Run::ScriptScope script(run, calculate);
+    run.new_point();
+    run.to_close = true;
+    run.walk.jump_to_close(price);
+    finish_bar();
+}
+
+void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
+    start(bar.open, {bar.time_ms, bar.index, bar.day, bar.pieces.size()});
     // Compare the prints before rounding. A separate chart open takes
     // waiting orders, then the first piece opens with what that look sent.
     if (bar.open != bar.pieces.front().open) {
-        new_point();
-        run.walk.open(bar.open);
+        open(bar.open, calculate);
     }
     const auto& last = bar.pieces.back();
     for (const auto& piece : bar.pieces) {
-        new_point();
-        run.walk.open(piece.open);
+        open(piece.open, calculate);
         const bool low_first = piece.open - piece.low <= piece.high - piece.open;
-        run.walk.move(low_first ? piece.low : piece.high);
-        run.walk.move(low_first ? piece.high : piece.low);
-        if (&piece != &last) run.walk.move(piece.close);
+        move(low_first ? piece.low : piece.high, calculate);
+        move(low_first ? piece.high : piece.low, calculate);
+        if (&piece != &last) move(piece.close, calculate);
     }
     // A shared close gets one visit. A separate chart print is a jump.
     if (last.close == bar.close) {
-        run.to_close = true;
-        run.walk.close(bar.close);
+        close_bar(bar.close, calculate);
     } else {
-        run.walk.move(last.close);
-        new_point();
-        run.to_close = true;
-        run.walk.jump_to_close(bar.close);
+        move(last.close, calculate);
+        jump_to_close(bar.close, calculate);
     }
-    run.script = nullptr;
+}
 
+void OrderLink::finish_bar() {
+    auto& run = *run_;
     const double actual = host_.signed_position_size();
     const double expected = run.machine.held() * run.market.step;
     if (std::abs(actual - expected) > run.market.step / 2) {
@@ -168,6 +195,7 @@ void OrderLink::bar(const ChartBar& bar,
                 << "position mismatch: host " << actual << ", order machine " << expected;
         broken(message.str());
     }
+    run.bar.index = -1;
 }
 
 pine::orders::Moment OrderLink::Run::moment() const {

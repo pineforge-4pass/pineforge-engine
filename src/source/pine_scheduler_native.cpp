@@ -338,6 +338,29 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     if (!retained_.simple_run) host.scheduler_configure_security_evaluators();
     uses_aux_security_feed_ = host.scheduler_uses_aux_security_feed();
     host.scheduler_prepare_security_sequence(retained_.bars);
+
+    // Ending a stream need not seal a bar. The host's input release is
+    // called after the last optional seal, even with no final calculation.
+    if (order_machine_decides && retained_.is_stream) {
+        detail::run_consumer(host).set_host_cleanup(
+            &host, [](void* owner) noexcept {
+                auto& host = *static_cast<PineStrategyHost*>(owner);
+                host.scheduler_.release_batch_input();
+                if (host.native_state().completion != NativeCompletion::StreamEnded) return;
+                try {
+                    host.link_.end();
+                } catch (const std::exception& error) {
+                    // The release hook cannot throw. Keep the run's error
+                    // visible even if recording its text runs out of memory.
+                    host.last_run_status_ = 1;
+                    try {
+                        note_run_failure(host, "stream end", error);
+                    } catch (...) {}
+                }
+            }, [](void* owner) noexcept {
+                static_cast<PineStrategyHost*>(owner)->adapter_.release_run_results();
+            });
+    }
 }
 
 int PineScheduler::source_bar_index_for(const NativeDecisionContext& context) const noexcept {
@@ -870,17 +893,38 @@ void PineScheduler::publish_calculation(const Bar& bar, PineStrategyHost& host) 
     if (capturing) host.selected_finish_evaluation();
 }
 
-void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& context,
-                                   bool suppress_close, PineStrategyHost& host) {
+OrderLink::Stamp PineScheduler::chart_stamp(std::int64_t time_ms, std::int64_t input_ms,
+                                            const NativeDecisionContext& context,
+                                            const PineStrategyHost& host) const {
     // The first input sets the risk day even when an overnight session
     // gives the chart a different label.
     auto clock = host.adapter_.cap_clock(context);
     const int first_input = context.coordinate.input_interval_index;
-    if (first_input >= 0 && static_cast<std::size_t>(first_input) < retained_.bars.size())
-        clock.timestamp = retained_.bars[static_cast<std::size_t>(first_input)].timestamp;
+    clock.timestamp = first_input >= 0 && static_cast<std::size_t>(first_input) < retained_.bars.size()
+        ? retained_.bars[static_cast<std::size_t>(first_input)].timestamp : input_ms;
+    return {time_ms, context.coordinate.interval_index, compat::pine::IntradayCap::risk_day(clock).key};
+}
+
+void PineScheduler::trade(double price, const NativeDecisionContext& context,
+                          PineStrategyHost& host) {
+    auto& link = host.link_;
+    if (link.started()) {
+        link.move(price);
+        return;
+    }
+    // On a passthrough feed the tick's script label is the trade time.
+    // The seal uses the input open. A coarser chart has its own open.
+    const auto input = context.input_interval.open_ms;
+    const auto open = host.native_aggregates_input_bars() ? context.script_bar_open_ms : input;
+    link.start(price, chart_stamp(chart_time(open, host), input, context, host));
+    link.open(price);
+}
+
+OrderLink::ChartBar PineScheduler::chart_path(const Bar& bar, const NativeDecisionContext& context,
+                                              const PineStrategyHost& host) const {
+    const auto stamp = chart_stamp(bar.timestamp, context.sub_bar_open_ms, context, host);
     OrderLink::ChartBar chart_bar{
-        bar.open, bar.high, bar.low, bar.close, bar.timestamp, context.coordinate.interval_index,
-        compat::pine::IntradayCap::risk_day(clock).key};
+        bar.open, bar.high, bar.low, bar.close, stamp.time_ms, stamp.index, stamp.day};
 
     // At the terminal callback the lower bars of this chart bar are
     // contiguous and the context names the last one. The lower path
@@ -896,9 +940,14 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
             pieces.push_back({part->open, part->high, part->low, part->close});
     }
 
+    return chart_bar;
+}
+
+void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& context,
+                                   bool suppress_close, PineStrategyHost& host) {
     const bool coof = host.scheduler_coof_enabled();
     bool first = true;
-    host.link_.bar(chart_bar, [&](const OrderLink::Piece& so_far, bool closing) {
+    const auto calculate = [&](const OrderLink::Piece& so_far, bool closing) {
         // A fill calculation still sees the complete chart bar. History
         // ticks see only the prices that the walk has reached.
         Bar working = bar;
@@ -937,9 +986,28 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
         if (history_mode_ ? closing : first) host.scheduler_mark_report_point(bar.timestamp);
         first = false;
         if (coof && !closing) restore_coof_script_state(host);
-    });
+    };
+    // Once the prices have arrived in order, only the closing print
+    // remains. Replaying the extremes would give orders a second chance.
+    if (host.link_.started()) host.link_.close_bar(bar.close, calculate);
+    else host.link_.bar(chart_path(bar, context, host), calculate);
     // Every calculation compares with the same preceding chart bar.
     host.prev_bar_timestamp_ = bar.timestamp;
+}
+
+std::int64_t PineScheduler::chart_time(std::int64_t open_ms, const PineStrategyHost& host) const {
+    if (retained_.is_stream && input_is_observed_ticks_
+        && !retained_.bars.empty() && calendar_period_for(retained_.script_tf) == CalendarPeriod::DAY
+        && internal::tf_to_clock_seconds(retained_.input_tf) == 86400
+        && host.syminfo_.session == "1800-1700"
+        && host.syminfo_.timezone == "America/New_York") {
+        const auto stamp = session_period_open_ms(open_ms,
+            host.syminfo_.timezone, host.syminfo_.session, CalendarPeriod::DAY);
+        const auto next_stamp = session_period_open_ms(retained_.bars.back().timestamp + 86400000LL,
+            host.syminfo_.timezone, host.syminfo_.session, CalendarPeriod::DAY);
+        return std::max(stamp, next_stamp);
+    }
+    return open_ms;
 }
 
 void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, PineStrategyHost& host) {
@@ -968,18 +1036,9 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     const bool had_coof_recalc = !order_machine_decides
         && (close_from_fill || coof_callback_script_open_ == context.script_bar_open_ms);
     Bar script_bar = value;
-    script_bar.timestamp = context.script_bar_open_ms;
-    if (retained_.is_stream && input_is_observed_ticks_
-        && !retained_.bars.empty() && calendar_period_for(retained_.script_tf) == CalendarPeriod::DAY
-        && internal::tf_to_clock_seconds(retained_.input_tf) == 86400
-        && host.syminfo_.session == "1800-1700"
-        && host.syminfo_.timezone == "America/New_York") {
-        const auto stamp = session_period_open_ms(script_bar.timestamp,
-            host.syminfo_.timezone, host.syminfo_.session, CalendarPeriod::DAY);
-        const auto next_stamp = session_period_open_ms(retained_.bars.back().timestamp + 86400000LL,
-            host.syminfo_.timezone, host.syminfo_.session, CalendarPeriod::DAY);
-        script_bar.timestamp = std::max(stamp, next_stamp);
-    }
+    // A partial seal can retain the last tick's label in the callback.
+    // The closing coordinate always names the chart bar being sealed.
+    script_bar.timestamp = chart_time(context.coordinate.open_ms, host);
     current_script_bar_ = script_bar;
     current_script_bar_valid_ = true;
     if (close_from_fill) {
@@ -1030,6 +1089,10 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
         && expected_source_bars_ > 0
         && source_bar_count_ + 1 >= expected_source_bars_;
     if (!evaluate_chart) {
+        // Prices before the chart origin have no script body, but their
+        // closing print still ends the walk that those prices started.
+        if (order_machine_decides && host.link_.started())
+            host.link_.close_bar(script_bar.close, [](const OrderLink::Piece&, bool) {});
         host.scheduler_finish_native_fixed_security(script_bar);
         ++chart_prefix_bars_;
         if (!host.realtime_tail() || host.realtime_tail_horizon_bars_ <= 0)
@@ -1091,7 +1154,8 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     }
     if (!had_coof_recalc) ++source_bar_count_;
     if (terminal_source_bar()) {
-        // Check the final fills once, before either report mark, even when flat.
+        // This count ends a batch or the warm-up. The check consumes no
+        // orders, so the same book can continue after the warm-up.
         if (order_machine_decides && source_bar_count_ == expected_source_bars_)
             host.link_.end();
         if (evaluate_chart && !suppress_probe_tail && !history_mode_)

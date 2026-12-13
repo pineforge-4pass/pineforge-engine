@@ -56,6 +56,7 @@ public:
     void run_begin(PineStrategyHost&);
     void input(const Bar&, const NativeInputContext&, PineStrategyHost&);
     void tick(const Bar&, const NativeTickContext&, PineStrategyHost&);
+    void trade(double price, const NativeDecisionContext&, PineStrategyHost&);
     void bar_open(const Bar&, const NativeDecisionContext&, PineStrategyHost&);
     void history_tick(const NativeDecisionContext&, PineStrategyHost&);
     void bar(const Bar&, const NativeDecisionContext&, PineStrategyHost&);
@@ -283,6 +284,11 @@ private:
     void snapshot_coof_script_state(PineStrategyHost&);
     void restore_coof_script_state(PineStrategyHost&);
     void commit_coof_script_state(PineStrategyHost&);
+    std::int64_t chart_time(std::int64_t open_ms, const PineStrategyHost&) const;
+    OrderLink::Stamp chart_stamp(std::int64_t time_ms, std::int64_t input_ms,
+                                 const NativeDecisionContext&, const PineStrategyHost&) const;
+    OrderLink::ChartBar chart_path(const Bar&, const NativeDecisionContext&,
+                                   const PineStrategyHost&) const;
     void play_chart_bar(const Bar&, const NativeDecisionContext&, bool suppress_close,
                         PineStrategyHost&);
     void publish_calculation(const Bar&, PineStrategyHost&);

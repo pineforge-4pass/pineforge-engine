@@ -1116,14 +1116,20 @@ void source::PineStrategyHost::on_native_input(
 void source::PineStrategyHost::on_native_tick(
         const Bar& tick, const NativeTickContext& context) {
     if (source_prepare_failed_) return;
-    if (detail::run_phase(*this) == NativeRunPhase::Realtime)
-        stream_warmup_mode_ = false;
+    const bool realtime = detail::run_phase(*this) == NativeRunPhase::Realtime;
+    if (realtime) stream_warmup_mode_ = false;
     const std::uint64_t input_caller = request_input_caller(context.decision);
     const std::uint64_t chart_caller = input_caller != 0
         ? request_chart_caller_for(context.decision.script_interval.open_ms) : 0;
     PineRequestCallerScope caller_scope(*this, input_caller, chart_caller);
     scheduler_.tick(tick, context, *this);
-    if constexpr (!order_machine_decides) adapter_.on_tick(tick, context);
+    // The request feed takes only the first trade of an input interval.
+    // Orders see every trade, even when the feed has nothing more to do.
+    if constexpr (order_machine_decides) {
+        if (realtime) scheduler_.trade(tick.close, context.decision, *this);
+    } else {
+        adapter_.on_tick(tick, context);
+    }
 }
 
 void source::PineStrategyHost::on_native_bar_open(

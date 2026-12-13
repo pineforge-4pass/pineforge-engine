@@ -74,15 +74,19 @@ struct OrderLink::Run final : order_machine::Host {
     std::map<std::pair<std::uint64_t, std::string>, std::size_t> close_numbers;
 
     // Fills need the chart's stamp and the number of pieces it contains.
-    struct {
-        std::int64_t time_ms;
-        int index;
-        std::int64_t day;
-        std::size_t piece_count;
-    } bar{};
+    Stamp bar{};
     // The point where the script stands: the prices reached so far.
     Piece so_far{};
-    const std::function<void(const Piece& so_far, bool closing)>* script = nullptr;
+    const Calculate* script = nullptr;
+    // A calculation borrows its caller's bar. Drop it before returning
+    // from this step, also when the calculation throws.
+    struct ScriptScope {
+        Run& run;
+        ScriptScope(Run& owner, const Calculate& calculate) : run(owner) {
+            run.script = &calculate;
+        }
+        ~ScriptScope() { run.script = nullptr; }
+    };
     double here = 0;      // the point's price as the chart gives it
     bool closing = false; // the calculation at the bar's close
     bool to_close = false; // the next look is the one at the bar's close
@@ -95,6 +99,11 @@ struct OrderLink::Run final : order_machine::Host {
     // day's loss doesn't count their fee before the point after.
     bool at_point = false;
     std::vector<order_machine::Ticket> fresh;
+    // A jump starts a new point even at the price of the one before it.
+    void new_point() {
+        fresh.clear();
+        at_point = true;
+    }
 
     // What the library wants to know about the point of a call.
     pine::orders::Moment moment() const;

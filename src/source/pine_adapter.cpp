@@ -3399,7 +3399,6 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
                 {{"feature", feature}},
                 std::string("The order machine can't decide this yet: ") + feature);
         };
-        if (args.is_stream) unsupported("live stream");
         // The host may already have lowered a history tick declaration to
         // a close-only run. Check the original request before accepting it.
         const auto* pine = pine_view_of(host_);
