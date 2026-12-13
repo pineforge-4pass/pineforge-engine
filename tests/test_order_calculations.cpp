@@ -452,16 +452,10 @@ std::string first_difference(const Result& want, const Result& got) {
         + (pair.second == b.end() ? "<end>" : *pair.second);
 }
 
-struct Counts {
-    std::size_t programs = 0, equal = 0, fills = 0, calculations = 0, positions = 0;
+struct Counts : TableCounts {
+    std::size_t fills = 0, calculations = 0, positions = 0;
     std::size_t equity = 0, trades = 0;
     Words details;
-    bool errors = false;
-
-    void unreadable(const std::string& label, const std::exception& error) {
-        errors = true;
-        std::cout << "NOT COMPARED " << label << ": " << error.what() << '\n';
-    }
 
     void compare(const Program& p, const std::string& label, const std::string& column = {}) {
         const auto bars = words(p.bars);
@@ -471,7 +465,6 @@ struct Counts {
         auto setup = read_account(p.account, p.money);
         const auto got = Player(setup).play(p, bars);
         const auto mismatch = column.empty() ? std::string{} : trade_difference(column, setup, got.closed);
-        ++programs;
         Words differences;
         std::string first;
         const auto check = [&](const char* name, const std::string& a, const std::string& b,
@@ -492,8 +485,12 @@ struct Counts {
             ++trades;
             differences.push_back("trades");
         }
-        if (differences.empty()) ++equal;
-        else if (column.empty() ? p.with_money() || details.size() < 25 : details.size() < 5) {
+        if (differences.empty()) {
+            ++equal;
+            return;
+        }
+        ++different;
+        if (column.empty() ? p.with_money() || details.size() < 25 : details.size() < 5) {
             if (p.with_money()) {
                 first += "\n  account " + p.account;
                 if (want.fills != got.fills || want.positions != got.positions)
@@ -504,15 +501,15 @@ struct Counts {
     }
 
     bool print(const std::string& path, bool with_money = false, bool with_trades = false) const {
-        std::cout << path << ": programs " << programs << ", equal " << equal
-                  << ", fills differ " << fills;
+        std::cout << path << ": fills differ " << fills;
         if (!with_money || calculations) std::cout << ", calculations differ " << calculations;
         if (equity) std::cout << ", equity differ " << equity;
         std::cout << ", positions differ " << positions;
         if (with_trades) std::cout << ", trades differ " << trades;
         std::cout << '\n';
         for (const auto& detail : details) std::cout << detail << '\n';
-        return !errors && programs == equal;
+        summary(path);
+        return read == equal;
     }
 };
 
@@ -537,9 +534,8 @@ bool table(std::istream& input, const std::string& path) {
         return false;
     }
     Counts counts;
-    std::size_t lines = 1;
     while (read_line()) {
-        ++lines;
+        ++counts.read;
         try {
             const auto row = split(line, '\t');
             if (row.size() != fields.size() || std::find(row.begin(), row.end(), "") != row.end())
@@ -553,12 +549,12 @@ bool table(std::istream& input, const std::string& path) {
             if (extended) program.money.read(row, program.closes());
             counts.compare(program, row[0] + " n=" + row[2], with_trades ? row.back() : "");
         } catch (const std::exception& error) {
-            counts.unreadable(path + ":" + std::to_string(lines), error);
+            counts.not_compared(path + ":" + std::to_string(counts.read + 1), error.what());
         }
     }
-    if (input.bad() || !input.eof() || lines == 1) {
+    if (input.bad() || !input.eof() || !counts.read) {
         std::cout << "NOT COMPARED " << path << ": expected complete nonempty table, got "
-                  << lines - 1 << " rows, read error=" << (input.bad() || !input.eof()) << '\n';
+                  << counts.read << " rows, read error=" << (input.bad() || !input.eof()) << '\n';
         return false;
     }
     return counts.print(path, with_money, with_trades);
@@ -568,13 +564,12 @@ bool table(std::istream& input, const std::string& path) {
 int main(int argc, char** argv) {
     if (argc == 1) {
         Counts counts;
-        std::size_t n = 0;
         for (const auto& program : programs) {
-            const auto label = "program " + std::to_string(++n);
+            const auto label = "program " + std::to_string(++counts.read);
             try {
                 counts.compare(program, label);
             } catch (const std::exception& error) {
-                counts.unreadable(label, error);
+                counts.not_compared(label, error.what());
             }
         }
         std::istringstream sample(money_example);

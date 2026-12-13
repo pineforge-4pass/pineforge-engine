@@ -681,21 +681,6 @@ inline Difference compare(const Program& p, Player& host, Result expected) {
     return {};
 }
 
-struct Counts {
-    std::size_t read = 0, equal = 0, different = 0, unreadable = 0;
-    std::map<std::string, std::size_t> reasons;
-
-    void print(const std::string& name) const {
-        const auto played = equal + different;
-        std::cout << name << ": programs read " << read << ", played " << played
-                  << ", equal " << equal << ", different " << different
-                  << ", not played " << read - played << '\n';
-        if (unreadable) std::cout << "  NOT COMPARED " << unreadable << ": unreadable input\n";
-        for (const auto& reason : reasons)
-            std::cout << "  NOT COMPARED " << reason.second << ": " << reason.first << '\n';
-    }
-};
-
 inline std::string identity(const Words& row) {
     return row[0] + " " + row[1] + " n=" + row[2];
 }
@@ -766,7 +751,7 @@ bool table(std::istream& input, const std::string& name, bool required) {
                   << ", got '" << line << "'\n";
         return false;
     }
-    Counts counts;
+    order_words::TableCounts counts;
     Pairs pairs;
     while (read_line(input, line)) {
         ++counts.read;
@@ -797,12 +782,8 @@ bool table(std::istream& input, const std::string& name, bool required) {
                           << " | recorded " << diff.recorded << " | played " << diff.played
                           << diff.counts << '\n';
             }
-        } catch (const NotPlayed& error) {
-            ++counts.reasons[error.what()];
-            std::cout << "NOT COMPARED " << name << ':' << counts.read + 1 << ": " << error.what() << '\n';
-        } catch (const std::invalid_argument& error) {
-            ++counts.unreadable;
-            std::cout << "NOT COMPARED " << name << ':' << counts.read + 1 << ": " << error.what() << '\n';
+        } catch (const std::exception& error) {
+            counts.not_compared(name + ":" + std::to_string(counts.read + 1), error.what());
         }
         if constexpr (Format::has_close_rule) {
             if (width == columns) Format::pair(pairs, row, verdict);
@@ -813,10 +794,10 @@ bool table(std::istream& input, const std::string& name, bool required) {
                   << counts.read << " rows, read error=" << (input.bad() || !input.eof()) << '\n';
         return false;
     }
-    counts.print(name);
     if constexpr (Format::has_close_rule)
         std::cout << name << ": close-rule pairs " << pairs.count() << '\n';
-    return !counts.unreadable && (!required || counts.equal == counts.read);
+    counts.summary(name);
+    return counts.reasons.empty() && (!required || counts.equal == counts.read);
 }
 
 template<class Format, std::size_t N>

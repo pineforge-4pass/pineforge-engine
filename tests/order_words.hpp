@@ -7,7 +7,9 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <iostream>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -67,6 +69,32 @@ inline constexpr char money_trade_example[] =
 [[noreturn]] inline void invalid(const std::string& field, const std::string& value) {
     throw std::invalid_argument("expected " + field + ", got '" + value + "'");
 }
+
+struct TableCounts {
+    std::size_t read = 0, equal = 0, different = 0;
+    std::map<std::string, std::size_t> reasons;
+
+    void not_compared(const std::string& where, std::string reason) {
+        std::cout << "NOT COMPARED " << where << ": " << reason << '\n';
+        // Keep the offending value on the row, not in the grouping key.
+        const auto got = reason.find(", got '");
+        if (got != std::string::npos) reason.resize(got);
+        std::replace(reason.begin(), reason.end(), '\n', ' ');
+        ++reasons[reason];
+    }
+
+    void summary(const std::string& path) const {
+        std::cout << "table " << path << ": " << read << " programs, " << equal << " equal, "
+                  << different << " different, " << read - equal - different << " not compared (";
+        if (reasons.empty()) std::cout << "none";
+        const char* separator = "";
+        for (const auto& reason : reasons) {
+            std::cout << separator << reason.first << ": " << reason.second;
+            separator = "; ";
+        }
+        std::cout << ")\n";
+    }
+};
 
 inline Words split(const std::string& text, char delimiter) {
     Words result;
