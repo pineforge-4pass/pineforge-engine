@@ -1,0 +1,87 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace pineforge::source {
+
+class PineStrategyHost;
+
+// One switch for the whole build: the order machine decides every order,
+// and the adapter's own order path isn't asked.
+inline constexpr bool order_machine_decides = true;
+
+// One strategy run on the order machine. The script's calls go in, the
+// bars' prices go through, and every fill the machine reports is settled
+// on the host's account at once. So the position, the equity and the list
+// of trades are the host's, and everything a script reads of them works
+// as before. The kernel gets no order and makes no margin call.
+//
+// What the machine can't decide yet ends the run with an error that names
+// it: "The order machine can't decide this yet: <name>".
+class OrderLink {
+public:
+    explicit OrderLink(PineStrategyHost& host);
+    ~OrderLink();
+
+    // The start of a run. Reads the strategy's declaration and the symbol
+    // from the host. Nothing of an earlier run stays.
+    void begin();
+
+    // The script's calls, in the order the script makes them, while one
+    // of its calculations runs. The numbers are the script's own: NaN
+    // where it gave none. group_kind is the script's oca_type.
+    void entry(const std::string& id, bool is_long, double limit, double stop, double qty,
+               const std::string& comment, const std::string& group, int group_kind);
+    void order(const std::string& id, bool is_long, double limit, double stop, double qty,
+               const std::string& comment, const std::string& group, int group_kind);
+    // place tells two calls in the script's text apart; one call that runs
+    // twice has one place.
+    void close(const std::string& entry_id, const std::string& comment, double qty,
+               double percent, bool immediately, std::uint64_t place);
+    void close_all();
+
+    struct Exit {
+        std::string id, from_entry;
+        double qty, percent;
+        double limit, stop, trail_price;                   // prices
+        double profit, loss, trail_points, trail_offset;   // distances in ticks
+        std::string group;
+        std::string comment;
+        std::optional<std::string> comment_profit, comment_loss, comment_trailing;
+    };
+    // A call without any price still counts: it ends the older exit of its id.
+    void exit(const Exit& call);
+    void cancel(const std::string& id);
+    void cancel_all();
+
+    // strategy.risk. The script may call these in every calculation; the
+    // last value counts.
+    void allow(bool longs, bool shorts);
+    void most_units(double units);
+    void most_loss_per_day(double loss, bool percent);
+    void most_drawdown(double loss, bool percent);
+    void most_fills_per_day(int fills);
+    void most_losing_days(int days);
+
+    // One bar of the chart, with the chart's own prices.
+    struct ChartBar {
+        double open, high, low, close;
+        std::int64_t time_ms; // the date every fill of this bar gets
+        int index;            // the bar number every fill of this bar gets
+        std::int64_t day;     // another value when another day of the risk limits begins
+    };
+    // Plays one bar. calculate(closing) runs the whole script once; closing
+    // is true for the calculation at the close, the last one of the bar.
+    void bar(const ChartBar& bar, const std::function<void(bool closing)>& calculate);
+
+private:
+    struct Run; // src/source/order_link_run.hpp
+    PineStrategyHost& host_;
+    std::unique_ptr<Run> run_;
+};
+
+} // namespace pineforge::source

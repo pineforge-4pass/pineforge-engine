@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <orders/call.hpp>
+#include <orders/sizes.hpp>
+
+namespace pine::orders {
+
+inline void order(om::Machine& machine, const Settings& settings, const Moment& moment,
+                  const OrderCall& call) {
+    const auto price = terms(settings.tick, call.limit, call.stop);
+    // Even a quantity below one step replaces the older order with this id.
+    const auto units = own_units(settings, moment, call.side, price, call.qty);
+    machine.order({call.id, call.id, Function::Order, call.ref, om::From::NextPoint,
+                   call.group, call.text, {}},
+                  call.side, units, price);
+}
+
+inline void cancel(om::Machine& machine, const std::string& id) {
+    machine.cancel(id);
+}
+
+inline void cancel_all(om::Machine& machine) {
+    machine.cancel_all();
+}
+
+} // namespace pine::orders
