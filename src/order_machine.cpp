@@ -661,9 +661,8 @@ Fill Machine::fill(const Turn& due, std::optional<double> through, Round& round)
             if (lot.number != due.owner)
                 erase_if(lot.exits, [&](const Exit& x) { return x.call.key == order.call.key; });
         }
-        // A margin cut ends the old places even for plans that still
-        // fit. Review keeps the plans and trail on this lot.
-        for (auto& x : lot.exits) x.asleep |= order.margin;
+        // The point look put exits to sleep. Review keeps the place
+        // of an awake exit whose units still fit.
         // A still live exit spent its own reservation. Its neighbours
         // keep theirs. A collected order can also outlive that reservation.
         if (lot.number != due.owner || !stands) partial = &lot;

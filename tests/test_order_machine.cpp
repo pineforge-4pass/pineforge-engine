@@ -2799,8 +2799,8 @@ void call_and_stops(Side side) {
     }
 }
 
-// Derived, not measured: a cut renews even a small claim that still fits.
-// The other lot's stop waits for its own point.
+// Derived, not measured: a fill look leaves both stops awake.
+// The small claim still fits, so both stops wait for their own point.
 void renewed_claim(Side side) {
     const auto other = opposite(side);
     const double stop = side == Side::Buy ? 99 : 101;
@@ -2814,8 +2814,8 @@ void renewed_claim(Side side) {
     m.exit({"Y", "Y", 4, 4}, {"B"}, QuantityIntent::all(), {{Price::Stop, stop}});
     expect_fills(m.jump(100), {{"A", side, 60, 100}, {"B", side, 45, 100}});
     const auto fills = m.margin_call(stop);
-    expect_fills(fills, {margin_trade(other, 20, stop), {"X", other, 5, stop}});
-    expect_fills(m.point(stop), {{"Y", other, 45, stop}});
+    expect_fills(fills, {margin_trade(other, 20, stop)});
+    expect_fills(m.point(stop), {{"X", other, 5, stop}, {"Y", other, 45, stop}});
 }
 
 // Derived, not measured: the call's slipped price exceeds its ceiling.
