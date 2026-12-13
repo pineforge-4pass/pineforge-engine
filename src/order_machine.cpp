@@ -257,11 +257,16 @@ struct Machine::Round {
     Visit visit = Visit::Point;
     Ticket after = 0;
     Print print = {};
-    double previous = 0; // print before moving to an extreme
+    std::optional<double> before_start = {}; // origin of a move that visited its last tick
     std::vector<Turn> turn = {}, later = {};
     std::map<Ticket, bool> collected = {}; // still the order that was collected?
     std::set<Ticket> made = {}; // remade in this pass of the trails
     std::set<std::pair<Ticket, Price::Kind>> zeroed = {}; // by this fill
+
+    void arrive(double previous, double here) {
+        if (visit == Visit::Extreme && here == price && previous != here)
+            before_start = previous;
+    }
 
     bool eligible(const Call& call) const {
         return from == From::NextPoint || call.from == From::ThisPoint;
@@ -1127,12 +1132,12 @@ std::vector<Fill> Machine::move_to(double price, Visit visit) {
     std::vector<Fill> fills;
     // A continuous move visits intervening starts. A jump does not.
     while (const auto level = next(state_.here, price)) {
-        if (*level == tick || !start_at(*level)) break;
+        if ((*level == tick && visit != Visit::Extreme) || !start_at(*level)) break;
         for (auto& fill : between(*level)) fills.push_back(std::move(fill));
     }
-    state_.here = price;
     Round round{tick, visit == Visit::OnTheWay ? tick : price, From::NextPoint, market_.through, visit};
-    round.previous = previous;
+    round.arrive(previous, state_.here);
+    state_.here = price;
     for (auto& fill : trade(std::move(round), market_.through)) fills.push_back(std::move(fill));
     return fills;
 }
@@ -1186,7 +1191,10 @@ bool Machine::advance(Lot& lot, Exit& x, Round& round, bool again) {
 }
 
 bool Machine::trails(Round& round) {
-    if (round.visit == Visit::Extreme && round.previous == round.chart) return false;
+    // An empty stretch still prints its extreme. After a start at the
+    // last tick, only a print farther along the move gives another look.
+    if (round.before_start && (*round.before_start < round.price
+        ? round.chart <= round.price : round.chart >= round.price)) return false;
     std::vector<std::pair<Lot*, Exit*>> exits;
     for (auto& lot : state_.lots)
         for (auto& x : lot.exits)
@@ -1281,9 +1289,9 @@ void Machine::made_here(Round& round, std::vector<Fill>& fills) {
 std::vector<Fill> Machine::halt(double price, Visit visit, double previous,
                                std::optional<double> shift, Print& print) {
     check_finite("price", price);
-    state_.here = price;
     Round round{mark(price), price, From::NextPoint, shift, visit};
-    round.previous = previous;
+    round.arrive(previous, state_.here);
+    state_.here = price;
     if (!shift) take_call(round.later);
     std::vector<Fill> fills;
     while (steps(round, fills)) second(round, fills);
