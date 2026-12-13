@@ -635,9 +635,11 @@ int main() {
     // steps are 0.9999999999999988, more than four ulps from 1.
     // A literal unit fails submission; ten integer steps trade.
     // Derived, not measured: the second extreme's call starts the stretch to the close.
+    // Derived from the rule, not measured.
+    // expectation corrected: -(20 * step - 10 * step) -> -10 * step, because ten steps remain short.
     constexpr double step = .09999999999999988;
     ok &= check("grid residue", {200, 100, 0, 0, step}, {{0, -20 * step, 100}}, small,
-                {{1, Phase::Close, 10 * step, 101}}, -(20 * step - 10 * step), 1);
+                {{1, Phase::Close, 10 * step, 101}}, -10 * step, 1);
 
     // Derived from the rule: 150 short at 99. At 100 the shortage of
     // 150 buys four at 101. Before their loss, 146 at 101 lack 38,

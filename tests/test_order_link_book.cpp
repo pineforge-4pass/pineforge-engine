@@ -216,23 +216,26 @@ void one_fee_across_a_turn(bool close_by_id) {
 }
 
 void last_step(bool close_by_id) {
-    Book b(CommissionType::PERCENT, 0, close_by_id, 0.001);
+    constexpr double step = 0.001;
+    Book b(CommissionType::PERCENT, 0, close_by_id, step);
     b.run.settle({b.call(Note::Entry, "small", ""), Side::Buy, 10, 8, {}, 10, 37});
     b.position(0.010, 8, 1, 0, 1);
     const auto cut = b.call(Note::Close, "small", "part");
     b.run.settle({cut, Side::Sell, 1, 9, {{37, 1}}});
-    b.position(0.010 - 0.001, 8, 1, 1, 2);
+    // Derived from the rule, not measured.
+    // expectation corrected: 0.010 - 0.001 -> 9 * step, because one of ten steps closed.
+    b.position(9 * step, 8, 1, 1, 2);
     b.row(0, "small", "", 8, "__close__small", "part", 9, 0.001, 0);
     b.run.settle({cut, Side::Sell, 8, 10, {{37, 8}}});
-    const double rest = b.host.lots().at(0).qty;
-    assert(rest > 0.001);
+    // expectation corrected: 0.010 - 0.001 - 0.008 -> step, because nine minus eight leaves one.
+    assert(b.host.lots().at(0).qty == step);
     assert(b.run.held.at(37).steps == 1);
-    b.position(0.010 - 0.001 - 0.008, 8, 1, 2, 3);
+    b.position(step, 8, 1, 2, 3);
     b.row(1, "small", "", 8, "__close__small", "part", 10, 0.008, 0);
     b.run.settle({b.call(Note::CloseAll, "", ""), Side::Sell, 1, 11, {{37, 1}}});
     b.position(0, 0, 0, 3, 4);
     assert(b.run.held.empty());
-    b.row(2, "small", "", 8, "__close__", "", 11, rest, 0);
+    b.row(2, "small", "", 8, "__close__", "", 11, step, 0);
 }
 
 void close_surplus_and_limits() {

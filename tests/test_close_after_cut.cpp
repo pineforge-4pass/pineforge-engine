@@ -213,16 +213,17 @@ bool separated_lots() {
         if (bar == 3) b.strategy_entry("held", true, omitted, omitted, .062);
         if (bar == 4) b.strategy_close("held");
     });
-    // The book holds whole steps: the rest after the cut is one step.
-    constexpr double rest = .001;
+    // Derived from the rule, not measured: one step, 500 steps and 62 steps.
+    // expectation corrected: .5 - .062 -> 438 * step, because FIFO takes 62 of 500.
+    constexpr double step = .001;
     const std::vector<Bar> bars(6, flat(100));
-    return book.check("separated lots", bars, rest + .5 + .062, .5,
-                      {{"other", .5 - .062}, {"held", .062}}, {
+    return book.check("separated lots", bars, 563 * step, 500 * step,
+                      {{"other", 438 * step}, {"held", 62 * step}}, {
         {"held", 1, Phase::Open, 0, 1.001},
         {"cut", 2, Phase::Open, 1, 0},
         {"other", 3, Phase::Open, 0, .5},
         {"held", 4, Phase::Open, 0, .062},
-        {"__close__held", 5, Phase::Open, rest + .062, 0},
+        {"__close__held", 5, Phase::Open, 63 * step, 0},
     });
 }
 
