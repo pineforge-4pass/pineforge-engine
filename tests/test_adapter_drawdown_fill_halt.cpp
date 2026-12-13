@@ -661,6 +661,123 @@ void refused_entry_withdraws_only_its_waiting_order() {
     }
 }
 
+struct DrawdownPair : Probe {
+    const bool long_side;
+
+    DrawdownPair(bool side, bool on_close) : long_side(side) {
+        set_syminfo_string("tickerid", "AAA:XXX");
+        process_orders_on_close_ = on_close;
+    }
+
+    void open_pair() {
+        strategy_entry("A", long_side, kNaN, kNaN, 30.0);
+        strategy_entry("B", long_side, kNaN, kNaN, 5.0);
+    }
+};
+
+ExpectedRow fill_row(const char* id, bool side, double qty, int entry_bar, double entry_price,
+                     int exit_bar, double exit_price, const char* script_exit = nullptr) {
+    Trade row{};
+    row.entry_id = id;
+    row.is_long = side;
+    row.qty = qty;
+    row.entry_time = entry_bar * kHour;
+    row.entry_price = entry_price;
+    row.exit_time = exit_bar * kHour;
+    row.exit_price = exit_price;
+    row.pnl = qty * (side ? exit_price - entry_price : entry_price - exit_price);
+    if (script_exit) {
+        row.exit_id = script_exit;
+        return {std::move(row), execution::CloseCause::Script};
+    }
+    row.exit_comment = kDrawdownText;
+    return {std::move(row), execution::CloseCause::RiskLimit};
+}
+
+void drawdown_after_opening_round() {
+    // Rule recorded on TradingView 2026-12-13 (readoff-halts-1213-add1.md, inp47 to inp50); this tape is synthetic.
+    struct AtOpen final : DrawdownPair {
+        explicit AtOpen(bool side) : DrawdownPair(side, false) {}
+        void on_source_bar(const Bar&) override {
+            const int i = step();
+            if (i == 0) open_pair();
+            if (i == 1) {
+                strategy_close("A");
+                strategy_order("M", long_side, 2.0);
+                strategy_order("L", long_side, 3.0, long_side ? 99.0 : 101.0);
+            }
+        }
+    };
+    for (bool side : {true, false}) {
+        const double open = side ? 98.0 : 102.0;
+        Tape tape(4, 100.0);
+        tape.at(2, open);
+        run_adapter<AtOpen>(side ? "R13 long open" : "R13 short open", tape, side, {
+            fill_row("A", side, 30, 1, 100, 2, open, "__close__A"),
+            fill_row("B", side, 5, 1, 100, 2, open),
+            fill_row("M", side, 2, 2, open, 2, open),
+            fill_row("L", side, 3, 2, open, 2, open)}, {{2, 0.0}});
+    }
+}
+
+void drawdown_after_order_on_close() {
+    // Rule recorded on TradingView 2026-12-13 (readoff-halts-1213-add1.md, inp51, inp52); this tape is synthetic.
+    struct AtClose final : DrawdownPair {
+        explicit AtClose(bool side) : DrawdownPair(side, true) {}
+        void on_source_bar(const Bar&) override {
+            const int i = step();
+            if (i == 0) open_pair();
+            if (i == 1) {
+                strategy_close("A");
+                strategy_order("L", long_side, 3.0, long_side ? 97.0 : 103.0);
+            }
+        }
+    };
+    for (bool side : {true, false}) {
+        const double close = side ? 98.0 : 102.0;
+        const double open = side ? 96.0 : 104.0;
+        Tape tape(4, 100.0);
+        tape.at(1, close).at(2, open);
+        run_adapter<AtClose>(side ? "R14 long close" : "R14 short close", tape, side, {
+            fill_row("A", side, 30, 0, 100, 1, close, "__close__A"),
+            fill_row("B", side, 5, 0, 100, 2, open),
+            fill_row("L", side, 3, 2, open, 2, open)}, {{2, 0.0}});
+    }
+}
+
+void drawdown_after_stop_on_the_way() {
+    // Rule recorded on TradingView 2026-12-13 (readoff-halts-1213-add1.md, inp55 to inp58); this tape is synthetic.
+    struct OnTheWay final : DrawdownPair {
+        const double stop;
+        explicit OnTheWay(double price) : DrawdownPair(price < 100.0, false), stop(price) {}
+        void on_source_bar(const Bar&) override {
+            const int i = step();
+            if (i == 0) open_pair();
+            if (i == 1) {
+                strategy_order("S", !long_side, 30.0, kNaN, stop);
+                strategy_order("L", long_side, 3.0, long_side ? 97.0 : 103.0);
+            }
+        }
+    };
+    for (bool side : {true, false}) {
+        const double limit = side ? 97.0 : 103.0;
+        const double extreme = side ? 96.0 : 104.0;
+        Tape tape(4, 100.0);
+        tape.bars[2].low = side ? extreme : 95.0;
+        tape.bars[2].high = side ? 105.0 : extreme;
+        for (double distance : {2.0, 1.0}) {
+            const double stop = side ? 100.0 - distance : 100.0 + distance;
+            const char* name = distance == 2.0
+                ? (side ? "R15 long stop" : "R15 short stop")
+                : (side ? "R15 long extreme loss" : "R15 short extreme loss");
+            run_adapter<OnTheWay>(name, tape, stop, {
+                fill_row("A", side, 30, 1, 100, 2, stop, "S"),
+                fill_row("B", side, 5, 1, 100, 2, extreme),
+                fill_row("L", side, 3, 2, limit, 2, extreme)}, {{2, 0.0}});
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -676,6 +793,9 @@ int main() {
     closing_fill_raises_peak();
     closing_fill_peak_counts_open_profit();
     refused_entry_withdraws_only_its_waiting_order();
+    drawdown_after_opening_round();
+    drawdown_after_order_on_close();
+    drawdown_after_stop_on_the_way();
     std::printf("drawdown fill scenarios: failures=%d\n", failures);
     return failures == 0 ? 0 : 1;
 }
