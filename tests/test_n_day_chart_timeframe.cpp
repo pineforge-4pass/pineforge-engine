@@ -1197,6 +1197,30 @@ void calendar_request_tail() {
 }
 
 void calendar_stream_and_live_controls() {
+    // Derived from the engine's stream contract; no TradingView reading.
+    // Each half day takes three inputs. Warm up one input into the third bar.
+    {
+        const auto bars = calendar_inputs(9);
+        CalendarTailProbe half_day("720", false, false);
+        const bool began = half_day.stream_begin(bars.data(), 7, "240", "720");
+        assert(began);
+        assert(half_day.rows.size() == 2);
+        assert(!half_day.rows[0].islast && !half_day.rows[1].islast);
+
+        const bool continued = half_day.stream_push_bar(bars[7]);
+        assert(continued);
+        assert(half_day.rows.size() == 2);
+        assert(!half_day.rows.back().islast);
+
+        const bool completed = half_day.stream_push_bar(bars[8]);
+        assert(completed);
+        assert(half_day.rows.size() == 3);
+        calendar_bar_equal(half_day.rows.back().bar, calendar_fold(bars, 6, 9, bars[6].timestamp));
+        assert(half_day.rows.back().islast);
+        const bool ended = half_day.stream_end(false);
+        assert(ended);
+    }
+
     for (const auto& test : calendar_cases) {
         const int complete_inputs = test.boundaries[2] * 6;
         const auto input = calendar_inputs(complete_inputs + test.tail_inputs);
