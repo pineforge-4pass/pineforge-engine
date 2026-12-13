@@ -1,4 +1,5 @@
 #include "order_link_run.hpp"
+#include "pine_host_reads.hpp"
 
 #include <pineforge/order_action.hpp>
 #include <pineforge/run_failure.hpp>
@@ -171,9 +172,10 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
     const auto& last = bar.pieces.back();
     for (const auto& piece : bar.pieces) {
         open(piece.open, calculate);
-        const bool low_first = piece.open - piece.low <= piece.high - piece.open;
-        move(low_first ? piece.low : piece.high, calculate);
-        move(low_first ? piece.high : piece.low, calculate);
+        const Bar prices{piece.open, piece.high, piece.low, piece.close, 0.0, bar.time_ms};
+        const bool high_first = detail::run_consumer(host_).path_high_first(prices);
+        move(high_first ? piece.high : piece.low, calculate);
+        move(high_first ? piece.low : piece.high, calculate);
         if (&piece != &last) move(piece.close, calculate);
     }
     // A shared close gets one visit. A separate chart print is a jump.
