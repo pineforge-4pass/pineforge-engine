@@ -1,3 +1,6 @@
+#include "../src/source/order_link_run.hpp"
+
+#include <orders/sizes.hpp>
 #include <pineforge/source/order_link.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -9,6 +12,14 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+
+namespace pineforge::source {
+struct OrderLinkTest {
+    static const auto& orders(const OrderLink& link) {
+        return link.run_->machine.orders();
+    }
+};
+} // namespace pineforge::source
 
 namespace {
 using namespace pineforge;
@@ -596,10 +607,125 @@ void run(const char* name, Test test, int d) {
         check("run", std::string("normal completion"), e.what());
     }
 }
+
+void exact_quotient_sizes() {
+    using pine::orders::SizeKind;
+    struct Example {
+        const char* name;
+        double tick, price, equity;
+        SizeKind kind;
+        double size, expected;
+    };
+    const Example examples[] = {
+        // The tick product lies just above the decimal price. Dividing
+        // by that product leaves the quotient just below 50,000 units.
+        {"exact quotient percent at 1.23402", 0.00001, 1.23402, 61701,
+         SizeKind::PercentOfEquity, 100, 49999.99},
+        {"exact quotient percent at 1.23406", 0.00001, 1.23406, 61703,
+         SizeKind::PercentOfEquity, 100, 49999.99},
+        {"exact quotient cash at 1.23402", 0.00001, 1.23402, 61701,
+         SizeKind::Cash, 61701, 49999.99},
+        // Exact tick product: derived from the recorded price form, not measured.
+        {"exact quotient on a quarter tick", 0.25, 1234.25, 49370,
+         SizeKind::PercentOfEquity, 100, 40},
+    };
+    for (const auto& e : examples) {
+        run(e.name, [&](int) {
+            pine::orders::Settings settings{0.01, e.tick, 1};
+            settings.size_kind = e.kind;
+            settings.size = e.size;
+            const pine::orders::Moment moment{e.price, e.equity, 1, true};
+            check("own units", e.expected,
+                  pine::orders::own_units(settings, moment, order_machine::Side::Buy, {}, none));
+        }, 1);
+    }
+    run("exact quotient with a percent fee", [](int) {
+        pine::orders::Settings settings{0.01, 0.00001, 1};
+        settings.size_kind = pine::orders::SizeKind::PercentOfEquity;
+        settings.size = 100;
+        settings.fee_kind = pine::orders::FeeKind::Percent;
+        settings.fee = 0.0375;
+        const pine::orders::Moment moment{1.23402, 61724.13788, 1, true};
+        // 123402 * 0.00001 * 1.000375 is 1.2344827575000001 in binary64.
+        // The unit rounds to ten digits: 61724.13788 / 1.234482758 =
+        // 49999.999983798887, or 4,999,999 steps. The raw unit would
+        // give 50000.000004050278, or 5,000,000 steps.
+        check("own units", 49999.99,
+              pine::orders::own_units(settings, moment, order_machine::Side::Buy, {}, none));
+    }, 1);
+}
+
+struct ExactQuotientScript final : source::PineStrategyHost {
+    explicit ExactQuotientScript(bool turn) : turning(turn) {
+        source::PineStrategyConfig config;
+        // The sizing budget rounds to 61,701. At 50,000 units that is
+        // also the margin needed, just above the unrounded equity.
+        config.initial_capital = 61700.999996;
+        config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+        config.default_qty_value = 100;
+        config.margin_long = config.margin_short = 100;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(0.00001);
+        set_syminfo_metadata("qty_step", 0.01);
+    }
+
+    void on_source_bar(const Bar&) override {
+        const int index = pine_bar_index();
+        if (turning && index == 0) strategy_entry("long", true, none, none, 1);
+        if (index != (turning ? 1 : 0)) return;
+
+        if (!check("NOT COMPARED: position before entry", turning ? 1 : 0,
+                   signed_position_size())) return;
+        strategy_entry("default", !turning);
+        const auto& pending = source::OrderLinkTest::orders(link_);
+        if (check("NOT COMPARED: orders queued at the close", 1u, pending.size())) {
+            // The sell also has to close the long's 100 steps.
+            check("steps sent", turning ? 5'000'099 : 4'999'999, pending.front().steps);
+        }
+    }
+
+    const bool turning;
+};
+
+void exact_quotient_entry(int d) {
+    const bool turning = d < 0;
+    ExactQuotientScript script(turning);
+    constexpr double price = 1.23402;
+    constexpr double fill_price = 123402 * 0.00001;
+    const Bar bars[] = {
+        {price, price, price, price, 1, 1'704'067'200'000LL},
+        {price, price, price, price, 1, 1'704'067'260'000LL},
+        {price, price, price, price, 1, 1'704'067'320'000LL},
+    };
+    const int next = turning ? 2 : 1;
+    script.run(bars, next + 1, "1", "1");
+    if (!check("NOT COMPARED: run error", std::string{}, script.last_error()) ||
+        !check("NOT COMPARED: bars processed", next + 1, script.script_bars_processed())) return;
+
+    check("position after next open", d * 49999.99, script.live_position_size());
+    if (turning && check("NOT COMPARED: closed longs", 1u, script.closed_trade_count())) {
+        const auto trade = script.closed_trade(0);
+        check("closed long", true, trade.is_long);
+        check("closed units", 1, trade.qty);
+        check("long entry price", fill_price, trade.entry_price);
+        check("exit at next open", bars[next].timestamp, trade.exit_time);
+        check("exit price", fill_price, trade.exit_price);
+    }
+    const auto lots = script.native_open_lots(fill_price);
+    if (check("NOT COMPARED: open lots", 1u, lots.size())) {
+        check("entry name", "default", lots[0].entry_label);
+        check("entry at next open", bars[next].timestamp, lots[0].entry_time_ms);
+        check("entry price", fill_price, lots[0].entry_price);
+        check("signed units", d * 49999.99, lots[0].signed_units);
+    }
+}
 } // namespace
 
 int main() {
     std::cerr << std::setprecision(17);
+    exact_quotient_sizes();
+    run("exact quotient from flat", exact_quotient_entry, 1);
+    run("exact quotient turning long to short", exact_quotient_entry, -1);
     run("unsupported settings", [](int) { unsupported(); }, 1);
     for (int d : {1, -1}) {
         run("market and reuse", market_and_reuse, d);

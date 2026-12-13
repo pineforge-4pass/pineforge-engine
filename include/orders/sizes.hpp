@@ -95,7 +95,10 @@ inline double own_units(const Settings& settings, const Moment& moment, om::Side
         const double share = settings.margins_off ? std::min(100.0, settings.size) : settings.size;
         money = money_round(share / 100 * moment.equity);
         switch (settings.fee_kind) {
-        case FeeKind::Percent: unit = money_round(unit * (1 + settings.fee / 100)); break;
+        case FeeKind::Percent:
+            // TradingView adds a percent fee to the price and rounds the sum; without a fee the price stays ticks x tick.
+            if (settings.fee > 0) unit = money_round(unit * (1 + settings.fee/100));
+            break;
         case FeeKind::PerUnit: unit += settings.fee; break;
         case FeeKind::PerOrder: money -= settings.fee; break;
         }
