@@ -434,6 +434,7 @@ bool batches() {
          5450821, 545082, 0, 0, 4905739},
         {"fee flat", 948645.1923140001, 1834.29, 1834.29, 45, -51.7172961917, 465.4556657249, 0,
          5171728, 517172, 0, 0, 4654556},
+        // Recorded on TradingView: a call found in the open's round takes at most what is held at its turn.
         {"covered capped", 1000000, 1821.47, 1821.48, 0, 329.4042723734, 329.4042723734, 219.6028482489,
          3294042, 2196028, 1098014, 3294042, 0},
         {"covered gap down", 998610.148192, 1825.52, 1825.51, 0, 328.2166664376, 328.2166664376,
@@ -665,17 +666,24 @@ int main() {
     ok &= cancelled.play("cancel and replace at close", {flat(100), {100, 101, 100, 101, 1, 0}},
                          {-100}, {1, 1}, -98);
 
-    // Derived from the rule: the two buys lack 200 and send eight.
-    // A later sale leaves two and no fresh deficit. The signed order
-    // sells eight, closing the two and opening six on the other side.
-    Orders pending({1000, 100}, 2, [](Orders& s, int i) {
-        if (i == 0) {
+    // Derived from the rule: 1000 funds ten at 100. The two buys leave
+    // twelve, so the second fill calls 4 * (12 - 10) = 8 before the sale.
+    const auto pending = [](const char* name, double sale, double called, double left) {
+        Orders book({1000, 100}, 2, [sale](Orders& s, int i) {
+            if (i != 0) return;
             s.strategy_entry("a", true, market, market, 6);
             s.strategy_entry("b", true, market, market, 6);
-            s.strategy_order("sell", false, 10);
-        }
-    });
-    ok &= pending.play("fixed pending amount", {flat(100), flat(100)}, {6, 6, -6}, {10, 2}, -6);
+            s.strategy_order("sell", false, sale);
+        });
+        return book.play(name, {flat(100), flat(100)}, {6, 6}, {sale, called}, left);
+    };
+    // Nine are covered: keep the eight and leave 9 - 8 = 1.
+    ok &= pending("covered pending amount", 3, 8, 1);
+    // Derived, not measured: only 12 - 10 = 2 remain for the call.
+    // expectation corrected: -6 -> 0, because the call cannot open the other side.
+    ok &= pending("fixed pending amount", 10, 2, 0);
+    // Eleven are still short: replace eight with 4 * (11 - 10) = 4.
+    ok &= pending("pending amount replaced", 1, 4, 7);
 
     // Derived from the rule: with no grid the balance rounds to the
     // same ten digits as the requirement. No dust order is due.
