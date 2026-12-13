@@ -1017,12 +1017,17 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
         if (units && p.level) {
             p.called_level = *p.level;
             p.called_text = p.text;
-            // A repeat or a return to an older size can keep the working
-            // order. The book granting the old size again cannot by itself.
-            if (same && prev->record && prev->record->matches(*p.level, units, p.text, call)
-                && (repeated || x.made == wanted || x.made != units)) {
+            p.record = ExitRecord{*p.level, units, p.text, call.text};
+            // Rule 11b: a direct call can match the last call at this
+            // place even while the order stands beside an older record.
+            // A look has only the record, not the last call, to match.
+            if (same && prev->record
+                && ((terms && prev->last_call && prev->last_call->matches(*p.level, units, p.text, call))
+                    || (prev->record->matches(*p.level, units, p.text, call)
+                        && (repeated || x.made == wanted || x.made != units)))) {
                 p.place = prev->place;
                 p.steps = prev->steps;
+                p.last_call = terms ? p.record : prev->last_call;
                 p.record = prev->record;
                 if (prev->level != p.level || prev->text != p.text || prev->steps != units) {
                     p.level = prev->level;
@@ -1032,7 +1037,6 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
                 }
                 continue;
             }
-            p.record = ExitRecord{*p.level, units, p.text, call.text};
         }
         // This fill cannot revive a price it took to zero. Reviewing
         // an older record alone cannot undo its reduction either.
@@ -1040,11 +1044,13 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
             && (!prev->steps || (x.made == wanted && units == wanted))) {
             p.place = prev->place;
             p.steps = prev->steps;
+            p.last_call = prev->last_call;
             continue;
         }
         p.steps = units;
         const bool same_place = same && prev->level == p.level && prev->steps == p.steps;
         p.place = same_place ? prev->place : ++state_.tail;
+        p.last_call = terms ? p.record : (same_place ? prev->last_call : std::nullopt);
         kept &= same_place;
         // The first order after a full reduction stands beside the old record.
         if (same && !prev->steps && prev->record && p.record) p.record = prev->record;

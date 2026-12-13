@@ -151,6 +151,8 @@ struct Working {
     std::optional<ExitRecord> record = {};
     double called_level = 0; // last resolved terms, even if the order was kept
     std::size_t called_text = 0;
+    // A look can change the record without a new call at this place.
+    std::optional<ExitRecord> last_call = {};
 };
 
 struct Exit {
