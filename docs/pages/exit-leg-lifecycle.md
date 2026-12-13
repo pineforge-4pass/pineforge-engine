@@ -38,7 +38,7 @@ and `ExitActivationPolicy::holds_limit` (`src/compat/pine/exit_activation.cpp:27
 
 The order link hands the exit call to the order rules in `OrderLink::exit`
 (`src/source/order_link_calls.cpp:233-252`). The machine puts existing exits
-to sleep for a market exit (`sleep_exits` `src/order_machine.cpp:949`) and
+to sleep for a market exit (`sleep_exits` `src/order_machine.cpp:960`) and
 reviews reservations per lot (`review` `src/order_machine.cpp:871-899`).
 When it rebuilds the working legs, a repeated call can keep a matching
 record's place (`make` `src/order_machine.cpp:803-824`).
