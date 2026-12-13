@@ -96,7 +96,7 @@ struct Reader : PineStrategyHost {
     }
 };
 
-struct Point { double quote; bool ends_group; };
+struct Point { double quote; bool waits_for_next; };
 
 void pair(std::vector<Point>& points, const Bar& first, const Bar& last) {
     const double high = std::max(first.high, last.high), low = std::min(first.low, last.low);
@@ -120,25 +120,23 @@ void session_walk(int open) {
         return;
     }
     const auto& rows = reader.history_tick_coverage();
-    // expectation corrected: 2 * (29 + 33) -> 2 * (32 + 36), because a flat smaller bar stops at all four points.
-    // Derived from rules 1 and 12c; the old value had no TradingView reading.
+    // expectation corrected: 2 * (32 + 36) -> 2 * (29 + 33), because seven or eight
+    // smaller bars have four halts each, plus one chart halt (RULES.md:37-41,189).
     if (!count("measured (N1) chart rows", rows.size(), 5)
-        || !count("measured (N1) bodies", reader.reads.size(), 2 * (32 + 36))) return;
+        || !count("measured (N1) bodies", reader.reads.size(), 2 * (29 + 33))) return;
     const bool compare_fills = count("measured (N1) fills", reader.fills.size(), reader.reads.size());
     std::size_t index = 0;
     for (int chart = 0; chart < 4; ++chart) {
         const int begin = chart * quarter, end = begin + quarter;
         std::vector<Point> points;
-        // expectation corrected: 1 -> 4, because a flat smaller bar stops at all four points.
-        // Derived from rules 1 and 12c; the old value had no TradingView reading.
-        const auto boundary = [&](double price) {
-            const Bar flat{price, price, price, price, 0, 0};
-            pair(points, flat, flat);
-        };
-        if (chart % 2) boundary(bars[begin].open);
+        // expectation corrected: 4 -> 1, because a distinct chart open has one
+        // halt and no second round (RULES.md:37,189).
+        if (chart % 2) points.push_back({bars[begin].open, true});
         for (int i = begin - chart % 2; i + 1 < end; i += 2)
             pair(points, bars[i], bars[i + 1]);
-        if (chart % 2 == 0) boundary(bars[end - 1].close);
+        // expectation corrected: 4 -> 1, because only the closing calculation
+        // runs at a distinct chart close (RULES.md:41,189).
+        if (chart % 2 == 0) points.push_back({bars[end - 1].close, true});
         const auto& row = rows[chart];
         CHECK(row.reason.empty() && row.required_input_clock == "1m");
         CHECK(row.required_points == static_cast<int>(points.size()) && row.bodies == row.required_points);
@@ -158,16 +156,17 @@ void session_walk(int open) {
                     low = std::min(low, bars[i].low);
                 }
             }
-            // Check the straddler through its second extreme after the opening bar.
-            // expectation corrected: 4 -> 7, because a flat smaller bar stops at all four points.
-            // Derived from rules 1 and 12c; the old value had no TradingView reading.
-            if (terminal || chart % 2 == 0 || k < 7)
+            // expectation corrected: 7 -> 4, because the chart open precedes just
+            // the straddler's open and two extremes here (RULES.md:37-39,189).
+            if (terminal || chart % 2 == 0 || k < 4)
                 CHECK(read.bar.high == high && read.bar.low == low);
             CHECK(read.lots == index);
             if (!compare_fills) continue;
             const auto& fill = reader.fills[index];
+            // expectation corrected: chart open -> first smaller open, because the
+            // order waits for that halt (readoff-w8-1213.md:28-29; RULES.md:37,189).
             const double price = terminal ? bars[end].open
-                : p.ends_group ? points[k + 1].quote : p.quote;
+                : p.waits_for_next ? points[k + 1].quote : p.quote;
             if (fill.price != price || fill.id != std::to_string(index + 1)
                 || fill.chart != bars[terminal ? end : begin].timestamp) {
                 ++failures;
@@ -189,9 +188,9 @@ void unmeasured_edges() {
         CHECK(rows[0].reason == "incomplete lower-timeframe feed");
         CHECK(rows[0].missing_from_ms == (quarter - 1) * minute);
         CHECK(rows[0].missing_to_ms == quarter * minute);
-        // expectation corrected: 29 -> 32, because a flat smaller bar stops at all four points.
-        // Derived from rules 1 and 12c; the old value had no TradingView reading.
-        CHECK(rows[1].reason.empty() && rows[1].actual_points == 32);
+        // expectation corrected: 32 -> 29, because seven smaller bars precede
+        // one distinct closing halt (RULES.md:38-41,189).
+        CHECK(rows[1].reason.empty() && rows[1].actual_points == 29);
     }
     // Derived: the last bar of an odd-length leg owns its clipped last group.
     constexpr char session[] = "0023-0108";
