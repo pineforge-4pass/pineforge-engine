@@ -67,10 +67,15 @@ const Row admitted[] = {
     {"exit.from_entry", Door::Exit, Arg::FromEntry, "exit.from_entry", true},
     {"exit.comment", Door::Exit, Arg::Comment, "exit.comment", true},
     {"exit.oca_name", Door::Exit, Arg::OcaName, "exit.oca_name", true},
+    // The rule is recorded on TradingView.
     {"exit.limit_price", Door::Exit, Arg::Limit, "exit.limit_price", false},
+    // The rule is recorded on TradingView.
     {"exit.trail_offset", Door::Exit, Arg::TrailOffset, "exit.trail_offset", false},
+    // The rule is recorded on TradingView.
     {"exit.trail_price", Door::Exit, Arg::TrailPrice, "exit.trail_price", false},
+    // The rule is recorded on TradingView.
     {"exit.profit_ticks", Door::Exit, Arg::Profit, "exit.profit_ticks", false},
+    // The rule is recorded on TradingView.
     {"exit.loss_ticks", Door::Exit, Arg::Loss, "exit.loss_ticks", false},
     {"close.id", Door::Close, Arg::Id, "close.id", true},
     {"close.comment", Door::Close, Arg::Comment, "close.comment", true},
@@ -323,7 +328,10 @@ void argument_rows() {
                     Raw raw;
                     put_number(raw, row.arg, negative ? -kInf : kInf);
                     DoorHost host(row.door, placement, raw);
-                    run_and_check(host, placement, row.field, "nonfinite", must_fail);
+                    // The rule is recorded on TradingView.
+                    const bool accepted = row.door == Door::Exit
+                        && (row.arg == Arg::Limit || !negative);
+                    run_and_check(host, placement, row.field, "nonfinite", must_fail && !accepted);
                 }
                 if (begin_row(row, placement, "na")) {
                     Raw raw;

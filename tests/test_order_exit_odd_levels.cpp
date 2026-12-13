@@ -50,6 +50,17 @@ struct Strategy final : source::PineStrategyHost {
         link_.end();
     }
 
+    template<class Send>
+    void run_host(int d, Send send) {
+        // The rule is recorded on TradingView; the prices here are our own.
+        play(0, 64, 64, [&](const auto&, bool) {
+            strategy_entry("lot", d > 0, none, none, 1);
+        });
+        play(1, 64, 64, [&](const auto&, bool) { send(*this); });
+        play(2, 64 - d * 2, 64 - d * 12, [](const auto&, bool) {});
+        link_.end();
+    }
+
     int pending() const { return link_.standing_orders({}); }
 };
 
@@ -173,6 +184,39 @@ void trail_levels(int d) {
     expect_fill("infinite start", d, start, price - d * 2, price - d * 10,
                 price - d * 6, "trail");
 }
+
+void host_levels(int d) {
+    // The rule is recorded on TradingView; the prices here are our own.
+    const auto check = [d](const char* name, double expected, auto send) {
+        Strategy s;
+        s.run_host(d, send);
+        if (s.closed_trade_count() == 1 && s.closed_trade(0).exit_bar_index == 2
+            && s.closed_trade(0).exit_price == expected) return;
+        ++failures;
+        std::cerr << name << " side " << d << ": expected one close at " << expected
+                  << " on bar 2, got " << s.closed_trade_count() << " closes\n";
+    };
+    const double open = 64 - d * 2;
+    const double stop = 64 - d * 8;
+    check("host positive limit", open, [](Strategy& s) {
+        s.strategy_exit("out", "lot", inf, none);
+    });
+    check("host negative limit", stop, [=](Strategy& s) {
+        s.strategy_exit("out", "lot", -inf, stop);
+    });
+    check("host profit", open, [](Strategy& s) {
+        s.strategy_exit("out", "lot", none, none, none, none, none, 100, {}, none, {}, inf);
+    });
+    check("host loss", stop, [=](Strategy& s) {
+        s.strategy_exit("out", "lot", none, stop, none, none, none, 100, {}, none, {}, none, inf);
+    });
+    check("host offset", stop, [=](Strategy& s) {
+        s.strategy_exit("out", "lot", none, stop, 0, inf);
+    });
+    check("host trail price", 64 - d * 6, [](Strategy& s) {
+        s.strategy_exit("out", "lot", none, none, none, 3, inf);
+    });
+}
 } // namespace
 
 int main() {
@@ -181,6 +225,7 @@ int main() {
         passed_levels(d);
         omitted_levels(d);
         trail_levels(d);
+        host_levels(d);
     }
     return failures ? 1 : 0;
 }

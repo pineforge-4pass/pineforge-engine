@@ -110,11 +110,14 @@ void admit_strategy_exit(const std::string& id, const std::string& from_entry,
                          const std::optional<std::string>& comment_trailing) {
     admit_text(id, value_field::exit_id);
     admit_text(from_entry, value_field::exit_from_entry);
-    admit_level(limit_price, value_field::exit_limit_price);
-    // Rule 4: test_fills_edge and its l4d twin pin infinity as actionable for
-    // stop_price and trail_points. Those arguments remain unadmitted.
-    admit_level(trail_offset, value_field::exit_trail_offset);
-    admit_level(trail_price, value_field::exit_trail_price);
+    // The order library reads both signs of infinite limits, stops and
+    // trail points. The other exit levels accept only positive infinity.
+    (void)limit_price;
+    const auto admit_exit_level = [](double value, const char* field) {
+        if (value < 0) admit_level(value, field);
+    };
+    admit_exit_level(trail_offset, value_field::exit_trail_offset);
+    admit_exit_level(trail_price, value_field::exit_trail_price);
     admit_comment(comment, value_field::exit_comment);
     for (const auto* note : {&comment_profit, &comment_loss, &comment_trailing}) {
         if (note->has_value()) {
@@ -123,8 +126,8 @@ void admit_strategy_exit(const std::string& id, const std::string& from_entry,
         }
     }
     admit_text(oca_name, value_field::exit_oca_name);
-    admit_level(profit_ticks, value_field::exit_profit_ticks);
-    admit_level(loss_ticks, value_field::exit_loss_ticks);
+    admit_exit_level(profit_ticks, value_field::exit_profit_ticks);
+    admit_exit_level(loss_ticks, value_field::exit_loss_ticks);
     // Exit qty/qty_percent retain their non-explicit/default semantics.
 }
 
