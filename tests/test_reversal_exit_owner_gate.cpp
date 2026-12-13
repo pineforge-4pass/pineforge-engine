@@ -367,9 +367,9 @@ public:
     void on_source_bar(const Bar&) override {
         const int i = pine_bar_index();
         last_source_bar = i;
-        // Layout estimate from source, not measured: a resting stop-limit
-        // fills on the path's Close, before the ordinary close calculation.
-        // Unlike a POOC fill AFTER that calculation, this fill recalculates.
+        // Recorded on TradingView 2026-12-13: a fill on the bar's last piece
+        // brings no calculation of its own; the bar has one calculation, its
+        // closing one.
         if (which_ == OwnerCase::Coof && i == kPrefix) {
             previous_ = i;
             ++coof_callbacks;
@@ -378,20 +378,6 @@ public:
                 require(coof_parent_filled, "the COOF producer follows the resting parent's fill");
                 strategy_exit("owner-exit", id_for(kPrefix - 1), kNa, 150.0);
                 coof_issued = true;
-            } else if (!owner_seen) {
-                stage = "coof-queued";
-                observe_owner_projection();
-                // exit() marks this Close-born leg next_open=true, so both
-                // flush_coof_tail() calls leave it queued. copy_v1 includes
-                // the queue and reports no native handle for this row.
-                coof_queued = observed_pending && !observed_working
-                    && observed_exit.incarnation == 0
-                    && observed_exit.created_during_coof_recalc
-                    && observed_exit.coof_born_at_close_recalc
-                    && observed_exit.created_bar == kPrefix
-                    && observed_exit.stop_price == 150.0;
-                require(coof_queued, "a real Close-born COOF exit is publicly queued before reversal");
-                reverse_after_owner();
             }
             reads.push_back(broker_state_hash_projection());
             return;
@@ -453,7 +439,7 @@ public:
             if (which_ == OwnerCase::Anchored || which_ == OwnerCase::PendingBound)
                 reverse_after_owner();
         } else if (i == kPrefix + 1
-                   && (which_ == OwnerCase::Live || which_ == OwnerCase::Empty)) {
+                   && (which_ == OwnerCase::Live || which_ == OwnerCase::Empty || which_ == OwnerCase::Coof)) {
             // The prior bar staged the exit; this callback is the first
             // observation point before the opposite entry is issued.
             stage = "owner-before-reversal";
@@ -666,8 +652,8 @@ void owners() {
                     "expected one applied second reversal after the binding fill");
             require(which != OwnerCase::Coof
                     || (host->coof_parent_filled && host->coof_issued
-                        && host->coof_queued && host->coof_callbacks == 2),
-                    "the COOF callback really issued the queued exit");
+                        && host->owner_seen && host->coof_callbacks == 1),
+                    "the COOF parent's bar has one calculation and it issued the exit");
             require(which != OwnerCase::PendingBound
                     || (host->pending_bound_seen && host->bound_filled && host->survival_parent_working),
                     "the pending-bound cancellation and owner transitions both ran");

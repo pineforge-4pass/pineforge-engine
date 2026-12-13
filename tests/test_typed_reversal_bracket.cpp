@@ -1,5 +1,6 @@
 // Compare the working stop before the entry call and at the next open.
 // A refusal at that open leaves the original lot without its old stop.
+// The declined case and its re-call were recorded on TradingView on 2026-12-13.
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -31,6 +32,7 @@ struct Scenario {
     double amount;
     double open;
     double margin_pct;
+    bool recall = false;
 };
 
 double equity_at(double price) {
@@ -51,13 +53,13 @@ double required(const Scenario& s, double price) {
     return contracts(s, signal) * price * point_value * fx * s.margin_pct / 100;
 }
 
-std::array<Bar, last_bar + 1> feed(double open) {
+std::array<Bar, last_bar + 1> feed(double open, double last_low) {
     constexpr std::int64_t start = 1'767'225'600'000LL; // 2026-01-01 00:00 UTC
     const auto bar = [&](int i, double o, double h, double l, double c) -> Bar {
         return {o, h, l, c, 240, start + 60'000LL * i};
     };
     return {{bar(0,60,61,59,60), bar(1,60,61,59,60), bar(2,60,64,59,64),
-             bar(3,64,65,63,64), bar(4,open,high,low,64), bar(5,64,65,63,64)}};
+             bar(3,64,65,63,64), bar(4,open,high,low,64), bar(5,64,65,last_low,64)}};
 }
 
 void need(bool condition, const char* evidence) {
@@ -123,7 +125,10 @@ public:
             standing = book(*p); // before submitting R
             if (s_.type) strategy_entry("R", false, na, na, s_.amount, "", "", 0, static_cast<int>(*s_.type));
         }
-        if (i == decision_bar) after = book(*p);
+        if (i == decision_bar) {
+            after = book(*p);
+            if (s_.recall) strategy_exit("X", "L", na, stop);
+        }
     }
 
     // COOF's ordinary script-state checkpoint. There are no script variables
@@ -205,7 +210,7 @@ const pf_pending_order_v1_t& attached_stop(const Book& b, Event parent) {
 }
 
 void compare(const Scenario& s) {
-    const auto bars = feed(s.open);
+    const auto bars = feed(s.open, s.recall ? 57 : 63);
     Host h(s);
     h.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
     if (!h.last_error().empty()) throw std::runtime_error(h.last_error());
@@ -271,23 +276,35 @@ void compare(const Scenario& s) {
                   << " phase=" << static_cast<int>(reject.cursor.point.path_phase)
                   << " reason=" << static_cast<int>(reject.reason) << '\n';
 
-    need(!after.order("R") && h.physical_position().signed_units == after.exposure, "terminal R and final physical exposure");
+    need(!after.order("R") && h.physical_position().signed_units == (s.recall ? 0 : after.exposure),
+         "terminal R and final physical exposure");
     if (!r) {
         need(tape.fills.size() == 2 && tape.refusals.empty()
              && fill_is(tape.fills[1], "X", decision_bar, Phase::Low, stop, 0, seed)
              && tape.fills[1].handle().incarnation == x.incarnation && tape.fills[1].ordinal > lo
              && after.exposure == 0 && !after.order("X"), "bracket-only control: X must actually fill on the low");
     } else if (!funded) {
-        // derived from the rule; the old value had no TradingView reading
-        need(tape.fills.size() == 1 && tape.refusals.size() == 1,
-             "decline control: one refusal, one cancellation, no closing fill");
+        // Recorded on TradingView 2026-12-13.
+        for (const auto& reject : tape.refusals)
+            need(reject.request().label != "X", "decline control: no X refusal");
+        if (!s.recall) {
+            for (const auto& f : tape.fills)
+                need(f.request().label != "X", "decline control: no X fill");
+            need(tape.fills.size() == 1 && tape.refusals.size() == 1,
+                 "decline control: one refusal, R; no X fill; no X refusal");
+        } else {
+            need(tape.fills.size() == 2 && tape.refusals.size() == 1
+                 && fill_is(tape.fills[1], "X", last_bar, Phase::Low, stop, 0, seed),
+                 "decline recall: one refusal, R; X closes L on the next low");
+        }
         const auto& rev = tape.refusals[0];
         need(rev.request().label == "R" && rev.handle().incarnation == r->incarnation
              && rev.cursor.point.interval_index == decision_bar && rev.cursor.point.path_phase == Phase::Open
              && rev.reason == no::MatchRejectReason::HostPrecommit && o < rev.ordinal && rev.ordinal < hi
              && std::get<no::Transact>(rev.request().intent).signed_units == -(seed + units),
              "decline control: the open cannot fund the transaction placed at the sending close");
-        need(after.exposure == seed && after.lots.size() == 1 && after.lots[0].entry_incarnation == parent,
+        need(after.exposure == seed && after.lots.size() == 1 && after.lots[0].entry_label == "L"
+             && after.lots[0].entry_incarnation == parent && after.lots[0].cycle == x.legs_target_owner,
              "decline control: original L remains");
     } else {
         need(tape.fills.size() == 2 && tape.refusals.empty(), "funded control: seed, reversal, bracket cancellation");
@@ -303,9 +320,14 @@ void compare(const Scenario& s) {
 int main() {
     const Scenario cash{"cash", QtyType::CASH, 2420, 64, 50};
     const Scenario fixed{"fixed", QtyType::FIXED, contracts(cash, cash.open), cash.open, cash.margin_pct};
+    const Scenario stop_only{"stop-only", std::nullopt, 0, 65, 50};
+    const Scenario declined{"cash-declined", QtyType::CASH, 6200, 65, 50};
+    need(declined.open == stop_only.open && declined.margin_pct == stop_only.margin_pct,
+         "decline and stop-only controls must share open and margin");
     const Scenario controls[] = {
-        {"stop-only", std::nullopt, 0, 65, 50}, fixed,
-        {"cash-declined", QtyType::CASH, 6200, 65, 50},
+        stop_only, fixed,
+        declined,
+        {"cash-declined-recall", declined.type, declined.amount, declined.open, declined.margin_pct, true},
         {"cash-margin-rescue", QtyType::CASH, 6200, 65, 0.125},
         {"percent-small", QtyType::PERCENT_OF_EQUITY, 15, 64, 50},
         {"percent-lower-margin", QtyType::PERCENT_OF_EQUITY, 40, 64, 20},
