@@ -11,6 +11,7 @@ const Table tables[] = {
 
 struct Trades {
     using Host = Player;
+    static constexpr bool has_close_rule = true;
     static constexpr const char* header = "a version 3.6 header";
 
     static unsigned columns(const std::string& line) {
@@ -25,6 +26,12 @@ struct Trades {
 
     static Program program(const Words& row) { return Program(row, row.size() == 16); }
     static Result recording(const Program& p, const Words& row) { return recorded(p, row[10]); }
+
+    static void pair(Pairs& pairs, const Words& row, const std::string& verdict) {
+        Words setup{row[3], row[4], row[5], row[6], row[7]};
+        if (row.size() == 16) setup.insert(setup.end(), {row[13], row[14]});
+        pairs.add(std::move(setup), row.back(), row, verdict);
+    }
 };
 } // namespace
 

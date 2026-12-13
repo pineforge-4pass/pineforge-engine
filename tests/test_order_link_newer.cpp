@@ -6,11 +6,9 @@
 #include <numeric>
 #include <optional>
 #include <tuple>
-#include <variant>
 
 namespace {
 using namespace order_link_replay;
-namespace native = pineforge::native_order;
 
 const Table tables[] = {
 #include "order_link_newer.inc"
@@ -46,7 +44,6 @@ void prices(Call& call, const std::string& text) {
 }
 
 Program read_program(const Words& row) {
-    if (row[1] != "fit" && row[1] != "blind") invalid("fit or blind", row[1]);
     if (row[4] != "FIFO" && row[4] != "ANY") throw NotPlayed("unknown close rule: " + row[4]);
     if (row.size() == 13 && row[12] != "next open" && row[12] != "close")
         throw NotPlayed("unknown fill time: " + row[12]);
@@ -90,23 +87,6 @@ Program read_program(const Words& row) {
     return p;
 }
 
-struct Fill {
-    int bar;
-    std::string name;
-    double units, ticks;
-    std::string kind;
-
-    bool operator==(const Fill& other) const {
-        return bar == other.bar && name == other.name && kind == other.kind &&
-               std::abs(units - other.units) < 1e-9 && std::abs(ticks - other.ticks) < 1e-7;
-    }
-
-    std::string text() const {
-        return std::to_string(bar) + ":" + name + ":" + (units > 0 ? "+" : "") +
-               value(units) + "@" + value(ticks) + ":" + kind;
-    }
-};
-
 struct Tape {
     std::vector<Fill> fills;
     double position = 0;
@@ -115,143 +95,16 @@ struct Tape {
     bool matches(const Tape& other) const {
         return fills == other.fills && std::abs(position - other.position) < 1e-9;
     }
-
-    std::string text() const {
-        Words rows;
-        for (const auto& fill : fills) rows.push_back(fill.text());
-        return order_words::join(rows) + " | position " + value(position);
-    }
 };
-
-double signed_number(const std::string& text) {
-    if (text.empty() || (text.front() != '+' && text.front() != '-')) return number<double>(text);
-    return (text.front() == '-' ? -1 : 1) * number<double>(text.substr(1));
-}
 
 Tape read_tape(const Words& row) {
     if (row[10] != "-" && row[10] != "either order") invalid("note", row[10]);
     Tape tape;
     tape.either = row[10] == "either order";
-    for (const auto& token : words(row[8])) {
-        const auto f = split(token, ':');
-        if (f.size() != 4 || f[1].empty() ||
-            (f[3] != "mkt" && f[3] != "lim" && f[3] != "stp" && f[3] != "sl"))
-            invalid("bar:call:units@tick:kind", token);
-        const auto bar = number<int>(f[0]);
-        const auto trade = split(f[2], '@');
-        if (bar >= bar_count || trade.size() != 2 || trade[0].find_first_of("+-") != 0)
-            invalid("signed fill on a chart bar", token);
-        const auto units = signed_number(trade[0]);
-        if (!units) invalid("nonzero fill", token);
-        tape.fills.push_back({bar, f[1], units, number<double>(trade[1]), f[3]});
-        tape.position += units;
-    }
-    if (!(std::abs(tape.position - signed_number(row[9])) < 1e-9))
-        invalid("position " + value(tape.position) + " from the fills", row[9]);
+    tape.fills = read_fills(row[8], bar_count);
+    tape.position = signed_number(row[9]);
     return tape;
 }
-
-std::string trigger_kind(const native::Trigger& trigger) {
-    if (std::holds_alternative<native::Market>(trigger)) return "mkt";
-    if (std::holds_alternative<native::Limit>(trigger)) return "lim";
-    if (std::holds_alternative<native::StopLimit>(trigger)) return "sl";
-    return "stp"; // includes the stop of a trail
-}
-
-class FillPlayer final : public Player {
-    const Program& p_;
-    Tape tape_;
-    std::size_t setup_ = 0;
-    double held_ = 0;
-    std::string problem_;
-    std::map<std::uint64_t, std::string> close_names_;
-
-    // close_all takes no comment. A replacement gets a new handle;
-    // another call that placed nothing leaves the old name on its fill.
-    void observe_close_all(const std::string& name) override {
-        for (const auto& row : native_working_requests()) {
-            const auto& order = *row.definition;
-            if (order.request.label == "__close__" && order.request.comment.empty())
-                close_names_.emplace(order.handle.incarnation, name);
-        }
-    }
-
-    // A trail or an already reached exit can settle as a native market
-    // request. Keep the source leg on the fill, including at the close.
-    void send_exit(const Call& c, double percent) override {
-        strategy_exit_with_leg_comments(c.id, c.from, c.limit, c.stop, c.trail_points,
-            c.offset, c.trail_price, percent, c.name, c.qty, c.group, c.profit, c.loss,
-            c.name + ":lim", c.name + ":stp", c.name + ":stp");
-    }
-
-    std::string source_kind(const native::Request& request, std::string& name) const {
-        const auto leg = name.find(':');
-        if (leg != std::string::npos) {
-            const auto kind = name.substr(leg + 1);
-            name.resize(leg);
-            return kind;
-        }
-        // A protective stop beside a trail keeps the common comment.
-        // A priced entry or order may have been resubmitted at market.
-        for (auto i = sent_bars(); i > p_.start; --i) {
-            const auto& calls = p_.script[i - 1];
-            for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
-                if (it->name != name || it->id != request.label) continue;
-                if (it->kind == Kind::Exit && std::isfinite(it->offset)) return "stp";
-                if (!std::holds_alternative<native::Market>(request.trigger) ||
-                    (it->kind != Kind::Entry && it->kind != Kind::Order))
-                    return trigger_kind(request.trigger);
-                if (std::isfinite(it->limit)) return std::isfinite(it->stop) ? "sl" : "lim";
-                return std::isfinite(it->stop) ? "stp" : "mkt";
-            }
-        }
-        return trigger_kind(request.trigger);
-    }
-
-    // One event per execution, even if it closed several lots and opened
-    // another. Closed units are unsigned; opened units already have a sign.
-    void on_native_applied_event(const native::ExecutionAppliedEvent& event,
-                                 const pineforge::NativeDecisionContext&) override {
-        const auto& request = event.request();
-        const auto units = event.opened_units - std::copysign(event.closed_units, held_);
-        held_ += units;
-        const int bar = event.interval_index();
-        if (setup_ < p_.start) {
-            // With orders at the next open the last round trip ends at
-            // the first chart open. Do not discard a whole chart bar.
-            const auto& call = p_.script[setup_].front();
-            if (request.comment != call.name || request.label != call.id ||
-                !(std::abs(units - (call.buy ? step : -step)) < 1e-9)) {
-                problem_ = "expected setup " + call.id + " " + value(call.buy ? step : -step) +
-                           ", got " + request.label + " " + value(units);
-            }
-            ++setup_;
-            return;
-        }
-        const auto close = close_names_.find(event.handle().incarnation);
-        auto name = close == close_names_.end() ?
-            p_.label(request.comment, request.label, bar) : close->second;
-        const auto kind = source_kind(request, name);
-        tape_.fills.push_back({bar - static_cast<int>(p_.start), name, units,
-                               event.resolved_price * scale, kind});
-    }
-
-public:
-    explicit FillPlayer(const Program& p) : Player(p), p_(p) {}
-
-    Tape result() {
-        if (!problem_.empty()) throw NotPlayed(problem_);
-        if (setup_ != p_.start)
-            throw NotPlayed("expected " + std::to_string(p_.start) + " setup fills, got " +
-                            std::to_string(setup_));
-        if (tape_.fills.empty() && report_trade_count() > static_cast<int>(p_.history))
-            throw NotPlayed("expected applied fills for " +
-                            std::to_string(report_trade_count() - p_.history) +
-                            " trade rows, got none");
-        tape_.position = live_position_size();
-        return std::move(tape_);
-    }
-};
 
 // An "either order" note does not permit sorting fills. A reduction
 // changes queue places, before the next fill is chosen. The winner can
@@ -871,15 +724,18 @@ public:
 };
 
 Difference compare(const Program& p, FillPlayer& host, const Tape& expected) {
-    const auto actual = host.result();
+    const Tape actual{host.fills(), host.live_position_size()};
     if (expected.matches(actual)) return {};
     if (expected.either && AllowedTape::accepts(p, expected) && AllowedTape::accepts(p, actual))
         return {};
-    return {"fills", expected.text(), actual.text()};
+    auto diff = first_fill(expected.fills, actual.fills);
+    if (!diff.column.empty()) return diff;
+    return {"position at the end", value(expected.position), value(actual.position)};
 }
 
 struct Fills {
     using Host = FillPlayer;
+    static constexpr bool has_close_rule = true;
     static constexpr const char* header = "a whole-bar header";
 
     static unsigned columns(const std::string& line) {
@@ -892,6 +748,12 @@ struct Fills {
     }
     static Program program(const Words& row) { return read_program(row); }
     static Tape recording(const Program&, const Words& row) { return read_tape(row); }
+
+    static void pair(Pairs& pairs, const Words& row, const std::string& verdict) {
+        Words setup{row[3], row[5], row[6], row[7]};
+        if (row.size() == 13) setup.push_back(row[12]);
+        pairs.add(std::move(setup), row[4], row, verdict);
+    }
 };
 } // namespace
 

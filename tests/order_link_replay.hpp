@@ -2,7 +2,9 @@
 #pragma once
 
 #include "order_words.hpp"
+#include "../src/source/order_link_run.hpp"
 
+#include <orders/closes.hpp>
 #include <pineforge/bar.hpp>
 #include <pineforge/source/order_link.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -13,6 +15,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <ctime>
+#include <deque>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -23,6 +26,16 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace pineforge::source {
+// Borrow the run the strategy host started, including its pending orders.
+struct OrderLinkTest {
+    static auto& active(const OrderLink& link) {
+        if (!link.run_) throw std::logic_error("expected an active order link, got none");
+        return *link.run_;
+    }
+};
+} // namespace pineforge::source
 
 namespace order_link_replay {
 using order_words::Words;
@@ -44,6 +57,17 @@ constexpr double tick = 0.001;
 struct NotPlayed : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
+
+inline std::string value(double n) {
+    std::ostringstream text;
+    text << std::setprecision(12) << n;
+    return text.str();
+}
+
+inline double signed_number(const std::string& text) {
+    if (text.empty() || (text.front() != '+' && text.front() != '-')) return number<double>(text);
+    return (text.front() == '-' ? -1 : 1) * number<double>(text.substr(1));
+}
 
 inline Bar point(double price, std::int64_t time) {
     return {price, price, price, price, 1, time};
@@ -126,6 +150,14 @@ inline std::string lot_id(const std::string& id) {
         id.find_first_not_of("0123456789", 10) == std::string::npos)
         return close_key(id.substr(6));
     return id;
+}
+
+// The first numbered close in a table has suffix 0. The link gives
+// that site number 1. Keep the table spelling until sending to the host.
+inline std::string host_id(const std::string& id) {
+    static const std::string prefix = "Close entry(s) order strategy.close_";
+    if (id.compare(0, prefix.size(), prefix) != 0) return id;
+    return pine::orders::close_id(number<std::size_t>(id.substr(prefix.size())) + 1);
 }
 
 inline Call seed(const std::string& lot, const std::string& name) {
@@ -222,6 +254,7 @@ struct Reader {
 
 struct Program {
     source::PineStrategyConfig config;
+    double price_tick = tick, quantity_step = step, point_value = 1;
     std::vector<Bar> bars;
     std::vector<Calls> script;
     Words close_all_names;
@@ -355,13 +388,15 @@ class Player : public source::PineStrategyHost {
     void send(const Call& c) {
         switch (c.kind) {
         case Kind::Entry:
-            strategy_entry(c.id, c.buy, c.limit, c.stop, c.qty, c.name, c.group, c.group_kind);
+            strategy_entry(host_id(c.id), c.buy, c.limit, c.stop, c.qty, comment(c),
+                           c.group, c.group_kind);
             break;
         case Kind::Order:
-            strategy_order(c.id, c.buy, c.qty, c.limit, c.stop, c.group, c.group_kind, c.name);
+            strategy_order(host_id(c.id), c.buy, c.qty, c.limit, c.stop,
+                           c.group, c.group_kind, comment(c));
             break;
         case Kind::Close:
-            strategy_close(c.id, c.name, c.qty, c.percent, false, c.site);
+            strategy_close(host_id(c.id), c.name, c.qty, c.percent, false, c.site);
             break;
         case Kind::CloseAll:
             strategy_close_all();
@@ -371,7 +406,7 @@ class Player : public source::PineStrategyHost {
             send_exit(c, std::isnan(c.percent) ? 100 : c.percent);
             break;
         case Kind::Cancel:
-            strategy_cancel(c.id);
+            strategy_cancel(host_id(c.id));
             break;
         case Kind::CancelAll:
             strategy_cancel_all();
@@ -389,10 +424,23 @@ class Player : public source::PineStrategyHost {
                 std::to_string(closed_trade_count()) + ", " + std::to_string(open.size());
             return;
         }
+        for (std::size_t i = 0; i < p.history; ++i) {
+            const auto trade = closed_trade(i);
+            const auto& entry = p.script[2 * i].front();
+            const auto& exit = p.script[2 * i + 1].front();
+            if (!trade.is_long || trade.entry_id != host_id(entry.id) ||
+                trade.exit_id != host_id(exit.id) || trade.entry_comment != comment(entry) ||
+                trade.exit_comment != comment(exit) || !(std::abs(trade.qty - entry.qty) < 1e-9)) {
+                problem_ = "expected earlier round trip " + host_id(entry.id) + " " +
+                    value(entry.qty) + ", got " + trade.entry_id + ">" + trade.exit_id + " " +
+                    value(trade.is_long ? trade.qty : -trade.qty);
+                return;
+            }
+        }
         for (std::size_t i = 0; i < open.size(); ++i) {
             const auto& lot = p.script[2 * p.history + i].front();
             const auto qty = lot.buy ? lot.qty : -lot.qty;
-            if (open[i].entry_label != lot.id || open[i].entry_comment != lot.name ||
+            if (open[i].entry_label != host_id(lot.id) || open[i].entry_comment != comment(lot) ||
                 !(std::abs(open[i].signed_units - qty) < 1e-9)) {
                 std::ostringstream error;
                 error << "expected lot " << lot.name << ' ' << lot.id << ' ' << qty
@@ -405,10 +453,12 @@ class Player : public source::PineStrategyHost {
     }
 
 protected:
-    std::size_t sent_bars() const { return next_; }
+    const Program& program() const { return program_; }
+    virtual void calculation(std::size_t, const Bar&) {}
     virtual void observe_close_all(const std::string&) {}
+    virtual std::string comment(const Call& c) const { return c.name; }
     virtual void send_exit(const Call& c, double percent) {
-        strategy_exit(c.id, c.from, c.limit, c.stop, c.trail_points, c.offset, c.trail_price,
+        strategy_exit(c.id, host_id(c.from), c.limit, c.stop, c.trail_points, c.offset, c.trail_price,
                       percent, c.name, c.qty, c.group, c.profit, c.loss);
     }
 
@@ -434,6 +484,7 @@ public:
             for (int i = 0; i < program_.last_line; ++i)
                 strategy_close("unheld", {}, omitted, omitted, false, i + 1);
         }
+        calculation(next_, bar);
         for (const auto& call : program_.script[next_]) send(call);
         ++next_;
     }
@@ -443,8 +494,9 @@ public:
             throw NotPlayed("expected order machine enabled, got disabled");
         pineforge::SymInfo symbol;
         symbol.type = "metal";
-        symbol.mintick = tick;
-        symbol.qty_step = step;
+        symbol.mintick = program_.price_tick;
+        symbol.qty_step = program_.quantity_step;
+        symbol.pointvalue = program_.point_value;
         const int count = static_cast<int>(program_.bars.size());
         run(program_.bars.data(), count, "15", "15", {}, symbol);
         if (!problem_.empty()) throw NotPlayed(problem_);
@@ -459,11 +511,144 @@ public:
     }
 };
 
-inline std::string value(double n) {
-    std::ostringstream text;
-    text << std::setprecision(12) << n;
-    return text.str();
+struct Fill {
+    int bar;
+    std::string name;
+    double units, ticks;
+    std::string kind;
+
+    bool operator==(const Fill& other) const {
+        return bar == other.bar && name == other.name && kind == other.kind &&
+               std::abs(units - other.units) < 1e-9 && std::abs(ticks - other.ticks) < 1e-7;
+    }
+};
+
+inline std::string describe(const Fill& fill) {
+    return std::to_string(fill.bar) + ":" + fill.name + ":" + (fill.units > 0 ? "+" : "") +
+           value(fill.units) + "@" + value(fill.ticks) + ":" + fill.kind;
 }
+
+inline std::vector<Fill> read_fills(const std::string& text, int bars) {
+    std::vector<Fill> fills;
+    for (const auto& token : words(text)) {
+        const auto f = split(token, ':');
+        if (f.size() != 4 || f[1].empty() ||
+            (f[3] != "mkt" && f[3] != "lim" && f[3] != "stp" && f[3] != "sl"))
+            invalid("bar:call:units@tick:kind", token);
+        const auto bar = number<int>(f[0]);
+        const auto trade = split(f[2], '@');
+        if (bar >= bars || trade.size() != 2 || trade[0].find_first_of("+-") != 0)
+            invalid("signed fill on a chart bar", token);
+        const auto units = signed_number(trade[0]);
+        if (!units) invalid("nonzero fill", token);
+        fills.push_back({bar, f[1], units, number<double>(trade[1]), f[3]});
+    }
+    return fills;
+}
+
+// A link execution has one number, even when settlement takes several
+// lots and then opens a lot the other way. Read the physical actions in
+// booking order. An entry carries that number; a close carries the old
+// lot's number, so save the current one while each closing row is built.
+class FillPlayer : public Player {
+    std::uint64_t first_ = 0, prior_events_ = 0;
+    mutable std::vector<std::uint64_t> closes_;
+    std::map<int, std::string> fifo_closes_;
+    pineforge::order_machine::Ticket last_close_ = 0;
+
+    // close_all has no comment. A second call may have no units left
+    // and leave the earlier order standing. Only a new place replaces
+    // its name. Under ANY the close covers lots instead of queuing here.
+    void observe_close_all(const std::string& name) override {
+        if (program().config.close_entries_rule_any) return;
+        const auto& active = source::OrderLinkTest::active(link_);
+        for (const auto& order : active.machine.orders()) {
+            if (order.call.key != pine::orders::close_all_id || order.place == last_close_) continue;
+            last_close_ = order.place;
+            fifo_closes_[active.bar.index + (program().config.process_orders_on_close ? 0 : 1)] = name;
+        }
+    }
+
+    bool owns_lot_excursions() const noexcept override { return true; }
+    pineforge::ClosedLotExcursion closed_lot_excursion(
+            const pineforge::ClosedLotExcursionFacts&) const override {
+        if (stream_observe_actions_) {
+            const auto serial = source::OrderLinkTest::active(link_).last_opening;
+            // The link increments the event count after booking. A
+            // report-only mark has no execution in progress.
+            if (serial - first_ > broker_fill_event_seq_ - prior_events_)
+                closes_.push_back(serial);
+        }
+        // The link writes the account's excursions after settlement.
+        return {};
+    }
+
+    std::string comment(const Call& c) const override {
+        if (std::isfinite(c.limit)) return c.name + (std::isfinite(c.stop) ? ":sl" : ":lim");
+        return c.name + (std::isfinite(c.stop) ? ":stp" : ":mkt");
+    }
+
+    void send_exit(const Call& c, double percent) override {
+        strategy_exit_with_leg_comments(c.id, host_id(c.from), c.limit, c.stop, c.trail_points,
+            c.offset, c.trail_price, percent, c.name, c.qty, c.group, c.profit, c.loss,
+            c.name + ":lim", c.name + ":stp", c.name + ":stp");
+    }
+
+protected:
+    void calculation(std::size_t index, const Bar&) override {
+        if (index != program().start) return;
+        first_ = source::OrderLinkTest::active(link_).last_opening;
+        prior_events_ = broker_fill_event_seq_;
+        stream_observe_actions_ = true;
+    }
+
+public:
+    using Player::Player;
+
+    std::vector<Fill> fills() const {
+        const auto& p = program();
+        std::vector<Fill> result;
+        auto serial = first_;
+        std::size_t closed = 0;
+        for (const auto& action : stream_order_actions_) {
+            if (!action.is_entry && closed == closes_.size())
+                throw NotPlayed("expected a fill number for every closing action, got " +
+                                std::to_string(closed));
+            const auto number = action.is_entry ? action.entry_incarnation : closes_[closed++];
+            auto name = action.order_id == source::kMarginCallLabel ? "Margin" :
+                p.label(action.comment, action.order_id, action.bar_index);
+            if (action.order_id == "__close__" && action.comment.empty()) {
+                const auto close = fifo_closes_.find(action.bar_index);
+                if (close != fifo_closes_.end()) name = close->second;
+            }
+            std::string kind = "mkt";
+            if (const auto leg = name.find(':'); leg != std::string::npos) {
+                kind = name.substr(leg + 1);
+                name.resize(leg);
+            }
+            const int bar = action.bar_index - static_cast<int>(p.start);
+            const double units = action.is_long == action.is_entry ? action.quantity : -action.quantity;
+            const double price = action.price / p.price_tick;
+            if (number == serial + 1) {
+                result.push_back({bar, name, units, price, kind});
+                serial = number;
+            } else if (number == serial && !result.empty() && result.back().bar == bar &&
+                       result.back().name == name && result.back().kind == kind &&
+                       result.back().ticks == price && result.back().units * units > 0) {
+                result.back().units += units;
+            } else {
+                throw NotPlayed("expected consistent parts of fill " + std::to_string(serial) +
+                                " or its successor, got " + std::to_string(number));
+            }
+        }
+        const auto events = broker_fill_event_seq_ - prior_events_;
+        if (result.size() != events || closed != closes_.size())
+            throw NotPlayed("expected fills " + std::to_string(events) + ", closing rows " +
+                            std::to_string(closes_.size()) + "; got " +
+                            std::to_string(result.size()) + ", " + std::to_string(closed));
+        return result;
+    }
+};
 
 // Keep separate pieces even if a call closed the same opener twice.
 struct Result {
@@ -477,11 +662,6 @@ struct Result {
             open += qty;
             if (side) direction = side;
         }
-    }
-
-    std::string list() {
-        std::sort(trades.begin(), trades.end());
-        return order_words::join(trades);
     }
 };
 
@@ -511,7 +691,21 @@ inline Result recorded(const Program& p, const std::string& text) {
 
 struct Difference {
     std::string column, recorded, played;
+    std::string counts{};
 };
+
+inline std::string describe(const std::string& trade) { return trade; }
+
+template<class T>
+Difference first_fill(const std::vector<T>& expected, const std::vector<T>& actual) {
+    const auto first = std::mismatch(expected.begin(), expected.end(), actual.begin(), actual.end());
+    if (first.first == expected.end() && first.second == actual.end()) return {};
+    return {"fill[" + std::to_string(first.first - expected.begin()) + "]",
+            first.first == expected.end() ? "<end>" : describe(*first.first),
+            first.second == actual.end() ? "<end>" : describe(*first.second),
+            " | fills recorded " + std::to_string(expected.size()) +
+            ", played " + std::to_string(actual.size())};
+}
 
 inline Difference compare(const Program& p, Player& host, Result expected) {
     Result actual;
@@ -523,8 +717,12 @@ inline Difference compare(const Program& p, Player& host, Result expected) {
         actual.add(opener, closer, t.qty, t.is_long ? 1 : -1);
         if (t.open_at_end) signed_units += t.is_long ? t.qty : -t.qty;
     }
-    const auto want = expected.list(), got = actual.list();
-    if (want != got) return {"trades", want, got};
+    // These tables give trade pieces, not execution order. Compare the
+    // same sorted pieces as before, retaining duplicate cuts of a lot.
+    std::sort(expected.trades.begin(), expected.trades.end());
+    std::sort(actual.trades.begin(), actual.trades.end());
+    auto diff = first_fill(expected.trades, actual.trades);
+    if (!diff.column.empty()) return diff;
     const double live = host.live_position_size();
     // Z gives the units. With only close or exit openers the recording
     // has no explicit sign; the open rows must still agree with the host.
@@ -550,6 +748,40 @@ struct Counts {
     }
 };
 
+inline std::string identity(const Words& row) {
+    return row[0] + " " + row[1] + " n=" + row[2];
+}
+
+// Only setup and calls identify the same experiment. Match each row
+// once, even if several copies arrive before the other close rule.
+class Pairs {
+    struct Member {
+        std::string id, verdict;
+    };
+    struct Waiting {
+        std::deque<Member> fifo, any;
+    };
+    std::map<Words, Waiting> pending_;
+    std::size_t count_ = 0;
+public:
+    void add(Words setup, const std::string& rule, const Words& row, const std::string& verdict) {
+        if (rule != "FIFO" && rule != "ANY") return;
+        auto& waiting = pending_[std::move(setup)];
+        (rule == "ANY" ? waiting.any : waiting.fifo).push_back({identity(row), verdict});
+        if (waiting.fifo.empty() || waiting.any.empty()) return;
+        const auto& fifo = waiting.fifo.front();
+        const auto& any = waiting.any.front();
+        ++count_;
+        if (fifo.verdict != "equal" || any.verdict != "equal")
+            std::cout << "PAIR FIFO " << fifo.id << " " << fifo.verdict
+                      << " | ANY " << any.id << " " << any.verdict << '\n';
+        waiting.fifo.pop_front();
+        waiting.any.pop_front();
+    }
+
+    std::size_t count() const { return count_; }
+};
+
 inline bool read_line(std::istream& input, std::string& line) {
     if (!std::getline(input, line)) return false;
     if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -557,7 +789,7 @@ inline bool read_line(std::istream& input, std::string& line) {
 }
 
 template<class Format>
-bool table(std::istream& input, const std::string& name, bool required, int& details) {
+bool table(std::istream& input, const std::string& name, bool required) {
     std::string line;
     const auto columns = read_line(input, line) ? Format::columns(line) : 0U;
     if (!columns) {
@@ -566,9 +798,11 @@ bool table(std::istream& input, const std::string& name, bool required, int& det
         return false;
     }
     Counts counts;
+    Pairs pairs;
     while (read_line(input, line)) {
         ++counts.read;
         const auto row = split(line, '\t');
+        std::string verdict = "not played";
         try {
             if (row.size() != columns || std::find(row.begin(), row.end(), "") != row.end())
                 invalid(std::to_string(columns) + " nonempty fields", line);
@@ -585,20 +819,25 @@ bool table(std::istream& input, const std::string& name, bool required, int& det
             }
             if (diff.column.empty()) {
                 ++counts.equal;
+                verdict = "equal";
             } else {
                 ++counts.different;
-                if (details < 20) {
-                    ++details;
-                    std::cout << "FAIL " << row[0] << " n=" << row[2] << " " << diff.column
-                              << " | recorded " << diff.recorded << " | played " << diff.played << '\n';
-                }
+                verdict = "different";
+                std::cout << "FAIL " << identity(row) << " " << diff.column
+                          << " | recorded " << diff.recorded << " | played " << diff.played
+                          << diff.counts << '\n';
             }
         } catch (const NotPlayed& error) {
             ++counts.reasons[error.what()];
+            std::cout << "NOT COMPARED " << identity(row) << " not played: " << error.what() << '\n';
         } catch (const std::invalid_argument& error) {
             ++counts.unreadable;
-            std::cout << "NOT COMPARED " << name << ':' << counts.read + 1 << ": "
-                      << error.what() << '\n';
+            std::cout << "NOT COMPARED " << name << ':' << counts.read + 1;
+            if (row.size() >= 3) std::cout << " " << identity(row);
+            std::cout << " not played: " << error.what() << '\n';
+        }
+        if constexpr (Format::has_close_rule) {
+            if (row.size() == columns) Format::pair(pairs, row, verdict);
         }
     }
     if (input.bad() || !input.eof() || !counts.read) {
@@ -607,21 +846,22 @@ bool table(std::istream& input, const std::string& name, bool required, int& det
         return false;
     }
     counts.print(name);
+    if constexpr (Format::has_close_rule)
+        std::cout << name << ": close-rule pairs " << pairs.count() << '\n';
     return !counts.unreadable && (!required || counts.equal == counts.read);
 }
 
 template<class Format, std::size_t N>
 int replay(const Table (&tables)[N], const char* variable) {
-    int details = 0;
     bool good = true;
     for (const auto& data : tables) {
         std::istringstream input(data.text);
-        if (!table<Format>(input, data.name, true, details)) good = false;
+        if (!table<Format>(input, data.name, true)) good = false;
     }
     if (const char* paths = std::getenv(variable); paths && *paths) {
         for (const auto& path : split(paths, ':')) {
             std::ifstream input(path);
-            if (!table<Format>(input, path, false, details)) good = false;
+            if (!table<Format>(input, path, false)) good = false;
         }
     }
     return good ? 0 : 1;
