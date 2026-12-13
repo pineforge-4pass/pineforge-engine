@@ -35,6 +35,12 @@ std::int64_t fixed_ms(const cal::Timeframe& tf) noexcept {
     }
 }
 
+// Admission and both path builders must agree on whether the input
+// already supplies the smaller bars or we form them from finer trades.
+bool aggregates_input(std::int64_t input_ms, std::int64_t slot_ms) noexcept {
+    return input_ms > 0 && (slot_ms == 0 || input_ms < slot_ms);
+}
+
 Bar one_price(double price, std::int64_t timestamp) noexcept {
     Bar bar{};
     bar.open = bar.high = bar.low = bar.close = price;
@@ -283,80 +289,67 @@ std::vector<HistoryTickCoverage> history_tick_window(
             continue;
         }
         const auto first_slot_open = input_cut(*calendar, *source, slot->eligible_open_ms, memo);
-        const bool straddles_open = first_slot_open < begin;
-        row.phase = straddles_open ? "starts with straddler" : "aligned open";
+        row.phase = first_slot_open < begin ? "starts with straddler" : "aligned open";
         const bool usable_feed = source_ms <= required_ms;
-        const Bar* straddler = straddles_open && usable_feed && chart_first->timestamp == begin
-            ? at(first_slot_open) : input + n;
-        const bool leading_print = straddles_open
-            && (straddler == input + n || straddler->timestamp != first_slot_open
-                || separate_print(chart_first->open, straddler->open));
-        row.required_slots = 0;
-        row.required_points = leading_print;
-        row.actual_slots = row.actual_points = 0;
+        row.required_slots = row.actual_slots = 0;
+        row.required_points = row.actual_points = 0;
         const Bar* last_owned_input = nullptr;
         while (slot && slot->eligible_open_ms < end) {
             const auto lo = slot->eligible_open_ms, hi = slot->last_traded_close_ms;
             if (hi <= lo) break;
             const auto owner = lower_owner(*calendar, *chart, *slot, memo);
             if (!owner) break;
-            const auto from = input_cut(*calendar, *source, lo, memo);
             if (owner->open_ms != b->open_ms) {
-                // The next chart bar owns the slot. This close can share the
-                // last owned execution when both prices are available.
-                const bool has_close = usable_feed && row.available_to_ms == end;
-                const bool closing_print = !has_close || !last_owned_input
+                // The next chart owns this slot. This chart closes at its
+                // last trade, which can precede several empty slots.
+                const bool closing_print = !last_owned_input
                     || separate_print((next - 1)->close, last_owned_input->close);
                 row.required_points += closing_print;
-                if (usable_feed) {
-                    const Bar* p = at(from);
-                    for (auto t = from; t < end;) {
-                        const auto step = std::min(source_ms, end - t);
-                        if (p != input + n && p->timestamp == t) ++p;
-                        else missing(row, t, t + step);
-                        t += step;
-                    }
-                    if (has_close) row.actual_points += closing_print;
-                }
+                if (usable_feed) row.actual_points += closing_print;
                 break;
             }
-            ++row.required_slots;
-            row.required_points += points_per_bar;
-            if (usable_feed) {
+            if (!usable_feed) {
+                ++row.required_slots;
+            } else {
+                const auto from = input_cut(*calendar, *source, lo, memo);
                 const auto to = input_cut(*calendar, *source, hi, memo);
-                const Bar* p = at(from);
-                bool complete = from < to;
-                for (auto t = from; t < to;) {
-                    const auto step = std::min(source_ms, to - t);
-                    while (p != input + n && p->timestamp < t) { complete = false; ++p; }
-                    if (p == input + n || p->timestamp != t) {
-                        missing(row, t, t + step);
-                        complete = false;
-                    } else {
-                        ++p;
+                const Bar* start = at(from);
+                const Bar* stop = at(to);
+                if (start < stop) {
+                    ++row.required_slots;
+                    // A crossing may contain only the earlier trade. The
+                    // chart itself opens at its first trade after the edge.
+                    if (start < chart_first) {
+                        row.available_from_ms = start->timestamp;
+                        const bool leading_print = separate_print(chart_first->open, start->open);
+                        row.required_points = leading_print;
+                        row.actual_points += leading_print;
                     }
-                    t += step;
-                }
-                if (p != at(to)) complete = false;  // extra, off-grid input
-                last_owned_input = complete ? p - 1 : nullptr;
-                if (complete) {
-                    ++row.actual_slots;
-                    row.actual_points += points_per_bar;
+                    // Gaps leave the grid in place. Reject off-grid input.
+                    if (std::all_of(start, stop, [&](const Bar& bar) {
+                            return (bar.timestamp - from) % source_ms == 0;
+                        })) {
+                        last_owned_input = stop - 1;
+                        ++row.actual_slots;
+                    }
+                } else if (!aggregates_input(source_ms, lower_ms)) {
+                    // An empty aggregate has no prints. A missing supplied
+                    // bar still leaves a hole in the lower path.
+                    ++row.required_slots;
+                    missing(row, from, to);
                 }
             }
             if (hi >= end) break;
             slot = cal::interval_containing(*calendar, *lower, slot->next_input_open_ms, memo);
         }
+        row.required_points += points_per_bar * row.required_slots;
+        row.actual_points += points_per_bar * row.actual_slots;
         if (!usable_feed) {
             row.path_kind = source_ms == chart_ms ? "chart OHLC only" : "unavailable";
             row.actual_points = source_ms == chart_ms ? points_per_bar : -1;
             row.reason = "missing lower-timeframe feed";
             missing(row, begin, end);
             continue;
-        }
-        if (straddles_open && row.available_from_ms == begin) {
-            row.actual_points += leading_print;
-            if (straddler != input + n) row.available_from_ms = straddler->timestamp;
         }
         if (row.actual_points != row.required_points
             || row.actual_slots != row.required_slots || row.missing_from_ms)
@@ -425,8 +418,7 @@ std::vector<Bar> tradingview_magnifier_bars(const Bar* bars, int n,
     // input already is the path; coarser input cannot supply those bars.
     const std::int64_t input_ms = fixed_ms(*input);
     const std::int64_t intrabar_ms = fixed_ms(*intrabar);
-    if (input_ms <= 0) return unchanged;
-    if (intrabar_ms != 0 && intrabar_ms <= input_ms) return unchanged;
+    if (!aggregates_input(input_ms, intrabar_ms)) return unchanged;
     for (int i = 1; i < n; ++i) {
         if (bars[i].timestamp <= bars[i - 1].timestamp) return unchanged;
     }
@@ -662,7 +654,7 @@ public:
         if (!input_tf_ || !chart_tf_ || !slot_tf_) return;
         const auto input_ms = fixed_ms(*input_tf_);
         const auto slot_ms = fixed_ms(*slot_tf_);
-        if (input_ms <= 0 || (slot_ms != 0 && slot_ms <= input_ms)) return;
+        if (!aggregates_input(input_ms, slot_ms)) return;
         for (int i = 1; i < n_; ++i)
             if (input_[i].timestamp <= input_[i - 1].timestamp) return;
         calendar_ = cal::parse_session(session, timezone);

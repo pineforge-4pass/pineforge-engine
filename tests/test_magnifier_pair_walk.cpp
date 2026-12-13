@@ -178,16 +178,16 @@ void session_walk(int open) {
 }
 
 void unmeasured_edges() {
-    // Derived: a run starting at a chart open cannot supply the previous
-    // minute of its first straddler. The following aligned bar is complete.
+    // Gap read-off, lines 19–21: the later minute alone forms the crossing.
     const auto continuous = feed(quarter, 2 * quarter);
     auto rows = history_tick_window(continuous.data(), static_cast<int>(continuous.size()),
                                     "1", "15", "24x7", "UTC", true);
     if (count("derived continuous phases", rows.size(), 2)) {
         CHECK(rows[0].phase == "starts with straddler");
-        CHECK(rows[0].reason == "incomplete lower-timeframe feed");
-        CHECK(rows[0].missing_from_ms == (quarter - 1) * minute);
-        CHECK(rows[0].missing_to_ms == quarter * minute);
+        CHECK(rows[0].reason.empty() && !rows[0].missing_from_ms && !rows[0].missing_to_ms);
+        CHECK(rows[0].available_from_ms == quarter * minute);
+        CHECK(rows[0].required_slots == 8 && rows[0].actual_slots == 8);
+        CHECK(rows[0].required_points == 32 && rows[0].actual_points == 32);
         // expectation corrected: 32 -> 29, because seven smaller bars precede
         // one distinct closing halt (RULES.md:38-41,189).
         CHECK(rows[1].reason.empty() && rows[1].actual_points == 29);
@@ -206,15 +206,19 @@ void unmeasured_edges() {
             CHECK(last.open == bars.back().open && last.close == bars.back().close);
         }
     }
-    // Derived: the missing minute supplies both a boundary close and a straddler.
+    // Gap read-off, lines 5 and 19–21: the first chart ends at its last
+    // trade. The next chart owns the crossing and uses only its own minute.
     const auto missing = bars[quarter - 1].timestamp;
     bars.erase(bars.begin() + quarter - 1);
     rows = history_tick_window(bars.data(), static_cast<int>(bars.size()), "1", "15", session, "UTC", true);
     if (count("derived missing minute", rows.size(), 3)) {
         for (int i : {0, 1}) {
-            CHECK(rows[i].reason == "incomplete lower-timeframe feed");
-            CHECK(rows[i].missing_from_ms == missing && rows[i].missing_to_ms == missing + minute);
+            CHECK(rows[i].reason.empty() && !rows[i].missing_from_ms && !rows[i].missing_to_ms);
+            CHECK(rows[i].required_slots == 7 + i && rows[i].actual_slots == 7 + i);
+            CHECK(rows[i].required_points == 4 * (7 + i) && rows[i].actual_points == rows[i].required_points);
         }
+        CHECK(rows[0].available_to_ms == missing);
+        CHECK(rows[1].available_from_ms == missing + minute);
         CHECK(rows.back().reason.empty());
     }
 }
