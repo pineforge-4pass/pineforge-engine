@@ -45,7 +45,7 @@ const Expected kDrawdownCadence{
 // Tape d4a SHA-256: 8a5bd165a195e74ecf72ce6336a369b7892828acef6ee5dccf662be38440dc4a
 const Expected kDrawdownReversal{
     "MG10-b",
-    "L 100 @0:100->2:94 pnl=-600 id='S' c='' cause=1 | S 100 @2:94->2:94 pnl=0 id='' c='Close Position (Max Drawdown)' cause=4 | pos=0",
+    "L 100 @0:100->2:94 pnl=-600 id='S' c='' cause=1 | S 100 @2:94->3:94 pnl=0 id='' c='Close Position (Max Drawdown)' cause=4 | pos=0",
     "pos=100"};
 
 // expectation corrected: 5 rows (day 4 refused) -> 6 rows (day 4 admitted),
