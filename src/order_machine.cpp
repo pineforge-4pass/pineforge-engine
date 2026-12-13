@@ -493,9 +493,17 @@ void Machine::set_work(Lot& lot, Exit& x, Steps wanted, const Cover* called) {
     const Call& next = called ? called->call : x.call;
     std::vector<Working> work;
     work.reserve(legs.size());
-    for (const auto& leg : legs) {
-        const auto old = std::find_if(x.legs.begin(), x.legs.end(),
-            [&](const Leg& prev) { return prev.kind == leg.kind; });
+    for (std::size_t i = 0; i < legs.size(); ++i) {
+        const auto& leg = legs[i];
+        // Match in order within each kind, even when other legs come
+        // and go between two of the same kind.
+        const auto same_kind = [&](const Leg& other) { return other.kind == leg.kind; };
+        auto skip = std::count_if(legs.begin(), legs.begin() + i, same_kind);
+        auto old = std::find_if(x.legs.begin(), x.legs.end(), same_kind);
+        while (skip && old != x.legs.end()) {
+            old = std::find_if(old + 1, x.legs.end(), same_kind);
+            --skip;
+        }
         const bool live = !x.asleep && !first && old != x.legs.end();
         const auto prior = live ? x.work[old - x.legs.begin()] : Working{};
         work.push_back(renew(state_.tail, prior, terms(x.call, live ? *old : leg, prior_trail),

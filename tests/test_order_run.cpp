@@ -320,6 +320,84 @@ void end_sleeping_exit(Side side) {
     b.expect(__LINE__, {{"cut", 0, -3}, {"other", 4, -2}, {"exit", -5, -4}});
 }
 
+// Derived, not measured. From an opening at +2 the two limits are
+// at +8 and +6. Move just one nearer and let it trade first.
+void paired_limits(Side side, bool move_first) {
+    Bar b(side, {});
+    b.hold("lot", 8, 2);
+    const auto send = [&](double level, double distance) {
+        b.machine.exit(call("exit"), {"lot"}, QuantityIntent::all(),
+                       {{Price::Limit, b.price(level)}, {Price::Limit, distance, true}});
+    };
+    send(8, 4);
+    const auto& work = b.machine.lots().at(0).exits.at(0).work;
+    const auto first = work.at(0).place;
+    const auto second = work.at(1).place;
+    send(8, 4);
+    require(first < second && work.at(0).place == first && work.at(1).place == second
+            && work.at(0).steps == 8 && work.at(1).steps == 8,
+            "repeating the limits changed their places or units");
+    const auto tail = b.machine.state().tail;
+    if (move_first) {
+        send(4, 4);
+        require(work.at(0).place > tail && work.at(1).place == second,
+                "moving the first limit disturbed the second");
+    } else {
+        send(8, 1);
+        require(work.at(0).place == first && work.at(1).place > tail,
+                "moving the second limit disturbed the first");
+    }
+    b.open(2);
+    b.move(10);
+    b.expect(__LINE__, {{"exit", move_first ? 4.0 : 3.0, -8}});
+}
+
+// Derived, not measured. The group takes three units from each
+// limit. Repeating the call leaves both reductions in force.
+void reduced_limits(Side side) {
+    Bar b(side, {});
+    b.hold("lot", 11);
+    auto pair = call("pair");
+    auto cut = call("cut");
+    pair.group = cut.group = {Group::Reduce, "share"};
+    const auto send = [&] {
+        b.machine.exit(pair, {"lot"}, QuantityIntent::units(7),
+                       {{Price::Limit, b.price(9)}, {Price::Limit, 4, true}});
+    };
+    send();
+    b.machine.order(cut, b.opposite, 3, {Price::Limit, b.price(2)});
+    b.open(0);
+    b.move(3);
+    const auto& work = b.machine.lots().at(0).exits.at(0).work;
+    require(work.at(0).steps == 4 && work.at(1).steps == 4, "group missed a limit");
+    b.machine.start();
+    send();
+    require(work.at(0).steps == 4 && work.at(1).steps == 4, "a limit lost its reduction");
+    b.move(10);
+    b.close(1);
+    b.expect(__LINE__, {{"cut", 2, -3}, {"pair", 4, -4}, closing(1, 4, 1)});
+}
+
+// Derived, not measured. A new stop at the same price as the first
+// gets its own place, after the intervening limit.
+void add_second_stop(Side side) {
+    Bar b(side, {});
+    b.hold("lot", 5, 2);
+    const Leg stop{Price::Stop, b.price(-3)};
+    const Leg limit{Price::Limit, b.price(7)};
+    b.machine.exit(call("exit"), {"lot"}, QuantityIntent::all(), {stop, limit});
+    const auto& work = b.machine.lots().at(0).exits.at(0).work;
+    const auto first = work.at(0).place;
+    const auto middle = work.at(1).place;
+    b.machine.exit(call("exit"), {"lot"}, QuantityIntent::all(),
+                   {stop, limit, {Price::Stop, 5, true}});
+    require(work.at(0).place == first && work.at(1).place == middle
+            && work.at(2).place > middle, "the new stop borrowed an older place");
+    b.open(2);
+    b.move(-5);
+    b.expect(__LINE__, {{"exit", -3, -5}});
+}
+
 // Recorded on TradingView. The quiet second extreme sets the best
 // price for the trail. Its fill has only the closing calculation.
 void trailing_exit(Side side, bool on_close) {
@@ -1083,6 +1161,9 @@ int main() {
             end_one_claim(side);
             no_older_exit(side);
             end_sleeping_exit(side);
+            for (bool first : {false, true}) paired_limits(side, first);
+            reduced_limits(side);
+            add_second_stop(side);
             trail_past_limit(side);
             second_extreme(side);
             short_at_open(side);
