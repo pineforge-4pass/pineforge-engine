@@ -74,7 +74,7 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
     if (run.risk.refuses()) return;
     auto& numbers = run.close_numbers;
     const auto number = numbers.try_emplace({place, place == 0 ? entry_id : ""},
-                                            numbers.size() + 1).first->second;
+                                            numbers.size()).first->second;
     const pine::orders::CloseCall call{
         entry_id, number, qty, percent, immediately,
         run.text(comment), run.note(Run::Note::Close, entry_id, comment)};

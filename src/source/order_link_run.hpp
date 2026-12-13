@@ -69,7 +69,7 @@ struct OrderLink::Run final : order_machine::Host {
     std::vector<std::string> texts{std::string{}};
     std::unordered_map<std::string, std::size_t> text_numbers;
     std::size_t text(const std::string& value);
-    // strategy.close calls by their place in the script, counted from 1 as
+    // strategy.close calls by their place in the script, counted from 0 as
     // they first come up. Without a place every entry id is one of its own.
     std::map<std::pair<std::uint64_t, std::string>, std::size_t> close_numbers;
 
