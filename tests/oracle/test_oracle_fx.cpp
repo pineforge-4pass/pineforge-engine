@@ -332,8 +332,9 @@ public:
                            /*qty_percent=*/kNaN, /*immediately=*/true);
             after_partial_first_ = open_trade_commission(0);
             after_partial_second_ = open_trade_commission(1);
-            partial_trade_commission_ = get_trade(0).commission;
         } else if (bar_index_ == 3) {
+            // The immediate close settles after the bar 2 calculation returns.
+            partial_trade_commission_ = closed_trade_commission(0);
             strategy_entry("S", false, kNaN, kNaN, 1.0);
         } else if (bar_index_ == 4) {
             reversal_commission_ = open_trade_commission(0);

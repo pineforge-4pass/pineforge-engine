@@ -5,7 +5,6 @@
 #include <pineforge/order_action.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include "oracle_fixture_config_shim.hpp"
-#include "l4b_pending_projection_shim.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -46,18 +45,16 @@ void test_recorded_quantities(){
 }
 class Reversal : public pineforge::source::PineStrategyHost {
 public:
-    int side_after=-1;double frozen=qnan;
-    explicit Reversal(double extra){
+    int side_after=-1;
+    explicit Reversal(double extra, double short_margin=100.0){
         initial_capital_=10029.333566899983+extra;
         default_qty_type_=QtyType::PERCENT_OF_EQUITY;default_qty_value_=100;
         qty_step_=0.01;syminfo_mintick_=0.00001;commission_value_=0;slippage_=0;
+        margin_short_=short_margin;
     }
     void on_source_bar(const Bar&) override {
         if(bar_index_==0)strategy_entry("L",true,qnan,qnan,8595.66);
-        if(bar_index_==1){
-            strategy_entry("S",false);
-            for(const auto&o:pending_orders_)if(o.id=="S")frozen=o.frozen_default_qty;
-        }
+        if(bar_index_==1)strategy_entry("S",false);
         if(bar_index_==2){side_after=static_cast<int>(position_side_);strategy_close_all();}
     }
     int exits_at_reversal()const{int n=0;for(const auto&t:trades_)if(t.exit_time==3000)++n;return n;}
@@ -70,9 +67,23 @@ void test_close_only_band(){
         {1.16884,1.16884,1.16884,1.16884,1,4000}};
     for(double extra:{-0.0001,0.0,0.0001,0.001}){
         Reversal r(extra);r.run(b.data(),static_cast<int>(b.size()));
+        CHECK(r.last_error().empty());
         CHECK(r.side_after==static_cast<int>(extra==0?PositionSide::FLAT:PositionSide::LONG));
         CHECK(r.exits_at_reversal()==(extra==0?1:0));
-        CHECK(near(r.frozen,extra<0?8595.8:8595.81));
+
+        // Only the short margin changes. The same signal sizes S at 1.169,
+        // but now the gap to 1.16901 can fill it and reveal the whole lot.
+        // derived from the rule; the old value had no TradingView reading
+        Reversal funded(extra,50.0);
+        funded.run(b.data(),static_cast<int>(b.size()));
+        CHECK(funded.last_error().empty());
+        CHECK(funded.trade_count()==2);
+        if(funded.trade_count()==2){
+            const auto sold=funded.get_trade(1);
+            CHECK(sold.entry_id=="S" && !sold.is_long);
+            CHECK(sold.entry_time==3000 && near(sold.entry_price,1.16901));
+            CHECK(near(sold.qty,extra<0?8595.8:8595.81));
+        }
     }
 }
 }

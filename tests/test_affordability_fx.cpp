@@ -363,10 +363,13 @@ public:
             before_partial_second_ = open_trade_commission(1);
             strategy_close("L1", "partial", /*qty=*/1.0,
                            /*qty_percent=*/kNaN, /*immediately=*/true);
+            // The immediate close trades after this calculation returns.
+            CHECK(trade_count() == 0);
+        } else if (bar_index_ == 3) {
+            CHECK(closed_trade_exit_time(0) == 3000);
             after_partial_first_ = open_trade_commission(0);
             after_partial_second_ = open_trade_commission(1);
-            partial_trade_commission_ = get_trade(0).commission;
-        } else if (bar_index_ == 3) {
+            partial_trade_commission_ = closed_trade_commission(0);
             strategy_entry("S", false, kNaN, kNaN, 1.0);
         } else if (bar_index_ == 4) {
             reversal_commission_ = open_trade_commission(0);
@@ -607,6 +610,7 @@ int main() {
         PyramidEntryFeeLifecycleProbe eng;
         CHECK(eng.set_account_currency_fx_series(timestamps, rates, 2));
         eng.run(bars.data(), (int)bars.size());
+        CHECK(eng.last_error().empty());
         CHECK(std::abs(eng.before_partial_first() - 20.0) < 1e-12);
         CHECK(std::abs(eng.before_partial_second() - 20.0) < 1e-12);
         CHECK(std::abs(eng.after_partial_first() - 10.0) < 1e-12);
@@ -618,8 +622,10 @@ int main() {
         // A reused engine clears all position slices, then recreates the same
         // entry-time snapshots from the still-configured provider.
         eng.run(bars.data(), (int)bars.size());
+        CHECK(eng.last_error().empty());
         CHECK(std::abs(eng.before_partial_first() - 20.0) < 1e-12);
         CHECK(std::abs(eng.after_partial_first() - 10.0) < 1e-12);
+        CHECK(std::abs(eng.partial_trade_commission() - 30.0) < 1e-12);
         CHECK(std::abs(eng.reversal_commission() - 20.0) < 1e-12);
     }
 

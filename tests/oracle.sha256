@@ -6,7 +6,7 @@
     "test_oracle_deferred_any_witnesses.cpp": "c7fc11a952d45971eb42a602bf5a37328b6527aabb1c1948e197383ff7727ab3",
     "test_oracle_deferred_birth.cpp": "1532354df0ffafacb892072d2721f29fb185bce3a53f52ed975f6e0cd5173774",
     "test_oracle_frozen_size.cpp": "4e14cdfbb210d868aca72ac5d2405f820755a98e10c17b3f1251756149031d87",
-    "test_oracle_fx.cpp": "ffa4b7d217a9a7da4c3ee0a5f098aea749077f79aa0f918baeb21c542521f225",
+    "test_oracle_fx.cpp": "3830208baf86ef1a8e24b7eceb26b24dfc701b803bc5ca5e7b12aefae53c38cc",
     "test_oracle_magnifier_barstate.cpp": "fbcee8e3395d361745ca5585900af7fdc45f30257b29ba43b7f90e4858af1f61",
     "test_oracle_magnifier_distribution.cpp": "3ee60f78f8f15085e1cfb19e483f63cc43bafa047db9a55d49aaa6660c88af8e",
     "test_oracle_more_than_64_fills.cpp": "ff19519d679b794423ac32a0da4f4d93537bc6b183f397f626025ba98c12e24c",
@@ -22,11 +22,11 @@
     "test_oracle_stop_snapshot.cpp": "d3a14a771538873144c8f03a9d8cf391256e9967ad31a03e29e1ed46359daf1d"
   },
   "schema": "pineforge-r4-d-oracle-tree/v2",
-  "treeSha256": "78cc489af91304dff45f59328dfcfd8339e60727bc0537b5905ae3d44898213a",
+  "treeSha256": "f1a132f489ad1471cc94e32907c93100f1f17ab459e959f12b8b8726aeffed13",
   "privateFixtureAbsent": [
     "test_oracle_day_key.cpp",
     "test_oracle_reversal_same_bar_tx.cpp",
     "test_oracle_stop_snapshot.cpp"
   ],
-  "treeSha256WithoutPrivate": "bb5f318bbcf0ad0c49a5bc15d7508d51df217caafd3a64314d1bddb1a03bf18b"
+  "treeSha256WithoutPrivate": "2de68ba705951a22c8839fbc6afae8c1fb62188d4ffe2911a7ac2095559841ef"
 }
