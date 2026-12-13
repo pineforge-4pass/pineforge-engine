@@ -852,7 +852,8 @@ void trail_place(Side side) {
 }
 
 // Recorded on TradingView with other numbers: an improvement or the
-// first start wakes a sleeping trail. A stop on its own keeps sleeping.
+// first start wakes a sleeping trail and with it the other exits of its
+// lot. A stop on its own keeps sleeping.
 void sleeping_trail(Side side) {
     const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
     const auto other = opposite(side);
@@ -877,7 +878,7 @@ void sleeping_trail(Side side) {
         expect(still.at(0).asleep && still.at(1).asleep && still[1].order == order,
                "same opening woke an exit");
         expect_fills(m.jump(price(6)), {});
-        expect(exits.at(0).asleep, "trail woke the other stop");
+        expect(exits.at(0).asleep == (start == 8), "trail and stop did not wake together");
         const auto& x = exits.at(1);
         if (start == 5) {
             expect(!x.asleep && x.order != order && x.trail.best == price(6),
@@ -890,7 +891,8 @@ void sleeping_trail(Side side) {
                    "sleeping trail missed its start");
             expect_fills(m.point(price(8), true), {{"T", other, 3, price(8)}});
         }
-        expect(exits.at(0).asleep, "trail fill woke the other stop");
+        expect(!exits.at(0).asleep && exits.at(0).work.at(0).steps == 1,
+               "stop did not wake with the trail");
     }
 }
 

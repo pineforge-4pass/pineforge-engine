@@ -704,20 +704,23 @@ std::vector<Fill> Machine::trade(From from, std::optional<double> through, bool 
     if (call) round.later.push_back({std::move(*call), 0, 0});
     auto fills = rounds(std::move(round), from, through, 0);
     // Finish all orders at the old prices before any trail looks.
+    // They look in the order their exits were made, whatever the lot.
+    std::vector<std::pair<Lot*, Exit*>> exits;
+    for (auto& lot : state_.lots)
+        for (auto& x : lot.exits) exits.push_back({&lot, &x});
+    std::sort(exits.begin(), exits.end(), [](const auto& a, const auto& b) {
+        return a.second->number < b.second->number;
+    });
     bool moved = false;
-    for (auto& lot : state_.lots) {
-        Steps left = std::abs(lot.steps);
-        for (auto& x : lot.exits) {
-            const Steps wanted = reserve(left, x.plan);
-            for (std::size_t i = 0; i < x.legs.size(); ++i) {
-                const auto& leg = x.legs[i];
-                if (leg.kind != Price::Trail || !x.work[i].steps
-                    || !improves(x.trail, leg, exit_side(lot), state_.here, on_the_way)) continue;
-                if (x.asleep) set_work(lot, x, wanted, nullptr);
-                if (!x.work[i].steps) continue;
-                advance_trail(x, i, state_);
-                moved = true;
-            }
+    for (const auto& [lot, x] : exits) {
+        for (std::size_t i = 0; i < x->legs.size(); ++i) {
+            const auto& leg = x->legs[i];
+            if (leg.kind != Price::Trail || !x->work[i].steps
+                || !improves(x->trail, leg, exit_side(*lot), state_.here, on_the_way)) continue;
+            if (x->asleep) review(*lot); // the whole lot wakes
+            if (!x->work[i].steps) continue;
+            advance_trail(*x, i, state_);
+            moved = true;
         }
     }
     if (moved) {
