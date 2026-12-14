@@ -37,6 +37,7 @@
 #include <pineforge/timeframe.hpp>
 #include <pineforge/bar.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -303,23 +304,74 @@ void test_early_close_completes_singleton_bucket() {
     }
 }
 
-#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-// 3. End to end on the split feed: the "60" bucket ending at the 17:15Z
-//    chart bar (whose slice lacks 17:29Z) is published before that chart
-//    bar's body runs, so the body's [1] window is TradingView's.
 class OrderProbe final : public pineforge::source::PineStrategyHost {
 public:
     std::vector<std::pair<std::string, int64_t>> events;
+    std::vector<Bar> completed;
     void configure_security_evaluators() override {
         security_eval_states_.clear();
         register_security_eval(0, "60", input_tf_, false, false);
     }
     void evaluate_security(int sec_id, const Bar& bar, bool is_complete) override {
-        if (sec_id == 0 && is_complete) events.emplace_back("h60", bar.timestamp);
+        if (sec_id == 0 && is_complete) {
+            events.emplace_back("h60", bar.timestamp);
+            completed.push_back(bar);
+        }
     }
     void on_source_bar(const Bar& bar) override { events.emplace_back("bar", bar.timestamp); }
 };
 
+// #1616: the regular session does not trim the supplied chart.
+void test_hourly_closes_outside_regular_session() {
+    constexpr double opens[] = {1, 3, 5, 7, 9};
+    constexpr double children[][4] = {
+        {1, 2, 3, 3}, {4, 5, 6, 6}, {7, 8, 9, 9}, {10, 11, 12, 12}, {13, 14, 15, 15},
+    };
+    constexpr double expected[] = {3, 6, 9, 12, 15};
+    std::vector<Bar> chart;
+    for (int hour = 0; hour < 5; ++hour) {
+        double open = opens[hour];
+        for (double close : children[hour]) {
+            const auto at = static_cast<int64_t>(chart.size()) * 15 * kMinute;
+            chart.push_back({open, std::max(open, close), std::min(open, close), close, 1, at});
+            open = close;
+        }
+    }
+    for (const char* session : {"0100-0300", "0000-0500"}) {
+        OrderProbe probe;
+        probe.set_syminfo_timezone("UTC");
+        probe.set_syminfo_session(session);
+        probe.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
+        if (!probe.last_error().empty() || probe.completed.size() != 5) {
+            std::printf("NOT COMPARED: %s expected 5 completed hours, got %zu; %s\n",
+                        session, probe.completed.size(), probe.last_error().c_str());
+            ++tests_failed;
+            continue;
+        }
+        for (int hour = 0; hour < 5; ++hour) {
+            const Bar& bar = probe.completed[hour];
+            const int64_t label = hour * 60 * kMinute;
+            if (bar.timestamp != label) {
+                std::printf("NOT COMPARED: %s hour %d expected label %lld, got %lld\n",
+                            session, hour, static_cast<long long>(label),
+                            static_cast<long long>(bar.timestamp));
+                ++tests_failed;
+                continue;
+            }
+            if (bar.close != expected[hour])
+                std::printf("  %s hour %d expected close %g, got %g\n",
+                            session, hour, expected[hour], bar.close);
+            CHECK(bar.open == opens[hour]);
+            CHECK(bar.close == expected[hour]);
+            CHECK(bar.volume == 4);  // :30 and :45 repeat a price; all four must contribute.
+        }
+    }
+}
+
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+// 3. End to end on the split feed: the "60" bucket ending at the 17:15Z
+//    chart bar (whose slice lacks 17:29Z) is published before that chart
+//    bar's body runs, so the body's [1] window is TradingView's.
 void test_split_feed_publishes_before_the_chart_body() {
     std::printf("3. split feed: the thin hour is published before its last chart bar's body\n");
     std::vector<Bar> chart;
@@ -422,6 +474,7 @@ void test_calendar_last_chart_slot() {
 }  // namespace
 
 int main() {
+    test_hourly_closes_outside_regular_session();
     test_calendar_last_chart_slot();
     test_chart_close_completes_thin_hour();
     test_early_close_completes_on_exchange_only();
