@@ -16231,7 +16231,7 @@ bool NativeExecutionConsumer::include_batch_script_tail(std::int64_t final_input
     batch_script_tail_ = false;
     const auto* running = std::get_if<NativeRunning>(&state_);
     if (!running || running->phase != NativeRunPhase::Batch || run_is_stream_
-        || selected_epoch_.admitted_selected) return false;
+        || (selected_epoch_.admitted_selected && !script_tf_.is_calendar())) return false;
     const auto input = input_interval_at(final_input_ms);
     if (!input) return false;
     const auto script = script_interval_at(input->open_ms);
@@ -16247,7 +16247,7 @@ std::optional<std::size_t> NativeExecutionConsumer::batch_script_population(
         const Bar* bars, std::size_t n) const {
     const auto* running = std::get_if<NativeRunning>(&state_);
     if (!running || running->phase != NativeRunPhase::Batch || run_is_stream_
-        || selected_epoch_.admitted_selected || script_period_.source
+        || script_period_.source
         || !script_tf_.is_calendar() || (n != 0 && !bars)) return std::nullopt;
     std::size_t count = 0;
     std::optional<native_calendar::NativeInterval> input;
@@ -16262,7 +16262,11 @@ std::optional<std::size_t> NativeExecutionConsumer::batch_script_population(
         if (!script || script->open_ms != next->open_ms) ++count;
         script = next;
     }
-    if (script && !batch_script_tail_) {
+    // A pending pre-roll group is sealed at the selected start even if
+    // there is no later input (complete_selected_preroll_horizon).
+    const bool preroll = script && selected_epoch_.admitted_selected
+        && script->open_ms < selected_epoch_.admitted_window.start_ms;
+    if (script && !batch_script_tail_ && !preroll) {
         // A confirmed calendar input has its actual month/session close;
         // no fixed-seconds projection or request cursor can supply it.
         const bool reaches_end = input->next_period_open_ms >= script->next_period_open_ms

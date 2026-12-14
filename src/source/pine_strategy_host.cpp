@@ -2806,13 +2806,14 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
 
 bool source::PineStrategyHost::scheduler_feed_security_input(
         const Bar& bar, std::int64_t next_input_ms, bool calling_bar_complete,
-        bool defer_boundary_gate) {
+        bool defer_boundary_input) {
     security_next_input_ms_ = next_input_ms;
     security_calling_close_ms_ = 0;
     bool deferred = false;
     for (auto& state : security_eval_states_) {
-        if (defer_boundary_gate
-            && pine_security_state(state.sec_id).publish_gate_tf_seconds > 0) {
+        // A buffered series flushes the preceding bucket before staging
+        // this child. Direct evaluators would expose it to the old caller.
+        if (defer_boundary_input && !pine_security_state(state.sec_id).lower_tf_use_input) {
             deferred = true;
             continue;
         }
@@ -2829,12 +2830,12 @@ void source::PineStrategyHost::scheduler_publish_security_boundary() {
 }
 
 void source::PineStrategyHost::scheduler_feed_deferred_security_input(
-        const Bar& bar, std::int64_t next_input_ms) {
+        const Bar& bar, std::int64_t next_input_ms, bool calling_bar_complete) {
     security_next_input_ms_ = next_input_ms;
     security_calling_close_ms_ = 0;
     for (auto& state : security_eval_states_) {
-        if (pine_security_state(state.sec_id).publish_gate_tf_seconds > 0)
-            pine_feed_security_eval_state(state, bar, false);
+        if (!pine_security_state(state.sec_id).lower_tf_use_input)
+            pine_feed_security_eval_state(state, bar, calling_bar_complete);
     }
 }
 
@@ -3499,10 +3500,8 @@ void source::PineStrategyHost::selected_clear_suppressed_evaluation(std::int64_t
 }
 
 // The Pine report series has one point per SOURCE slot this host published,
-// which is not the kernel's per-calculation cadence: a calc_on_order_fills
-// re-entry marks the slot it opened at the fill, the ordinary close
-// calculation then marks nothing, and the probe's suppressed tail marks a
-// slot generated code never calculated. The point also has to land inside
+// at the closing calculation, after any fill replies. The probe's suppressed
+// tail still marks a slot generated code never calculated. The point lands inside
 // this callback, before scheduler_record_broker_hash() folds the extremes it
 // just moved and before scheduler_record_range_end() re-marks the curve's
 // last point. So the cadence stays here and the recording does not: the

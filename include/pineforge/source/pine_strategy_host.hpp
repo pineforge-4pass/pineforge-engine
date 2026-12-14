@@ -1344,9 +1344,10 @@ private:
     void clear_historical_security_lookahead_projections();
     bool scheduler_feed_security_input(const Bar&, std::int64_t next_input_ms,
                                        bool calling_bar_complete,
-                                       bool defer_boundary_gate);
+                                       bool defer_boundary_input);
     void scheduler_publish_security_boundary();
-    void scheduler_feed_deferred_security_input(const Bar&, std::int64_t next_input_ms);
+    void scheduler_feed_deferred_security_input(const Bar&, std::int64_t next_input_ms,
+                                                bool calling_bar_complete);
     void scheduler_feed_aux_security(int chart_index, bool evaluates_chart);
     void scheduler_feed_deferred_aux_security(int chart_index);
     void scheduler_finish_security_sequence();

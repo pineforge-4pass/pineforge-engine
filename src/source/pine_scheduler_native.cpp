@@ -158,6 +158,30 @@ void PineScheduler::commit_coof_script_state(PineStrategyHost& host) {
 }
 
 namespace {
+// A selected calendar aggregate has to fit whole chart intervals on the
+// exchange clock. Own-bar charts still use the selected primary planner.
+bool selected_calendar_grid(const PineStrategyHost& host, const NativeRunSpec& spec,
+                            const pf_selected_window_config_v1& window) {
+    const auto input = native_calendar::parse_timeframe(spec.input_tf);
+    if (!input || !input->is_calendar()) return false;
+    const auto& chart_zone = host.chart_timezone();
+    if ((chart_zone.empty() ? "UTC" : chart_zone) != spec.timezone) return false;
+    const auto& consumer = detail::run_consumer(host);
+    const auto first = consumer.script_calendar_interval(window.start_ms);
+    const auto after = consumer.script_calendar_interval(window.end_ms);
+    return first && first->open_ms == window.start_ms && after && after->open_ms == window.end_ms;
+}
+
+// A dated calendar must extend past the final input: running out of dates
+// does not show that the rest of its period was closed.
+bool last_scheduled_day(const PineStrategyHost& host, std::int64_t stamp) {
+    const auto& dates = host.symbol_calendar();
+    const auto* day = dated_session(dates, stamp);
+    if (!day || day == &dates.back()) return false;
+    const auto period = detail::run_consumer(host).script_calendar_interval(stamp);
+    return period && day[1].first >= period->next_period_open_ms;
+}
+
 // At run begin, report an unsupported chart timeframe or calendar, or an off-grid
 // window boundary. Other count failures are engine faults after admission.
 int selected_executed_source_bars(const PineStrategyHost& host, const NativeRunSpec* spec,
@@ -249,17 +273,19 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     const bool selected_batch = !chart_periods && !retained_.is_stream
         && state.phase == NativeRunPhase::Batch
         && NativeExecutionConsumer::selected_window_admitted(host, &selected_window);
-    // A historical calendar chart includes the period still developing at the
-    // end of its supplied input. The kernel seals its available aggregate;
-    // input/security completion cursors keep their natural-close rules.
+    // An ordinary historical chart includes the developing calendar tail.
+    // In a selected window only the last scheduled input can finish it.
     // Generated N-day partitions already own their final-period rule. Streams
     // and the live runner's tail/suppression protocol keep their pending bars.
     const bool calendar_chart = needs_aggregation && !chart_periods && state.spec
-        && !selected_batch && state.phase == NativeRunPhase::Batch
+        && state.phase == NativeRunPhase::Batch
         && !retained_.is_stream && !retained_.bars.empty()
         && !host.realtime_tail() && !host.probe_suppress_tail_logic()
-        && chart_tf && chart_tf->is_calendar();
-    if (calendar_chart)
+        && chart_tf && chart_tf->is_calendar()
+        && (!selected_batch || (retained_.bars.back().timestamp < selected_window.end_ms
+            && selected_calendar_grid(host, *state.spec, selected_window)));
+    if (calendar_chart && (!selected_batch
+        || last_scheduled_day(host, retained_.bars.back().timestamp)))
         (void)detail::run_consumer(host).include_batch_script_tail(
             retained_.bars.back().timestamp);
     const std::int64_t first_ms = retained_.bars.empty() ? 0 : retained_.bars.front().timestamp;
@@ -304,7 +330,7 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
                 "calendar chart population refused or out of range after admission");
         expected_source_bars_ = static_cast<int>(*count);
     }
-    // A selected admitted batch run executes the script bars of the consumer's
+    // Other selected batches execute the script bars of the consumer's
     // own bucket walk, which the aggregator's per-input hint above does not
     // model: the last pending pre-T group is completed at the accepted T and an
     // unsealed window tail is never executed. The tail expectations
@@ -312,7 +338,7 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     // and a stream never reach this and keep the hint; completion cursors are
     // unchanged either way.
     // A selected run with a generated chart partition was refused above.
-    if (selected_batch)
+    if (selected_batch && !calendar_chart)
         expected_source_bars_ =
             selected_executed_source_bars(host, state.spec, selected_window, retained_.bars);
     if (history_mode_) expected_source_bars_ = static_cast<int>(host.history_tick_coverage().size());
@@ -500,37 +526,6 @@ void PineScheduler::input(
         && context.input_index + 1 < static_cast<int>(retained_.bars.size())) {
         next_input_ms = retained_.bars[static_cast<std::size_t>(context.input_index + 1)].timestamp;
     }
-    if (retained_.bar_magnifier && deferred_boundary_input_.active
-        && deferred_boundary_input_.prior_script_open_ms != context.script_interval.open_ms) {
-        // A sparse lower feed reveals the completed caller only when the next
-        // child arrives. Feed the retained final child first, then let the
-        // new caller's child proceed in timestamp order.
-        const std::int64_t completed_script_open =
-            deferred_boundary_input_.prior_script_open_ms;
-        const std::uint64_t deferred_input_caller =
-            deferred_boundary_input_.input_caller;
-        const std::uint64_t deferred_chart_caller =
-            deferred_boundary_input_.chart_caller;
-        {
-            PineRequestCallerScope deferred_scope(
-                host, deferred_input_caller, deferred_chart_caller);
-            (void)host.scheduler_feed_security_input(
-                deferred_boundary_input_.bar,
-                deferred_boundary_input_.next_input_ms, true, false);
-        }
-        // Keep the new caller's first child out of request.security until the
-        // completed caller's chart callback has observed the published value.
-        deferred_boundary_input_.bar = bar;
-        deferred_boundary_input_.next_input_ms = next_input_ms;
-        deferred_boundary_input_.prior_script_open_ms = completed_script_open;
-        deferred_boundary_input_.calling_bar_complete = false;
-        deferred_boundary_input_.all_security_states = true;
-        deferred_boundary_input_.active = true;
-        capture_deferred_callers(
-            deferred_boundary_input_, completed_script_open);
-        prior_input_script_open_ms_ = context.script_interval.open_ms;
-        return;
-    }
     // The generic calendar may wait for a later tradable opening before it
     // seals a script interval.  The source chart aggregator can have already
     // completed that interval on the prior raw bar.  Keep the new raw input
@@ -554,7 +549,24 @@ void PineScheduler::input(
     bool boundary = prior_input_script_open_ms_
         != std::numeric_limits<std::int64_t>::min()
         && prior_input_script_open_ms_ != context.script_interval.open_ms;
-    if (retained_input) {
+    if (retained_input && retained_.bar_magnifier) {
+        // The last child belongs to this caller, even if its callback waits
+        // for a later input. A following open proves the boundary without
+        // having to withhold this child from any of the evaluators.
+        const auto& script = context.script_interval;
+        if (next_input_ms != 0) {
+            calling_bar_complete = tf_change(bar.timestamp, next_input_ms, retained_.script_tf,
+                                             host.syminfo_.timezone, host.syminfo_.session);
+        } else {
+            // The end of the array alone proves nothing. A shortened slot
+            // has its own traded close, which the final input can reach.
+            const auto width = static_cast<std::int64_t>(host.script_tf_seconds_) * 1000;
+            calling_bar_complete = confirmed_script_interval_complete(context)
+                && script.last_traded_close_ms - script.open_ms < width;
+        }
+        if (current_script_bar_valid_ && current_script_bar_.timestamp >= prior_input_script_open_ms_)
+            boundary = false;
+    } else if (retained_input) {
         calling_bar_complete = flags.complete != 0U;
         boundary = flags.boundary != 0U;
         // A boundary completion names the script bar of the previous input.
@@ -565,7 +577,7 @@ void PineScheduler::input(
         // its own script bar and reaches every request.security state now;
         // bar() made the completed bar's boundary publication when it
         // calculated it.
-        if (boundary && calling_bar_complete && !retained_.bar_magnifier
+        if (boundary && calling_bar_complete
             && prior_input_script_open_ms_ != std::numeric_limits<std::int64_t>::min()
             && current_script_bar_valid_
             && current_script_bar_.timestamp >= prior_input_script_open_ms_) {
@@ -576,45 +588,11 @@ void PineScheduler::input(
         calling_bar_complete = confirmed_script_interval_complete(context);
         boundary = false;
     }
-    // The final sparse magnifier child is a partial requested bucket.  The
-    // legacy lower-TF pump does not promote that tail to a completed
-    // request.security value merely because the input array ended.
-    if (retained_.bar_magnifier && next_input_ms == 0)
-        calling_bar_complete = false;
-    bool security_boundary_ahead = false;
-    if (retained_.bar_magnifier && next_input_ms != 0) {
-        const bool caller_boundary = tf_change(
-            bar.timestamp, next_input_ms, retained_.script_tf,
-            host.syminfo_.timezone, host.syminfo_.session);
-        if (caller_boundary) {
-            for (const auto& state : host.security_eval_states_) {
-                if (host.pine_security_state(state.sec_id).publish_gate_tf_seconds > 0) {
-                    security_boundary_ahead = true;
-                    break;
-                }
-            }
-        }
-    }
-    if (security_boundary_ahead) {
-        deferred_boundary_input_.bar = bar;
-        deferred_boundary_input_.next_input_ms = next_input_ms;
-        deferred_boundary_input_.prior_script_open_ms = context.script_interval.open_ms;
-        deferred_boundary_input_.calling_bar_complete = true;
-        deferred_boundary_input_.all_security_states = false;
-        deferred_boundary_input_.active = true;
-        capture_deferred_callers(
-            deferred_boundary_input_, context.script_interval.open_ms);
-        prior_input_script_open_ms_ = context.script_interval.open_ms;
-        return;
-    }
-    const bool deferred_gate = host.scheduler_feed_security_input(
-        bar, next_input_ms, calling_bar_complete,
-        boundary && !retained_.bar_magnifier);
-    if (deferred_gate) {
+    if (host.scheduler_feed_security_input(bar, next_input_ms, calling_bar_complete, boundary)) {
         deferred_boundary_input_.bar = bar;
         deferred_boundary_input_.next_input_ms = next_input_ms;
         deferred_boundary_input_.prior_script_open_ms = prior_input_script_open_ms_;
-        deferred_boundary_input_.calling_bar_complete = false;
+        deferred_boundary_input_.calling_bar_complete = retained_.bar_magnifier && calling_bar_complete;
         deferred_boundary_input_.all_security_states = false;
         deferred_boundary_input_.active = true;
         capture_deferred_callers(
@@ -852,7 +830,9 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
             last_published_script_open_ms_ = bar.timestamp;
             if (history_mode_) finish_history_calculation(working, closing, host);
         }
-        if (history_mode_ ? closing : first) host.scheduler_mark_report_point(bar.timestamp);
+        // Fill replies can change the book again before the closing print.
+        // The walk has already sampled each lot's excursions at its prices.
+        if (closing) host.scheduler_mark_report_point(bar.timestamp);
         first = false;
         if (coof && !closing) restore_coof_script_state(host);
     };
@@ -957,9 +937,8 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     if (deferred_boundary_input_.active
         && !deferred_boundary_input_.all_security_states
         && deferred_boundary_input_.prior_script_open_ms == context.script_bar_open_ms) {
-        // The legacy magnifier feeds the boundary-triggering lower bar after
-        // the completed script callback; it does not replay the caller at the
-        // callback boundary.  The ordinary batch loop does replay it.
+        // The magnifier published the last child on its own input. The
+        // ordinary cursor discovers the close only on this boundary.
         if (!retained_.bar_magnifier)
             host.scheduler_publish_security_boundary();
     } else if (boundary_completion_ahead) {
@@ -1007,7 +986,7 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
                     deferred.calling_bar_complete, false);
             } else {
                 host.scheduler_feed_deferred_security_input(
-                    deferred.bar, deferred.next_input_ms);
+                    deferred.bar, deferred.next_input_ms, deferred.calling_bar_complete);
             }
         }
         deferred_boundary_input_ = {};

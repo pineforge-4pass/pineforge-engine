@@ -164,8 +164,8 @@ public:
     void set_script_period_source(std::shared_ptr<TimeframeAggregator::PeriodSource>,
                                   const Bar* bars, std::size_t n);
     // Run-begin opt-in: include the available aggregate at a batch's input
-    // horizon. Returns false for a naturally complete final interval, a stream
-    // or a selected window, leaving their completion and hash bytes unchanged.
+    // horizon. A selected calendar chart can request this seal when a dated
+    // schedule establishes an earlier close than the repeating calendar.
     bool include_batch_script_tail(std::int64_t final_input_ms);
     // Read-only chart population over the admitted native intervals. Counts
     // lazy boundary seals and a final natural close or opted-in batch tail,
