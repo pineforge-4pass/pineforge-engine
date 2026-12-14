@@ -43,7 +43,7 @@ public:
         fills_ = 0;
         fills_reached_ = false;
         day_equity_.reset();
-        return std::exchange(pending_.balance, Reason::None);
+        return std::exchange(pending_, Reason::None);
     }
 
     // Version 5 rule 22: the first account look follows
@@ -64,7 +64,6 @@ public:
     void count_fill(std::size_t cuts) {
         cuts_since_look_ += cuts;
         ++fills_;
-        if (at_cap()) reach({Reason::None, Reason::FillsPerDay}, fills_reached_);
     }
 
     // Recorded on TradingView: mark the whole book, including all fees,
@@ -75,7 +74,7 @@ public:
         peak_ = std::max(peak_, equity);
         if (limits.drawdown.active()) {
             const double limit = limits.drawdown.threshold(peak_);
-            if (peak_ - equity >= limit) reach({Reason::Drawdown}, drawdown_reached_);
+            if (peak_ - equity >= limit) reach(Reason::Drawdown, drawdown_reached_);
         }
     }
 
@@ -83,16 +82,7 @@ public:
 
     void look_loss(double equity) {
         if (watching_loss() && *day_equity_ - equity >= loss_limit())
-            reach({Reason::LossPerDay}, loss_reached_);
-    }
-
-    // Keep the decision across intervening fills, even if prices recover.
-    // Only at the account's pause do we know what is left to close.
-    Reason at_pause(bool held) {
-        // A calculation may have set a cap after the fills it counts.
-        if (at_cap()) reach({Reason::None, Reason::FillsPerDay}, fills_reached_);
-        const auto due = std::exchange(pending_.fills, Reason::None);
-        return held ? due : Reason::None;
+            reach(Reason::LossPerDay, loss_reached_);
     }
 
     static om::Call close(Reason reason, std::size_t ref) {
@@ -109,10 +99,14 @@ public:
 
         // A balance close takes priority over margin at this look.
         // A day boundary hands the outstanding close to the opening round.
-        if (pending_.balance == Reason::None) return Reason::None;
-        margin = {};
-        if (after_close) return Reason::None;
-        const auto due = std::exchange(pending_.balance, Reason::None);
+        if (pending_ != Reason::None) {
+            margin = {};
+            if (after_close) return Reason::None;
+        }
+        // The count already blocks new orders at the fill. At this look
+        // the cap can hand its close straight to the waiting margin place.
+        if (at_cap()) reach(Reason::FillsPerDay, fills_reached_);
+        const auto due = std::exchange(pending_, Reason::None);
         return held ? due : Reason::None;
     }
 
@@ -126,7 +120,7 @@ public:
     std::size_t losing_days() const { return streak_.count(); }
     std::size_t fills() const { return fills_; }
     bool fills_reached() const { return fills_reached_; }
-    Reason pending_balance() const { return pending_.balance; }
+    Reason pending_balance() const { return pending_; }
 
 private:
     double loss_limit() const {
@@ -146,18 +140,11 @@ private:
                fills_ >= static_cast<std::size_t>(limits.fills_per_day);
     }
 
-    struct Pending {
-        Reason balance = Reason::None;
-        Reason fills = Reason::None;
-
-        bool empty() const { return balance == Reason::None && fills == Reason::None; }
-    };
-
     // Finish the whole round before closing. Simultaneous limits share a close.
-    void reach(Pending close, bool& reached) {
+    void reach(Reason reason, bool& reached) {
         if (reached) return;
         reached = true;
-        if (pending_.empty()) pending_ = close;
+        if (pending_ == Reason::None) pending_ = reason;
     }
 
     double peak_;
@@ -168,7 +155,7 @@ private:
     bool fills_reached_ = false;
     bool loss_reached_ = false;
     bool drawdown_reached_ = false;
-    Pending pending_;
+    Reason pending_ = Reason::None;
 };
 
 } // namespace pine::orders

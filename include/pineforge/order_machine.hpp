@@ -331,8 +331,6 @@ public:
     virtual Due booked(const Booked& lot, Steps waiting) = 0;
     virtual Due look(double price, Steps waiting) = 0;
     virtual void traded(const Fill&) {}
-    // After a point look has placed or carried a margin call, before collection.
-    virtual void after_look(Steps) {}
 };
 
 // Lots: one balance cannot tell how much of a particular id is left.

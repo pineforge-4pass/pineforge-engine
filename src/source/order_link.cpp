@@ -350,10 +350,6 @@ order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiti
     return due;
 }
 
-void OrderLink::Run::after_look(order_machine::Steps) {
-    send_account_close(risk.at_pause(!account.state().lots.empty()));
-}
-
 void OrderLink::Run::send_account_close(pine::orders::Risk::Reason reason) {
     if (auto call = close_for(reason)) machine.account_close(std::move(*call));
 }

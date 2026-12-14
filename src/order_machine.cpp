@@ -639,7 +639,6 @@ void Machine::look(double price) {
     }
     if (due.sent)
         for (auto& lot : state_.lots) sleep_exits(lot);
-    money_->after_look(due.steps);
 }
 
 // Order machine 4.4, rules 2d and 2f: send at the account look and

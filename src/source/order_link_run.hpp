@@ -61,7 +61,6 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     order_machine::Due booked(const order_machine::Booked& lot, order_machine::Steps waiting) override;
     order_machine::Due look(double price, order_machine::Steps waiting) override;
     void traded(const order_machine::Fill& fill) override;
-    void after_look(order_machine::Steps) override;
     std::optional<order_machine::Call> close_for(pine::orders::Risk::Reason reason);
     void send_account_close(pine::orders::Risk::Reason reason);
 
