@@ -33,6 +33,10 @@ public:
         set_syminfo_mintick(1);
     }
 
+    Book(double capital, std::string_view signals, double qty_step) : Book(capital, signals) {
+        set_syminfo_metadata("qty_step", qty_step);
+    }
+
     void on_source_bar(const Bar&) override {
         const auto i = static_cast<std::size_t>(pine_bar_index());
         if (i < signals_.size()) {
@@ -88,16 +92,21 @@ bool check_lot(const char* row, double capital, double units) {
 int main() {
     constexpr double a = 100000.000061, b = 120016.000072, c = 160008.000089;
 
-    // R1. Derived, not measured. From flat, rounding up must not prevent
-    // a full fractional opening in either direction without a lot step.
-    bool ok = Book(a, "L").check("R1 buy A", a / price);
-    ok &= Book(b, "L").check("R1 buy B", b / price);
-    ok &= Book(c, "L").check("R1 buy C", c / price);
-    ok &= Book(a, "S").check("R1 sell A", a / price);
+    // R1. With a declared step of 0.0001, both sides open as many
+    // whole steps as the equity buys at 64.
+    // derived from recorded rules 18c
+    bool ok = Book(a, "L", 0.0001).check("R1 buy A", 1562.5);
+    // derived from recorded rules 18c
+    ok &= Book(b, "L", 0.0001).check("R1 buy B", 1875.25);
+    // derived from recorded rules 18c
+    ok &= Book(c, "L", 0.0001).check("R1 buy C", 2500.125);
+    // derived from recorded rules 18c
+    ok &= Book(a, "S", 0.0001).check("R1 sell A", 1562.5);
 
     // R2. Derived, not measured. Flat prices keep equity constant. Every
     // turn must open the full opposite side, including the last signal.
-    ok &= Book(a, "LSLSL").check("R2 turns", a / price);
+    // derived from recorded rules 18c
+    ok &= Book(a, "LSLSL", 0.0001).check("R2 turns", 1562.5);
 
     // R3. The unrounded equity with a declared lot step stands on a
     // TradingView recording. Each size floors to the lot below it.

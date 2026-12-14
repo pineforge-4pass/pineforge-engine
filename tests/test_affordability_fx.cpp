@@ -955,11 +955,10 @@ int main() {
                                        mk_bar(3000, 100.0), mk_bar(4000, 100.0)};
         // Hand arithmetic, 15 units at 100 on 1000, 50 %:
         //   unit margin = 100 * 1.5 * 0.5 = 75, required = 1125 > 1000,
-        //   restore = 125 / 75, slice = 4x (no lot grid), survivor 625 <= 1000.
-        const double restore = (15.0 * 75.0 - 1000.0) / 75.0;
-        const double slice = 4.0 * restore;
+        //   floor(125 / 75 / 0.0001) = 16666 steps. Four times that
+        //   leaves 150000 - 66664 = 83336 steps on the original side.
         for (const bool is_long : {true, false}) {
-            CarriedRollProbe eng(is_long, 50.0, 100.0, 1000.0, 15.0, 0.0);
+            CarriedRollProbe eng(is_long, 50.0, 100.0, 1000.0, 15.0, 0.0001);
             CHECK(eng.set_account_currency_fx_series(timestamps, stepped, 2));
             eng.run(flat.data(), (int)flat.size());
             std::printf("  F7 2x %s 1->1.5: err='%s' trades=%d pos=%.17g\n",
@@ -971,11 +970,13 @@ int main() {
             CHECK(eng.trades() == 1);
             if (eng.trades() == 1) {
                 CHECK(eng.trade(0).exit_id == std::string("__margin_call__"));
-                CHECK(eng.trade(0).qty == slice);
+                // derived from recorded rules 21b
+                CHECK(eng.trade(0).qty == 66664 * 0.0001);
                 CHECK(eng.trade(0).exit_price == 100.0);
                 CHECK(eng.trade(0).exit_time == 3000);
             }
-            CHECK(eng.position() == (is_long ? 15.0 - slice : -(15.0 - slice)));
+            // derived from recorded rules 21b
+            CHECK(eng.position() == (is_long ? 83336 : -83336) * 0.0001);
         }
         // Per-side ratios: the side's own maintenance ratio decides. At 25 %
         // the same book needs 562.5 <= 1000 and takes nothing, whichever
