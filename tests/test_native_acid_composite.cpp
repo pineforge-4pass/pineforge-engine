@@ -1395,15 +1395,16 @@ void check_run_features(const Run& run) {
                     if (const auto* tr = std::get_if<no::Trail>(&row.definition->request.trigger))
                         resolved = same(tr->offset, ACID_T3_TICKS * ACID_TICK) && !tr->ticks;
         C(id, nm, resolved, "TrailTicks{6} resolved at acceptance to the price distance 1.5, spelling cleared");
-        // The running best is the favourable enclosing tick of each print (a sell
-        // trail: ceil), the level best - 6 ticks (native-engine.md:384-387, :900-915).
-        const double best[3] = {ceil_tick(g_b15[G_E3FILL].high), ceil_tick(g_b15[G_E3FILL + 1].high),
-                                ceil_tick(g_b15[G_E3FILL + 2].high)};
+        // expectation corrected: enclosing tick -> chart high, because
+        // rule 12b places the stop after measuring from the full high.
+        const double best[3] = {g_b15[G_E3FILL].high, g_b15[G_E3FILL + 1].high,
+                                g_b15[G_E3FILL + 2].high};
         for (int k = 0; k < 3; ++k) {
             const int gi = G_E3FILL + k;
             std::optional<NativeTrailState> ts;
             for (const auto& [g, s] : h.trails) if (g == gi) ts = s;
-            C(id, nm, ts && ts->activated && same(ts->best_price, best[k]) && same(ts->current_level, best[k] - 1.5),
+            C(id, nm, ts && ts->activated && same(ts->best_price, best[k])
+                      && same(ts->current_level, floor_tick(best[k] - 1.5)),
               fmt("bar %d trail best %s level %s", gi, ts ? D(ts->best_price).c_str() : "-",
                   ts ? D(ts->current_level).c_str() : "-"));
         }

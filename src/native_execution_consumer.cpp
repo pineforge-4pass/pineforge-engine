@@ -6534,7 +6534,8 @@ NativeExecutionTermsFacts NativeExecutionConsumer::build_terms_facts(
         const auto* trail = std::get_if<native_order::Trail>(&trigger);
         double stop = 0.0;
         if (!trail || !native_matching::checked_trail_stop(
-                active->best_at_trigger, trail->offset, out.is_buy, &stop, ladder_tick())) {
+                active->best_at_trigger, trail->offset, out.is_buy, &stop, ladder_tick(),
+                requests_.instance_->trigger_tick)) {
             throw std::logic_error("native active trail has no representable trigger");
         }
         out.trigger_level = stop;
@@ -7809,14 +7810,14 @@ void NativeExecutionConsumer::match_path(
             const auto* trail = std::get_if<native_order::Trail>(&trigger);
             double stop = 0.0;
             if (trail && native_matching::checked_trail_stop(
-                    tracking->best, trail->offset, buy, &stop, ladder_tick())) return stop;
+                    tracking->best, trail->offset, buy, &stop, ladder_tick(), grid.tick)) return stop;
         }
         if (const auto* active = std::get_if<native_order::TrailActive>(&state)) {
             const auto* trail = std::get_if<native_order::Trail>(&trigger);
             double stop = 0.0;
             if (trail && native_matching::checked_trail_stop(
                     active->best_at_trigger, trail->offset, buy, &stop,
-                    ladder_tick())) return stop;
+                    ladder_tick(), grid.tick)) return stop;
         }
         (void)kind;
         return std::nullopt;
@@ -7970,7 +7971,7 @@ void NativeExecutionConsumer::match_path(
             if (!trail) return TriggerReach::Absent;
             double stop = 0.0;
             if (!native_matching::checked_trail_stop(track->best, trail->offset, buy,
-                                                    &stop, ladder_tick())) {
+                                                    &stop, ladder_tick(), grid.tick)) {
                 return TriggerReach::Unrepresentable;
             }
             hit = native_matching::trail_stop_hit(
@@ -8774,7 +8775,7 @@ std::optional<NativeTrailState> NativeExecutionConsumer::trail_state(
     const auto& trail = std::get<native_order::Trail>(live->request().trigger);
     if (!native_matching::checked_trail_stop(
             state.best_price, trail.offset, request_is_buy(engine, *live),
-            &state.current_level, ladder_tick())) {
+            &state.current_level, ladder_tick(), requests_.instance_->trigger_tick)) {
         return std::nullopt;
     }
     return state;

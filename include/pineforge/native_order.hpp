@@ -288,8 +288,9 @@ struct TrailTicks {
     double ticks = 0.0;
 };
 /// offset is a price distance: the stop rides `offset` behind the running
-/// best. Zero is legal and means "ride the best": the exit is the first
-/// adverse move past it. Negative and nonfinite offsets are rejected.
+/// best. At zero distance a grid trigger can fill on the best tick
+/// (rule 2f); a raw trigger waits for an adverse move past the best.
+/// Negative and nonfinite offsets are rejected.
 /// arm_price absent means the trail is already armed and starts riding at the
 /// first print. Under a FromOwnerFill anchor it means the owner's fill
 /// supplies the threshold, which is that anchor's whole point: absent is the

@@ -996,9 +996,8 @@ const ExecutionAppliedEvent* as_applied(const CommandEvent& event) noexcept {
     return std::get_if<ExecutionAppliedEvent>(&event);
 }
 
-// A trail offset is a finite price distance. Zero is the "ride the best"
-// spelling: the level is the best itself and only a move strictly past it
-// exits. Negative and nonfinite offsets stay rejected.
+// A trail offset is a finite price distance. Zero places the stop at
+// the best. The matcher decides when the path reaches it.
 bool valid_trail_offset(double offset) noexcept {
     return std::isfinite(offset) && offset >= 0.0;
 }
@@ -4032,7 +4031,8 @@ bool WorkingRequestCore::trail_level_ok(double best, double offset, bool is_buy,
     // activation the matcher reported, so a second spelling here would refuse
     // a hit the matcher just booked.
     double level = 0.0;
-    if (!native_matching::checked_trail_stop(best, offset, is_buy, &level, ladder_tick)) {
+    if (!native_matching::checked_trail_stop(best, offset, is_buy, &level, ladder_tick,
+                                              instance_->trigger_tick)) {
         return false;
     }
     if (stop) *stop = level;
@@ -6089,22 +6089,15 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_trigger(
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
-        // The print the arm happened at is the arm's quantized print: the
-        // arm level's ladder point on a crossing, the print's tick otherwise
-        // (the print itself without a grid, already checked above).
+        // Rule 12b: a start has its tick. An already running trail sees
+        // the chart price, including the part between ticks.
         const double arm_print = trail->arm_price
             ? native_matching::grid_reached_print(begin->reached_price, *trail->arm_price,
                                                   /*le=*/is_buy, grid)
-            : native_matching::grid_best_print(begin->reached_price, is_buy, grid);
-        // The best the trail starts riding is that print, floored by the
-        // host's seed when it named one: the favourable one of the two, with
-        // the seed put on the ladder exactly like an observed print so the
-        // running best stays on it. The activation still reports the print
-        // it happened at, not the seed.
+            : begin->reached_price;
         double best = arm_print;
         if (trail->best_seed) {
-            const double seed =
-                native_matching::grid_best_print(*trail->best_seed, is_buy, grid);
+            const double seed = *trail->best_seed;
             best = is_buy ? std::min(best, seed) : std::max(best, seed);
         }
         if (best != begin->reached_price
@@ -6120,11 +6113,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_trigger(
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
-        // The running best follows the quantized path: the observed print's
-        // tick, nearest under HalfUp and the favourable enclosing tick under
-        // Directional, so a print that reads the same tick as the best is no
-        // improvement (grid_best_print is the identity without a grid).
-        const double print = native_matching::grid_best_print(extremum->reached_price, is_buy, grid);
+        const double print = extremum->reached_price;
         const double next_best = is_buy ? std::min(track->best, print)
                                         : std::max(track->best, print);
         if (next_best == track->best) return NoChange{NoChangeReason::NoTransition};
@@ -6290,11 +6279,10 @@ Preparation<Installed> WorkingRequestCore::apply_trigger(
         const double arm_print = trail->arm_price
             ? native_matching::grid_reached_print(begin->reached_price, *trail->arm_price,
                                                   /*le=*/is_buy, grid)
-            : native_matching::grid_best_print(begin->reached_price, is_buy, grid);
+            : begin->reached_price;
         double best = arm_print;
         if (trail->best_seed) {
-            const double seed =
-                native_matching::grid_best_print(*trail->best_seed, is_buy, grid);
+            const double seed = *trail->best_seed;
             best = is_buy ? std::min(best, seed) : std::max(best, seed);
         }
         if (best != begin->reached_price
@@ -6310,7 +6298,7 @@ Preparation<Installed> WorkingRequestCore::apply_trigger(
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
-        const double print = native_matching::grid_best_print(extremum->reached_price, is_buy, grid);
+        const double print = extremum->reached_price;
         const double next_best = is_buy ? std::min(track->best, print)
                                         : std::max(track->best, print);
         if (next_best == track->best) return NoChange{NoChangeReason::NoTransition};

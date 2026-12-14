@@ -115,11 +115,14 @@ inline double grid_ladder_price(double index, double tick, bool le) noexcept {
     return le ? std::max(product, quotient) : std::min(product, quotient);
 }
 
-// Nearest tick, ties away from zero. Spelled as the product on purpose: the
-// sizing rule SizePrice::SignalOnTick pins this exact form.
+// Rule 1: divide the bar print by its tick before rounding.
+inline double grid_nearest_index(double price, double tick) noexcept {
+    return std::floor(price / tick + 0.5);
+}
+
 inline double grid_round_half_up(double price, double tick) noexcept {
     if (!std::isfinite(price) || !grid_active(tick)) return price;
-    return std::round(price / tick) * tick;
+    return grid_nearest_index(price, tick) * tick;
 }
 
 // The tick on one named side of the price; a ladder price is its own tick.
@@ -139,7 +142,7 @@ struct GridThreshold {
 // The outermost price whose half-up ladder index is still inside the closed
 // region (index <= for le, >= otherwise): the exact binary64 boundary of
 // grid_round_half_up, not the product (index +/- 0.5) * tick. The product is
-// not that boundary — a tie print rounds away from zero and so lies OUTSIDE
+// not that boundary — a tie print rounds up and so lies OUTSIDE
 // a `<=` region, and a decimal half tick lands one or two ULPs to either side
 // of the product — so the nominal half tick is walked to the last price the
 // rounding itself keeps inside. Bounded: a half tick is never more than a few
@@ -148,7 +151,7 @@ inline double grid_half_up_boundary(double index, bool le, double tick) noexcept
     double boundary = (le ? index + 0.5 : index - 0.5) * tick;
     if (!std::isfinite(boundary)) return boundary;
     const auto inside = [&](double price) noexcept {
-        const double k = std::round(price / tick);
+        const double k = grid_nearest_index(price, tick);
         return le ? k <= index : k >= index;
     };
     const double inf = std::numeric_limits<double>::infinity();
@@ -163,19 +166,14 @@ inline double grid_half_up_boundary(double index, bool le, double tick) noexcept
     return boundary;
 }
 
-// The raw price at which the quantized path first enters the closed region
-// first_region_entry tests. Half-up rounding opens the region at the exact
-// boundary of its own rounding (grid_half_up_boundary); a directional path
-// extends its own excursion to the enclosing tick, so the region opens a tick
-// early with the boundary itself left outside by the same nanotick.
+// Rules 1 and 12a: the side selects the order's tick. The bar reaches
+// that tick at the half-up boundary on either side.
 inline double grid_region_threshold(
         double level, bool le, const GridThreshold& grid) noexcept {
     if (!std::isfinite(level) || !grid_active(grid.tick)) return level;
     const double index = le ? grid_index_down(level, grid.tick)
                             : grid_index_up(level, grid.tick);
-    if (grid.half_up) return grid_half_up_boundary(index, le, grid.tick);
-    const double shift = 1.0 - kGridBoundaryTicks;
-    return (le ? index + shift : index - shift) * grid.tick;
+    return grid_half_up_boundary(index, le, grid.tick);
 }
 
 // Region is price <= level when le is true, otherwise price >= level.
@@ -200,27 +198,12 @@ inline bool region_reached(double reached, double level, bool le,
     return in_region(reached, grid_region_threshold(level, le, grid), le);
 }
 
-// The quantized print of a reached activation. On a crossing (the print is
-// the level) it is the level's own ladder point: the level when it is one,
-// else the enclosing tick on the region's side, which is where a quantized
-// path first stands inside the region under either rounding. Otherwise it is
-// the print's tick: the nearest under HalfUp, the enclosing tick on the
-// region's side under Directional. Identity without a grid.
+// A crossing names the order's tick. Other prints use rule 1.
 inline double grid_reached_print(double reached, double level, bool le,
                                  const GridThreshold& grid = {}) noexcept {
     if (!std::isfinite(reached) || !grid_active(grid.tick)) return reached;
     if (reached == level) return grid_round_directional(level, grid.tick, !le);
-    if (grid.half_up) return grid_round_half_up(reached, grid.tick);
-    return grid_round_directional(reached, grid.tick, !le);
-}
-
-// A trail's running best on the quantized path: a sell trail's best is a high
-// and extends upward, a buy trail's best is a low and extends downward, so
-// the Directional tick is on the favourable side. Identity without a grid.
-inline double grid_best_print(double price, bool buy, const GridThreshold& grid = {}) noexcept {
-    if (!std::isfinite(price) || !grid_active(grid.tick)) return price;
-    if (grid.half_up) return grid_round_half_up(price, grid.tick);
-    return grid_round_directional(price, grid.tick, !buy);
+    return grid_round_half_up(reached, grid.tick);
 }
 
 // First remaining-suffix entry into a closed price region. include_current
@@ -314,10 +297,9 @@ inline std::optional<GeometricHit> first_limit_entry(
         if (!std::isfinite(base_index)) return std::nullopt;
         const double target_index = buy ? (base_index - n_ticks) : (base_index + n_ticks);
         if (!std::isfinite(target_index)) return std::nullopt;
-        target_threshold = grid.half_up
-            ? grid_half_up_boundary(target_index, buy, grid.tick)
-            : (buy ? target_index + (1.0 - kGridBoundaryTicks)
-                   : target_index - (1.0 - kGridBoundaryTicks)) * grid.tick;
+        // Rules 1 and 13. Count the excursion at the nearest tick
+        // even when the limit level was rounded directionally.
+        target_threshold = grid_half_up_boundary(target_index, buy, grid.tick);
         if (!std::isfinite(target_threshold)) return std::nullopt;
         use_threshold = true;
         if (is_open_point && !require_open_penetration) {
@@ -418,16 +400,13 @@ inline bool ladder_trail_stop(double best, double offset, bool buy, double tick,
 // Sell trail: stop = best - offset, must sit strictly below best.
 // Buy trail: stop = best + offset, must sit strictly above best.
 // A zero offset is the "ride the best" spelling: the stop IS the best and the
-// strictness requirement does not apply, because the exit is the first move
-// strictly past it (trail_zero_stop_hit). Returns false on a nonfinite or
+// strictness requirement does not apply. Returns false on a nonfinite or
 // negative offset or an absorbed/overflowed level. A finite nonpositive stop
 // is still reported; callers do not clamp it.
-// `ladder_tick` is the run's own declared price tick (NativeRunSpec::price_tick),
-// whatever the quantization mode: a stop it names a whole number of ticks away
-// from a best on the ladder is that ladder point (ladder_trail_stop). Zero --
-// the default every caller without a ladder keeps -- is the raw subtraction.
+// The declared tick names whole distances. Only an active trigger grid
+// places the resulting stop on a tick when the best is between ticks.
 inline bool checked_trail_stop(double best, double offset, bool buy, double* stop_out,
-                               double ladder_tick = 0.0) noexcept {
+                               double ladder_tick = 0.0, double trigger_tick = 0.0) noexcept {
     if (stop_out) *stop_out = std::numeric_limits<double>::quiet_NaN();
     if (!std::isfinite(best) || !std::isfinite(offset) || offset < 0.0) return false;
     double stop = buy ? best + offset : best - offset;
@@ -438,8 +417,10 @@ inline bool checked_trail_stop(double best, double offset, bool buy, double* sto
         if (buy && !(stop > best)) return false;
         if (!buy && !(stop < best)) return false;
     }
+    // Rule 12b: apply the offset to the full best before placing the stop.
+    stop = grid_round_directional(stop, trigger_tick, buy);
     if (stop_out) *stop_out = stop;
-    return true;
+    return std::isfinite(stop);
 }
 
 inline bool trail_best_improves(double best, double price, bool buy) noexcept {
@@ -447,23 +428,8 @@ inline bool trail_best_improves(double best, double price, bool buy) noexcept {
     return buy ? price < best : price > best;
 }
 
-// The ladder index of a best on the quantized path (grid_best_print's index):
-// exact on the ladder, else the nearest under HalfUp and the favourable
-// enclosing tick under Directional.
-inline double grid_best_index(double best, bool buy, const GridThreshold& grid) noexcept {
-    const double exact = grid_exact_index(best, grid.tick);
-    if (!std::isnan(exact)) return exact;
-    if (grid.half_up) return std::round(best / grid.tick);
-    return buy ? grid_index_down(best, grid.tick) : grid_index_up(best, grid.tick);
-}
-
-// Zero-offset ride: the level is the best itself, so only a move strictly
-// past it exits. A cursor already strictly past the best exits at the cursor;
-// an adverse remaining suffix exits at the best. A favorable or flat suffix
-// never exits, so arming at the best cannot immediately fire the same trail.
-// Under a grid "strictly past" is on the ladder (L8b): the closed region one
-// tick beyond the best's ladder point, tested exactly like every other
-// trigger, with the crossing still booked at the best.
+// Rules 2f and 13. On the grid a stop at the best can fill on the
+// current tick. The ordinary stop search supplies the price.
 inline std::optional<GeometricHit> trail_zero_stop_hit(
         double from, double to, const GeometricHit& start, double best, bool buy,
         const GridThreshold& grid = {}) noexcept {
@@ -475,11 +441,8 @@ inline std::optional<GeometricHit> trail_zero_stop_hit(
         return std::nullopt;
     }
     if (grid_active(grid.tick)) {
-        const bool le = !buy;
-        const double past = (grid_best_index(best, buy, grid) + (buy ? 1.0 : -1.0)) * grid.tick;
-        auto hit = first_region_entry(from, to, start, past, le, true, grid);
-        if (hit && hit->at_level) hit->price = best;
-        return hit;
+        const double stop = grid_round_directional(best, grid.tick, buy);
+        return first_region_entry(from, to, start, stop, !buy, true, grid);
     }
     if (buy ? current > best : current < best) {
         return GeometricHit{t_start, current, false};
@@ -500,14 +463,13 @@ inline std::optional<GeometricHit> trail_stop_hit(
         const GridThreshold& grid = {}, double ladder_tick = 0.0) noexcept {
     const double t_start = start.t;
     double stop = 0.0;
-    if (!checked_trail_stop(best, offset, buy, &stop, ladder_tick)) return std::nullopt;
+    if (!checked_trail_stop(best, offset, buy, &stop, ladder_tick, grid.tick)) return std::nullopt;
     if (!std::isfinite(from) || !std::isfinite(to) || !std::isfinite(t_start)
         || t_start < 0.0 || t_start > 1.0) {
         return std::nullopt;
     }
     if (offset == 0.0) return trail_zero_stop_hit(from, to, start, best, buy, grid);
-    const bool le = !buy;
-    return first_region_entry(from, to, start, stop, le, true, grid);
+    return first_region_entry(from, to, start, stop, !buy, true, grid);
 }
 
 }  // namespace native_matching
