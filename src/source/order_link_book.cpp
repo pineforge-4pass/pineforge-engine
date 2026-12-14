@@ -129,12 +129,22 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     auto& point = event.cursor.point;
     point = current->decision.coordinate;
     point.interval_index = bar.index;
-    point.open_ms = point.effective_time_ms = bar.time_ms;
+    point.open_ms = bar.time_ms;
+    // No TradingView recording decides live ticks; the order machine's rule
+    // for them applies here: a print carries its own time, a bar-modelled
+    // point carries the bar's label, and a fill never predates the
+    // calculation that placed it.
+    if (host.scheduler_.input_is_observed_ticks()) {
+        point.effective_time_ms = std::max(point.effective_time_ms,
+                                           current->decision.decision_floor_ms);
+    } else {
+        point.effective_time_ms = bar.time_ms;
+        point.source_price_time_ms = source_time_ms;
+    }
     event.raw_price = machine.state().here;
     event.resolved_price = fill.price;
     // A live print keeps its source time and has no modeled waypoint.
     if (point.provenance != NativePriceProvenance::ObservedPrint) {
-        point.source_price_time_ms = source_time_ms;
         point.path_phase = phase;
         if (phase == NativePathPhase::Open) {
             point.provenance = NativePriceProvenance::ModeledOHLCOpen;
@@ -168,7 +178,6 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
                                                            bool whole_child) {
     if (fill.refused) return {};
 
-    const execution::PhysicalExecutionContext context{bar.time_ms, bar.index, std::nullopt, rate};
     const Note margin{Note::MarginCall, {}, {}};
     const auto& note = fill.margin ? margin : notes.at(fill.call.ref);
     execution::Fill part{fill.price, note.id, note.comment};
@@ -204,6 +213,12 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
 
     auto event = execution_event(fill, part, note.kind);
     part.incarnation = event.definition ? event.handle().incarnation : last_opening + 1;
+    // Only a fill on a print has a trade time of its own. A closing
+    // calculation still books the trade under the chart bar's label.
+    const auto& point = event.cursor.point;
+    const auto time = point.provenance == NativePriceProvenance::ObservedPrint
+        ? point.effective_time_ms : bar.time_ms;
+    const execution::PhysicalExecutionContext context{time, bar.index, std::nullopt, rate};
 
     using order_action::step_units;
     using order_machine::Steps;
@@ -357,7 +372,6 @@ bool OrderLink::Run::book_children() {
         Steps left = 0;
         std::size_t turn = 0;
         ClosedLotExcursion excursion;
-        bool needed_early = false;
         double exit_fee = 0;
     };
     std::vector<Opening> originals(count);
@@ -401,7 +415,6 @@ bool OrderLink::Run::book_children() {
             slices.push_back({lot, child, taken});
             original.excursion.favorable += cut.run_up;
             original.excursion.adverse += std::abs(cut.drawdown);
-            if (i < original.turn) original.needed_early = true;
             wanted -= taken;
             original.left -= taken;
             if (recut && !original.left) ++oldest;
@@ -409,20 +422,61 @@ bool OrderLink::Run::book_children() {
     }
     if (slices.size() != child_rows || (recut && oldest != count)) return false;
 
-    // FIFO may show an opening before its own child trades. Quote just
-    // those rows from the original lots, without another settlement or
-    // excursion sample. The leg supplies the exit text at its fill.
+    // A later slice can fail even when every whole close is finite.
+    // Quote the entire FIFO split before replacing any settlement.
     std::vector<Trade> whole(recut ? count : 0);
     const execution::PhysicalExecutionContext context{bar.time_ms, bar.index, std::nullopt, rate};
-    for (std::size_t i = 0; i < count; ++i) {
+    for (std::size_t i = 0; i < whole.size(); ++i) {
         auto& original = originals[i];
-        if (!original.needed_early) continue;
         const auto& lot = lots[i];
         const auto& child = children[original.turn];
         original.exit_fee = host.calc_commission_at(std::abs(child.price), lot.qty, rate);
         whole[i] = host.build_close_trade_with_costs(lot, lot.qty, child.price,
             child.side == order_machine::Side::Sell, host.open_entry_commission(lot),
             original.exit_fee, context, &original.excursion, false);
+    }
+
+    std::vector<Trade> amended;
+    if (recut) {
+        amended.reserve(slices.size());
+        auto sums = host.closed_profit_sums();
+        for (const auto lot : order) {
+            const auto& transaction = whole[lot];
+            const auto& child = children[originals[lot].turn];
+            const double ticket = tv_money_round(originals[lot].exit_fee);
+            double fee_left = ticket;
+            while (amended.size() < slices.size() && slices[amended.size()].child == lot) {
+                const auto& slice = slices[amended.size()];
+                const auto& original = whole[slice.lot];
+                auto& row = amended.emplace_back(original);
+                row.qty = step_units(slice.steps, market.step);
+                const double share = row.qty / original.qty;
+                row.commission = 0;
+                if (host.commission_value_ != 0) {
+                    const auto entry = std::max(0.0, original.commission - originals[slice.lot].exit_fee);
+                    const bool last = amended.size() == slices.size() || slices[amended.size()].child != lot;
+                    const double exit = host.commission_type_ == CommissionType::CASH_PER_ORDER
+                        ? take_flat_fee(ticket, fee_left, slice.steps, child.steps, last)
+                        : ticket * row.qty / transaction.qty;
+                    row.commission = tv_money_round(tv_money_round(entry * share) + tv_money_round(exit));
+                }
+                row.pnl = tv_money_round((original.pnl + original.commission) * share) - row.commission;
+                const double cost = row.entry_price * row.qty * settings.point_value * rate;
+                row.pnl_pct = cost > 0 ? row.pnl / cost * 100 : 0;
+                row.max_runup *= share;
+                row.max_drawdown *= share;
+                sums.add(row.pnl);
+                if (!internal::closed_row_all_finite(row) || !(row.qty > 0) || !sums.finite()) {
+                    // The fills stand. Keep the unsplit closes in opening
+                    // order and expose none of the failed amendment.
+                    for (const auto& opening : originals)
+                        settle(children[opening.turn], true);
+                    throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                                  "non-finite amended trade row");
+                }
+            }
+        }
+        host.validate_close_trade_counters(amended.data(), amended.size());
     }
 
     const auto first = host.closed_trade_count();
@@ -454,8 +508,6 @@ bool OrderLink::Run::book_children() {
             transaction = host.trades_[start];
             transaction.max_runup = excursion.favorable;
             transaction.max_drawdown = excursion.adverse;
-            const double ticket = tv_money_round(event.current_ticket);
-            double fee_left = ticket;
 
             // Replace this one close before its account observation. Fold
             // its slices forward from the exact sums before the close.
@@ -467,32 +519,14 @@ bool OrderLink::Run::book_children() {
             host.trades_.resize(start);
             --closed;
             while (next < slices.size() && slices[next].child == lot) {
-                const auto& slice = slices[next++];
-                const auto& original = whole[slice.lot];
-                Trade row = original;
+                const auto& original = whole[slices[next].lot];
+                auto& row = amended[next++];
+                row.exit_time = transaction.exit_time;
                 row.exit_id = transaction.exit_id;
                 row.exit_comment = transaction.exit_comment;
                 row.exit_from_bracket = true;
-                row.qty = step_units(slice.steps, market.step);
-                const double share = row.qty / original.qty;
-                row.commission = 0;
-                if (host.commission_value_ != 0) {
-                    const auto entry = std::max(0.0, original.commission - originals[slice.lot].exit_fee);
-                    const double exit = host.commission_type_ == CommissionType::CASH_PER_ORDER
-                        ? take_flat_fee(ticket, fee_left, slice.steps, child.steps,
-                                        next == slices.size() || slices[next].child != lot)
-                        : ticket * row.qty / transaction.qty;
-                    row.commission = tv_money_round(tv_money_round(entry * share) + tv_money_round(exit));
-                }
-                row.pnl = tv_money_round((original.pnl + original.commission) * share) - row.commission;
-                const double cost = row.entry_price * row.qty * settings.point_value * rate;
-                row.pnl_pct = cost > 0 ? row.pnl / cost * 100 : 0;
-                row.max_runup *= share;
-                row.max_drawdown *= share;
-                if (!internal::closed_row_all_finite(row) || !(row.qty > 0))
-                    throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                                  "Invalid global exit slice");
-                host.validate_close_trade_counters(&row, 1);
+                row.sampled_max_runup = original.sampled_max_runup;
+                row.sampled_max_drawdown = original.sampled_max_drawdown;
                 host.add_closed_profit(row.pnl);
                 if (row.pnl > 0) ++host.win_trades_count_;
                 else if (row.pnl < 0) ++host.loss_trades_count_;
