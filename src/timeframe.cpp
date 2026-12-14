@@ -245,7 +245,7 @@ static int session_open_offset_minutes(const std::string& session) {
 
 struct SessionGridWindow {
     int open_minute = 0;
-    int close_minute = 0;
+    int next_open_minute = 1440;
 };
 
 static int session_length_minutes(const std::string& session, int64_t into = 0,
@@ -330,7 +330,17 @@ struct IntradayBucket {
     const int64_t open_ms, end_ms, completion_end_ms;  // a joined final cell completes before its end
     const int64_t grid_end_ms;  // window or session close, independent of a late open
     const bool late_open = false;
+
+    // Clock queries measure the intersection with the session, which can be empty.
+    int64_t session_end_ms() const {
+        return std::max(open_ms, std::min(end_ms, grid_end_ms));
+    }
 };
+
+// Only a close inside the remaining interval can shorten a populated bucket.
+int64_t clip_intraday_end(int64_t input_ms, int64_t end_ms, int64_t close_ms) {
+    return input_ms < close_ms && close_ms < end_ms ? close_ms : end_ms;
+}
 
 /// One pure boundary writer. The key floors the WITHIN-session-day clock, never a continuous multi-day
 /// clock; consumers count encountered key changes globally, without counting empty overnight buckets.
@@ -339,7 +349,7 @@ struct IntradayBucket {
 /// For other grids the aggregator in a named zone keeps the per-UTC-date clock.
 ///
 /// A declared late open owns bucket zero, including earlier inputs in the same grid.
-/// Its end is origin + width, capped at the window or session close.
+/// A window or session close clips a cell only when it lies between the input and the next key.
 /// The exceptions to origin-anchored opens: under a recorded lead (session_grid_lead_ms) the day's
 /// first bucket opens at the day stamp, after its grid cell; and that late-open bucket's observed
 /// prefix, whose first actual input stamp is supplied by the aggregator, never recovered from a
@@ -372,14 +382,16 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
     const int64_t day = floor_div_day(clock), stamp = day * 1440 + stamp_minutes;
     const int64_t into = (clock % kMsPerDay + kMsPerDay) % kMsPerDay;  // elapsed since the day's stamp
     SessionGridWindow grid_window;
-    const int span = std::min(1440, session_open_offset_minutes(session) - stamp_minutes +
+    const int close_minute = std::min(1440, session_open_offset_minutes(session) - stamp_minutes +
         session_length_minutes(session, into, window_grid ? &grid_window : nullptr));
     const int64_t day_start = dated ? calendar_sum(ms, -into) : session_wall_minute_ms(stamp, tz);
+    const auto at_minute = [&](int minute) {
+        return dated ? calendar_sum(day_start, minute * int64_t{60000})
+                     : session_wall_minute_ms(stamp + minute, tz);
+    };
     int64_t grid_start = window_grid && grid_window.open_minute != 0
-        ? session_wall_minute_ms(stamp + grid_window.open_minute, tz) : day_start;
-    const int close_minute = window_grid ? grid_window.close_minute : span;
-    int64_t grid_end = dated ? calendar_sum(day_start, close_minute * int64_t{60000})
-                             : session_wall_minute_ms(stamp + close_minute, tz);
+        ? at_minute(grid_window.open_minute) : day_start;
+    int64_t grid_end = at_minute(close_minute);
     if (listed) {
         grid_start = window_grid ? std::max(grid_start, listed->first) : listed->first;
         const auto close = window_grid || session.find(',') != session.npos
@@ -402,13 +414,17 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
     const bool observed_prefix = ordinal == 0 && origin > grid_start
         && prefix_open_ms >= grid_start && prefix_open_ms < origin && prefix_open_ms <= ms;
     const int64_t actual_open = observed_prefix ? prefix_open_ms : std::min(ms, grid_open);
-    const int64_t capped_end = window_grid && bucket_ms >= grid_end - grid_open
-        ? grid_end : std::min(origin + (ordinal + 1) * bucket_ms, grid_end);
-    // The session-end cap applies to valid session members; an out-of-session point past it is
-    // clamped to empty. The grid open orders cells across windows as the local ordinal restarts.
-    const int64_t end = std::max(actual_open, capped_end);  // a joined final cell completes here
+    // The grid restarts at the next day stamp or leg open. A window's final key owns
+    // the break up to that restart, including any joined final minute.
+    // A listed session can extend beyond the nominal restart.
+    const int64_t restart = std::max(grid_end, at_minute(grid_window.next_open_minute));
+    const int64_t cell_end = origin + (ordinal + 1) * bucket_ms;
+    const int64_t key_end = window_grid && grid_open == last_open
+        ? restart : std::min(cell_end, restart);
+    const int64_t end = clip_intraday_end(ms, key_end, grid_end);
+    const int64_t completion_end = clip_intraday_end(ms, end, std::min(cell_end, grid_end));
     return {{day, window_grid ? grid_open : ordinal}, actual_open,
-            window_grid && grid_open == last_open ? grid_end : end, end, grid_end, origin > grid_start};
+            end, completion_end, grid_end, origin > grid_start};
 }
 
 /// Open of the `bucket_sec`-wide bucket holding `ms` on that grid clock.
@@ -433,7 +449,7 @@ int64_t session_intraday_bucket_end_ms(int64_t ms, int64_t bucket_sec,
                                        const std::string& tz,
                                        const std::string& session) {
     return intraday_bucket(ms, bucket_sec, tz, session,
-                           chart_late_day_opens(tz, session), ms, true).end_ms;
+                           chart_late_day_opens(tz, session), ms, true).session_end_ms();
 }
 
 namespace {
@@ -635,7 +651,8 @@ static int first_window_length_minutes(const std::string& session) {
 /// single window's length (0930-1600 -> 390, 1700-1700 -> 1440, 24x7/empty
 /// -> 1440), and from the first window's open to the last window's close for a
 /// session with breaks (0900-1130,1230-1500 -> 360, not the first window's
-/// 150).
+/// 150). With a window grid, measure to the selected leg's close instead
+/// and return the two opens that bound its grid.
 static int session_length_minutes(const std::string& session, int64_t into,
                                   SessionGridWindow* grid_window) {
     SessionDaySchedule breaks;
@@ -645,7 +662,10 @@ static int session_length_minutes(const std::string& session, int64_t into,
             while (window_index + 1 < breaks.count &&
                    breaks.opens()[window_index + 1] * int64_t{60000} <= into)
                 ++window_index;
-            *grid_window = {breaks.opens()[window_index], breaks.closes()[window_index]};
+            grid_window->open_minute = breaks.opens()[window_index];
+            if (window_index + 1 < breaks.count)
+                grid_window->next_open_minute = breaks.opens()[window_index + 1];
+            return breaks.closes()[window_index];
         }
         return breaks.closes()[breaks.count - 1];
     }
@@ -968,7 +988,7 @@ std::optional<SessionPeriod> dated_period(const SessionDates& dates, int64_t ms,
         const auto width = internal::tf_to_clock_seconds(tf.literal());
         const auto cell = intraday_bucket(ms, width, tz, session, chart_late_day_opens(tz, session),
                                           ms, false, day);
-        return SessionPeriod{cell.open_ms, cell.end_ms};
+        return SessionPeriod{cell.open_ms, cell.session_end_ms()};
     }
     // Counted days start with the year's first scheduled date. Count roster
     // rows, including dates with no price. A roster beginning midyear has
@@ -1404,7 +1424,8 @@ std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
         const auto* day = dates ? dated_session(*dates, cursor) : nullptr;
         const auto bucket = intraday_bucket(cursor, target_seconds_,
             anchor_tz_, anchor_session_, &native_late_opens_, prefix, false, day);
-        auto close = bucket.end_ms;
+        const auto session_end = bucket.session_end_ms();
+        auto close = session_end;
         if (target_seconds_ < kSecPerDay && has_trading_session(anchor_session_)
             && (!day || anchor_session_.find(',') != anchor_session_.npos))
             close = std::min(close, session_window_close_ms(cursor, anchor_tz_, anchor_session_,
@@ -1437,8 +1458,8 @@ std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
         // A listed close can cut a cell short. Resuming there on the
         // regular grid would deliver that cell twice. Resume at the next
         // listed open, or past this day's regular hours at the roster end.
-        clock.cursor_ms = bucket.end_ms;
-        if (day && bucket.end_ms == day->second) {
+        clock.cursor_ms = session_end;
+        if (day && session_end == day->second) {
             clock.cursor_ms = day != &dates->back() ? (day + 1)->first
                 : std::max(day->second, session_day_close_real_ms(
                       bucket.key.session_day, anchor_tz_, anchor_session_));
@@ -1545,19 +1566,21 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
     const std::string& asess = s.anchor_session ? *s.anchor_session : empty_session();
     const bool has_later_input = next_input_ms && *next_input_ms > input_bar.timestamp;
     const bool has_close_hint = input_seconds > 0 && calling_close_ms && has_later_input && s.agg;
-    const auto reaches_end = [&](const IntradayBucket& bucket, int64_t close_ms) {
-        if (bucket.end_ms > input_bar.timestamp) return close_ms >= bucket.end_ms;
-        // A session cap at or before this input cannot close it. Supplied
-        // bars still occupy a grid cell, up to the next key (including a
-        // grid restart at the next day's open).
-        return close_ms > input_bar.timestamp
-            && intraday_bucket(close_ms, target_seconds, atz, asess,
-                               s.late_opens, close_ms).key != bucket.key;
+    const auto leaves_bucket = [&](const IntradayBucket& bucket, int64_t ms) {
+        return intraday_bucket(ms, target_seconds, atz, asess, s.late_opens, ms).key != bucket.key;
+    };
+    const auto reaches_end = [](const IntradayBucket& bucket, int64_t close_ms) {
+        return close_ms >= bucket.end_ms;
+    };
+    const auto reaches_window_close = [&](int64_t end_ms) {
+        const auto close = session_window_close_ms(
+            input_bar.timestamp, atz, asess, end_ms, next_input_ms);
+        return input_bar.timestamp + input_seconds * 1000 >=
+            clip_intraday_end(input_bar.timestamp, end_ms, close);
     };
     const auto closed_by_caller = [&](const IntradayBucket& bucket) {
         return has_close_hint && reaches_end(bucket, *calling_close_ms)
-            && intraday_bucket(*next_input_ms, target_seconds, atz, asess,
-                               s.late_opens, *next_input_ms).key != bucket.key;
+            && leaves_bucket(bucket, *next_input_ms);
     };
     if (target_seconds > 0 && s.sub_bar_count > 0) {
         // Time-bucket aware ratio mode:
@@ -1568,13 +1591,6 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
         const IntradayBucket input_bucket = intraday_bucket(
             input_bar.timestamp, target_seconds, atz, asess, s.late_opens, s.observed_first_ms);
         const bool boundary = input_bucket.key != current_bucket.key;
-        const bool session_can_clip = input_seconds > 0 && target_seconds < kSecPerDay
-            && input_bar.timestamp < input_bucket.grid_end_ms && has_trading_session(asess);
-        const auto reaches_window_close = [&](int64_t end_ms) {
-            const int64_t close = std::min(end_ms, session_window_close_ms(
-                input_bar.timestamp, atz, asess, end_ms, next_input_ms));
-            return input_bar.timestamp < close && input_bar.timestamp + input_seconds * 1000 >= close;
-        };
 
         if (boundary) {
             // The first input of a coarser bucket can also reach its end.
@@ -1593,7 +1609,9 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
                 // A session with breaks clips at the window's close
                 // (session_window_close_ms), the rule below.
                 bool singleton_session_final = false;
-                if (ratio > 1 && session_can_clip) {
+                if (ratio > 1 && input_seconds > 0
+                    && target_seconds < kSecPerDay
+                    && has_trading_session(asess)) {
                     singleton_session_final = reaches_window_close(input_bucket.end_ms);
                     // Early close (round 8, family U): the session's last
                     // chart bar can also be the FIRST bar of the bucket it
@@ -1649,10 +1667,9 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
         // bucket the count is never matched again.
         bool complete = false;
         if (!s.current_emitted_complete) {
-            // Count proves completion only for an exact ratio and a current
-            // interval no wider than usual (a folded prefix can extend bucket zero).
+            // Count proves completion only for an exact ratio and a bucket
+            // no wider than usual (a folded prefix can extend bucket zero).
             complete = (s.sub_bar_count == ratio && ratio * input_seconds == target_seconds
-                && input_bucket.completion_end_ms > input_bar.timestamp
                 && input_bucket.completion_end_ms - input_bucket.open_ms <= target_seconds * 1000);
             // Real-end completion (finding 467): TradingView finalizes an
             // intraday HTF bucket on the chart bar whose close reaches the
@@ -1685,7 +1702,8 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
             // 12:30 reopen run to their count, real end or the day's close
             // (session_window_close_ms; the day's own close for one window).
             // A bucket that trades on after a break is not clipped; with no input to come, it is.
-            if (!complete && session_can_clip) {
+            if (!complete && input_seconds > 0 && target_seconds < kSecPerDay
+                && has_trading_session(asess)) {
                 complete = reaches_window_close(input_bucket.completion_end_ms);
             }
             // Chart-close completion (round 8, family P): TradingView
@@ -1720,7 +1738,8 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
             // last. Declared exchange sessions only; an OTC quote stream
             // (set_early_close_completes(false)) keeps waiting for the
             // period's nominal close exactly as its D/W/M buckets do.
-            if (!complete && session_can_clip
+            if (!complete && input_seconds > 0 && target_seconds < kSecPerDay
+                && has_trading_session(asess)
                 && has_later_input
                 && (!s.agg || s.agg->early_close_completes())
                 && crosses_boundary(input_bar.timestamp, *next_input_ms,
