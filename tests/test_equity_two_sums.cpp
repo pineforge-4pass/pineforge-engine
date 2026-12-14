@@ -489,6 +489,28 @@ void check_open_lots() {
     expect("open lots", "open profit", book.open, first + last);
     expect("open lots", "marked equity", book.marked, 1000 + (first + last));
 }
+
+// Rule 17: a one-step opening pays the full per-order fee.
+class OneStep final : public Book {
+public:
+    OneStep() : Book(1000, 1.5) { set_syminfo_metadata("qty_step", 1e-11); }
+
+    void on_source_bar(const Bar&) override {
+        if (seen++ == 0) {
+            strategy_order("Q", false, 1e-11);
+            return;
+        }
+        const double fee = open_trade_commission(0);
+        if (position() != -1e-11 || fee != 1.5) {
+            ++failures;
+            std::fprintf(stderr, "one step NOT COMPARED: position %.17g expected -1e-11, "
+                         "lot fee %.17g expected 1.5\n", position(), fee);
+            return;
+        }
+        expect("one step", "net profit", net_profit(), -1.5);
+        expect("one step", "equity at entry price", current_equity(), 998.5);
+    }
+};
 } // namespace
 
 int main() {
@@ -497,5 +519,7 @@ int main() {
     check_split();
     check_history();
     check_open_lots();
+    OneStep book;
+    book.play("one step", {level(100), level(100)});
     return failures != 0;
 }

@@ -1351,11 +1351,8 @@ bool source::PineStrategyHost::closed_trade_exit_id_equals(int idx, std::string_
 }
 
 double source::PineStrategyHost::open_entry_fees_paid() const {
-    if (position_side_ == PositionSide::FLAT) return 0.0;
     double paid = 0.0;
-    for (const auto& lot : pyramid_entries_) {
-        if (lot.qty > internal::kQtyEpsilon) paid += open_entry_commission(lot);
-    }
+    for (const auto& lot : pyramid_entries_) paid += open_entry_commission(lot);
     return paid;
 }
 
@@ -1364,15 +1361,7 @@ double source::PineStrategyHost::signed_position_size() const {
 }
 
 double source::PineStrategyHost::script_mark_price(double price) const {
-    const double tick = syminfo_.mintick;
-    if (!std::isfinite(price) || !std::isfinite(tick) || !(tick > 0.0)) {
-        return price;
-    }
-    const double ticks = price / tick;
-    const double nearest = std::floor(ticks + 0.5);
-    // On the grid up to the quotient's own rounding: the close itself.
-    if (std::abs(ticks - nearest) <= 1e-9 * std::max(1.0, std::abs(ticks))) return price;
-    return nearest * tick;
+    return round_to_mintick(price);
 }
 
 const Series<double>& source::PineStrategyHost::source_series(const std::string& key) const {

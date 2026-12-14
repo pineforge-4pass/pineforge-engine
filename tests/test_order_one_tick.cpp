@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <exception>
+#include <iomanip>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
@@ -85,8 +86,8 @@ void round_trip(Script& host, int bar) {
 
 // Derived from the recorded rule (one declared tick per run), not measured.
 // A short at 100 with 103 in capital and full margin reaches its limit
-// at 101.5. Round up to 102. The last close of 98.5 marks at 99.
-int open_position() {
+// at 101.5. Round up to 102. Both closes mark at 99.
+int open_position(double close) {
     struct Short final : source::PineStrategyHost {
         double profit = none, liquidation = none;
 
@@ -106,7 +107,7 @@ int open_position() {
     symbol.tick_table = {{100}, {0.5, 5}};
     const Bar chart[] = {
         {99, 99, 99, 99, 1000, 1704067200000LL},
-        {100, 100, 98, 98.5, 1000, 1704068100000LL},
+        {100, 100, 98, close, 1000, 1704068100000LL},
     };
     host.run(chart, 2, "15", "15", InputsMap{}, symbol);
     if (host.last_run_status() != 0 || !host.last_error().empty()
@@ -120,8 +121,9 @@ int open_position() {
     const auto row = host.get_report_trade(0);
     if (host.profit == 1 && host.liquidation == 102 && row.open_at_end
         && row.entry_price == 100 && row.exit_price == 99 && row.pnl == 1) return 0;
-    std::cerr << "FAIL open position: expected profit 1, liquidation 102, open row 100 to 99 "
-                 "with profit 1; got " << host.profit << ' ' << host.liquidation << ' '
+    std::cerr << std::setprecision(17) << "FAIL open position at " << close
+              << ": expected profit 1, liquidation 102, open row 100 to 99 with profit 1; got "
+              << host.profit << ' ' << host.liquidation << ' '
               << row.open_at_end << ' ' << row.entry_price << ' ' << row.exit_price << ' '
               << row.pnl << '\n';
     return 1;
@@ -129,7 +131,9 @@ int open_position() {
 } // namespace
 
 int main() {
-    int failed = open_position();
+    int failed = open_position(98.5);
+    // Rule 1: a close just below the tick still marks the short at 99.
+    failed += open_position(98.99999995);
     // The buy limit rounds down and the sell limit rounds up.
     // Both use the same tick across the table boundary.
     failed += check("outward limits",
