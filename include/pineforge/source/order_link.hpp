@@ -151,6 +151,9 @@ public:
     int standing_orders(const std::function<bool(const StandingOrder&)>& visit) const;
 
     void hash_state(BrokerStateHashSink&) const;
+    // Same fold, returning the number of note and comment writes to
+    // individual hash seeds during this call. Reusing a prefix writes none.
+    std::size_t hash_state_and_count_text_writes(BrokerStateHashSink&) const;
 
 private:
     friend struct OrderLinkTest; // tests hand fills to the run directly

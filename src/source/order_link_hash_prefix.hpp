@@ -20,8 +20,9 @@ struct HashPrefix {
     }
 
     template<class Row, class Write>
-    void apply(BrokerStateHashSink& sink, const std::vector<Row>& rows, Write write) {
+    std::size_t apply(BrokerStateHashSink& sink, const std::vector<Row>& rows, Write write) {
         sink.u(rows.size());
+        const auto first = folded;
         for (; folded < rows.size(); ++folded)
             for (auto& seed : basis) write(seed, rows[folded]);
 
@@ -30,6 +31,7 @@ struct HashPrefix {
         // by the same factor. F(256)-F(0) gives the final stride.
         const auto h = sink.h;
         sink.h = basis[h % 256].h + (h / 256) * (basis[256].h - basis[0].h);
+        return (folded - first) * basis.size();
     }
 };
 

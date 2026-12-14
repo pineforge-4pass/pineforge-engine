@@ -441,18 +441,22 @@ ClosedLotExcursion OrderLink::excursion(std::uint64_t opening, double units, dou
 }
 
 void OrderLink::hash_state(BrokerStateHashSink& f) const {
+    hash_state_and_count_text_writes(f);
+}
+
+std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) const {
     const auto& run = *run_;
     const auto& state = run.machine.state();
     f.s("pine-order-link/v1");
 
     // A call's ref and text, and each leg's text, index these vectors.
     // Keep their sizes and contents in number order, never the reverse lookups.
-    run.note_hash.apply(f, run.notes, [](BrokerStateHashSink& hash, const Run::Note& note) {
-        hash.i(note.kind); hash.s(note.id); hash.s(note.comment);
-    });
-    run.text_hash.apply(f, run.texts, [](BrokerStateHashSink& hash, const std::string& text) {
-        hash.s(text);
-    });
+    const auto notes = run.note_hash.apply(f, run.notes,
+        [](BrokerStateHashSink& hash, const Run::Note& note) {
+            hash.i(note.kind); hash.s(note.id); hash.s(note.comment);
+        });
+    const auto texts = run.text_hash.apply(f, run.texts,
+        [](BrokerStateHashSink& hash, const std::string& text) { hash.s(text); });
     f.u(run.close_numbers.size());
     for (const auto& [site, number] : run.close_numbers) {
         f.u(site.first); f.s(site.second); f.u(number);
@@ -544,6 +548,7 @@ void OrderLink::hash_state(BrokerStateHashSink& f) const {
         f.u(run.risk.losing_days());
         f.d(run.risk.limits.losing_days);
     }
+    return notes + texts;
 }
 
 void OrderLink::end() {
