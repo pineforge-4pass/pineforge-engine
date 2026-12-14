@@ -552,11 +552,11 @@ void OrderLink::hash_state(BrokerStateHashSink& f) const {
         f.u(run.risk.fills());
         f.b(run.risk.fills_reached());
     }
-    if (run.risk.limits.losing_days > 0) {
+    if (run.risk.limits.losing_days != pine::orders::infinity) {
         f.s("losing-days");
         f.d(run.risk.previous_close());
         f.u(run.risk.losing_days());
-        f.b(run.risk.streak_reached());
+        f.d(run.risk.limits.losing_days);
     }
 }
 

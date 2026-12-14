@@ -2,6 +2,7 @@
 #pragma once
 
 #include <orders/call.hpp>
+#include <pineforge/order_money.hpp>
 
 #include <algorithm>
 #include <array>
@@ -25,12 +26,12 @@ struct RiskLimits {
     LossLimit loss_per_day;
     LossLimit drawdown;
     int fills_per_day = 0;
-    int losing_days = 0;
+    double losing_days = infinity;
 };
 
 class Risk {
 public:
-    explicit Risk(double capital) : peak_(capital), previous_close_(capital) {}
+    explicit Risk(double capital) : peak_(capital), streak_(capital) {}
 
     RiskLimits limits;
 
@@ -55,16 +56,8 @@ public:
         loss_reached_ &= !std::isfinite(loss_limit());
     }
 
-    // The gap belongs to the new day. Compare the two completed days
-    // before changing either the mark or the conversion rate.
     bool end_day(double equity) {
-        losing_days_ = equity < previous_close_ ? losing_days_ + 1 : 0;
-        previous_close_ = equity;
-        if (streak_reached_ || limits.losing_days <= 0 ||
-            losing_days_ < static_cast<std::size_t>(limits.losing_days))
-            return false;
-        streak_reached_ = true;
-        return true;
+        return streak_.end_day(equity, limits.losing_days);
     }
 
     // One filled order, even if it closes several lots or reverses.
@@ -124,15 +117,15 @@ public:
     }
 
     bool refuses() const {
-        return fills_reached_ || (day_equity_ && loss_reached_) || drawdown_reached_ || streak_reached_ || at_cap();
+        return fills_reached_ || (day_equity_ && loss_reached_) || drawdown_reached_ ||
+               !streak_.allows(limits.losing_days) || at_cap();
     }
 
     std::optional<double> day_equity() const { return day_equity_; }
-    double previous_close() const { return previous_close_; }
-    std::size_t losing_days() const { return losing_days_; }
+    double previous_close() const { return streak_.previous_close(); }
+    std::size_t losing_days() const { return streak_.count(); }
     std::size_t fills() const { return fills_; }
     bool fills_reached() const { return fills_reached_; }
-    bool streak_reached() const { return streak_reached_; }
     Reason pending_balance() const { return pending_.balance; }
 
 private:
@@ -168,15 +161,13 @@ private:
     }
 
     double peak_;
-    double previous_close_;
+    om::LossStreak streak_;
     std::size_t cuts_since_look_ = 0;
     std::optional<double> day_equity_;
     std::size_t fills_ = 0;
-    std::size_t losing_days_ = 0;
     bool fills_reached_ = false;
     bool loss_reached_ = false;
     bool drawdown_reached_ = false;
-    bool streak_reached_ = false;
     Pending pending_;
 };
 

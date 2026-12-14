@@ -1174,6 +1174,7 @@ void source::PineStrategyHost::set_pine_risk_direction(int direction) {
 }
 
 void source::PineStrategyHost::set_pine_risk_max_cons_loss_days(int value) {
+    admit_pine_risk_max_cons_loss_days(value);
     detail::capture_risk_row(*this, config_, detail::IntentRiskMaxConsLossDays{value});
     adapter_.set_risk_max_cons_loss_days(value);
     if (detail::live_callback_point(*this))

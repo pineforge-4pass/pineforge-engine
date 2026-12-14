@@ -3,6 +3,7 @@
 #include "pine_value_admission.hpp"
 
 #include <pineforge/source/pine_adapter.hpp>
+#include <pineforge/source/pine_ta_length.hpp>
 
 #include <cmath>
 
@@ -29,8 +30,16 @@ inline void admit_pine_risk_max_position_size(double value) {
                                      StrategyValueReason::nonfinite);
 }
 
-// The adapter converts an unbounded losing-day count to the absent
-// integer count before capture. Direction and fill counts are integers.
+inline void admit_pine_risk_max_cons_loss_days(int count) {
+    if (ta_number(count) < 1)
+        throw coded<std::invalid_argument>(
+            RunFailureCode::pine_invalid_argument,
+            {{"function", "strategy.risk.max_cons_loss_days"},
+             {"argument", "count"}, {"rule", "must_be_positive"}},
+            run_error_bar_prefix() +
+                "Invalid value of the 'count' argument in 'strategy.risk.max_cons_loss_days'. "
+                "It must be at least 1.");
+}
 
 // Assertion of the admission invariant, immediately before a retained
 // snapshot's direct restore. Ordinary capture copies already-admitted values;

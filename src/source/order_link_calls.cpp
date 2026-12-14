@@ -12,6 +12,7 @@
 #include <pineforge/detail/scratch_errors.hpp>
 #include <pineforge/detail/scratch_slab.hpp>
 #include <pineforge/run_failure.hpp>
+#include <pineforge/source/pine_ta_length.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -307,13 +308,15 @@ void OrderLink::most_fills_per_day(int fills) {
 }
 
 int OrderLink::losing_day_count(double days) {
-    return static_cast<int>(std::clamp(finite_amount(days, 0),
-        double(std::numeric_limits<int>::min()), double(std::numeric_limits<int>::max())));
+    // Keep the integer missing value distinct from every out-of-range count.
+    const double count = std::clamp(days, double(std::numeric_limits<int>::min()) + 1,
+                                    double(std::numeric_limits<int>::max()));
+    return static_cast<int>(finite_amount(count, na<int>()));
 }
 
 void OrderLink::most_losing_days(int days) {
-    auto& run = *run_;
-    run.risk.limits.losing_days = days;
+    // Only an undeclared count has the configuration's default of zero.
+    run_->risk.limits.losing_days = days == 0 ? pine::orders::infinity : ta_number(days);
 }
 
 } // namespace pineforge::source

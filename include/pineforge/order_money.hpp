@@ -23,6 +23,29 @@ struct Terms {
     bool oldest_first = true; // book a close on the oldest lots, otherwise on those it took
 };
 
+// A loss is measured between completed days, before the next opening gap.
+// Once the count reaches the limit, the stop is final for this run.
+class LossStreak {
+public:
+    explicit LossStreak(double capital) : previous_close_(capital) {}
+
+    bool allows(double limit) const { return count_ < limit; }
+
+    bool end_day(double equity, double limit) {
+        if (!allows(limit)) return false;
+        count_ = equity < previous_close_ ? count_ + 1 : 0;
+        previous_close_ = equity;
+        return !allows(limit);
+    }
+
+    double previous_close() const { return previous_close_; }
+    std::size_t count() const { return count_; }
+
+private:
+    double previous_close_;
+    std::size_t count_ = 0;
+};
+
 // The account behind the machine. It says what a call may cost, books
 // every lot itself, and asks for a margin call when a look finds too
 // little money. The caller gives it nothing but the currency's rate.
