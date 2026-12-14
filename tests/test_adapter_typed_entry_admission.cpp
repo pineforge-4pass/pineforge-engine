@@ -96,11 +96,12 @@ struct Case {
     double expected;      // the contracts TradingView's declared default books
 };
 
-// Both admission and the pending quantity probe use the size set at the call.
+// derived from recorded rules 18b, 18c: After fees, the budget buys 399.6003 contracts.
 const Case percent_with_fee{
     "percent 50 @125 fee 0.1", 100000.0, 125.0, kFractionalStep, 0.1, 100.0,
     QtyType::PERCENT_OF_EQUITY, 50.0, kNaN,
     floor_quantity_grid(50000.0 / (125.0 * (1.0 + 0.1 / 100.0)), kFractionalStep)};
+// derived from recorded rules 18a, 18c: At the limit price, the budget buys 8.0645 contracts.
 const Case cash_at_limit{
     "cash 1000 limit 124", 100000.0, 125.0, kFractionalStep, 0.0, 100.0,
     QtyType::CASH, 1000.0, 124.0, floor_quantity_grid(1000.0 / 124.0, kFractionalStep)};

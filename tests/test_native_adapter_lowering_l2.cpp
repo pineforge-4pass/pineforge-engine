@@ -162,7 +162,7 @@ void command_lowering_and_current_execution_witness() {
 void deferred_cohort_exit_witness() {
     const Bar bars[] = {bar(60000), bar(120000), bar(180000, 110.0), bar(240000, 110.0)};
 
-    // With no lot or working entry, the exit leaves no command or claim.
+    // derived from recorded rules 9: An exit before any entry produces no exit command.
     ExitBeforeEntryHost early;
     early.fixture_retain_all_events();
     early.run(bars, 4);
