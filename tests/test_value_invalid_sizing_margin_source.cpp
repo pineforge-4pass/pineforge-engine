@@ -368,6 +368,24 @@ void finite_cash_fee_boundary_is_bit_identical() {
     CHECK(same_bits(a.commission, b.commission));
     CHECK(a.entry_time == b.entry_time && a.exit_time == b.exit_time);
 }
+
+void signed_query_cuts_whole_steps_after_fees() {
+    row = "signed_query_cuts_whole_steps_after_fees";
+    Probe probe(QtyType::PERCENT_OF_EQUITY, 50, CommissionType::CASH_PER_CONTRACT, 10);
+    probe.set_syminfo_metadata("qty_step", 1.0);
+    probe.script = [](Probe& p, int index) {
+        if (index) return;
+        // Derived from rule 18 (machine play); no TradingView reading
+        // Half of 1000 buys four whole units at 100 plus 10 per unit.
+        auto sizing = snapshot();
+        CHECK(p.fixture_units(sizing) == 4.0);
+        sizing.price = -sizing.price;
+        CHECK(p.fixture_units(sizing) == -4.0);
+        CHECK(p.default_entry_qty(sizing.price) == -4.0);
+    };
+    completed(run(probe));
+    CHECK(probe.calls > 0);
+}
 } // namespace
 int main() {
     row1_cash_arithmetic_overflow();
@@ -379,6 +397,7 @@ int main() {
     keep_disabled_margin();
     finite_boundary_sized_vs_explicit();
     finite_cash_fee_boundary_is_bit_identical();
+    signed_query_cuts_whole_steps_after_fees();
     std::printf("Sizing/margin source: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
