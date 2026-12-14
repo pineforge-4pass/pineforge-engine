@@ -40,11 +40,11 @@ private:
     Declare on_bar_;
 };
 
-bool check(Cycle& host, const char* name, const char* when) {
+bool check(Cycle& host, const char* name, const char* when, double expected_exit) {
     constexpr std::int64_t start = 86400000;
     const Bar bars[] = {
         {48, 48, 48, 48, 8, start},
-        {price, price, price, price, 8, start + 60000},
+        {price, price, 63.75, price, 8, start + 60000},
         {72, 72, 72, 72, 8, start + 120000},
     };
     host.run(bars, 3, "1", "1");
@@ -65,9 +65,9 @@ bool check(Cycle& host, const char* name, const char* when) {
     }
     const Trade tail = host.get_trade(1);
     if (tail.entry_id != "tail" || !tail.is_long || tail.close_cause != execution::CloseCause::RiskLimit
-        || tail.qty != lot || tail.exit_price != price || tail.exit_bar_index != 1) {
+        || tail.qty != lot || tail.exit_price != expected_exit || tail.exit_bar_index != 1) {
         std::fprintf(stderr, "FAIL %s (%s): expected risk sale of tail %g at %g on bar 1, "
-                     "got %s %s %.17g at %.17g on bar %d, cause %d\n", name, when, lot, price,
+                     "got %s %s %.17g at %.17g on bar %d, cause %d\n", name, when, lot, expected_exit,
                      tail.entry_id.c_str(), tail.is_long ? "long" : "short", tail.qty,
                      tail.exit_price, tail.exit_bar_index, static_cast<int>(tail.close_cause));
         return false;
@@ -75,12 +75,12 @@ bool check(Cycle& host, const char* name, const char* when) {
     return true;
 }
 
-bool check_both(const char* name, Declare declare) {
+bool check_both(const char* name, Declare declare, double expected_exit = price) {
     Cycle stored;
     declare(stored);
-    bool ok = check(stored, name, "before run");
+    bool ok = check(stored, name, "before run", expected_exit);
     Cycle live(declare);
-    ok &= check(live, name, "on bar");
+    ok &= check(live, name, "on bar", expected_exit);
     return ok;
 }
 
@@ -122,11 +122,11 @@ bool check_daily_loss() {
     constexpr std::int64_t minute = 60000;
     const Bar bars[] = {
         {48, 48, 48, 48, 8, day},
-        {64, 64, 64, 64, 8, day + minute},
+        {64, 64, 63.75, 64, 8, day + minute},
         {56, 56, 56, 56, 8, 2 * day},
         {80, 80, 80, 80, 8, 2 * day + minute},
         {88, 88, 88, 88, 8, 3 * day},
-        {72, 72, 72, 72, 8, 3 * day + minute},
+        {72, 72, 71.75, 72, 8, 3 * day + minute},
     };
     DailyLoss host;
     host.run(bars, 6, "1", "1");
@@ -136,29 +136,34 @@ bool check_daily_loss() {
                      host.closed_trade_count(), host.last_error().c_str());
         return false;
     }
-    const auto check_sale = [&](int index, const char* id, double qty, int bar, bool risk) {
+    const auto check_sale = [&](int index, const char* id, double qty, int bar, bool risk, double exit) {
         const Trade trade = host.get_trade(index);
         const double at = bars[bar].open;
         const bool forced = trade.close_cause == execution::CloseCause::RiskLimit;
         if (trade.entry_id != id || !trade.is_long || trade.qty != qty || forced != risk
-            || trade.entry_price != at || trade.exit_price != at
+            || trade.entry_price != at || trade.exit_price != exit
             || trade.entry_bar_index != bar || trade.exit_bar_index != bar) {
-            std::fprintf(stderr, "FAIL daily loss: expected long %s %g at %g on bar %d both ways, "
+            std::fprintf(stderr, "FAIL daily loss: expected long %s %g at %g/%g on bar %d, "
                          "risk %d; got %s %s %.17g at %.17g/%.17g on bars %d/%d, risk %d\n",
-                         id, qty, at, bar, risk, trade.entry_id.c_str(),
+                         id, qty, at, exit, bar, risk, trade.entry_id.c_str(),
                          trade.is_long ? "long" : "short", trade.qty, trade.entry_price,
                          trade.exit_price, trade.entry_bar_index, trade.exit_bar_index, forced);
             return false;
         }
         return true;
     };
-    // Six crosses five but not 7.68. After fees the next test day starts
-    // with 185.5, so four crosses 3.71 but not five.
-    bool ok = check_sale(0, "cycle", 3, 1, false);
-    ok &= check_sale(1, "tail", lot, 1, true);
-    ok &= check_sale(2, "control", 96, 3, false);
-    ok &= check_sale(3, "cycle", 2, 5, false);
-    ok &= check_sale(4, "tail", lot, 5, true);
+    // The first changed tick adds 0.0625 to each loss. The first
+    // 6.3125 crosses 5 but not 7.68. The last 4.3125 crosses 2% of
+    // 185.4375 but not 5.
+    bool ok = check_sale(0, "cycle", 3, 1, false, 64);
+    // expectation corrected: 64 -> 63.75, because only the low changes the mark.
+    // derived from recorded rules 21, 22 (machine play)
+    ok &= check_sale(1, "tail", lot, 1, true, 63.75);
+    ok &= check_sale(2, "control", 96, 3, false, 80);
+    ok &= check_sale(3, "cycle", 2, 5, false, 72);
+    // expectation corrected: 72 -> 71.75, because only the low changes the mark.
+    // derived from recorded rules 21, 22 (machine play)
+    ok &= check_sale(4, "tail", lot, 5, true, 71.75);
     return ok;
 }
 } // namespace
@@ -172,10 +177,12 @@ int main() {
         host.set_pine_risk_max_drawdown(5, false);
         host.set_pine_risk_max_drawdown(2, true);
     });
+    // expectation corrected: 64 -> 63.75, because the high repeats the opening tick.
+    // derived from recorded rules 21, 22 (machine play)
     ok &= check_both("daily loss percent then cash", [](Host& host) {
         host.set_pine_risk_max_intraday_loss(2, true);
         host.set_pine_risk_max_intraday_loss(5, false);
-    });
+    }, 63.75);
     // The same cycle crosses 0.125 percent of the peak but not 32 cash.
     ok &= check_both("tighter drawdown percent then cash", [](Host& host) {
         host.set_pine_risk_max_drawdown(0.125, true);

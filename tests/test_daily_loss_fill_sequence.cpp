@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <cstddef>
+#include <iostream>
+#include <limits>
+
+namespace {
+using namespace pineforge;
+constexpr double none = std::numeric_limits<double>::quiet_NaN();
+
+enum class Finish { SameTick, NextTick, Cleanup };
+struct Row {
+    const char* name;
+    int w, v;
+    Finish finish;
+};
+
+// The recorded quantities and order of fills apply to both sides and
+// both timings. The prices and fees below give those crossings exactly.
+constexpr Row rows[] = {
+    // Recorded on TradingView (rule 22 separation reading)
+    {"F", 2, 1, Finish::SameTick},
+    // Recorded on TradingView (rule 22 separation reading)
+    {"B", 1, 2, Finish::NextTick},
+    // Recorded on TradingView (rule 22 separation reading)
+    {"S", 2, 0, Finish::NextTick},
+    // Recorded on TradingView (rule 22 separation reading)
+    {"N", 1, 0, Finish::Cleanup},
+};
+
+struct Strategy final : source::PineStrategyHost {
+    Strategy(Row plan, int side, bool on_close)
+        : row(plan), direction(side), send_bar(on_close ? 2 : 1) {
+        source::PineStrategyConfig config;
+        config.initial_capital = 10'000;
+        config.process_orders_on_close = on_close;
+        config.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
+        config.commission_value = 2;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(0.25);
+        set_syminfo_metadata("qty_step", 1);
+        set_syminfo_pointvalue(1);
+        set_pine_risk_max_intraday_loss(16, false);
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) strategy_entry("A", direction > 0, none, none, 4);
+        if (pine_bar_index() == send_bar) {
+            const auto cut = [&](const char* id, int units) {
+                strategy_exit(id, "A", none, 100 - direction, none, none, none, 100, id, units, id);
+            };
+            cut("W", row.w);
+            if (row.v) cut("V", row.v);
+        }
+        if (pine_bar_index() == 3) strategy_close("A", "cleanup");
+    }
+
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext&) override {
+        if (fill.request().comment == source::kIntradayLossComment)
+            loss_phase = fill.cursor.point.path_phase;
+    }
+
+    Row row;
+    int direction, send_bar;
+    NativePathPhase loss_phase = NativePathPhase::None;
+};
+
+bool check(Row row, int direction, bool on_close) {
+    // Four entry fees and a one-point move lose 12. W posts 4 or 2
+    // more. In F, removing V's unit before checking would show only 15.
+    const double cut = 100 - direction;
+    const double next = cut - direction * 0.25;
+    const double cleanup = cut + direction * 0.25;
+    const Bar bars[] = {
+        {100, 100, 100, 100, 1, 60'000},
+        {100, 100, 100, 100, 1, 120'000},
+        {100, direction > 0 ? 100 : cut, direction > 0 ? cut : 100, cut, 1, 180'000},
+        {cut, direction > 0 ? cut + 0.5 : next, direction > 0 ? next : cut - 0.5,
+         cleanup, 1, 240'000},
+        {cleanup, cleanup, cleanup, cleanup, 1, 300'000},
+    };
+    Strategy s(row, direction, on_close);
+    s.run(bars, 5, "1", "1");
+    const auto label = [&]() -> std::ostream& {
+        return std::cerr << row.name << (direction > 0 ? " long" : " short")
+                         << (on_close ? " close" : " intrabar");
+    };
+    const std::size_t count = row.v ? 3 : 2;
+    if (s.last_run_status() || !s.last_error().empty() || s.closed_trade_count() != count) {
+        label() << " NOT COMPARED: expected status 0, no error and " << count << " closes, got "
+                << s.last_run_status() << " '" << s.last_error() << "' and "
+                << s.closed_trade_count() << '\n';
+        return false;
+    }
+    const auto expect = [&](std::size_t i, int qty, const char* comment, int bar, double price) {
+        const auto t = s.closed_trade(i);
+        const bool forced = t.close_cause == execution::CloseCause::RiskLimit;
+        if (t.entry_id == "A" && t.is_long == (direction > 0) && t.entry_price == 100
+            && t.qty == qty && t.exit_comment == comment && t.exit_bar_index == bar
+            && t.exit_price == price && forced == (t.exit_comment == source::kIntradayLossComment))
+            return true;
+        label() << " FAIL trade " << i << ": expected " << comment << ' ' << qty << " on bar "
+                << bar << '@' << price << ", got " << t.exit_comment << ' ' << t.qty << " on bar "
+                << t.exit_bar_index << '@' << t.exit_price << ", risk " << forced << '\n';
+        return false;
+    };
+    bool ok = expect(0, row.w, "W", 2, cut);
+    if (row.v) ok &= expect(1, row.v, "V", 2, cut);
+    const int left = 4 - row.w - row.v;
+    if (row.finish == Finish::Cleanup) {
+        ok &= expect(count - 1, left, "cleanup", on_close ? 3 : 4, cleanup);
+        return ok;
+    }
+    const bool same = row.finish == Finish::SameTick;
+    ok &= expect(count - 1, left, source::kIntradayLossComment,
+                 same && !on_close ? 2 : 3, same ? cut : next);
+    const auto extreme = direction > 0 ? NativePathPhase::Low : NativePathPhase::High;
+    const auto phase = same && on_close ? NativePathPhase::Open : extreme;
+    if (s.loss_phase != phase) {
+        label() << " FAIL: expected loss phase " << static_cast<int>(phase)
+                << ", got " << static_cast<int>(s.loss_phase) << '\n';
+        return false;
+    }
+    return ok;
+}
+} // namespace
+
+int main() {
+    bool ok = true;
+    for (const auto& row : rows)
+        for (int side : {1, -1})
+            for (bool on_close : {false, true}) ok &= check(row, side, on_close);
+    return ok ? 0 : 1;
+}

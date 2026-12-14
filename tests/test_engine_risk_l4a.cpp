@@ -1968,13 +1968,16 @@ void test_intraday_loss_counts_entry_fee_at_next_point() {
     struct Case { const char* name; bool is_long; Bar entry; int exit_bar; double exit_price; double previous; };
     const auto time = kT0_UTC + 3 * kHour_ms;
     const Case cases[] = {
-        {"long, open at low", true, bar(time, 100.0, 102.0, 100.0, 101.0), 3, 100.0, 99.0},
-        {"long, flat entry bar", true, flat_risk_bar(3, 100.0), 3, 100.0, 99.0},
-        {"short, open at high", false, bar(time, 100.0, 100.0, 98.0, 99.0), 3, 100.0, 101.0},
-        // re-pinned without a reading (rule 2)
-        {"long, repeated open", true, flat_risk_bar(3, 100.0), 3, 100.0, 100.0},
-        // The first extreme is a halt even at the opening tick.
-        // The low on the flat bar already sees the second entry's fee.
+        // expectation corrected: 100 -> 102 or 98, because the first extreme repeats the fill.
+        // Flat bars wait for the next low: bar 3 at 100 -> bar 4 at 99.
+        // derived from recorded rules 21, 22 (machine play)
+        {"long, open at low", true, bar(time, 100.0, 102.0, 100.0, 101.0), 3, 102.0, 99.0},
+        // derived from recorded rules 21, 22 (machine play)
+        {"long, flat entry bar", true, flat_risk_bar(3, 100.0), 4, 99.0, 99.0},
+        // derived from recorded rules 21, 22 (machine play)
+        {"short, open at high", false, bar(time, 100.0, 100.0, 98.0, 99.0), 3, 98.0, 101.0},
+        // derived from recorded rules 21, 22 (machine play)
+        {"long, repeated open", true, flat_risk_bar(3, 100.0), 4, 99.0, 100.0},
     };
     for (const auto& row : cases) {
         std::printf("intraday loss on entry fee: %s\n", row.name);

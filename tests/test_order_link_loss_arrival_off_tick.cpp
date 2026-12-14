@@ -29,7 +29,8 @@ public:
 
 bool check(double open, double previous, double high, double expected) {
     // Rules 21 and 22: the opening lot sees the prior loss of 5.
-    // The high is the next halt. It sees the fee of 2 even at the same tick.
+    // A high at the opening tick repeats the fill. The low then sees
+    // a loss of 5 + 2 - 0.50 = 6.50, still above the cap of 6.
     const Bar bars[] = {
         {99, 99, 99, 99, 1, 60'000},
         {99, 99, 99, 99, 1, 120'000},
@@ -66,13 +67,13 @@ bool check(double open, double previous, double high, double expected) {
 } // namespace
 
 int main() {
-    // re-pinned without a reading (rule 2)
-    const bool off_tick = check(99.995, 100, 100, 100);
-    // re-pinned without a reading (rule 2)
-    const bool on_tick = check(100, 100, 100, 100);
-    // The high is a halt before the low, even when the open and high
-    // round to the same tick.
-    const bool moved = check(100, 99, 100, 100);
+    // expectation corrected: 100 -> 99.50, because the high repeats the entry tick.
+    // derived from recorded rules 21, 22 (machine play)
+    const bool off_tick = check(99.995, 100, 100, 99.50);
+    // derived from recorded rules 21, 22 (machine play)
+    const bool on_tick = check(100, 100, 100, 99.50);
+    // derived from recorded rules 21, 22 (machine play)
+    const bool moved = check(100, 99, 100, 99.50);
     // re-pinned without a reading (rule 2)
     const bool gap = check(100, 99, 100.25, 100.25);
     return off_tick && on_tick && moved && gap ? 0 : 1;
