@@ -242,7 +242,7 @@ void check_path(const Outcome& out, int margin_bar) {
     // This quiet bar MUST show two lots before X closes its FIFO parent on 6.
     CHECK(out.positions[5] == -80.0 && out.exposure[5] == 40.0);
     CHECK(out.legs[5].present && out.legs[5].origin == out.legs[3].origin);
-    // Derived, not measured: rule 9 gives both lots the global stop, closing all 80 at 105.
+    // Recorded (V mixed.tsv:15192): rule 9 gives both lots the global stop, closing all 80 at 105.
     CHECK(out.positions[7] == 0.0 && out.exposure[7] == 0.0);
     CHECK(out.cycles[2] != 0 && out.cycles[2] == out.cycles[5]);
     CHECK(out.cycles[5] == out.cycles[7]);
@@ -273,6 +273,7 @@ void check_path(const Outcome& out, int margin_bar) {
             // At 175: equity 9800 - 40*75 = 6800; maintenance 7000.
             // The retained engine's 4x shortfall slice is 4*200/175 = 32/7.
             CHECK(trade.entry_id == "S" && trade.entry_bar_index == 5);
+            // Derived, not measured: a margin call here would fill on bar 11 in either mode.
             CHECK(trade.exit_bar_index == margin_bar && trade.exit_price == 175.0);
             // Back to main's value: no TradingView reading says otherwise; without a declared quantity step a call is not rounded.
             CHECK(trade.qty == 32.0 / 7.0);
@@ -286,10 +287,10 @@ void check_path(const Outcome& out, int margin_bar) {
                 CHECK(trade.exit_bar_index == 6 && trade.exit_price == 105.0);
                 CHECK(trade.qty == 40.0);
             } else {
-                // The second stop belongs to the later short.
+                // Recorded (V mixed.tsv:15192): The second stop belongs to the later short.
                 CHECK(trade.entry_id == "S" && trade.entry_bar_index == 5);
                 CHECK(trade.entry_incarnation != out.legs[7].origin);
-                // Derived, not measured: rule 9 puts the same 105 stop on S before bar 6 reaches it.
+                // Recorded (V mixed.tsv:15192): rule 9 puts the same 105 stop on S before bar 6 reaches it.
                 CHECK(trade.exit_bar_index == 6 && trade.exit_price == 105.0);
                 // Derived, not measured: rule 10 gives the stop all 40 units before any margin cut.
                 CHECK(trade.qty == 40.0);

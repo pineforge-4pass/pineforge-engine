@@ -1,4 +1,4 @@
-// A named stop covers both shorts even when the second entry comes later.
+// Recorded (V mixed.tsv:8519): A named stop covers both shorts even when the second entry comes later.
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -154,11 +154,13 @@ std::uint64_t trade_digest(const std::vector<Trade>& trades) {
 
 void check_path(const Outcome& out) {
     CHECK(out.error.empty());
-    // Both stops fill on bar 3. No short remains for a margin call.
+    // Derived, not measured: both stops fill on bar 3 and the rejected buy leaves the position flat.
     const std::vector<double> positions{0, -40, -80, 0, 0, 0, 0, 0, 0, 0, 0};
     CHECK(out.positions == positions);
     CHECK(out.open == 0.0);
+    // Derived, not measured: equity falls by the losses on the two shorts.
     CHECK(out.equity == 10000.0 - 2 * 40.0 * (105.0 - 100.0));
+    // Derived, not measured: the two stops leave no short for a margin call and the buy fails.
     CHECK(out.trades.size() == 2);
     if (out.trades.size() != 2) return;
     CHECK(out.trades[0].entry_incarnation != out.trades[1].entry_incarnation);
@@ -169,6 +171,7 @@ void check_path(const Outcome& out) {
         CHECK(trade.entry_bar_index == static_cast<int>(i) + 1);
         CHECK(trade.entry_incarnation != 0 && trade.entry_price == 100.0);
         CHECK(trade.exit_bar_index == 3 && trade.exit_price == 105.0);
+        // Derived, not measured: each stop closes its full lot at a loss.
         CHECK(trade.qty == 40.0 && trade.pnl == -200.0);
     }
 }
