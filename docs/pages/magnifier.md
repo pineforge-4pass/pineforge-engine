@@ -2,10 +2,8 @@
 
 @tableofcontents
 
-The bar magnifier sub-samples each parent bar into synthetic
-intra-bar slices, allowing intra-bar order fills to resolve at finer
-granularity than the source feed. It's the runtime's mechanism for
-matching TradingView's "Bar Magnifier" feature.
+The bar magnifier walks smaller bars inside each chart bar. Orders can
+fill along the price path of those smaller bars.
 
 ## When to enable it
 
@@ -48,9 +46,8 @@ strategy_set_magnifier_volume_weighted(s, 1);
 
 ## The intrabars a Pine strategy walks {#magnifier_intrabars}
 
-When the input feed is finer than the script timeframe, a compiled Pine
-strategy's magnifier does not walk the input bars: it walks the intrabars
-TradingView's bar magnifier walks, which the Pine host builds from the input
+When the input feed is finer than the script timeframe, the Pine host
+uses the supplied intrabars directly or builds them from finer bars
 (`tradingview_magnifier_bars` magnifier_intrabars.hpp:67). TradingView's help
 centre ("What is bar magnifier backtesting mode") fixes the intrabar timeframe
 per chart timeframe, each row covering the charts from it up to the next row
@@ -75,6 +72,14 @@ session leg's open from the intrabar grid in Unix time. A 15-minute chart
 with 2-minute groups needs 1-minute input to divide the chart, even on a
 continuous UTC calendar. Without the magnifier, the required clock is the
 chart's own. Coverage also reports the clock of the input actually supplied.
+
+The input clock sets the time grid. Within a magnified chart bar, a
+quiet interval has no trade, even when the session is open. The magnifier
+walks the available bars in order and adds no bar, price, calculation or
+fill for an empty interval. History tick coverage counts only occupied
+slots and their points. It still requires a feed at sufficient resolution
+with increasing timestamps on the input grid. On an all-day calendar, a
+whole chart interval with no input between chart bars remains a gap.
 
 Each intrabar is the symbol's regular bar of that timeframe. Fixed intrabars count
 from the session open on a 24x7 UTC symbol (00:00), NSE (09:15) and NYSE (09:30).
@@ -131,7 +136,7 @@ Every report carries two magnifier counters:
 
 | Field | Meaning |
 | --- | --- |
-| `magnifier_sub_bars_total` | Synthetic intra-bar slices generated. |
+| `magnifier_sub_bars_total` | Sub-bars visited. |
 | `magnifier_sample_ticks_total` | Sample ticks visited. |
 
 The kernel's intrabar driver counts both for every run that walks an intrabar
@@ -141,9 +146,9 @@ mirrors the same counts at its bar callbacks, and no state hash folds them.
 
 Quick sanity check: with `magnifier_samples = 4` and
 `PF_MAGNIFIER_ENDPOINTS`, expect four sample ticks per sub-bar and one per
-one-price bar that traded nothing. A Pine strategy walks TradingView's
-intrabars, not the input bars (above): a 15-minute chart on 1-minute bars
-visits about `4 * 7.5 + 1` ticks per chart bar, not `4 * 15`.
+one-price bar that traded nothing. An empty interval contributes no ticks.
+For example, a 10-minute chart bar with three traded 1-minute bars
+has twelve sample ticks.
 
 ## How it interacts with request.security()
 

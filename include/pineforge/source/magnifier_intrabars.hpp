@@ -21,8 +21,8 @@ namespace pineforge::source {
 /// magnified tapes (tests/fixtures/magnifier_intrabars).
 std::string tradingview_intrabar_timeframe(std::string_view chart_tf);
 
-// Input coverage and body observations have different owners. Admission can
-// describe the available path even if the strategy never starts.
+// Admission counts occupied lower slots before the script runs. Quiet
+// intervals within a magnified chart bar add no points or missing time.
 struct HistoryTickCoverage {
     std::optional<std::int64_t> chart_open_ms, chart_end_ms, available_from_ms,
         available_to_ms, missing_from_ms, missing_to_ms;

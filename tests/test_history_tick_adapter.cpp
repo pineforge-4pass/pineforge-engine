@@ -595,16 +595,16 @@ void incomplete_or_unmeasured_window() {
             expect_count(std::string(name) + " reads", client.reads.size(), points);
             continue;
         }
-        CHECK(run_failure_value_of(client).code == RunFailureCode::run_options_rejected);
-        CHECK(!client.last_error().empty() && client.reads.empty() && client.snapshots == 0);
-        CHECK(!row.bodies.has_value());
-        CHECK(row.reason == "incomplete lower-timeframe feed");
-        if (!row.reason.empty()) CHECK(client.last_error().find(row.reason) != std::string::npos);
+        // expectation corrected: 6 slots and 24 points -> 5 and 20, because
+        // the first ten seconds had no trades.
+        CHECK(client.last_run_status() == 0 && client.last_error().empty());
+        CHECK(row.reason.empty() && row.path_kind == "retained lower");
         CHECK(row.required_input_clock == "10s" && row.actual_input_clock == "10s");
-        CHECK(row.required_slots == 6 && row.actual_slots == 5);
-        CHECK(row.required_points == 24 && row.actual_points == 20);
-        CHECK(row.path_kind == "partial lower");
-        CHECK(row.missing_from_ms == 0 && row.missing_to_ms == 10000);
+        CHECK(row.chart_open_ms == 0 && row.available_from_ms == 10000);
+        CHECK(!row.missing_from_ms && !row.missing_to_ms);
+        CHECK(row.required_slots == 5 && row.actual_slots == 5);
+        CHECK(row.required_points == 20 && row.actual_points == 20 && row.bodies == 20);
+        expect_count("reads after a quiet open", client.reads.size(), 20);
     }
 
     std::vector<Bar> feed;

@@ -35,8 +35,7 @@ std::int64_t fixed_ms(const cal::Timeframe& tf) noexcept {
     }
 }
 
-// Admission and both path builders must agree on whether the input
-// already supplies the smaller bars or we form them from finer trades.
+// Both path builders group finer input bars and use supplied intrabars directly.
 bool aggregates_input(std::int64_t input_ms, std::int64_t slot_ms) noexcept {
     return input_ms > 0 && (slot_ms == 0 || input_ms < slot_ms);
 }
@@ -316,6 +315,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
                 const auto to = input_cut(*calendar, *source, hi, memo);
                 const Bar* start = at(from);
                 const Bar* stop = at(to);
+                // An empty slot has no print, whether bars are supplied or grouped.
                 if (start < stop) {
                     ++row.required_slots;
                     // A crossing may contain only the earlier trade. The
@@ -341,12 +341,6 @@ std::vector<HistoryTickCoverage> history_tick_window(
                         ++row.actual_slots;
                         row.actual_points += points;
                     }
-                } else if (!aggregates_input(source_ms, lower_ms)) {
-                    // An empty aggregate has no prints. A missing supplied
-                    // bar still leaves a hole in the lower path.
-                    ++row.required_slots;
-                    row.required_points += points_per_bar;
-                    missing(row, from, to);
                 }
             }
             if (hi >= end) break;
@@ -359,11 +353,9 @@ std::vector<HistoryTickCoverage> history_tick_window(
             missing(row, begin, end);
             continue;
         }
-        if (row.actual_points != row.required_points
-            || row.actual_slots != row.required_slots || row.missing_from_ms)
+        if (row.actual_points != row.required_points || row.actual_slots != row.required_slots)
             row.reason = "incomplete lower-timeframe feed";
-        row.path_kind = !row.missing_from_ms && row.actual_slots == row.required_slots
-            ? "retained lower" : "partial lower";
+        row.path_kind = row.actual_slots == row.required_slots ? "retained lower" : "partial lower";
     }
     return result;
 }
