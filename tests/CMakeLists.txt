@@ -1956,6 +1956,7 @@ list(APPEND TEST_SOURCES
     test_selected_production_routes
     test_value_admission_arith
     test_order_link_value_overflow
+    test_exit_distance_overflow
     test_value_admission_decl
     test_value_admission_risk
     test_risk_limit_tightest
