@@ -14,6 +14,7 @@ namespace {
 constexpr std::int64_t minute = 60'000;
 constexpr std::int64_t day = 1'609'718'400'000; // 2021-01-04 UTC
 constexpr std::int64_t next_leg = day + 16 * 60 * minute;
+constexpr std::int64_t first_print = next_leg + 123;
 
 enum class Mode { Bars, Magnifier, OnFill, OnClose, HistoryTicks, Stream };
 struct Book {
@@ -49,8 +50,10 @@ public:
     }
 
     void on_source_bar(const Bar& bar) override {
+        // Every historical calculation is confirmed. Only the scheduler's
+        // closing point leaves the turn waiting for the next open.
+        if (book_.mode == Mode::HistoryTicks && !scheduler_.is_last_tick()) return;
         // The middle bar lets a fill recalculation finish before the signal.
-        if (book_.mode == Mode::HistoryTicks && !is_last_tick()) return;
         if (bar.timestamp == first && !seed_sent_) {
             seed_sent_ = true;
             strategy_entry("seed", book_.long_seed);
@@ -82,7 +85,10 @@ public:
 private:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext& context) override {
-        if (context.script_bar_open_ms == next_leg) fills.push_back(event);
+        const bool at_gap = book_.mode == Mode::Stream
+            ? event.cursor.point.source_price_time_ms == first_print
+            : context.script_bar_open_ms == next_leg;
+        if (at_gap) fills.push_back(event);
     }
 
     Book book_;
@@ -118,7 +124,7 @@ bool check(const char* name, Book setup, double open, double final_position,
         book.set_syminfo_mintick(symbol.mintick);
         book.set_syminfo_metadata("qty_step", 1);
         delivered = book.stream_begin(bars.data(), 3, "15", "15")
-            && book.stream_push_tick({next_leg + 123, 1, open, 1})
+            && book.stream_push_tick({first_print, 1, open, 1})
             && book.stream_end(false);
     } else if (setup.mode == Mode::Magnifier) {
         std::vector<Bar> minutes;
@@ -151,10 +157,9 @@ bool check(const char* name, Book setup, double open, double final_position,
     std::size_t i = 0;
     for (const auto& want : fills) {
         const auto& got = book.fills[i];
-        // The account uses the chart label. The observed print has its
-        // own source time and no modeled phase.
+        // A live fill takes the print's time and has no modeled phase.
         const bool at_open = setup.mode == Mode::Stream
-            ? got.effective_time_ms() == next_leg && got.cursor.point.source_price_time_ms == next_leg + 123
+            ? got.effective_time_ms() == first_print && got.cursor.point.path_phase == NativePathPhase::None
                 && got.cursor.point.provenance == NativePriceProvenance::ObservedPrint
             : got.cursor.point.path_phase == NativePathPhase::Open;
         const double ticket = (want.closed + std::abs(want.opened)) * setup.fee;
@@ -260,10 +265,16 @@ int main() {
         b = {}; b.mode = mode;
         const char* name = mode == Mode::Magnifier ? "magnifier" : mode == Mode::OnFill ? "fill recalculation"
             : mode == Mode::HistoryTicks ? "history ticks" : "first stream tick";
+        // Kept at the earlier value: no TradingView reading yet.
+        // PROBE P-LL-gap-pair: On history ticks and the first stream print,
+        // do turn, cover and seed trade in that order and leave the book flat?
         failures += !check(name, b, 120, 0, pair, flat);
         // expectation corrected: TradingView fills only the reversal when no opposite entry is queued.
         b.return_order = false;
         const std::string alone = std::string(name) + " reversal alone";
+        // Kept at the earlier value: no TradingView reading yet.
+        // PROBE P-LL-gap-turn: On history ticks and the first stream print,
+        // does the reversal alone leave three long units?
         failures += !check(alone.c_str(), b, 120, 3, {{"turn",3,3,120}}, {{"seed","turn",false,3,100,120}});
     }
     if (failures) std::fprintf(stderr, "%d gap stop row(s) failed\n", failures);

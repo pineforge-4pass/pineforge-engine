@@ -770,8 +770,6 @@ void run_gate_control(GateControl control) {
     // differs from that case by its one setting. For orders on close it
     // also shows that a close is sized at its call and that buys fill
     // before sells, as at an open.
-    // Without a short unit to close, or with a rule that closes by id, no
-    // order opens a lot.
     // The repeated Long buys one unit and covers the held short, so the
     // close buys from flat. Expectation corrected: false -> true. Recorded
     // on TradingView in December 2026 with the same five calls: the close
@@ -779,9 +777,10 @@ void run_gate_control(GateControl control) {
     // The same holds with calculation on fills. Recorded on TradingView in
     // December 2026. Expectation corrected: false -> true. The old value
     // had no TradingView reading.
+    // ANY: see tests/oracle/test_oracle_short_seed.cpp:759-760 and :770-773.
+    // Derived from rule 3, rule 4, rule 6, rule 7, rule 13 and rule 16 (machine play); no TradingView reading
     const bool artifact_expected =
-        control != GateControl::AnyCloseRule
-        && control != GateControl::ExtraObject
+        control != GateControl::ExtraObject
         && control != GateControl::PricedEntry;
     if (probe.queued_count() != expected_queued
         || probe.has_materialized_close_lot() != artifact_expected) {

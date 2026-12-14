@@ -139,7 +139,7 @@ void check_trade(const Probe& probe, int index, int entry, double price, int exi
     if (trade.entry_bar_index != entry || trade.entry_price != price) {
         char diagnostic[200];
         std::snprintf(diagnostic, sizeof diagnostic,
-            "entry[%d]: expected bar %d price %.12g; actual bar %d price %.12g",
+            "entry[%d]: expected bar %d price %.17g; actual bar %d price %.17g",
             index, entry, price, trade.entry_bar_index, trade.entry_price);
         require(false, diagnostic);
     }
@@ -199,11 +199,12 @@ void check_unreached_stop(Input mode) {
     // bar 100 are 100. At open 101=110 the last same-id request activates,
     // but 110 exceeds its 100+1=101 limit. Lows 109 on 101..103 cannot fill;
     // bar 104 first crosses 101 on its way to low 100. The next exit is 110.
-    // Tick input has no print at 101: its first print <=limit101 is low104
-    // itself, 100, so it buys at that better price and exits at close110.
+    // Tick input has no print at 101. Its first print below 101 is 100.
     Probe probe(Entry::UnreachedStop);
     run(probe, bars(), mode);
     require(probe.trade_count() == 1, "unreached stop must wait for the gap and return");
+    // Kept at the earlier value: no TradingView reading yet.
+    // PROBE P-LL-gap-limit: Does the live buy fill at 101 or at the print of 100?
     check_trade(probe, 0, 104, mode == Input::Ticks ? 100 : 101, 110);
     require(probe.remaining() == 0, "expected a flat final book");
 
@@ -257,6 +258,13 @@ std::vector<Bar> activated_limit_bars(bool is_long, double limit_distance = kTic
     return input;
 }
 
+// Tick count times the declared tick size: include/pineforge/order_action.hpp:119.
+// Derived from rule 1 (machine play); no TradingView reading
+double touch_price(double limit) {
+    const auto ticks = std::lround(limit / kTick);
+    return ticks * kTick;
+}
+
 void check_activated_stop_limit_rests_as_limit(Input mode, bool is_long) {
     // Close0=100 reaches stop100 but not the unequal limit. Activation must
     // survive the close: long low1=99.99 reaches buy limit99.99; mirrored
@@ -277,7 +285,8 @@ void check_activated_stop_limit_rests_as_limit(Input mode, bool is_long) {
     // A market close books floor(close/tick+0.5)*tick, not the raw print.
     // With zero slippage this is 9999*0.01 long or 10001*0.01 short.
     const double exit_price = std::floor(input[10].close/kTick + 0.5)*kTick;
-    check_trade(probe, 0, 1, limit, 10);
+    // Derived from rule 1 (machine play); no TradingView reading
+    check_trade(probe, 0, 1, touch_price(limit), 10);
     require(probe.get_trade(0).exit_price == exit_price,
             "activated limit must exit at the scheduled close price");
     require(probe.remaining() == 0, "activated limit must leave a flat final book");
@@ -307,6 +316,9 @@ void check_activated_stop_limit_rests_as_limit(Input mode, bool is_long) {
         Probe reached(Entry::BelowLimit, is_long);
         run(reached, input, mode);
         require(reached.trade_count() == 1, "repeated stop print must leave one fill");
+        // Kept at the earlier value: no TradingView reading yet.
+        // PROBE P-LL-later-limit: Does a later print through the limit
+        // fill at the limit or at the better print?
         check_trade(reached, 0, 1, better_open, 10);
         require(reached.get_trade(0).exit_price == exit_price,
                 "later touch must retain the scheduled exit quote");
@@ -340,7 +352,8 @@ void check_activated_limit_without_touch(Input mode) {
     Probe touched(Entry::BelowLimit, true, 0, false, limit_distance);
     run(touched, input, mode);
     require(touched.trade_count() == 1, "later limit touch must fill the resting order");
-    check_trade(touched, 0, 2, limit, 10);
+    // Derived from rule 1 (machine play); no TradingView reading
+    check_trade(touched, 0, 2, touch_price(limit), 10);
     require(touched.get_trade(0).exit_price == input[10].close,
             "later limit touch must exit at the scheduled close price");
     require(touched.remaining() == 0, "touched limit must leave a flat final book");
@@ -368,7 +381,8 @@ void check_activated_limit_cancelled_before_touch(Input mode) {
     Probe retained(Entry::BelowLimit, true, 0, false, limit_distance);
     run(retained, input, mode);
     require(retained.trade_count() == 1, "uncancelled activated limit must fill on the later touch");
-    check_trade(retained, 0, 2, limit, 10);
+    // Derived from rule 1 (machine play); no TradingView reading
+    check_trade(retained, 0, 2, touch_price(limit), 10);
     // Market exit rounds close10=L to floor(L/0.01+0.5)*0.01.
     const double exit_price = std::floor(input[10].close/kTick + 0.5)*kTick;
     require(retained.get_trade(0).exit_price == exit_price,
