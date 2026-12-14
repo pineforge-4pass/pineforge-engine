@@ -623,7 +623,11 @@ void Machine::look(double price) {
     if (!money_) return;
     const Steps position = held();
     const Steps available = std::abs(position);
-    const auto due = money_->look(mark(price), std::min(waiting(), available));
+    auto due = money_->look(mark(price), std::min(waiting(), available));
+    if (due.close) {
+        account_close(std::move(*due.close));
+        return; // The account close replaces any waiting or new margin call.
+    }
     update(due, position, available);
     if (due.steps) {
         std::string call_name;
@@ -635,6 +639,7 @@ void Machine::look(double price) {
     }
     if (due.sent)
         for (auto& lot : state_.lots) sleep_exits(lot);
+    money_->after_look(due.steps);
 }
 
 // Order machine 4.4, rules 2d and 2f: send at the account look and
@@ -1321,6 +1326,7 @@ Fill Machine::fill(const Turn& due, Round& round) {
         if (money_) booked({result.lot, rest, price, true, order.call.ref, order.steps, {}});
     }
     round.reduced.clear();
+    if (money_) money_->traded(result);
     return result;
 }
 

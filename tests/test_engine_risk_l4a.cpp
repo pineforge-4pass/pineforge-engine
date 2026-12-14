@@ -719,8 +719,8 @@ void test_pine_max_cons_loss_days_includes_open_profit() {
         }
     };
 
-    // Both closed losses cost 10.95. At the third day's open the lot
-    // bought at 100 is up 15 less its 0.50 fee, so day two gained 3.55.
+    // Both closed losses cost 10.95. Day two ends at 100, where the
+    // open lot has also paid 0.50. The gap to 115 belongs to day three.
     const Bar bars[] = {
         make_bar(100.0, kT0_UTC),
         make_bar(100.0, kT0_UTC +      kHour_ms),
@@ -735,13 +735,17 @@ void test_pine_max_cons_loss_days_includes_open_profit() {
     };
     Strategy s;
     s.run(bars, 10, "60", "60");
-    if (!compare_risk_trade_count(s, 4)) return;
+    // expectation corrected: 4 -> 3, because the second losing
+    // close triggers the streak before the favorable gap and blocks D3.
+    if (!compare_risk_trade_count(s, 3)) return;
     CHECK(near(s.row(0).pnl, -10.95));
     CHECK(near(s.row(1).pnl, -10.95));
     CHECK(s.row(2).entry_id == "held");
-    CHECK(s.row(2).exit_time == bars[9].timestamp);
-    CHECK(s.row(3).entry_id == "D3");
-    CHECK(s.row(3).entry_time == bars[8].timestamp);
+    // expectation corrected: bar 9 -> bar 7, because the market order trades at the open.
+    CHECK(s.row(2).exit_time == bars[7].timestamp);
+    CHECK(s.row(2).exit_price == bars[7].open);
+    CHECK(s.row(2).exit_comment == "Close Position (Max consecutive loss days)");
+    CHECK(near(s.position(), 0.0));
 }
 
 // ── 7a.1. #1178 (R): positive-net day 1 ending in a loss admits day 3 ────

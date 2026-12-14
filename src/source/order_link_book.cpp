@@ -146,8 +146,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
         } else {
             point.provenance = phase == NativePathPhase::Close && !to_close && !closing
                 ? NativePriceProvenance::ModeledOHLCClose : NativePriceProvenance::Confirmed;
-            // All fills on a move precede passed(). Even if an opening has
-            // moved the fee marker, so_far.close still starts this stretch.
+            // Fills on a move precede passed(). so_far.close still starts this stretch.
             if (!at_point) {
                 const auto t = native_matching::t_for_price(so_far.close, destination, event.raw_price);
                 if (t && *t >= 0 && *t <= 1) event.cursor.t = *t;
@@ -540,7 +539,6 @@ bool OrderLink::Run::book_children() {
             }
         }
         publish(std::move(event));
-        risk.filled(child);
     }
     for (std::size_t i = 0; i < child_rows; ++i) rows.pop_front();
     return true;

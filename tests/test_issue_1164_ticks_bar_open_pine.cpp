@@ -91,10 +91,8 @@ public:
 };
 
 // Row 1b (Pine strategy.risk.max_intraday_loss): tick-formed bar opens at 88
-// (-1200 >= 1000 limit) and recovers to 99 (-100 < 1000). Must flatten "L"
-// at 88 and cancel pending "L2" before matching, matching backtest record for
-// record. Fails on 59f94dae3f1100505b98763863c48326600fb649 where on_bar_open
-// is skipped: "L2" fills at 88 and no risk close runs.
+// (loss 1200 against 1000) and recovers to 99. L2 trades at the open,
+// then the risk close flattens both lots before the recovery.
 void row_1b_pine_intraday_loss_tick_formed() {
     const std::vector<Bar> formed = {
         flat_bar(kT0, 100.0, 1.0),
@@ -112,14 +110,21 @@ void row_1b_pine_intraday_loss_tick_formed() {
     CHECK(ticks.stream_advance_time(kT0 + 3 * kMinute));
     CHECK(ticks.stream_end(false));
 
-    CHECK(ticks.trade_count() == 1);
-    if (ticks.trade_count() == 1) {
+    // expectation corrected: 1 -> 2, because L2 trades before the loss close.
+    CHECK(ticks.trade_count() == 2);
+    if (ticks.trade_count() == 2) {
         const Trade row = ticks.get_trade(0);
         CHECK(row.entry_id == "L");
         CHECK(row.exit_comment == "Close Position (Max intraday Loss)");
         CHECK(near(row.qty, 100.0));
         CHECK(near(row.exit_price, 88.0));
         CHECK(near(row.pnl, -1200.0));
+        const Trade added = ticks.get_trade(1);
+        CHECK(added.entry_id == "L2");
+        CHECK(added.exit_comment == row.exit_comment);
+        CHECK(near(added.qty, 10.0));
+        CHECK(near(added.entry_price, 88.0) && near(added.exit_price, 88.0));
+        CHECK(near(added.pnl, 0.0));
     }
     CHECK(near(ticks.position_size(), 0.0));
     compare_pine_runs(batch, ticks);

@@ -232,9 +232,9 @@ bool opening(bool same_open) {
     return false;
 }
 
-// Derived: three buys cross at one level inside a stretch. The third
-// sees two fees, so all three lots go at 101 before the stop at 102.
-// The waiting stop still opens; the new order at the close is refused.
+// Derived. expectation corrected: three at 101 and one left open ->
+// four at 104, because the third buy sees two fees but the next pause is
+// the high. The stop at 102 fills first. Recovery cannot undo the breach.
 bool crossed_level() {
     struct Stops final : source::PineStrategyHost {
         Stops() {
@@ -261,26 +261,27 @@ bool crossed_level() {
     };
     s.run(path, 3, "15", "15");
     const auto open = s.native_open_lots(103);
-    if (s.last_run_status() != 0 || !s.last_error().empty() || s.closed_trade_count() != 3
-        || open.size() != 1) {
-        std::cerr << "NOT COMPARED stops: expected status 0, no error, 3 closed and 1 open, got "
+    if (s.last_run_status() != 0 || !s.last_error().empty() || s.closed_trade_count() != 4
+        || !open.empty()) {
+        std::cerr << "NOT COMPARED stops: expected status 0, no error, 4 closed and 0 open, got "
                   << s.last_run_status() << " '" << s.last_error() << "', "
                   << s.closed_trade_count() << " and " << open.size() << '\n';
         return false;
     }
-    for (std::size_t i = 0; i < 3; ++i) {
+    const char* ids[] = {"one", "two", "three", "waiting"};
+    for (std::size_t i = 0; i < std::size(ids); ++i) {
         const auto t = s.closed_trade(i);
-        if (t.entry_price != 101 || t.exit_price != 101 || t.qty != 1 || t.exit_comment != loss) {
-            std::cerr << "FAIL stop " << i << ": expected 1 at 101 -> 101 by loss, got " << t.qty
-                      << " at " << t.entry_price << " -> " << t.exit_price << ' ' << t.exit_comment << '\n';
+        const double entry = i == 3 ? 102 : 101;
+        if (t.entry_id != ids[i] || !t.is_long || t.entry_price != entry || t.exit_price != 104
+            || t.qty != 1 || t.exit_comment != loss || t.exit_bar_index != 1) {
+            std::cerr << "FAIL stop " << i << ": expected " << ids[i] << " long 1 at " << entry
+                      << " -> 104 by loss on bar 1, got " << t.entry_id << ' ' << t.qty
+                      << " at " << t.entry_price << " -> " << t.exit_price << ' ' << t.exit_comment
+                      << " on bar " << t.exit_bar_index << '\n';
             return false;
         }
     }
-    if (open[0].entry_label == "waiting" && open[0].entry_price == 102 && open[0].signed_units == 1)
-        return true;
-    std::cerr << "FAIL expected waiting 1 at 102, got " << open[0].entry_label << ' '
-              << open[0].signed_units << " at " << open[0].entry_price << '\n';
-    return false;
+    return true;
 }
 } // namespace
 

@@ -75,7 +75,8 @@ const Expected kIntradayPath{
 
 const Expected kIntradayOpen{
     "MG12-b",
-    "L 100 @0:100->25:88 pnl=-1200 id='' c='Close Position (Max intraday Loss)' cause=4 | pos=0",
+    // expectation corrected: flat -> L2 at 79, because its limit stays queued.
+    "L 100 @0:100->25:88 pnl=-1200 id='' c='Close Position (Max intraday Loss)' cause=4 | L 100 @48:79->49:79 pnl=0 id='' c='' cause=6 | pos=100",
     "L 100 @1:100->26:88 pnl=-1200 id='__kernel_risk__' c='Risk limit' cause=4 | pos=100"};
 
 const Expected kFillCap{

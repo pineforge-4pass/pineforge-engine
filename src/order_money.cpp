@@ -39,7 +39,8 @@ double commission(const Terms& terms, const Market& market, double rate, double 
 
 // The opening fee of a cut has left the lot but is still paid.
 Due assess(const std::vector<Account::Lot>& lots, const Market& market, const Terms& terms,
-           double fx, double price, Steps waiting, double closed, double paid) {
+           double fx, double price, Steps waiting, double closed, double paid,
+           const Account::ObserveEquity& observe = {}) {
     Steps position = 0;
     double entries = 0, fees = 0;
     for (const auto& lot : lots) {
@@ -55,7 +56,7 @@ Due assess(const std::vector<Account::Lot>& lots, const Market& market, const Te
         if (!terms.oldest_first) return std::nullopt;
         return highest(equity, rate, held - waiting, market);
     };
-    if (!held || !rate) return {waiting, ceiling(0)};
+    if (!held || (!rate && !observe)) return {waiting, ceiling(0)};
 
     // The booked prices and the mark are tick products. Average in fill
     // order before taking the move: adding lot profits can break a tie.
@@ -63,6 +64,8 @@ Due assess(const std::vector<Account::Lot>& lots, const Market& market, const Te
     const double average = entries / units;
     const double open = result(average, price, position * market.step, terms, fx); // Derived, not measured: other point values and currency rates.
     const double equity = closed + (open - fees) - paid;
+    if (observe) observe(equity);
+    if (!rate) return {waiting, ceiling(0)};
     // At a cent per tick the requirement divides the total tick count
     // by 100, even though the mark above multiplies by 0.01.
     const double ticks = std::floor(price / market.tick + 0.5);
@@ -164,6 +167,10 @@ void Account::count(double price) {
 }
 
 Due Account::booked(const Booked& lot, Steps waiting) {
+    return booked(lot, waiting, {});
+}
+
+Due Account::booked(const Booked& lot, Steps waiting, const ObserveEquity& observe) {
     const double price = mark(lot.price, market_);
     if (price != state_.last) count(price);
     const double fee = commission(terms_, market_, rate_, price, lot.whole);
@@ -173,7 +180,7 @@ Due Account::booked(const Booked& lot, Steps waiting) {
     auto& lots = state_.lots;
     if (lot.opened) {
         lots.push_back({lot.lot, lot.steps, price, 0});
-        const Due due = assess(lots, market_, terms_, rate_, price, waiting, closed_equity(), 0);
+        const Due due = assess(lots, market_, terms_, rate_, price, waiting, closed_equity(), 0, observe);
         lots.back().fee = share(std::abs(lot.steps));
         return due;
     }
@@ -198,7 +205,7 @@ Due Account::booked(const Booked& lot, Steps waiting) {
         if (!held->steps) lots.erase(held);
 
         // Each look sees earlier trades, but not this trade's own result or closing fee.
-        auto next = assess(lots, market_, terms_, rate_, price, due.steps, closed_equity(), paid);
+        auto next = assess(lots, market_, terms_, rate_, price, due.steps, closed_equity(), paid, observe);
         next.sent |= due.sent;
         due = next;
         if (net > 0) state_.gain += net;

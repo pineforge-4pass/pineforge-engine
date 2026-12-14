@@ -272,8 +272,8 @@
       "baseAssertions": 56,
       "reason": "protected risk-latch reads are rewritten to public trade and position outcomes; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_engine_risk_l4a.cpp",
-      "twinAssertionSha256": "7e51229db96acc2a43040b1b12346c1c84cc9133b3bff0f38538f3fa5fe6fa8f",
-      "twinAssertions": 416
+      "twinAssertionSha256": "41137c4b20521e3d669d5d045e9d8b70a49a051bf84030a8599a54e73093564a",
+      "twinAssertions": 417
     },
     "test_entry_bar_margin_path": {
       "baseAssertions": 53,

@@ -540,23 +540,16 @@ void losing_day(int d) {
         });
         s.play(flat(1, 51));
         check("overnight holding", d, s.signed_position_size());
-        // Day zero includes the open profit at the next opening, less the entry fee.
-        s.play(flat(2, favorable_gap ? 51 + d * 2 : 51, 1));
-        if (favorable_gap) {
-            // expectation corrected: 1 close -> 0, because the gap earns 2 against a fee of 1.
-            // derived from the recorded losing-day rule, not measured on TradingView
-            check("no losing day", 0u, s.closed_trade_count());
-            check("held after favorable gap", d, s.signed_position_size());
-        } else {
-            // Without a gap the fee alone makes day zero lose 1.
-            // derived from the recorded losing-day rule, not measured on TradingView
-            check("flat after streak close", 0, s.signed_position_size());
-            if (check("one losing day", 1u, s.closed_trade_count())) {
-                const auto trade = s.closed_trade(0);
-                check("next day", 2, trade.exit_bar_index);
-                check("next opening", 51, trade.exit_price);
-                check("streak comment", "Close Position (Max consecutive loss days)", trade.exit_comment);
-            }
+        // expectation corrected: 0 closes after a favorable gap -> 1,
+        // because the fee loses 1 at day zero's close before either opening.
+        const double open = favorable_gap ? 51 + d * 2 : 51;
+        s.play(flat(2, open, 1));
+        check("flat after streak close", 0, s.signed_position_size());
+        if (check("one losing day", 1u, s.closed_trade_count())) {
+            const auto trade = s.closed_trade(0);
+            check("next day", 2, trade.exit_bar_index);
+            check("next opening", open, trade.exit_price);
+            check("streak comment", "Close Position (Max consecutive loss days)", trade.exit_comment);
         }
         s.link.end();
     }

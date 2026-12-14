@@ -2,6 +2,7 @@
 
 #include <pineforge/order_machine.hpp>
 
+#include <functional>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -41,6 +42,10 @@ public:
 
     Allowed asked(const Asked& call) override;
     Due booked(const Booked& lot, Steps waiting) override;
+    // At each cut or opening, observe the equity used by the account
+    // before this lot's result and commission are posted.
+    using ObserveEquity = std::function<void(double)>;
+    Due booked(const Booked& lot, Steps waiting, const ObserveEquity& observe);
     Due look(double price, Steps waiting) override;
 
     struct Closed {

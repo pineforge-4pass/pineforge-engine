@@ -231,12 +231,11 @@ Tape intraday_path_tape() {
 }
 
 // MG12-b. The intraday loss at a bar's open inside the day, plus the
-// cancel-pending latch. Day 2 opens at 100 (the day's opening equity marks
+// waiting entry. Day 2 opens at 100 (the day's opening equity marks
 // there, on both sides: a gap at the day's first bar is not an intraday
 // loss for either) and its second bar opens at 88 (loss 1200 against 1000):
 // both sides close the book at 88, under their own ticket. A resting limit
-// entry placed on day 1 is withdrawn by the adapter's forced close and left
-// working by the kernel, so it fills on day 3 only on the kernel.
+// entry placed on day 1 can still fill on day 3.
 class IntradayOpen final : public Probe {
 public:
     IntradayOpen() { pyramiding_ = 2; }
@@ -560,7 +559,7 @@ int main() {
             CHECK(kernel.risk_events == 0);
         }
     }
-    // MG12-b: the open, the ticket, the cancel-pending latch.
+    // The open, the ticket and the waiting entry.
     {
         auto s = kernel_spec("n12-il-open");
         NativeRiskLimits limits; limits.max_intraday_loss = loss(1000.0);
@@ -576,9 +575,9 @@ int main() {
             // (the kernel stamps a fill with the next interval's time).
             CHECK(adapter.find("@0:100->25:88 pnl=-1200 id='' c='Close Position (Max intraday Loss)' cause=4") != std::string::npos);
             CHECK(kernel.outcome.find("->26:88 pnl=-1200 id='__kernel_risk__' c='Risk limit'") != std::string::npos);
-            // The adapter withdrew the resting L2 with its forced close; the
-            // kernel left it working and it filled at 80 on day 3.
-            CHECK(adapter.find("pos=0") != std::string::npos);
+            // expectation corrected: 0 -> 100, because the forced close
+            // takes only what is held. L2 survives for day 3.
+            CHECK(adapter.find("pos=100") != std::string::npos);
             CHECK(kernel.outcome.find("pos=100") != std::string::npos);
             CHECK(kernel.risk_events == 1);
         }

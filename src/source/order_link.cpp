@@ -1,6 +1,7 @@
 #include "order_link_run.hpp"
 #include "pine_host_reads.hpp"
 
+#include <orders/closes.hpp>
 #include <pineforge/order_action.hpp>
 #include <pineforge/run_failure.hpp>
 
@@ -86,15 +87,14 @@ const char* limit_comment(pine::orders::Risk::Reason reason) {
 // The host builds its link before its declaration and margin switch.
 // Its base already owns the symbol. Use the declaration defaults until begin().
 OrderLink::OrderLink(PineStrategyHost& host)
-    : host_(host), run_(std::make_unique<Run>(host, PineStrategyConfig{}, true)) {}
+    : host_(host), run_(std::make_unique<Run>(host, PineStrategyConfig{})) {}
 OrderLink::~OrderLink() = default;
 
 void OrderLink::begin() {
-    run_ = std::make_unique<Run>(host_, host_.config_, host_.margin_call_enabled());
+    run_ = std::make_unique<Run>(host_, host_.config_);
 }
 
-OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config,
-                    bool margin_call_enabled)
+OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config)
     : host(owner),
       market([this, &config] {
           const double tick = host.syminfo_.mintick;
@@ -113,12 +113,12 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config,
             fee_kind<order_machine::Terms::Fee>(config.commission_type), settings.fee,
             !settings.close_by_id},
       account(market, terms),
-      machine(market, rank_id, money(margin_call_enabled)),
+      machine(market, rank_id, this),
       walk(machine, {config.calc_on_order_fills, config.calc_on_every_history_tick,
                      config.process_orders_on_close}, *this),
       risk(terms.capital) {
-    // Risk takes its note before it tells us which limit sent the close.
-    limit_ref = note(Note::Limit, {}, {});
+    // Leave the first note reserved so ordinary calls keep their numbers.
+    note(Note::Limit, {}, {});
 }
 
 [[noreturn]] void OrderLink::Run::missing(const std::string& name) {
@@ -133,6 +133,17 @@ bool OrderLink::started() const {
 void OrderLink::start(double open, Stamp stamp) {
     auto& run = *run_;
     const bool new_day = run.first_bar || run.bar.day != stamp.day;
+    if (new_day && !run.first_bar && run.risk.end_day(run.account.equity(run.so_far.close))) {
+        // All the last closing fills have posted. Queue a plain market
+        // behind the script's orders for exactly the units held now.
+        const auto held = run.machine.held();
+        if (held) {
+            auto call = run.close_for(pine::orders::Risk::Reason::LosingDays);
+            run.machine.order(std::move(*call),
+                              held > 0 ? order_machine::Side::Sell : order_machine::Side::Buy,
+                              std::abs(held) * run.settings.step);
+        }
+    }
     run.first_bar = false;
     run.bar = stamp;
     run.source_time_ms = stamp.time_ms;
@@ -140,14 +151,13 @@ void OrderLink::start(double open, Stamp stamp) {
     run.so_far = {open, open, open, open};
     run.rate = host_.account_currency_fx_at(stamp.time_ms);
     run.account.rate(run.rate);
-    if (new_day && run.risk.day(run.machine, run.settings, run.account.equity(open), run.limit_ref))
-        run.notes[run.limit_ref].comment = limit_comment(run.risk.reason());
+    if (new_day) run.risk.day(run.account.equity(open));
 }
 
 void OrderLink::open(double price, const Calculate& calculate) {
     auto& run = *run_;
     Run::ScriptScope script(run, calculate);
-    run.new_point();
+    run.at_point = true;
     run.phase = NativePathPhase::Open;
     run.walk.open(price);
     run.phase = NativePathPhase::None;
@@ -173,7 +183,7 @@ void OrderLink::close_bar(double price, const Calculate& calculate) {
 void OrderLink::jump_to_close(double price, const Calculate& calculate) {
     auto& run = *run_;
     Run::ScriptScope script(run, calculate);
-    run.new_point();
+    run.at_point = true;
     run.to_close = true;
     run.phase = NativePathPhase::Close;
     run.walk.jump_to_close(price);
@@ -310,30 +320,68 @@ void OrderLink::Run::remember_global_exits() {
     }
 }
 
+std::optional<order_machine::Call> OrderLink::Run::close_for(pine::orders::Risk::Reason reason) {
+    using Risk = pine::orders::Risk;
+    if (reason == Risk::Reason::None) return {};
+    return Risk::close(reason, note(Note::Limit, {}, limit_comment(reason)));
+}
+
+order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
+                                         order_machine::Steps waiting) {
+    // Lot looks see earlier results and fees, never their own. Only a
+    // halt of the walk changes the previous halt's price.
+    auto due = risk.watching_loss()
+        ? account.booked(lot, waiting, [this](double equity) { risk.look_loss(equity); })
+        : account.booked(lot, waiting);
+    if (!host.margin_call_enabled()) return {};
+    return due;
+}
+
+void OrderLink::Run::traded(const order_machine::Fill& fill) {
+    risk.count_fill(fill.taken.size());
+}
+
+order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiting) {
+    auto due = account.look(price, waiting);
+    if (!host.margin_call_enabled()) due = {};
+    const bool has_position = !account.state().lots.empty();
+    const double equity = account.equity(price);
+    if (has_position && risk.watching_loss() && machine.mark(here) != price)
+        risk.look_loss(equity);
+    here = machine.state().here;
+    // The host receives the round later. Its trade count would miss cuts
+    // just booked here. Only drawdown can preempt the margin update.
+    risk.drawdown(equity);
+    due.close = close_for(risk.passed(equity, closing, has_position));
+    return due;
+}
+
+void OrderLink::Run::after_look(order_machine::Steps waiting) {
+    const auto reason = risk.at_pause(!account.state().lots.empty());
+    if (auto call = close_for(reason)) {
+        if (waiting && reason == pine::orders::Risk::Reason::LossPerDay) {
+            // Intraday loss beside margin is still a probe. Keep the ordinary close.
+            machine.start();
+            pine::orders::CloseCall close{};
+            close.ref = call->ref;
+            close.immediately = to_close;
+            pine::orders::detail::send_close(machine, settings, {here, account.equity(here), rate, to_close},
+                                             close, call->key, {}, QuantityIntent::all());
+        } else {
+            machine.account_close(std::move(*call));
+        }
+    }
+}
+
 bool OrderLink::Run::passed(double price) {
     finish_children();
-    // An empty stretch can visit the opening price again. Count the
-    // opening fees only once the path leaves that point.
-    if (!at_point && price != here) fresh.clear();
     here = price;
     so_far.high = std::max(so_far.high, price);
     so_far.low = std::min(so_far.low, price);
     so_far.close = price;
-    double equity = account.equity(price);
-    risk.drawdown(closed, equity);
-    // Only the daily loss ignores the fees of lots fresh at this price.
-    for (const auto& lot : account.state().lots)
-        if (std::find(fresh.begin(), fresh.end(), lot.number) != fresh.end()) equity += lot.fee;
-    using Look = pine::orders::Risk::Look;
-    const auto look = to_close ? Look::ClosingPrint
-                               : (closing ? Look::AfterClose : Look::Point);
     at_point = false;
     closing = to_close = false;
-    if (!risk.passed(machine, settings, equity, limit_ref, look)) return false;
-    notes[limit_ref].comment = limit_comment(risk.reason());
-    // Like a margin call, the account close trades alone unless the
-    // script calculates here. Only ordinary orders need a full round.
-    return risk.reason() != pine::orders::Risk::Reason::Drawdown;
+    return false;
 }
 
 void OrderLink::Run::filled(const order_machine::Fill& fill) {
@@ -372,16 +420,7 @@ void OrderLink::Run::finish_children() {
 void OrderLink::Run::book_fill(const order_machine::Fill& fill) {
     const auto before = closed;
     auto event = settle(fill);
-    if (fill.opened) {
-        openings[fill.lot] = last_opening;
-        // A move can fill both on the way and at its destination. Use
-        // the chart point, not the execution price adjusted for slippage.
-        if (!at_point && here != machine.state().here) {
-            fresh.clear();
-            here = machine.state().here;
-        }
-        fresh.push_back(fill.lot);
-    }
+    if (fill.opened) openings[fill.lot] = last_opening;
 
     const auto end = host.closed_trade_count();
     event.closed_trade_count = closed - before;
@@ -403,7 +442,6 @@ void OrderLink::Run::book_fill(const order_machine::Fill& fill) {
         rows.pop_front();
     }
     publish(std::move(event));
-    risk.filled(fill);
 }
 
 void OrderLink::Run::publish(native_order::ExecutionAppliedEvent event) {
@@ -515,6 +553,22 @@ void OrderLink::hash_state(BrokerStateHashSink& f) const {
     f.u(state.seen.size());
     for (const auto& id : state.seen) f.s(id);
     f.u(state.tail); f.d(state.here);
+    if (run.risk.limits.loss_per_day.active()) {
+        f.s("daily-loss");
+        f.d(run.risk.day_equity());
+        f.b(run.risk.watching_loss());
+    }
+    if (run.risk.limits.fills_per_day > 0) {
+        f.s("daily-fills");
+        f.u(run.risk.fills());
+        f.b(run.risk.fills_reached());
+    }
+    if (run.risk.limits.losing_days > 0) {
+        f.s("losing-days");
+        f.d(run.risk.previous_close());
+        f.u(run.risk.losing_days());
+        f.b(run.risk.streak_reached());
+    }
 }
 
 void OrderLink::end() {

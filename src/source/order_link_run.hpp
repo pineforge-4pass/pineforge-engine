@@ -14,6 +14,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -36,7 +37,7 @@ inline pine::orders::SizeKind size_kind(int type) {
 //   order_link_calls.cpp  turns the script's calls into calls of the library;
 //   order_link_book.cpp   writes each fill into the host's position and trades.
 struct OrderLink::Run final : order_machine::Host, order_machine::Money {
-    Run(PineStrategyHost& host, const PineStrategyConfig& config, bool margin_call_enabled);
+    Run(PineStrategyHost& host, const PineStrategyConfig& config);
     Run(const Run&) = delete; // machine, account and walk point at each other
     Run& operator=(const Run&) = delete;
 
@@ -52,25 +53,16 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     order_machine::Run walk;
     pine::orders::Risk risk;
 
-    // With calls off, still check funds, book every fill and mark every
-    // price. Return no call from either look: sending one would already
-    // reset the book and put exits to sleep.
-    order_machine::Money* money(bool margin_call_enabled) {
-        if (margin_call_enabled) return &account;
-        return this;
-    }
+    // Mark and book even with margin calls off. Both daily limits use
+    // the account's turn independently of the margin setting.
     order_machine::Allowed asked(const order_machine::Asked& call) override {
         return account.asked(call);
     }
-    order_machine::Due booked(const order_machine::Booked& lot,
-                              order_machine::Steps waiting) override {
-        account.booked(lot, waiting);
-        return {};
-    }
-    order_machine::Due look(double price, order_machine::Steps waiting) override {
-        account.look(price, waiting);
-        return {};
-    }
+    order_machine::Due booked(const order_machine::Booked& lot, order_machine::Steps waiting) override;
+    order_machine::Due look(double price, order_machine::Steps waiting) override;
+    void traded(const order_machine::Fill& fill) override;
+    void after_look(order_machine::Steps waiting) override;
+    std::optional<order_machine::Call> close_for(pine::orders::Risk::Reason reason);
 
     // Check the proposed working key before keeping any part of its call.
     void require_live_id(const std::string& id) const;
@@ -114,25 +106,14 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         }
         ~ScriptScope() { run.script = nullptr; }
     };
-    double here = 0;      // the point's price as the chart gives it
+    double here = pine::orders::none; // chart price of the previous halt, until the next look
     NativePathPhase phase = NativePathPhase::None; // destination of a modeled stretch
     double destination = 0;
     bool closing = false; // the closing calculation and its fills
     bool to_close = false; // the next look is the one at the bar's close
     double rate = 1;      // account currency for one unit of the symbol's
     bool first_bar = true;
-    std::size_t limit_ref = 0; // the note of a close a risk limit sends
-
-    // A round trades at the very price of the next visit on a jump
-    // and behind the close. These lots opened in such a round; the
-    // day's loss doesn't count their fee before the point after.
-    bool at_point = false;
-    std::vector<order_machine::Ticket> fresh;
-    // A jump starts a new point even at the price of the one before it.
-    void new_point() {
-        fresh.clear();
-        at_point = true;
-    }
+    bool at_point = false; // a jump or closing calculation has no stretch to locate
 
     // What the library wants to know about the point of a call.
     pine::orders::Moment moment() const;

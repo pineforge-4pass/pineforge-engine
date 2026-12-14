@@ -316,6 +316,7 @@ struct Due {
     Steps steps = 0; // zero clears the waiting call
     std::optional<double> highest = 0; // absent for market exits on individual lots
     bool sent = false; // a new call, even if its size is the same
+    std::optional<Call> close = {}; // take the balance in place of any margin call
 };
 
 // The caller owns the account. Each look gets the steps still waiting
@@ -326,6 +327,9 @@ public:
     virtual Allowed asked(const Asked& call) = 0;
     virtual Due booked(const Booked& lot, Steps waiting) = 0;
     virtual Due look(double price, Steps waiting) = 0;
+    virtual void traded(const Fill&) {}
+    // After a point look has placed or carried a margin call, before collection.
+    virtual void after_look(Steps) {}
 };
 
 // Lots: one balance cannot tell how much of a particular id is left.
