@@ -511,9 +511,7 @@ static void test_configuration_controls_and_explicit_ki65_stay_inert() {
         "[Long:M:L:q=na:l=na:s=na:o=-/0:c=0:r=0,"
         "Short:M:S:q=na:l=na:s=na:o=-/0:c=0:r=0]";
     const Expected expected[] = {
-        // derived from rules 4, 18 and 19b: a fixed default size is a size
-        // in the call, as the recorded explicit row; no TradingView reading
-        // of this case
+        // recorded (dfx1, report :81-88)
         {ConfigControl::DEFAULT_FIXED_5_5, buy_only, 5.5, 0, "[]"},
         // Recorded: with explicit sizes just over half the equity each,
         // the buy fills and the sell is refused at its call.
