@@ -354,6 +354,7 @@ void exercise(std::size_t population, std::size_t phase_rows, bool unchanged_pha
             return;
         }
         CHECK(actual.get_report_trade(static_cast<int>(population + 1)).exit_price == mark);
+        // Derived from rule 1 (machine play); no TradingView reading
         check_fills(actual, expected, population);
         CHECK(actual.phase_values() == expected.phase_values());
         CHECK(actual.adapter().*access(PhaseFinalTag{})
@@ -385,6 +386,7 @@ void placement_changes_after_fills(bool exact_pair_first) {
     auto& reference = expected.adapter().*access(PlacementTag{});
 
     const auto check_output = [&] {
+        // Derived from rule 1 (machine play); no TradingView reading
         check_fills(actual, expected, population);
         CHECK(actual.phase_values() == expected.phase_values());
         CHECK(actual.adapter().*access(PhaseFinalTag{})
