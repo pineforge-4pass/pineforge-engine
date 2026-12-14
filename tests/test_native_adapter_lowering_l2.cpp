@@ -66,12 +66,24 @@ private:
     static constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 };
 
-class DeferredExitHost final : public source::PineNativeHost {
+class ExitBeforeEntryHost final : public source::PineNativeHost {
 public:
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) {
             strategy_exit("x", "E", 110.0, kNaN, kNaN, kNaN, kNaN, 100.0);
             strategy_entry("E", true, kNaN, kNaN, 2.0);
+        }
+    }
+private:
+    static constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+};
+
+class DeferredExitHost final : public source::PineNativeHost {
+public:
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) {
+            strategy_entry("E", true, kNaN, kNaN, 2.0);
+            strategy_exit("x", "E", 110.0, kNaN, kNaN, kNaN, kNaN, 100.0);
         }
     }
 private:
@@ -148,8 +160,25 @@ void command_lowering_and_current_execution_witness() {
 }
 
 void deferred_cohort_exit_witness() {
-    DeferredExitHost host;
     const Bar bars[] = {bar(60000), bar(120000), bar(180000, 110.0), bar(240000, 110.0)};
+
+    // With no lot or working entry, the exit leaves no command or claim.
+    ExitBeforeEntryHost early;
+    early.fixture_retain_all_events();
+    early.run(bars, 4);
+    CHECK(early.native_state().kind == NativeLifecycleKind::Completed);
+    int commands = 0;
+    for (const auto& row : early.native_events(0)) {
+        if (row.command) ++commands;
+    }
+    CHECK(commands == 1);
+    CHECK(applied_with_label(early, "E") == 1);
+    CHECK(early.pending_order_count() == 0);
+    const auto position = early.physical_position();
+    CHECK(position.lot_count == 1 && position.signed_units == 2.0);
+
+    // A working entry lets the exit wait for its lot.
+    DeferredExitHost host;
     host.fixture_retain_all_events();  // read after the run (V19-B)
     host.run(bars, 4);
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
