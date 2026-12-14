@@ -963,7 +963,7 @@ public:
     /// identity price with no units, which is what every bare host wants. Answering no
     /// units for a HostSized candidate is MatchRejectReason::TermsUnresolved. It does
     /// not supply a second matcher, book or cash path. C spelling: on_execution_terms
-    /// (price, shape, grid). C requests carry their sizing.
+    /// (price, shape, grid) and on_close_units (host-sized closes only).
     virtual native_order::ExecutionTerms resolve_execution_terms(
             const NativeExecutionTermsFacts& facts) const {
         return {facts.default_resolved_price, std::nullopt,
@@ -973,7 +973,7 @@ public:
     /// and never during inspect_current_execution. Proceed takes the kernel's own
     /// path, Refuse records a nonfinancial HostPrecommit rejection, and
     /// AdmitWithHostMargin hands that one opening margin check to the host. The
-    /// default proceeds. The C callback table has no settlement veto.
+    /// default proceeds. C spelling: pf_native_callbacks_v1::on_precommit.
     virtual NativePrecommitVerdict validate_execution_precommit(
             const NativePrecommitView&) const {
         return NativePrecommitVerdict::Admit;
@@ -1056,6 +1056,11 @@ public:
     /// notifications -- so the run is the run of a host whose hook is empty. C
     /// spelling: a pf_native_callbacks_v1 without on_bar_open declares it.
     void declare_native_bar_open_hook(bool implemented);
+    /// Declare false to use default admission without calling
+    /// validate_execution_precommit. Only a host that owns lot excursions
+    /// still needs the settlement preview. The default is true, and a
+    /// declaration stands across runs until the host changes it.
+    void declare_native_precommit_hook(bool implemented);
 
     /// The bar so far, folded from the path points this script bar has
     /// already consumed: open of its first point, running high/low, close at

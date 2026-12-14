@@ -983,7 +983,7 @@ private:
     // the nonrepresentable basis the matching path reports as TermsUnresolved.
     std::optional<double> resolve_sized_units(
         const BacktestEngine& engine, const native_order::LiveRequest& live,
-        const NativeExecutionTermsFacts& facts, order_action::BookSteps scope_steps) const;
+        const NativeExecutionTermsFacts& facts) const;
     // Whether `units` is a FIFO boundary of the request's scope -- the binary64
     // sum of the scope's lots, in book order, through one of them: the head
     // lot's own size, a prefix, the whole scope -- or, with `or_whole_scope`,

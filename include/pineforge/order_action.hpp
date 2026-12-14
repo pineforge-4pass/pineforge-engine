@@ -363,6 +363,11 @@ public:
     void exact() noexcept { step_ = 0.0; left_ = 0.0; }
     bool unspent() const noexcept { return left_ > 0.0; }
     double remaining() const noexcept { return std::max(0.0, left_) * step_; }
+    // A reversal spends the booked close first. Rebuilding the opening
+    // from a step count can charge more than the submitted transaction.
+    static double uncharged(double requested, double closed) noexcept {
+        return std::max(0.0, requested - closed);
+    }
     double kept() const noexcept {
         return left_ < 0.0 ? static_cast<double>(-left_ * decimal_amount(step_)) : 0.0;
     }
@@ -444,8 +449,8 @@ inline std::optional<Plan> plan(double signed_position, Transact request, BookSt
         const double units = std::abs(request.signed_units);
         StepBalance balance(units, book.step());
         if (balance.counted()) {
-            balance.take(book.units(std::abs(signed_position)), book.count, units, close);
-            open = std::copysign(balance.remaining(), request.signed_units);
+            balance.take(std::abs(signed_position), book.count, units, close);
+            open = std::copysign(StepBalance::uncharged(units, close), request.signed_units);
             return Plan(signed_position, open + std::copysign(balance.kept(), signed_position),
                         close, open);
         }

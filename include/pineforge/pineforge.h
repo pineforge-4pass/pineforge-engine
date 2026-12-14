@@ -99,10 +99,10 @@
  *  Value 6 (1.15.0) appends limit_fill_penetration_ticks to pf_native_run_spec_v1.
  *  Value 7 (1.16.0) adds requested_qty_percent to the public source adapter's
  *  PlacementSnapshot.
- *  Value 8 rejects the former host-sized intent. Rebuild modules with a
- *  kernel-sized close. The native C callback table keeps its published layout,
- *  but on_close_units and on_precommit are never called: an order that
- *  on_precommit used to refuse now fills. */
+ *  Value 8 originally reserved on_close_units and on_precommit. Use the
+ *  current full native C callback table for host-sized cohort and waiting
+ *  book closes and for vetoes before settlement. Earlier table lengths
+ *  require both slots to be NULL wherever present. */
 #define PF_ABI_VERSION 8
 
 /** Feature probe for the opt-in split chart/request.security feed boundary.

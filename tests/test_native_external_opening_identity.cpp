@@ -21,9 +21,7 @@ struct NativeExecutionConsumerProbe {
         NativeExecutionTermsFacts facts{};
         facts.scope_exposure_units = 10;
         const auto& consumer = NativeExecutionConsumer::bound(host);
-        return consumer.resolve_sized_units(host, net, facts,
-            NativeExecutionConsumer::book_steps(host, consumer.state_spec()->quantity_grid,
-                                                facts.scope_exposure_units));
+        return consumer.resolve_sized_units(host, net, facts);
     }
 };
 }

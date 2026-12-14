@@ -6466,7 +6466,7 @@ NativeExecutionTermsFacts NativeExecutionConsumer::build_terms_facts(
     }
     const bool opposite = (out.is_buy && engine.position_side_ == PositionSide::SHORT)
         || (!out.is_buy && engine.position_side_ == PositionSide::LONG);
-    out.opposite_book_units = opposite ? books.position.units(roster_units) : 0.0;
+    out.opposite_book_units = opposite ? roster_units : 0.0;
 
     books.scope = {step};
     const auto target = read_target(engine, &live);
@@ -6661,7 +6661,6 @@ NativeExecutionConsumer::ResolvedCandidate NativeExecutionConsumer::inspect_cand
 double NativeExecutionConsumer::sibling_claimed_units(
         const native_order::LiveRequest& live) const {
     double claimed = 0.0;
-    const double step = requests_.instance_->quantity_step;
     // A spilled row can leave the book's ring during this walk. Keep what
     // we compare, and let either a row or a frozen membership read fail the
     // candidate before the caller sees any part of the claim.
@@ -6672,7 +6671,7 @@ double NativeExecutionConsumer::sibling_claimed_units(
         const auto* units = std::get_if<native_order::RemainingUnits>(&other.remaining);
         if (!units || !std::isfinite(units->q) || units->q <= 0.0) continue;
         if (!same_reduction_scope(authority, other.authority)) continue;
-        claimed = order_action::StepBalance::sum(claimed, units->q, step);
+        claimed += units->q;
         if (!std::isfinite(claimed)) return std::numeric_limits<double>::quiet_NaN();
     }
     return claimed;
@@ -6859,7 +6858,7 @@ bool NativeExecutionConsumer::scope_boundary_units(const BacktestEngine& engine,
 
 std::optional<double> NativeExecutionConsumer::resolve_sized_units(
         const BacktestEngine& engine, const native_order::LiveRequest& live,
-        const NativeExecutionTermsFacts& facts, order_action::BookSteps scope_steps) const {
+        const NativeExecutionTermsFacts& facts) const {
     const auto* spec = spec_ptr();
     if (!spec) return std::nullopt;
     if (const auto* native_sized = sized_intent(live)) {
@@ -6892,10 +6891,8 @@ std::optional<double> NativeExecutionConsumer::resolve_sized_units(
     }
     if (fraction->claim == native_order::ScopeClaim::NetOfSiblings) {
         requests_.rethrow_book_read_failure();
-        const double claimed = sibling_claimed_units(live);
-        if (scope != facts.scope_exposure_units)
-            scope_steps = order_action::BookSteps::single(scope, requests_.instance_->quantity_step);
-        scope = order_action::StepBalance::difference(scope, claimed, scope_steps);
+        // Floor the requested fraction, not the balance it draws from.
+        scope -= sibling_claimed_units(live);
     }
     if (!std::isfinite(scope) || scope <= 0.0) return std::nullopt;
     // The caller converts percent to a fraction; one binary64 multiplication sizes it.
@@ -7063,7 +7060,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         // override of resolve_execution_terms still has the last word.
         std::optional<double> kernel_units;
         if (unresolved && (native_sized || scope_fraction)) {
-            kernel_units = resolve_sized_units(engine, *live, terms_facts, books.scope);
+            kernel_units = resolve_sized_units(engine, *live, terms_facts);
             if (kernel_units) {
                 terms_facts.remaining = native_order::RemainingUnits{*kernel_units};
             }
@@ -8932,7 +8929,7 @@ NativeCurrentExecutionPreview NativeExecutionConsumer::inspect_current_execution
         raw_price, default_resolved);
     std::optional<double> kernel_units;
     if (unresolved && (native_sized || scope_fraction)) {
-        kernel_units = resolve_sized_units(engine, *live, facts, books.scope);
+        kernel_units = resolve_sized_units(engine, *live, facts);
         if (kernel_units) facts.remaining = native_order::RemainingUnits{*kernel_units};
     }
     native_order::ExecutionTerms terms;
@@ -14412,6 +14409,10 @@ bool NativeStrategyHost::append_auxiliary_bars(const Bar* bars, std::size_t n) {
 
 void NativeStrategyHost::declare_native_bar_open_hook(bool implemented) {
     as_native_consumer(execution_consumer()).declare_bar_open_hook(implemented);
+}
+
+void NativeStrategyHost::declare_native_precommit_hook(bool implemented) {
+    as_native_consumer(execution_consumer()).declare_precommit_hook(implemented);
 }
 
 std::optional<Bar> NativeStrategyHost::current_partial_bar() const {

@@ -39,6 +39,11 @@ std::atomic<unsigned> settlement_path_mode{0u};
 std::atomic<std::uint64_t> settlement_path_fused[internal::kSettlementEntries];
 std::atomic<std::uint64_t> settlement_path_staged[internal::kSettlementEntries];
 
+// Both admission and the projected account value the resolved quote itself.
+double settlement_notional(double units, double price, double point_value, double fx) noexcept {
+    return units * std::abs(price) * point_value * fx;
+}
+
 double checked_modeled_execution_commission(double value) {
     if (!std::isfinite(value)) {
         engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
@@ -282,8 +287,8 @@ CloseSplit tolerant_close_split(const PyramidEntry& lot, double requested,
 }
 
 // Count the order once and spend its steps in FIFO order. Whole lots keep
-// their booked quantities. The final row spends the uncharged part of the
-// order, but the survivor and any flow across zero come from counts.
+// their booked quantities. Counts determine which lots survive. A reversal
+// opens only the part of the order left after the booked closes.
 // Only an order on the step grid is counted; rounding noise within the grid
 // test still counts as on it. An order really off the grid (a whole off-grid
 // lot, or a size the terms admit off the grid) takes the exact walk. So
@@ -306,7 +311,7 @@ public:
     }
 
     LotRemainder(double requested, order_action::BookSteps book)
-        : book_(book), balance_(requested, book.step()) {}
+        : balance_(requested, book.step()) {}
 
     CloseSplit take(const PyramidEntry& lot, bool closes, bool flatten, double requested,
                     double tolerance, double& closed, double& remaining) {
@@ -326,8 +331,7 @@ public:
                 double& closed, double& remaining) const {
         if (!closes || flatten) return;
         if (balance_.counted()) {
-            remaining = balance_.remaining();
-            if (balance_.unspent()) closed = book_.units(closed);
+            remaining = order_action::StepBalance::uncharged(requested, closed);
         } else if (tolerance > 0.0 && closed != 0.0 && remaining > 0.0
                    && remaining <= tolerance) {
             closed = requested;
@@ -335,14 +339,12 @@ public:
         }
     }
 
-    // A step count already includes the entire order. Only continuous
-    // units need the low part of the original addition, as in the plan.
+    // Only continuous units carry the low part of the original addition.
     static double opening(const order_action::Transact& flow, double remaining, bool counted) {
         return counted ? remaining : flow.opening_magnitude(remaining);
     }
 
 private:
-    order_action::BookSteps book_;
     order_action::StepBalance balance_;
 };
 
@@ -632,8 +634,8 @@ execution::SettlementInspection BacktestEngine::NativeSettlementStage::OneLot::i
     out.opened_units = incoming == PositionSide::SHORT ? -opening : opening;
     out.resulting_abs_units = after_qty;
     out.resulting_lot_count = opening > 0.0 ? 1 : 0;
-    out.resulting_abs_notional = after_qty * std::abs(engine.accounting_price(fill.price))
-        * engine.syminfo_.pointvalue * fx;
+    out.resulting_abs_notional = settlement_notional(after_qty, fill.price,
+                                                    engine.syminfo_.pointvalue, fx);
     out.current_ticket = ticket;
     out.would_open = opening > 0.0;
     out.incoming_short = incoming == PositionSide::SHORT;
@@ -689,7 +691,7 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
     out.opened_units = incoming == PositionSide::SHORT ? -opening : opening;
     out.resulting_abs_units = after_qty;
     out.resulting_lot_count = opening > 0.0 ? 1 : 0;
-    out.resulting_abs_notional = after_qty * std::abs(engine.accounting_price(fill.price)) * pv * account_fx;
+    out.resulting_abs_notional = settlement_notional(after_qty, fill.price, pv, account_fx);
     out.current_ticket = ticket;
     out.would_open = opening > 0.0;
     out.incoming_short = incoming == PositionSide::SHORT;
@@ -1551,8 +1553,8 @@ execution::SettlementInspection BacktestEngine::inspect_native_settlement_stage(
         ? -stage.opening : stage.opening;
     out.resulting_abs_units = stage.after_qty;
     out.resulting_lot_count = stage.survivors.size() + (stage.opening > 0.0 ? 1 : 0);
-    out.resulting_abs_notional = stage.after_qty * std::abs(accounting_price(fill.price))
-        * syminfo_.pointvalue * fx;
+    out.resulting_abs_notional = settlement_notional(stage.after_qty, fill.price,
+                                                    syminfo_.pointvalue, fx);
     out.current_ticket = stage.ticket;
     out.would_open = stage.opening > 0.0;
     out.incoming_short = stage.incoming == PositionSide::SHORT;
@@ -1615,8 +1617,7 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
         for (const auto& lot : pyramid_entries_) abs_units += lot.qty;
         out.resulting_abs_units = abs_units;
         out.resulting_lot_count = pyramid_entries_.size();
-        out.resulting_abs_notional =
-            abs_units * std::abs(accounting_price(fill.price)) * pv * fx;
+        out.resulting_abs_notional = settlement_notional(abs_units, fill.price, pv, fx);
         double remaining = 0.0;
         for (const auto& lot : pyramid_entries_)
             remaining += open_entry_commission(lot);
@@ -1706,8 +1707,7 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
         ? -stage.opening : stage.opening;
     out.resulting_abs_units = stage.after_qty;
     out.resulting_lot_count = stage.survivors.size() + (stage.opening > 0.0 ? 1 : 0);
-    out.resulting_abs_notional =
-        stage.after_qty * std::abs(accounting_price(fill.price)) * pv * fx;
+    out.resulting_abs_notional = settlement_notional(stage.after_qty, fill.price, pv, fx);
     out.current_ticket = stage.ticket;
     out.would_open = stage.opening > 0.0;
     out.incoming_short = stage.incoming == PositionSide::SHORT;

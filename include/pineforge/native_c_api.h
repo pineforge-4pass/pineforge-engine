@@ -40,7 +40,8 @@
  *   _push_tick / _advance_time / _end / _fill_report take any handle this
  *   header produces, unchanged.
  * ✓ Answer the kernel's policy hooks: a candidate's settlement price and
- *   opening shape (on_execution_terms), where
+ *   opening shape (on_execution_terms), close size (on_close_units),
+ *   settlement admission (on_precommit), where
  *   an anchored leg is armed (on_anchored_level), and the host's own state
  *   folded into the broker-state hash (on_hash_extension). The per-bar hash
  *   rows need no new symbol: `report_policy` =
@@ -74,8 +75,9 @@
  *                                          MarginCallEvent is strategy_native_margin_call_v1, by the
  *                                          ordinal the hook is handed
  *   [C]  resolve_execution_terms           pf_native_callbacks_v1::on_execution_terms (the price,
- *                                          the opening shape and the grid policy)
- *   [--] validate_execution_precommit      C fills use the kernel's admission.
+ *                                          the opening shape and the grid policy) and
+ *                                          pf_native_callbacks_v1::on_close_units (close size)
+ *   [C]  validate_execution_precommit      pf_native_callbacks_v1::on_precommit
  *   [C]  resolve_anchored_level            pf_native_callbacks_v1::on_anchored_level
  *   [C]  resolve_margin_requirement        pf_native_callbacks_v1::on_margin_requirement
  *   [C]  margin_check_allowed              pf_native_callbacks_v1::on_margin_check
@@ -85,6 +87,7 @@
  *   [C]  closed_lot_excursion              pf_native_callbacks_v1::on_lot_excursion
  *   [C]  declare_native_bar_open_hook      pf_native_callbacks_v1::on_bar_open -- a table without it
  *                                          declares none, once, when the host is created
+ *   [C]  declare_native_precommit_hook     pf_native_callbacks_v1::on_precommit -- NULL declares none
  *   [C]  current_partial_bar               strategy_native_partial_bar_v1
  *   [C]  native_recalculation_count        strategy_native_recalculations_v1
  *   [C]  native_recalculations_skipped     strategy_native_recalculations_v1
@@ -314,7 +317,7 @@ extern "C" {
 #define PF_NATIVE_E_STATE           -5   /**< Illegal here: the command legality rule, or the
                                        *   kernel's own lifecycle, refused it. */
 #define PF_NATIVE_E_REJECTED        -6   /**< The kernel rejected the request (reason written out). */
-#define PF_NATIVE_E_UNSUPPORTED     -7   /**< A tag this API version cannot represent. */
+#define PF_NATIVE_E_UNSUPPORTED     -7   /**< A tag or callback this API version cannot support. */
 #define PF_NATIVE_E_EXCEPTION       -8   /**< A C++ exception was contained at the boundary. */
 #define PF_NATIVE_E_NOT_WORKING     -9   /**< A nonzero target incarnation is not live, whether it was retired or never issued. */
 #define PF_NATIVE_E_INVALID_TARGET -10   /**< Malformed target: incarnation 0. C commands pair an incarnation with this handle's current run identity, so they cannot pass a foreign run identity. */
@@ -347,6 +350,10 @@ typedef enum pf_native_intent_e {
     PF_NATIVE_INTENT_REDUCE     = 1, /**< Reduce; see #pf_native_reduction_t. */
     PF_NATIVE_INTENT_TRANSACT   = 2, /**< `intent_value` signed units. */
     PF_NATIVE_INTENT_REVERSE_TO = 3, /**< `intent_value` target signed exposure. */
+    /** Close a BIND_COHORT roster or wait for an opening with WAIT_FOR_APPLIED
+     *  and BOOK scope. The latter requires the request's arm tail. Size comes
+     *  from #pf_native_callbacks_v1::on_close_units at the match. */
+    PF_NATIVE_INTENT_HOST_SIZED = 4,
     PF_NATIVE_INTENT_SIZED      = 5  /**< Kernel-sized opening (L3). */
 } pf_native_intent_t;
 
@@ -459,8 +466,7 @@ typedef enum pf_native_owner_e {
     PF_NATIVE_OWNER_WAIT_FOR_APPLIED = 1, /**< One parent in `owner_incarnations`. */
     PF_NATIVE_OWNER_BIND_OPENING     = 2, /**< One opening + `owner_cycle`. */
     PF_NATIVE_OWNER_BIND_OPENINGS    = 3, /**< `owner_n` openings + `owner_cycle`. */
-    /** Cohort owner word for readout. No C request intent accepts this owner;
-     *  use BIND_OPENINGS to close a selection of opening handles. */
+    /** Bind a #PF_NATIVE_INTENT_HOST_SIZED close to the live openings in `cohort`. */
     PF_NATIVE_OWNER_BIND_COHORT      = 4
 } pf_native_owner_t;
 
@@ -1409,6 +1415,13 @@ typedef enum pf_native_plan_e {
     PF_NATIVE_PLAN_REVERSE_TO = 3  /**< Reach `plan_units` signed exposure. */
 } pf_native_plan_t;
 
+/** Admission of one prepared execution, before any settlement. */
+typedef enum pf_native_precommit_verdict_e {
+    PF_NATIVE_PRECOMMIT_ADMIT                  = 0, /**< Use the kernel's margin check. */
+    PF_NATIVE_PRECOMMIT_REFUSE                 = 1, /**< Reject without a fill. */
+    PF_NATIVE_PRECOMMIT_ADMIT_WITH_HOST_MARGIN = 2  /**< The host checked opening margin. */
+} pf_native_precommit_verdict_t;
+
 /** Which trigger of an anchored leg the owner's fill supplies —
  *  `NativeAnchoredTrigger`, #pf_native_anchored_level_view_v1::trigger. */
 typedef enum pf_native_anchored_trigger_e {
@@ -1866,7 +1879,9 @@ typedef struct pf_native_margin_decision_v1 {
     double   equity;
 } pf_native_margin_decision_v1;
 
-/** reserved; ignored since ABI 8 */
+/** Match facts borrowed by #pf_native_callbacks_v1::on_close_units.
+ *  `scope_exposure_units` is the eligible quantity in the roster or book;
+ *  `position_units` is the signed position across the whole book. */
 typedef struct pf_native_close_view_v1 {
     uint32_t struct_size;
     uint32_t version;
@@ -1970,7 +1985,8 @@ typedef struct pf_native_terms_v1 {
     uint32_t grid_policy;    /**< #pf_native_grid_policy_t. */
 } pf_native_terms_v1;
 
-/** reserved; ignored since ABI 8 */
+/** The proposed fill and projected account before settlement. The view and
+ *  its `closed_row_pnl` array are borrowed only during `on_precommit`. */
 typedef struct pf_native_precommit_view_v1 {
     uint32_t struct_size;
     uint32_t version;
@@ -2553,7 +2569,9 @@ typedef struct pf_native_callbacks_v1 {
     int (*on_lot_excursion)(void* user, const pf_native_lot_excursion_v1* facts,
                             double* favorable, double* adverse);
 
-    /** reserved; ignored since ABI 8 */
+    /** Current full table only. After price resolution, supply the quantity
+     *  for a #PF_NATIVE_INTENT_HOST_SIZED close in @p units. NULL or
+     *  #PF_NATIVE_ANSWER_DEFAULT leaves the size unresolved. */
     int (*on_close_units)(void* user, const pf_native_close_view_v1* view, double* units);
 
     /* The policy callbacks below are present in the policy and full tables.
@@ -2568,7 +2586,10 @@ typedef struct pf_native_callbacks_v1 {
     int (*on_execution_terms)(void* user, const pf_native_terms_view_v1* view,
                               pf_native_terms_v1* out);
 
-    /** reserved; ignored since ABI 8 */
+    /** Current full table only. Called once for each execution ready to settle.
+     *  Return #PF_NATIVE_ANSWER_DEFAULT for normal admission or provide a
+     *  #pf_native_precommit_verdict_t in @p verdict. An unknown verdict
+     *  refuses the execution. NULL keeps the kernel's admission. */
     int (*on_precommit)(void* user, const pf_native_precommit_view_v1* view,
                         uint32_t* verdict);
 
@@ -2589,18 +2610,19 @@ typedef struct pf_native_callbacks_v1 {
      *  and does not move. */
     int (*on_hash_extension)(void* user, uint64_t* digest);
 
-    /* The trailing layout marker lets the runtime distinguish the policy-hook
-     * layout published by F4 from this layout, whose lot-excursion facts carry
-     * the additive entry_commission tail. It is reserved and must be zero;
-     * host creation refuses a nonzero value. */
+    /* Tables through this marker receive entry_commission in lot facts. */
     uint64_t reserved1;
+    /* Only the full length including this marker publishes live close and
+     * precommit slots. Both layout markers must be zero. */
+    uint64_t reserved2;
 } pf_native_callbacks_v1;
 
 /** Byte length of #pf_native_callbacks_v1 as the L13 lane first published it,
  *  before the six-hook tail was appended. It is the offset of the first
  *  appended field, so it stays correct on every target — not a literal.
  *  #strategy_native_host_create_v1 accepts it, #PF_NATIVE_CALLBACKS_V1_HOOKS_SIZE,
- *  #PF_NATIVE_CALLBACKS_V1_POLICY_SIZE and the current `sizeof`: that is what
+ *  #PF_NATIVE_CALLBACKS_V1_POLICY_SIZE, #PF_NATIVE_CALLBACKS_V1_LOT_FACTS_SIZE
+ *  and the current `sizeof`: that is what
  *  makes each tail additive rather than a layout break. */
 #define PF_NATIVE_CALLBACKS_V1_BASE_SIZE \
     ((uint32_t)offsetof(pf_native_callbacks_v1, on_recalculate))
@@ -2614,6 +2636,10 @@ typedef struct pf_native_callbacks_v1 {
 #define PF_NATIVE_CALLBACKS_V1_POLICY_SIZE \
     ((uint32_t)offsetof(pf_native_callbacks_v1, reserved1))
 
+/** Full table length before the settlement callbacks were restored. */
+#define PF_NATIVE_CALLBACKS_V1_LOT_FACTS_SIZE \
+    ((uint32_t)offsetof(pf_native_callbacks_v1, reserved2))
+
 /** @} */ /* end of pf_native_c_types */
 
 /** @defgroup pf_native_c_api Entry points
@@ -2622,6 +2648,49 @@ typedef struct pf_native_callbacks_v1 {
 /** This header's layout version. Mirrors #strategy_stream_api_version. */
 PF_API int strategy_native_api_version(void);
 
+#define PINEFORGE_HAS_NATIVE_CALLBACK_VALIDATION_V1 1
+
+/** Check the callback table using the validation performed at creation.
+ *  If supplied, @p message receives a static string on failure or NULL
+ *  on success. Only slots inside the published length are inspected. */
+static inline int pf_native_validate_callbacks_v1(const pf_native_callbacks_v1* callbacks,
+                                                   const char** message) {
+    if (message) *message = NULL;
+    if (!callbacks) {
+        if (message) *message = "Missing native callback table";
+        return PF_NATIVE_E_ARGUMENT;
+    }
+    const uint32_t size = callbacks->struct_size;
+    if ((size != sizeof(pf_native_callbacks_v1)
+         && size != PF_NATIVE_CALLBACKS_V1_LOT_FACTS_SIZE
+         && size != PF_NATIVE_CALLBACKS_V1_POLICY_SIZE
+         && size != PF_NATIVE_CALLBACKS_V1_HOOKS_SIZE
+         && size != PF_NATIVE_CALLBACKS_V1_BASE_SIZE)
+        || callbacks->version != PF_NATIVE_API_VERSION) {
+        if (message) *message = "Invalid native callback table size or version";
+        return PF_NATIVE_E_STRUCT;
+    }
+    if (size < sizeof(pf_native_callbacks_v1)) {
+        if (size >= PF_NATIVE_CALLBACKS_V1_HOOKS_SIZE && callbacks->on_close_units) {
+            if (message) *message = "on_close_units requires the current full callback table";
+            return PF_NATIVE_E_UNSUPPORTED;
+        }
+        if (size >= PF_NATIVE_CALLBACKS_V1_POLICY_SIZE && callbacks->on_precommit) {
+            if (message) *message = "on_precommit requires the current full callback table";
+            return PF_NATIVE_E_UNSUPPORTED;
+        }
+    }
+    if (size >= PF_NATIVE_CALLBACKS_V1_LOT_FACTS_SIZE && callbacks->reserved1 != 0u) {
+        if (message) *message = "Native callback table reserved1 must be zero";
+        return PF_NATIVE_E_STRUCT;
+    }
+    if (size == sizeof(pf_native_callbacks_v1) && callbacks->reserved2 != 0u) {
+        if (message) *message = "Native callback table reserved2 must be zero";
+        return PF_NATIVE_E_STRUCT;
+    }
+    return PF_NATIVE_OK;
+}
+
 /** Allocate a native host that forwards every kernel callback to @p callbacks.
  *
  *  The table is copied; the caller's struct need not outlive the call. The
@@ -2629,8 +2698,11 @@ PF_API int strategy_native_api_version(void);
  *  #strategy_configure_native_v1, the whole `strategy_stream_*` family and the
  *  read-only accessors all take it unchanged.
  *
- *  @return The handle, or NULL for a NULL/mis-sized table, a nonzero
- *  `reserved1` in the current layout, or an allocation failure. Release it
+ *  @return The handle, or NULL for an invalid table or allocation failure.
+ *  A non-NULL `on_close_units` or `on_precommit` in an earlier table that
+ *  reserved that slot fails with `errno` set to `ENOTSUP`.
+ *  Call #pf_native_validate_callbacks_v1 on the table for the status
+ *  (#PF_NATIVE_E_UNSUPPORTED) and a message naming the slot. Release a handle
  *  with #strategy_native_host_free — never
  *  #strategy_free, which does not own this allocation. */
 PF_API pf_strategy_t strategy_native_host_create_v1(const pf_native_callbacks_v1* callbacks);
