@@ -459,13 +459,13 @@ void OrderLink::hash_state(BrokerStateHashSink& f) const {
     f.s("pine-order-link/v1");
 
     // A call's ref and text, and each leg's text, index these vectors.
-    // Fold the strings once in number order, never the reverse lookups.
-    f.u(run.notes.size());
-    for (const auto& note : run.notes) {
-        f.i(note.kind); f.s(note.id); f.s(note.comment);
-    }
-    f.u(run.texts.size());
-    for (const auto& text : run.texts) f.s(text);
+    // Keep their sizes and contents in number order, never the reverse lookups.
+    run.note_hash.apply(f, run.notes, [](BrokerStateHashSink& hash, const Run::Note& note) {
+        hash.i(note.kind); hash.s(note.id); hash.s(note.comment);
+    });
+    run.text_hash.apply(f, run.texts, [](BrokerStateHashSink& hash, const std::string& text) {
+        hash.s(text);
+    });
     f.u(run.close_numbers.size());
     for (const auto& [site, number] : run.close_numbers) {
         f.u(site.first); f.s(site.second); f.u(number);

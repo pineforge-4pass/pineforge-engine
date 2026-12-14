@@ -9,6 +9,7 @@
 #include <orders/call.hpp>
 #include <orders/risk.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -84,6 +85,32 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     std::vector<std::string> texts{std::string{}};
     std::unordered_map<std::string, std::size_t> text_numbers;
     std::size_t text(const std::string& value);
+
+    // Notes and texts only grow by appending. Cache the effect of each
+    // prefix on the broker hash, since its incoming seed changes every bar.
+    struct HashPrefix {
+        std::size_t folded = 0;
+        std::array<BrokerStateHashSink, 257> basis;
+
+        HashPrefix() {
+            for (std::size_t i = 0; i < basis.size(); ++i) basis[i].h = i;
+        }
+
+        template<class Row, class Write>
+        void apply(BrokerStateHashSink& sink, const std::vector<Row>& rows, Write write) {
+            sink.u(rows.size());
+            for (; folded < rows.size(); ++folded)
+                for (auto& seed : basis) write(seed, rows[folded]);
+
+            // FNV-1a XORs only the low byte. Seeds differing by 256*q
+            // keep the same low byte; each multiply scales their difference
+            // by the same factor. F(256)-F(0) gives the final stride.
+            const auto h = sink.h;
+            sink.h = basis[h % 256].h + (h / 256) * (basis[256].h - basis[0].h);
+        }
+    };
+    mutable HashPrefix note_hash, text_hash;
+
     // strategy.close calls by their place in the script, counted from 0 as
     // they first come up. Without a place every entry id is one of its own.
     std::map<std::pair<std::uint64_t, std::string>, std::size_t> close_numbers;
