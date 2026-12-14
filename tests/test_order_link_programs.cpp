@@ -95,9 +95,30 @@ bool seed_trades() {
 }
 } // namespace
 
+template<>
+struct order_link_replay::TableInput<Trades> : order_words::ProgramBars {
+    using Print = order_words::ProgramRow;
+
+    Program program(const Words& row, Print& print, const order_words::SeedPrices& seeds,
+                    std::size_t line) const {
+        const bool inline_chart = row.size() == 16;
+        const auto* window = inline_chart ? nullptr : find(row);
+        if (!inline_chart) print.bars = window ? "recorded" : "set-up";
+        Program p(row, inline_chart, window);
+        if (window)
+            order_words::price_seed_slots(p.bars, seeds.for_lots(line, p.seed_count),
+                                          p.config.process_orders_on_close);
+        else
+            p.price_seeds(seeds, line);
+        return p;
+    }
+};
+
 int main() {
     const bool seeds = seed_trades();
-    const int result = order_link_replay::replay<Trades>(tables, "PINEFORGE_ORDER_PROGRAMS");
+    constexpr auto variable = "PINEFORGE_ORDER_PROGRAMS";
+    const int result = order_link_replay::replay<Trades>(tables, variable);
+    if (const char* paths = std::getenv(variable); paths && *paths) return seeds ? result : 1;
     const bool bars = order_words::check_program_bars("link", [](const std::string& path, const char* output) {
         std::ifstream input(path);
         return order_link_replay::table<Trades>(input, path, false, output);

@@ -6,6 +6,7 @@
 
 #include <pineforge/order_action.hpp>
 #include <pineforge/order_machine.hpp>
+#include <pineforge/order_run.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -90,7 +91,8 @@ Side side_of(const std::string& word) {
 // Only a price with @ is shared across calculations.
 constexpr double point_price = 1000;
 
-Price price_of(std::string word, Side side, int calculation) {
+Price price_of(std::string word, Side side, int calculation, const order_words::Window* window,
+               bool later) {
     if (word == "mkt") return {};
     if (word.size() <= 3) invalid("price", word);
     const bool fixed = word.back() == '@';
@@ -99,12 +101,12 @@ Price price_of(std::string word, Side side, int calculation) {
     const auto distance = word.substr(3);
     const bool stop = kind == "stp";
     if (!stop && kind != "lim") invalid("limit or stop", word);
-    const double past = distance == "far" ? -point_price * (fixed ? 0.04 : 0.05)
-                      : fixed && distance.empty() ? 0
-                      : fixed && distance == "1" ? point_price * 0.008
-                      : fixed && distance == "2" ? point_price * 0.01
-                      : number<double>(distance);
-    const double base = point_price + (fixed ? 0 : calculation * 0.125);
+    const int offset = fixed ? 0 : calculation;
+    const auto first = static_cast<int>(order_words::ProgramCycle::calls);
+    const double base = window ? window->at(static_cast<std::size_t>(first + offset)).close
+                               : point_price + offset * 0.125;
+    const double past = order_words::price_distance(distance, window ? base : point_price,
+                                                    fixed, window && later);
     const double price = base + ((side == Side::Buy) == stop ? -past : past);
     return {stop ? Price::Stop : Price::Limit, price};
 }
@@ -140,15 +142,19 @@ class Player {
     struct Holding {
         std::string name;
         Steps left;
+        double price;
     };
 
     int scale_;
     bool any_;
+    const order_words::Window* window_;
+    bool later_ = false;
     Machine machine_;
     std::vector<Call> calls_;
     std::vector<Holding> fifo_;
-    std::map<Ticket, std::string> openers_;
+    std::map<Ticket, Holding> openers_;
     Words trades_;
+    std::vector<trade_print::Trade> played_;
 
     std::string amount(Steps steps) const {
         char buffer[64];
@@ -188,7 +194,7 @@ class Player {
             const auto side = side_of(w[4]);
             std::vector<Leg> legs;
             for (const auto& leg : split(w[5], '+')) {
-                const auto price = price_of(leg, side, calculation);
+                const auto price = price_of(leg, side, calculation, window_, later_);
                 if (price.kind == Price::Market) invalid("exit price", leg);
                 if (std::any_of(legs.begin(), legs.end(), [&](const Leg& other) {
                     return other.kind == price.kind;
@@ -211,41 +217,50 @@ class Player {
         const auto side = side_of(w[2]);
         const auto units = number<double>(w[3]);
         if (w.size() == 5) calls_.back().quote = w[4];
-        const auto price = price_of(calls_.back().quote, side, calculation);
+        const auto price = price_of(calls_.back().quote, side, calculation, window_, later_);
         if (entry) return machine_.entry({w[1], w[1], 1, ref}, side, units, cap, price);
         return machine_.order({w[1], w[1], 2, ref}, side, units, price);
     }
 
-    // A lot can open and close in one round. Remember its opener by
-    // ticket for ANY, even if the lot is gone when point returns.
+    void piece(const Holding& lot, const std::string& closer, Steps units, trade_print::Number exit = {}) {
+        trades_.push_back(lot.name + ">" + closer + ":" + amount(units));
+        if (window_)
+            played_.push_back({lot.name, closer, lot.price, exit, static_cast<double>(units) / scale_});
+    }
+
+    // A lot can open and close in one round. Remember its opener and
+    // price even if the lot is gone by the time the round returns.
+    void filled(const Fill& fill) {
+        const auto& name = calls_.at(fill.call.ref).name;
+        Steps accounted = fill.opened;
+        for (const auto& cut : fill.taken) {
+            accounted += cut.steps;
+            if (any_) piece(openers_.at(cut.lot), name, cut.steps, fill.price);
+        }
+        if (accounted != fill.steps) invalid("cuts and opening to balance", name);
+        if (any_) {
+            if (fill.opened) openers_.emplace(fill.lot, Holding{name, fill.opened, fill.price});
+            return;
+        }
+
+        // FIFO displays the oldest holding even if a different lot was cut.
+        Steps left = fill.steps;
+        for (auto& lot : fifo_) {
+            if (!left) break;
+            if (!lot.left || (lot.left > 0) == (fill.side == Side::Buy)) continue;
+            const Steps used = std::min(left, std::abs(lot.left));
+            lot.left += lot.left > 0 ? -used : used;
+            left -= used;
+            piece(lot, name, used, fill.price);
+        }
+        if (left != fill.opened) invalid("cuts and opening to balance", name);
+        if (left) fifo_.push_back({name, fill.side == Side::Buy ? left : -left, fill.price});
+    }
+
     void point(double price = point_price) {
         for (const auto& fill : machine_.jump(price)) {
             if (fill.price != price) invalid("point price", std::to_string(fill.price));
-            const auto& name = calls_.at(fill.call.ref).name;
-            Steps accounted = fill.opened;
-            for (const auto& cut : fill.taken) {
-                accounted += cut.steps;
-                if (any_)
-                    trades_.push_back(openers_.at(cut.lot) + ">" + name + ":" + amount(cut.steps));
-            }
-            if (accounted != fill.steps) invalid("cuts and opening to balance", name);
-            if (any_) {
-                if (fill.opened) openers_.emplace(fill.lot, name);
-                continue;
-            }
-
-            // FIFO displays the oldest holding even if a different lot was cut.
-            Steps left = fill.steps;
-            for (auto& lot : fifo_) {
-                if (!left) break;
-                if (!lot.left || (lot.left > 0) == (fill.side == Side::Buy)) continue;
-                const Steps used = std::min(left, std::abs(lot.left));
-                lot.left += lot.left > 0 ? -used : used;
-                left -= used;
-                trades_.push_back(lot.name + ">" + name + ":" + amount(used));
-            }
-            if (left != fill.opened) invalid("cuts and opening to balance", name);
-            if (left) fifo_.push_back({name, fill.side == Side::Buy ? left : -left});
+            filled(fill);
         }
     }
 
@@ -290,7 +305,6 @@ class Player {
 
     std::string calculate(const std::string& text, const std::string& prefix,
                           int cap, int calculation) {
-        machine_.start();
         Words books;
         for (const auto& word : words(text)) {
             send(word, prefix + std::to_string(books.size() + 1), cap, calculation);
@@ -299,9 +313,50 @@ class Player {
         return join(books);
     }
 
+    void seed(const std::string& lot) {
+        const auto sign = lot.find_first_of("+-");
+        if (sign == 0 || sign == std::string::npos) invalid("open lot", lot);
+        const auto ref = calls_.size();
+        const auto id = lot.substr(0, sign);
+        const auto units = number<double>(lot.substr(sign + 1));
+        if (!units) invalid("positive lot", lot);
+        calls_.push_back({"S" + std::to_string(ref + 1), "mkt"});
+        machine_.order({id, id, 2, ref}, lot[sign] == '+' ? Side::Buy : Side::Sell, units);
+    }
+
+    template<class AtClose>
+    void chart(bool on_close, const std::vector<double>& prices, AtClose at_close) {
+        struct Callbacks final : Host {
+            Player& player;
+            AtClose& issue;
+            std::size_t k = 0;
+
+            Callbacks(Player& p, AtClose& fn) : player(p), issue(fn) {}
+            bool passed(double) override { return false; }
+            void calculate(double, bool) override { issue(k); }
+            void filled(const Fill& fill) override { player.filled(fill); }
+        } host(*this, at_close);
+
+        When when;
+        when.on_close = on_close;
+        Run run(machine_, when, host);
+        auto bars = *window_;
+        order_words::price_seed_slots(bars, prices, on_close);
+        for (const auto& bar : bars) {
+            const bool low_first = bar.open - bar.low <= bar.high - bar.open;
+            run.open(bar.open);
+            run.move(low_first ? bar.low : bar.high);
+            run.move(low_first ? bar.high : bar.low);
+            run.close(bar.close);
+            ++host.k;
+        }
+    }
+
 public:
-    Player(int scale, const std::string& before, const std::string& close_rule)
-        : scale_(scale), any_(close_rule == "ANY"), machine_({1.0 / scale, 0.001}, lot_rank) {
+    Player(int scale, const std::string& before, const std::string& close_rule,
+           const order_words::Window* window)
+        : scale_(scale), any_(close_rule == "ANY"), window_(window),
+          machine_({1.0 / scale, 0.001}, lot_rank) {
         if (!any_ && close_rule != "FIFO") invalid("close rule FIFO or ANY", close_rule);
         // These lots lived and closed before the displayed trade list began.
         if (before == "-") return;
@@ -314,7 +369,8 @@ public:
         }
     }
 
-    Results play(const Program& p, trade_print::Row& print, const order_words::SeedPrices& seeds,
+    template<class Print>
+    Results play(const Program& p, Print& print, const order_words::SeedPrices& seeds,
                  std::size_t line) {
         const int cap = number<int>(p.cap);
         const bool five = p.when == "open, five bars" || p.when == "close, five bars";
@@ -325,51 +381,76 @@ public:
         const auto lots = words(p.lots);
         const auto prices = seeds.for_lots(line, lots.size());
         std::map<std::string, double> openings;
-        for (const auto& lot : lots) {
-            const auto sign = lot.find_first_of("+-");
-            if (sign == 0 || sign == std::string::npos) invalid("open lot", lot);
-            const auto ref = calls_.size();
-            const auto id = lot.substr(0, sign);
-            const auto units = number<double>(lot.substr(sign + 1));
-            if (!units) invalid("positive lot", lot);
-            calls_.push_back({"S" + std::to_string(ref + 1), "mkt"});
-            machine_.start();
-            machine_.order({id, id, 2, ref}, lot[sign] == '+' ? Side::Buy : Side::Sell, units);
-            point(prices.empty() ? point_price : prices[ref]);
-            if (machine_.lots().size() != ref + 1 || !trades_.empty()) invalid("opening holding", lot);
-            if (!prices.empty())
-                openings.emplace(calls_.back().name, machine_.lots().back().opened_at);
-        }
-        if (!prices.empty()) point(); // Return to the program price before any resting calls.
-        if (!five) calculate(p.resting, "R", cap, -1);
         auto rounds = split(p.calls, '|');
         if (rounds.size() != (five ? 5U : 1U)) invalid("one call list per calculation", p.calls);
-        Words books;
-        Results result;
-        for (std::size_t i = 0; i < rounds.size(); ++i) {
-            auto& text = rounds[i];
+        for (auto& text : rounds) {
             if (!text.empty() && text.front() == ' ') text.erase(0, 1);
             if (!text.empty() && text.back() == ' ') text.pop_back();
+        }
+        Words books;
+        Results result;
+        const auto issue = [&](std::size_t i) {
             const auto prefix = five ? std::string(1, "abcde"[i]) : "";
-            books.push_back(calculate(text, prefix, cap, static_cast<int>(i)));
+            books.push_back(calculate(rounds[i], prefix, cap, static_cast<int>(i)));
             if (i + 1 == rounds.size()) {
                 result.orders = orders();
                 result.exits = exits();
                 result.cover = cover();
             }
-            point();
+        };
+        if (window_) {
+            const bool repeat = p.when == "a later bar, every bar";
+            later_ = repeat || p.when == "a later bar";
+            const order_words::ProgramCycle cycle(*window_, lots.size(), rounds.size(), later_);
+            chart(p.when == "close" || p.when == "close, five bars", prices, [&](std::size_t k) {
+                if (k < lots.size()) seed(lots[k]);
+                if (k == cycle.resting) {
+                    if (machine_.lots().size() != lots.size() || !trades_.empty())
+                        invalid("opening holding", p.lots);
+                    calculate(p.resting, "R", cap, -1);
+                }
+                if (k >= cycle.calls && k < cycle.cleanup) {
+                    const auto i = k - cycle.calls;
+                    if (i < rounds.size()) issue(i);
+                    else if (repeat) calculate(rounds.front(), "", cap, static_cast<int>(i));
+                }
+                if (k == cycle.cleanup) machine_.cancel_all();
+            });
+        } else {
+            for (std::size_t i = 0; i < lots.size(); ++i) {
+                machine_.start();
+                seed(lots[i]);
+                point(prices.empty() ? point_price : prices[i]);
+                if (machine_.lots().size() != i + 1 || !trades_.empty()) invalid("opening holding", lots[i]);
+                if (!prices.empty())
+                    openings.emplace(calls_.back().name, machine_.lots().back().opened_at);
+            }
+            if (!prices.empty()) point(); // Return to the program price before any resting calls.
+            if (!five) {
+                machine_.start();
+                calculate(p.resting, "R", cap, -1);
+            }
+            for (std::size_t i = 0; i < rounds.size(); ++i) {
+                machine_.start();
+                issue(i);
+                point();
+            }
         }
         result.book = join(books, " | ");
         if (any_) {
             for (const auto& lot : machine_.lots())
-                trades_.push_back(calls_.at(lot.ref).name + ">Z:" + amount(std::abs(lot.steps)));
+                piece({calls_.at(lot.ref).name, lot.steps, lot.opened_at}, "Z", std::abs(lot.steps));
         } else {
             for (const auto& lot : fifo_)
-                if (lot.left) trades_.push_back(lot.name + ">Z:" + amount(std::abs(lot.left)));
+                if (lot.left) piece(lot, "Z", std::abs(lot.left));
         }
         print.capture([&](auto& out) {
-            out.played.pieces(trades_, point_price);
-            order_words::entry_prices(out.played, openings);
+            if (window_) {
+                out.played.trades = std::move(played_);
+            } else {
+                out.played.pieces(trades_, point_price);
+                order_words::entry_prices(out.played, openings);
+            }
             out.played.holding(machine_, amount(machine_.held()));
         });
         std::sort(trades_.begin(), trades_.end());
@@ -3827,15 +3908,17 @@ struct Counts {
         std::cout << "NOT COMPARED " << label << ": " << reason << '\n';
     }
 
+    template<class Print>
     void compare(const Program& p, int scale, const std::string& label, bool unresolved,
-                 trade_print::Row& print, const order_words::SeedPrices& seeds = {}) {
+                 Print& print, const order_words::SeedPrices& seeds = {},
+                 const order_words::Window* window = nullptr) {
         Results result;
         print.capture([&](auto& out) {
             out.recorded.pieces(words(p.trades));
             order_words::entry_prices(out.recorded, seeds.on_line(programs + 2));
         });
         try {
-            result = Player(scale, p.before, p.close_rule).play(p, print, seeds, programs + 2);
+            result = Player(scale, p.before, p.close_rule, window).play(p, print, seeds, programs + 2);
         } catch (const std::exception& error) {
             print.error(error.what());
             return unreadable(label, error.what());
@@ -3895,11 +3978,13 @@ bool table(const std::string& path, const char* output = trade_print::output()) 
     const std::size_t columns = (exits ? 15 : 11) + has_rule;
     order_words::SeedPrices seeds;
     if (!seeds.load(path)) return false;
+    order_words::ProgramBars bars;
+    if (!exits && !bars.load(path)) return false;
     Counts counts;
     while (read_line(input, line)) {
         const auto row = split(line, '\t');
         const auto location = path + ":" + std::to_string(counts.programs + 2);
-        trade_print::Row print("test_order_machine", path, "machine", counts.programs + 2, &row, output);
+        order_words::ProgramRow print("test_order_machine", path, "machine", counts.programs + 2, &row, output);
         if (row.size() != columns || std::find(row.begin(), row.end(), "") != row.end()
             || (row[1] != "fit" && row[1] != "blind" && row[1] != "open")) {
             print.error("invalid table row");
@@ -3907,10 +3992,12 @@ bool table(const std::string& path, const char* output = trade_print::output()) 
                               + " nonempty fields and a test class, got '" + line + "'");
             continue;
         }
+        const auto* window = bars.find(row);
+        if (!exits) print.bars = window ? "recorded" : "set-up";
         counts.compare({row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10],
                         exits ? row[11] : "", exits ? row[12] : "", exits ? row[13] : "-",
                         has_rule ? row.back() : "FIFO"},
-                       100, row[0] + " n=" + row[2], row[1] == "open", print, seeds);
+                       100, row[0] + " n=" + row[2], row[1] == "open", print, seeds, window);
     }
     if (input.bad() || !input.eof() || !counts.programs) {
         std::cout << "NOT COMPARED " << path << ": expected complete nonempty table, got "

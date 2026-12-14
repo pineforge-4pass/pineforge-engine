@@ -1,6 +1,9 @@
 #pragma once
 
+#include "trade_print.hpp"
+
 #include <pineforge/order_action.hpp>
+#include <pineforge/bar.hpp>
 #include <pineforge/order_machine.hpp>
 
 #include <algorithm>
@@ -430,6 +433,141 @@ inline double signed_value(const std::string& text) {
     if (text.empty() || (text.front() != '+' && text.front() != '-')) return number<double>(text);
     return (text.front() == '-' ? -1 : 1) * number<double>(text.substr(1));
 }
+
+using Window = std::vector<pineforge::Bar>;
+
+// A cycle reserves three seed slots, even when the holding needs fewer.
+// The last two bars let the orders trade and then finish the recording.
+struct ProgramCycle {
+    static constexpr std::size_t resting = 3;
+    static constexpr std::size_t calls = resting + 1;
+    std::size_t cleanup;
+
+    ProgramCycle(const Window& bars, std::size_t seeds, std::size_t lists, bool later)
+        : cleanup(bars.size() - 2) {
+        const auto count = calls + lists + 2;
+        if (bars.size() < count || (!later && bars.size() != count))
+            recording_fault("expected " + std::string(later ? "at least " : "") +
+                            std::to_string(count) + " bars", std::to_string(bars.size()));
+        if (seeds > resting)
+            recording_fault("expected at most " + std::to_string(resting) + " seeds", std::to_string(seeds));
+    }
+};
+
+// Only the fill point belongs to the seed. Keep the other end of that
+// bar and both chart extremes, including the fill in the replay range.
+inline void price_seed_slots(Window& bars, const std::vector<double>& prices, bool on_close) {
+    for (std::size_t i = 0; i < prices.size(); ++i) {
+        auto& bar = bars[on_close ? i : i + 1];
+        (on_close ? bar.close : bar.open) = prices[i];
+        bar.high = std::max(bar.high, prices[i]);
+        bar.low = std::min(bar.low, prices[i]);
+    }
+}
+
+inline double price_distance(const std::string& distance, double base, bool fixed, bool later) {
+    if (distance == "far") return -base * (fixed ? 0.04 : 0.05);
+    if (fixed && distance.empty()) return later ? -base * 0.002 : 0;
+    if (fixed && distance == "1") return base * 0.008;
+    if (fixed && distance == "2") return base * 0.01;
+    return number<double>(distance);
+}
+
+// The recording numbers cycles independently in each set. Neither the
+// table's row number nor the test class is part of the key.
+class ProgramBars {
+    std::map<std::pair<std::string, std::string>, Window> windows_;
+
+public:
+    bool load(const std::string& table) {
+        const auto path = table + ".bars.tsv";
+        std::ifstream input(path);
+        if (!input && errno == ENOENT) return true;
+        const std::string header = "set\tn\tk\ttime\topen\thigh\tlow\tclose";
+        std::string line;
+        std::size_t line_number = 0;
+        try {
+            while (std::getline(input, line)) {
+                ++line_number;
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line_number == 1) {
+                    if (line != header) recording_fault("expected " + header, line);
+                    continue;
+                }
+                const auto fields = split(line, '\t');
+                if (fields.size() != 8 || fields[0].empty() || fields[1].empty())
+                    recording_fault("expected eight bar fields with a set and number", line);
+                auto& window = windows_[{fields[0], fields[1]}];
+                if (number<std::size_t>(fields[2]) != window.size())
+                    recording_fault("expected bar " + std::to_string(window.size()), line);
+                const auto time = number<std::int64_t>(fields[3]);
+                if (!window.empty() && time <= window.back().timestamp)
+                    recording_fault("expected time after " + std::to_string(window.back().timestamp), line);
+                const pineforge::Bar bar{signed_value(fields[4]), signed_value(fields[5]),
+                                         signed_value(fields[6]), signed_value(fields[7]), 1, time};
+                if (bar.low > std::min(bar.open, bar.close) || bar.high < std::max(bar.open, bar.close))
+                    recording_fault("expected open and close inside low and high", line);
+                window.push_back(bar);
+            }
+            if (input.bad() || !input.eof() || windows_.empty())
+                recording_fault("expected a complete nonempty bars file", std::to_string(line_number) + " lines");
+        } catch (const std::exception& error) {
+            std::cout << "NOT COMPARED " << path << ':' << line_number << ": " << error.what() << '\n';
+            return false;
+        }
+        return true;
+    }
+
+    const Window* find(const Words& row) const {
+        const auto it = windows_.find({row[0], row[2]});
+        return it == windows_.end() ? nullptr : &it->second;
+    }
+};
+
+// Add a source to the program print without changing other table formats
+// or the trade comparison in Record::json.
+class ProgramRow {
+    const char* path_;
+    trade_print::Record record_;
+
+public:
+    const char* status = "not played";
+    const char* grade = "NOT COMPARED";
+    const char* bars = nullptr;
+
+    template<class Save>
+    void capture(Save save) noexcept {
+        if (!path_ || !*path_) return;
+        try {
+            save(record_);
+        } catch (...) {
+            path_ = nullptr;
+        }
+    }
+
+    ProgramRow(const char* test, const std::string& name, const char* player, std::size_t line,
+               const Words* row, const char* path) : path_(path) {
+        capture([&](auto& out) {
+            out.test = test;
+            out.table = name;
+            out.player = player;
+            out.line = line;
+            out.program = recording_name(*row, line);
+        });
+    }
+
+    void error(const char* message) {
+        capture([&](auto& out) { out.reason = message; });
+    }
+
+    ~ProgramRow() {
+        capture([&](auto& out) {
+            auto json = out.json(status, grade);
+            if (bars) json.insert(1, "\"bars\":" + trade_print::quote(bars) + ",");
+            std::ofstream(path_, std::ios::app) << json;
+        });
+    }
+};
 
 using Moment = std::pair<std::size_t, std::size_t>;
 

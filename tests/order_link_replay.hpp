@@ -132,11 +132,7 @@ struct Prices {
         if (!std::isnan(price)) recording_fault("the recording repeats a price leg", word);
         const auto distance = word.substr(3);
         const double base = std::isfinite(level) ? level : fixed ? first : close;
-        const double past = distance == "far" ? -base * (fixed ? 0.04 : 0.05)
-                          : fixed && distance.empty() ? (later ? -base * 0.002 : 0)
-                          : fixed && distance == "1" ? base * 0.008
-                          : fixed && distance == "2" ? base * 0.01
-                          : number<double>(distance);
+        const double past = order_words::price_distance(distance, base, fixed, later);
         price = base + (call.buy == stop ? -past : past);
         if (later && fixed && distance.empty()) {
             if (std::isfinite(target) && price != target) invalid("one later level", word);
@@ -293,7 +289,7 @@ struct Program {
 
     Program() = default;
 
-    Program(const Words& row, bool has_bars) {
+    Program(const Words& row, bool has_bars, const order_words::Window* window = nullptr) {
         const auto& when = row[4];
         const bool five = when == "open, five bars" || when == "close, five bars";
         const bool level = when == "level" || when.compare(0, 6, "level ") == 0;
@@ -321,10 +317,18 @@ struct Program {
 
         // A single calculation has a preceding bar for resting calls.
         // A level series and a five-bar series start on the first call.
-        const std::size_t prior = five || level ? 0 : 1;
+        std::size_t prior = five || level ? 0 : 1;
+        std::size_t cleanup = 0;
         const auto rounds = split(row[7], '|');
         if (rounds.size() != (five ? 5U : 1U)) invalid("one list per calculation", row[7]);
-        if (has_bars) {
+        if (window) {
+            const order_words::ProgramCycle cycle(*window, seed_count, rounds.size(), later);
+            bars = *window;
+            start = cycle.resting;
+            script.resize(start);
+            prior = cycle.calls;
+            cleanup = cycle.cleanup;
+        } else if (has_bars) {
             bars = chart(row[14]);
             if ((!level && bars.size() != (five ? 6U : 3U)) ||
                 (level && when != "level" && bars.size() < 2))
@@ -340,17 +344,29 @@ struct Program {
         }
         const double target = level && when != "level" ? number<double>(when.substr(6)) : omitted;
         Reader reader{{bars[prior].close, target, later}, {}};
-        if (prior) script.push_back(reader.list(row[6], "R", bars.front().close));
+        if (prior) script.push_back(reader.list(row[6], "R", bars[prior - 1].close));
         else if (row[6] != "-") invalid("no preceding calls for " + when, row[6]);
         for (std::size_t i = 0; i < rounds.size(); ++i) {
             const auto prefix = five ? std::string(1, "abcde"[i]) : "";
             script.push_back(reader.list(rounds[i], prefix, bars[i + prior].close));
         }
-        last_line = reader.last_line;
         if (later) {
             if (!std::isfinite(reader.prices.target)) invalid("later price", row[7]);
-            bars.back() = point(reader.prices.target, bars.back().timestamp);
-            if (repeat) script.resize(start + bars.size() - 1, script.back());
+            if (!window) {
+                bars.back() = point(reader.prices.target, bars.back().timestamp);
+                if (repeat) script.resize(start + bars.size() - 1, script.back());
+            } else if (repeat) {
+                while (script.size() < cleanup)
+                    script.push_back(reader.list(rounds.front(), "", bars[script.size()].close));
+            }
+        }
+        last_line = reader.last_line;
+        if (window) {
+            script.resize(bars.size());
+            // Z reports what is left open. Retire pending orders before
+            // the last bar without trading that position a second time.
+            script[cleanup].push_back({Kind::CancelAll, {}, {}});
+            return;
         }
         script.resize(start + bars.size());
         prepend_setup();
@@ -823,7 +839,8 @@ Difference first_fill(const std::vector<T>& expected, const std::vector<T>& actu
             ", played " + std::to_string(actual.size())};
 }
 
-inline Difference compare(const Program& p, Player& host, Result expected, trade_print::Row& print) {
+template<class Print>
+Difference compare(const Program& p, Player& host, Result expected, Print& print) {
     Result actual;
     double signed_units = 0;
     print.capture([&](auto& out) {
@@ -962,6 +979,19 @@ struct Header {
     }
 };
 
+// Only the short program table has a companion chart. Other formats
+// supply their own bars and can prepend setup for recorded seed prices.
+template<class Format>
+struct TableInput {
+    using Print = trade_print::Row;
+    bool load(const std::string&) { return true; }
+    auto program(const Row& row, Print&, const order_words::SeedPrices& seeds, std::size_t line) const {
+        auto p = Format::program(row);
+        p.price_seeds(seeds, line);
+        return p;
+    }
+};
+
 template<class Format>
 bool table(std::istream& input, const std::string& name, bool required, const char* output = nullptr,
            const order_words::SeedPrices& seeds = {}) {
@@ -980,6 +1010,8 @@ bool table(std::istream& input, const std::string& name, bool required, const ch
     }
     Counts counts;
     if (!counts.load_ceiling(name)) return false;
+    TableInput<Format> source;
+    if (!required && !Row{header, header}.has("bars") && !source.load(name)) return false;
     Pairs pairs(header);
     while (read_line(input, line)) {
         ++counts.read;
@@ -992,7 +1024,7 @@ bool table(std::istream& input, const std::string& name, bool required, const ch
         const auto wordings = positions && width == columns ? words(row["decides"]) : Words{};
         for (const auto& word : wordings) ++counts.decides[word].programs;
         std::string verdict = "not played";
-        trade_print::Row print(Format::test, name, "link", counts.read + 1, &fields, output);
+        typename TableInput<Format>::Print print(Format::test, name, "link", counts.read + 1, &fields, output);
         try {
             order_words::check_fields(fields, header);
             if (positions && row["note"] == "open") {
@@ -1001,8 +1033,7 @@ bool table(std::istream& input, const std::string& name, bool required, const ch
                 continue;
             }
             if (fallback) fields.emplace_back(fallback);
-            auto p = Format::program(row);
-            p.price_seeds(seeds, counts.read + 1);
+            auto p = source.program(row, print, seeds, counts.read + 1);
             auto expected = Format::recording(p, row);
             print.capture([&](auto& out) {
                 Format::print_recording(out, p, row, expected);
