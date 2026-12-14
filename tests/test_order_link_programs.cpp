@@ -106,8 +106,8 @@ struct order_link_replay::TableInput<Trades> : order_words::ProgramBars {
         if (!inline_chart) print.bars = window ? "recorded" : "set-up";
         Program p(row, inline_chart, window);
         if (window)
-            order_words::price_seed_slots(p.bars, seeds.for_lots(line, p.seed_count),
-                                          p.config.process_orders_on_close);
+            p.cycle.price_seed_slots(p.bars, seeds.for_lots(line, p.seed_count),
+                                     p.config.process_orders_on_close);
         else
             p.price_seeds(seeds, line);
         return p;

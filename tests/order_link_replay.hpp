@@ -256,6 +256,7 @@ struct Program {
     std::vector<Bar> bars;
     std::vector<Bar> lower;
     std::vector<Calls> script;
+    order_words::ProgramCycle cycle;
     std::size_t history = 0, seed_count = 0, start = 0;
     int last_line = 0;
 
@@ -311,23 +312,20 @@ struct Program {
                 remember(lot_id(id));
             }
         }
-        for (const auto& lot : words(row[5]))
-            script.push_back({seed(lot, "S" + std::to_string(++seed_count))});
-        start = script.size();
+        const auto lots = words(row[5]);
+        seed_count = lots.size();
+        start = script.size() + seed_count;
 
-        // A single calculation has a preceding bar for resting calls.
-        // A level series and a five-bar series start on the first call.
+        // Without a companion window, a single calculation has a
+        // preceding bar for resting calls.
         std::size_t prior = five || level ? 0 : 1;
-        std::size_t cleanup = 0;
         const auto rounds = split(row[7], '|');
         if (rounds.size() != (five ? 5U : 1U)) invalid("one list per calculation", row[7]);
         if (window) {
-            const order_words::ProgramCycle cycle(*window, seed_count, rounds.size(), later);
+            cycle = order_words::ProgramCycle(*window, seed_count, row[6], rounds.size(), later);
             bars = *window;
-            start = cycle.resting;
-            script.resize(start);
+            start = cycle.start;
             prior = cycle.calls;
-            cleanup = cycle.cleanup;
         } else if (has_bars) {
             bars = chart(row[14]);
             if ((!level && bars.size() != (five ? 6U : 3U)) ||
@@ -342,9 +340,12 @@ struct Program {
                 bars.push_back(point(price, 1'735'689'600'000LL + i * interval));
             }
         }
+        script.resize(start);
+        for (std::size_t i = 0; i < seed_count; ++i)
+            script[2 * history + cycle.seed_bar(i)].push_back(seed(lots[i], "S" + std::to_string(i + 1)));
         const double target = level && when != "level" ? number<double>(when.substr(6)) : omitted;
         Reader reader{{bars[prior].close, target, later}, {}};
-        if (prior) script.push_back(reader.list(row[6], "R", bars[prior - 1].close));
+        if (prior && !cycle.together()) script.push_back(reader.list(row[6], "R", bars[prior - 1].close));
         else if (row[6] != "-") invalid("no preceding calls for " + when, row[6]);
         for (std::size_t i = 0; i < rounds.size(); ++i) {
             const auto prefix = five ? std::string(1, "abcde"[i]) : "";
@@ -356,16 +357,15 @@ struct Program {
                 bars.back() = point(reader.prices.target, bars.back().timestamp);
                 if (repeat) script.resize(start + bars.size() - 1, script.back());
             } else if (repeat) {
-                while (script.size() < cleanup)
+                while (script.size() < cycle.cleanup)
                     script.push_back(reader.list(rounds.front(), "", bars[script.size()].close));
             }
         }
         last_line = reader.last_line;
         if (window) {
             script.resize(bars.size());
-            // Z reports what is left open. Retire pending orders before
-            // the last bar without trading that position a second time.
-            script[cleanup].push_back({Kind::CancelAll, {}, {}});
+            // Z reports what is left open. Cancel without trading it again.
+            script[cycle.cleanup].push_back({Kind::CancelAll, {}, {}});
             return;
         }
         script.resize(start + bars.size());
@@ -436,7 +436,8 @@ private:
             }
         }
         for (std::size_t i = 0; i < open.size(); ++i) {
-            const auto& lot = p.script[2 * p.history + i].front();
+            const auto& batch = p.script[2 * p.history + p.cycle.seed_bar(i)];
+            const auto& lot = batch.at(p.cycle.together() ? i : 0);
             const auto qty = lot.buy ? lot.qty : -lot.qty;
             if (open[i].entry_label != lot.id || open[i].entry_comment != comment(lot) ||
                 !(std::abs(open[i].signed_units - qty) < 1e-9)) {

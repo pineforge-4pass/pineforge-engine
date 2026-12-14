@@ -92,7 +92,7 @@ Side side_of(const std::string& word) {
 constexpr double point_price = 1000;
 
 Price price_of(std::string word, Side side, int calculation, const order_words::Window* window,
-               bool later) {
+               const order_words::ProgramCycle& cycle) {
     if (word == "mkt") return {};
     if (word.size() <= 3) invalid("price", word);
     const bool fixed = word.back() == '@';
@@ -102,11 +102,11 @@ Price price_of(std::string word, Side side, int calculation, const order_words::
     const bool stop = kind == "stp";
     if (!stop && kind != "lim") invalid("limit or stop", word);
     const int offset = fixed ? 0 : calculation;
-    const auto first = static_cast<int>(order_words::ProgramCycle::calls);
+    const auto first = static_cast<int>(cycle.calls);
     const double base = window ? window->at(static_cast<std::size_t>(first + offset)).close
                                : point_price + offset * 0.125;
     const double past = order_words::price_distance(distance, window ? base : point_price,
-                                                    fixed, window && later);
+                                                    fixed, window && cycle.later);
     const double price = base + ((side == Side::Buy) == stop ? -past : past);
     return {stop ? Price::Stop : Price::Limit, price};
 }
@@ -148,7 +148,7 @@ class Player {
     int scale_;
     bool any_;
     const order_words::Window* window_;
-    bool later_ = false;
+    order_words::ProgramCycle cycle_;
     Machine machine_;
     std::vector<Call> calls_;
     std::vector<Holding> fifo_;
@@ -194,7 +194,7 @@ class Player {
             const auto side = side_of(w[4]);
             std::vector<Leg> legs;
             for (const auto& leg : split(w[5], '+')) {
-                const auto price = price_of(leg, side, calculation, window_, later_);
+                const auto price = price_of(leg, side, calculation, window_, cycle_);
                 if (price.kind == Price::Market) invalid("exit price", leg);
                 if (std::any_of(legs.begin(), legs.end(), [&](const Leg& other) {
                     return other.kind == price.kind;
@@ -217,7 +217,7 @@ class Player {
         const auto side = side_of(w[2]);
         const auto units = number<double>(w[3]);
         if (w.size() == 5) calls_.back().quote = w[4];
-        const auto price = price_of(calls_.back().quote, side, calculation, window_, later_);
+        const auto price = price_of(calls_.back().quote, side, calculation, window_, cycle_);
         if (entry) return machine_.entry({w[1], w[1], 1, ref}, side, units, cap, price);
         return machine_.order({w[1], w[1], 2, ref}, side, units, price);
     }
@@ -341,7 +341,7 @@ class Player {
         when.on_close = on_close;
         Run run(machine_, when, host);
         auto bars = *window_;
-        order_words::price_seed_slots(bars, prices, on_close);
+        cycle_.price_seed_slots(bars, prices, on_close);
         for (const auto& bar : bars) {
             const bool low_first = bar.open - bar.low <= bar.high - bar.open;
             run.open(bar.open);
@@ -400,21 +400,22 @@ public:
         };
         if (window_) {
             const bool repeat = p.when == "a later bar, every bar";
-            later_ = repeat || p.when == "a later bar";
-            const order_words::ProgramCycle cycle(*window_, lots.size(), rounds.size(), later_);
+            cycle_ = order_words::ProgramCycle(*window_, lots.size(), p.resting, rounds.size(),
+                                               repeat || p.when == "a later bar");
             chart(p.when == "close" || p.when == "close, five bars", prices, [&](std::size_t k) {
-                if (k < lots.size()) seed(lots[k]);
-                if (k == cycle.resting) {
+                for (std::size_t i = 0; i < lots.size(); ++i)
+                    if (k == cycle_.seed_bar(i)) seed(lots[i]);
+                if (k == cycle_.start) {
                     if (machine_.lots().size() != lots.size() || !trades_.empty())
                         invalid("opening holding", p.lots);
-                    calculate(p.resting, "R", cap, -1);
+                    if (k < cycle_.calls) calculate(p.resting, "R", cap, -1);
                 }
-                if (k >= cycle.calls && k < cycle.cleanup) {
-                    const auto i = k - cycle.calls;
+                if (k >= cycle_.calls && k < cycle_.cleanup) {
+                    const auto i = k - cycle_.calls;
                     if (i < rounds.size()) issue(i);
                     else if (repeat) calculate(rounds.front(), "", cap, static_cast<int>(i));
                 }
-                if (k == cycle.cleanup) machine_.cancel_all();
+                if (k == cycle_.cleanup) machine_.cancel_all();
             });
         } else {
             for (std::size_t i = 0; i < lots.size(); ++i) {

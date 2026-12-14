@@ -436,34 +436,58 @@ inline double signed_value(const std::string& text) {
 
 using Window = std::vector<pineforge::Bar>;
 
-// A cycle reserves three seed slots, even when the holding needs fewer.
-// The last two bars let the orders trade and then finish the recording.
+// A window with just one close before the calls and one after them
+// sends all seeds together. Longer cycles reserve separate seed closes,
+// a resting calculation and a final bar after cancellation.
 struct ProgramCycle {
-    static constexpr std::size_t resting = 3;
-    static constexpr std::size_t calls = resting + 1;
-    std::size_t cleanup;
+    std::size_t start = 0, calls = 0, cleanup = 0;
+    bool later = false;
 
-    ProgramCycle(const Window& bars, std::size_t seeds, std::size_t lists, bool later)
-        : cleanup(bars.size() - 2) {
-        const auto count = calls + lists + 2;
-        if (bars.size() < count || (!later && bars.size() != count))
-            recording_fault("expected " + std::string(later ? "at least " : "") +
-                            std::to_string(count) + " bars", std::to_string(bars.size()));
-        if (seeds > resting)
-            recording_fault("expected at most " + std::to_string(resting) + " seeds", std::to_string(seeds));
+    ProgramCycle() = default;
+
+    ProgramCycle(const Window& bars, std::size_t seeds, const std::string& resting,
+                 std::size_t lists, bool wait) : later(wait) {
+        constexpr std::size_t slots = 3;
+        if (seeds > slots)
+            recording_fault("expected at most " + std::to_string(slots) + " seeds", std::to_string(seeds));
+        const auto count = bars.size();
+        if (!later && count == lists + 2) {
+            if (resting != "-") recording_fault("expected no resting calls before the first list", resting);
+            start = calls = 1;
+            cleanup = count - 1;
+            return;
+        }
+        // Ordinary lists lead directly into cleanup. A later fill can
+        // wait for more bars after the initial three slots and resting bar.
+        const auto needed = (later ? slots : seeds) + 1 + lists + 2;
+        if (count < needed)
+            recording_fault("expected at least " + std::to_string(needed) +
+                            " bars for separate seed and resting closes", std::to_string(count));
+        cleanup = count - 2;
+        calls = later ? slots + 1 : cleanup - lists;
+        start = calls - 1;
+    }
+
+    bool together() const { return start != 0 && start == calls; }
+    std::size_t seed_bar(std::size_t i) const { return together() ? 0 : i; }
+
+    // Only the fill point belongs to the seed. Several orders sent at
+    // one close must share one fill price, even with distinct lot ids.
+    void price_seed_slots(Window& bars, const std::vector<double>& prices, bool on_close) const {
+        for (std::size_t i = 0; i < prices.size(); ++i) {
+            if (together() && i) {
+                if (prices[i] != prices.front())
+                    recording_fault("expected shared seed price " + std::to_string(prices.front()),
+                                    std::to_string(prices[i]));
+                continue;
+            }
+            auto& bar = bars[seed_bar(i) + (on_close ? 0 : 1)];
+            (on_close ? bar.close : bar.open) = prices[i];
+            bar.high = std::max(bar.high, prices[i]);
+            bar.low = std::min(bar.low, prices[i]);
+        }
     }
 };
-
-// Only the fill point belongs to the seed. Keep the other end of that
-// bar and both chart extremes, including the fill in the replay range.
-inline void price_seed_slots(Window& bars, const std::vector<double>& prices, bool on_close) {
-    for (std::size_t i = 0; i < prices.size(); ++i) {
-        auto& bar = bars[on_close ? i : i + 1];
-        (on_close ? bar.close : bar.open) = prices[i];
-        bar.high = std::max(bar.high, prices[i]);
-        bar.low = std::min(bar.low, prices[i]);
-    }
-}
 
 inline double price_distance(const std::string& distance, double base, bool fixed, bool later) {
     if (distance == "far") return -base * (fixed ? 0.04 : 0.05);
