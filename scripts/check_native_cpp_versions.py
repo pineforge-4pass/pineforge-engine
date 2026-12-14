@@ -912,6 +912,8 @@ def check_texts(files):
             not in re.sub(r'\s+', '', run_spec)):
         raise ValueError('native_run_spec_v3 requires its explicit undetected-timeframe field')
     compact_spec = re.sub(r'\s+', '', run_spec)
+    if 'inlineconstexprstd::uint32_tkNativeDefaultRecalculationsPerPoint=8;' not in re.sub(r'\s+', '', spec):
+        raise ValueError('native_run_spec_v3 changed the default fill callback budget')
     if not re.search(r'\benum\s+class\s+NativeAbortReporting\s*:', spec):
         raise ValueError('native_run_spec_v3 omits NativeAbortReporting')
     for member in (
@@ -924,7 +926,7 @@ def check_texts(files):
             'std::vector<NativeTimeframeSubscription>subscriptions;',
             'std::optional<NativeMarginModel>margin;',
             'NativeCalculationTriggercalculation=NativeCalculationTrigger::BarClose;',
-            'std::uint32_tmax_recalculations_per_point=8;',
+            'std::uint32_tmax_recalculations_per_point=kNativeDefaultRecalculationsPerPoint;',
             'NativeOpenBarViewopen_bar_view=NativeOpenBarView::Complete;',
             'std::optional<NativeRiskLimits>risk;',
             'std::optional<NativeAuxiliaryFeed>auxiliary_feed;',

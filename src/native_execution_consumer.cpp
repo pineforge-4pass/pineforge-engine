@@ -9346,8 +9346,11 @@ void NativeExecutionConsumer::invoke_recalculation(
     finish_callback(engine, ordinal);
 }
 
-const Bar& NativeExecutionConsumer::calculating_bar(const BacktestEngine& engine) const noexcept {
-    return calculating_bar_has_ ? calculating_bar_ : engine.current_bar_;
+const Bar& NativeExecutionConsumer::calculating_bar(const BacktestEngine&) const noexcept {
+    // The driver saved the bar before matching. The callback cursor can
+    // already have moved to the fill time by the time we read it.
+    assert(calculating_bar_has_);
+    return calculating_bar_;
 }
 
 void NativeExecutionConsumer::recalculate_at_modeled_point(

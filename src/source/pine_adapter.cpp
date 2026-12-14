@@ -1110,34 +1110,11 @@ RunFailureValue run_spec_field_failure(NativeRunSpecField field) noexcept {
     return run_spec_field_failure(field, name);
 }
 
-bool PineExecutionAdapter::history_tick_falls_back(
-        const PineStrategyConfig& config, const StagedConfiguration& staged,
-        const NativeBeginArgs& args, const PineStrategyHost* host) noexcept {
-    if (!config.calc_on_every_history_tick || args.is_stream
-        || config.varip_storage != PineVaripStorage::OutsideStore) return false;
-    const auto has_overrides = [](const StrategyOverrides& o) {
-        return !std::isnan(o.initial_capital) || !std::isnan(o.commission_value)
-            || !std::isnan(o.default_qty_value) || o.pyramiding >= 0 || o.slippage >= 0
-            || o.commission_type >= 0 || o.default_qty_type >= 0
-            || o.process_orders_on_close >= 0 || o.calc_on_order_fills >= 0
-            || o.close_entries_rule >= 0;
-    };
-    const auto* overrides = static_cast<const StrategyOverrides*>(args.overrides_opaque);
-    pf_selected_window_config_v1 window{};
-    return (host && has_overrides(host->override_)) || (overrides && has_overrides(*overrides))
-        || (host && (host->historical_tail_enabled()
-                     || NativeExecutionConsumer::selected_window_pending(*host, &window)))
-        || args.warmup_n != 0 || !staged.account_fx_effective_from_ms.empty();
-}
-
-NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaration,
+NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
                                              const StagedConfiguration& staged,
                                              const NativeBeginArgs& args,
                                              NativePathOrder path_order,
                                              std::vector<NativeInstrumentFeed>* instrument_feeds) const {
-    auto config = declaration;
-    if (history_tick_falls_back(config, staged, args, pine_view_of(host_)))
-        config.calc_on_every_history_tick = false;
     NativeRunSpec spec;
     history_coverage_.clear();
     if (run_counter_ == std::numeric_limits<std::uint64_t>::max()) {
@@ -1260,8 +1237,8 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
         inert.tf = spec.input_tf;
         spec.intrabar.value = std::move(inert);
     }
-    // The host subscribes to completed stretches at run begin. The
-    // calculation sees the complete chart bar at the decision quote.
+    // Rule 24: the chart walk supplies each calculation. The script
+    // owns its checkpoint and the storage of values that survive it.
     if (config.calc_on_every_history_tick) {
         if (args.is_stream)
             throw coded<std::runtime_error>(RunFailureCode::run_mode_unsupported,
@@ -1277,27 +1254,17 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& declaratio
         history_coverage_ = history_tick_window(input.data(), static_cast<int>(input.size()),
             spec.input_tf, spec.script_tf, session, timezone,
             spec.intrabar.lower() && spec.input_tf != spec.script_tf);
-        const auto refuse = [&](RunFailureCode code, const std::string& reason,
-                                const HistoryTickCoverage* at = nullptr) {
-            const char* key = code == RunFailureCode::run_mode_unsupported ? "feature" : "option";
-            RunFailureArgs facts{{key, "calc_on_every_history_tick"},
-                                 {"chart_interval", spec.script_tf}};
-            if (at) {
-                facts.emplace_back("lower_clock", at->lower_clock);
-                facts.emplace_back("phase", at->phase);
-                if (at->chart_open_ms) facts.emplace_back("chart_open_ms", *at->chart_open_ms);
-            }
-            for (auto& row : history_coverage_)
-                if (row.reason.empty()) row.reason = at ? "run refused before execution" : reason;
-            facts.emplace_back("history_tick_coverage", history_tick_coverage_json(history_coverage_));
-            throw coded<std::runtime_error>(code, std::move(facts), reason);
-        };
-        if (config.varip_storage != PineVaripStorage::OutsideStore)
-            refuse(RunFailureCode::run_mode_unsupported,
-                   "calc_on_every_history_tick does not support varip objects in the Store");
         for (const auto& row : history_coverage_) {
-            if (!row.reason.empty())
-                refuse(RunFailureCode::run_options_rejected, row.reason, &row);
+            if (row.reason.empty()) continue;
+            RunFailureArgs facts{{"option", "calc_on_every_history_tick"},
+                                 {"chart_interval", spec.script_tf},
+                                 {"lower_clock", row.lower_clock}, {"phase", row.phase}};
+            if (row.chart_open_ms) facts.emplace_back("chart_open_ms", *row.chart_open_ms);
+            for (auto& other : history_coverage_)
+                if (other.reason.empty()) other.reason = "run refused before execution";
+            facts.emplace_back("history_tick_coverage", history_tick_coverage_json(history_coverage_));
+            throw coded<std::runtime_error>(RunFailureCode::run_options_rejected,
+                                             std::move(facts), row.reason);
         }
         spec.calculation = NativeCalculationTrigger::EveryModeledPoint;
         spec.max_recalculations_per_point = 0;

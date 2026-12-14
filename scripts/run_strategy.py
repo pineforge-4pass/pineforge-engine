@@ -2577,12 +2577,17 @@ def _add_run_warnings(lib, state, diagnostics):
     if getter is None:
         return
     warnings = _engine_warnings(getter(state))
-    coverage = [item for item in warnings if item["code"] == "history_tick_coverage"]
-    if coverage:
-        diagnostics["history_tick_coverage"] = coverage[0]["args"].get("rows")
-        warnings = [item for item in warnings if item["code"] != "history_tick_coverage"]
-    if warnings:
-        diagnostics["warnings"] = warnings
+    for item in warnings:
+        if item["code"] != "history_tick_coverage":
+            diagnostics.setdefault("warnings", []).append(item)
+            continue
+        # Each payload continues the same walk. Never let a later fragment
+        # hide a missing one or turn a malformed record into a partial run.
+        rows = item["args"].get("rows")
+        if not isinstance(rows, list) or not rows:
+            diagnostics["history_tick_coverage"] = None
+        elif diagnostics.setdefault("history_tick_coverage", []) is not None:
+            diagnostics["history_tick_coverage"].extend(rows)
 
 
 class Strategy:
@@ -3281,14 +3286,14 @@ class Strategy:
             # Live-runtime tail (ABI v4, spec §3.1): the last bar of this run
             # is a still-forming bar, not the chart's rightmost historical
             # bar. Off unless a horizon is given.
-            if realtime_tail_horizon is not None and hasattr(self.lib, "strategy_set_realtime_tail"):
+            if realtime_tail_horizon is not None:
                 self.lib.strategy_set_realtime_tail(state, 1, int(realtime_tail_horizon))
             # Live probe tail suppression (ABI v4, spec §3.2): the last bar of
             # this run only runs dispatch_bar()'s pre-on_bar broker steps and
             # returns, so the run's last-bar fills are the settled book's
             # fills against the forming bar and the post-run book is the
             # in-force book. Off unless requested.
-            if probe_suppress_tail and hasattr(self.lib, "strategy_set_probe_suppress_tail_logic"):
+            if probe_suppress_tail:
                 self.lib.strategy_set_probe_suppress_tail_logic(state, 1)
             # ABI v4 live-runtime surface: force this run's intrabar path
             # order (see strategy_set_path_order doc in pineforge.h). None
@@ -5824,17 +5829,7 @@ def _main_run(args, resources) -> int:
         so_path = find_strategy_lib(strategy_dir, args.so_name)
         strat = Strategy(so_path)
         if args.realtime_tail is not None:
-            # Live-runtime tail (ABI v4, spec §3.1). strat is None only under
-            # --runner docker, which already sys.exit's above when
-            # --realtime-tail is set. Strategy.run's internal call is
-            # hasattr-guarded, so a .so predating the export would otherwise
-            # run to completion having silently ignored the flag -- for a
-            # lane whose whole method is "does the flagged run differ from
-            # the base run", a silently ignored flag makes every comparison
-            # vacuously pass. Fail hard here, same as --broker-state-hash
-            # below, and BEFORE strat.run() -- checking only after the run
-            # (task-11 re-review, new finding 1) let a stale .so burn a full
-            # backtest (minutes on the default feed) before exiting 1.
+            # Give the CLI error before loading the feed for Strategy.run.
             if not hasattr(strat.lib, "strategy_set_realtime_tail"):
                 sys.exit(
                     "error: --realtime-tail requires strategy_set_realtime_tail "
@@ -5854,10 +5849,7 @@ def _main_run(args, resources) -> int:
                     "strategy_set_broker_state_hash_recording (strategy.so predates "
                     "ABI v4 task 6; rebuild the engine)")
         if args.probe_suppress_tail:
-            # Same rationale as --realtime-tail / --broker-state-hash above
-            # (final review F8): strat.run's internal call is hasattr-guarded,
-            # so a stale .so would otherwise run to completion having
-            # silently ignored the flag. Fail hard here, BEFORE strat.run().
+            # As for --realtime-tail, report the missing setter up front.
             if not hasattr(strat.lib, "strategy_set_probe_suppress_tail_logic"):
                 sys.exit(
                     "error: --probe-suppress-tail requires "

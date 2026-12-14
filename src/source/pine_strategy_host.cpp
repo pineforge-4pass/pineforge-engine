@@ -418,12 +418,6 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
     }
 
     PineStrategyConfig effective = config_;
-    if (source_configuration_.history_tick_fallback) {
-        effective.calc_on_every_history_tick = true;
-        effective.process_orders_on_close = source_configuration_.declared_close_processing;
-        effective.calc_on_order_fills = source_configuration_.declared_fill_recalculation;
-        effective = apply_overrides(effective, override_);
-    }
     if (args.is_stream && effective.calc_on_every_history_tick)
         throw coded<std::runtime_error>(RunFailureCode::run_mode_unsupported,
             {{"feature", "calc_on_every_history_tick"}},
@@ -446,16 +440,6 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         && currency_code_valid(syminfo_.currency)
         && detail::compiled_account_uses_quote(*this, syminfo_.currency);
     const StagedConfiguration staged = staged_configuration();
-    const bool fallback = adapter_.history_tick_falls_back(effective, staged, args, this);
-    if (fallback) effective.calc_on_every_history_tick = false;
-    if (!effective.calc_on_every_history_tick && !staged.account_fx_effective_from_ms.empty()
-        && effective.calc_on_order_fills)
-        throw coded<std::logic_error>(
-            RunFailureCode::run_mode_unsupported, {{"feature", "fx_series_calc_on_order_fills"}},
-            "timestamped account-currency FX does not support calc_on_order_fills");
-    // A magnified run converts with a timestamped series too. Each chart bar
-    // has one factor, the rate in force at its open, whichever intrabar a fill
-    // or a margin check falls in (stage_chart_bar_fx_series, at the end).
 
     adapter_.reset_for_run();
     lot_excursion_fx_ = std::numeric_limits<double>::quiet_NaN();
@@ -541,11 +525,9 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         throw coded<std::logic_error>(std::move(cause),
                                       "Pine native adapter failed to configure projected run spec");
     }
-    if (!source_configuration_.configured)
-        source_configuration_ = {true, false, config_.process_orders_on_close, config_.calc_on_order_fills};
-    source_configuration_.history_tick_fallback = fallback;
+    source_configuration_.configured = true;
     config_ = effective;
-    if (lower_intrabar_path && !effective.calc_on_every_history_tick && !account_fx_identity_)
+    if (lower_intrabar_path && !account_fx_identity_)
         stage_chart_bar_fx_series();
 }
 
@@ -662,13 +644,6 @@ void source::PineStrategyHost::on_native_run_begin() {
             native_calendar::parse_session(syminfo_.session, syminfo_.timezone);
         install_symbol_calendar_metadata();
         scheduler_.run_begin(*this);
-        if (source_configuration_.history_tick_fallback) {
-            try {
-                detail::run_consumer(*this).record_live_run_warning(0, "PF-W1554", "{}");
-            } catch (...) {
-                NativeExecutionConsumer::mark_run_warnings_unavailable(*this);
-            }
-        }
     } catch (const checked_settings::LatchedSettingsFailure& error) {
         rethrow_latched_setting(error);
     } catch (const std::exception& error) {
@@ -968,20 +943,18 @@ void source::PineStrategyHost::on_native_bar(
         ? static_cast<std::int64_t>(context.driver_statistics.sample_ticks_processed) : 0;
     scheduler_.bar(bar, context, *this);
     const int chart_index = context.coordinate.interval_index - scheduler_.chart_prefix_bars();
-    if (context.is_terminal_sub_bar
-        && chart_index == source_last_bar_index_) {
-        scheduler_record_range_end(bar);
-        if (config_.calc_on_every_history_tick) {
-            // One structured run diagnostic, after the terminal observation.
-            // The same rows travel in the coded arguments on an admission refusal.
-            detail::run_consumer(*this).record_live_run_warning(
-                0, "history_tick_coverage", "{\"rows\":" +
-                history_tick_coverage_json(adapter_.history_tick_coverage()) + "}");
-        }
-    }
-    const bool recording = broker_state_hash_recording_ && !broker_state_hashes_.empty();
     const bool last_batch = context.is_terminal_sub_bar
         && chart_index == source_last_bar_index_;
+    if (last_batch) scheduler_record_range_end(bar);
+    // A forming tail can display a later horizon. Report the calculations
+    // when this input ends, independently of that display index.
+    if (context.is_terminal_sub_bar && config_.calc_on_every_history_tick
+        && scheduler_.terminal_source_bar()) {
+        detail::run_consumer(*this).record_live_run_warning(
+            0, "history_tick_coverage", "{\"rows\":" +
+            history_tick_coverage_json(adapter_.history_tick_coverage()) + "}");
+    }
+    const bool recording = broker_state_hash_recording_ && !broker_state_hashes_.empty();
     const bool stream_script = context.is_terminal_sub_bar
         && stream_phase_ == StreamPhase::REALTIME;
     if (recording || last_batch || stream_script) {
@@ -1046,12 +1019,8 @@ void source::PineStrategyHost::on_native_recalculate(
 void source::PineStrategyHost::configure_pine_strategy(const PineStrategyConfig& config) {
     guard_native_mutation("configure_pine_strategy");
     admit_strategy_declaration(config);
-    const bool fallback = source_configuration_.history_tick_fallback
-        && native_state().kind == NativeLifecycleKind::Running;
-    if (!fallback)
-        source_configuration_ = {true, false, config.process_orders_on_close, config.calc_on_order_fills};
+    source_configuration_.configured = true;
     config_ = config;
-    if (fallback) config_.calc_on_every_history_tick = false;
     if (config_.backtest_fill_limits_assumption < 0) {
         std::fprintf(stderr,
                      "pineforge: warning: backtest_fill_limits_assumption=%d clamped to 0\n",
@@ -1064,8 +1033,7 @@ void source::PineStrategyHost::configure_pine_strategy(const PineStrategyConfig&
 
 void source::PineStrategyHost::set_strategy_override(const StrategyOverrides& overrides) {
     guard_native_mutation("set_strategy_override");
-    if (!source_configuration_.configured)
-        source_configuration_ = {true, false, config_.process_orders_on_close, config_.calc_on_order_fills};
+    source_configuration_.configured = true;
     override_ = overrides;
     config_ = apply_overrides(config_, override_);
     adapter_.set_configuration(config_);

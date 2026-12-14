@@ -341,7 +341,7 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     if (selected_batch && !calendar_chart)
         expected_source_bars_ =
             selected_executed_source_bars(host, state.spec, selected_window, retained_.bars);
-    if (history_mode_) expected_source_bars_ = static_cast<int>(host.history_tick_coverage().size());
+    // History adds calculations within these bars, never bars of its own.
     host.stream_warmup_mode_ = retained_.is_stream;
     // Static indicators use the chart suffix, while request setup uses all inputs.
     InputView chart_input = retained_.bars;

@@ -1534,12 +1534,9 @@ protected:
     int source_bar_index_ = -1;
     int source_last_bar_index_ = -1;
     std::uint64_t source_callback_count_ = 0;
-    // Keep the declared timing for the next run when this run uses the fallback.
+    // The declaration owns calculation timing across runs.
     struct SourceConfiguration {
         bool configured : 1;
-        bool history_tick_fallback : 1;
-        bool declared_close_processing : 1;
-        bool declared_fill_recalculation : 1;
     };
     static_assert(sizeof(SourceConfiguration) == sizeof(bool) && alignof(SourceConfiguration) == alignof(bool));
     SourceConfiguration source_configuration_{};

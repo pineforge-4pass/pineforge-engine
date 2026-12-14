@@ -1805,8 +1805,6 @@ private:
     friend class PineScheduler;
     static std::string script_exit_id(std::string id);
     static bool script_exit_id_is(const TradeLedger&, int index, std::string_view rhs);
-    static bool history_tick_falls_back(const PineStrategyConfig&, const StagedConfiguration&,
-                                        const NativeBeginArgs&, const PineStrategyHost*) noexcept;
     friend void ::pineforge::detail::bind_id_pair_scratch_tables(
         PineExecutionAdapter&, const std::shared_ptr<::pineforge::detail::ScratchSlab>&);
     friend void ::pineforge::detail::bind_tree_scratch_tables(

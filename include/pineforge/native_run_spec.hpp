@@ -615,6 +615,9 @@ enum class NativeEventRetention : std::uint32_t {
     Commands = 2,
 };
 
+/// Native callback budget: docs/pages/native-engine.md, Chronology contract.
+inline constexpr std::uint32_t kNativeDefaultRecalculationsPerPoint = 8;
+
 /// One complete setup value, staged/copied by NativeStrategyHost before it is
 /// applied at begin. This aggregate owns no host phase, consumed-run counter,
 /// parsed-calendar authority, physical account, or C transport presence mask.
@@ -690,11 +693,9 @@ struct NativeRunSpec {
     /// and still delivered to on_native_applied, they just stop driving a new
     /// calculation. Zero is a legal bound and means "deliver, never
     /// recalculate". All three fold into the continuation hash only once the
-    /// trigger or the open-bar view is non-default, so a spec that leaves the
-    /// cadence alone keeps the continuation identity it had before these
-    /// fields existed.
+    /// trigger or the open-bar view is non-default.
     NativeCalculationTrigger calculation = NativeCalculationTrigger::BarClose;
-    std::uint32_t max_recalculations_per_point = 8;
+    std::uint32_t max_recalculations_per_point = kNativeDefaultRecalculationsPerPoint;
     NativeOpenBarView open_bar_view = NativeOpenBarView::Complete;
     IntrabarPath intrabar{};
     /// Declared higher-timeframe series. Empty is the whole default surface:

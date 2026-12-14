@@ -97,8 +97,9 @@ std::string clock_name(std::int64_t ms) {
                                : std::to_string(ms / kSecondMs) + "s";
 }
 
-// A calendar timeframe's clock: its count and unit, as "1D", "1W" or "1M".
-std::string period_clock(const cal::Timeframe& tf) {
+// Fixed clocks have a duration. A calendar clock names a period instead.
+std::string clock_name(const cal::Timeframe& tf) {
+    if (tf.is_fixed()) return clock_name(fixed_ms(tf));
     const char unit = tf.unit() == cal::TimeframeUnit::Day ? 'D'
         : tf.unit() == cal::TimeframeUnit::Week ? 'W' : 'M';
     return std::to_string(tf.count()) + unit;
@@ -148,23 +149,19 @@ std::vector<HistoryTickCoverage> history_tick_window(
     const auto source_ms = source ? fixed_ms(*source) : 0;
     const auto chart_ms = chart ? fixed_ms(*chart) : 0;
     const auto lower_ms = lower ? fixed_ms(*lower) : 0;
-    // A daily, weekly or monthly chart walked on its own bars without the
-    // magnifier has no fixed length: each input bar is one chart bar.
-    const bool calendar_chart = !magnified && chart && source && source->is_calendar()
-        && source->unit() == chart->unit() && source->count() == chart->count();
-    // Input on the chart's own timeframe without the magnifier (a calendar
-    // chart above, or equal fixed lengths): each input bar is one chart bar as
-    // served, opening at its own stamp wherever it sits in its interval (#1451).
-    const bool same_tf = !magnified && source_ms == chart_ms;
+    // Use the consumer's pairing for the bars that supply the walk:
+    // a whole chart bar or each smaller bar under the magnifier.
+    const auto& piece = magnified ? lower : chart;
+    const auto group = source && piece ? cal::compatibility(*source, *piece).group_factor : 0;
+    const bool supplied = group == 1;
+    const bool chart_input = !magnified && supplied;
+    const bool calendar_chart = chart_input && source->is_calendar();
     const auto grid_ms = lower_ms > 0 ? std::gcd(chart_ms, lower_ms) : lower_ms;
-    prototype.required_input_clock = clock_name(magnified ? grid_ms : chart_ms);
-    prototype.actual_input_clock = clock_name(source_ms);
-    prototype.lower_clock = magnified ? clock_name(lower_ms) : "none";
-    if (calendar_chart) {
-        prototype.required_input_clock = period_clock(*chart);
-        prototype.actual_input_clock = period_clock(*source);
-    }
-    if (!calendar || !chart || !source || (source_ms <= 0 && !calendar_chart)
+    prototype.required_input_clock = piece && (!magnified || piece->is_calendar())
+        ? clock_name(*piece) : clock_name(grid_ms);
+    prototype.actual_input_clock = source ? clock_name(*source) : "unavailable";
+    prototype.lower_clock = magnified && lower ? clock_name(*lower) : "none";
+    if (!calendar || !chart || !source || (source_ms <= 0 && !supplied)
         || (magnified && !lower)) {
         prototype.reason = "history tick input or calendar interval unavailable";
         return {prototype};
@@ -251,20 +248,27 @@ std::vector<HistoryTickCoverage> history_tick_window(
         const Bar* chart_first = first;
         const Bar* next = at(b->next_period_open_ms);
         auto row_end = end;
-        if (same_tf) {
+        if (chart_input) {
             // One input bar per row: it ends where the next input bar inside its
             // interval starts, else at the interval's last traded close.
             next = first + 1;
             if (next != input + n && next->timestamp < b->next_period_open_ms)
                 row_end = next->timestamp;
         }
-        row.chart_open_ms = same_tf ? first->timestamp : b->open_ms;
+        row.chart_open_ms = chart_input ? first->timestamp : b->open_ms;
         row.chart_end_ms = row_end;
         row.available_from_ms = first->timestamp;
         const auto last = (next - 1)->timestamp;
-        // A calendar input bar lasts to its row's end.
-        row.available_to_ms = calendar_chart ? row_end
-                                             : last + std::min(source_ms, row_end - last);
+        // An aggregate ends with its last contributor. For a calendar
+        // input that is the traded close, not a fixed number of hours.
+        if (calendar_chart) {
+            row.available_to_ms = row_end;
+        } else if (source->is_calendar()) {
+            const auto final = cal::interval_containing(*calendar, *source, last, memo);
+            if (final) row.available_to_ms = std::min(row_end, final->last_traded_close_ms);
+        } else {
+            row.available_to_ms = last + std::min(source_ms, row_end - last);
+        }
         first = next;
         if (!magnified) {
             row.required_slots = row.actual_slots = 0;
@@ -283,13 +287,13 @@ std::vector<HistoryTickCoverage> history_tick_window(
             continue;
         }
         auto slot = cal::interval_containing(*calendar, *lower, begin, memo);
-        if (!slot || lower_ms <= 0) {
+        if (!slot || (lower_ms <= 0 && !supplied)) {
             row.reason = "missing lower-timeframe feed";
             continue;
         }
         const auto first_slot_open = input_cut(*calendar, *source, slot->eligible_open_ms, memo);
         row.phase = first_slot_open < begin ? "starts with straddler" : "aligned open";
-        const bool usable_feed = source_ms <= required_ms;
+        const bool usable_feed = lower->is_calendar() ? supplied : source_ms <= required_ms;
         row.required_slots = row.actual_slots = 0;
         row.required_points = row.actual_points = 0;
         const Bar* last_owned_input = nullptr;
@@ -316,31 +320,35 @@ std::vector<HistoryTickCoverage> history_tick_window(
                 const Bar* start = at(from);
                 const Bar* stop = at(to);
                 // An empty slot has no print, whether bars are supplied or grouped.
-                if (start < stop) {
+                // The path builder passes supplied bars through individually.
+                // Only finer contributors form one aggregate for this slot.
+                for (const Bar* part = start; part < stop;) {
+                    const Bar* past = aggregates_input(source_ms, lower_ms) ? stop : part + 1;
                     ++row.required_slots;
                     // A crossing may contain only the earlier trade. The
                     // chart itself opens at its first trade after the edge.
-                    if (start < chart_first) {
-                        row.available_from_ms = start->timestamp;
-                        const bool leading_print = separate_print(chart_first->open, start->open);
+                    if (part < chart_first) {
+                        row.available_from_ms = part->timestamp;
+                        const bool leading_print = separate_print(chart_first->open, part->open);
                         row.required_points += leading_print;
                         row.actual_points += leading_print;
                     }
                     // A slot is one print only when the whole span stayed
                     // at its opening price and nothing traded.
-                    const int points = std::all_of(start, stop, [&](const Bar& bar) {
-                        return bar.volume == 0.0 && bar.open == start->open && bar.high == start->open
-                            && bar.low == start->open && bar.close == start->open;
+                    const int points = std::all_of(part, past, [&](const Bar& bar) {
+                        return bar.volume == 0.0 && bar.open == part->open && bar.high == part->open
+                            && bar.low == part->open && bar.close == part->open;
                     }) ? 1 : points_per_bar;
                     row.required_points += points;
-                    // Gaps leave the grid in place. Reject off-grid input.
-                    if (std::all_of(start, stop, [&](const Bar& bar) {
-                            return (bar.timestamp - from) % source_ms == 0;
+                    // Only a fixed clock has a grid in milliseconds.
+                    if (std::all_of(part, past, [&](const Bar& bar) {
+                            return !source_ms || (bar.timestamp - from) % source_ms == 0;
                         })) {
-                        last_owned_input = stop - 1;
+                        last_owned_input = past - 1;
                         ++row.actual_slots;
                         row.actual_points += points;
                     }
+                    part = past;
                 }
             }
             if (hi >= end) break;
