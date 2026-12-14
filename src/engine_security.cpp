@@ -180,10 +180,7 @@ void BacktestEngine::feed_security_eval_state(
         // it raised is never lowered.
         RuntimeAmbient* const ambient = NativeExecutionConsumer::bound(*this).pump_ambient();
         const SecurityEvalAmbient asked = security_eval_ambient(state);
-        const bool ema_na_warmup_in_force =
-            ambient ? ambient->ema_na_warmup : ta::ema_na_warmup_flag();
-        AmbientEmaSeedingScope seeding_scope(
-            ambient, ema_na_warmup_in_force || asked.ema_na_warmup);
+        const auto seeding_scope = AmbientEmaSeedingScope::raise(ambient, asked.ema_na_warmup);
         dispatch_security_eval(state, bucket, true, state.eval_complete_count - 1);
     };
     if (ab.earlier_completion) {
@@ -228,20 +225,7 @@ void BacktestEngine::feed_security_eval_state(
         && script_tf_seconds_ > 0 && width == int64_t{script_tf_seconds_} * 1000
         && state.aggregator.has_pending_partial() && input_ends()) {
         AggregatedBar own = state.aggregator.complete_pending_partial();
-        if (own.is_complete) {
-            state.current_sub_bar_count = own.sub_bar_count;
-            substitute_native_security_bar(state, own.bar);
-            state.current_bar = own.bar;
-            state.eval_complete_count++;
-            RuntimeAmbient* const ambient = NativeExecutionConsumer::bound(*this).pump_ambient();
-            const SecurityEvalAmbient asked = security_eval_ambient(state);
-            const bool ema_na_warmup_in_force =
-                ambient ? ambient->ema_na_warmup : ta::ema_na_warmup_flag();
-            AmbientEmaSeedingScope seeding_scope(
-                ambient, ema_na_warmup_in_force || asked.ema_na_warmup);
-            dispatch_security_eval(state, own.bar, true,
-                                   state.eval_complete_count - 1);
-        }
+        if (own.is_complete) evaluate(own.bar, own.sub_bar_count);
     }
 }
 

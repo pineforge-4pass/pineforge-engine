@@ -229,10 +229,6 @@ BAR_VIEW_READS = {
         'return {current->second.caller, current->first, current->second.close_ms,',
         'return {entry.second.caller, entry.first, entry.second.close_ms,',
         ': bar.timestamp >= parent.open_ms && bar.timestamp < parent.close_ms);',
-        # scheduler_prepare_security_sequence, calendar-dated days: asks only whether a
-        # bound "D" feed holds bars (one present keeps its precedence over the symbol
-        # calendar, #1472); it reads no bar and no close.
-        'return !feed.bars.empty()',
         # PineStrategyHost::time_close reads the foreign bar's close (src/source/pine_strategy_host.cpp:4751).
         'if (foreign_context_) return foreign_context_->close_ms;',
         'descriptors[i] = {{slot.bars, slot.size}, slot.close_ms};',

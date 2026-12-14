@@ -304,41 +304,27 @@ double EMA::compute(double src, bool input_ready) {
     if (input_ready && std::isfinite(src) && ready_count_ < length_) {
         ++ready_count_;
     }
-    if (na_warmup_) {
-        // EmaSeeding::SimpleAverage: na until `length` non-na inputs have
-        // accumulated since the series start, then seed with their mean, then
-        // run the ordinary recursion — the warm-up RMA::compute / SMA already
-        // have, so a series truncated at its start reads na for its whole
-        // warm-up window. Once output_val is finite the series is seeded.
-        if (is_na(output_val)) {
-            sum += src;
-            detail::advance_observation_count(bar_count);
-            if (bar_count < length_) {
-                return na<double>();
-            }
-            // Round the finite seed sum before division. The empty prefix
-            // can occur after a nonfinite output, outside the initial seed.
-            const double seed_sum = seed_sources_.empty() ? sum : ema_seed_sum(seed_sources_);
-            output_val = seed_sum / static_cast<double>(length_);
-            return output_val;
-        }
+    // Both seeds run the same recursion once a value is available.
+    if (!is_na(output_val)) {
         output_val = ema_step(alpha, src, output_val);
         detail::advance_observation_count(bar_count);
         return output_val;
     }
 
-    // EmaSeeding::FirstValue (the default):
-    //   ema := na(ema[1]) ? src : ema[1] + alpha * (src - ema[1])
-    // Seed from the first finite source value, so the output is never na.
-    if (is_na(output_val)) {
+    if (!na_warmup_) {
         output_val = src;
         sum = src;
         bar_count = 1;
         return output_val;
     }
 
-    output_val = ema_step(alpha, src, output_val);
+    // Round the initial seed sum once before dividing. After a nonfinite
+    // output outside that window the original sources are no longer held.
+    sum += src;
     detail::advance_observation_count(bar_count);
+    if (bar_count < length_) return na<double>();
+    const double seed_sum = seed_sources_.empty() ? sum : ema_seed_sum(seed_sources_);
+    output_val = seed_sum / static_cast<double>(length_);
     return output_val;
 }
 

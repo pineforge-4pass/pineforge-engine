@@ -405,11 +405,9 @@ void source::PineStrategyHost::prune_pine_security_states() {
 }
 
 
-// Safe wrapper around the engine clock conversion: returns <=0 on parse failure
-// (including std::invalid_argument from stoi on garbage like "abc").
-// We use this instead of letting stoi escape so we can attach the
-// offending literal to the diagnostic.
-static int safe_tf_to_clock_seconds(const std::string& tf) {
+// Registration diagnoses invalid literals. Range and routing decisions
+// use zero for an unknown width and keep the clock's monthly marker.
+int source::PineStrategyHost::request_clock_seconds(const std::string& tf) noexcept {
     try {
         return internal::tf_to_clock_seconds(tf);
     } catch (...) {
@@ -701,19 +699,15 @@ void source::PineStrategyHost::publish_security_eval_state_at_calling_boundary(
 }
 
 
-namespace source {
-
-// Both request clocks count whole buckets from the same first daily date.
-int64_t requested_range_start_ms(const std::string& chart_tf, int chart_seconds,
+// Both request clocks and the auxiliary slice start on the same daily date.
+int64_t source::PineStrategyHost::requested_range_start_ms(const std::string& chart_tf, int chart_seconds,
         const std::string& requested_tf, int64_t first_chart_ms, int64_t declared_ms) {
-    if (chart_seconds != 86400 || calendar_period_for(chart_tf) != CalendarPeriod::DAY
+    if (chart_seconds != kSecPerDay || calendar_period_for(chart_tf) != CalendarPeriod::DAY
         || requested_tf.empty()) return declared_ms;
-    const int seconds = safe_tf_to_clock_seconds(requested_tf);
+    const int seconds = request_clock_seconds(requested_tf);
     if (seconds <= 0 || seconds >= chart_seconds) return declared_ms;
     return session_period_open_ms(first_chart_ms, "UTC", "24x7", CalendarPeriod::DAY);
 }
-
-}  // namespace source
 
 bool source::PineStrategyHost::security_input_precedes_range_start(
         const SecurityEvalState& state, int64_t input_ts, bool kernel_routing) const {
@@ -787,11 +781,11 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
     // A chart-only quote feed can start in the middle of an intraday
     // request. The part before its first chart bar is unavailable. Use the
     // trading open, since a bucket label can precede the session itself.
+    const bool otc = syminfo_.type == "forex" || syminfo_.type == "cfd";
     if (!split && (state.feed_count == 0 || input_ts == security_first_chart_bar_ms_)
         && security_first_chart_bar_ms_ > 0 && script_tf_seconds_ > 0 && input_tf_ == script_tf_
-        && (syminfo_.type == "forex" || syminfo_.type == "cfd")
-        && !pine.lookahead_on && !pine.lower_tf_requested && !pine.lower_tf_array_requested) {
-        const int seconds = safe_tf_to_clock_seconds(state.tf);
+        && otc && !pine.lookahead_on && !pine.lower_tf_requested && !pine.lower_tf_array_requested) {
+        const int seconds = request_clock_seconds(state.tf);
         if (seconds > script_tf_seconds_ && seconds < kSecPerDay) {
             const auto open = internal::aggregate_bucket_open_ms(
                 input_ts, seconds, syminfo_.timezone, syminfo_.session);
@@ -803,7 +797,6 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
     }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     const std::string &tz = syminfo_.timezone, &sess = syminfo_.session;
-    const bool otc = syminfo_.type == "forex" || syminfo_.type == "cfd";
     const bool overnight = sess.size() > 8 && sess[4] == '-' && sess.find(',') == sess.npos
         && sess.compare(5, 4, sess, 0, 4) <= 0 && sess.compare(5, 4, "0000") != 0;
     const bool two_leg = sess.size() > 18 && sess[9] == ',' && (sess.size() < 20 || sess[19] == ':')
@@ -839,9 +832,7 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
             if (split && !otc && open == security_first_chart_bar_ms_ && !chart_day_partition_.empty()
                 && chart_day_partition_.stamps.front() == open) {
                 const NativeDayPartitionScope nominal(nullptr);
-                const auto period_open = requested == CalendarPeriod::NONE
-                    ? internal::aggregate_bucket_open_ms(input_ts, safe_tf_to_clock_seconds(state.tf), tz, sess)
-                    : session_period_open_ms(open, tz, sess, CalendarPeriod::DAY);
+                const auto period_open = session_period_open_ms(open, tz, sess, CalendarPeriod::DAY);
                 if ((two_leg && period_open < open)
                     || (requested == CalendarPeriod::WEEK && chart_day_partition_.week_open[0] < open)
                     || (requested == CalendarPeriod::MONTH && chart_day_partition_.month_open[0] < open))
@@ -873,7 +864,7 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
         || script_tf_seconds_ <= 0) {
         return false;
     }
-    const int requested_seconds = safe_tf_to_clock_seconds(state.tf);
+    const int requested_seconds = request_clock_seconds(state.tf);
     const bool coarser_or_chart = requested_seconds == -1
         || requested_seconds >= script_tf_seconds_;
     if (!coarser_or_chart) {
@@ -955,6 +946,23 @@ void source::PineStrategyHost::pine_begin_native_fixed_chart(
     if (pine.gaps_on) clear_security(state.sec_id);
 }
 
+// Partial candles read the last completed body without moving it.
+void source::PineStrategyHost::apply_heikin_ashi(
+        Bar& bar, bool complete, bool& seeded, double& previous_open, double& previous_close) {
+    const double close = (bar.open + bar.high + bar.low + bar.close) / 4.0;
+    const double open = seeded ? (previous_open + previous_close) / 2.0
+                               : (bar.open + bar.close) / 2.0;
+    bar.high = std::max(bar.high, std::max(open, close));
+    bar.low = std::min(bar.low, std::min(open, close));
+    bar.open = open;
+    bar.close = close;
+    if (complete) {
+        previous_open = open;
+        previous_close = close;
+        seeded = true;
+    }
+}
+
 void source::PineStrategyHost::pine_drain_native_fixed_security(
         SecurityEvalState& state, std::int64_t horizon_ms,
         std::int64_t input_ms, std::int64_t next_input_ms) {
@@ -964,15 +972,8 @@ void source::PineStrategyHost::pine_drain_native_fixed_security(
     while (auto completed = next_native_fixed_security_bar(
                state, horizon_ms, input_ms, next_input_ms)) {
         Bar bar = completed->bar;
-        if (pine.heikinashi) {
-            const double close = (bar.open + bar.high + bar.low + bar.close) / 4.0;
-            const double open = pine.ha_seeded
-                ? (pine.ha_prev_open + pine.ha_prev_close) / 2.0 : (bar.open + bar.close) / 2.0;
-            bar.high = std::max(bar.high, std::max(open, close));
-            bar.low = std::min(bar.low, std::min(open, close));
-            bar.open = open; bar.close = close;
-            pine.ha_prev_open = open; pine.ha_prev_close = close; pine.ha_seeded = true;
-        }
+        if (pine.heikinashi)
+            apply_heikin_ashi(bar, true, pine.ha_seeded, pine.ha_prev_open, pine.ha_prev_close);
         state.current_bar = bar;
         state.current_sub_bar_count = 1;
         ++state.eval_complete_count;
@@ -1045,26 +1046,8 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         NativeExecutionConsumer::bound(*this).pump_ambient(),
         security_ema_na_warmup(state));
 
-    // Heikin-Ashi same-symbol read: replace an aggregated bar's OHLC with its
-    // HA candle before evaluating the security expression. The completed
-    // state advances once per committed HTF bucket; a partial/projection peek
-    // derives from the prior state without committing it.
-    auto apply_ha = [&pine](Bar& b, bool commit) {
-        double ha_close = (b.open + b.high + b.low + b.close) / 4.0;
-        double ha_open = pine.ha_seeded
-                             ? (pine.ha_prev_open + pine.ha_prev_close) / 2.0
-                             : (b.open + b.close) / 2.0;
-        double ha_high = std::max(b.high, std::max(ha_open, ha_close));
-        double ha_low = std::min(b.low, std::min(ha_open, ha_close));
-        b.open = ha_open;
-        b.high = ha_high;
-        b.low = ha_low;
-        b.close = ha_close;
-        if (commit) {
-            pine.ha_prev_open = ha_open;
-            pine.ha_prev_close = ha_close;
-            pine.ha_seeded = true;
-        }
+    auto apply_ha = [&pine](Bar& bar, bool complete) {
+        apply_heikin_ashi(bar, complete, pine.ha_seeded, pine.ha_prev_open, pine.ha_prev_close);
     };
 
     if (pine.lower_tf_use_input) {
@@ -2584,74 +2567,37 @@ bool source::PineStrategyHost::security_ema_na_warmup(
     const auto& pine = pine_security_state(state.sec_id);
     if (pine.series_selected_timeframe) return false;
     if (chart_takes_pre_chart_rules()) return true;
-    // The cut chooses the first requested bar. A finer daily request still
-    // needs a full lookback, counting the bars delivered from UTC midnight.
+    // On a daily chart, a finer request counts its full lookback from UTC midnight.
     if (security_range_start_na_warmup_) return true;
-    // A declared chart-only range window: the run carries the syminfo
-    // metadata key security_chart_only_range (a value above 0), and neither an
-    // auxiliary feed nor a native daily feed is attached.
-    // A run with a request feed keeps the rule below, whatever the key says.
-    // A run that declares nothing about the request's seeding is such a
-    // window too (#1192): its requested series is built from the chart feed
-    // alone. "Nothing declared" is read from the metadata store, which tells
-    // a key nobody injected (na) from a declared 0: neither
-    // security_chart_only_range nor security_range_start_na_warmup was
-    // written. A declared 0 for either keeps the first-value seed.
-    bool chart_only_range = !has_native_daily_feed();
-#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    if (aux_security_feed_enabled()) chart_only_range = false;
-#endif
-    if (chart_only_range && !security_chart_only_range_) {
-        // The store is asked last, and only on a run without a request feed.
-        static const std::string chart_only_key = "security_chart_only_range";
-        static const std::string range_start_key = "security_range_start_na_warmup";
-        chart_only_range = is_na(get_syminfo_metadata(chart_only_key))
-            && is_na(get_syminfo_metadata(range_start_key));
-    }
-    if (chart_only_range) {
-        // The requested series is built from the chart feed, which starts at
-        // the range start, so no requested bar precedes its first one. The
-        // same evaluators as the request-feed rule below: the chart's
-        // timeframe or coarser, never a lower-timeframe request.
-        if (pine.lower_tf_requested || pine.lower_tf_array_requested
-            || script_tf_seconds_ <= 0) {
-            return false;
-        }
-        const int chart_only_seconds = safe_tf_to_clock_seconds(state.tf);
-        return chart_only_seconds == -1 || chart_only_seconds >= script_tf_seconds_;
-    }
-#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // The same evaluators as the default cut's.
-    if (security_first_chart_bar_ms_ <= 0 || !aux_security_feed_enabled()
-        || pine.lower_tf_requested || pine.lower_tf_array_requested
-        || script_tf_seconds_ <= 0) {
+    if (pine.lower_tf_requested || pine.lower_tf_array_requested || script_tf_seconds_ <= 0)
         return false;
-    }
-    const int requested_seconds = safe_tf_to_clock_seconds(state.tf);
-    // A fixed request on an intraday chart starts at the first chart bar,
-    // whatever the feed holds before it: no earlier bar is routed to it
-    // (prepare_aux_security_chart_ranges). When the run declares that bar
-    // as its series origin (series_origin_ms), TradingView computed nothing
-    // before it, so its built-in ta.ema warms up on this series as well:
-    // finer than the chart, on its timeframe or coarser, whether or not the
-    // feed traded before that bar.
-    if ((requested_seconds > 0 || requested_seconds == -1)
-        && calendar_period_for(script_tf_) == CalendarPeriod::NONE) {
-        static const std::string origin_key = "series_origin_ms";
-        const double origin = get_syminfo_metadata(origin_key);
-        if (!is_na(origin)
-            && static_cast<int64_t>(std::llround(origin)) == security_first_chart_bar_ms_) {
-            return true;
+
+    const int requested_seconds = request_clock_seconds(state.tf);
+    const bool coarser_or_chart = requested_seconds == -1 || requested_seconds >= script_tf_seconds_;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    if (aux_security_feed_enabled()) {
+        if (security_first_chart_bar_ms_ <= 0) return false;
+        // A declared first chart bar is evidence of the start even for a
+        // finer fixed request. Otherwise look for earlier trades in the feed.
+        if ((requested_seconds > 0 || requested_seconds == -1)
+            && calendar_period_for(script_tf_) == CalendarPeriod::NONE) {
+            static const std::string origin_key = "series_origin_ms";
+            const double origin = get_syminfo_metadata(origin_key);
+            if (!is_na(origin) && std::llround(origin) == security_first_chart_bar_ms_)
+                return true;
         }
+        return coarser_or_chart
+            && aux_security_traded_between(std::numeric_limits<int64_t>::min(),
+                                           security_first_chart_bar_ms_);
     }
-    // The cut asks whether the feed traded since one bucket's nominal open.
-    // This asks it of the whole feed: did it trade before the first chart bar?
-    return (requested_seconds == -1 || requested_seconds >= script_tf_seconds_)
-        && aux_security_traded_between(std::numeric_limits<int64_t>::min(),
-                                       security_first_chart_bar_ms_);
-#else
-    return false;
 #endif
+    // With just chart history the range is implicit unless a key was
+    // supplied. An explicit zero is different from an absent declaration.
+    if (!coarser_or_chart || has_native_daily_feed()) return false;
+    static const std::string chart_only_key = "security_chart_only_range";
+    static const std::string range_start_key = "security_range_start_na_warmup";
+    return security_chart_only_range_ || (is_na(get_syminfo_metadata(chart_only_key))
+        && is_na(get_syminfo_metadata(range_start_key)));
 }
 
 // What the kernel's own step holds while it evaluates one completed bar of a
@@ -2660,21 +2606,8 @@ bool source::PineStrategyHost::security_ema_na_warmup(
 // so a requested ta.ema seeds the same way whoever steps its site.
 BacktestEngine::SecurityEvalAmbient source::PineStrategyHost::security_eval_ambient(
         const SecurityEvalState& state) const {
-    SecurityEvalAmbient ambient;
-    const auto foreign = foreign_security_sites_.find(state.sec_id);
-    if (!chart_takes_pre_chart_rules()) {
-        ambient.ema_na_warmup = security_ema_na_warmup(state);
-        // The rule is the same-symbol sites'. A site of another symbol runs on its
-        // own drive (run_foreign_site_bar) under its own scope, and the kernel
-        // does not step it; were it ever asked about, that scope stands.
-        if (foreign != foreign_security_sites_.end())
-            ambient.ema_na_warmup = false;
-        return ambient;
-    }
-    ambient.ema_na_warmup = security_ema_na_warmup(foreign == foreign_security_sites_.end()
-        ? pine_security_state(state.sec_id).series_selected_timeframe
-        : foreign->second.series_selected_timeframe);
-    return ambient;
+    // Instrument subscriptions deliver their bars directly to run_foreign_site_bar.
+    return {security_ema_na_warmup(state)};
 }
 
 }  // namespace pineforge

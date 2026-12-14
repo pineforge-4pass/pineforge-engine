@@ -97,6 +97,13 @@ private:
 
 class AmbientEmaSeedingScope {
 public:
+    // A request can ask for a warmup without overriding the enclosing
+    // calculation's choice. Explicit settings use the constructor below.
+    static AmbientEmaSeedingScope raise(RuntimeAmbient* block, bool requested) noexcept {
+        return AmbientEmaSeedingScope(
+            block, requested || (block ? block->ema_na_warmup : ta::ema_na_warmup_flag()));
+    }
+
     AmbientEmaSeedingScope(RuntimeAmbient* block, bool na_warmup) noexcept
         : block_(block), prior_(block ? block->ema_na_warmup : ta::ema_na_warmup_flag()) {
         (block_ ? block_->ema_na_warmup : ta::ema_na_warmup_flag()) = na_warmup;

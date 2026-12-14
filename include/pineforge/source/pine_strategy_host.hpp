@@ -1382,6 +1382,12 @@ private:
     // True if an installed request feed has prices before the chart start.
     // Used at the first requested bucket and when choosing the native route.
     bool request_feed_precedes_chart() const;
+    static int request_clock_seconds(const std::string& timeframe) noexcept;
+    static std::int64_t requested_range_start_ms(
+        const std::string& chart_tf, int chart_seconds, const std::string& requested_tf,
+        std::int64_t first_chart_ms, std::int64_t declared_ms);
+    static void apply_heikin_ashi(Bar& bar, bool complete, bool& seeded,
+                                  double& previous_open, double& previous_close);
     // Range-start gate for one evaluator: true when the input bar at
     // `input_ts` belongs to an HTF bucket that opened before the cut --
     // security_range_start_ms_ under the flag, else the run's first chart

@@ -3926,7 +3926,21 @@ def _tv_metrics_path(strategy_dir: Path, meta: dict, tv_path: Path) -> Path:
     return tv_path.parent / "metrics.json"
 
 
-def _metrics_range_provenance(metrics: dict,
+def _tv_tape_metrics(strategy_dir: Path, meta: dict) -> dict | None:
+    """Read the optional record shared by both ends of the tape."""
+    tv_path = strategy_dir / str(meta.get("tv_trades_csv", "tv_trades.csv"))
+    metrics_path = _tv_metrics_path(strategy_dir, meta, tv_path)
+    if not metrics_path.is_file():
+        return None
+    try:
+        with metrics_path.open(encoding="utf-8") as f:
+            metrics = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return metrics if isinstance(metrics, dict) else None
+
+
+def _metrics_range_provenance(metrics: dict | None,
                               side: str | None = None) -> tuple[object, str | None]:
     """The tape's range record and its member name, or (None, None).
 
@@ -3956,7 +3970,16 @@ def _metrics_range_provenance(metrics: dict,
     return None, None
 
 
-def _tv_metrics_range_end(metrics: dict) -> tuple[int, str] | None:
+def _tv_range_stamp(metrics: dict | None, side: str, edge: str) -> tuple[int, str] | None:
+    """A recorded UTC millisecond and its source. Zero is a time too."""
+    span, key = _metrics_range_provenance(metrics, side)
+    stamp = span.get(edge) if isinstance(span, dict) else None
+    if not isinstance(stamp, int) or isinstance(stamp, bool):
+        return None
+    return int(stamp), f"metrics.json {key}.{edge}"
+
+
+def _tv_metrics_range_end(metrics: dict | None) -> tuple[int, str] | None:
     """TradingView's backtest range END from a tape's metrics.json, in ms,
     with the key it was read from: the ``to`` of the deep-backtest window,
     as 00:00 UTC of that date.
@@ -3970,11 +3993,9 @@ def _tv_metrics_range_end(metrics: dict) -> tuple[int, str] | None:
     range (a hand-made metrics.json, or none)."""
     if not isinstance(metrics, dict):
         return None
-    requested, key = _metrics_range_provenance(metrics, "requested")
-    if isinstance(requested, dict):
-        to_ms = requested.get("to")
-        if isinstance(to_ms, int) and not isinstance(to_ms, bool):
-            return int(to_ms), f"metrics.json {key}.to"
+    end = _tv_range_stamp(metrics, "requested", "to")
+    if end is not None:
+        return end
     to_date = str(metrics.get("to", "") or "").strip()
     if to_date:
         try:
@@ -4043,16 +4064,7 @@ def _tv_tape_marks_open_rows(strategy_dir: Path, meta: dict) -> bool:
 
 def _tv_tape_range_record(strategy_dir: Path, meta: dict) -> dict | None:
     """The range record from the tape's metrics, if there is one."""
-    tv_path = strategy_dir / str(meta.get("tv_trades_csv", "tv_trades.csv"))
-    metrics_path = _tv_metrics_path(strategy_dir, meta, tv_path)
-    if not metrics_path.is_file():
-        return None
-    try:
-        with metrics_path.open(encoding="utf-8") as f:
-            metrics = json.load(f)
-    except (OSError, ValueError):
-        return None
-    record, _ = _metrics_range_provenance(metrics)
+    record, _ = _metrics_range_provenance(_tv_tape_metrics(strategy_dir, meta))
     return record if isinstance(record, dict) else None
 
 
@@ -4139,16 +4151,9 @@ def _load_tv_range_end(strategy_dir: Path, meta: dict) -> tuple[int, str] | None
     tv_path = strategy_dir / tv_name
     if not tv_path.exists():
         return None
-    metrics_path = _tv_metrics_path(strategy_dir, meta, tv_path)
-    if metrics_path.is_file():
-        try:
-            with metrics_path.open(encoding="utf-8") as f:
-                metrics = json.load(f)
-        except (OSError, ValueError):
-            metrics = None
-        found = _tv_metrics_range_end(metrics)
-        if found is not None:
-            return found
+    found = _tv_metrics_range_end(_tv_tape_metrics(strategy_dir, meta))
+    if found is not None:
+        return found
     try:
         served_range = _tv_served_range_ms(meta)
     except ValueError:
@@ -4571,21 +4576,7 @@ def _tv_first_bar(strategy_dir: Path, meta: dict) -> tuple[int, str] | None:
     (and its deep backtest computes bars before ``from``: an entry filled
     one bar before the range start is exported), a hand-made metrics.json,
     or none."""
-    tv_name = str(meta.get("tv_trades_csv", "tv_trades.csv"))
-    tv_path = strategy_dir / tv_name
-    metrics_path = _tv_metrics_path(strategy_dir, meta, tv_path)
-    if not metrics_path.is_file():
-        return None
-    try:
-        with metrics_path.open(encoding="utf-8") as f:
-            metrics = json.load(f)
-    except (OSError, ValueError):
-        return None
-    returned, key = _metrics_range_provenance(metrics, "returned")
-    first = returned.get("from") if isinstance(returned, dict) else None
-    if isinstance(first, bool) or not isinstance(first, int):
-        return None
-    return int(first), f"metrics.json {key}.from"
+    return _tv_range_stamp(_tv_tape_metrics(strategy_dir, meta), "returned", "from")
 
 
 # The engine's syminfo metadata keys of the two warm-up contexts
@@ -4659,23 +4650,20 @@ def _series_origin_plan(metadata: dict | None, tv_first_bar: tuple[int, str] | N
     declared: dict = {SERIES_ORIGIN_KEY: int(origin_ms)}
     probe_sets_security = SECURITY_RANGE_START_KEY in probe
     feed_starts_at_origin = bool(feed_ts) and feed_ts[0] == origin_ms
-    security_from_origin = (
-        (chart_only or request_feed_uses_origin)
-        and feed_starts_at_origin and not probe_sets_security
-    )
+    security_from_origin = feed_starts_at_origin and (chart_only or request_feed_uses_origin)
     if not probe_sets_security and not security_from_origin:
         declared[SECURITY_RANGE_START_KEY] = 0
     declared.update(probe)
     detail = f"declared {_fmt_utc_ms(origin_ms)} = TV's first computed bar ({source})"
     if not feed_ts:
         detail += "; the loaded feed has no bar in the run's bounds"
-    elif feed_ts[0] == origin_ms:
+    elif feed_starts_at_origin:
         detail += ", where the loaded feed starts"
     elif feed_ts[0] < origin_ms:
         earlier = sum(1 for ts in feed_ts if ts < origin_ms)
         detail += (f"; the loaded feed starts {earlier} bar(s) earlier, at "
                    f"{_fmt_utc_ms(feed_ts[0])}: they stay loaded, and the chart ta.ema "
-                   "warm-up starts on the first of them")
+                   "warm-up starts at the first chart bar at or after the origin")
     else:
         detail += (f"; the loaded feed starts later, at {_fmt_utc_ms(feed_ts[0])}, without "
                    "the reference's earlier bars: chart ta.ema is na for its first "
@@ -5630,6 +5618,9 @@ def _main_run(args, resources) -> int:
     else:
         tv_span = _load_tv_entry_span(strategy_dir, params)
         tv_window_used = tv_span is not None
+        # Rule 25: the returned range dates the first calculation. A tape
+        # with no entries has no trade window, but still has that origin.
+        tv_first_bar = _tv_first_bar(strategy_dir, params)
         if tv_span is None:
             _ensure_derived()
             emit_window = report_window = _load_window_ms(REFERENCE_OHLCV)
@@ -5651,6 +5642,11 @@ def _main_run(args, resources) -> int:
             **(run_kwargs.get("syminfo_metadata") or {}),
             "series_end_ms": run_kwargs.get("ohlcv_end_ms"),
         }
+    if tv_window_used or tv_first_bar is not None:
+        feed_ts = _feed_timestamps(ohlcv_path,
+                                   ohlcv_start_ms=run_kwargs.get("ohlcv_start_ms"),
+                                   ohlcv_end_ms=run_kwargs.get("ohlcv_end_ms"))
+    if tv_window_used:
         # The measurement STARTS on the feed bar preceding TV's first entry
         # bar — the bar the first entry's order was placed on — found by
         # walking the feed the engine is fed (both bounds applied), so a
@@ -5664,10 +5660,6 @@ def _main_run(args, resources) -> int:
         # before TV's first entry bar is live as it was on TV.
         # A served range can open the gate earlier without a retry.
         assert tv_span is not None
-        tv_first_bar = _tv_first_bar(strategy_dir, params)
-        feed_ts = _feed_timestamps(ohlcv_path,
-                                   ohlcv_start_ms=run_kwargs.get("ohlcv_start_ms"),
-                                   ohlcv_end_ms=run_kwargs.get("ohlcv_end_ms"))
         bar_interval_ms = _infer_bar_interval_ms(ohlcv_path)
         chart_tf = run_kwargs.get("script_tf") or run_kwargs.get("input_tf")
         chart_interval_ms = _tf_seconds(chart_tf) * 1000 if chart_tf else bar_interval_ms
@@ -5854,7 +5846,7 @@ def _main_run(args, resources) -> int:
             if isinstance(result, _SinkReport):
                 resources.callback(result.close)
             return result
-    if tv_window_used:
+    if tv_window_used or tv_first_bar is not None:
         # The reference series' ORIGIN is TradingView's first computed bar when
         # the tape records it: that bar is declared to the engine as
         # series_origin_ms, whatever bar the window above opens on and wherever

@@ -12922,10 +12922,8 @@ bool NativeExecutionConsumer::stream_begin(BacktestEngine& engine,
         engine.stream_observe_actions_ = true;
         engine.stream_order_actions_.clear();
         engine.stream_action_sequence_ = 0;
-        if (!has_last_price_ && n_warmup > 0) {
-            last_price_ = warmup_bars[n_warmup - 1].close;
-            has_last_price_ = true;
-        }
+        // The last confirmed input already supplied the price, even when
+        // its script interval is still open.
         return true;
     } catch (const std::exception& e) {
         fail_from_exception(engine, NativeFailureOperation::Stream, e);

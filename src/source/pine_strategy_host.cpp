@@ -7,7 +7,6 @@
 #include <pineforge/timeframe.hpp>
 #include "multi_day_periods.hpp"
 #include "../engine_internal.hpp"
-#include "../native_feed_period.hpp"
 #include "../report_replay.hpp"
 #include "../session_grid_policy.hpp"
 #include "../timezone.hpp"
@@ -1430,19 +1429,12 @@ void source::PineStrategyHost::set_syminfo_metadata(
     }
     // The scheduler reads the origin from metadata when a run starts.
     // Its declaration also enables both warmup contexts until a raw key overrides one.
-    if (key == "series_origin_ms" && std::isfinite(value) && value > 0.0) {
+    if (key == "series_origin_ms") {
         chart_ema_na_warmup_ = true;
-        security_range_start_na_warmup_ = true;
-        security_range_start_ms_ = static_cast<int64_t>(std::llround(value));
     }
-    if (key == "security_range_start_na_warmup") {
-        if (std::isfinite(value) && value > 0.0) {
-            security_range_start_na_warmup_ = true;
-            security_range_start_ms_ = static_cast<int64_t>(std::llround(value));
-        } else {
-            security_range_start_na_warmup_ = false;
-            security_range_start_ms_ = 0;
-        }
+    if (key == "series_origin_ms" || key == "security_range_start_na_warmup") {
+        security_range_start_na_warmup_ = std::isfinite(value) && value > 0.0;
+        security_range_start_ms_ = security_range_start_na_warmup_ ? std::llround(value) : 0;
     }
     if (key == "chart_ema_na_warmup")
         chart_ema_na_warmup_ = std::isfinite(value) && value > 0.0;
@@ -2226,11 +2218,6 @@ std::uint64_t source::PineStrategyHost::runtime_security_frontier() const {
     return service.frontier_before(chart_time_close());
 }
 
-namespace source {
-int64_t requested_range_start_ms(const std::string& chart_tf, int chart_seconds,
-        const std::string& requested_tf, int64_t first_chart_ms, int64_t declared_ms);
-}
-
 void source::PineRuntimeSecurityCursor::feed(
         const RuntimeContextEvent& event, const Delivery& deliver,
         const std::function<void()>& begin_chart) {
@@ -2265,8 +2252,8 @@ void source::PineRuntimeSecurityCursor::feed(
                 deliver(bar, complete);
                 return;
             }
-            internal::AmbientEmaSeedingScope warmup(nullptr,
-                PineStrategyHost::security_ema_na_warmup(series_selected_timeframe) || ta::ema_na_warmup_flag());
+            const auto warmup = internal::AmbientEmaSeedingScope::raise(
+                nullptr, PineStrategyHost::security_ema_na_warmup(series_selected_timeframe));
             deliver(bar, complete);
             return;
         }
@@ -2329,7 +2316,7 @@ void source::PineRuntimeSecurityCursor::feed(
     if (no_loaded_bars) return;
     if (range_warmup()
         && aggregator.bucket_open_ms(event.bar.timestamp)
-            < requested_range_start_ms(owner->script_tf_, owner->script_tf_seconds_,
+            < owner->requested_range_start_ms(owner->script_tf_, owner->script_tf_seconds_,
                   timeframe, owner->security_first_chart_bar_ms_, owner->security_range_start_ms_))
         return;
     if (subdivision) {
@@ -2354,14 +2341,8 @@ void source::PineRuntimeSecurityCursor::feed(
         slot_new = bar.timestamp != slot_open;
         slot_open = bar.timestamp;
         if (slot_new) ++requested_index;
-        if (heikinashi) {
-            const double close = (bar.open + bar.high + bar.low + bar.close) / 4.0;
-            const double open = ha_seeded ? (ha_open + ha_close) / 2.0 : (bar.open + bar.close) / 2.0;
-            bar.high = std::max(bar.high, std::max(open, close));
-            bar.low = std::min(bar.low, std::min(open, close));
-            bar.open = open; bar.close = close;
-            if (complete) { ha_open = open; ha_close = close; ha_seeded = true; }
-        }
+        if (heikinashi)
+            PineStrategyHost::apply_heikin_ashi(bar, complete, ha_seeded, ha_open, ha_close);
         ta::BarContextScope context(requested_index, 0);
         deliver_one(bar, complete);
         if (lower_array) ++sub_bar_index;
@@ -2529,11 +2510,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     if (!bars.empty() && !symbol_calendar_.empty()
         && calendar_period_for(input_tf_) == CalendarPeriod::NONE
         && session_grid_policy::night_leg_first(syminfo_.session)
-        && std::none_of(native_security_feeds_.begin(), native_security_feeds_.end(),
-            [](const auto& feed) {
-                return !feed.bars.empty()
-                    && internal::native_feed_period(feed.tf) == internal::daily_feed_period;
-            })) {
+        && !has_native_daily_feed()) {
         internal::build_calendar_day_partition(
             chart_day_partition_, syminfo_.timezone, syminfo_.session, symbol_calendar_,
             cache_policy_for_run().feed_calendar_pages.capacity_bytes, report_scratch_directory());
