@@ -884,13 +884,12 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
             }
             link.open(part->open, calculate);
             const bool high_first = detail::run_consumer(host).path_high_first(*part);
-            run.phase = high_first ? NativePathPhase::High : NativePathPhase::Low;
-            link.move(high_first ? part->high : part->low, calculate);
-            run.phase = high_first ? NativePathPhase::Low : NativePathPhase::High;
-            link.move(high_first ? part->low : part->high, calculate);
-            run.phase = NativePathPhase::Close;
+            link.move(high_first ? part->high : part->low, calculate,
+                      high_first ? NativePathPhase::High : NativePathPhase::Low);
+            link.move(high_first ? part->low : part->high, calculate,
+                      high_first ? NativePathPhase::Low : NativePathPhase::High);
             if (part == last) link.close_bar(bar.close, at_close);
-            else link.move(part->close, calculate);
+            else link.move(part->close, calculate, NativePathPhase::Close);
         }
     } else {
         link.bar(chart_path(bar, context, host), calculate);
