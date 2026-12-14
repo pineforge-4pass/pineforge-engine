@@ -54,7 +54,7 @@ static int tests_failed = 0;
 namespace {
 
 // One receipt per fill, even when a close takes several lots. A forced
-// close has its own receipt but does not use another day's allowance.
+// close counts on the day it trades.
 struct FillHost : source::PineStrategyHost {
     std::uint64_t broker_fills() const { return fixture_applied_receipt_count(); }
 };
@@ -391,9 +391,8 @@ void test_pooc_cap_close_defers_to_next_open(bool is_long) {
     }
 }
 
-// Yesterday's due close must survive today's quota renewal, and must execute
-// before today's script can open a new position. Each day's close is consumed
-// once, at its own next open, without charging the newly renewed quota.
+// Derived: yesterday's close survives the reset.
+// It spends today's only fill at the open, so both later entries are refused.
 void test_due_pooc_cap_close_survives_day_gap(bool is_long) {
     class Strat : public FillHost {
     public:
@@ -432,25 +431,22 @@ void test_due_pooc_cap_close_survives_day_gap(bool is_long) {
     };
     strat.run(bars, 4);
     CHECK(strat.flat_at_reopen);
-    // NEW used today's one fill after yesterday's close. LATE was blocked.
-    CHECK(strat.trade_count() == 2);
+    // expectation corrected: 2 trades / 4 fills -> 1 / 2, because OLD's
+    // risk close is today's first filled order, just like a script close.
+    CHECK(strat.trade_count() == 1);
     CHECK(strat.pending_order_count() == 0);
-    CHECK(strat.broker_fills() == 4);
+    CHECK(strat.broker_fills() == 2);
     CHECK(std::fabs(strat.position_size()) < 1e-9);
-    if (strat.trade_count() == 2) {
-        CHECK(strat.get_trade(0).entry_id == "OLD");
-        CHECK(strat.get_trade(1).entry_id == "NEW");
-        for (int i = 0; i < 2; ++i) {
-            const auto& trade = strat.get_trade(i);
-            CHECK(trade.entry_time == bars[i].timestamp);
-            CHECK(trade.entry_price == bars[i].close);
-            CHECK(trade.exit_time == bars[i+1].timestamp);
-            CHECK(trade.exit_price == bars[i+1].open);
-            CHECK(std::fabs(trade.pnl - 1.0) < 1e-9);
-            CHECK(trade.exit_comment ==
-                  "Close Position (Max number of filled orders in one day)");
-            CHECK(trade.exit_id.empty());
-        }
+    if (strat.trade_count() == 1) {
+        const auto& trade = strat.get_trade(0);
+        CHECK(trade.entry_id == "OLD");
+        CHECK(trade.entry_time == bars[0].timestamp);
+        CHECK(trade.entry_price == bars[0].close);
+        CHECK(trade.exit_time == bars[1].timestamp);
+        CHECK(trade.exit_price == bars[1].open);
+        CHECK(std::fabs(trade.pnl - 1.0) < 1e-9);
+        CHECK(trade.exit_comment == "Close Position (Max number of filled orders in one day)");
+        CHECK(trade.exit_id.empty());
     }
 }
 

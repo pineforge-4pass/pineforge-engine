@@ -18,6 +18,9 @@ struct OrderLinkTest {
     static const auto& orders(const OrderLink& link) {
         return link.run_->machine.orders();
     }
+    static auto margin_calls(const OrderLink& link) {
+        return link.run_->machine.state().margin_calls;
+    }
 };
 } // namespace pineforge::source
 
@@ -731,11 +734,36 @@ void exact_quotient_entry(int d) {
         check("signed units", d * 49999.99, lots[0].signed_units);
     }
 }
+
+// Derived from the drawdown rule: a cut leaves nine
+// units needing 405 at 90. Equity is 540 - 160 = 380, down 160.
+void drawdown_with_margin(int) {
+    Strategy s;
+    s.declaration().initial_capital = 540;
+    s.declaration().margin_long = 50;
+    s.begin();
+    s.play(flat(0, 106), [&](const Piece&, bool) {
+        s.link.most_drawdown(160, false);
+        s.enter("held", 1, 10);
+    });
+    s.play(flat(1, 106), [&](const Piece&, bool) { s.link.close("held", {}, 1, none, false, 1); });
+    s.play(flat(2, 90));
+    s.link.end();
+    if (!check("NOT COMPARED: two closes", 2u, s.closed_trade_count())) return;
+    check("script cut", 1, s.closed_trade(0).qty);
+    const auto trade = s.closed_trade(1);
+    check("risk takes remaining units", 9, trade.qty);
+    check("drawdown halt", 90, trade.exit_price);
+    check("risk replaces margin", "Close Position (Max Drawdown)", trade.exit_comment);
+    check("no margin fill", 0, s.signed_position_size());
+    check("no margin order made at the look", 0u, source::OrderLinkTest::margin_calls(s.link));
+}
 } // namespace
 
 int main() {
     std::cerr << std::setprecision(17);
     exact_quotient_sizes();
+    run("drawdown and margin", drawdown_with_margin, 1);
     run("exact quotient from flat", exact_quotient_entry, 1);
     run("exact quotient turning long to short", exact_quotient_entry, -1);
     run("declared tick with price bands", [](int) { tick_table(); }, 1);

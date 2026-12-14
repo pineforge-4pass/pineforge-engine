@@ -272,8 +272,8 @@
       "baseAssertions": 56,
       "reason": "protected risk-latch reads are rewritten to public trade and position outcomes; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_engine_risk_l4a.cpp",
-      "twinAssertionSha256": "c8a37a984aaf8cac80281ec2631f7fbaf98b1b018ee1492cdff5d233f4f6ac1b",
-      "twinAssertions": 419
+      "twinAssertionSha256": "7e51229db96acc2a43040b1b12346c1c84cc9133b3bff0f38538f3fa5fe6fa8f",
+      "twinAssertions": 416
     },
     "test_entry_bar_margin_path": {
       "baseAssertions": 53,
@@ -364,8 +364,8 @@
       "baseAssertions": 168,
       "reason": "a close co-queued with a reversal counts once, so the broker records three fills, not four; the twin pins the count the engine makes at the call, and the base's count had no TradingView reading; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_intraday_cap_auto_close_l4a.cpp",
-      "twinAssertionSha256": "435642e693d8202520299c659b15c9cb2ff97d1bff9f0b2d78e4b7263c23a0b7",
-      "twinAssertions": 166
+      "twinAssertionSha256": "ed0384f5bf9713f02ef64898c489368303d20325fa985c6a5584c866ad9c0009",
+      "twinAssertions": 165
     },
     "test_live_order_derived": {
       "baseAssertions": 125,

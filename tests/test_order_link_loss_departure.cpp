@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <pineforge/source/order_link.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+
+namespace {
+using namespace pineforge;
+using source::OrderLink;
+using Piece = OrderLink::Piece;
+constexpr double none = std::numeric_limits<double>::quiet_NaN();
+constexpr std::int64_t day = 86'400'000;
+
+struct Strategy final : source::PineStrategyHost {
+    OrderLink link{*this};
+
+    Strategy() {
+        syminfo_.mintick = syminfo_mintick_ = 0.01;
+        syminfo_.qty_step = qty_step_ = 1;
+        initial_capital_ = config_.initial_capital = 10'000;
+        config_.calc_on_every_history_tick = true;
+        reset_run_state();
+        link.begin();
+    }
+
+    void on_source_bar(const Bar&) override {
+        throw std::logic_error("unexpected second script callback");
+    }
+};
+
+bool sale(double high, double limit, double units) {
+    Strategy s;
+    s.link.bar({100, 111, 99, 110, day, 0, 1}, [&](const Piece& point, bool closing) {
+        if (point.close == 100) {
+            s.link.most_loss_per_day(limit, false);
+            s.link.entry("carry", true, none, none, units, {}, {}, 0);
+        }
+        if (!closing) return;
+        OrderLink::Exit exit{};
+        exit.id = "take";
+        exit.from_entry = "carry";
+        exit.qty = 1;
+        exit.limit = 115;
+        exit.percent = exit.stop = exit.profit = exit.loss = none;
+        exit.trail_price = exit.trail_points = exit.trail_offset = none;
+        s.link.exit(exit);
+    });
+
+    // Derived: the gain of 10 per unit at the open is 15 at the sale,
+    // still open when checked. Neither side of a limit of 10 should
+    // block the low's entry. With two units, the one sold earns 5
+    // since the open and the other loses 14 at the low: net loss 9.
+    s.link.bar({110, high, 96, 108, 2 * day, 1, 2}, [&](const Piece& point, bool) {
+        if (units == 1 && point.close == 96)
+            s.link.entry("again", true, none, none, 1, {}, {}, 0);
+    });
+    s.link.end();
+    const auto lots = s.native_open_lots(108);
+    if (s.closed_trade_count() != 1 || lots.size() != 1) {
+        std::cerr << "NOT COMPARED high " << high << " cap " << limit << " units " << units
+                  << ": expected 1 closed and 1 open, got " << s.closed_trade_count()
+                  << " and " << lots.size() << '\n';
+        return false;
+    }
+    const auto trade = s.closed_trade(0);
+    const auto& lot = lots[0];
+    const char* name = units == 1 ? "again" : "carry";
+    const double price = units == 1 ? 96 : 100;
+    if (trade.entry_bar_index != 0 || trade.entry_price != 100 || trade.exit_bar_index != 1
+        || trade.exit_id != "take" || trade.exit_price != 115 || trade.pnl != 15
+        || lot.entry_label != name || lot.signed_units != 1 || lot.entry_price != price
+        || lot.entry_bar_index != (units == 1 ? 1 : 0)) {
+        std::cerr << "FAIL high " << high << " cap " << limit
+                  << ": expected take 100 -> 115, gain 15, then one " << name << " at " << price
+                  << "; got " << trade.exit_id << ' ' << trade.entry_price << " -> "
+                  << trade.exit_price << ", gain " << trade.pnl << ", then " << lot.signed_units
+                  << ' ' << lot.entry_label << " at " << lot.entry_price << '\n';
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+int main() {
+    bool ok = true;
+    for (double high : {115.0, 116.0}) {
+        ok &= sale(high, 9.99, 1);
+        ok &= sale(high, 10.01, 1);
+    }
+    ok &= sale(115, 10.01, 2);
+    return ok ? 0 : 1;
+}

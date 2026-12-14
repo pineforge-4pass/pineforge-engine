@@ -8168,6 +8168,13 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_order_link_fill_cascade_magnifier)
     pineforge_add_unit_test(test_order_link_fill_cascade_magnifier)
     pineforge_add_unit_test(test_magnifier_last_close)
+
+    list(APPEND TEST_SOURCES test_order_link_loss_per_fill)
+    pineforge_add_unit_test(test_order_link_loss_per_fill)
+    list(APPEND TEST_SOURCES test_order_link_loss_arrival_off_tick)
+    pineforge_add_unit_test(test_order_link_loss_arrival_off_tick)
+    list(APPEND TEST_SOURCES test_order_link_loss_departure)
+    pineforge_add_unit_test(test_order_link_loss_departure)
 endif()
 
 # One file per lane in tests/lanes.d/<lane>.cmake (see tests/lanes.d/README.md).

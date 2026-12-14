@@ -138,16 +138,16 @@ bool check_row(const Row& row) {
 // Issue #1253. Every expectation below comes from this rule only: the bar path
 // runs on prices rounded to the tick, floor(p / tick + 0.5), in the order O,
 // the extreme nearer the open, the other extreme, C, then each later bar the
-// same way. A path point whose rounded price equals the previous point's (the
-// printed fill right after the open counts as a point) raises no risk check.
+// same way. Only a halt repeating the last halt's tick
+// skips its look. A fill looks separately, before its own fee is posted.
 // The first checked point whose start-of-day loss (day-start equity, entry
 // commission included) is at or past the cap closes the position at that
 // point's rounded price.
 // All three bars of a row share one UTC day and the position is flat at the
 // day's start, so the loss of a long at price p is fee + qty * (fill - p) and
 // the loss of a short is fee + qty * (p - fill), fee = fill * qty * percent / 100.
-// Each entry is a stop the fill bar's open reaches exactly, so the fill prints
-// right after the open at the open's price.
+// In a-d the opening stop fills at 100. The previous close was 104 or
+// 96, so the opening halt sees the posted fee of 4 against the cap of 3.
 struct Issue1253Row {
     Bar first_bar;
     Row row;
@@ -157,35 +157,23 @@ int run_issue_1253_rows() {
     const std::int64_t t0 = rollover - 3 * minute, t1 = rollover - 2 * minute, t2 = rollover - minute;
     const Issue1253Row rows[] = {
         // (a) Short 1 unit at 100, tick 1, fee 4 % of 100 = 4, cap 3. F = O 100, H 100, L 94, C 100.
-        // O 100, then the printed fill at 100 = the bar's high. H is the nearer extreme (0 < 6):
-        // H 100 equals the fill's 100, no check. L 94 differs from 100: check, loss 4 + (94 - 100) = -2 < 3.
-        // C 100 differs from 94: check, loss 4 + 0 = 4 >= 3. Close on F at 100.
         {{104, 105, 103, 104, 1, t0},
          {"i1253_a_high_is_fill", {100, 100, 94, 100, 1, t1}, {100, 101, 99, 100, 1, t2},
           Entry::SellStop, 100, 1, 3, 1, 1, Exit::CapOnFillBar, 100, 1, 4}},
         // (b) Long 1 unit at 100, tick 1, fee 4 % of 100 = 4, cap 3. F = O 100, H 106, L 100, C 100.
-        // O 100, then the printed fill at 100. L is the nearer extreme (0 < 6): L 100 equals the
-        // fill's 100, no check. H 106 differs from 100: check, loss 4 + (100 - 106) = -2 < 3.
-        // C 100 differs from 106: check, loss 4 + 0 = 4 >= 3. Close on F at 100.
         {{96, 97, 95, 96, 1, t0},
          {"i1253_b_low_is_open_is_fill", {100, 106, 100, 100, 1, t1}, {100, 101, 99, 100, 1, t2},
           Entry::BuyStop, 100, 1, 3, 1, 1, Exit::CapOnFillBar, 100, 1, 4}},
         // (c) Long 1 unit at 100, tick 0.5, fee 4 % of 100 = 4, cap 3. F = O 100, H 100.2, L 97, C 98.
-        // O 100, then the printed fill at 100. H is the nearer extreme (0.2 < 3): 100.2 / 0.5 = 200.4,
-        // floor(200.9) = 200, so H rounds to 100, the fill's price: no check. L 97 / 0.5 = 194,
-        // rounds to 97, differs from 100: check, loss 4 + (100 - 97) = 7 >= 3. Close on F at 97.
+        // expectation corrected: 97 -> 100, because the opening halt sees the fee.
         {{96, 97, 95, 96, 1, t0},
          {"i1253_c_off_grid_extreme", {100, 100.2, 97, 98, 1, t1}, {98, 99, 97, 98, 1, t2},
-          Entry::BuyStop, 100, 1, 3, 1, 1, Exit::CapOnFillBar, 97, 0.5, 4}},
+          Entry::BuyStop, 100, 1, 3, 1, 1, Exit::CapOnFillBar, 100, 0.5, 4}},
         // (d) Long 1 unit at 100, tick 0.5, fee 4 % of 100 = 4, cap 3. F = O 100, H 100.2, L 100, C 100.
-        // O 100, then the printed fill at 100. L is the nearer extreme (0 < 0.2): L 100, no check.
-        // H 100.2 rounds to 100 (floor(200.9) = 200), equals 100: no check. C 100, no check.
-        // F+1 = O 102, H 103, L 97, C 99. O 102 differs from 100: check, loss 4 - 2 = 2 < 3.
-        // H is the nearer extreme (1 < 5): 103 differs from 102: check, loss 4 - 3 = 1 < 3.
-        // L 97 differs from 103: check, loss 4 + 3 = 7 >= 3. Close on F+1 at 97.
+        // expectation corrected: F+1 at 97 -> F at 100, because 96 -> 100 gives a halt look.
         {{96, 97, 95, 96, 1, t0},
          {"i1253_d_later_bar", {100, 100.2, 100, 100, 1, t1}, {102, 103, 97, 99, 1, t2},
-          Entry::BuyStop, 100, 1, 3, 1, 1, Exit::CapOnNextBar, 97, 0.5, 4}},
+          Entry::BuyStop, 100, 1, 3, 1, 1, Exit::CapOnFillBar, 100, 0.5, 4}},
         // (e) Control. Long 1 unit at 100, tick 1, fee 1 % of 100 = 1, cap 4. F = O 100, H 101, L 96, C 98.
         // O 100, then the printed fill at 100. H is the nearer extreme (1 < 4): 101 differs from 100:
         // check, loss 1 - 1 = 0 < 4. L 96 differs from 101: check, loss 1 + 4 = 5 >= 4. Close on F at 96.
