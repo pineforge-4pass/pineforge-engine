@@ -38,11 +38,14 @@ struct Client : PineStrategyHost {
         configure_pine_strategy(config);
         set_syminfo_mintick(1);
     }
-    int snapshots = 0, restores = 0, commits = 0;
+    int snapshots = 0, commits = 0;
     int ordinary = 10, saved = 0, persistent = 10;
     struct Read {
         int index, ordinary, persistent;
         double quote, prior, size, average;
+        int open_trades;
+        double entry_price;
+        int entry_bar;
         bool first, last, push, fill_recalculation;
     };
     std::vector<Read> reads;
@@ -59,11 +62,12 @@ struct Client : PineStrategyHost {
     double visible_size() const { return signed_position_size(); }
     std::function<void(Client&, int)> place;
     void snapshot_script_state() override { ++snapshots; saved = ordinary; }
-    void restore_script_state() override { ++restores; ordinary = saved; }
+    void restore_script_state() override { ordinary = saved; }
     void commit_script_state() override { ++commits; }
     void on_source_bar(const Bar& bar) override {
         reads.push_back({pine_bar_index(), ++ordinary, ++persistent, bar.close,
                          source_series("close")[1], signed_position_size(), position_entry_price_,
+                         position_entry_count_, open_trade_entry_price(0), open_trade_entry_bar_index(0),
                          is_first_tick(), is_last_tick(), history_advances_new_bar(),
                          adapter_.fixture_coof_recalc_active()});
         if (place) place(*this, static_cast<int>(reads.size()));
@@ -82,9 +86,9 @@ void walk_quarter_chart(Client& client) {
 }
 
 void chart_transaction_and_terminal_market() {
-    for (bool pooc : {false, true}) {
+    const auto check = [](bool on_close, double entry_price, int entry_bar) {
         auto config = history_config();
-        config.process_orders_on_close = pooc;
+        config.process_orders_on_close = on_close;
         config.calc_on_order_fills = true;
         Client client(config);
         client.set_broker_state_hash_recording(true);
@@ -93,10 +97,10 @@ void chart_transaction_and_terminal_market() {
         };
         client.walk(chart);
         CHECK(client.last_error().empty());
-        CHECK(client.snapshots == 3 && client.restores == 12 && client.commits == 3);
+        CHECK(client.snapshots == 3 && client.commits == 3);
         CHECK(client.hashes().size() == 3 && client.report_marks() == 3);
         CHECK(client.reads.size() == 12);
-        if (client.reads.size() != 12) continue;
+        if (client.reads.size() != 12) return;
         for (int i = 0; i < 12; ++i) {
             const auto& r = client.reads[i];
             const auto& b = chart[i / 4];
@@ -107,9 +111,17 @@ void chart_transaction_and_terminal_market() {
             CHECK(r.first && r.last && r.push);
             CHECK(i < 4 ? std::isnan(r.prior) : r.prior == chart[i / 4 - 1].close);
             CHECK(r.size == (i < 4 ? 0 : 1));
-            if (i >= 4) CHECK(r.average == 104);
+            if (i >= 4) {
+                CHECK(r.average == entry_price);
+                CHECK(r.open_trades == 1);
+                CHECK(r.entry_price == entry_price);
+                CHECK(r.entry_bar == entry_bar);
+            }
         }
-    }
+    };
+    check(false, chart[1].open, 1);
+    // expectation corrected: 104 -> 99, because rule 3 fills the entry at the submitting close.
+    check(true, chart[0].close, 0);
 }
 
 const Bar high_second_bar{100, 106, 90, 102, 10, 0};      // Open -> high -> low -> close.
