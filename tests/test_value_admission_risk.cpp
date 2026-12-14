@@ -2,6 +2,7 @@
 // used, so the failure rows compile against the previous header closure and
 // fail there because unchecked risk values are stored.
 #include <pineforge/run_failure.hpp>
+#include <pineforge/na.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "../src/source/pine_intent_state.hpp"
@@ -273,18 +274,66 @@ void integer_domain_control() {
         for (int value : {std::numeric_limits<int>::min(), -1, 0, 1,
                           std::numeric_limits<int>::max()}) {
             self.set_pine_risk_direction(value);
-            self.set_pine_risk_max_cons_loss_days(value);
             self.set_pine_risk_max_intraday_filled_orders(value);
             const auto risk = self.risk();
             CHECK(risk.direction == value);
-            CHECK(risk.max_cons_loss_days == value);
             CHECK(risk.cap_configuration.limit == value);
+        }
+        // expectation corrected: zero and negative day counts are rejected;
+        // only the other two setters accept the whole integer domain.
+        for (int value : {1, std::numeric_limits<int>::max()}) {
+            self.set_pine_risk_max_cons_loss_days(value);
+            CHECK(self.risk().max_cons_loss_days == value);
         }
     });
     const auto bars = tape();
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
     check_completed(host);
     CHECK(host.callbacks.size() == bars.size());
+}
+
+void missing_losing_days() {
+    const auto bars = tape();
+    for (bool before_run : {false, true}) {
+        Fixture host([&](Fixture& self, const Bar& bar) {
+            if (bar.timestamp != kT0) return;
+            if (!before_run) self.set_pine_risk_max_cons_loss_days(na<double>());
+            self.strategy_entry("first", true);
+        });
+        if (before_run) host.set_pine_risk_max_cons_loss_days(na<int>());
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
+        check_completed(host);
+        CHECK(host.callbacks.size() == bars.size());
+        CHECK(host.live_position_size() == 0);
+        CHECK(host.report_trade_count() == 0);
+    }
+}
+
+void invalid_losing_days() {
+    const auto bars = tape();
+    const auto reject = [&](auto count) {
+        Fixture host([&](Fixture& self, const Bar&) {
+            self.set_pine_risk_max_cons_loss_days(count);
+            self.strategy_entry("after invalid count", true);
+        });
+        const auto before = host.risk();
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
+        CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
+        CHECK(host.last_run_status() != 0 && !host.last_error().empty());
+        CHECK(std::strcmp(run_failure_code_of(host), "pine_invalid_argument") == 0);
+        CHECK(std::strcmp(run_failure_args_of(host),
+            R"({"argument":"count","function":"strategy.risk.max_cons_loss_days","rule":"must_be_positive"})") == 0);
+        CHECK(host.callbacks.size() == 1);
+        check_same_risk(host.risk(), before);
+        ReportC report{};
+        host.fill_report(&report);
+        CHECK(report.total_trades == 0 && report.trades == nullptr);
+        CHECK(report.equity_curve_len == 0 && report.equity_curve == nullptr);
+        BacktestEngine::free_report(&report);
+    };
+    reject(0);
+    reject(-1);
+    reject(0.5);
 }
 
 // Derived prices: two units lose 20,000,
@@ -381,6 +430,8 @@ int main(int argc, char** argv) {
     run_row("SIX-SETTERS-VALID-OFF", [] { six_setters_control(false); });
     run_row("SIX-SETTERS-VALID-PREROLL", [] { six_setters_control(true); });
     run_row("INTEGER-DOMAINS-UNCHANGED", integer_domain_control);
+    run_row("LOSING-DAYS-NA", missing_losing_days);
+    run_row("LOSING-DAYS-BELOW-ONE", invalid_losing_days);
     run_row("TRADING-PAST-INFINITE-LIMITS", unbounded_limits);
     for (const auto& limit : kLimits) {
         for (const auto& value : kValues) {
