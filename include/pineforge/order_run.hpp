@@ -1,5 +1,6 @@
 #pragma once
 
+#include <pineforge/market_driver.hpp>
 #include <pineforge/order_machine.hpp>
 
 #include <vector>
@@ -25,6 +26,8 @@ public:
     // Each fill and refusal in order, before the next price.
     // A round always goes on to its end.
     virtual void filled(const Fill& fill) = 0;
+    // The point's reply is complete. Crossings now belong to the move.
+    virtual void leaving(NativePathPhase) {}
 };
 
 // Each point trades the orders it reaches, then the trails look, then
@@ -55,7 +58,7 @@ public:
     Run(Machine& machine, When when, Host& host);
 
     void open(double price);   // a jump to an opening, a smaller bar's too
-    void move(double price);   // an extreme, a smaller close or a live price
+    void move(double price, NativePathPhase destination = NativePathPhase::None);
     void close(double price);  // a move to the bar's closing print
     void jump_to_close(double price);  // a jump to the bar's closing print
 
@@ -76,7 +79,7 @@ private:
     Kept kept_;
 
     void deliver(const std::vector<Fill>& fills);
-    void advance(double price, bool high_or_low);
+    void advance(double price, bool high_or_low, NativePathPhase destination);
     void point(double price, bool closing);
     void closing_print(double price);
 };

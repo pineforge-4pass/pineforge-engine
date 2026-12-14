@@ -62,9 +62,10 @@ order_machine::Group order_group(const std::string& name, int kind) {
     return {};
 }
 
-// A reduction without an explicit size uses its percentage or the whole lot.
-double reduction_size(double value) {
-    return std::isfinite(value) ? value : pine::orders::none;
+// An unbounded loss allowance supplies no threshold.
+// As for reduction sizes, use the field's absent value.
+double finite_amount(double value, double absent = pine::orders::none) {
+    return std::isfinite(value) ? value : absent;
 }
 
 void numeric_overflow(const char* field) {
@@ -225,7 +226,6 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
 void OrderLink::close(const std::string& entry_id, const std::string& comment, double qty,
                       double percent, bool immediately, std::uint64_t place) {
     auto& run = *run_;
-    if (run.risk.refuses()) return;
     auto& numbers = run.close_numbers;
     auto key = std::make_pair(place, place == 0 ? entry_id : "");
     const auto known = numbers.find(key);
@@ -233,7 +233,7 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
     run.require_live_id(pine::orders::close_id(number));
     if (known == numbers.end()) numbers.emplace(std::move(key), number);
     const pine::orders::CloseCall call{
-        entry_id, number, reduction_size(qty), reduction_size(percent), immediately,
+        entry_id, number, finite_amount(qty), finite_amount(percent), immediately,
         run.text(comment), run.note(Run::Note::Close, entry_id, comment)};
     // Generated close_all is an unsized close with an empty id. A sized
     // close still needs the numbered rule to honor its units or percentage.
@@ -245,7 +245,6 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
 
 void OrderLink::close_all(const std::string& comment) {
     auto& run = *run_;
-    if (run.risk.refuses()) return;
     run.require_live_id(pine::orders::close_all_id);
     pine::orders::CloseCall call{};
     call.text = run.text(comment);
@@ -257,7 +256,6 @@ void OrderLink::exit(const Exit& call) {
     auto& run = *run_;
     // Rule 9: an exit needs an open lot or a waiting order.
     if (run.machine.lots().empty() && run.machine.orders().empty()) return;
-    if (run.risk.refuses()) return;
     run.require_live_id(call.id);
     const double trail_points = check_distances(call, run.settings);
     const auto leg_text = [&](const std::optional<std::string>& leg) {
@@ -266,7 +264,7 @@ void OrderLink::exit(const Exit& call) {
                         : call.id);
     };
     const pine::orders::ExitCall exit_call{
-        call.id, call.from_entry, reduction_size(call.qty), reduction_size(call.percent),
+        call.id, call.from_entry, finite_amount(call.qty), finite_amount(call.percent),
         call.limit, call.stop, call.trail_price,
         call.profit, call.loss, trail_points, call.trail_offset, call.group,
         leg_text(call.comment_profit), leg_text(call.comment_loss), leg_text(call.comment_trailing),
@@ -296,16 +294,21 @@ void OrderLink::most_units(double units) {
 }
 
 void OrderLink::most_loss_per_day(double loss, bool percent) {
-    run_->risk.limits.loss_per_day.amounts[percent] = loss;
+    run_->risk.limits.loss_per_day.amounts[percent] = finite_amount(loss);
 }
 
 void OrderLink::most_drawdown(double loss, bool percent) {
-    run_->risk.limits.drawdown.amounts[percent] = loss;
+    run_->risk.limits.drawdown.amounts[percent] = finite_amount(loss);
 }
 
 void OrderLink::most_fills_per_day(int fills) {
     auto& run = *run_;
     run.risk.limits.fills_per_day = fills;
+}
+
+int OrderLink::losing_day_count(double days) {
+    return static_cast<int>(std::clamp(finite_amount(days, 0),
+        double(std::numeric_limits<int>::min()), double(std::numeric_limits<int>::max())));
 }
 
 void OrderLink::most_losing_days(int days) {

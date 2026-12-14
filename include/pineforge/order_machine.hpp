@@ -283,6 +283,9 @@ struct Market {
 using Rank = std::function<std::size_t(const std::string& id, std::size_t count,
                                        std::size_t younger)>;
 
+// A call and its claim can survive while no new order can be made.
+using CanMakeOrder = std::function<bool()>;
+
 // booked comes once for what a fill closes: steps is the total with
 // the sign of the lots, lot is the first taken. It comes once for what
 // the fill opens, with taken empty.
@@ -339,7 +342,8 @@ public:
 // Exits on each lot: one call can still work on one lot and sleep on another.
 class Machine {
 public:
-    Machine(Market market, Rank rank, Money* money = nullptr);
+    Machine(Market market, Rank rank, Money* money = nullptr,
+            CanMakeOrder can_make_order = [] { return true; });
 
     void start();
     std::vector<Outcome> entry(Call call, Side side, double units, std::size_t cap, Price price = {});
@@ -416,9 +420,11 @@ private:
     Market market_;
     Rank rank_;
     Money* money_;
+    CanMakeOrder can_make_order_;
     State state_;
     Names names_;
 
+    Steps reducible() const { return can_make_order_() ? projected() : 0; }
     void remember(const std::string& id);
     Price trigger(Price price, Side side, double through) const;
     Steps cut(double units) const;

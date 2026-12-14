@@ -7,6 +7,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <optional>
+#include <utility>
 
 namespace pine::orders {
 
@@ -34,10 +36,23 @@ public:
 
     enum class Reason { None, FillsPerDay, LossPerDay, Drawdown, LosingDays };
 
-    void day(double equity) {
+    // The new day counts the opening fills. Its loss base does not
+    // exist until that round, including any close carried in, has traded.
+    Reason day() {
         fills_ = 0;
-        fills_reached_ = loss_reached_ = false;
+        fills_reached_ = false;
+        day_equity_.reset();
+        return std::exchange(pending_.balance, Reason::None);
+    }
+
+    // Version 5 rule 22: the first account look follows
+    // the round. A nonfinite reading is still a completed opening mark.
+    void mark_day(double equity) {
+        if (day_equity_) return;
         day_equity_ = equity;
+        // A spent allowance renews when the new day supplies a finite
+        // amount in account currency.
+        loss_reached_ &= !std::isfinite(loss_limit());
     }
 
     // The gap belongs to the new day. Compare the two completed days
@@ -56,7 +71,7 @@ public:
     void count_fill(std::size_t cuts) {
         cuts_since_look_ += cuts;
         ++fills_;
-        if (at_cap()) reach(Reason::FillsPerDay, fills_reached_);
+        if (at_cap()) reach({Reason::None, Reason::FillsPerDay}, fills_reached_);
     }
 
     // Recorded on TradingView: mark the whole book, including all fees,
@@ -67,27 +82,23 @@ public:
         peak_ = std::max(peak_, equity);
         if (limits.drawdown.active()) {
             const double limit = limits.drawdown.threshold(peak_);
-            if (peak_ - equity >= limit) reach(Reason::Drawdown, drawdown_reached_);
+            if (peak_ - equity >= limit) reach({Reason::Drawdown}, drawdown_reached_);
         }
-        // The last cut can leave no position for the next marked loss check.
-        if (watching_loss()) loss_limit();
     }
 
-    bool watching_loss() const { return !loss_reached_ && limits.loss_per_day.active(); }
+    bool watching_loss() const { return day_equity_ && !loss_reached_ && limits.loss_per_day.active(); }
 
     void look_loss(double equity) {
-        if (watching_loss() && day_equity_ - equity >= loss_limit())
-            reach(Reason::LossPerDay, loss_reached_);
+        if (watching_loss() && *day_equity_ - equity >= loss_limit())
+            reach({Reason::LossPerDay}, loss_reached_);
     }
 
     // Keep the decision across intervening fills, even if prices recover.
     // Only at the account's pause do we know what is left to close.
     Reason at_pause(bool held) {
         // A calculation may have set a cap after the fills it counts.
-        if (at_cap()) reach(Reason::FillsPerDay, fills_reached_);
-        if (pending_ == Reason::Drawdown) return Reason::None;
-        const auto due = pending_;
-        pending_ = Reason::None;
+        if (at_cap()) reach({Reason::None, Reason::FillsPerDay}, fills_reached_);
+        const auto due = std::exchange(pending_.fills, Reason::None);
         return held ? due : Reason::None;
     }
 
@@ -96,35 +107,37 @@ public:
         return {key, key, Function::Close, ref};
     }
 
-    Reason passed(double equity, bool after_close, bool held) {
+    Reason passed(double equity, bool after_close, bool held, om::Due& margin) {
         // A mark can overflow the threshold even with no trade. Only closing
         // fills change the peak used to decide whether to close a position.
         if (limits.drawdown.active() && !drawdown_reached_)
             limits.drawdown.threshold(std::max(peak_, equity));
         if (watching_loss()) loss_limit();
 
-        // Orders on the close have spent the last round. Keep the reason,
-        // not a size: the next open's first round can change the holding.
-        if (after_close || pending_ != Reason::Drawdown) return Reason::None;
-        const Reason due = pending_;
-        pending_ = Reason::None;
+        // A balance close takes priority over margin at this look.
+        // A day boundary hands the outstanding close to the opening round.
+        if (pending_.balance == Reason::None) return Reason::None;
+        margin = {};
+        if (after_close) return Reason::None;
+        const auto due = std::exchange(pending_.balance, Reason::None);
         return held ? due : Reason::None;
     }
 
     bool refuses() const {
-        return fills_reached_ || loss_reached_ || drawdown_reached_ || streak_reached_ || at_cap();
+        return fills_reached_ || (day_equity_ && loss_reached_) || drawdown_reached_ || streak_reached_ || at_cap();
     }
 
-    double day_equity() const { return day_equity_; }
+    std::optional<double> day_equity() const { return day_equity_; }
     double previous_close() const { return previous_close_; }
     std::size_t losing_days() const { return losing_days_; }
     std::size_t fills() const { return fills_; }
     bool fills_reached() const { return fills_reached_; }
     bool streak_reached() const { return streak_reached_; }
+    Reason pending_balance() const { return pending_.balance; }
 
 private:
     double loss_limit() const {
-        return limits.loss_per_day.threshold(day_equity_);
+        return limits.loss_per_day.threshold(*day_equity_);
     }
 
     // In Reason order, excluding None. Script closes use different keys.
@@ -140,24 +153,31 @@ private:
                fills_ >= static_cast<std::size_t>(limits.fills_per_day);
     }
 
+    struct Pending {
+        Reason balance = Reason::None;
+        Reason fills = Reason::None;
+
+        bool empty() const { return balance == Reason::None && fills == Reason::None; }
+    };
+
     // Finish the whole round before closing. Simultaneous limits share a close.
-    void reach(Reason reason, bool& reached) {
+    void reach(Pending close, bool& reached) {
         if (reached) return;
         reached = true;
-        if (pending_ == Reason::None) pending_ = reason;
+        if (pending_.empty()) pending_ = close;
     }
 
     double peak_;
     double previous_close_;
     std::size_t cuts_since_look_ = 0;
-    double day_equity_ = none;
+    std::optional<double> day_equity_;
     std::size_t fills_ = 0;
     std::size_t losing_days_ = 0;
     bool fills_reached_ = false;
     bool loss_reached_ = false;
     bool drawdown_reached_ = false;
     bool streak_reached_ = false;
-    Reason pending_ = Reason::None;
+    Pending pending_;
 };
 
 } // namespace pine::orders

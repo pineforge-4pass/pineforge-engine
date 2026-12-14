@@ -78,7 +78,7 @@ public:
         ++bar_;
         looks_after_script_ = 0;
         calculated_ = false;
-        phase_ = Phase::Open;
+        phase_ = destination_ = Phase::Open;
         from_ = to_ = bar.open;
         walk_.open(bar.open);
         const bool low_first = bar.open - bar.low <= bar.high - bar.open;
@@ -112,16 +112,20 @@ private:
     int looks_after_script_ = 0;
     int bar_ = -1;
     Phase phase_ = Phase::None;
+    Phase destination_ = Phase::None;
     double from_ = 0, to_ = 0;
     om::Steps requested_ = 0;
 
     void move(Phase phase, double price) {
-        phase_ = phase;
+        destination_ = phase;
         from_ = to_;
         to_ = price;
         if (phase == Phase::Close) walk_.close(price);
-        else walk_.move(price);
+        else walk_.move(price, phase);
     }
+
+    // Replies still belong to the point until the walk starts the stretch.
+    void leaving(Phase phase) override { phase_ = phase; }
 
     om::Allowed asked(const om::Asked& call) override { return account_.asked(call); }
     om::Due booked(const om::Booked& lot, om::Steps waiting) override {
@@ -158,7 +162,7 @@ private:
             // the price limit and retain its requested size from the look.
             if (!fill.margin || fill.steps || !fill.call.highest || fill.price <= *fill.call.highest)
                 unexpected_refusal = true;
-            actual.push_back({Refused, bar_, phase_, 0, double(sign * requested_), 0, t});
+            actual.push_back({Refused, bar_, destination_, 0, double(sign * requested_), 0, t});
         } else {
             double closed = 0;
             for (const auto& cut : fill.taken) closed += cut.steps;

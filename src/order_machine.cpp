@@ -467,8 +467,8 @@ bool Price::reached(Side side, double price) const {
     return reached_above(side) ? price >= level : price <= level;
 }
 
-Machine::Machine(Market market, Rank rank, Money* money)
-    : market_(market), rank_(std::move(rank)), money_(money) {
+Machine::Machine(Market market, Rank rank, Money* money, CanMakeOrder can_make_order)
+    : market_(market), rank_(std::move(rank)), money_(money), can_make_order_(std::move(can_make_order)) {
     check(std::isfinite(market.step) && market.step > 0,
           "Market::step", "a finite number above 0", market.step);
     check(std::isfinite(market.tick) && market.tick > 0,
@@ -730,7 +730,7 @@ std::vector<Outcome> Machine::close(Call call, Scope scope, QuantityIntent wish)
         return unplaced(What::Refused, Why::NothingToCover);
     const auto side = held > 0 ? Side::Sell : Side::Buy;
     const Steps have = std::abs(held);
-    const Steps steps = std::min({amount(wish, have), have, -sign(side) * projected()});
+    const Steps steps = std::min({amount(wish, have), have, -sign(side) * reducible()});
     if (steps <= 0) return unplaced(What::Nothing, Why::None);
     return place({std::move(call), side, steps, {}, std::move(scope), 0});
 }
@@ -1121,7 +1121,7 @@ What Machine::review(Lot& lot, Round& round, double at, Exit* called, const Cove
         if (!fresh && !repeated && !changed
             && std::none_of(x.work.begin(), x.work.end(), beside_record)) continue;
         if (fresh && round.collected.count(x.number)) round.collected[x.number] = false;
-        const Steps units = std::min(wanted, std::max<Steps>(0, -sign(side) * projected()));
+        const Steps units = std::min(wanted, std::max<Steps>(0, -sign(side) * reducible()));
         const auto made = make(lot, x, round, at, wanted, units, repeated, next);
         if (repeated) result = made;
         if (market && units) {

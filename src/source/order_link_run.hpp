@@ -61,8 +61,9 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     order_machine::Due booked(const order_machine::Booked& lot, order_machine::Steps waiting) override;
     order_machine::Due look(double price, order_machine::Steps waiting) override;
     void traded(const order_machine::Fill& fill) override;
-    void after_look(order_machine::Steps waiting) override;
+    void after_look(order_machine::Steps) override;
     std::optional<order_machine::Call> close_for(pine::orders::Risk::Reason reason);
+    void send_account_close(pine::orders::Risk::Reason reason);
 
     // Check the proposed working key before keeping any part of its call.
     void require_live_id(const std::string& id) const;
@@ -107,18 +108,21 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         ~ScriptScope() { run.script = nullptr; }
     };
     double here = pine::orders::none; // chart price of the previous halt, until the next look
-    NativePathPhase phase = NativePathPhase::None; // destination of a modeled stretch
+    NativePathPhase phase = NativePathPhase::None; // current point through its reply, then the stretch
     double destination = 0;
     bool closing = false; // the closing calculation and its fills
     bool to_close = false; // the next look is the one at the bar's close
     double rate = 1;      // account currency for one unit of the symbol's
-    bool first_bar = true;
     bool at_point = false; // a jump or closing calculation has no stretch to locate
 
     // What the library wants to know about the point of a call.
     pine::orders::Moment moment() const;
 
     // order_machine::Host
+    void leaving(NativePathPhase next) override {
+        finish_children();
+        phase = next;
+    }
     bool passed(double price) override;
     void calculate(double price, bool closing) override;
     void filled(const order_machine::Fill& fill) override;

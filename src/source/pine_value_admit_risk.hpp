@@ -9,17 +9,16 @@
 namespace pineforge::source {
 
 // Risk statements apply live, including discarded earlier pre-roll
-// evaluations. A double NaN is the existing disabled/absent limit (D1),
-// so only infinities are invalid here. Percent flags carry no numeric value;
-// the adapter keeps its existing sticky-true behavior.
-inline void admit_pine_risk_max_drawdown(double value, bool /*percent*/) {
-    if (std::isinf(value))
+// evaluations. Version 5 rule 22 admits positive infinity for
+// cash drawdown and both daily loss units. NaN still means absent.
+inline void admit_pine_risk_max_drawdown(double value, bool percent) {
+    if (std::isinf(value) && (percent || value < 0))
         throw_strategy_value_invalid(value_field::risk_max_drawdown,
                                      StrategyValueReason::nonfinite);
 }
 
 inline void admit_pine_risk_max_intraday_loss(double value, bool /*percent*/) {
-    if (std::isinf(value))
+    if (std::isinf(value) && value < 0)
         throw_strategy_value_invalid(value_field::risk_max_intraday_loss,
                                      StrategyValueReason::nonfinite);
 }
@@ -30,9 +29,8 @@ inline void admit_pine_risk_max_position_size(double value) {
                                      StrategyValueReason::nonfinite);
 }
 
-// direction, max_cons_loss_days and max_intraday_filled_orders take int,
-// which cannot represent NaN/infinity. They need no admission and retain
-// all existing domain, cap-assignment and count-switch behavior.
+// The adapter converts an unbounded losing-day count to the absent
+// integer count before capture. Direction and fill counts are integers.
 
 // Assertion of the admission invariant, immediately before a retained
 // snapshot's direct restore. Ordinary capture copies already-admitted values;

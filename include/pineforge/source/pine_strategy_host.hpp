@@ -17,6 +17,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 // Generated strategies require this switched source-host surface. There is
@@ -474,6 +475,11 @@ public:
     void set_syminfo_session(const std::string&);
     void set_pine_risk_direction(int);
     void set_pine_risk_max_cons_loss_days(int);
+    // An unbounded count must reach the adapter before conversion to int.
+    template<class Number, std::enable_if_t<std::is_floating_point_v<Number>, int> = 0>
+    void set_pine_risk_max_cons_loss_days(Number days) {
+        set_pine_risk_max_cons_loss_days(OrderLink::losing_day_count(days));
+    }
     void set_pine_risk_max_drawdown(double, bool);
     void set_pine_risk_max_intraday_loss(double, bool);
     void set_pine_risk_max_intraday_filled_orders(int);

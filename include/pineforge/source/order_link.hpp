@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace pineforge {
@@ -82,6 +83,8 @@ public:
     void most_drawdown(double loss, bool percent);
     void most_fills_per_day(int fills);
     void most_losing_days(int days);
+    template<class Number, std::enable_if_t<std::is_floating_point_v<Number>, int> = 0>
+    void most_losing_days(Number days) { most_losing_days(losing_day_count(days)); }
 
     struct Piece {
         double open, high, low, close;
@@ -97,8 +100,8 @@ public:
         std::vector<Piece> pieces{{open, high, low, close}};
     };
 
-    // A chart bar may arrive one price at a time. The opening price sets
-    // the day's equity at start; open() is what actually trades there.
+    // A chart bar may arrive one price at a time. The first open() of
+    // the day trades the opening round before marking the day's equity.
     struct Stamp {
         std::int64_t time_ms{};
         int index = -1; // no chart bar in progress
@@ -112,7 +115,8 @@ public:
     void start(double open, Stamp stamp);
     // Supply the calculation on each step that can call the script.
     void open(double price, const Calculate& calculate = {});
-    void move(double price, const Calculate& calculate = {});
+    void move(double price, const Calculate& calculate = {},
+              NativePathPhase destination = NativePathPhase::None);
     void close_bar(double price, const Calculate& calculate);
     void jump_to_close(double price, const Calculate& calculate);
 
@@ -152,6 +156,8 @@ private:
     friend struct OrderLinkTest; // tests hand fills to the run directly
     friend class PineScheduler;
     friend class PineStrategyHost;
+
+    static int losing_day_count(double days);
 
     // Settlement notifies the host before the walk leaves the piece.
     int source_index() const;

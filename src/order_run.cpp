@@ -31,9 +31,10 @@ void Run::open(double price) {
     point(price, false);
 }
 
-void Run::advance(double price, bool high_or_low) {
+void Run::advance(double price, bool high_or_low, NativePathPhase destination) {
     const double here = machine_.state().here;
     deliver(machine_.reply());
+    host_.leaving(destination);
 
     // A start at the very end of a move precedes the chart print.
     const double end = machine_.mark(price);
@@ -45,13 +46,13 @@ void Run::advance(double price, bool high_or_low) {
     deliver(machine_.halt(price, visit, here, machine_.market_.through));
 }
 
-void Run::move(double price) {
-    advance(price, true);
+void Run::move(double price, NativePathPhase destination) {
+    advance(price, true, destination);
     point(price, false);
 }
 
 void Run::close(double price) {
-    advance(price, false);
+    advance(price, false, NativePathPhase::Close);
     closing_print(price);
 }
 

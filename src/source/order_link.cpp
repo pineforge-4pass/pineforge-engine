@@ -1,7 +1,6 @@
 #include "order_link_run.hpp"
 #include "pine_host_reads.hpp"
 
-#include <orders/closes.hpp>
 #include <pineforge/order_action.hpp>
 #include <pineforge/run_failure.hpp>
 
@@ -113,7 +112,9 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config)
             fee_kind<order_machine::Terms::Fee>(config.commission_type), settings.fee,
             !settings.close_by_id},
       account(market, terms),
-      machine(market, rank_id, this),
+      // Version 5 rule 22: a stopped call keeps its claim.
+      // Ask again when a new lot or a moving trail makes an order.
+      machine(market, rank_id, this, [this] { return !risk.refuses(); }),
       walk(machine, {config.calc_on_order_fills, config.calc_on_every_history_tick,
                      config.process_orders_on_close}, *this),
       risk(terms.capital) {
@@ -132,26 +133,24 @@ bool OrderLink::started() const {
 
 void OrderLink::start(double open, Stamp stamp) {
     auto& run = *run_;
-    const bool new_day = run.first_bar || run.bar.day != stamp.day;
-    if (new_day && !run.first_bar && run.risk.end_day(run.account.equity(run.so_far.close))) {
+    if (!run.risk.day_equity() || run.bar.day != stamp.day) {
         // All the last closing fills have posted. Queue a plain market
         // behind the script's orders for exactly the units held now.
         const auto held = run.machine.held();
-        if (held) {
+        if (run.risk.day_equity() && run.risk.end_day(run.account.equity(run.so_far.close)) && held) {
             auto call = run.close_for(pine::orders::Risk::Reason::LosingDays);
             run.machine.order(std::move(*call),
                               held > 0 ? order_machine::Side::Sell : order_machine::Side::Buy,
                               std::abs(held) * run.settings.step);
         }
+        run.send_account_close(run.risk.day());
     }
-    run.first_bar = false;
     run.bar = stamp;
     run.source_time_ms = stamp.time_ms;
     run.source_index = 0;
     run.so_far = {open, open, open, open};
     run.rate = host_.account_currency_fx_at(stamp.time_ms);
     run.account.rate(run.rate);
-    if (new_day) run.risk.day(run.account.equity(open));
 }
 
 void OrderLink::open(double price, const Calculate& calculate) {
@@ -160,21 +159,19 @@ void OrderLink::open(double price, const Calculate& calculate) {
     run.at_point = true;
     run.phase = NativePathPhase::Open;
     run.walk.open(price);
-    run.phase = NativePathPhase::None;
 }
 
-void OrderLink::move(double price, const Calculate& calculate) {
+void OrderLink::move(double price, const Calculate& calculate, NativePathPhase destination) {
     auto& run = *run_;
     Run::ScriptScope script(run, calculate);
     run.destination = price;
-    run.walk.move(price);
+    run.walk.move(price, destination);
 }
 
 void OrderLink::close_bar(double price, const Calculate& calculate) {
     auto& run = *run_;
     Run::ScriptScope script(run, calculate);
     run.to_close = true;
-    run.phase = NativePathPhase::Close;
     run.destination = price;
     run.walk.close(price);
     finish_bar();
@@ -236,16 +233,15 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
         const bool high_first = driver.path_high_first(
             {piece.open, piece.high, piece.low, piece.close, 0.0, run_->source_time_ms});
         // Equal prices still have distinct destinations on the walk.
-        run_->phase = high_first ? NativePathPhase::High : NativePathPhase::Low;
-        move(high_first ? piece.high : piece.low, calculate);
-        run_->phase = high_first ? NativePathPhase::Low : NativePathPhase::High;
-        move(high_first ? piece.low : piece.high, calculate);
+        move(high_first ? piece.high : piece.low, calculate,
+             high_first ? NativePathPhase::High : NativePathPhase::Low);
+        move(high_first ? piece.low : piece.high, calculate,
+             high_first ? NativePathPhase::Low : NativePathPhase::High);
         // Equal closes share a calculation. Otherwise the jump takes any
         // orders from the smaller close to the chart print.
         const bool terminal = i + 1 == count;
         if (terminal && piece.close == bar.close) return close_bar(bar.close, at_close);
-        run_->phase = NativePathPhase::Close;
-        move(piece.close, calculate);
+        move(piece.close, calculate, NativePathPhase::Close);
     }
     use_source(last);
     jump_to_close(bar.close, at_close);
@@ -346,31 +342,23 @@ order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiti
     if (!host.margin_call_enabled()) due = {};
     const bool has_position = !account.state().lots.empty();
     const double equity = account.equity(price);
+    risk.mark_day(equity);
     if (has_position && risk.watching_loss() && machine.mark(here) != price)
         risk.look_loss(equity);
     here = machine.state().here;
     // The host receives the round later. Its trade count would miss cuts
-    // just booked here. Only drawdown can preempt the margin update.
+    // just booked here. The account takes the balance at its turn.
     risk.drawdown(equity);
-    due.close = close_for(risk.passed(equity, closing, has_position));
+    due.close = close_for(risk.passed(equity, closing, has_position, due));
     return due;
 }
 
-void OrderLink::Run::after_look(order_machine::Steps waiting) {
-    const auto reason = risk.at_pause(!account.state().lots.empty());
-    if (auto call = close_for(reason)) {
-        if (waiting && reason == pine::orders::Risk::Reason::LossPerDay) {
-            // Intraday loss beside margin is still a probe. Keep the ordinary close.
-            machine.start();
-            pine::orders::CloseCall close{};
-            close.ref = call->ref;
-            close.immediately = to_close;
-            pine::orders::detail::send_close(machine, settings, {here, account.equity(here), rate, to_close},
-                                             close, call->key, {}, QuantityIntent::all());
-        } else {
-            machine.account_close(std::move(*call));
-        }
-    }
+void OrderLink::Run::after_look(order_machine::Steps) {
+    send_account_close(risk.at_pause(!account.state().lots.empty()));
+}
+
+void OrderLink::Run::send_account_close(pine::orders::Risk::Reason reason) {
+    if (auto call = close_for(reason)) machine.account_close(std::move(*call));
 }
 
 bool OrderLink::Run::passed(double price) {
@@ -555,8 +543,9 @@ void OrderLink::hash_state(BrokerStateHashSink& f) const {
     f.u(state.tail); f.d(state.here);
     if (run.risk.limits.loss_per_day.active()) {
         f.s("daily-loss");
-        f.d(run.risk.day_equity());
+        optional_price(run.risk.day_equity());
         f.b(run.risk.watching_loss());
+        f.i(static_cast<int>(run.risk.pending_balance()));
     }
     if (run.risk.limits.fills_per_day > 0) {
         f.s("daily-fills");
