@@ -27,15 +27,14 @@ public:
     }
 };
 
-bool check(double open, double previous, double expected) {
-    // Derived: the lot sees the prior loss of 5.
-    // A halt different from the preceding close sees 5 + 2 at 100.
-    // Repeated ticks wait for the low, where 5 + 2 - 0.50 = 6.50.
+bool check(double open, double previous, double high, double expected) {
+    // Rules 21 and 22: the opening lot sees the prior loss of 5.
+    // The high is the next halt. It sees the fee of 2 even at the same tick.
     const Bar bars[] = {
         {99, 99, 99, 99, 1, 60'000},
         {99, 99, 99, 99, 1, 120'000},
         {100, 100, previous, previous, 1, 180'000},
-        {open, 100, 99.50, 99.75, 1, 240'000},
+        {open, high, 99.50, 99.75, 1, 240'000},
     };
     Shorts s;
     s.run(bars, 4, "1", "1");
@@ -67,8 +66,14 @@ bool check(double open, double previous, double expected) {
 } // namespace
 
 int main() {
-    const bool off_tick = check(99.995, 100, 99.50);
-    const bool on_tick = check(100, 100, 99.50);
-    const bool moved = check(100, 99, 100);
-    return off_tick && on_tick && moved ? 0 : 1;
+    // re-pinned without a reading (rule 2)
+    const bool off_tick = check(99.995, 100, 100, 100);
+    // re-pinned without a reading (rule 2)
+    const bool on_tick = check(100, 100, 100, 100);
+    // The high is a halt before the low, even when the open and high
+    // round to the same tick.
+    const bool moved = check(100, 99, 100, 100);
+    // re-pinned without a reading (rule 2)
+    const bool gap = check(100, 99, 100.25, 100.25);
+    return off_tick && on_tick && moved && gap ? 0 : 1;
 }

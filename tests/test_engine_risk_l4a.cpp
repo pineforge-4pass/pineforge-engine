@@ -1968,14 +1968,13 @@ void test_intraday_loss_counts_entry_fee_at_next_point() {
     struct Case { const char* name; bool is_long; Bar entry; int exit_bar; double exit_price; double previous; };
     const auto time = kT0_UTC + 3 * kHour_ms;
     const Case cases[] = {
-        // re-pinned without a reading: 102 / 98 -> 100 and
-        // bar 4 -> 3, because the opening halt differs from 99 or 101. The
-        // preceding lot look at 100 does not suppress the halt's fee check.
         {"long, open at low", true, bar(time, 100.0, 102.0, 100.0, 101.0), 3, 100.0, 99.0},
         {"long, flat entry bar", true, flat_risk_bar(3, 100.0), 3, 100.0, 99.0},
         {"short, open at high", false, bar(time, 100.0, 100.0, 98.0, 99.0), 3, 100.0, 101.0},
-        // Repeated 100 across both opens: the low of 99 is the first new halt.
-        {"long, repeated open", true, flat_risk_bar(3, 100.0), 4, 99.0, 100.0},
+        // re-pinned without a reading (rule 2)
+        {"long, repeated open", true, flat_risk_bar(3, 100.0), 3, 100.0, 100.0},
+        // The first extreme is a halt even at the opening tick.
+        // The low on the flat bar already sees the second entry's fee.
     };
     for (const auto& row : cases) {
         std::printf("intraday loss on entry fee: %s\n", row.name);

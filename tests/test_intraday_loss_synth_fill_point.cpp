@@ -138,16 +138,16 @@ bool check_row(const Row& row) {
 // Issue #1253. Every expectation below comes from this rule only: the bar path
 // runs on prices rounded to the tick, floor(p / tick + 0.5), in the order O,
 // the extreme nearer the open, the other extreme, C, then each later bar the
-// same way. Only a halt repeating the last halt's tick
-// skips its look. A fill looks separately, before its own fee is posted.
+// same way. A fill looks before its own fee is posted. The next halt
+// sees that fee even when it repeats the opening tick.
 // The first checked point whose start-of-day loss (day-start equity, entry
 // commission included) is at or past the cap closes the position at that
 // point's rounded price.
 // All three bars of a row share one UTC day and the position is flat at the
 // day's start, so the loss of a long at price p is fee + qty * (fill - p) and
 // the loss of a short is fee + qty * (p - fill), fee = fill * qty * percent / 100.
-// In a-d the opening stop fills at 100. The previous close was 104 or
-// 96, so the opening halt sees the posted fee of 4 against the cap of 3.
+// In a-d the opening stop fills at 100. The first extreme rounds to 100
+// and sees the posted fee of 4 against the cap of 3.
 struct Issue1253Row {
     Bar first_bar;
     Row row;
@@ -166,11 +166,13 @@ int run_issue_1253_rows() {
           Entry::BuyStop, 100, 1, 3, 1, 1, Exit::CapOnFillBar, 100, 1, 4}},
         // (c) Long 1 unit at 100, tick 0.5, fee 4 % of 100 = 4, cap 3. F = O 100, H 100.2, L 97, C 98.
         // re-pinned without a reading: 97 -> 100, because the opening halt sees the fee.
+        // The high rounds to 100 and sees the fee before the low.
         {{96, 97, 95, 96, 1, t0},
          {"i1253_c_off_grid_extreme", {100, 100.2, 97, 98, 1, t1}, {98, 99, 97, 98, 1, t2},
           Entry::BuyStop, 100, 1, 3, 1, 1, Exit::CapOnFillBar, 100, 0.5, 4}},
         // (d) Long 1 unit at 100, tick 0.5, fee 4 % of 100 = 4, cap 3. F = O 100, H 100.2, L 100, C 100.
         // re-pinned without a reading: F+1 at 97 -> F at 100, because the open differs from 96.
+        // The low at 100 sees the fee on the entry bar.
         {{96, 97, 95, 96, 1, t0},
          {"i1253_d_later_bar", {100, 100.2, 100, 100, 1, t1}, {102, 103, 97, 99, 1, t2},
           Entry::BuyStop, 100, 1, 3, 1, 1, Exit::CapOnFillBar, 100, 0.5, 4}},
