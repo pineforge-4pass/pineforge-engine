@@ -32,8 +32,26 @@ struct Script final : source::PineStrategyHost {
     bool returned = false;
 };
 
-bool fails(double tick, Command send, const char* code, const char* field,
-           const char* stage = "") {
+bool ignored(const char* field, Command send) {
+    Script script(2, send);
+    const Bar bar{12, 14, 10, 12, 1, 60000};
+    script.run(&bar, 1, "1", "1", false);
+    if (!script.attempted) {
+        std::cerr << field << " NOT COMPARED: expected one command, got none: "
+                  << script.last_error() << '\n';
+        return false;
+    }
+    if (script.returned && script.last_run_status() == 0 && script.last_error().empty()
+        && script.report_trade_count() == 0 && script.pending_order_count() == 0)
+        return true;
+    std::cerr << field << " FAIL: returned " << script.returned << "/1 status "
+              << script.last_run_status() << "/0 error '" << script.last_error()
+              << "'/'' trades " << script.report_trade_count() << "/0 pending "
+              << script.pending_order_count() << "/0\n";
+    return false;
+}
+
+bool fails(double tick, Command send, const char* code, const char* field) {
     Script script(tick, send);
     const Bar bar{12, 14, 10, 12, 1, 60000};
     script.run(&bar, 1, "1", "1", false);
@@ -44,7 +62,7 @@ bool fails(double tick, Command send, const char* code, const char* field,
     }
 
     const std::string args = std::string("{\"field\":\"") + field
-        + "\",\"reason\":\"numeric_overflow\"" + stage + "}";
+        + "\",\"reason\":\"numeric_overflow\"}";
     if (!script.returned && script.native_state().kind == NativeLifecycleKind::Failed
         && std::string(run_failure_code_of(script)) == code && run_failure_args_of(script) == args)
         return true;
@@ -56,23 +74,22 @@ bool fails(double tick, Command send, const char* code, const char* field,
 
 int main() {
     constexpr auto source_error = "strategy_value_invalid";
-    constexpr auto derived_error = "engine_command_value_invalid";
-    constexpr auto relative = ",\"stage\":\"relative_price\"";
 
-    bool ok = fails(2, [](auto& host) {
+    // Rule 9: no lot and no waiting order, so no distance is needed.
+    bool ok = ignored("profit", [](auto& host) {
         host.strategy_exit("out", "in", absent, absent, absent, absent, absent,
                            100, {}, absent, {}, largest);
-    }, derived_error, "relative_price.level", relative);
-    ok &= fails(2, [](auto& host) {
+    });
+    ok &= ignored("loss", [](auto& host) {
         host.strategy_exit("out", "in", absent, absent, absent, absent, absent,
                            100, {}, absent, {}, absent, largest);
-    }, derived_error, "relative_price.level", relative);
-    ok &= fails(2, [](auto& host) {
+    });
+    ok &= ignored("trail_points", [](auto& host) {
         host.strategy_exit("out", "in", absent, absent, largest, 1);
-    }, source_error, "exit.trail_points");
-    ok &= fails(2, [](auto& host) {
+    });
+    ok &= ignored("trail_offset", [](auto& host) {
         host.strategy_exit("out", "in", absent, absent, 1, largest);
-    }, derived_error, "relative_price.level", relative);
+    });
 
     // Both prices are present so the stop and limit must keep their own names.
     ok &= fails(0.5, [](auto& host) {

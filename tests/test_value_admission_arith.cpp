@@ -308,7 +308,9 @@ void trail_rows() {
     row = "exit_trail_tolerance_overflow";
     TrailHost overflow(-kMax, 1e308, 1e308);
     overflow.run_probe();
-    expect_overflow(overflow.failure, "exit.trail_points");
+    // Rule 12a: the raw distance is missing before tick conversion.
+    CHECK(overflow.failure.code == RunFailureCode::none);
+    CHECK(overflow.live_position_size() == 1.0);
 
     row = "exit_trail_near_boundary_bits";
     const double tolerance = compat::pine::kTrailPointsCeilMintickScale * 1e308;
@@ -341,11 +343,9 @@ void trail_rows() {
     TrailHost fallback(-kMax, 1e308, 1e308);
     fallback.run_probe();
     source::detail::set_pine_callback_lifecycle_rule(rule, previous);
-    // The constant fallback keeps ticks finite; G3 rejects the derived level.
-    CHECK(fallback.failure.code == RunFailureCode::engine_command_value_invalid);
-    CHECK(fallback.failure.args && *fallback.failure.args ==
-        "{\"field\":\"relative_price.level\",\"reason\":\"numeric_overflow\","
-        "\"stage\":\"relative_price\"}");
+    // The raw product is missing under either tick conversion.
+    CHECK(fallback.failure.code == RunFailureCode::none);
+    CHECK(fallback.live_position_size() == 1.0);
 
     row = "trail_invalid_mintick_fallback_bits";
     for (double tick : {0.0, -1.0, kNaN, kInf}) {

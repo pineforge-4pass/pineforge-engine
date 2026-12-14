@@ -91,7 +91,7 @@ struct Prices {
 };
 
 void admit_strategy_order_levels(const pine::orders::Settings& settings, Prices entry,
-                                 Prices order, double trail_points = pine::orders::none) {
+                                 Prices order) {
     using order_machine::Price;
     const auto level = [&](order_machine::Side side, Price::Kind kind) {
         return [&, side, kind](double price) {
@@ -102,31 +102,30 @@ void admit_strategy_order_levels(const pine::orders::Settings& settings, Prices 
     admit_scaled(entry.stop, value_field::entry_stop_price, level(entry.side, Price::Stop));
     admit_scaled(order.limit, value_field::order_limit_price, level(order.side, Price::Limit));
     admit_scaled(order.stop, value_field::order_stop_price, level(order.side, Price::Stop));
-    admit_scaled(trail_points, value_field::exit_trail_points,
-                 [&](double ticks) { return ticks * settings.tick; });
 }
 
-void check_distances(const OrderLink::Exit& call, const pine::orders::Settings& settings,
-                     bool has_target) {
+double check_distances(const OrderLink::Exit& call, const pine::orders::Settings& settings) {
     const double tick = settings.tick;
     const auto distance = [tick](double ticks) { return ticks * tick; };
     admit_scaled(call.profit, RelativePrice{}, distance);
     admit_scaled(call.loss, RelativePrice{}, distance);
-    // Only a live or pending exit derives a distance from the tolerated tick
-    // count. The source owns the tolerance; the engine owns the product.
-    if (has_target && std::isfinite(call.trail_points)) {
+    // Rule 12a: the raw product decides whether a start was given.
+    // Keep the original count for the order library when it was.
+    double trail_points = pine::orders::none;
+    if (std::isfinite(distance(call.trail_points))) {
+        trail_points = call.trail_points;
         const bool scaled = detail::pine_callback_lifecycle_rule(
             detail::PineCallbackLifecycleRule::TrailPointsMintickTolerance);
-        const double ticks = scaled ? compat::pine::trail_points_to_ticks(call.trail_points, tick)
-                                    : compat::pine::trail_points_to_ticks(call.trail_points);
+        const double ticks = scaled ? compat::pine::trail_points_to_ticks(trail_points, tick)
+                                    : compat::pine::trail_points_to_ticks(trail_points);
         if (!std::isfinite(ticks))
             throw_strategy_value_invalid(value_field::exit_trail_points,
                                          StrategyValueReason::numeric_overflow);
         admit_scaled(ticks, RelativePrice{}, distance);
     }
-    admit_strategy_order_levels(settings, {}, {}, call.trail_points);
-    if (std::isfinite(call.trail_points) || !std::isnan(call.trail_price))
+    if (std::isfinite(trail_points) || !std::isnan(call.trail_price))
         admit_scaled(pine::orders::trail_offset_ticks(call.trail_offset), RelativePrice{}, distance);
+    return trail_points;
 }
 
 } // namespace
@@ -256,13 +255,11 @@ void OrderLink::close_all(const std::string& comment) {
 
 void OrderLink::exit(const Exit& call) {
     auto& run = *run_;
+    // Rule 9: an exit needs an open lot or a waiting order.
+    if (run.machine.lots().empty() && run.machine.orders().empty()) return;
     if (run.risk.refuses()) return;
     run.require_live_id(call.id);
-    // Admit raw distances even when there is no opening or prior exit to update.
-    const bool has_target = !run.machine.lots().empty() || !run.machine.orders().empty()
-                         || !run.machine.cover().empty();
-    check_distances(call, run.settings, has_target);
-    if (!has_target) return;
+    const double trail_points = check_distances(call, run.settings);
     const auto leg_text = [&](const std::optional<std::string>& leg) {
         return run.text(leg && !leg->empty() ? *leg
                         : !call.comment.empty() ? call.comment
@@ -271,7 +268,7 @@ void OrderLink::exit(const Exit& call) {
     const pine::orders::ExitCall exit_call{
         call.id, call.from_entry, reduction_size(call.qty), reduction_size(call.percent),
         call.limit, call.stop, call.trail_price,
-        call.profit, call.loss, call.trail_points, call.trail_offset, call.group,
+        call.profit, call.loss, trail_points, call.trail_offset, call.group,
         leg_text(call.comment_profit), leg_text(call.comment_loss), leg_text(call.comment_trailing),
         run.note(Run::Note::Exit, call.id, call.comment)};
     pine::orders::exit(run.machine, run.settings, exit_call);
