@@ -34,9 +34,10 @@ The stream must book the backtest's trades field for field and TradingView's
 rows, with each warm-up in STREAM_WARMUPS.
 
 pair-hold-reissue also checks the book after the short entry, strategy.close
-and the reissued long stop. The market entry fills before the stop at the
-next open, so the trades alone cannot show whether the stop was still
-active at the end of the calculation.
+and the reissued long stop: it must hold the short entry's sell alone, with
+the units TradingView fills for it at the next open, and no long stop with
+units. That open gaps through the stop, and TradingView fills nothing else
+there.
 
 usage: test_callback_lifecycle_tapes.py <fixtures dir> <module> <scripts dir>
 """
@@ -201,34 +202,51 @@ def run_tapes(fixtures, names, lib, strategy_class, inputs_run_kwargs):
     return outcomes
 
 
-# Case name, reversal bar (UTC), entry id and stop price.
+# Case name, reversal bar (UTC), the short entry's id, and the id the stop exits.
 PAIR_HOLD = ("pair-hold-reissue", datetime.datetime(2025, 5, 14, 19, 45,
-                                                    tzinfo=datetime.timezone.utc), "L", 10.62)
+                                                    tzinfo=datetime.timezone.utc), "S", "L")
+
+
+def tv_order_units(path, order_id):
+    """Units TradingView fills for an entry at its entry's time: its own
+    entry row and every row it closes there (the Signal is the order's id)."""
+    with path.open(encoding="utf-8-sig") as f:
+        rows = [row for row in csv.DictReader(f) if row["Signal"] == order_id]
+    opened = next(row["Date and time"] for row in rows if row["Type"].startswith("Entry"))
+    return sum(float(row["Size (qty)"]) for row in rows if row["Date and time"] == opened)
 
 
 def pair_hold_barrier(fixtures, lib, strategy_class, inputs_run_kwargs):
-    name, bar, from_entry, stop = PAIR_HOLD
+    name, bar, short_id, from_entry = PAIR_HOLD
     tape = fixtures / name
     conf = json.loads((tape / "configuration.json").read_text())
     assert "qty_step" not in conf["runtime_overrides"], (
         f"{name}: NOT COMPARED: expected no qty_step, got {conf['runtime_overrides']['qty_step']}")
+    units = tv_order_units(tape / "tv_trades.csv", short_id)
     bars, kwargs = inputs_run_kwargs(conf, tape, tape / "bars.csv")
     prefix = "callback_lifecycle_" + re.sub(r"[^A-Za-z0-9_]", "_", name) + "__"
     result = strategy_class(lib, prefix).run(
         bars, params=conf, dump_book=True,
         ohlcv_end_ms=int(bar.timestamp() * 1000), **kwargs)
-    rows = [o for o in result.get("pending_orders", [])
-            if o.get("from_entry") == from_entry and o.get("stop_price") == stop]
-    if len(rows) != 1:
-        return f"{name}: NOT COMPARED: expected one {from_entry} stop at {stop}, got {len(rows)}"
-    row = rows[0]
-    # Derived, not measured: submitting a reversal does not suspend the stop.
-    # expectation corrected: (1, 1) -> (0, 0), because the reversal leaves no
-    # projected long units for strategy.close, so it places no order or hold.
-    if row.get("dormant_bracket") != 0 or row.get("legs_suspension_hold_present") != 0:
-        return (f"{name}: expected the reissued stop to stay active with both flags clear "
-                f"(dormant_bracket {row.get('dormant_bracket')}, hold "
-                f"{row.get('legs_suspension_hold_present')})")
+    book = result.get("pending_orders", [])
+    # Derived from TradingView's fills and the order machine's rules; the old
+    # value (one active long stop, both flags clear) had no TradingView reading.
+    # At the next open, which gaps through the stop, TradingView fills the
+    # short entry for the long's units and its own and nothing else. An order
+    # collected at a point trades the units it was collected with (rule 13), so
+    # the book after this calculation holds that sell alone. The entry's play
+    # into the book has turned it short, so the reissued exit gets no units
+    # (rules 6 and 10) and strategy.close places nothing (rule 7).
+    held = [(o.get("id"), o.get("qty"), o.get("stop_price"))
+            for o in book if o.get("from_entry") == from_entry]
+    if held:
+        return f"{name}: expected no {from_entry} order with units after the reversal, got {held}"
+    rows = [(o.get("id"), o.get("is_long"), o.get("qty")) for o in book]
+    qty = rows[0][2] if len(rows) == 1 else None
+    if (qty is None or rows[0][:2] != (short_id, 0)
+            or round(float(qty), 8) != round(units, 8)):
+        return (f"{name}: expected the book to hold only {short_id} selling {units} "
+                f"(TradingView's fills at the next open), got {rows}")
     return None
 
 
@@ -311,7 +329,7 @@ def main():
     if barrier:
         failures.append(barrier)
     else:
-        print("  pair-hold-reissue: the reissued stop stays active without a hold")
+        print("  pair-hold-reissue: the book holds the reversal's sell alone; the reissued stop has no units")
     failures.extend(stream_departures(fixtures, lib, TapeStrategy, StreamStrategy, inputs_run_kwargs))
 
     recorded_path = fixtures / "rule_off_departures.json"
