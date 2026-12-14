@@ -100,13 +100,13 @@ struct Action { Op op; };
 
 class Probe : public pineforge::source::PineStrategyHost {
 public:
-    Probe() {
+    explicit Probe(double margin = 100.0) {
         initial_capital_ = 10000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
         commission_value_ = 0.0;
         pyramiding_ = 1;
-        margin_call_enabled_ = false;
+        margin_long_ = margin_short_ = margin;
         syminfo_mintick_ = 0.01;
     }
     std::vector<std::vector<Action>> plan;   // plan[bar_index] = actions
@@ -141,7 +141,6 @@ public:
     int x_bar(int i) const { return closed_trade_exit_bar_index(i); }
     using BacktestEngine::position_qty_;
     using BacktestEngine::position_side_;
-    using pineforge::source::PineStrategyHost::margin_call_enabled_;
 };
 
 // Canonical LONG-then-declined-reversal bars. LONG fills 100 @100 (bar1),
@@ -225,12 +224,11 @@ static void test_revive_A_reissue_arms_fresh_prices() {
     }
 }
 
-// ADMITTED: an admitted reversal is untouched by the kill machinery — the tie
-// fill (open 110 == frozen sizing price) flips the position and books the L
-// round-trip exactly as before.
+// ADMITTED: isolate the flip and bracket cancellation from any later
+// liquidation of the new short.
 static void test_admitted_reversal_unchanged() {
     std::printf("-- ADMITTED: admitted reversal unchanged (fix inert) --\n");
-    Probe p;
+    Probe p(0.0);
     p.plan = {
         {{Op::EnterLong}},
         {{Op::ExitStop90}, {Op::EnterShort}},
@@ -263,7 +261,6 @@ namespace {
 class ShortMcProbe : public Probe {
 public:
     explicit ShortMcProbe(double stop_price) : stop_price_(stop_price) {
-        margin_call_enabled_ = true;
         margin_short_ = 20.0;                          // 5x short
     }
     void on_source_bar(const Bar&) override {

@@ -22,11 +22,12 @@ struct Row {
     void (*submit)(Host&);
     double before, after;
     double fill_price = missing;
+    double margin = 100;
 };
 
 class Book final : public Host {
 public:
-    explicit Book(const Row& r) : Host(Amount::Fixed, true, 1, 100), row(r) {
+    explicit Book(const Row& r) : Host(Amount::Fixed, true, 1, r.margin), row(r) {
         auto config = fixture_configuration();
         config.initial_capital = kCapital;
         config.commission_value = 0;
@@ -131,11 +132,9 @@ int main() {
         b.strategy_entry("test", true, kClose, missing, kCloseUnits);
     }, 0, kCloseUnits, kClose});
 
-    // Recorded on TradingView: with orders on close the closing print is money-tested
-    // at the price the order trades at, slippage included; a limit has none.
-    // The numbers are derived.
+    // Isolate the slipped sell at the close from liquidation on the next open.
     ok &= check({"market short sized at close", [](Host& b) {
         b.strategy_entry("test", false, missing, missing, kCloseUnits);
-    }, 0, -kCloseUnits, kSell});
+    }, 0, -kCloseUnits, kSell, 0});
     return ok ? 0 : 1;
 }

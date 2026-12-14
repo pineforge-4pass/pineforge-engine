@@ -16,8 +16,8 @@ class Book final : public Host {
 public:
     using Calls = std::function<void(Book&)>;
 
-    Book(double units, Waiting waiting, Calls calls)
-        : Host(Amount::Fixed, false, 2, 100), held(units), waiting(waiting), calls(calls) {
+    Book(double units, Waiting waiting, Calls calls, double margin = 100)
+        : Host(Amount::Fixed, false, 2, margin), held(units), waiting(waiting), calls(calls) {
         auto config = fixture_configuration();
         config.initial_capital = 1'000'000;
         config.commission_value = 0;
@@ -27,7 +27,6 @@ public:
         set_syminfo_mintick(1);
         set_syminfo_pointvalue(1);
         set_syminfo_metadata("qty_step", 1);
-        set_margin_call_enabled(false);
     }
 
     void enter(const char* id, double units) {
@@ -138,12 +137,19 @@ bool funds() {
 
     // F4. Derived, not measured. The second buy costs (9300 - 1000) * 120
     // = 996000. The first buy's loss of 20000 cannot debit the second order.
-    Book pair(-1000, Waiting::None, [](Book& b) {
+    const auto buys = [](Book& b) {
         b.enter("first", 100);
         b.enter("next", 9300);
-    });
+    };
+    Book pair(-1000, Waiting::None, buys, 0);
     // expectation corrected: 100 -> 9400, because both buys use the equity at their call.
     ok &= check("F4", pair, 120, 1, {{"first", 1000, 100}, {"next", 0, 9300}}, 9400);
+    // Rule 21b: 148000 short at 120 calls 4932. Cutting the first 100
+    // leaves a second call for 4532, capped at the remaining 4468.
+    Book funded_pair(-1000, Waiting::None, buys);
+    ok &= check("F4 with margin", funded_pair, 120, 1,
+                {{"first", 1000, 100}, {"next", 0, 9300},
+                 {"__margin_call__", 4932, 0}, {"__margin_call__", 4468, 0}}, 0);
 
     // F5. Derived from the rule, not measured. Neither waiting close releases margin.
     // The buy fills before the close's sell: recorded on TradingView (2026-12-12)
@@ -179,24 +185,35 @@ bool separate_close_funds() {
     bool ok = check("close gain", gain, 120, 1, {{close_id, 1000, 0}}, 0);
 
     // The loss on the short would leave too little for 8300 * 120.
-    Book loss(-1000, Waiting::None, [](Book& b) {
+    const auto close_and_buy = [](Book& b) {
         b.close_held();
         b.enter("next", 9300);
-    });
+    };
+    Book loss(-1000, Waiting::None, close_and_buy, 0);
     ok &= check("close loss", loss, 120, 1, {{close_id, 1000, 0}, {"next", 0, 9300}}, 9300);
+    // The entry still buys 9300. Rule 21b then sells 4 * floor(136000 / 120).
+    Book loss_margin(-1000, Waiting::None, close_and_buy);
+    ok &= check("close loss with margin", loss_margin, 120, 1,
+                {{close_id, 1000, 0}, {"next", 0, 9300}, {"__margin_call__", 4532, 0}}, 4768);
 
     // Only the seed's ticket has been paid at the call. The close ticket
     // would take the balance below the cost of 9999 units at the open.
-    Book fee(1, Waiting::None, [](Book& b) {
+    const auto close_and_sell = [](Book& b) {
         b.close_held();
         b.enter("next", -10000);
-    });
+    };
+    Book fee(1, Waiting::None, close_and_sell, 0);
     source::StrategyOverrides settings;
     settings.initial_capital = 1'000'200;
     settings.commission_type = static_cast<int>(pineforge::CommissionType::CASH_PER_ORDER);
     settings.commission_value = 200;
     fee.set_strategy_override(settings);
     ok &= check("close ticket", fee, 100, 1, {{close_id, 1, 0}, {"next", 0, -10000}}, -10000);
+    // The two new fees leave a 400 deficit at the open, after the full sell.
+    Book fee_margin(1, Waiting::None, close_and_sell);
+    fee_margin.set_strategy_override(settings);
+    ok &= check("close fee with margin", fee_margin, 100, 1,
+                {{close_id, 1, 0}, {"next", 0, -10000}, {"__margin_call__", 16, 0}}, -9984);
     return ok;
 }
 
@@ -404,7 +421,7 @@ struct FlatRow {
 
 class FlatBook final : public Host {
 public:
-    explicit FlatBook(const FlatRow& r) : Host(Amount::DefaultEquity, false, 2, 100), row(r) {
+    FlatBook(const FlatRow& r, double margin) : Host(Amount::DefaultEquity, false, 2, margin), row(r) {
         auto config = fixture_configuration();
         config.initial_capital = row.equity;
         config.default_qty_type = static_cast<int>(row.basis);
@@ -417,7 +434,6 @@ public:
         set_syminfo_mintick(row.tick);
         set_syminfo_pointvalue(1);
         set_syminfo_metadata("qty_step", row.step);
-        set_margin_call_enabled(false);
     }
 
     void on_source_bar(const Bar&) override {
@@ -440,8 +456,13 @@ public:
     int placed = -1;
 };
 
-bool flat_check(const FlatRow& row) {
-    FlatBook book(row);
+struct MarginClose {
+    double units = 0;
+    double price = missing;
+};
+
+bool flat_check(const FlatRow& row, double margin = 100, MarginClose close = {}) {
+    FlatBook book(row, margin);
     const bool done = book.completed({flat(0, row.close), row.next});
     if (!done || book.placed < 0) {
         std::fprintf(stderr, "%s NOT COMPARED: completed %d/1 error '%s'/'' call count %d/observed\n",
@@ -455,19 +476,30 @@ bool flat_check(const FlatRow& row) {
         return false;
     }
     const auto* fill = book.only_fill("entry");
-    const std::size_t count = row.opened != 0;
+    const auto* cut = book.only_fill("__margin_call__");
+    const std::size_t count = (row.opened != 0) + (close.units != 0);
+    const double position = row.opened - std::copysign(close.units, row.opened);
     if ((std::isnan(row.default_units) || book.sized == row.default_units)
         && book.placed == row.placed && book.pending_order_count() == 0
-        && book.fills.size() == count && book.live_position_size() == row.opened
+        && book.fills.size() == count && book.live_position_size() == position
+        && (!close.units || (cut && cut == &book.fills.back() && cut->bar == 1
+                             && cut->closed == close.units && cut->opened == 0
+                             && cut->price == close.price))
         && (!count || (fill && fill->bar == 1 && fill->price == row.price
                        && fill->opened == row.opened && fill->closed == 0))) return true;
     std::fprintf(stderr, "%s FAIL: default %.17g/%.17g placed %d/%d pending %d/0 fills %zu/%zu "
                  "position %.17g/%.17g price %.17g/%.17g%s\n", row.name, book.sized,
                  row.default_units, book.placed, row.placed, book.pending_order_count(),
-                 book.fills.size(), count, book.live_position_size(), row.opened,
+                 book.fills.size(), count, book.live_position_size(), position,
                  fill ? fill->price : missing, row.price,
                  book.fills.size() == count ? "" : "; fill details NOT COMPARED");
     return false;
+}
+
+// Keep the complete entry at zero margin. At full margin the very same
+// order must pass its price test before the account can close any units.
+bool flat_with_margin(const FlatRow& row, MarginClose close) {
+    return flat_check(row, 0) && flat_check(row, 100, close);
 }
 
 bool rounding() {
@@ -482,8 +514,8 @@ bool rounding() {
                       true, missing, missing, missing, 1, 663.1335, price, 663.1335});
     // Measured on TradingView (2026-12-12), our own reading of a recorded case.
     // R3: cost 10000 exceeds equity only at the fill. The rounded price budget is 100.
-    ok &= flat_check({"R3", 9999.9999999, 1, 1, 99, flat(1, 100),
-                      true, 100, missing, missing, 1, 100, 100});
+    ok &= flat_with_margin({"R3", 9999.9999999, 1, 1, 99, flat(1, 100),
+                            true, 100, missing, missing, 1, 100, 100}, {1, 100});
     return ok;
 }
 
@@ -548,7 +580,8 @@ bool quotes() {
     // Q4: a resting buy stop must already fit at its level when called.
     ok &= flat_check({"Q4", 1000, 1, 1, 100, touch, true, 10, missing, 110, 0, 0, missing});
     // Derived from the rule, not measured. Once activated, the limit waits for the dip.
-    ok &= flat_check({"stop-limit", 1000, 1, 1, 100, touch, true, 10, 110, 100, 1, 10, 110});
+    ok &= flat_with_margin({"stop-limit", 1000, 1, 1, 100, touch, true, 10, 110, 100, 1, 10, 110},
+                           {4, 98});
     return ok;
 }
 
@@ -557,10 +590,11 @@ bool slipped_sizes() {
     bool ok = true;
     for (const bool raw : {false, true}) {
         const auto run = [&](const char* name, double percent, double stop,
-                             double opened, double price) {
+                             double opened, double price, MarginClose close = {}) {
             const auto label = std::string(name) + (raw ? " order" : " entry");
-            return flat_check({label.c_str(), 1'000'000, 1, 1, 1000, reach, opened > 0,
-                               missing, missing, stop, 1, opened, price, missing, percent, 2, raw});
+            const FlatRow row{label.c_str(), 1'000'000, 1, 1, 1000, reach, opened > 0,
+                              missing, missing, stop, 1, opened, price, missing, percent, 2, raw};
+            return close.units ? flat_with_margin(row, close) : flat_check(row);
         };
         // Measured on TradingView (2026-12-12), our own script.
         // K1: 100 percent buys 994 at the slipped level, 998 at the slipped close.
@@ -570,13 +604,13 @@ bool slipped_sizes() {
         // Measured on TradingView (2026-12-12), our own script.
         // K2 also covers the two Z1 sells with stops. Each costs less than
         // the account at the bare close, including the resting sell.
-        ok &= run("K2 Z1 resting sell", 99, 996, -995, 994);
+        ok &= run("K2 Z1 resting sell", 99, 996, -995, 994, {64, 1010});
         // Measured on TradingView (2026-12-12), our own script.
-        ok &= run("K2 Z1 passed sell", 99, 1004, -991, 998);
+        ok &= run("K2 Z1 passed sell", 99, 1004, -991, 998, {32, 1010});
         // Measured on TradingView (2026-12-12), our own script.
         ok &= run("Z1 market buy", 99, missing, 988, 1002);
         // Measured on TradingView (2026-12-12), our own script.
-        ok &= run("Z1 market sell", 99, missing, -991, 998);
+        ok &= run("Z1 market sell", 99, missing, -991, 998, {32, 1010});
         // Measured on TradingView (2026-12-12), our own script.
         ok &= run("Z1 passed buy", 99, 996, 988, 1002);
         // Measured on TradingView (2026-12-12), our own script.
@@ -636,7 +670,6 @@ public:
         set_syminfo_mintick(1);
         set_syminfo_pointvalue(1);
         set_syminfo_metadata("qty_step", 1);
-        set_margin_call_enabled(true);
     }
 
     void on_source_bar(const Bar&) override {
@@ -707,8 +740,9 @@ bool slipped_flat() {
                       false, 10100, missing, missing, 0, 0, missing, missing, 100, 1});
     // Measured on TradingView (2026-12-12), our own script.
     // X4: a bare open of 101 books at 100. At 102 even the slipped price fails.
-    ok &= flat_check({"X4 exact", 999900, 1, 1, 100, flat(1, 101),
-                      false, 9999, missing, missing, 1, -9999, 100, missing, 100, 1});
+    ok &= flat_with_margin({"X4 exact", 999900, 1, 1, 100, flat(1, 101),
+                            false, 9999, missing, missing, 1, -9999, 100, missing, 100, 1},
+                           {792, 102});
     // Measured on TradingView (2026-12-12), our own script.
     ok &= flat_check({"X4 gap", 999900, 1, 1, 100, flat(1, 102),
                       false, 9999, missing, missing, 1, 0, missing, missing, 100, 1});
@@ -728,11 +762,14 @@ struct SlippedTurn {
     double qty, open;
     int placed;
     double position;
+    double margin = 100;
+    MarginClose close = {};
 };
 
 class TurnBook final : public Host {
 public:
-    explicit TurnBook(const SlippedTurn& row) : Host(Amount::DefaultEquity, false, 2, 100), row(row) {
+    explicit TurnBook(const SlippedTurn& row)
+        : Host(Amount::DefaultEquity, false, 2, row.margin), row(row) {
         auto config = fixture_configuration();
         config.initial_capital = 999700;
         config.default_qty_value = 100;
@@ -743,7 +780,6 @@ public:
         set_syminfo_mintick(1);
         set_syminfo_pointvalue(1);
         set_syminfo_metadata("qty_step", 1);
-        set_margin_call_enabled(false);
     }
 
     void on_source_bar(const Bar&) override {
@@ -772,13 +808,17 @@ bool slipped_turns() {
         // Measured on TradingView (2026-12-12), our own script.
         {"Y2 up", true, 9999, 101, 0, -200},
         // Measured on TradingView (2026-12-12), our own script.
-        {"Y3 exact", true, 9900, 100, 1, 9900},
+        {"Y3 exact", true, 9900, 100, 1, 9900, 0},
         // Measured on TradingView (2026-12-12), our own script.
         {"Y3 gap", true, 9900, 101, 1, -200},
         // Measured on TradingView (2026-12-12), our own script.
         {"Y4 sell", false, missing, 100, 1, 0},
         // Measured on TradingView (2026-12-12), our own script.
-        {"Y4 buy", true, missing, 100, 1, 9900},
+        {"Y4 buy", true, missing, 100, 1, 9900, 0},
+        // The short closes at 101. With full margin the new long needs
+        // 999900 against 999700. At the 100 mark the same 200 is missing.
+        {"Y3 exact with margin", true, 9900, 100, 1, 9900, 100, {8, 99}},
+        {"Y4 buy with margin", true, missing, 100, 1, 9900, 100, {8, 99}},
     };
     bool ok = true;
     for (const auto& r : rows) {
@@ -798,17 +838,23 @@ bool slipped_turns() {
             continue;
         }
         const auto* fill = book.only_fill("turn");
+        const auto* cut = book.only_fill("__margin_call__");
         const bool traded = r.position != held;
         const double price = r.open + (r.buy ? 1 : -1);
-        if (book.placed == r.placed && book.fills.size() == 1u + traded
-            && book.live_position_size() == r.position && book.pending_order_count() == 0
+        const auto count = 1u + traded + (r.close.units != 0);
+        const double remaining = r.position - std::copysign(r.close.units, r.position);
+        if (book.placed == r.placed && book.fills.size() == count
+            && book.live_position_size() == remaining && book.pending_order_count() == 0
+            && (!r.close.units || (cut && cut == &book.fills.back() && cut->bar == 3
+                                   && cut->closed == r.close.units && cut->opened == 0
+                                   && cut->price == r.close.price))
             && (traded ? fill && fill->bar == 3 && fill->price == price
                             && fill->closed == 200 && fill->opened == r.position : !fill)) continue;
         std::fprintf(stderr, "%s FAIL: placed %d/%d fills %zu/%d position %g/%g price %g/%g "
                      "closed %g/%d pending %d/0%s\n", r.name, book.placed, r.placed, book.fills.size(),
-                     1 + int(traded), book.live_position_size(), r.position, fill ? fill->price : missing,
+                     int(count), book.live_position_size(), remaining, fill ? fill->price : missing,
                      traded ? price : missing, fill ? fill->closed : 0, traded ? 200 : 0,
-                     book.pending_order_count(), book.fills.size() == 1u + traded
+                     book.pending_order_count(), book.fills.size() == count
                          ? "" : "; fill details NOT COMPARED");
         ok = false;
     }
@@ -838,7 +884,6 @@ public:
         set_syminfo_mintick(1);
         set_syminfo_pointvalue(1);
         set_syminfo_metadata("qty_step", 1);
-        set_margin_call_enabled(false);
     }
 
     void on_source_bar(const Bar&) override {

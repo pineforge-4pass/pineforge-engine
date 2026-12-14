@@ -56,17 +56,17 @@ public:
 
 class ShortPathHost final : public MarginHost {
 public:
-    explicit ShortPathHost(bool margin_enabled = true, double qty_step = 0.0) {
+    explicit ShortPathHost(double margin = 100.0, double qty_step = 0.0) {
         initial_capital_ = 1000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 0.0;
-        margin_short_ = 100.0;
+        // The control uses the same bars with a zero requirement on both sides.
+        margin_long_ = margin_short_ = margin;
         process_orders_on_close_ = true;
         qty_step_ = qty_step;
         syminfo_mintick_ = 0.01;
-        set_margin_call_enabled(margin_enabled);
     }
 
     void on_source_bar(const Bar&) override {
@@ -166,13 +166,13 @@ void test_liquidation_price_and_no_adverse_call() {
     CHECK(std::isfinite(host.liquidation_price()));
 }
 
-void test_margin_switch_is_observable() {
+void test_zero_margin_keeps_the_short() {
     const std::vector<Bar> tape = {
         bar(1000, 100.0, 100.0, 99.0, 100.0),
         bar(2000, 100.0, 105.0, 99.5, 104.0),
         bar(3000, 104.0, 200.0, 103.0, 199.0),
     };
-    ShortPathHost host(/*margin_enabled=*/false);
+    ShortPathHost host(/*margin=*/0.0);
     host.run(tape.data(), static_cast<int>(tape.size()));
 
     CHECK(host.last_error().empty());
@@ -180,11 +180,7 @@ void test_margin_switch_is_observable() {
     CHECK(margin_rows(host) == 0);
     CHECK(near(host.position(), -10.0));
     CHECK(near(host.average(), 100.0));
-    // expectation corrected (R5 lane H-THIN, X15 a): the value is the kernel's
-    // native_liquidation_price() in TradingView's tick spelling, and a run whose
-    // margin calls are switched off declares no margin model, so it has no
-    // liquidation level: na, where the deleted Pine solve answered the level of
-    // a liquidation this run never performs (was std::isfinite).
+    // A position with zero required margin has no liquidation price.
     CHECK(std::isnan(host.liquidation_price()));
 }
 
@@ -194,7 +190,7 @@ void test_grid_floor_before_four_x() {
         bar(2000, 100.0, 105.0, 99.5, 104.0),
         bar(3000, 104.0, 130.0, 103.0, 128.0),
     };
-    ShortPathHost host(/*margin_enabled=*/true, /*qty_step=*/0.5);
+    ShortPathHost host(/*margin=*/100.0, /*qty_step=*/0.5);
     host.run(tape.data(), static_cast<int>(tape.size()));
 
     CHECK(host.last_error().empty());
@@ -269,7 +265,7 @@ void test_stream_tick_margin_checkpoint() {
 int main() {
     test_short_adverse_path();
     test_liquidation_price_and_no_adverse_call();
-    test_margin_switch_is_observable();
+    test_zero_margin_keeps_the_short();
     test_grid_floor_before_four_x();
     test_leveraged_long_adverse_low();
     test_stream_tick_margin_checkpoint();

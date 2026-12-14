@@ -104,7 +104,6 @@ public:
         set_syminfo_pointvalue(point_value);
         set_syminfo_metadata("qty_step", step);
         need(set_account_currency_fx_scalar(fx), "scalar FX setup");
-        set_margin_call_enabled(false);
         fixture_retain_all_events();
     }
 
@@ -318,7 +317,8 @@ int main() {
     const Scenario candidates[] = {
         cash, {"percent", QtyType::PERCENT_OF_EQUITY, 40, 64, 50},
         {"percent-equity-basis", QtyType::PERCENT_OF_EQUITY, 42, 64, 50},
-        {"cash-level-open", QtyType::CASH, 6200, 64, 50},
+        // Check the entire cash turn and cancellation through the high.
+        {"cash-level-open", QtyType::CASH, 6200, 64, 0},
     };
     bool comparable = true;
     const auto run = [&](const Scenario& s) {

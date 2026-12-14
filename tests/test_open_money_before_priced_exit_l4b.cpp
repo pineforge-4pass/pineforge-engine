@@ -41,18 +41,17 @@ class Probe : public pineforge::source::PineStrategyHost {
     Mode mode_;
 public:
     double script_size = kNa;
-    explicit Probe(Mode mode) : mode_(mode) {
+    explicit Probe(Mode mode, double margin = 100.0) : mode_(mode) {
         initial_capital_ = mode == Mode::Funded ? 1000000.0001 : 1000000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100;
         pyramiding_ = 10;
-        margin_long_ = margin_short_ = 100;
+        margin_long_ = margin_short_ = margin;
         commission_value_ = 0;
         slippage_ = 0;
         qty_step_ = 0.01;
         set_syminfo_mintick(0.00001);
         syminfo_.pointvalue = 1;
-        set_margin_call_enabled(mode != Mode::Disabled);
     }
     void on_source_bar(const Bar& b) override {
         if (bar_index_ == 0) {
@@ -77,9 +76,9 @@ public:
     const TradeLedger& closed() const { return trades_; }
 };
 bool near(double a, double b, double eps = 1e-8) { return std::abs(a-b) < eps; }
-void check_priced_exit(Mode mode, bool call, double price) {
+void check_priced_exit(Mode mode, bool call, double price, double margin = 100.0) {
     auto input = bars();
-    Probe p(mode);
+    Probe p(mode, margin);
     p.run(input.data(), static_cast<int>(input.size()));
     const auto& out = p.closed();
     CHECK(out.size() == (call ? 2U : 1U));
@@ -172,7 +171,7 @@ int main() {
     // a valid stop sibling must not hide its established opening priority.
     check_priced_exit(Mode::NonpositiveOpen, false, 1.12373);
     check_priced_exit(Mode::Stop, true, 1.12365);
-    check_priced_exit(Mode::Disabled, false, 1.12401);
+    check_priced_exit(Mode::Disabled, false, 1.12401, 0.0);
     check_script_after_open_call();
     check_original_money_scope_is_preserved();
     std::printf("open money before priced exit: %d passed / %d failed\n", passed, failed);

@@ -8,6 +8,8 @@ struct Row {
     bool buy, pending;
     double add;
     bool fits;
+    double margin = 100;
+    double liquidated = 0;
 };
 
 constexpr Row rows[]{
@@ -15,15 +17,19 @@ constexpr Row rows[]{
     {"held long", true, false, 70, false},
     // (b) Equity 20000, margin 100%, close/open 100, point value 2: 40 + 60 costs exactly 20000.
     {"funded long", true, false, 60, true},
-    // (c) Equity 20000, margin 100%, close/open 100, point value 2: pending 8000 and new 14000 each fit.
-    {"pending long", true, true, 70, true},
+    // Both entries fill in full. With zero margin they also stay open.
+    {"pending long", true, true, 70, true, 0},
+    // At 100% each fits separately. Together they need 22000. Rule 21b
+    // sells 4 * (2000 / 200) after both buys, not at submission.
+    {"pending long with margin", true, true, 70, true, 100, 40},
     // (d) Equity 20000, margin 100%, close/open 100, point value 2: short 70 costs 14000, 40 + 70 costs 22000.
     {"held short", false, false, 70, false},
 };
 
 class Probe final : public Host {
 public:
-    Probe(const Row& row, double limit) : Host(Amount::Fixed, false, 3, 100), row(row), limit(limit) {}
+    Probe(const Row& row, double limit)
+        : Host(Amount::Fixed, false, 3, row.margin), row(row), limit(limit) {}
 
     void on_source_bar(const Bar&) override {
         last_bar = pine_bar_index();
@@ -58,17 +64,22 @@ bool check(const Row& row, bool priced) {
     const auto* seed = p.only_fill("seed");
     const auto* add = p.only_fill("add");
     const int expected = p.before + int(row.fits);
-    const double position = sign * (40 + (row.fits ? row.add : 0));
-    const bool ok = p.after == expected && p.fills.size() == (row.fits ? 2u : 1u)
+    const auto* cut = p.only_fill("__margin_call__");
+    const auto count = (row.fits ? 2u : 1u) + (row.liquidated != 0);
+    const double position = sign * (40 + (row.fits ? row.add : 0) - row.liquidated);
+    const bool ok = p.after == expected && p.fills.size() == count
         && seed && seed->bar == (row.pending ? 2 : 1) && seed->price == 100
         && seed->opened == sign * 40 && seed->closed == 0
         && (row.fits ? add && add->bar == 2 && add->price == 100
                          && add->opened == sign * row.add && add->closed == 0
                      : !add)
+        && (row.liquidated == 0 || (cut && cut == &p.fills.back() && cut->bar == 2
+                                    && cut->price == 100 && cut->opened == 0
+                                    && cut->closed == row.liquidated))
         && p.live_position_size() == position;
     std::printf("%s %s %s: pending at submit=%d/%d fills=%zu/%d position=%g/%g\n",
                 ok ? "PASS" : "FAIL", row.name, kind, p.after, expected, p.fills.size(),
-                row.fits ? 2 : 1, p.live_position_size(), position);
+                int(count), p.live_position_size(), position);
     return ok;
 }
 } // namespace

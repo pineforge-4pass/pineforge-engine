@@ -21,7 +21,7 @@
  *
  * Harness: modelled on test_margin_admission_gate.cpp (Probe subclass; scripted
  * per-bar actions). initial_capital 10000, PERCENT_OF_EQUITY pct=100, zero
- * commission, margin_call disabled, qty_step_=0 (so a +1-mintick fill-gap
+ * commission, qty_step_=0 (so a +1-mintick fill-gap
  * DECLINES the reversal — at qty_step_>0 one tick ADMITS per margin-admission rule). All
  * decline fixtures gap the fill bar +1 (>= one mintick) above the signal close.
  *
@@ -100,13 +100,13 @@ struct Action { Op op; };
 
 class Probe : public pineforge::source::PineStrategyHost {
 public:
-    Probe(int pyramiding = 1) {
+    Probe(int pyramiding = 1, double margin = 100.0) {
         initial_capital_ = 10000.0;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
         commission_value_ = 0.0;
         pyramiding_ = pyramiding;
-        margin_call_enabled_ = false;
+        margin_long_ = margin_short_ = margin;
         syminfo_mintick_ = 0.01;
     }
     std::vector<std::vector<Action>> plan;   // plan[bar_index] = actions
@@ -165,10 +165,10 @@ static void test_R1_declined_reversal_suppresses_close() {
 }
 
 // R2: admitted reversal is unchanged — the entry flips, the close is a no-op.
-// Same script, fill bar at the exact tie (fill_open=110) so S ADMITS.
+// Keep the same fill price and use zero margin to isolate close ordering.
 static void test_R2_admitted_reversal_close_noop() {
     std::printf("-- R2: admitted reversal flips; close is a no-op --\n");
-    Probe p;
+    Probe p(1, 0.0);
     p.plan = {
         {{Op::EnterLong}},
         {{Op::EnterShort}, {Op::CloseL}},
@@ -291,7 +291,7 @@ static void test_R6_same_dir_shape_fix_inert() {
 // close (lower created_seq) processes first and fires; S then opens from flat.
 static void test_R7_close_created_before_entry_fires() {
     std::printf("-- R7: close created before entry fires --\n");
-    Probe p;
+    Probe p(1, 0.0);
     p.plan = {
         {{Op::EnterLong}},
         {{Op::CloseL}, {Op::EnterShort}},            // close FIRST, then S
@@ -469,7 +469,7 @@ static void test_G_coof_kernel_cross_check() {
 // current (pre-fix == post-fix) behavior is preserved.
 static void test_G_pooc_inertness() {
     std::printf("-- G: POOC inertness (no deferred close to suppress) --\n");
-    Probe p;
+    Probe p(1, 0.0);
     p.process_orders_on_close_ = true;
     p.plan = {
         {{Op::EnterLong}},

@@ -83,7 +83,7 @@ const char* limit_comment(pine::orders::Risk::Reason reason) {
 
 } // namespace
 
-// The host builds its link before its declaration and margin switch.
+// The host builds its link before its declaration.
 // Its base already owns the symbol. Use the declaration defaults until begin().
 OrderLink::OrderLink(PineStrategyHost& host)
     : host_(host), run_(std::make_unique<Run>(host, PineStrategyConfig{})) {}
@@ -326,11 +326,9 @@ order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
                                          order_machine::Steps waiting) {
     // Lot looks see earlier results and fees, never their own. Only a
     // halt of the walk changes the previous halt's price.
-    auto due = risk.watching_loss()
+    return risk.watching_loss()
         ? account.booked(lot, waiting, [this](double equity) { risk.look_loss(equity); })
         : account.booked(lot, waiting);
-    if (!host.margin_call_enabled()) return {};
-    return due;
 }
 
 void OrderLink::Run::traded(const order_machine::Fill& fill) {
@@ -339,7 +337,6 @@ void OrderLink::Run::traded(const order_machine::Fill& fill) {
 
 order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiting) {
     auto due = account.look(price, waiting);
-    if (!host.margin_call_enabled()) due = {};
     const bool has_position = !account.state().lots.empty();
     const double equity = account.equity(price);
     risk.mark_day(equity);
@@ -440,7 +437,6 @@ void OrderLink::Run::publish(native_order::ExecutionAppliedEvent event) {
 }
 
 std::optional<double> OrderLink::liquidation_price() const {
-    if (!host_.margin_call_enabled()) return std::nullopt;
     return run_->account.liquidation_price();
 }
 

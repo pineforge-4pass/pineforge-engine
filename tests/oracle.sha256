@@ -5,7 +5,7 @@
     "test_oracle_day_key.cpp": "9571b0753c5e37a71446dcb8861f0a5366b461cd5bef459979ca1a3cb6317081",
     "test_oracle_deferred_any_witnesses.cpp": "c7fc11a952d45971eb42a602bf5a37328b6527aabb1c1948e197383ff7727ab3",
     "test_oracle_deferred_birth.cpp": "1532354df0ffafacb892072d2721f29fb185bce3a53f52ed975f6e0cd5173774",
-    "test_oracle_frozen_size.cpp": "4e14cdfbb210d868aca72ac5d2405f820755a98e10c17b3f1251756149031d87",
+    "test_oracle_frozen_size.cpp": "955d65ef4c1757e20fc18476daf2d19b7ee0380ea97f2ad903fee44bbce14b03",
     "test_oracle_fx.cpp": "3830208baf86ef1a8e24b7eceb26b24dfc701b803bc5ca5e7b12aefae53c38cc",
     "test_oracle_magnifier_barstate.cpp": "fbcee8e3395d361745ca5585900af7fdc45f30257b29ba43b7f90e4858af1f61",
     "test_oracle_magnifier_distribution.cpp": "9e9abd374d661d84cb5fc98fd764441ece2886042221dc8d77d940a22a8fd941",
@@ -18,15 +18,15 @@
     "test_oracle_reversal_replaced_percent.cpp": "4d9f92dd5c6567b54e18c0abd883ef86053a17746b465bb129c0788bb1aed58b",
     "test_oracle_reversal_same_bar_tx.cpp": "775150f02e5a3ad7fd3c46cc7786a4d03857a2a66aaf3a627743a08831d3161b",
     "test_oracle_short_seed.cpp": "f1a89ed76ec5b0d470205cf8e7308697fdd0926109793a52deb964512e17a057",
-    "test_oracle_short_seed_percent.cpp": "cb8f51f994ebe561ed73f4a931ea8ecabf23b1da8c2e79be9046b104dbb888b1",
+    "test_oracle_short_seed_percent.cpp": "35994215a3f34736ffbbb2cdfd71721a3304bf450dbcd0339326deb580592c54",
     "test_oracle_stop_snapshot.cpp": "d3a14a771538873144c8f03a9d8cf391256e9967ad31a03e29e1ed46359daf1d"
   },
   "schema": "pineforge-r4-d-oracle-tree/v2",
-  "treeSha256": "d126131870b8a353cb096b0bafb2abc83ef96b27218323b1370e62191288476d",
+  "treeSha256": "7ecb842f0a3a029dfcb5f4cf18ad1d239aeff1f6a09a090d82c9f21e900c4c6e",
   "privateFixtureAbsent": [
     "test_oracle_day_key.cpp",
     "test_oracle_reversal_same_bar_tx.cpp",
     "test_oracle_stop_snapshot.cpp"
   ],
-  "treeSha256WithoutPrivate": "d10acc248bdccce5c4d529d4944b224e30b936a57535b271d60e9517c499a6f1"
+  "treeSha256WithoutPrivate": "2bc4e6bea76c76af092d5ca93964acf8bc07785fb66ef17e50600138a6149aa3"
 }

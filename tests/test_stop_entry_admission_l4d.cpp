@@ -191,7 +191,6 @@ public:
         pyramiding_ = 0;
         slippage_ = 0;
         process_orders_on_close_ = false;
-        set_margin_call_enabled(false);
     }
     // The Pine body, called with bar_index_ on every bar.
     std::function<void(Probe&, int)> script;
@@ -226,7 +225,6 @@ public:
         for (const auto& p : placements) if (p.first == bar) return true;
         return false;
     }
-    void enable_margin_call() { set_margin_call_enabled(true); }
     void use_default_percent(double pct) {
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = pct;
@@ -624,11 +622,11 @@ void test_fresh_gap_replace() {
     CHECK(last_call == BExit);
 }
 
-// floor(2000.50 / 19.81) = 100. Placement at close 20.00 costs 2000.00;
-// level-touch cost is 1981.00, while bar 1 open costs 2002.00 > capital.
+// The zero-rate control keeps all floor(2000.50 / 19.81) = 100 shares.
+// The next case prices the same touch at full margin.
 void test_fresh_touch_once_fill_costed_at_level() {
     std::printf("-- synthetic fresh touch once fill costed at level --\n");
-    Probe p(2000.5, 100.0, 0.01, 1.0);
+    Probe p(2000.5, 0.0, 0.01, 1.0);
     p.script = [&](Probe& e, int bar) {
         if (bar == BSeed) {
             e.entry_stop("S", false, 19.81, std::floor(e.equity() / 19.81),
@@ -652,7 +650,6 @@ void test_fresh_touch_once_fill_costed_at_level() {
 void test_fresh_touch_once_margin_call_slices() {
     std::printf("-- synthetic fresh touch once margin call slices --\n");
     Probe p(2000.5, 100.0, 0.01, 1.0);
-    p.enable_margin_call();
     p.script = [&](Probe& e, int bar) {
         if (bar == BSeed) {
             e.entry_stop("S", false, 19.81, std::floor(e.equity() / 19.81),
@@ -695,6 +692,20 @@ void test_fresh_0919_once_half_up_rejected() {
     CHECK(p.trade_count() == 0);
 }
 
+// These shorts need full margin to reject the earlier calls. After the
+// fill, the deficit at the first adverse high is less than one step.
+// Rule 21b closes one unit and leaves the rest at the original price.
+void check_short_cut(const Probe& p, int prior, double opened, double high) {
+    CHECK(p.trade_count() == prior + 1);
+    if (p.trade_count() != prior + 1) return;
+    const Trade& cut = p.get_trade(prior);
+    CHECK(!cut.is_long);
+    CHECK(cut.exit_comment == "Margin call");
+    CHECK_NEAR(cut.exit_price, high, 1e-9);
+    CHECK_NEAR(cut.qty, 1.0, 1e-9);
+    CHECK_NEAR(p.position_qty_ + cut.qty, opened, 1e-9);
+}
+
 // Bars 0..4 round to at least 30.01 and reject 100 shares. Bar 5
 // closes at 30.00 (cost 3000.00 <= 3000.75); bar 6 opens exactly at 30.00.
 void test_fresh_0919_replace() {
@@ -711,9 +722,10 @@ void test_fresh_0919_replace() {
     for (int b = HSignal; b <= HRejected4; ++b) CHECK(!p.placed_on(b));
     CHECK(p.placed_on(HAccepted));
     CHECK(p.position_side_ == PositionSide::SHORT);
-    CHECK_NEAR(p.position_qty_, 100.0, 1e-9); // floor(3000.75 / 30.00)
+    // expectation corrected: 100 -> 99 and 0 -> 1 trade, because the high calls one.
+    check_short_cut(p, 0, 100.0, 30.01);
+    CHECK_NEAR(p.position_qty_, 99.0, 1e-9);
     CHECK_NEAR(p.position_entry_price_, 30.00, 1e-9);
-    CHECK(p.trade_count() == 0);
 }
 
 // Explicit quantities isolate admission from script sizing. First control:
@@ -757,7 +769,9 @@ void test_probe_decode_f_0813_and_0919() {
         for (int b = HSignal; b <= HRejected4; ++b) CHECK(!p.placed_on(b));
         CHECK(p.placed_on(HAccepted));
         CHECK(p.position_side_ == PositionSide::SHORT);
-        CHECK_NEAR(p.position_qty_, 110.0, 1e-9);
+        // expectation corrected: 110 -> 109, because the same high calls one.
+        check_short_cut(p, 0, 110.0, 30.01);
+        CHECK_NEAR(p.position_qty_, 109.0, 1e-9);
         CHECK_NEAR(p.position_entry_price_, 30.00, 1e-9);
         CHECK(!p.pyramid_entries().empty());
         if (!p.pyramid_entries().empty()) {
@@ -838,7 +852,9 @@ void test_xau_flatten_once_c10983_no_recheck_fill_at_level() {
     check_xau_phase_a(p);
     CHECK(p.placed_on(GFlatten));
     CHECK(p.position_side_ == PositionSide::SHORT);
-    CHECK_NEAR(p.position_qty_, 10.97, 1e-9); // floor(100 * 2195.00 / 200.00) / 100
+    // expectation corrected: 10.97 -> 9.97, because 200.05 calls one after the touch.
+    check_short_cut(p, 1, 10.97, 200.05);
+    CHECK_NEAR(p.position_qty_, 9.97, 1e-9);
     CHECK_NEAR(p.position_entry_price_, 200.00, 1e-9);
     CHECK(!p.pyramid_entries().empty());
     if (!p.pyramid_entries().empty()) {
@@ -871,7 +887,9 @@ void test_xau_flatten_replace_c10983_rejected_reissue_cancels() {
     CHECK(p.placed_on(GTouch));
     CHECK(!p.called_on(GRetryTouch));
     CHECK(p.position_side_ == PositionSide::SHORT);
-    CHECK_NEAR(p.position_qty_, 10.97, 1e-9); // floor(100 * 2195.00 / 200.00) / 100
+    // expectation corrected: 10.97 -> 9.97, because 200.05 calls one after the retry.
+    check_short_cut(p, 1, 10.97, 200.05);
+    CHECK_NEAR(p.position_qty_, 9.97, 1e-9);
     CHECK_NEAR(p.position_entry_price_, 200.00, 1e-9);
     CHECK(!p.pyramid_entries().empty());
     if (!p.pyramid_entries().empty()) {

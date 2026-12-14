@@ -13,11 +13,13 @@ struct Row {
     double held;
     void (*send)(Host&);
     double open, final_position;
+    double margin = 100;
+    double liquidated = 0;
 };
 
 class Book final : public Host {
 public:
-    explicit Book(const Row& row) : Host(Amount::Fixed, false, 1, 100), row_(row) {
+    explicit Book(const Row& row) : Host(Amount::Fixed, false, 1, row.margin), row_(row) {
         auto config = fixture_configuration();
         config.initial_capital = capital;
         config.commission_value = 0;
@@ -27,7 +29,6 @@ public:
         set_syminfo_mintick(1);
         set_syminfo_pointvalue(1);
         set_syminfo_metadata("qty_step", 1);
-        set_margin_call_enabled(false);
     }
 
     void on_source_bar(const Bar& bar) override {
@@ -64,17 +65,27 @@ bool check(const Row& row) {
         return false;
     }
     const double closed = std::abs(row.held - row.final_position);
-    const std::size_t trades = closed != 0;
+    const std::size_t trades = (closed != 0) + (row.liquidated != 0);
+    const double remaining = row.final_position + row.liquidated;
     if (book.placed != 1 || book.fills.size() != 1 + trades || book.closed_trade_count() != trades
-        || book.live_position_size() != row.final_position || book.pending_order_count() != 0) {
+        || book.live_position_size() != remaining || book.pending_order_count() != 0) {
         std::fprintf(stderr, "%s FAIL: placed %d/1 fills %zu/%zu trades %zu/%zu position %g/%g "
                      "pending %d/0; fill details NOT COMPARED\n", row.name, book.placed,
                      book.fills.size(), 1 + trades, book.closed_trade_count(), trades,
-                     book.live_position_size(), row.final_position, book.pending_order_count());
+                     book.live_position_size(), remaining, book.pending_order_count());
         return false;
     }
-    if (!trades) return true;
-    const auto& fill = book.fills.back();
+    if (row.liquidated) {
+        const auto& cut = book.fills.back();
+        if (cut.id != "__margin_call__" || cut.bar != 3 || cut.phase != NativePathPhase::Open
+            || cut.price != row.open || cut.closed != row.liquidated || cut.opened != 0) {
+            std::fprintf(stderr, "%s FAIL: expected margin close of %g at %g, got %s %g at %g\n",
+                         row.name, row.liquidated, row.open, cut.id.c_str(), cut.closed, cut.price);
+            return false;
+        }
+    }
+    if (!closed) return true;
+    const auto& fill = book.fills[1];
     if (fill.bar == 3 && fill.phase == NativePathPhase::Open && fill.price == row.open
         && fill.closed == closed && fill.opened == 0) return true;
     std::fprintf(stderr, "%s FAIL: bar %d/3 phase %d/%d price %g/%g closed %g/%g opened %g/0\n",
@@ -112,14 +123,11 @@ int main() {
         // fills only when the units it leaves fit the open at the equity of the calling close;
         // a close or an exit takes no test.
         {"sell five", 100, [](Host& b) { b.strategy_order("sell", false, 5); }, 103, 95},
-        // Derived from a recorded rule: a plain order that only makes the position smaller
-        // fills only when the units it leaves fit the open at the equity of the calling close;
-        // a close or an exit takes no test.
-        {"short fits", -100, buy, 101, -99},
-        // Derived from a recorded rule: a plain order that only makes the position smaller
-        // fills only when the units it leaves fit the open at the equity of the calling close;
-        // a close or an exit takes no test.
-        {"short refused", -100, buy, 103, -100},
+        {"short fits", -100, buy, 101, -99, 0},
+        // Rule 21b: the buy leaves 99. The 49 deficit at 101 calls one.
+        {"short fits with margin", -100, buy, 101, -99, 100, 1},
+        // The buy fails at 103. Only the account buys: 4 * floor(550 / 103).
+        {"short refused", -100, buy, 103, -100, 100, 20},
     };
     bool ok = true;
     for (const auto& row : rows) ok &= check(row);

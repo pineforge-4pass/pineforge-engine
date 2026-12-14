@@ -546,6 +546,13 @@
       "baseAssertions": 31,
       "reason": "owner-seeded residual state is rewritten to a real opening tape"
     },
+    "test_stop_entry_admission": {
+      "baseAssertions": 219,
+      "reason": "Rule 21b takes one unit at the adverse high after the full stop entry. The synthetic replacement cases check the original size, the margin trade and the remaining short. The zero-rate control keeps the entire entry.",
+      "twin": "test_stop_entry_admission_l4d.cpp",
+      "twinAssertionSha256": "7f1278dd6b2f5f1cf50bf7fd6c5b30d0ae433120b8a7d53ee87d470673262dea",
+      "twinAssertions": 224
+    },
     "test_strategy_commands_extra": {
       "baseAssertions": 26,
       "reason": "both reservation cases check the deferred close's unset quantity directly with std::isnan; the raw market order row checks the queued order instead of NaN limit and stop prices",

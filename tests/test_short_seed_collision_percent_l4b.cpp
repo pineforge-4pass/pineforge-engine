@@ -334,7 +334,10 @@ public:
         pyramiding_ = 1;
         commission_value_ = 0.0;
         slippage_ = 0;
-        margin_call_enabled_ = false;
+        // At 101 the seed needs 989800 of 990000. Two shorts at 100
+        // need 1960000, and the long still faces the full gap price.
+        margin_short_ = 98.0;
+        margin_long_ = 100.0;
     }
 
     void on_source_bar(const Bar&) override {

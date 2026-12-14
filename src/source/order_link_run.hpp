@@ -53,8 +53,8 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     order_machine::Run walk;
     pine::orders::Risk risk;
 
-    // Mark and book even with margin calls off. Both daily limits use
-    // the account's turn independently of the margin setting.
+    // The account checks every fill and mark. Its rates determine the
+    // requirement; both daily limits use the same account turn.
     order_machine::Allowed asked(const order_machine::Asked& call) override {
         return account.asked(call);
     }
