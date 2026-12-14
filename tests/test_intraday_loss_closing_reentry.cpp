@@ -15,14 +15,14 @@ constexpr char loss_close[] = "Close Position (Max intraday Loss)";
 
 class SessionLong final : public source::PineStrategyHost {
 public:
-    explicit SessionLong(double cap) {
+    SessionLong(double cap, double capital, double margin) {
         source::PineStrategyConfig config{};
-        config.initial_capital = 100'000.0;
+        config.initial_capital = capital;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.default_qty_value = units;
         config.process_orders_on_close = true;
         config.calc_on_order_fills = false;
-        config.margin_long = config.margin_short = 100.0;
+        config.margin_long = config.margin_short = margin;
         configure_pine_strategy(config);
         set_syminfo_session("1000-1030");
         set_syminfo_timezone("UTC");
@@ -77,7 +77,9 @@ bool run_ticks(SessionLong& host, const Bar* bars, int count) {
     return host.stream_end(false);
 }
 
-bool check_row(const char* name, double cap, bool expect_loss_close, bool ticks = false) {
+// Version 5 rule 22: a closing fill can leave a close due across the gap.
+bool check_row(const char* name, double cap, bool expect_loss_close, bool ticks = false,
+               double capital = 100'000.0, double margin = 100.0) {
     // Four units bought at 42 are up 24 at D's open of 48. D closes at 50.
     // The replacement is profitable at the following open of 52; waiting for
     // that bar's low would reach the cap at a different price.
@@ -91,7 +93,7 @@ bool check_row(const char* name, double cap, bool expect_loss_close, bool ticks 
         {54, 55, 54, 55, 1, first + 3 * day},
         {55, 57, 55, 56, 1, first + 3 * day + interval},
     };
-    SessionLong host(cap);
+    SessionLong host(cap, capital, margin);
     bool delivered = true;
     if (ticks) delivered = run_ticks(host, bars, 8);
     else host.run(bars, 8, "15", "15");
@@ -122,6 +124,11 @@ bool check_row(const char* name, double cap, bool expect_loss_close, bool ticks 
     if (host.trade_count() != 3 || (!ticks && host.report_trade_count() != 3)) {
         std::fprintf(stderr, "NOT COMPARED %s: expected 3 closed trades and 3 report rows, got %d and %d\n",
                      name, host.trade_count(), host.report_trade_count());
+        return false;
+    }
+    if (host.live_position_size() != 0) {
+        std::fprintf(stderr, "FAIL %s: final position: expected 0, got %g\n",
+                     name, host.live_position_size());
         return false;
     }
     // Both controls use exactly the same three expected round trips.
@@ -161,6 +168,10 @@ int main() {
     // there and is closed at the following session's first open, in profit
     // too. The entry at the close of that session fills as usual.
     if (!check_row("cap_below_overnight_gain", 9, true)) ++failed;
+    // Derived from the closing round, not measured.
+    // The buy fills first. Before the sale posts its gain of 32, the new lot
+    // needs 20 against 18, down 24 from the day's base. Only the limit sells at 52.
+    if (!check_row("closing loss with margin", 9, true, false, 18, 10)) ++failed;
     if (!check_row("no_cap", 0, false)) ++failed;
     if (!check_row("cap_above_overnight_gain", 27, false)) ++failed;
     // Derived, not measured: the same bars trade by trade.

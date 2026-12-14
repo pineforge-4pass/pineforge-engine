@@ -23,6 +23,9 @@ constexpr char loss[] = "Close Position (Max intraday Loss)";
 class Halts final : public source::PineStrategyHost {
 public:
     std::size_t first_closes = 0;
+    int stopped_orders = -1;
+    std::string opening_fills;
+    std::string carried;
 
     Halts() {
         source::PineStrategyConfig config;
@@ -87,7 +90,19 @@ public:
         if (slot == 80) {
             strategy_cancel_all();
             strategy_close_all("E " + day);
+            stopped_orders = pending_order_count();
         }
+    }
+
+    // Both buys fill before the sells. Inspect the lots before
+    // the next account close.
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext&) override {
+        if (fill.interval_open_ms() != time_of(105)) return;
+        opening_fills += fill.request().comment + ";";
+        if (closed_trade_count() == 8)
+            for (const auto& lot : native_open_lots(fill.resolved_price))
+                carried += lot.entry_label + ";";
     }
 };
 
@@ -128,6 +143,7 @@ constexpr Expected tape[] = {
     {"N2", 14,  33, 820011, 817186, 0.01, "N4 0.12 81718.6"},
     {"N6", 14,  34, 820871, 813055, 0.01, "W4 0.10 81305.5"},
     {"N5", 34,  37, 816695, 834473, 0.01, "W3 0.10 83447.3"},
+    // Version 5 rule 22: only the two new lots receive the kept close.
     {"A", 105, 105, 792853, 792853, 1,    "E 0"},
     {"B", 105, 105, 792853, 792853, 1,    "E 0"},
     {"W1", 34, 105, 815526, 792853, 0.01, loss},
@@ -147,6 +163,13 @@ bool replay() {
     if (s.first_closes != 2) {
         std::cerr << "FAIL at 03:15: expected 2 closed trades, got " << s.first_closes
                   << "; trade details NOT COMPARED\n";
+        return false;
+    }
+    const std::string fills = "A 1.8 79285.3;B 1.8 79285.3;E 0;E 0;" + std::string(loss) + ";";
+    if (s.stopped_orders != 0 || s.opening_fills != fills || s.carried != "W1;W2;W6;W5;") {
+        std::cerr << "FAIL stopped close: expected 0 orders, then " << fills
+                  << " with W1;W2;W6;W5; left after E 0, got " << s.stopped_orders
+                  << " orders, " << s.opening_fills << " with " << s.carried << " left\n";
         return false;
     }
     for (std::size_t i = 0; i < std::size(tape); ++i) {

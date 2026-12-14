@@ -14,7 +14,7 @@ using namespace pineforge;
 using Phase = NativePathPhase;
 constexpr double omitted = std::numeric_limits<double>::quiet_NaN();
 
-// The phase names the end of a fill's stretch. Where the stretch matters
+// The phase names the point or the stretch. Where the stretch matters
 // the row also gives the price and how much of the stretch was passed.
 struct Fill {
     std::string label;
@@ -172,9 +172,8 @@ bool margin(const char* name, int side) {
                                 flat(100), flat(100), flat(100)};
     return book.check(name, bars, side * rest, 0, {{"next", -.5 * side}}, { // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
         {"held", 1, Phase::Open, 0, side * 1.001}, // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
-        // Derived: the call is due at the open and trades where the next
-        // stretch starts, so at the open's price.
-        {"__margin_call__", 2, Phase::Low, 1, 0, 100 - side * .25, 0},
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {"__margin_call__", 2, Phase::Open, 1, 0, 100 - side * .25, 0},
         {"__close__held", 5, Phase::Open, rest, 0}, // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
         {"next", 6, Phase::Open, 0, -.5 * side}, // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
     });
@@ -195,9 +194,8 @@ bool call_at_close() {
                                 {100, 106, 99, 100, 1, 0}, flat(100)};
     return book.check("cut at close", bars, -9, 1, {{"__close__held", 1}}, { // Measured on TradingView (2026-12-12): a close keeps the units of its call.
         {"held", 1, Phase::Open, 0, -10}, // Measured on TradingView (2026-12-12): a close keeps the units of its call.
-        // Derived: the first call is due at the high and trades where the
-        // stretch to the close starts. The second trades at the close.
-        {"__margin_call__", 4, Phase::Close, 1, 0, 107, 0},
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {"__margin_call__", 4, Phase::High, 1, 0, 107, 0},
         {"__margin_call__", 4, Phase::Close, 1, 0, 101},
         {"__close__held", 5, Phase::Open, 8, 1}, // Measured on TradingView (2026-12-12): a close keeps the units of its call.
     });

@@ -1,7 +1,7 @@
 // Count script bodies independently of broker instructions and FIFO trade rows.
 // A leg that trades ends with one calculation, however many orders filled on it.
-// The closing calculation stands for the last leg. What such a calculation sends
-// fills from the start of the next leg on.
+// The closing calculation stands for the last leg. A reply at an opening
+// or extreme can fill at that point before the next leg starts.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -65,7 +65,7 @@ struct Run {
 
 // A body: destination phase (None for the ordinary close), open lots, closed rows.
 using Body = std::tuple<Phase, std::size_t, int>;
-// A fill: destination phase, order id, booked price. Includes opening fills.
+// A fill: point or crossing phase, order id, booked price.
 using Fill = std::tuple<Phase, std::string, double>;
 // A closed row: FIFO entry bar and price, exit id and price, quantity.
 using Row = std::tuple<int, double, std::string, double, double>;
@@ -176,8 +176,8 @@ bool check(const char* name, Run r) {
         bodies.emplace_back(r.up(), 0, 1);
         break;
     case Shape::Refill:
-        // Derived from the rule above, not measured.
-        fill(Phase::Open, "E", 0); fill(r.up(), "second", 0);
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        fill(Phase::Open, "E", 0); fill(Phase::Open, "second", 0);
         bodies = {{Phase::Open, 1, 0}, {r.up(), 2, 0}};
         left = 2;
         break;
@@ -238,8 +238,8 @@ bool check(const char* name, Run r) {
             else row(newer, -4, "X", 8, 1);
             if (!third) bodies.emplace_back(phase, 0, rows.size());
             if (r.shape == Shape::Waypoint) {
-                // Derived from the rule above, not measured.
-                fill(Phase::Close, "R", 10);
+                // Derived from version 5 rule 1; the earlier phase was not measured.
+                fill(r.up(), "R", 10);
                 left = 1;
             }
         }

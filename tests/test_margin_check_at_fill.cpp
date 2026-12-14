@@ -145,10 +145,10 @@ bool check(const char* name, Terms terms, std::initializer_list<Entry> orders,
 bool tie(const char* name, double capital, int ticks, int first, int last, int called) {
     const double price = ticks * .01;
     const double sign = first > 0 ? 1 : -1;
-    // Derived, not measured: the open's call starts the stretch toward the low.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     return check(name, {capital, 100, 0, 0, 1, .01},
                  {{0, double(first), price}, {0, double(last), price}},
-                 {flat(price), flat(price)}, {{1, Phase::Low, double(called), price}},
+                 {flat(price), flat(price)}, {{1, Phase::Open, double(called), price}},
                  first + last - sign * called, 1);
 }
 
@@ -346,9 +346,8 @@ public:
     static long long steps(double q) { return std::llround(q * 10000); }
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& e,
                                  const NativeDecisionContext&) override {
-        // Derived, not measured: the sale fills at the open and the call starts the next stretch.
-        const auto phase = decreases.empty() ? Phase::Open : Phase::Low;
-        at_expected_print &= e.interval_index() == 1 && e.cursor.point.path_phase == phase
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        at_expected_print &= e.interval_index() == 1 && e.cursor.point.path_phase == Phase::Open
             && std::llround(e.resolved_price * 100) == std::llround(row_.open * 100);
         if (e.opened_units != 0) increases.push_back(steps(e.opened_units));
         if (e.closed_units != 0) decreases.push_back(steps(e.closed_units));
@@ -452,12 +451,12 @@ int main() {
     ok &= batches();
     // Derived from the rule: 20 at half margin need 1000. The ticket
     // leaves 940, so 4 * floor(60 / 50) trades before the low.
-    // Derived, not measured: the call trades from the open toward the nearer low.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     const std::vector<Bar> path{flat(100), {100, 102, 99, 100, 1, 0}};
     ok &= check("long open", {1000, 50, 3}, {{0, 20, 100}}, path,
-                {{1, Phase::Low, 4, 100}}, 16, 1);
+                {{1, Phase::Open, 4, 100}}, 16, 1);
     ok &= check("short open", {1000, 50, 3}, {{0, -20, 100}}, path,
-                {{1, Phase::Low, 4, 100}}, -16, 1);
+                {{1, Phase::Open, 4, 100}}, -16, 1);
 
     // Derived from the rule: 1.005 / .01 is just below 100.5 in binary.
     // The short is funded at 1, although the raw high would call a unit.
@@ -466,29 +465,29 @@ int main() {
 
     // Derived from the rule: a high of 104 costs the short 80 and raises
     // required margin by 40. Two steps fit in 120 / 52, hence eight.
-    // Derived, not measured: the second extreme's call starts the stretch to the close.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     const std::vector<Bar> rise{flat(100), {100, 104, 100, 100, 1, 0}};
-    ok &= check("high", {1000}, {{0, -20, 100}}, rise, {{1, Phase::Close, 8, 104}}, -12, 1);
+    ok &= check("high", {1000}, {{0, -20, 100}}, rise, {{1, Phase::High, 8, 104}}, -12, 1);
     // expectation corrected: 4 * (120 / 52) -> 92304 steps, because
     // the fallback grid is .0001 (derived from rule 21b, not measured).
     constexpr int cut = 4 * 23076;
     ok &= check("undeclared step", {1000, 50, 0, 0, 0}, {{0, -20, 100}}, rise,
-                {{1, Phase::Close, cut * .0001, 104}}, (cut - 200000) * .0001, 1);
+                {{1, Phase::High, cut * .0001, 104}}, (cut - 200000) * .0001, 1);
 
     // Derived from the rule: neither deficit buys a quarter of a unit.
     // One whole unit is taken, limited to the position still held.
-    // Derived, not measured: the high's call trades from the high toward the close.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     const std::vector<Bar> small{flat(100), {100, 101, 100, 100, 1, 0}};
     ok &= check("whole fallback", {200, 50, 0, 0, .25}, {{0, -4, 100}}, small,
-                {{1, Phase::Close, 1, 101}}, -3, 1);
+                {{1, Phase::High, 1, 101}}, -3, 1);
     ok &= check("less than one", {25, 50, 0, 0, .25}, {{0, -.5, 100}}, small,
-                {{1, Phase::Close, .5, 101}}, 0, 1);
+                {{1, Phase::High, .5, 101}}, 0, 1);
 
     // Derived from the rule: the turn at the open pays for five closed
     // and twenty opened. Equity after both tickets is 930, not 990.
-    // Derived, not measured: even on a flat bar the open's call starts the stretch to the low.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     ok &= check("whole turn ticket", {1020, 50, 3}, {{0, -5, 100}, {1, 20, 100}},
-                {flat(100), flat(100), flat(100)}, {{2, Phase::Low, 4, 100}}, 16, 2);
+                {flat(100), flat(100), flat(100)}, {{2, Phase::Open, 4, 100}}, 16, 2);
 
     // Derived from the rule: at the stop, only the new fee would put
     // the flat start under water. The following high covers that fee.
@@ -498,26 +497,26 @@ int main() {
     // Derived from the rule: 1085 - 30 - 100 - 30 leaves 925 at the
     // turn, before the new 60 fee. The covered high keeps the call for four;
     // omitting the closing fee gives one and charging both gives eight.
-    // Derived, not measured: the turn's call trades from the next point, the high, toward the close.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     ok &= check("turn waits", {1085, 50, 3}, {{0, -10, 90}, {1, 20, 100, 100}},
-                {flat(90), flat(90), through}, {{2, Phase::Close, 4, 120}}, 16, 2);
+                {flat(90), flat(90), through}, {{2, Phase::High, 4, 120}}, 16, 2);
 
     // Derived from the rule: the first restore is below .01, leaving
     // two steps. The next gap calls the whole remainder.
     // expectation corrected: 1.02 - 1 -> .02, because the book keeps two steps.
-    // Derived, not measured: the high's call starts the last stretch and the gap's starts the stretch to the low.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     ok &= check("fractional tail", {102, 100, 0, 0, .01, .25}, {{0, -1.02, 100}},
                 {flat(100), {100, 100.25, 100, 100, 1, 0}, flat(5000)},
-                {{1, Phase::Close, 1, 100.25}, {2, Phase::Low, .02, 5000}}, 0, 2);
+                {{1, Phase::High, 1, 100.25}, {2, Phase::Open, .02, 5000}}, 0, 2);
 
     // Derived from the rule: open profit is -20 at the print. The long
     // lacks 94 and the short 90, each less than two units of margin.
     // Marking instead at the called price would take eight in both rows.
-    // Derived, not measured: the open's call takes slippage from the open on the stretch to the low.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     ok &= check("slipped long", {1011, 50, 4.25, 1}, {{0, 20, 101}}, path,
-                {{1, Phase::Low, 4, 99}}, 16, 1);
+                {{1, Phase::Open, 4, 99}}, 16, 1);
     ok &= check("slipped short", {1000, 50, 3.5, 1}, {{0, -20, 99}}, path,
-                {{1, Phase::Low, 4, 101}}, -16, 1);
+                {{1, Phase::Open, 4, 101}}, -16, 1);
 
     // Derived from the rule: the close lacks 120, or two whole steps.
     // Recounting at the next open would call four or twelve instead.
@@ -538,28 +537,29 @@ int main() {
     // The deficit spans 1.4 contracts. After the first of the four
     // sales, four contracts are still short by less than one contract.
     // The following three covered checks leave that one-unit call live.
-    // Derived, not measured: the carried call trades at the open and its follow-up starts the next stretch.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     const Terms contracts{3600, 100, 0, 0, 1, 1, 10, true};
     const std::initializer_list<Entry> five{
         {0, 1, 100}, {0, 1, 100}, {0, 1, 100}, {0, 1, 100}, {0, 1, 100}};
     ok &= check("five at a gap", contracts, five, {flat(100), flat(101)},
-                {{1, Phase::Open, 4, 101}, {1, Phase::Low, 1, 101}}, 0, 5);
+                {{1, Phase::Open, 4, 101}, {1, Phase::Open, 1, 101}}, 0, 5);
     ok &= check("five at a repeat", contracts, five, {flat(100), flat(100)},
-                {{1, Phase::Open, 4, 100}, {1, Phase::Low, 1, 100}}, 0, 5);
+                {{1, Phase::Open, 4, 100}, {1, Phase::Open, 1, 100}}, 0, 5);
 
     // Derived from the rule: 16 units, 2.5 short. The first sale
     // leaves a deficit of 150 (four), the second 50 (one), and the
     // next six units close out of a larger lot. The last deficit wins.
-    // Derived, not measured: the call found during the opening fills trades from the open toward the low.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     ok &= check("later lot", {1350, 100, 0, 0, 1, 1, 1, true},
                 {{0, 1, 100}, {0, 1, 100}, {0, 7, 100}, {0, 7, 100}},
-                {flat(100), flat(100)}, {{1, Phase::Open, 8, 100}, {1, Phase::Low, 1, 100}},
+                {flat(100), flat(100)}, {{1, Phase::Open, 8, 100}, {1, Phase::Open, 1, 100}},
                 7, 4);
     // Derived from the rule: a fractional first lot leaves 1.25
     // units short at the buy, so five more close before the next tick.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     ok &= check("fractional short lots", {1450, 100, 0, 0, .25, 1, 1, true},
                 {{0, -.25, 100}, {0, -8, 100}, {0, -7.75, 100}},
-                {flat(100), flat(100)}, {{1, Phase::Open, 6, 100}, {1, Phase::Low, 5, 100}},
+                {flat(100), flat(100)}, {{1, Phase::Open, 6, 100}, {1, Phase::Open, 5, 100}},
                 -5, 4);
     // Derived from the rule: on a wider first lot the initial sale
     // already covers the shortage. No follow-up is manufactured.
@@ -575,60 +575,60 @@ int main() {
     // Derived from the rule: 4960 funds the same purchase. Before the
     // loss books, the remaining 49 marked at 101 have 5010 - 98 = 4912.
     // That deficit calls one at the next point, even after recovery.
-    // Derived, not measured: the first buy starts the fall from the open and the next starts the rise from the low.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     ok &= check("call fill waits", {5010, 100, 0, 1}, {{0, -50, 99}},
                 {flat(99), {100, 101, 99, 99, 1, 0}},
-                {{1, Phase::Low, 1, 101}, {1, Phase::High, 1, 100}}, -48, 2);
+                {{1, Phase::Open, 1, 101}, {1, Phase::Low, 1, 100}}, -48, 2);
 
     // Derived from the rule: selling at B-1 leaves equity B-1 at B.
     // One divided by B is below .0001. The fallback takes the entire
     // position at B+1 before the higher point or the script's close.
-    // Derived, not measured: the open's call trades from the open toward the nearer high.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     constexpr double b = 1 << 15;
     ok &= check("open below one step", {b, 100, 0, 1, .0001, 1, 1, false,
                                        CommissionType::PERCENT, 1}, {{0, -1, b - 1}},
                 {flat(b), {b, b + 1, b - 3, b - 1, 1, 0}, flat(b - 1)},
-                {{1, Phase::High, 1, b + 1}}, 0, 1);
+                {{1, Phase::Open, 1, b + 1}}, 0, 1);
 
     // Derived from the rule: at the close the required 500 exceeds
     // 480 after fees. Buying one at the gap would leave 4 * 125 > 480.
     // The new point has a deficit of 270, so it closes all five instead.
-    // Derived, not measured: the fresh call at the open trades on the stretch to the low.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     ok &= check("carried order fails budget", {500, 100, 4, 0, 1, 1, 1, true},
-                {{0, -5, 100}}, {flat(100), flat(125)}, {{1, Phase::Low, 5, 125}}, 0, 1);
+                {{0, -5, 100}}, {flat(100), flat(125)}, {{1, Phase::Open, 5, 125}}, 0, 1);
 
     // Derived from the rule: at the high of 102 the long lacks 5,
     // whereas a mark of 101 covers it at 150%. Sell one at 101 anyway.
-    // Derived, not measured: the high's call starts the stretch to the close.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     ok &= check("covered at the sale", {3035, 150, 0, 1}, {{0, 20, 101}},
-                {flat(100), {100, 102, 100, 100, 1, 0}}, {{1, Phase::Close, 1, 101}}, 19, 1);
+                {flat(100), {100, 102, 100, 100, 1, 0}}, {{1, Phase::High, 1, 101}}, 19, 1);
 
     // Derived from the rule: the restore falls below a step. Ten
     // steps are 0.9999999999999988, more than four ulps from 1.
     // A literal unit fails submission; ten integer steps trade.
-    // Derived, not measured: the second extreme's call starts the stretch to the close.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     // Derived from the rule, not measured.
     // expectation corrected: -(20 * step - 10 * step) -> -10 * step, because ten steps remain short.
     constexpr double step = .09999999999999988;
     ok &= check("grid residue", {200, 100, 0, 0, step}, {{0, -20 * step, 100}}, small,
-                {{1, Phase::Close, 10 * step, 101}}, -10 * step, 1);
+                {{1, Phase::High, 10 * step, 101}}, -10 * step, 1);
 
     // Derived from the rule: 150 short at 99. At 100 the shortage of
     // 150 buys four at 101. Before their loss, 146 at 101 lack 38,
     // so one waits. At the covered high, 145 * 101.8 exceeds 14729.2.
-    // Derived, not measured: the open's buy starts the rise and the high's funds refuse the next buy.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     ok &= check("fill order fails funds", {15000, 100, 0, 10, 1, .1},
                 {{0, -150, 99}}, {flat(100), {100, 100.8, 99, 99, 1, 0}},
-                {{1, Phase::High, 4, 101}}, -146, 1);
+                {{1, Phase::Open, 4, 101}}, -146, 1);
 
     // Derived from the rule: the smaller high gives equity 14758.4.
     // 145 * 101.6 fits that look but not the fill's earlier 14708.
     // At that purchase the unbooked deficit is 117, owing four at the low.
-    // Derived, not measured: the buys from the open, high and low start the rise, fall and last stretch.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     ok &= check("covered look renews funds", {15000, 100, 0, 10, 1, .1},
                 {{0, -150, 99}}, {flat(100), {100, 100.6, 99, 99, 1, 0}},
-                {{1, Phase::High, 4, 101}, {1, Phase::Low, 1, 1016 * .1},
-                 {1, Phase::Close, 4, 100}}, -141, 3);
+                {{1, Phase::Open, 4, 101}, {1, Phase::High, 1, 1016 * .1},
+                 {1, Phase::Low, 4, 100}}, -141, 3);
 
     // Derived from the rule: after the high's buy, its fee leaves
     // 9998.48 against 9999 at the close. Cancellation withdraws the call.

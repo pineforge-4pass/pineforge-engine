@@ -1390,8 +1390,9 @@ private:
                 && e.cursor.point.path_phase == NativePathPhase::Low && e.resolved_price == 97;
             trigger_fill = e.ordinal;
         } else if (id == "Waypoint") {
+            // Derived from version 5 rule 1; the earlier phase was not measured.
             path_fills &= !waypoint_fill && e.interval_index() == fill_bar_index && e.opened_units == -0.25
-                && e.cursor.point.path_phase == NativePathPhase::High && e.cursor.t == 0.0
+                && e.cursor.point.path_phase == NativePathPhase::Low && e.cursor.t == 0.0
                 && e.resolved_price == fill_bar.low;
             waypoint_fill = e.ordinal;
             if (timing == CloseTiming::FillOnFinerInput) {
@@ -1404,8 +1405,9 @@ private:
             }
         } else if (id == "__close__Named" && targets.empty()
                    && closes.size() == (std::isfinite(second) ? 2U : 1U)) {
+            // Derived from version 5 rule 1; the earlier phase was not measured.
             if (placed_on_fill(timing))
-                path_fills &= e.cursor.point.path_phase == NativePathPhase::Close && e.cursor.t == 0.0;
+                path_fills &= e.cursor.point.path_phase == NativePathPhase::High && e.cursor.t == 0.0;
             capture(resting);
         }
     }

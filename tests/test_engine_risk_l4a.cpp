@@ -2042,25 +2042,27 @@ void test_intraday_loss_block_expires_across_years() {
     }
 }
 
-// Derived, not measured: the amounts make the open lot's fee overflow the
-// daily net after a finite loss, and no TradingView reading covers this case.
+// Version 5 rule 22: only a lower closing equity adds a losing day.
+// Derived from the reading of days that are not finite, not measured.
 void check_nonfinite_loss_day(bool is_long) {
     constexpr double unit = std::numeric_limits<double>::max() / 16.0;
     struct Case {
         const char* result;
-        int close_hour, attempt_hour;
+        int hold_hour, close_hour, attempt_hour;
         int limit, attempt_limit;
         int bar_count;
         bool expect_open;
     };
     const Case cases[] = {
         // The finite loss and the fall to -inf reach the two-day limit.
-        {"-inf", 49, 50, 2, 2, 8, false},
-        // Carry the lot another day: -inf minus -inf is a third loss.
-        {"NaN", 72, 73, 3, 3, 8, false},
+        // The risk order closes at the next open, before the script runs.
+        {"-inf", 25, 49, 50, 2, 2, 8, false},
+        // expectation corrected: blocked -> open, because an undefined
+        // change adds no third loss. Observe before the final script close.
+        {"NaN", 48, 72, 73, 3, 3, 7, true},
         // Recovery to finite net gives +inf. Stop before the last close:
         // the tighter limit admits the entry only if the streak reset.
-        {"+inf", 49, 72, 3, 1, 7, true},
+        {"+inf", 48, 49, 72, 3, 1, 7, true},
     };
     class Strategy final : public RiskHost {
     public:
@@ -2075,7 +2077,8 @@ void check_nonfinite_loss_day(bool is_long) {
                 if (!compare_risk_trade_count(*this, 1)) return;
                 strategy_entry("third", is_long_, kNaN, kNaN, 1.0);
             }
-            if (index == 3 || index == 4)
+            // Observe the fee before the next open can close the lot.
+            if (index == 3)
                 CHECK(net_profit() == -std::numeric_limits<double>::infinity());
             if (index == 4) strategy_close("third");
             if (index == 5) {
@@ -2107,7 +2110,7 @@ void check_nonfinite_loss_day(bool is_long) {
         std::printf("non-finite loss day: %s, %s\n", is_long ? "long" : "short", row.result);
         const Bar bars[] = {
             flat_risk_bar(0, entry), flat_risk_bar(1, entry),
-            flat_risk_bar(24, entry), flat_risk_bar(48, entry),
+            flat_risk_bar(24, entry), flat_risk_bar(row.hold_hour, entry),
             flat_risk_bar(row.close_hour, exit), flat_risk_bar(row.attempt_hour, entry),
             flat_risk_bar(row.attempt_hour + 1, exit), flat_risk_bar(row.attempt_hour + 2, exit),
         };

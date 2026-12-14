@@ -92,9 +92,9 @@ class Fixture final : public source::PineStrategyHost {
 public:
     using Script = std::function<void(Fixture&, const Bar&)>;
 
-    explicit Fixture(Script script) : script_(std::move(script)) {
+    explicit Fixture(Script script, double capital = 10000.0) : script_(std::move(script)) {
         source::PineStrategyConfig config;
-        config.initial_capital = 10000.0;
+        config.initial_capital = capital;
         config.default_qty_value = 1.0;
         configure_pine_strategy(config);
     }
@@ -201,6 +201,11 @@ void check_completed(const Fixture& host) {
 
 void host_row(const LimitCase& limit, const ValueCase& value,
               int start_bar, bool percent) {
+    // expectation corrected: rejected -> accepted for positive infinity
+    // in daily loss and cash drawdown.
+    const bool unbounded = value.value == std::numeric_limits<double>::infinity()
+        && (limit.limit == Limit::IntradayLoss || (limit.limit == Limit::Drawdown && !percent));
+    const bool invalid = value.invalid && !unbounded;
     bool reached = false;
     Fixture host([&](Fixture& self, const Bar& bar) {
         if (bar.timestamp != kT0) return;
@@ -217,14 +222,14 @@ void host_row(const LimitCase& limit, const ValueCase& value,
             if (state) CHECK(state->rows.size() == rows_before);
             throw;
         }
-        CHECK(!value.invalid);
+        CHECK(!invalid);
         CHECK(same_number(read_limit(self.risk(), limit.limit), value.value));
     });
     if (start_bar >= 0) select_from(host, start_bar);
     const auto bars = tape();
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
     CHECK(reached);
-    if (value.invalid) {
+    if (invalid) {
         check_failed(host, limit.field);
         CHECK(host.callbacks.size() == 1);
     } else {
@@ -282,6 +287,71 @@ void integer_domain_control() {
     CHECK(host.callbacks.size() == bars.size());
 }
 
+// Derived prices: two units lose 20,000,
+// then 60,000. Selling one makes the drawdown test look at both units.
+// With no stop the script closes the other and trades again on day four.
+template<class SetLimit>
+void trading_past_limit(SetLimit set, double amount, const char* first_exit, const char* last_exit,
+                        int trades) {
+    constexpr double market = std::numeric_limits<double>::quiet_NaN();
+    Fixture host([&](Fixture& s, const Bar&) {
+        switch (s.pine_bar_index()) {
+        case 0:
+            set(s, amount);
+            s.strategy_entry("pair", true, market, market, 2);
+            break;
+        case 2: s.strategy_close("pair", "cut", 1); break;
+        case 3: s.strategy_close_all("balance"); break;
+        case 5: s.strategy_entry("later", true); break;
+        case 6: s.strategy_close_all("done"); break;
+        }
+    }, 1'000'000);
+    host.set_syminfo_session("24x7");
+    host.set_syminfo_timezone("UTC");
+    const auto flat = [](int minute, double price) {
+        return Bar{price, price, price, price, 1, kT0 + minute * kMinute};
+    };
+    const Bar bars[] = {
+        flat(0, 40'000), flat(1, 40'000), flat(2, 30'000), flat(3, 10'000),
+        flat(4, 10'000), flat(3 * 1440, 10'000), flat(3 * 1440 + 1, 10'000),
+        flat(3 * 1440 + 2, 10'000),
+    };
+    host.run(bars, 8, "1", "1");
+    if (host.last_run_status() || !host.last_error().empty() || host.callbacks.size() != 8) {
+        std::fprintf(stderr, "NOT COMPARED %s: expected status 0, no error, 8 bars; got %d, '%s', %zu\n",
+                     current_row, host.last_run_status(), host.last_error().c_str(), host.callbacks.size());
+        ++failures;
+        return;
+    }
+    CHECK(host.trade_count() == trades);
+    if (host.trade_count() != trades) {
+        std::fprintf(stderr, "NOT COMPARED %s: expected %d trades, got %d\n",
+                     current_row, trades, host.trade_count());
+        return;
+    }
+    CHECK(host.get_trade(0).entry_id == "pair");
+    CHECK(host.get_trade(0).exit_comment == first_exit);
+    CHECK(host.get_trade(0).pnl == (std::strcmp(first_exit, "cut") == 0 ? -30'000 : -20'000));
+    CHECK(host.get_trade(trades - 1).exit_comment == last_exit);
+    CHECK(host.live_position_size() == 0);
+}
+
+void unbounded_limits() {
+    const double infinity = std::numeric_limits<double>::infinity();
+    const auto cash = [](Fixture& s, double v) { s.set_pine_risk_max_intraday_loss(v, false); };
+    const auto percent = [](Fixture& s, double v) { s.set_pine_risk_max_intraday_loss(v, true); };
+    const auto days = [](Fixture& s, double v) { s.set_pine_risk_max_cons_loss_days(v); };
+    const auto drawdown = [](Fixture& s, double v) { s.set_pine_risk_max_drawdown(v, false); };
+    trading_past_limit(cash, 15'000, source::kIntradayLossComment, "done", 2);
+    trading_past_limit(percent, 1.5, source::kIntradayLossComment, "done", 2);
+    trading_past_limit(days, 1, "cut", "balance", 2);
+    trading_past_limit(drawdown, 50'000, "cut", source::kMaxDrawdownComment, 2);
+    trading_past_limit(cash, infinity, "cut", "done", 3);
+    trading_past_limit(percent, infinity, "cut", "done", 3);
+    trading_past_limit(days, infinity, "cut", "done", 3);
+    trading_past_limit(drawdown, infinity, "cut", "done", 3);
+}
+
 void run_row(const std::string& label, const std::function<void()>& body) {
     if (only_row && label != only_row) return;
     current_row = label.c_str();
@@ -311,6 +381,7 @@ int main(int argc, char** argv) {
     run_row("SIX-SETTERS-VALID-OFF", [] { six_setters_control(false); });
     run_row("SIX-SETTERS-VALID-PREROLL", [] { six_setters_control(true); });
     run_row("INTEGER-DOMAINS-UNCHANGED", integer_domain_control);
+    run_row("TRADING-PAST-INFINITE-LIMITS", unbounded_limits);
     for (const auto& limit : kLimits) {
         for (const auto& value : kValues) {
             const std::string key = std::string(limit.label) + "-" + value.label;

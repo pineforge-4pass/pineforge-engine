@@ -38,7 +38,7 @@ struct Reading {
 
 // Keep the two boundaries in the sequence: both attempts at the close
 // have Phase::Close, even when there is no script order between them.
-// The phase names the end of a step's stretch. Where the stretch matters
+// The phase names the point or the stretch. Where the stretch matters
 // the row also gives how much of it was passed.
 enum Kind { Order, Call, Refused, Calculate, OnClose };
 struct Step {
@@ -225,10 +225,8 @@ const std::vector<Bar> turn_bars{flat(900), flat(900), {900, 1250, 890, 1100, 1,
 constexpr Step seed{Order, 1, Phase::Open, 900, 0, -100};
 constexpr Step reversal{Order, 2, Phase::High, 1000, 100, 500};
 constexpr Step read_turn{Calculate, 2, Phase::Close};
-// The call is due at the high and trades there, where the stretch to the
-// close starts. Its receipt names the end of that stretch: derived from
-// the rule, not measured.
-constexpr Step call_at_high(double units) { return {Call, 2, Phase::Close, 1250, units, 0, 0}; }
+// Derived from version 5 rule 1; the earlier phase was not measured.
+constexpr Step call_at_high(double units) { return {Call, 2, Phase::High, 1250, units, 0, 0}; }
 
 bool turn_no_fee(const char* name) {
     // Derived from the rule; the shape of a recorded case: a stop turns a short inside the bar.

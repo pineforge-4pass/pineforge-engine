@@ -141,6 +141,25 @@ bool stop_fills_match(const PineStrategyConfig& config, const Bar& bar,
 void stop_next_crossing() {
     CHECK(stop_fills_match(history_config(), high_second_bar, {0, 1, 1, 1}));
     CHECK(stop_fills_match(history_config(), high_third_bar, {0, 0, 1, 1}));
+
+    // Version 5 rule 1: the opening reply and the stop on the way
+    // to the high must not both inherit the destination of the move.
+    Client client(history_config());
+    client.place = [](Client& host, int execution) {
+        if (execution != 1) return;
+        host.strategy_order("at open", true, 1);
+        host.strategy_order("on the way", true, 1, na<double>(), 105);
+    };
+    client.walk({high_second_bar});
+    CHECK(client.last_run_status() == 0 && client.last_error().empty());
+    if (!expect_count("opening and crossing fills", client.fills.size(), 2)) return;
+    const auto& opening = client.fills[0];
+    const auto& crossing = client.fills[1];
+    CHECK(opening.request().label == "at open" && opening.resolved_price == 100);
+    CHECK(opening.cursor.point.path_phase == NativePathPhase::Open);
+    CHECK(crossing.request().label == "on the way" && crossing.resolved_price == 105);
+    CHECK(crossing.cursor.point.path_phase == NativePathPhase::High);
+    CHECK(crossing.cursor.t > 0 && crossing.cursor.t < 1);
 }
 
 bool market_fill_at(const native_order::ExecutionAppliedEvent& fill, const char* id,
@@ -603,10 +622,11 @@ void close_timing(Close form) {
     CHECK(fill.closed_units == (form == Close::PartialWithCap ? 1 : 4));
     // The rule is recorded on TradingView.
     // The fill belongs to the price of the sixth calculation and is visible
-    // at the seventh. The path cursor names the leg that follows the high.
+    // at the seventh.
     CHECK(fill.resolved_price == 106);
     CHECK(fill.resolved_price == client.reads[5].quote);
-    CHECK(fill.cursor.point.path_phase == NativePathPhase::Low);
+    // Derived from version 5 rule 1; the earlier phase was not measured.
+    CHECK(fill.cursor.point.path_phase == NativePathPhase::High);
     CHECK(client.reads[6].size == (form == Close::PartialWithCap ? 3 : 0));
     // expectation corrected (#1356): 102 -> 100, because execution 1's entry now fills at that execution's point.
     CHECK(client.reads[6].average == (form == Close::PartialWithCap ? 100 : 0));
@@ -1139,9 +1159,9 @@ void declared_switch_market_fill_point() {
             CHECK(client.last_error().empty() && client.fills.size() == 1);
             if (client.fills.size() != 1) continue;
             const auto& fill = client.fills.front();
+            // Derived from version 5 rule 1; the earlier phase was not measured.
             CHECK(fill.interval_open_ms() == high_second_bar.timestamp
-                  && fill.cursor.point.path_phase
-                      == ((coof || pooc) ? NativePathPhase::High : NativePathPhase::Open));
+                  && fill.cursor.point.path_phase == NativePathPhase::Open);
         }
     }
 }

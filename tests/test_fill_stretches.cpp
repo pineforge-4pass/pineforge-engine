@@ -10,8 +10,8 @@ using namespace pineforge;
 using Phase = NativePathPhase;
 constexpr double absent = std::numeric_limits<double>::quiet_NaN();
 
-// A fill names the stretch being walked. A decision names the point
-// reached, or None for the closing calculation.
+// A reply names the point reached. A crossing names the stretch.
+// The closing calculation has no path phase.
 struct Event {
     char kind;     // E opened, X closed, M maintenance, C calculation, F follow-up
     Phase phase;
@@ -260,24 +260,28 @@ int main() {
     const Bar path{99, 103, 90, 101, 1, 120'000};
     // Ten at 100 leave 995 after the fee. The call must wait for 99,
     // even for the short which is funded again by then.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     bool ok = check("R1 long then short", Begin::Long, 1005, path, {
         signal, {'E', C, 100, 10}, {'M', O, 99, 1}, {'C', O, 99, 9},
-        {'X', H, 99, 9}, {'C', H, 103, 0}, {'E', L, 103, -1},
-        {'C', L, 90, -1}, {'X', C, 90, 1}, {'C', end, 101, 0}});
+        {'X', O, 99, 9}, {'C', H, 103, 0}, {'E', H, 103, -1},
+        {'C', L, 90, -1}, {'X', L, 90, 1}, {'C', end, 101, 0}});
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     ok &= check("R2 short then short", Begin::Short, 1005, path, {
         signal, {'E', C, 100, -10}, {'M', O, 99, 1}, {'C', O, 99, -9},
-        {'X', H, 99, 9}, {'C', H, 103, 0}, {'E', L, 103, -1},
-        {'C', L, 90, -1}, {'X', C, 90, 1}, {'C', end, 101, 0}});
+        {'X', O, 99, 9}, {'C', H, 103, 0}, {'E', H, 103, -1},
+        {'C', L, 90, -1}, {'X', L, 90, 1}, {'C', end, 101, 0}});
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     ok &= check("R3 market chain", Begin::Market, 1000, path, {
-        signal, {'E', O, 99, 1}, {'C', O, 99, 1}, {'X', H, 99, 1},
-        {'C', H, 103, 0}, {'E', L, 103, -1}, {'C', L, 90, -1},
-        {'X', C, 90, 1}, {'C', end, 101, 0}});
+        signal, {'E', O, 99, 1}, {'C', O, 99, 1}, {'X', O, 99, 1},
+        {'C', H, 103, 0}, {'E', H, 103, -1}, {'C', L, 90, -1},
+        {'X', L, 90, 1}, {'C', end, 101, 0}});
     ok &= check("R4 two stops", Begin::Stops, 1000, path, {
         signal, {'E', H, 101, 1}, {'E', H, 102, 1}, {'C', H, 103, 2},
         {'C', end, 101, 2}});
-    // At 103 equity is 1000 against 1030; the buy starts the falling leg.
+    // At 103 equity is 1000 against 1030; the buy fills at the high.
+    // Derived from version 5 rule 1; the earlier phase was not measured.
     ok &= check("R5 call at high", Begin::HeldShort, 1030, path, {
-        signal, {'E', C, 100, -10}, {'M', L, 103, 1}, {'C', L, 90, -9},
+        signal, {'E', C, 100, -10}, {'M', H, 103, 1}, {'C', L, 90, -9},
         {'C', end, 101, -9}});
     ok &= check("R6 call at close", Begin::StopShort, 1040,
                 {100, 104, 90, 103, 1, 120'000}, {
@@ -288,25 +292,29 @@ int main() {
     ok &= check("R7 limit then default size", Begin::LimitExit, 4385,
                 {100, 110, 80, 93, 1, 120'000}, {
         signal, {'E', O, 100, 10}, {'C', O, 100, 10}, {'X', H, 102, 10},
-        {'C', H, 110, 0}, {'E', L, 110, -20}, {'C', L, 80, -20}, {'C', end, 93, -20}});
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {'C', H, 110, 0}, {'E', H, 110, -20}, {'C', L, 80, -20}, {'C', end, 93, -20}});
     // 90% of 1010 funds ten at the low. Using the final close for
     // admission refuses the short. The later rise calls the whole lot.
     ok &= check("R8 stop then market", Begin::StopExit, 1030,
                 {100, 120, 90, 118, 1, 120'000}, {
         signal, {'E', O, 100, 10}, {'C', O, 100, 10}, {'X', L, 98, 10},
-        {'C', L, 90, 0}, {'E', H, 90, -10}, {'C', H, 120, -10},
-        {'M', C, 120, 10}, {'C', end, 118, 0}});
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {'C', L, 90, 0}, {'E', L, 90, -10}, {'C', H, 120, -10},
+        {'M', H, 120, 10}, {'C', end, 118, 0}});
     // With fees, 960 remains after covering. Eighteen fit at the low
     // (810 margin) but not at the chart close (1080).
     const Bar rally{100, 130, 90, 120, 1, 120'000};
     ok &= check("R9 carried stop", Begin::Gap, 1000, rally, {
         {'C', end, 110, 0}, {'E', O, 100, -20}, {'C', O, 100, -20},
-        {'X', L, 100, 20}, {'C', L, 90, 0}, {'E', H, 90, 18},
-        {'C', H, 130, 18}, {'X', C, 130, 18}, {'C', end, 120, 0}});
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {'X', O, 100, 20}, {'C', L, 90, 0}, {'E', L, 90, 18},
+        {'C', H, 130, 18}, {'X', H, 130, 18}, {'C', end, 120, 0}});
     ok &= check("R9 waiting call", Begin::Leveraged, 1000, rally, {
         signal, {'E', C, 100, -20}, {'M', O, 100, 1}, {'C', O, 100, -19},
-        {'X', L, 100, 19}, {'C', L, 90, 0}, {'E', H, 90, 18},
-        {'C', H, 130, 18}, {'X', C, 130, 18}, {'C', end, 120, 0}});
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {'X', O, 100, 19}, {'C', L, 90, 0}, {'E', L, 90, 18},
+        {'C', H, 130, 18}, {'X', H, 130, 18}, {'C', end, 120, 0}});
 
     // recorded on TradingView with owned scripts (2026-12-12): two fills in one stretch get one calculation
     // M is an opposing one-unit market order. Its receipt is F in the
@@ -315,37 +323,45 @@ int main() {
     const Bar down{100, 110, 94, 101, 1, 120'000};
     ok &= check("R10 two sell stops", Begin::Entries, 1000, down, {
         signal, {'E', L, 98, -1}, {'E', L, 96, -1}, {'C', L, 94, -2},
-        {'F', H, 94, 1}, {'C', H, 110, -1}, {'C', end, 101, -1}},
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {'F', L, 94, 1}, {'C', H, 110, -1}, {'C', end, 101, -1}},
         {false, 98, 96});
     // A gap reaches only the nearer stop. The two decisions cannot merge.
     ok &= check("R10 separate stretches", Begin::Entries, 1000,
                 {97, 110, 94, 101, 1, 120'000}, {
         signal, {'E', O, 97, -1}, {'C', O, 97, -1}, {'E', L, 96, -1},
-        {'C', L, 94, -2}, {'F', H, 94, 1}, {'C', H, 110, -1}, {'C', end, 101, -1}},
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {'C', L, 94, -2}, {'F', L, 94, 1}, {'C', H, 110, -1}, {'C', end, 101, -1}},
         {false, 98, 96});
     // Both limits can execute as soon as their respective stops arm.
     ok &= check("R11 buy at activation", Begin::Entries, 1000, up, {
         signal, {'E', H, 102, 1}, {'E', H, 104, 1}, {'C', H, 106, 2},
-        {'F', L, 106, 1}, {'C', L, 90, 1}, {'C', end, 99, 1}},
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {'F', H, 106, 1}, {'C', L, 90, 1}, {'C', end, 99, 1}},
         {true, 102, 104, 103, 105});
     ok &= check("R11 sell at activation", Begin::Entries, 1000, down, {
         signal, {'E', L, 98, -1}, {'E', L, 96, -1}, {'C', L, 94, -2},
-        {'F', H, 94, 1}, {'C', H, 110, -1}, {'C', end, 101, -1}},
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {'F', L, 94, 1}, {'C', H, 110, -1}, {'C', end, 101, -1}},
         {false, 98, 96, 97, 95});
     // Activation alone triggers no decision. Both limits wait for the return.
     ok &= check("R12 buy on return", Begin::Entries, 1000, up, {
         signal, {'E', L, 98, 1}, {'E', L, 96, 1}, {'C', L, 90, 2},
-        {'F', C, 90, 1}, {'C', end, 99, 1}}, {true, 102, 104, 98, 96});
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {'F', L, 90, 1}, {'C', end, 99, 1}}, {true, 102, 104, 98, 96});
     ok &= check("R12 sell on return", Begin::Entries, 1000, down, {
         signal, {'E', H, 102, -1}, {'E', H, 104, -1}, {'C', H, 110, -2},
-        {'F', C, 110, 1}, {'C', end, 101, -1}}, {false, 98, 96, 102, 104});
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {'F', H, 110, 1}, {'C', end, 101, -1}}, {false, 98, 96, 102, 104});
     ok &= check("R13 two long exits", Begin::Exits, 1000, down, {
         signal, {'E', O, 100, 2}, {'C', O, 100, 2}, {'X', L, 98, 1},
-        {'X', L, 96, 1}, {'C', L, 94, 0}, {'F', H, 94, -1},
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {'X', L, 96, 1}, {'C', L, 94, 0}, {'F', L, 94, -1},
         {'C', H, 110, -1}, {'C', end, 101, -1}}, {true, 98, 96});
     ok &= check("R13 two short exits", Begin::Exits, 1000, up, {
         signal, {'E', O, 100, -2}, {'C', O, 100, -2}, {'X', H, 102, 1},
-        {'X', H, 104, 1}, {'C', H, 106, 0}, {'F', L, 106, 1},
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {'X', H, 104, 1}, {'C', H, 106, 0}, {'F', H, 106, 1},
         {'C', L, 90, 1}, {'C', end, 99, 1}}, {false, 102, 104});
     const Bar later{101, 102, 95, 99, 1, 180'000};
     ok &= check("R14 last leg", Begin::Entries, 1000,
@@ -365,23 +381,27 @@ int main() {
     // Five units, one closed per calculation: four go on the entry bar at
     // its four points, the last one at the close of the next bar.
     ok &= check("R16 five long units", Begin::Five, 1000, path, {
-        signal, {'E', O, 99, 5}, {'C', O, 99, 5}, {'X', H, 99, 1}, {'C', H, 103, 4},
-        {'X', L, 103, 1}, {'C', L, 90, 3}, {'X', C, 90, 1}, {'C', end, 101, 2},
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        signal, {'E', O, 99, 5}, {'C', O, 99, 5}, {'X', O, 99, 1}, {'C', H, 103, 4},
+        {'X', H, 103, 1}, {'C', L, 90, 3}, {'X', L, 90, 1}, {'C', end, 101, 2},
         {'X', end, 101, 1}, {'C', end, 99, 1}, {'X', end, 99, 1}}, {}, &later);
     ok &= check("R16 five short units", Begin::Five, 1000, path, {
-        signal, {'E', O, 99, -5}, {'C', O, 99, -5}, {'X', H, 99, 1}, {'C', H, 103, -4},
-        {'X', L, 103, 1}, {'C', L, 90, -3}, {'X', C, 90, 1}, {'C', end, 101, -2},
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        signal, {'E', O, 99, -5}, {'C', O, 99, -5}, {'X', O, 99, 1}, {'C', H, 103, -4},
+        {'X', H, 103, 1}, {'C', L, 90, -3}, {'X', L, 90, 1}, {'C', end, 101, -2},
         {'X', end, 101, 1}, {'C', end, 99, -1}, {'X', end, 99, 1}}, {false}, &later);
     // Two entries sent together: the calculation at the open sees both, so
     // both closes fill at the open's price.
     ok &= check("R17 two entries sent together", Begin::Together, 1000, path, {
-        signal, {'E', O, 99, 1}, {'E', O, 99, 1}, {'C', O, 99, 2}, {'X', H, 99, 1},
-        {'X', H, 99, 1}, {'C', H, 103, 0}, {'C', end, 101, 0}});
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        signal, {'E', O, 99, 1}, {'E', O, 99, 1}, {'C', O, 99, 2}, {'X', O, 99, 1},
+        {'X', O, 99, 1}, {'C', H, 103, 0}, {'C', end, 101, 0}});
     // The second is sent after the first one's fill. It trades at the open
     // too, but is first seen at the first extreme, where both closes fill.
     ok &= check("R18 second entry sent after the first", Begin::InTurn, 1000, path, {
-        signal, {'E', O, 99, 1}, {'C', O, 99, 1}, {'E', H, 99, 1}, {'C', H, 103, 2},
-        {'X', L, 103, 1}, {'X', L, 103, 1}, {'C', L, 90, 0}, {'C', end, 101, 0}}, {true, 90});
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        signal, {'E', O, 99, 1}, {'C', O, 99, 1}, {'E', O, 99, 1}, {'C', H, 103, 2},
+        {'X', H, 103, 1}, {'X', H, 103, 1}, {'C', L, 90, 0}, {'C', end, 101, 0}}, {true, 90});
 
     // Derived, not measured: these prices are invented. The check at the
     // close finds the shortage, the closing calculation still sees all ten
@@ -405,7 +425,8 @@ int main() {
     const Bar peak{100, 103, 96, 97, 1, 120'000};
     ok &= check("R20 older buy at the high", Begin::BuyWithCall, 1800, peak, {
         signal, {'E', H, 101, -10}, {'E', H, 102, -10}, {'C', H, 103, -20},
-        {'M', L, 103, 8}, {'C', L, 96, -12}, {'C', end, 97, -12}});
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {'M', H, 103, 8}, {'C', L, 96, -12}, {'C', end, 97, -12}});
 
     // Recorded on TradingView (2026-12-13): a waiting call stays when a later
     // look finds nothing short, and in one round buys trade before sells, the
@@ -416,7 +437,8 @@ int main() {
     ok &= check("R21 buy before the older sell", Begin::BuyBeforeCall, 1000,
                 {100, 110, 99, 109, 1, 120'000}, {
         signal, {'E', H, 101, 10}, {'E', H, 102, 10}, {'C', H, 110, 20},
-        {'F', C, 110, 1}, {'M', C, 110, 1}, {'C', end, 109, 20}});
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {'F', H, 110, 1}, {'M', H, 110, 1}, {'C', end, 109, 20}});
 
     // Recorded on TradingView (2026-12-13): strategy.cancel_all takes a
     // waiting margin call away, and the next look that finds the account
@@ -425,13 +447,15 @@ int main() {
     // 1920 and sends a buy for one.
     ok &= check("R22 cancel at the high", Begin::CancelCall, 1800, peak, {
         signal, {'E', H, 101, -10}, {'E', H, 102, -10}, {'C', H, 103, -20},
-        {'M', C, 96, 1}, {'C', end, 97, -19}});
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        {'M', L, 96, 1}, {'C', end, 97, -19}});
 
     // Derived, not measured: without fill calculations only the call trades
     // from the high; the bid still fills on the fall and the closing
     // calculation's market order waits for the next open.
     ok &= check("R23 call without fill calculations", Begin::RestingWithCall, 1800, peak, {
-        signal, {'E', H, 101, -10}, {'E', H, 102, -10}, {'M', L, 103, 8},
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        signal, {'E', H, 101, -10}, {'E', H, 102, -10}, {'M', H, 103, 8},
         {'X', L, 98, 1}, {'C', end, 97, -11}, {'F', O, 101, 1}, {'C', end, 99, -10}}, {}, &later);
     ok &= check("R23 funded path", Begin::RestingWithCall, 2600, peak, {
         signal, {'E', H, 101, -10}, {'E', H, 102, -10},

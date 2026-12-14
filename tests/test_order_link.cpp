@@ -15,6 +15,9 @@
 
 namespace pineforge::source {
 struct OrderLinkTest {
+    static auto& machine(OrderLink& link) { return link.run_->machine; }
+    static auto& account(OrderLink& link) { return link.run_->account; }
+    static const auto& note(const OrderLink& link, std::size_t ref) { return link.run_->notes.at(ref); }
     static const auto& orders(const OrderLink& link) {
         return link.run_->machine.orders();
     }
@@ -728,6 +731,78 @@ void exact_quotient_entry(int d) {
     }
 }
 
+// Version 5 rule 22: the change from a finite close to negative infinity
+// counts once. The next undefined change adds no loss.
+// Derived from the reading of days that are not finite, not measured.
+void losing_days_at_overflow(int) {
+    const double bottom = -std::numeric_limits<double>::infinity();
+    pine::orders::Risk one(100), two(100), later(100);
+    one.limits.losing_days = 1;
+    two.limits.losing_days = later.limits.losing_days = 2;
+    check("first loss stops the next day", true, one.end_day(bottom));
+    check("one day stopped", true, one.refuses());
+    check("first finite loss", false, two.end_day(99));
+    check("second loss stops the next day", true, two.end_day(bottom));
+    check("two days stopped", true, two.refuses());
+    check("one loss under two", false, later.end_day(bottom));
+    check("undefined change", false, later.end_day(bottom));
+    check("still trading", false, later.refuses());
+}
+
+// Exercise the account and its orders directly:
+// a nonfinite ticket cannot be published as a host trade.
+// Derived from the reading of days that are not finite, not measured.
+void loss_at_overflow(bool percent) {
+    using Access = source::OrderLinkTest;
+    Strategy s;
+    s.step(1);
+    auto& config = s.declaration();
+    config.initial_capital = 1'000'000;
+    config.margin_long = config.margin_short = 0;
+    config.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
+    config.commission_value = 2e296;
+    s.begin();
+    s.link.most_loss_per_day(percent ? 1.5 : 15'000, percent);
+    auto& machine = Access::machine(s.link);
+    auto& account = Access::account(s.link);
+    s.link.start(100, {86'400'000, 0, 1});
+    machine.jump(100);
+    machine.look(100);
+    machine.start();
+    constexpr order_machine::Steps units = 1'000'000'000'000;
+    s.enter("first", 1, units);
+    machine.jump(100);
+    if (!check("NOT COMPARED: opening units", units, machine.held())) return;
+    if (!check("NOT COMPARED: marked equity", -std::numeric_limits<double>::infinity(),
+               account.equity(101))) return;
+    machine.jump(101);
+    machine.look(101);
+    const auto closes = machine.margin_call(101);
+    if (!check("NOT COMPARED: daily close count", 1u, closes.size())) return;
+    const auto& close = closes.front();
+    check("daily close", source::kIntradayLossComment, Access::note(s.link, close.call.ref).comment);
+    check("whole lot", units, close.steps);
+    check("daily close price", 101, close.price);
+    check("daily close flat", 0, machine.held());
+    machine.start();
+    s.enter("same day", 1, 1);
+    check("same day stopped", 0u, machine.jump(101).size());
+    for (int day = 2; day <= 4; ++day) {
+        s.link.start(101, {day * 86'400'000LL, day, day});
+        machine.jump(101);
+        machine.look(101);
+        machine.start();
+        s.enter("later", 1, 1);
+        check("later entry", percent ? 0u : 1u, machine.jump(101).size());
+        machine.look(101);
+        check("no fresh close", 0u, machine.margin_call(101).size());
+        machine.start();
+        s.link.close_all();
+        check("later script close", percent ? 0u : 1u, machine.jump(101).size());
+        check("end of day", 0, machine.held());
+    }
+}
+
 // Derived from the drawdown rule: a cut leaves nine
 // units needing 405 at 90. Equity is 540 - 160 = 380, down 160.
 void drawdown_with_margin(int) {
@@ -751,12 +826,115 @@ void drawdown_with_margin(int) {
     check("no margin fill", 0, s.signed_position_size());
     check("no margin order made at the look", 0u, source::OrderLinkTest::margin_calls(s.link));
 }
+
+// Derived from the two limits, not measured.
+void loss_with_margin(bool by_id, bool at_close, bool limited) {
+    Strategy s;
+    s.declaration().close_entries_rule_any = by_id;
+    s.declaration().initial_capital = at_close ? 540 : 560;
+    s.declaration().margin_long = 50;
+    s.begin();
+    s.play(flat(0, 100), [&](const Piece&, bool) {
+        if (limited) s.link.most_loss_per_day(at_close ? 60 : 95, false);
+        if (at_close) {
+            // Low first. At the high 530 is covered. Only the close needs
+            // margin (500 against 480) and reaches the loss of 60.
+            s.enter("A", 1, 10, none, 106);
+        } else {
+            // At 95 the extra two need 570 against 510. Selling three
+            // at 94 restores cover. At 90 the loss is 18 + 70 + 10,
+            // and 462 covers 405, so only the earlier call can be waiting.
+            s.enter("A", 1, 10);
+            s.link.order("B", true, 95, none, 2, {}, {}, 0);
+            s.link.order("cut", false, none, 94, 3, {}, {}, 0);
+        }
+    });
+    s.play(at_close ? bar(1, 100, 106, 99, 100) : bar(1, 100, 101, 90, 92));
+    s.link.end();
+    const auto first = at_close ? 0u : 1u;
+    const auto count = first + (limited && !at_close ? 2u : 1u);
+    if (!check("NOT COMPARED: closed trades", count, s.closed_trade_count())) return;
+    if (!at_close) {
+        const auto cut = s.closed_trade(0);
+        check("script sale", "cut", cut.exit_id);
+        check("sale price", 94, cut.exit_price);
+        check("sold before the low", 3, cut.qty);
+    }
+    const double balance = at_close ? 10 : 9;
+    const double margin = at_close ? 1 : 4;
+    const auto cause = limited ? execution::CloseCause::RiskLimit : execution::CloseCause::Liquidation;
+    double closed = 0;
+    for (auto i = first; i < count; ++i) {
+        const auto t = s.closed_trade(i);
+        check("closing lot", i == first ? "A" : "B", t.entry_id);
+        check("closing price", at_close ? 100 : 90, t.exit_price);
+        check("closing comment", limited ? source::kIntradayLossComment : "Margin call", t.exit_comment);
+        check("closing cause", static_cast<int>(cause), static_cast<int>(t.close_cause));
+        closed += t.qty;
+    }
+    check("units taken", limited ? balance : margin, closed);
+    check("units left", limited ? 0 : balance - margin, s.signed_position_size());
+    check("margin calls made", limited ? 0u : 1u, source::OrderLinkTest::margin_calls(s.link));
+}
+
+// Each opening buy costs 100 against a daily limit of 50.
+// The intermediate prints are derived, not measured.
+// The small dip exposes a base taken before the fees even if the opening
+// tick repeats and the first loss check waits for a price change.
+void first_round_fees(int entries) {
+    Strategy s;
+    auto& config = s.declaration();
+    config.initial_capital = 100'000;
+    config.pyramiding = 2;
+    config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+    config.commission_value = 100;
+    s.set_syminfo_mintick(0.01);
+    s.begin();
+    s.play(flat(0, 47.10), [&](const Piece&, bool) {
+        s.link.most_loss_per_day(50, false);
+        for (int i = 0; i < entries; ++i) s.enter(std::to_string(i), 1, 100);
+    });
+    s.play(flat(1, 47.10, 1));
+    s.play(flat(2, 47.09, 1));
+    s.play(flat(3, 47.10, 1));
+    s.play(flat(4, 47.10, 1), [&](const Piece&, bool) { s.link.close_all("C"); });
+    const double sale = entries == 1 ? 47.08 : 48.31;
+    s.play(flat(5, sale, 1));
+    s.link.end();
+    if (!check("NOT COMPARED: closed lots", entries, s.closed_trade_count())) return;
+    for (int i = 0; i < entries; ++i) {
+        const auto t = s.closed_trade(i);
+        check("opening bar", 1, t.entry_bar_index);
+        check("opening cents", 4710, std::llround(t.entry_price * 100));
+        check("shares", 100, t.qty);
+        check("opening fee and share of sale fee", 100 + 100 / entries, t.commission);
+        check("script sale", "C", t.exit_comment);
+        check("sale bar", 5, t.exit_bar_index);
+        check("sale cents", std::llround(sale * 100), std::llround(t.exit_price * 100));
+    }
+    check("flat after sale", 0, s.signed_position_size());
+}
 } // namespace
 
 int main() {
     std::cerr << std::setprecision(17);
     exact_quotient_sizes();
+    run("one opening fee in the daily base", first_round_fees, 1);
+    run("two opening fees in the daily base", first_round_fees, 2);
+    run("consecutive losses at overflow", losing_days_at_overflow, 1);
+    run("daily cash loss at overflow", [](int) { loss_at_overflow(false); }, 1);
+    run("daily percent loss at overflow", [](int) { loss_at_overflow(true); }, 1);
     run("drawdown and margin", drawdown_with_margin, 1);
+    for (bool by_id : {false, true}) {
+        for (bool at_close : {false, true}) {
+            for (bool limited : {false, true}) {
+                const std::string name = std::string(by_id ? "ANY" : "FIFO")
+                    + (at_close ? " margin at close" : " waiting margin at low")
+                    + (limited ? " with daily loss" : " control");
+                run(name.c_str(), [=](int) { loss_with_margin(by_id, at_close, limited); }, 1);
+            }
+        }
+    }
     run("exact quotient from flat", exact_quotient_entry, 1);
     run("exact quotient turning long to short", exact_quotient_entry, -1);
     run("declared tick with price bands", [](int) { tick_table(); }, 1);

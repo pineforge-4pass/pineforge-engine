@@ -109,7 +109,8 @@ bool check(const char* bar, const std::vector<Fill>& fills, double open_tick, do
            double low_tick, double high) {
     if (!aligned(bar, fills)) return false;
     const auto at_open = [](const Fill& f) {
-        return f.phase == NativePathPhase::Open || (f.phase == NativePathPhase::Low && f.fraction == 0);
+        // Derived from version 5 rule 1; the earlier phase was not measured.
+        return f.phase == NativePathPhase::Open;
     };
     bool ok = expect(bar, "opening sale at open", at_open(fills[0]), true);
     ok &= expect(bar, "first buy at open", at_open(fills[1]), true);
@@ -117,10 +118,11 @@ bool check(const char* bar, const std::vector<Fill>& fills, double open_tick, do
     ok &= expect(bar, "opening buy", fills[1].booked, open_tick);
     ok &= check_units(bar, fills[0], fills[1], open_tick);
     ok &= expect(bar, "limit raw print", fills[2].raw, raw_low);
-    // An order called at an extreme fills at the start of the leg that leaves it.
-    ok &= expect(bar, "limit at low", fills[2].phase == NativePathPhase::High && fills[2].fraction == 0, true);
+    // Derived from version 5 rule 1; the earlier phase was not measured.
+    ok &= expect(bar, "limit at low", fills[2].phase == NativePathPhase::Low && fills[2].fraction == 0, true);
     ok &= expect(bar, "marketable limit", fills[2].booked, low_tick);
-    ok &= expect(bar, "re-entry at high", fills[3].phase == NativePathPhase::Close && fills[3].fraction == 0, true);
+    // Derived from version 5 rule 1; the earlier phase was not measured.
+    ok &= expect(bar, "re-entry at high", fills[3].phase == NativePathPhase::High && fills[3].fraction == 0, true);
     ok &= expect(bar, "market re-entry", fills[3].booked, high);
     ok &= check_units(bar, fills[2], fills[3], high);
     return ok;
