@@ -3,6 +3,7 @@
 #include "order_link_replay.hpp"
 #include "recorded_compare.hpp"
 
+#include <algorithm>
 #include <array>
 #include <optional>
 
@@ -243,10 +244,11 @@ Difference compare(const MoneyProgram& p, MoneyPlayer& host, const Recording& ex
     for (std::size_t i = 0; expected.equity && i < equity_bars.size(); ++i) {
         const auto bar = equity_bars[i];
         const auto want = (*expected.equity)[i], got = host.equity[bar];
-        // Float noise inside the allowance (F = 1e-6), rule 18c: one money
-        // allowance for every equity row.
+        const auto close = p.bars[bar].close;
+        // Float noise inside the allowance (F = 1e-6), rule 18c: account-level
+        // money, so the units are the equity's worth at that bar's close.
         if (!(std::abs(want - got) <= machine::money_allowance(
-                  p.price_tick, std::abs(expected.position[bar]), p.point_value))) {
+                  p.price_tick, std::abs(want) / (close * p.point_value), p.point_value))) {
             std::ostringstream recorded, played;
             recorded << std::setprecision(17) << want;
             played << std::setprecision(17) << got;
