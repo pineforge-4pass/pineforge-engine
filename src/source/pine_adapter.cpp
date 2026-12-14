@@ -380,70 +380,36 @@ std::uint64_t PlacementTable::command_sequence_for(const std::string& source_id,
     return any;
 }
 
+#if PINEFORGE_PLACEMENT_AUDIT
 namespace detail {
-namespace {
-// The tombstone audit's state: every erased row, per table, and every read
-// that reached one, per source line. One process-wide instance; the Pine
-// adapter is single-threaded per host.
-struct PlacementAudit {
-    std::map<const PlacementTable*,
-             std::map<std::uint64_t, std::unique_ptr<PlacementSnapshot>>> tombstones;
-    std::map<std::pair<int, unsigned>, std::uint64_t> hits;
-    std::vector<std::pair<std::uint64_t, const PlacementSnapshot*>> view;
-    ~PlacementAudit() { // Audit builds report to stderr if no log is available.
-        const char* path = std::getenv("PINEFORGE_PLACEMENT_AUDIT_LOG");
-        std::FILE* out = path ? std::fopen(path, "a") : nullptr;
-        std::uint64_t rows = 0;
-        for (const auto& table : tombstones) rows += table.second.size();
-        std::fprintf(out ? out : stderr,
-                     "placement-audit: %zu sites hit, %llu tombstones retained at exit\n",
-                     hits.size(), static_cast<unsigned long long>(rows));
-        for (const auto& hit : hits) {
-            std::fprintf(out ? out : stderr, "placement-audit: %s pine_adapter line %u: %llu\n",
-                         hit.first.first == 0 ? "lookup" : "scan", hit.first.second,
-                         static_cast<unsigned long long>(hit.second));
-        }
-        if (out) std::fclose(out);
+PlacementAudit::~PlacementAudit() {
+    const char* path = tz_util::environment_value("PINEFORGE_PLACEMENT_AUDIT_LOG");
+    std::FILE* out = path ? std::fopen(path, "a") : nullptr;
+    std::fprintf(out ? out : stderr,
+                 "placement-audit: %zu sites hit, %zu tombstones retained at exit\n",
+                 hits.size(), tombstones.size());
+    for (const auto& hit : hits) {
+        std::fprintf(out ? out : stderr, "placement-audit: %s pine_adapter line %u: %llu\n",
+                     hit.first.first == 0 ? "lookup" : "scan", hit.first.second,
+                     static_cast<unsigned long long>(hit.second));
     }
-};
-PlacementAudit& placement_audit() {
-    static PlacementAudit audit;
-    return audit;
-}
-} // namespace
-
-void placement_audit_erase(const PlacementTable* table, std::uint64_t incarnation,
-                           PlacementSnapshot&& row) {
-    placement_audit().tombstones[table][incarnation] =
-        std::make_unique<PlacementSnapshot>(std::move(row));
+    if (out) std::fclose(out);
 }
 
-void placement_audit_forget(const PlacementTable* table) noexcept {
-    placement_audit().tombstones.erase(table);
+void placement_audit_scan_hit(const PlacementTable* table, std::uint64_t, unsigned line) noexcept {
+    ++table->audit_->hits[{1, line}];
 }
 
-void placement_audit_miss(const PlacementTable* table, std::uint64_t incarnation,
-                          unsigned line) noexcept {
-    auto& audit = placement_audit();
-    const auto stones = audit.tombstones.find(table);
-    if (stones == audit.tombstones.end() || stones->second.count(incarnation) == 0) return;
-    ++audit.hits[{0, line}];
-}
-
-void placement_audit_scan_hit(const PlacementTable*, std::uint64_t, unsigned line) noexcept {
-    ++placement_audit().hits[{1, line}];
-}
-
-const std::vector<std::pair<std::uint64_t, const PlacementSnapshot*>>*
-placement_audit_tombstones(const PlacementTable* table) {
-    auto& audit = placement_audit();
-    const auto stones = audit.tombstones.find(table);
-    if (stones == audit.tombstones.end()) return nullptr;
-    audit.view.clear();
-    for (const auto& stone : stones->second) audit.view.emplace_back(stone.first, stone.second.get());
-    return &audit.view;
+const PlacementAudit::View* placement_audit_tombstones(const PlacementTable* table) {
+    auto* audit = table->audit_.get();
+    if (!audit || audit->tombstones.empty()) return nullptr;
+    audit->view.clear();
+    for (const auto& stone : audit->tombstones)
+        audit->view.emplace_back(stone.first, stone.second.get());
+    return &audit->view;
 }
 } // namespace detail
+#endif
 
 namespace {
 // A whole-table scan's audit: the scan reads only the retained rows, and in a
@@ -805,6 +771,10 @@ void PineExecutionAdapter::reset_for_run() {
     cohorts_by_id_.clear();
     pending_scan_work_ = {}; retirement_work_ = {};
     placement_.clear();
+#if PINEFORGE_PLACEMENT_AUDIT
+    // Report even a run that never erases a row.
+    placement_.audit_ = std::make_unique<detail::PlacementAudit>();
+#endif
     live_by_source_key_.clear();
     clear_bracket_families();
     pending_write(pending_bracket_legs_).clear();

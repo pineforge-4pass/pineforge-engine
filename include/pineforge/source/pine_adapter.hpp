@@ -439,32 +439,28 @@ struct PlacementSnapshot {
     PineCancellationReceipt cancellation{};
 };
 
-class PlacementTable;
-
-namespace detail {
-// The tombstone audit of the placement table. A build whose
-// every TU is compiled with -DPINEFORGE_PLACEMENT_AUDIT=1 (CMAKE_CXX_FLAGS)
-// keeps every erased row aside instead of freeing it, and records every read
-// that would have reached one: a lookup of an erased incarnation, and a
-// whole-table scan whose predicate an erased row satisfies. Readers see
-// exactly what an ordinary build sees; the audit only counts, and prints its
-// counts at exit (to $PINEFORGE_PLACEMENT_AUDIT_LOG, else stderr). One
-// process-wide record: audit single-threaded runs. Not installed API.
-void placement_audit_erase(const PlacementTable* table, std::uint64_t incarnation,
-                           PlacementSnapshot&& row);
-void placement_audit_forget(const PlacementTable* table) noexcept;
-void placement_audit_miss(const PlacementTable* table, std::uint64_t incarnation,
-                          unsigned line) noexcept;
-void placement_audit_scan_hit(const PlacementTable* table, std::uint64_t incarnation,
-                              unsigned line) noexcept;
-// The erased rows the audit keeps for `table`, ascending, or null.
-const std::vector<std::pair<std::uint64_t, const PlacementSnapshot*>>*
-placement_audit_tombstones(const PlacementTable* table);
-
-} // namespace detail
-
 #ifndef PINEFORGE_PLACEMENT_AUDIT
 #define PINEFORGE_PLACEMENT_AUDIT 0
+#endif
+
+#if PINEFORGE_PLACEMENT_AUDIT
+class PlacementTable;
+namespace detail {
+// Each table owns one run's erased rows, read counts and scan buffer.
+// Clearing or destroying the table reports that run and releases all three.
+struct PlacementAudit {
+    using View = std::vector<std::pair<std::uint64_t, const PlacementSnapshot*>>;
+    std::map<std::uint64_t, std::unique_ptr<PlacementSnapshot>> tombstones;
+    std::map<std::pair<int, unsigned>, std::uint64_t> hits;
+    View view;
+    ~PlacementAudit();
+};
+
+// Ascending erased rows, valid until the next scan or reset of this table.
+const PlacementAudit::View* placement_audit_tombstones(const PlacementTable* table);
+void placement_audit_scan_hit(const PlacementTable* table, std::uint64_t incarnation,
+                              unsigned line) noexcept;
+} // namespace detail
 #endif
 
 // Source placement evidence, keyed by the native request handle's
@@ -592,7 +588,7 @@ public:
         erased_minima_.clear(); sequence_index_.reset(); sequence_queries_ = sequence_rows_ = 0;
         erased_foreign_ids_.clear();
 #if PINEFORGE_PLACEMENT_AUDIT
-        detail::placement_audit_forget(this);
+        audit_.reset();
 #endif
     }
     std::uint64_t visited_slots() const noexcept { return visited_slots_; } // Observer only; never folded.
@@ -634,7 +630,7 @@ public:
     iterator find(std::uint64_t incarnation, unsigned line = __builtin_LINE()) noexcept {
         PlacementSnapshot* row = locate(incarnation);
         if (!row) {
-            detail::placement_audit_miss(this, incarnation, line);
+            audit_miss(incarnation, line);
             return end();
         }
         return iterator(this, incarnation, row);
@@ -643,7 +639,7 @@ public:
                         unsigned line = __builtin_LINE()) const noexcept {
         const PlacementSnapshot* row = locate(incarnation);
         if (!row) {
-            detail::placement_audit_miss(this, incarnation, line);
+            audit_miss(incarnation, line);
             return end();
         }
         return const_iterator(this, incarnation, row);
@@ -733,7 +729,8 @@ public:
         --size_;
         ++erased_rows_;
 #if PINEFORGE_PLACEMENT_AUDIT
-        detail::placement_audit_erase(this, incarnation, std::move(*node));
+        if (!audit_) audit_ = std::make_unique<detail::PlacementAudit>();
+        audit_->tombstones[incarnation] = std::move(node);
 #else
         if (spare_.size() < kSpareNodes) spare_.push_back(std::move(node));
 #endif
@@ -858,6 +855,15 @@ private:
     friend class PineExecutionAdapter;
     std::uint64_t pending_observer_version_ = 0;
     std::vector<std::unique_ptr<PlacementSnapshot>> spare_;
+#if PINEFORGE_PLACEMENT_AUDIT
+    friend const detail::PlacementAudit::View* detail::placement_audit_tombstones(const PlacementTable*);
+    friend void detail::placement_audit_scan_hit(const PlacementTable*, std::uint64_t, unsigned) noexcept;
+    std::unique_ptr<detail::PlacementAudit> audit_;
+
+    void audit_miss(std::uint64_t incarnation, unsigned line) const noexcept {
+        if (audit_ && audit_->tombstones.count(incarnation)) ++audit_->hits[{0, line}];
+    }
+#endif
 };
 
 // Acceptance-ordered opening roster. size()/digest() describe all accepted
