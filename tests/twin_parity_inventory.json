@@ -595,6 +595,10 @@
     "test_tv_money_carried_pooc": {
       "baseAssertions": 43,
       "reason": "the pyramiding-2 scope follows the margin residual TradingView tapes (tests/fixtures/margin_residual w5b-ms-eur-p100-pyr2 against w5b-sz-eur-p100-10m-0410): a one-lot full-margin long under process_orders_on_close takes its one-unit money call whatever pyramiding the strategy declares, so that scope takes the call carried() pins instead of none"
+    },
+    "test_tv_money_precision": {
+      "baseAssertions": 41,
+      "reason": "Private expected values re-pinned on 2026-12-14 from recorded TradingView rules (derived, not measured); the twin keeps the public base's shape."
     }
   },
   "removed": [
