@@ -304,15 +304,15 @@
       "baseAssertions": 25,
       "reason": "private lifecycle availability is rewritten to public trade timing",
       "twin": "test_exit_lifecycle_availability_l4c.cpp",
-      "twinAssertionSha256": "e8928873a3cf4b1c1a15e418808e3032b05cd9b7615e587e40d50e9dcf3bb8c7",
-      "twinAssertions": 25
+      "twinAssertionSha256": "fc300e87ba123a95ab390b6bbef1d2a6ee4622ac83dd2eba4d95905d438fa477",
+      "twinAssertions": 26
     },
     "test_exit_lifecycle_clock": {
       "baseAssertions": 43,
       "reason": "fixture-owner clock reads are rewritten through the fixture facade",
       "twin": "test_exit_lifecycle_clock_l4c.cpp",
-      "twinAssertionSha256": "3266ffaffd877b32a26f2fd303f069046b7ee413235949b4164ab77bcd429134",
-      "twinAssertions": 43
+      "twinAssertionSha256": "b31e93843345a2c11025c20a7377bdc773952deae5f72cc4fe19b3dc33513a8a",
+      "twinAssertions": 45
     },
     "test_exit_lifecycle_reflection": {
       "baseAssertions": 11,
@@ -455,8 +455,8 @@
       "baseAssertions": 142,
       "reason": "the first entry spends the configured limit; the reversing entry closes the first lot, so the later close adds no fill; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_pine_cap_boundary_l4a.cpp",
-      "twinAssertionSha256": "0a7fc5c11b471d2b54a0783cbba2559f0d251efe7a66be0f7f5c3816e45f7467",
-      "twinAssertions": 137
+      "twinAssertionSha256": "1987707023e6315b255c58b39afff8209e2d0eed181f541c3771204e3a2f48d7",
+      "twinAssertions": 142
     },
     "test_pooc_coof_reversal_gross_admission": {
       "baseAssertions": 28,
@@ -469,8 +469,8 @@
       "baseAssertions": 66,
       "reason": "the three rows that left an add open follow the R5 W4-ENG-POOC-SAMEPASS TradingView tapes (w4-f19a-pooc cells A, B and F): a from_entry \"\" exit without a quantity, the book's only exit, is sized on the position it fills against, so an add filled before that fill -- a same-id replacement, a later bar's entry, a same-bar add placed after the exit -- is closed with it; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
       "twin": "test_pooc_global_full_exit_l4c.cpp",
-      "twinAssertionSha256": "8a9990bc01e706100ca89cede14af5b452e6bfb8a7dd62934bcb5d0d8ef98cf7",
-      "twinAssertions": 70
+      "twinAssertionSha256": "731762eae5b485836839d2d37ab9ad43ae7eb31691320533ec9451ef4b46733e",
+      "twinAssertions": 73
     },
     "test_pooc_long_money_before_trail": {
       "baseAssertions": 38,
@@ -539,8 +539,8 @@
       "baseAssertions": 105,
       "reason": "the twin's checks were corrected with the second head's test updates (its expectation corrected lines give the reason), so they no longer match the base's; recorded with the fixture tool",
       "twin": "test_short_seed_close_collision_l4b.cpp",
-      "twinAssertionSha256": "90cb9a43121c05b7c1201f184f529340441cf4864fce8e52687866bc467c0f3d",
-      "twinAssertions": 105
+      "twinAssertionSha256": "10b7b19364fb873f169122559e4852aa3c109e1ea30f2239c3cfab48e7390934",
+      "twinAssertions": 107
     },
     "test_small_money_margin_residual": {
       "baseAssertions": 31,
