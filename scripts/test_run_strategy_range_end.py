@@ -966,6 +966,19 @@ class RangeEndRowSymmetryTests(unittest.TestCase):
             self.assertEqual([r["Date and time"] for r in rows if r["Type"] == "Exit long"],
                              ["2026-05-01 00:00", "2026-05-01 00:00", "2026-04-29 02:15"])
 
+    def test_recorded_chart_start_without_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            first = _utc_ms(2026, 4, 30)
+            feed, out = self._probe(d, [], {"rangeProvenance": {
+                "requestedRange": {"from": first - FIFTEEN_MIN},
+                "returnedRange": {"from": first},
+            }})
+            _run_main(d, feed, out, [])
+            metadata = _FakeStrategy.calls[0].get("syminfo_metadata") or {}
+            # Derived from rule 25 (machine play); no TradingView reading
+            self.assertEqual(metadata.get("series_origin_ms"), first)
+
     def test_tape_without_rows_is_unchanged(self) -> None:
         # Header only: no TV window, so no regime, no bound — the run
         # measures the feed it was given and writes every trade, the
