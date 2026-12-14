@@ -9435,6 +9435,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
 endif()
 # --- lane open-buy-before-sell end ---
 
+# --- lane split-exit-fifo-view begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    pineforge_add_unit_test(test_split_exit_fifo_view)
+endif()
+# --- lane split-exit-fifo-view end ---
+
 # --- lane order-bars begin ---
 add_test(NAME test_order_v44_groups COMMAND test_order_bars
     "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/order_machine_v44/groups-mixed.tsv")
