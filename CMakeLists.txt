@@ -42,6 +42,8 @@ option(PINEFORGE_BUILD_EXAMPLES
 # the source-including tests) is skipped with a STATUS line.
 option(PINEFORGE_BUILD_SOURCE_LAYER
     "Build the TradingView/Pine source-adapter layer (src/source, src/compat/pine)" ON)
+option(PINEFORGE_PLACEMENT_AUDIT
+    "Retain erased placements and report reads of them per run" OFF)
 option(PINEFORGE_BUILD_CORPUS_STRATEGIES
     "Build a strategy.so per .pine in corpus/ from its generated.cpp" OFF)
 option(PINEFORGE_BUILD_TUTORIAL
@@ -462,6 +464,18 @@ if(PINEFORGE_BUILD_TESTS)
     add_executable(aggregate_feed tools/aggregate_feed.cpp)
     target_link_libraries(aggregate_feed PRIVATE pineforge)
     target_compile_options(aggregate_feed PRIVATE -ffp-contract=off)
+endif()
+
+if(PINEFORGE_PLACEMENT_AUDIT AND PINEFORGE_BUILD_SOURCE_LAYER)
+    # The adapter and every consumer of its inline table operations must agree.
+    target_compile_definitions(pineforge PUBLIC PINEFORGE_PLACEMENT_AUDIT=1)
+    if(PINEFORGE_BUILD_TESTS)
+        find_package(Threads REQUIRED)
+        add_executable(test_placement_audit_concurrency tests/test_placement_audit_concurrency.cpp)
+        target_link_libraries(test_placement_audit_concurrency PRIVATE pineforge Threads::Threads)
+        target_compile_options(test_placement_audit_concurrency PRIVATE -UNDEBUG)
+        add_test(NAME test_placement_audit_concurrency COMMAND test_placement_audit_concurrency)
+    endif()
 endif()
 
 # === Tutorial strategy (opt-out) =======================================
