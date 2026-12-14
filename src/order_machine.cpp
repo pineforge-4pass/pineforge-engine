@@ -1048,16 +1048,12 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
             p.called_level = *p.level;
             p.called_text = p.text;
             p.record = ExitRecord{*p.level, units, p.text, call.text};
-            // Rule 11b: a direct call can match the last call at this
-            // place even while the order stands beside an older record.
-            // A look has only the record, not the last call, to match.
+            // Rule 11b: even after a full reduction, compare only with the record.
             if (same && prev->record
-                && ((terms && prev->last_call && prev->last_call->matches(*p.level, units, p.text, call))
-                    || (prev->record->matches(*p.level, units, p.text, call)
-                        && (repeated || x.made == wanted || x.made != units)))) {
+                && prev->record->matches(*p.level, units, p.text, call)
+                && (repeated || x.made == wanted || x.made != units)) {
                 p.place = prev->place;
                 p.steps = prev->steps;
-                p.last_call = terms ? p.record : prev->last_call;
                 p.record = prev->record;
                 if (prev->level != p.level || prev->text != p.text || prev->steps != units) {
                     p.level = prev->level;
@@ -1074,13 +1070,11 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
             && (!prev->steps || (x.made == wanted && units == wanted))) {
             p.place = prev->place;
             p.steps = prev->steps;
-            p.last_call = prev->last_call;
             continue;
         }
         p.steps = units;
         const bool same_place = same && prev->level == p.level && prev->steps == p.steps;
         p.place = same_place ? prev->place : ++state_.tail;
-        p.last_call = terms ? p.record : (same_place ? prev->last_call : std::nullopt);
         kept &= same_place;
         // The first order after a full reduction stands beside the old record.
         if (same && !prev->steps && prev->record && p.record) p.record = prev->record;
@@ -1141,6 +1135,8 @@ What Machine::attach(Lot& lot, const Cover& call, Round& round, bool birth) {
     // A named call and a general one can put the same key on a new
     // lot twice. A later call replaces only the first.
     auto& exits = lot.exits;
+    // Kept at the earlier value: no TradingView reading yet.
+    // PROBE: first amendment of a shared exit id: does the first sale come at the named exit's level or at the amended general exit's level?
     auto it = birth ? exits.end() : std::find_if(exits.begin(), exits.end(),
         [&](const Exit& x) { return x.call.key == call.call.key; });
     const bool found = it != exits.end();

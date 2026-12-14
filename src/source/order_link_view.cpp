@@ -10,7 +10,6 @@ namespace pineforge::source {
 namespace {
 using order_machine::Cover;
 using order_machine::Leg;
-using order_machine::Lot;
 using order_machine::Price;
 using order_machine::State;
 using Row = OrderLink::StandingOrder;
@@ -45,17 +44,11 @@ void request(Row& row, const Cover& cover) {
         row.percent = cover.wish.numerator();
 }
 
-// A named call can end before the last of its exits. Notes can also be
-// shared by two scopes. Only report a wish the work still identifies.
-const Cover* covering(const State& state, const Lot& lot, const order_machine::Exit& exit) {
-    const Cover* found = nullptr;
-    for (const auto& cover : state.cover) {
-        if (cover.waiting || cover.call.ref != exit.call.ref || !cover.scope.includes(lot.id))
-            continue;
-        if (found) return nullptr;
-        found = &cover;
-    }
-    return found;
+// An exit can outlive its cover. Only its own ticket identifies a live request.
+const Cover* covering(const State& state, order_machine::Ticket number) {
+    for (const auto& cover : state.cover)
+        if (cover.number == number) return &cover;
+    return nullptr;
 }
 } // namespace
 
@@ -156,7 +149,7 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
         for (const auto& exit : lot.exits) {
             // Only a declared order has a note, even while waiting for its lot below.
             if (exit.asleep || !exit.call.ref) continue;
-            const auto* cover = covering(state, lot, exit);
+            const auto* cover = covering(state, exit.cover);
             const auto claim = [&](Steps units) {
                 auto row = describe(exit.call);
                 row.from_entry = lot.id;
