@@ -60,6 +60,8 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     order_machine::Allowed asked(const order_machine::Asked& call) override {
         return account.asked(call);
     }
+    void mark_loss(double price);
+    void arrive(double price) override;
     order_machine::Due booked(const order_machine::Booked& lot, order_machine::Steps waiting) override;
     order_machine::Due look(double price, order_machine::Steps waiting) override;
     void traded(const order_machine::Fill& fill) override;

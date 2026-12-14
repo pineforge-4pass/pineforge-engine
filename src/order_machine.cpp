@@ -1508,7 +1508,16 @@ std::optional<double> Machine::stands(double tick) {
     return start;
 }
 
+// A reply stays at the same halt. On the way to the next print only
+// a trail start gives the account a halt of its own.
+void Machine::mark_arrival(const Round& round) {
+    if (money_ && round.from == From::NextPoint
+        && (round.visit != Visit::OnTheWay || start_at(round.price)))
+        money_->arrive(round.price);
+}
+
 std::vector<Fill> Machine::trade(Round round, double through) {
+    mark_arrival(round);
     if (round.from == From::ThisPoint) trails(round);
     auto fills = rounds(round, through);
     const auto start = stands(round.price);
@@ -1532,6 +1541,7 @@ void Machine::second(Round& round, std::vector<Fill>& fills) {
 // Orders can remove a start. Decide whether the price is a stop
 // after they trade and before the account can put exits to sleep.
 bool Machine::steps(Round& round, std::vector<Fill>& fills) {
+    mark_arrival(round);
     drain(round, fills);
     const auto start = stands(round.price);
     trails(round, start);

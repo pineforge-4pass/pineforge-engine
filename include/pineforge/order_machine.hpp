@@ -342,6 +342,9 @@ public:
     virtual Due booked(const Booked& lot, Steps waiting) = 0;
     virtual Due look(double price, Steps waiting) = 0;
     virtual void traded(const Fill&) {}
+    // Mark the position carried to a halt, before its first round trades.
+    // Orders from the account still take their turn at look().
+    virtual void arrive(double) {}
 };
 
 // Lots: one balance cannot tell how much of a particular id is left.
@@ -493,6 +496,7 @@ private:
     void open(const Fill& fill, Round& round);
     Fill fill(const Turn& due, Round& round);
     void collect(const Lot& lot, const Exit& exit, Round& round, bool limits, double through = 0);
+    void mark_arrival(const Round& round);
     std::vector<Fill> trade(Round round, double through);
     std::vector<Fill> rounds(Round& round, double through = 0);
 };
