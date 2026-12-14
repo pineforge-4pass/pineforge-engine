@@ -1,7 +1,9 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -139,6 +141,95 @@ bool default_counts_each_leg() {
     // limit, so the bracket closes it at 17:45.
     return expect_last(s, "default leg", 4, at(10, 0), at(17, 45), false);
 }
+
+bool cap_at_close_waits_for_next_open() {
+    class OneFillDay final : public source::PineStrategyHost {
+    public:
+        OneFillDay() {
+            source::PineStrategyConfig cfg{};
+            cfg.initial_capital = 50'000;
+            cfg.process_orders_on_close = true;
+            cfg.calc_on_order_fills = false;
+            cfg.pyramiding = 1;
+            cfg.close_entries_rule_any = false;
+            cfg.margin_long = cfg.margin_short = 100;
+            cfg.slippage = 2;
+            cfg.commission_value = 0;
+            configure_pine_strategy(cfg);
+            set_syminfo_timezone("UTC");
+            set_syminfo_session("24x7");
+            set_syminfo_string("currency", "USD");
+            set_syminfo_mintick(0.05);
+            set_syminfo_pointvalue(1);
+            set_syminfo_metadata("qty_step", 1);
+        }
+
+        void on_source_bar(const Bar&) override {
+            set_pine_risk_max_intraday_filled_orders(1);
+            constexpr double market = std::numeric_limits<double>::quiet_NaN();
+            last_bar = pine_bar_index();
+            if (last_bar == 1) strategy_entry("Go", true, market, market, 4);
+            if (last_bar == 2) strategy_entry("Retry", true, market, market, 4);
+        }
+
+        void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                     const NativeDecisionContext&) override {
+            fills.push_back(fill);
+            if (fill.request().label == "Retry") ++retry_fills;
+        }
+
+        std::vector<native_order::ExecutionAppliedEvent> fills;
+        int retry_fills = 0;
+        int last_bar = -1;
+    } script;
+
+    constexpr std::int64_t start = 1'743'415'200'000LL; // 2025-03-31 10:00 UTC
+    constexpr std::int64_t step = 900'000;
+    const Bar bars[] = {
+        {200.00, 201.00, 199.00, 200.50, 1, start},
+        {200.50, 201.50, 199.50, 201.00, 1, start + step},
+        {200.80, 201.20, 200.40, 200.90, 1, start + 2 * step},
+        {200.90, 201.30, 200.60, 201.00, 1, start + 3 * step},
+    };
+    script.run(bars, 4, "15", "15", false);
+
+    constexpr char omitted[] = "NOT COMPARED: forced close comment and control without orders on the close";
+    // Rule 3: calculate through bar 3. Rule 22: only Go and the cap sell fill, closing one trade.
+    if (!script.last_error().empty() || script.last_bar != 3 || script.fills.size() != 2
+        || script.closed_trade_count() != 1) {
+        std::printf("FAIL daily cap: NOT COMPARED: expected bar 3, 2 fills, 1 trade, no error; "
+                    "got bar %d, %zu fills (%d Retry), %zu trades, error '%s'; %s\n",
+                    script.last_bar, script.fills.size(), script.retry_fills,
+                    script.closed_trade_count(), script.last_error().c_str(), omitted);
+        return false;
+    }
+
+    const auto& go = script.fills[0];
+    const auto& sale = script.fills[1];
+    const auto trade = script.get_trade(0);
+    const double position = script.live_position_size();
+    // Rule 3c, 4, 13: buy four at bar 1's close plus two ticks, 201.00 + 0.10.
+    const bool entry = go.request().label == "Go" && go.interval_index() == 1
+        && go.cursor.point.path_phase == NativePathPhase::Close && go.opened_units == 4
+        && std::abs(go.resolved_price - 201.10) < 1e-9;
+    // Rule 22, 3d, 21d, 13: sell all four at the next open less two ticks, 200.80 - 0.10.
+    const bool exit = sale.interval_index() == 2 && sale.cursor.point.path_phase == NativePathPhase::Open
+        && sale.closed_units == 4 && std::abs(sale.resolved_price - 200.70) < 1e-9;
+    // Rule 15, 17: the one long lot earns 4 * (200.70 - 201.10) = -1.60 with no fees.
+    const bool closed = trade.entry_id == "Go" && trade.is_long && trade.qty == 4
+        && trade.entry_time == bars[1].timestamp && trade.exit_time == bars[2].timestamp
+        && trade.entry_price == go.resolved_price && trade.exit_price == sale.resolved_price
+        && std::abs(trade.pnl + 1.60) < 1e-9;
+    // Rule 22: Retry cannot trade again that day, so bar 3 ends flat.
+    const bool ok = entry && exit && closed && script.retry_fills == 0 && position == 0;
+    std::printf("%s daily cap: expected Go long 4 at bar 1 close 201.10, bar 2 open 200.70, "
+                "one trade -1.60, no Retry fills, flat; got fills %d@%g -> %d@%g, "
+                "trade %s %g at %g -> %g, profit %g, Retry fills %d, position %g; %s\n",
+                ok ? "PASS" : "FAIL", go.interval_index(), go.resolved_price, sale.interval_index(),
+                sale.resolved_price, trade.entry_id.c_str(), trade.qty, trade.entry_price,
+                trade.exit_price, trade.pnl, script.retry_fills, position, omitted);
+    return ok;
+}
 } // namespace
 
 int main() {
@@ -146,5 +237,6 @@ int main() {
     failed += !day_entry_is_held();
     failed += !one_night_still_halts();
     failed += !default_counts_each_leg();
+    failed += !cap_at_close_waits_for_next_open();
     return failed != 0;
 }
