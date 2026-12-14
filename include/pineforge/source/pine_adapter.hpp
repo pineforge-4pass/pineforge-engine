@@ -859,9 +859,8 @@ private:
     // Physical policy only; the derived backing remains lazy and rebuildable.
     CacheCapacity sequence_cache_capacity_ = CacheCapacity::from_payload(512, 64 * 1024);
     Minima erased_minima_;
-    // Up to three distinct source ids of erased non-margin rows: as many as
-    // erased_non_margin_id_outside() can ever need.
-    std::vector<SourceId> erased_foreign_ids_;
+    // Distinct source IDs of erased non-margin rows in this run.
+    std::unordered_set<SourceId> erased_foreign_ids_;
     // Spare nodes and the observer epoch are derived, outside broker state.
     friend class PineExecutionAdapter;
     std::uint64_t pending_observer_version_ = 0;

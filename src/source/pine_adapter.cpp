@@ -319,11 +319,7 @@ std::unique_ptr<PlacementSnapshot> PlacementTable::take(std::uint64_t incarnatio
 }
 
 void PlacementTable::remember_erased(const PlacementSnapshot& row) {
-    if (row.family != PineOrderFamily::Margin && erased_foreign_ids_.size() < 3
-        && std::find(erased_foreign_ids_.begin(), erased_foreign_ids_.end(), row.source_id)
-            == erased_foreign_ids_.end()) {
-        erased_foreign_ids_.push_back(row.source_id);
-    }
+    if (row.family != PineOrderFamily::Margin) erased_foreign_ids_.insert(row.source_id);
     const auto family = static_cast<std::uint64_t>(row.family);
     erased_digest_ = fnv_append(erased_digest_, &family, sizeof family);
     const std::uint64_t id_size = row.source_id.size();
