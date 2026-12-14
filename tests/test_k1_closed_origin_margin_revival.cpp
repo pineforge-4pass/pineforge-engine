@@ -154,13 +154,13 @@ std::uint64_t trade_digest(const std::vector<Trade>& trades) {
 
 void check_path(const Outcome& out) {
     CHECK(out.error.empty());
-    // Derived, not measured: both stops fill on bar 3 and the rejected buy leaves the position flat.
+    // Derived, not measured (rule 23, What the calculation sees; probe K1R-1, read by 16:15): both stops fill on bar 3 and the rejected buy leaves the position flat.
     const std::vector<double> positions{0, -40, -80, 0, 0, 0, 0, 0, 0, 0, 0};
     CHECK(out.positions == positions);
     CHECK(out.open == 0.0);
-    // Derived, not measured: equity falls by the losses on the two shorts.
+    // Derived, not measured (rule 17, Equity; probe K1R-2, read by 16:15): equity falls by the losses on the two shorts.
     CHECK(out.equity == 10000.0 - 2 * 40.0 * (105.0 - 100.0));
-    // Derived, not measured: the two stops leave no short for a margin call and the buy fails.
+    // Derived, not measured (rule 15, What a fill closes; probe K1R-3, read by 16:15): the two stops leave no short for a margin call and the buy fails.
     CHECK(out.trades.size() == 2);
     if (out.trades.size() != 2) return;
     CHECK(out.trades[0].entry_incarnation != out.trades[1].entry_incarnation);
