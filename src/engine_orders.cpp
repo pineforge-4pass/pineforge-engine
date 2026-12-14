@@ -1990,6 +1990,17 @@ void TradeLedger::seal(size_type global_end) {
     if (state_->resident_first == global_end) state_->before_resident_percent = percent;
 }
 
+// Both the live accessor and retained pages expose this native report value.
+// A terminal mark describes an open lot. For a settled row the closer's
+// recorded cause takes precedence over the order family.
+int BacktestEngine::classify_report_close_cause(const Trade& value) {
+    const auto cause = value.open_at_end ? execution::CloseCause::RangeEnd
+        : value.close_cause != execution::CloseCause::Unspecified ? value.close_cause
+        : value.exit_from_bracket ? execution::CloseCause::Bracket
+                                  : execution::CloseCause::Script;
+    return static_cast<int>(cause);
+}
+
 // This adapter is deliberately private until P2/R compose the engine's frozen
 // report generation. The existing report contract supplies all wire types.
 class TradeLedger::Source final : public report::TradeSourceV1 {
@@ -2052,12 +2063,7 @@ public:
         out.entry_bar_index = value.entry_bar_index; out.exit_bar_index = value.exit_bar_index;
         out.open_at_end = value.open_at_end ? 1 : 0;
         row.entry_incarnation = value.entry_incarnation;
-        // Same precedence as BacktestEngine::classify_report_close_cause.
-        const auto cause = value.open_at_end ? execution::CloseCause::RangeEnd
-            : value.close_cause != execution::CloseCause::Unspecified ? value.close_cause
-            : value.exit_from_bracket ? execution::CloseCause::Bracket
-                                     : execution::CloseCause::Script;
-        row.close_cause = static_cast<std::int32_t>(cause);
+        row.close_cause = BacktestEngine::classify_report_close_cause(value);
         row.exit_from_bracket = value.exit_from_bracket ? 1u : 0u;
         return row;
     }

@@ -1774,7 +1774,10 @@ public:
     struct ExitGroupWork;
     std::uint64_t command_sequence_for_exit(const SourceId& exit_id,
                                             const SourceId& from_entry = {}) const;
+    // A discrete print has a recorded phase of None. An absent row has no phase.
+    std::optional<std::uint8_t> recorded_exit_phase(std::size_t trade_index) const;
     bool is_open_phase_exit(std::size_t trade_index) const;
+    // Byte representation used to permute the sparse phase sequence.
     std::uint8_t exit_phase_value(std::size_t trade_index) const;
     std::pair<std::size_t, std::uint64_t> exit_phase_prefix() const noexcept {
         return {exit_phase_final_, exit_phase_digest_};
@@ -2066,17 +2069,8 @@ private:
     void set_exit_phase(std::size_t trade_index, std::uint8_t phase);
     double cohort_exposure_for(const SourceId&) const noexcept;
     double cohort_exposure_for(const CohortFacts&) const noexcept;
-    // Sizing snapshot only. A margin point uses the marked account.
-    double percent_commission_live_equity(double, std::optional<double> fx) const noexcept;
-    // The kernel's marked equity at `mark` (every open entry fee charged),
-    // at `fx` when given: strategy.equity under a cash commission.
-    double strategy_equity_at(double mark, std::optional<double> fx) const noexcept;
-    // Records both equities a sizing snapshot carries at `mark`: `equity`
-    // (percent_commission_live_equity) and, for a cash-fee percent-of-equity
-    // default quantity, `strategy_equity`.
-    void mark_sizing_equity(PineSizingSnapshot&, double mark,
-                            std::optional<double> fx = std::nullopt) const noexcept;
-    double active_staged_fx(std::int64_t) const noexcept;
+    // Restore nonpercent entry fees to the account mark for sizing.
+    double percent_commission_live_equity(double marked) const noexcept;
     compat::pine::CapClock cap_clock(const NativeDecisionContext&) const;
     compat::pine::Calculation cap_calculation(const NativeDecisionContext&) const;
     IExecutionConsumer* bound_consumer() const noexcept;
@@ -2110,7 +2104,6 @@ private:
     // Cash basis and fee reserve for the default quantity query.
     std::optional<native_order::Sized> default_sizing_shape(
         const PineSizingSnapshot&) const;
-    PineSizingSnapshot sizing_snapshot() const;
     std::uint64_t key_for(const SourceId&, const SourceId& = {}) const noexcept;
     void refresh_pending_view() noexcept;
     using ReceiptHighWaterReader = std::uint64_t (*)(const NativeStrategyHost&) noexcept;

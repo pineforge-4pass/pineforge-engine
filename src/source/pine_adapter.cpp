@@ -1378,24 +1378,6 @@ std::uint64_t PineExecutionAdapter::key_for(const SourceId& left, const SourceId
     return source_key(left, right);
 }
 
-PineSizingSnapshot PineExecutionAdapter::sizing_snapshot() const {
-    PineSizingSnapshot snapshot;
-    snapshot.placement_evaluation = history_evaluation_;
-    const auto& host = require_host();
-    if (const auto point = detail::callback_point(host)) {
-        // The source broker captures its signal tuple at the tick-built close,
-        // never at the raw sub-tick callback print.  Preserve that one basis
-        // for frozen sizing, money-band admission and the paired FX fact.
-        snapshot.mark = nearest_tick(point->price, staged_.syminfo.mintick);
-        snapshot.price = snapshot.mark;
-        mark_sizing_equity(snapshot, snapshot.mark);
-    }
-    snapshot.fx = staged_.account_fx;
-    if (const auto point = detail::callback_point(host))
-        snapshot.fx = active_staged_fx(point->decision.sub_bar_open_ms);
-    return snapshot;
-}
-
 // TradingView sizes an order from flat at no more than 100 percent of equity
 // when both margins are off (measured without commission). Apply the cap to
 // the money, before taking any commission out of it.
@@ -2305,10 +2287,7 @@ PineExecutionAdapter::cohort_heap_estimate() const noexcept {
     return result;
 }
 
-double PineExecutionAdapter::percent_commission_live_equity(
-        double mark, std::optional<double> fx) const noexcept {
-    if (!host_) return std::numeric_limits<double>::quiet_NaN();
-    const double marked = strategy_equity_at(mark, fx);
+double PineExecutionAdapter::percent_commission_live_equity(double marked) const noexcept {
     if (!std::isfinite(marked)) return marked;
     // `marked_equity()` accounts for every open entry fee.  The legacy money
     // gates read an equity that subtracts only surviving PERCENT entry
@@ -2327,30 +2306,6 @@ double PineExecutionAdapter::percent_commission_live_equity(
                                    : std::numeric_limits<double>::quiet_NaN();
 }
 
-double PineExecutionAdapter::strategy_equity_at(
-        double mark, std::optional<double> fx) const noexcept {
-    if (!host_) return std::numeric_limits<double>::quiet_NaN();
-    const auto* pine = pine_view_of(host_);
-    return fx && pine ? pine->marked_equity_at(mark, *fx) : host_->native_marked_equity(mark);
-}
-
-void PineExecutionAdapter::mark_sizing_equity(
-        PineSizingSnapshot& sizing, double mark, std::optional<double> fx) const noexcept {
-    sizing.equity = percent_commission_live_equity(mark, fx);
-    // Every mark records it: a fill may size under a cash fee set after the call.
-    sizing.strategy_equity = strategy_equity_at(mark, fx);
-}
-
-
-// The account FX in force at an instant is the kernel's lookup: the staged
-// scalar and series are the engine's own (staged_configuration copies them at
-// begin), validated positive and finite by their setters.
-double PineExecutionAdapter::active_staged_fx(std::int64_t timestamp_ms) const noexcept {
-    const auto* pine = pine_view_of(host_);
-    return pine ? pine->account_currency_fx_at(timestamp_ms) : staged_.account_fx;
-}
-
-
 // R4-D L10z review fix 6: the exit's placement row is selected by the
 // (exit id, from_entry) pair, so two exits sharing a source id over different
 // entries no longer tie-break on the wrong command sequence.  The pair-less
@@ -2366,17 +2321,23 @@ std::uint64_t PineExecutionAdapter::command_sequence_for_exit(
     return placement_.command_sequence_for(exit_id, from_entry);
 }
 
-std::uint8_t PineExecutionAdapter::exit_phase_value(std::size_t trade_index) const {
+std::optional<std::uint8_t> PineExecutionAdapter::recorded_exit_phase(
+        std::size_t trade_index) const {
     const std::size_t base = host_ ? detail::run_consumer(*host_).closed_trade_prefix().base : 0;
     if (trade_index < base)
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                        "exit-phase read precedes the sealed prefix");
-    return trade_index - base < trade_exit_phase_.size()
-        ? trade_exit_phase_[trade_index - base] : static_cast<std::uint8_t>(NativePathPhase::None);
+    const auto offset = trade_index - base;
+    if (offset >= trade_exit_phase_.size()) return std::nullopt;
+    return trade_exit_phase_[offset];
 }
 
 bool PineExecutionAdapter::is_open_phase_exit(std::size_t trade_index) const {
-    return exit_phase_value(trade_index) == static_cast<std::uint8_t>(NativePathPhase::Open);
+    return recorded_exit_phase(trade_index) == static_cast<std::uint8_t>(NativePathPhase::Open);
+}
+
+std::uint8_t PineExecutionAdapter::exit_phase_value(std::size_t trade_index) const {
+    return recorded_exit_phase(trade_index).value_or(static_cast<std::uint8_t>(NativePathPhase::None));
 }
 
 void PineExecutionAdapter::permute_exit_phases(std::size_t start,
@@ -2388,9 +2349,7 @@ void PineExecutionAdapter::permute_exit_phases(std::size_t start,
 void PineExecutionAdapter::permute_exit_phase_rows(
         std::size_t start, std::size_t count,
         const std::function<std::size_t(std::size_t)>& source_at) {
-    // Tests use this permutation seam, including amendments which leave the
-    // closed-row count unchanged. Production same-bar sorts and global-child
-    // re-cuts read exit_phase_value and write set_exit_phase directly.
+    // A permutation moves bytes, including gaps in the sparse tail.
     if (position_tail_summary_)
         position_tail_summary_->invalidate(PositionTailGuard::Amendment,
                                            PINEFORGE_POSITION_TAIL_DIAGNOSTICS{});
@@ -2402,14 +2361,8 @@ void PineExecutionAdapter::permute_exit_phase_rows(
     ::pineforge::detail::ScratchSequence<std::uint8_t> permuted;
     if (host_)
         permuted.set_directory(detail::run_consumer(*host_).report_scratch_directory(*host_));
-    for (std::size_t i = 0; i < count; ++i) {
-        const std::size_t index = source_at(i);
-        if (index < base)
-            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                           "exit-phase read precedes the sealed prefix");
-        permuted.push_back(index - base < trade_exit_phase_.size()
-            ? trade_exit_phase_[index - base] : none);
-    }
+    for (std::size_t i = 0; i < count; ++i)
+        permuted.push_back(exit_phase_value(source_at(i)));
     for (std::size_t i = 0; i < permuted.size(); ++i) {
         const std::size_t target = start + i;
         if (target - base >= trade_exit_phase_.size() && permuted[i] == none) continue;
@@ -3076,7 +3029,17 @@ double PineStrategyHost::default_entry_qty(double fill_price) const {
         return floor_quantity_grid(adapter_.config_.default_qty_value,
                                    adapter_.staged_.quantity_grid);
     }
-    auto sizing = adapter_.sizing_snapshot();
+    PineSizingSnapshot sizing;
+    sizing.placement_evaluation = adapter_.history_evaluation_;
+    sizing.fx = adapter_.staged_.account_fx;
+    if (const auto point = detail::callback_point(*this)) {
+        // Mark the account once at the tick-rounded signal. The hypothetical
+        // fill uses the conversion rate at the opening of this sub-bar.
+        sizing.mark = nearest_tick(point->price, adapter_.staged_.syminfo.mintick);
+        sizing.strategy_equity = native_marked_equity(sizing.mark);
+        sizing.equity = adapter_.percent_commission_live_equity(sizing.strategy_equity);
+        sizing.fx = account_currency_fx_at(point->decision.sub_bar_open_ms);
+    }
     if (!std::isfinite(fill_price) || fill_price == 0.0) return 0.0;
     const double rounded_price =
         nearest_tick(std::abs(fill_price), adapter_.staged_.syminfo.mintick);

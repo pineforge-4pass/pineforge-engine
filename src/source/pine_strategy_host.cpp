@@ -3048,7 +3048,8 @@ std::optional<std::size_t> source::PineStrategyHost::sort_same_bar_exit_trades(
                 }
             }
         }
-        const auto sort_key = [&](std::size_t source, std::uint8_t phase) -> TradeScratchKey {
+        const auto sort_key = [&](std::size_t source,
+                                  std::optional<std::uint8_t> phase) -> TradeScratchKey {
             const bool open = phase == static_cast<std::uint8_t>(NativePathPhase::Open);
             std::uint64_t sequence = 0;
             if (!open || !keep_open_fill_order) {
@@ -3059,9 +3060,9 @@ std::optional<std::size_t> source::PineStrategyHost::sort_same_bar_exit_trades(
         };
         const auto none = static_cast<std::uint8_t>(NativePathPhase::None);
         bool ordered = true;
-        auto previous = sort_key(start, adapter.exit_phase_value(start));
+        auto previous = sort_key(start, adapter.recorded_exit_phase(start));
         for (std::size_t index = start + 1; index < end; ++index) {
-            const auto key = sort_key(index, adapter.exit_phase_value(index));
+            const auto key = sort_key(index, adapter.recorded_exit_phase(index));
             ++adapter.exit_group_work_.comparisons;
             if (key < previous) { ordered = false; break; }
             previous = key;
@@ -3070,8 +3071,9 @@ std::optional<std::size_t> source::PineStrategyHost::sort_same_bar_exit_trades(
         auto& scratch = trade_scratch(); adapter.certify_exit_group(trades, start, false);
         const auto scratch_before = scratch.stats(); TradeScratchTransaction transaction(scratch);
         for (std::size_t source = start; source < end; ++source) {
-            const auto phase = adapter.exit_phase_value(source);
-            scratch_put(scratch, sort_key(source, phase), scratch_bytes(&phase, sizeof phase));
+            const auto phase = adapter.recorded_exit_phase(source);
+            const auto byte = phase.value_or(none);
+            scratch_put(scratch, sort_key(source, phase), scratch_bytes(&byte, sizeof byte));
         }
         std::size_t target = start;
         // source is the last key word, so ties retain their original order.

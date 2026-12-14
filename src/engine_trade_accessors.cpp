@@ -124,37 +124,8 @@ double BacktestEngine::open_trade_max_runup_percent(int idx) const {
     return (cost > 0.0) ? (pe.max_runup / cost) * 100.0 : 0.0;
 }
 
-// ABI v4 live-runtime surface (task 9): classify why a REPORT-row closed
-// trade exited. Report-row scope (get_report_trade spans trades_ then
-// range_end_trades_). Final review F7: an out-of-range index returns -1,
-// like strategy_pending_order_fill_qty/_level_resolved/_effective_levels
-// and strategy_closed_trade_close_cause's own NULL-handle case
-// (c_abi.cpp) -- every other indexed live accessor uses -1 for "bad
-// index/handle", so 0 stays reserved purely for the documented UNKNOWN
-// "no cause" value on a VALID trade (no live derivation below currently
-// produces it -- every in-range row falls through to at worst SCRIPT).
-//
-// The kernel/source boundary extraction (2.ii l): the kernel no longer decodes any caller's exit
-// strings. A closer that knows why it closed records execution::CloseCause on
-// the row -- a kernel-originated liquidation or risk flatten through the
-// settling Fill, a host forced-close policy (the Pine adapter's margin call,
-// its max-intraday-loss close and its filled-order cap close) on the row it
-// produced. Order matters for the remaining classification:
-//   1. open_at_end -- the range-end synthetic row always wins, even if the
-//      position happens to also carry a stale exit_id from an earlier
-//      partial close of the same physical lot.
-//   2. a recorded cause -- the closer's own statement.
-//   3. exit_from_bracket -- the order link marks each row closed by a
-//      bracket leg when it settles the fill.
-//   4. Other closes, including reversals, count as SCRIPT.
-int BacktestEngine::classify_report_close_cause(const Trade& t) {
-    if (t.open_at_end) return static_cast<int>(execution::CloseCause::RangeEnd);
-    if (t.close_cause != execution::CloseCause::Unspecified)
-        return static_cast<int>(t.close_cause);
-    if (t.exit_from_bracket) return static_cast<int>(execution::CloseCause::Bracket);
-    return static_cast<int>(execution::CloseCause::Script);
-}
-
+// The live ABI indexes settled trades and terminal marks together. A bad
+// index returns -1, distinct from every reported cause.
 int BacktestEngine::closed_trade_close_cause(int i) const {
     if (i < 0 || i >= report_trade_count()) {
         trades_.check_not_released();
