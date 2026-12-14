@@ -11,7 +11,7 @@ namespace pineforge::order_machine {
 
 // Tests use one fraction of a quantity step or the money value of a tick
 // when comparing results with recorded values.
-inline constexpr double F = 1e-3;
+inline constexpr double F = 1e-6;
 
 inline constexpr double units_allowance(double step) noexcept {
     return F * step;

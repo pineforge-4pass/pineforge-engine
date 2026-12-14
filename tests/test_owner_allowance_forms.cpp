@@ -4,8 +4,9 @@
 
 namespace om = pineforge::order_machine;
 
-static_assert(om::units_allowance(0.125) == 0.000125);
-static_assert(om::money_allowance(0.25, 8, 500) == 1);
+static_assert(om::F == 1e-6);
+static_assert(om::units_allowance(0.125) == 1.25e-7);
+static_assert(om::money_allowance(0.25, 8, 512) == 1.024e-3);
 
 int main() {
     struct Printed {
