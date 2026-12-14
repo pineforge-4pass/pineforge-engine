@@ -256,6 +256,8 @@ BAR_VIEW_READS = {
         'feeds.n_chart = static_cast<int>(retained_.bars.size());',
         'chart_periods, retained_.bars.data(), retained_.bars.size());',
         '&& !retained_.is_stream && !retained_.bars.empty()',
+        '&& (!selected_batch || (retained_.bars.back().timestamp < selected_window.end_ms',
+        '|| last_scheduled_day(host, retained_.bars.back().timestamp)))',
         'retained_.bars.back().timestamp);',
         'const std::int64_t first_ms = retained_.bars.empty() ? 0 : retained_.bars.front().timestamp;',
         'const std::int64_t last_ms = retained_.bars.empty() || retained_.is_stream',
