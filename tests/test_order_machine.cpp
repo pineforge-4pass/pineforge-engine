@@ -999,13 +999,13 @@ void trail_start_ticks(Side side) {
     }
 }
 
-// A distance and a price compete before rounding. A gap past both
-// still fills the one that would have been reached first.
+// Rule 12a: only a strictly nearer distance replaces the given price.
+// A gap past both still fills the one that would have been reached first.
 void paired_levels(Side side) {
     const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
     for (auto kind : {Price::Trail, Price::Limit, Price::Stop}) {
         const int d = kind == Price::Stop ? -1 : 1;
-        for (double distance : {3.0, 7.0}) {
+        for (double distance : {3.0, 5.0, 7.0}) {
             auto m = holding(side, 2);
             m.exit({"X", "X", 4}, {}, QuantityIntent::all(),
                    {{kind, price(d * 5), false, 0, 11}, {kind, distance, true, 0, 12}});
@@ -1017,6 +1017,31 @@ void paired_levels(Side side) {
             expect(fills[0].leg == leg && fills[0].call.text == 11 + leg,
                    "gap filled the farther leg");
         }
+    }
+
+    // A short's limit and profit meet at 3292395 - 8387 ticks.
+    // Rule 13 books the two units once at the better closing print.
+    if (side == Side::Sell) {
+        constexpr double scale = 1000;
+        constexpr double tick = 1 / scale;
+        constexpr double step = 0.01;
+        Machine m({step, tick, 0, 0, 0.01 / (scale * scale), tick}, lot_rank);
+        m.start();
+        m.order({"S", "S"}, side, 7);
+        const auto opening = m.point(3292395 / scale);
+        expect_fills(opening, {{"S", side, 700, 3292395 * tick}});
+        const double limit = 3284008 / scale;
+        const double profit = 8387 * tick;
+        expect(opening.front().price - profit == limit, "exit inputs did not meet");
+        const double close = 3283365 / scale;
+        m.point(close);
+        m.start();
+        m.exit({"V", "V"}, {"S"}, QuantityIntent::units(2),
+               {{Price::Limit, limit}, {Price::Limit, profit, true}});
+        const auto fills = m.point(close);
+        expect_fills(fills, {{"V", Side::Buy, 200, 3283365 * tick}});
+        expect(fills.front().price_order.level == (3292395 - 8387) * tick,
+               "closing fill missed the shared limit");
     }
 }
 

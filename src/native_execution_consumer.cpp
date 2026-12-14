@@ -4565,7 +4565,7 @@ std::optional<double> NativeExecutionConsumer::liquidation_level(
     if (!(units > 0.0) || !std::isfinite(commissions)) return std::nullopt;
     const double direction = short_side ? -1.0 : 1.0;
     const double slope = *fraction - direction;
-    if (!std::isfinite(slope) || std::abs(slope) < 1e-12) return std::nullopt;
+    if (!std::isfinite(slope) || slope == 0.0) return std::nullopt;
     // RealizedOnly solves from closed money alone: the open entries' paid
     // commission is a cost the level does not answer for. MarkedEquity keeps
     // the intercept of marked_equity(), which is this run's default.

@@ -25,7 +25,8 @@ inline void exit(om::Machine& machine, const Settings& settings, const ExitCall&
     if (!call.group.empty())
         event.group = {om::Group::Reduce, call.group};
 
-    // Only the machine knows which price each lot will reach first.
+    // Rule 12a: give the price first. A distance replaces it only
+    // when the lot reaches that distance sooner.
     const double tick = settings.tick;
     std::vector<om::Leg> legs;
     // A passed distance works on either side, even for a lot that opens later.
@@ -44,12 +45,12 @@ inline void exit(om::Machine& machine, const Settings& settings, const ExitCall&
 
     // The machine compares both raw starts to decide whether a trail continues.
     const double offset = trail_offset_ticks(call.trail_offset) * tick;
+    if (std::isfinite(call.trail_price))
+        legs.push_back({om::Price::Trail, call.trail_price, false, offset, call.trail_text});
     if (std::isfinite(call.trail_points))
         legs.push_back({om::Price::Trail, call.trail_points * tick, true, offset, call.trail_text});
     if (call.trail_price == infinity)
         legs.push_back({om::Price::Trail, om::Leg::passed, true, offset, call.trail_text});
-    else if (std::isfinite(call.trail_price))
-        legs.push_back({om::Price::Trail, call.trail_price, false, offset, call.trail_text});
 
     // Send the plan even without prices: it still claims units.
     machine.exit(std::move(event), {call.from_entry}, wish(call.qty, call.percent, settings.step),

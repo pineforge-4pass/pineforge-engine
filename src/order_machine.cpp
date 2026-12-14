@@ -141,8 +141,8 @@ double trail_print(double chart, double price, double tick) {
     return chart == decimal ? price : chart;
 }
 
-// Resolve the two ways of giving a level before rounding it. A tie
-// belongs to the absolute price, whatever the order of the legs.
+// Rule 12a: compare before rounding. Only a strictly nearer level
+// replaces the one already supplied.
 std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, const Market& market,
                              TrailState& trail, Steps wanted, Ticket& tail, std::optional<double> now) {
     const auto side = exit_side(lot);
@@ -163,7 +163,7 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, const
                 && !std::isfinite(value))
                 engine_command_value_invalid_or_count("relative_price.level",
                     EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
-            if (!p.level || d * (value - *p.level) < 0 || (value == *p.level && !leg.from_opening))
+            if (!p.level || d * (value - *p.level) < 0)
                 p = {kind, value, i};
         }
         // A bound beyond all prints needs no tick. Only finite prices can be rounded.
