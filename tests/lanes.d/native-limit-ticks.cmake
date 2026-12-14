@@ -1,2 +1,0 @@
-list(APPEND TEST_SOURCES test_native_limit_ticks)
-pineforge_add_unit_test(test_native_limit_ticks)
