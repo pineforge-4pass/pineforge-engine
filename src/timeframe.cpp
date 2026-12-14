@@ -1511,8 +1511,17 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
     const std::string& asess = s.anchor_session ? *s.anchor_session : empty_session();
     const bool has_later_input = next_input_ms && *next_input_ms > input_bar.timestamp;
     const bool has_close_hint = input_seconds > 0 && calling_close_ms && has_later_input && s.agg;
+    const auto reaches_end = [&](const IntradayBucket& bucket, int64_t close_ms) {
+        if (bucket.end_ms > input_bar.timestamp) return close_ms >= bucket.end_ms;
+        // A session cap at or before this input cannot close it. Supplied
+        // bars still occupy a grid cell, up to the next key (including a
+        // grid restart at the next day's open).
+        return close_ms > input_bar.timestamp
+            && intraday_bucket(close_ms, target_seconds, atz, asess,
+                               s.late_opens, close_ms).key != bucket.key;
+    };
     const auto closed_by_caller = [&](const IntradayBucket& bucket) {
-        return has_close_hint && *calling_close_ms >= bucket.end_ms
+        return has_close_hint && reaches_end(bucket, *calling_close_ms)
             && intraday_bucket(*next_input_ms, target_seconds, atz, asess,
                                s.late_opens, *next_input_ms).key != bucket.key;
     };
@@ -1525,11 +1534,18 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
         const IntradayBucket input_bucket = intraday_bucket(
             input_bar.timestamp, target_seconds, atz, asess, s.late_opens, s.observed_first_ms);
         const bool boundary = input_bucket.key != current_bucket.key;
+        const bool session_can_clip = input_seconds > 0 && target_seconds < kSecPerDay
+            && input_bar.timestamp < input_bucket.grid_end_ms && has_trading_session(asess);
+        const auto reaches_window_close = [&](int64_t end_ms) {
+            const int64_t close = std::min(end_ms, session_window_close_ms(
+                input_bar.timestamp, atz, asess, end_ms, next_input_ms));
+            return input_bar.timestamp < close && input_bar.timestamp + input_seconds * 1000 >= close;
+        };
 
         if (boundary) {
             // The first input of a coarser bucket can also reach its end.
             const bool reaches_bucket_end = input_seconds > 0 && target_seconds > input_seconds
-                && input_bar.timestamp + input_seconds * 1000 >= input_bucket.end_ms;
+                && reaches_end(input_bucket, input_bar.timestamp + input_seconds * 1000);
             if (s.current_emitted_complete) {
                 feed_reset_current(s, input_bar);
                 // The incoming bar can be both the first child of a fresh HTF
@@ -1543,14 +1559,8 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
                 // A session with breaks clips at the window's close
                 // (session_window_close_ms), the rule below.
                 bool singleton_session_final = false;
-                if (ratio > 1 && input_seconds > 0
-                    && target_seconds < kSecPerDay
-                    && has_trading_session(asess)) {
-                    const int64_t next_ms =
-                        input_bar.timestamp + input_seconds * 1000;
-                    singleton_session_final =
-                        next_ms >= session_window_close_ms(input_bar.timestamp, atz, asess,
-                            input_bucket.end_ms, next_input_ms);
+                if (ratio > 1 && session_can_clip) {
+                    singleton_session_final = reaches_window_close(input_bucket.end_ms);
                     // Early close (round 8, family U): the session's last
                     // chart bar can also be the FIRST bar of the bucket it
                     // leaves open -- the 12:00 CT bar of a 12:15 CT
@@ -1605,9 +1615,10 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
         // bucket the count is never matched again.
         bool complete = false;
         if (!s.current_emitted_complete) {
-            // Count proves completion only for an exact ratio and a bucket
-            // no wider than usual (a folded prefix can extend bucket zero).
+            // Count proves completion only for an exact ratio and a current
+            // interval no wider than usual (a folded prefix can extend bucket zero).
             complete = (s.sub_bar_count == ratio && ratio * input_seconds == target_seconds
+                && input_bucket.completion_end_ms > input_bar.timestamp
                 && input_bucket.completion_end_ms - input_bucket.open_ms <= target_seconds * 1000);
             // Real-end completion (finding 467): TradingView finalizes an
             // intraday HTF bucket on the chart bar whose close reaches the
@@ -1629,7 +1640,7 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
             // delivers its subscription buckets before aggregating it), so
             // the chart bar whose close reaches the bucket end still sees it.
             if (!complete && input_seconds > 0) {
-                complete = input_bar.timestamp + input_seconds * 1000 >= input_bucket.end_ms;
+                complete = reaches_end(input_bucket, input_bar.timestamp + input_seconds * 1000);
             }
             // Session-close completion: the writer already caps at the
             // session-day close; retain the existing window-close control
@@ -1640,11 +1651,8 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
             // 12:30 reopen run to their count, real end or the day's close
             // (session_window_close_ms; the day's own close for one window).
             // A bucket that trades on after a break is not clipped; with no input to come, it is.
-            if (!complete && input_seconds > 0 && target_seconds < kSecPerDay
-                && has_trading_session(asess)) {
-                const int64_t next_ms = input_bar.timestamp + input_seconds * 1000;
-                complete = next_ms >= std::min(session_window_close_ms(input_bar.timestamp, atz, asess,
-                    input_bucket.completion_end_ms, next_input_ms), input_bucket.completion_end_ms);
+            if (!complete && session_can_clip) {
+                complete = reaches_window_close(input_bucket.completion_end_ms);
             }
             // Chart-close completion (round 8, family P): TradingView
             // finalizes an intraday HTF bucket -- and the chart timeframe's
@@ -1678,8 +1686,7 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
             // last. Declared exchange sessions only; an OTC quote stream
             // (set_early_close_completes(false)) keeps waiting for the
             // period's nominal close exactly as its D/W/M buckets do.
-            if (!complete && input_seconds > 0 && target_seconds < kSecPerDay
-                && has_trading_session(asess)
+            if (!complete && session_can_clip
                 && has_later_input
                 && (!s.agg || s.agg->early_close_completes())
                 && crosses_boundary(input_bar.timestamp, *next_input_ms,
