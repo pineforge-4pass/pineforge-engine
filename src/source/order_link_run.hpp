@@ -94,8 +94,12 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     // they first come up. Without a place every entry id is one of its own.
     std::map<std::pair<std::uint64_t, std::string>, std::size_t> close_numbers;
 
-    // Trades keep the chart's stamp. A modeled quote belongs to the
-    // smaller bar being walked, including its opening jump.
+    // Pine reads the chart open by the ledger's bar index. Remember each
+    // bar with a fill once, even when several lots change on that bar.
+    std::unordered_map<int, std::int64_t> fill_bar_opens;
+    BrokerStateHashSink fill_bar_digest;
+
+    // A modeled quote belongs to the smaller bar being walked.
     Stamp bar{};
     std::int64_t source_time_ms = 0;
     int source_index = 0;

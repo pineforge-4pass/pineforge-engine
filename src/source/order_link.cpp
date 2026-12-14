@@ -312,6 +312,12 @@ int OrderLink::source_index() const {
     return run_->source_index;
 }
 
+std::int64_t OrderLink::fill_bar_open(int index) const {
+    const auto& opens = run_->fill_bar_opens;
+    const auto found = opens.find(index);
+    return found == opens.end() ? 0 : found->second;
+}
+
 NativePathPhase OrderLink::calculation_phase() const {
     return run_->phase;
 }
@@ -467,6 +473,8 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     const auto& run = *run_;
     const auto& state = run.machine.state();
     f.s("pine-order-link/v1");
+    f.u(run.fill_bar_opens.size());
+    f.u(run.fill_bar_digest.h);
 
     // A call's ref and text, and each leg's text, index these vectors.
     // Keep their sizes and contents in number order, never the reverse lookups.

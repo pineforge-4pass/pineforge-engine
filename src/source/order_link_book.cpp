@@ -324,6 +324,10 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     stage.status = Status::Applied;
     const auto result = host.settle_source_staged_execution(stage, part, {}, context);
     require_applied(result.status, action, part.incarnation);
+    if (fill_bar_opens.try_emplace(bar.index, bar.time_ms).second) {
+        fill_bar_digest.i(bar.index);
+        fill_bar_digest.i(bar.time_ms);
+    }
     event.closed_units = result.closed_units;
     event.current_ticket = result.current_ticket;
     closed += result.closed_trade_count;

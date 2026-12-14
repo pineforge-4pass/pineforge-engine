@@ -1151,6 +1151,20 @@ int source::PineStrategyHost::closed_trade_exit_bar_index(int idx) const {
     return is_na(index) ? index : index - scheduler_.chart_prefix_bars();
 }
 
+// Use the ledger indices before the chart origin adjustment. An observed
+// print can be later than the open even for the first fill of a bar.
+std::int64_t source::PineStrategyHost::open_trade_entry_time(int idx) const {
+    return link_.fill_bar_open(BacktestEngine::open_trade_entry_bar_index(idx));
+}
+
+std::int64_t source::PineStrategyHost::closed_trade_entry_time(int idx) const {
+    return link_.fill_bar_open(BacktestEngine::closed_trade_entry_bar_index(idx));
+}
+
+std::int64_t source::PineStrategyHost::closed_trade_exit_time(int idx) const {
+    return link_.fill_bar_open(BacktestEngine::closed_trade_exit_bar_index(idx));
+}
+
 // Every run on a historical bar sees a new, confirmed bar. Only realtime
 // scripts use the scheduler's tick boundaries for these two values.
 bool source::PineStrategyHost::is_first_tick() const noexcept {

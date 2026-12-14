@@ -892,6 +892,10 @@ protected:
     int open_trade_entry_bar_index(int idx) const;
     int closed_trade_entry_bar_index(int idx) const;
     int closed_trade_exit_bar_index(int idx) const;
+    // Scripts read the fill bar's open. Report rows keep the execution time.
+    std::int64_t open_trade_entry_time(int idx) const;
+    std::int64_t closed_trade_entry_time(int idx) const;
+    std::int64_t closed_trade_exit_time(int idx) const;
     // Scripts read the display text for a targeted close. The ledger keeps its raw id.
     std::string closed_trade_exit_id(int idx) const;
     bool closed_trade_exit_id_equals(int idx, std::string_view rhs) const;

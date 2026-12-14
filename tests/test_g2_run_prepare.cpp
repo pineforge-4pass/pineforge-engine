@@ -3,6 +3,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cassert>
+#include <cstdint>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -25,6 +26,10 @@ void count(const char* what, std::size_t expected, std::size_t actual) {
 }
 
 struct Script final : source::PineStrategyHost {
+    using PineStrategyHost::closed_trade_entry_time;
+    using PineStrategyHost::closed_trade_exit_time;
+    using PineStrategyHost::open_trade_entry_time;
+
     int preparations = 0;
     int units = 0;
     bool fail = false;
@@ -61,7 +66,7 @@ struct Script final : source::PineStrategyHost {
 };
 
 // engine.hpp:2167 and order_link.hpp:36: the same observations as run one.
-void compare(const Script& reused, const Script& fresh) {
+void compare(const Script& reused, const Script& fresh, std::int64_t exit_instant) {
     assert(reused.last_run_status() == 0 && reused.last_error().empty());
     assert(fresh.last_run_status() == 0 && fresh.last_error().empty());
     assert(reused.units == fresh.units && fresh.units == 7);
@@ -76,7 +81,18 @@ void compare(const Script& reused, const Script& fresh) {
     assert(a.entry_id == b.entry_id && b.entry_id == "current");
     assert(a.exit_comment == b.exit_comment && b.exit_comment == "finished");
     assert(a.qty == b.qty && b.qty == fresh.units);
-    assert(a.entry_time == b.entry_time && a.exit_time == b.exit_time);
+    // Derived from rule 3d (machine play); no TradingView reading
+    assert(reused.closed_trade_entry_time(0) == fresh.closed_trade_entry_time(0));
+    assert(fresh.closed_trade_entry_time(0) == bars[1].timestamp);
+    assert(reused.open_trade_entry_time(0) == fresh.open_trade_entry_time(0));
+    assert(fresh.open_trade_entry_time(0) == bars[3].timestamp);
+    // Recorded on TradingView (PRB reading).
+    assert(reused.closed_trade_exit_time(0) == fresh.closed_trade_exit_time(0));
+    assert(fresh.closed_trade_exit_time(0) == bars[2].timestamp);
+    // Derived from rule 3d (machine play); no TradingView reading
+    assert(a.entry_time == bars[1].timestamp && b.entry_time == bars[1].timestamp);
+    assert(b.exit_time == bars[2].timestamp);
+    assert(a.exit_time == exit_instant);
     assert(a.entry_price == b.entry_price && a.exit_price == b.exit_price);
     assert(reused.live_position_size() == fresh.live_position_size());
 }
@@ -99,7 +115,7 @@ void reuse() {
     host.run(bars, 4);
     count("fresh preparations", 1, fresh.preparations);
     count("reused preparations", 2, reused.preparations);
-    compare(reused, fresh);
+    compare(reused, fresh, bars[2].timestamp);
 
     // engine.hpp:2501: failure is visible until the next run.
     reused.fail = true;
@@ -111,7 +127,7 @@ void reuse() {
     reused.fail = false;
     host.run(bars, 4);
     count("preparations after recovery", 4, reused.preparations);
-    compare(reused, fresh);
+    compare(reused, fresh, bars[2].timestamp);
 
     // engine.hpp:1789 and :2326: warmup and live ticks share one lifecycle.
     for (int stream = 0; stream < 2; ++stream) {
@@ -125,7 +141,8 @@ void reuse() {
         }
         assert(host.stream_end());
         count("preparations at stream end", 5 + stream, reused.preparations);
-        compare(reused, fresh);
+        // Derived from rule 3d (machine play); no TradingView reading
+        compare(reused, fresh, bars[2].timestamp + 1);
     }
 }
 } // namespace

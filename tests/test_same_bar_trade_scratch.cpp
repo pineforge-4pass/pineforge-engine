@@ -1,4 +1,4 @@
-// Rule 13. A round.
+// Derived from rule 13 (machine play); no TradingView reading
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #define PINEFORGE_TEST_ALLOCATION_BYTES
@@ -150,24 +150,47 @@ struct PhaseDigestTag {
 template struct PrivateAccess<PhaseDigestTag, &Adapter::exit_phase_digest_>;
 
 struct Host final : SourceHost {
-    std::array<Bar, 3> bars{};
-    Host() {
+    std::array<Bar, 4> bars{};
+    const std::size_t exits;
+
+    // The three nearest limits belong to s2, s1 and s0, in that order.
+    static std::string exit_name(std::size_t offset) {
+        if (offset <= 3) return "s" + std::to_string(3 - offset);
+        if (offset == 4) return "unknown";
+        return "limit-" + std::to_string(offset);
+    }
+
+    explicit Host(std::size_t population = 0) : exits(population) {
         source::PineStrategyConfig config;
-        config.initial_capital = 10000.0;
+        // Fund the largest opening, including the two units outside the limits.
+        config.initial_capital = 1000000.0;
         config.margin_long = config.margin_short = 0.0;
         configure_pine_strategy(config);
         set_syminfo_mintick(1.0);
         set_syminfo_metadata("qty_step", 1.0);
         for (std::size_t i = 0; i < bars.size(); ++i)
             bars[i] = {100.0, 101.0, 99.0, 100.0, 1.0, 60000 * static_cast<std::int64_t>(i + 1)};
+        bars.back().high = 101.0 + exits;
         run(bars.data(), static_cast<int>(bars.size()), "1", "1");
-        CHECK(last_error().empty() && closed_trade_count() == 0 && report_trade_count() == 1);
+        CHECK(last_error().empty());
+        CHECK(closed_trade_count() == (exits ? exits + 1 : 0));
+        CHECK(live_position_size() == 1.0);
+        CHECK(report_trade_count() == static_cast<int>(closed_trade_count() + 1));
     }
     void on_source_bar(const Bar&) override {
         constexpr double na = std::numeric_limits<double>::quiet_NaN();
-        if (pine_bar_index() == 0) strategy_entry("held", true, na, na, 1.0);
+        if (pine_bar_index() == 0)
+            strategy_entry("L", true, na, na, exits ? exits + 2.0 : 1.0,
+                           "entry payload wider than a string inline buffer");
+        if (!exits) return;
+        if (pine_bar_index() == 1) strategy_close("L", "first", 1.0);
+        if (pine_bar_index() == 2) {
+            for (std::size_t offset = exits; offset > 0; --offset) {
+                strategy_exit(exit_name(offset), "L", 100.0 + offset, na, na, na, na,
+                              100.0, "exit " + std::to_string(offset), 1.0);
+            }
+        }
     }
-    TradeLedger& rows() { return trades_; }
     Adapter& adapter() { return adapter_; }
     detail::ScratchSequence<std::uint8_t>& phases() { return adapter_.*access(PhasesTag{}); }
     std::vector<std::uint8_t> phase_values() const {
@@ -237,7 +260,7 @@ void same_trade(const Trade& a, const Trade& b) {
     CHECK(a.open_at_end == b.open_at_end && a.close_cause == b.close_cause);
 }
 
-void populate(Host& host, std::size_t population, std::size_t phase_rows, bool unchanged_phases) {
+void prepare_publication(Host& host, std::size_t phase_rows, bool unchanged_phases) {
     // Warm the publication itself before the population and counting window.
     host.publish();
     auto& placement = host.adapter().*access(PlacementTag{});
@@ -248,36 +271,9 @@ void populate(Host& host, std::size_t population, std::size_t phase_rows, bool u
         row.command_sequence = 10 * (index + 1);
         placement.try_emplace(index + 1, std::move(row));
     }
-    Trade barrier{};
-    barrier.entry_time = 1;
-    barrier.exit_time = 2;
-    host.rows().push_back(barrier);
-    for (std::size_t index = 0; index < population; ++index) {
-        Trade row{};
-        row.entry_time = 100;
-        row.exit_time = 200;
-        row.entry_price = 10.0 + index * 0.25;
-        row.exit_price = 20.0 + index * 0.5;
-        row.qty = 1.0 + index * 0.125;
-        row.pnl = static_cast<double>(index) - 7.0;
-        row.pnl_pct = index * 0.03125;
-        row.is_long = index % 2 == 0;
-        row.entry_bar_index = static_cast<int>(index);
-        row.exit_bar_index = static_cast<int>(index + 1);
-        row.entry_id = "L";
-        row.exit_id = unchanged_phases ? "s" + std::to_string(2 - index)
-                                      : index % 4 == 3 ? "unknown" : "s" + std::to_string(2 - index % 3);
-        row.entry_comment = "entry payload wider than a string inline buffer " + std::to_string(index);
-        row.exit_comment = "exit " + std::to_string(index);
-        row.exit_from_bracket = true;
-        row.max_runup = index * 0.0625;
-        row.max_drawdown = index * 0.125;
-        row.commission = index * 0.015625;
-        row.entry_incarnation = index + 1;
-        row.close_cause = execution::CloseCause::Bracket;
-        host.rows().push_back(std::move(row));
-    }
+    // Vary only the internal phase storage, never the settled rows.
     auto& phases = host.phases();
+    phases.clear();
     phases.push_back(static_cast<std::uint8_t>(NativePathPhase::None));
     for (std::size_t index = 0; index < phase_rows; ++index) {
         const auto phase = unchanged_phases
@@ -292,15 +288,30 @@ void populate(Host& host, std::size_t population, std::size_t phase_rows, bool u
     auto& digest = host.adapter().*access(PhaseDigestTag{});
     digest = 1469598103934665603ULL;
     for (const auto phase : phases) digest = Adapter::fold_exit_phase(digest, phase);
-    CHECK(host.closed_trade_count() == population + 1);
-    std::size_t tail = 0;
-    for (std::size_t index = host.rows().size(); index > 1; --index) {
-        const auto& row = host.rows()[index - 1];
-        if (!row.exit_from_bracket || row.entry_id != "L"
-            || row.entry_time != 100 || row.exit_time != 200) break;
-        ++tail;
+}
+
+void check_fills(const Host& actual, const Host& expected, std::size_t population) {
+    if (actual.closed_trade_count() != population + 1
+        || expected.closed_trade_count() != population + 1) {
+        std::fprintf(stderr, "NOT COMPARED: expected %zu closes, got %zu and %zu\n",
+                     population + 1, actual.closed_trade_count(), expected.closed_trade_count());
+        ++failures;
+        return;
     }
-    CHECK(tail == population);
+    // Derived from rule 10 (machine play); no TradingView reading
+    // The partial close leaves one unit per limit and one to mark. The
+    // last bar rises through the levels in the opposite order to the calls.
+    const auto first = actual.closed_trade(0);
+    CHECK(!first.exit_from_bracket && first.qty == 1.0 && first.exit_price == 100.0);
+    CHECK(first.entry_time == actual.bars[1].timestamp && first.exit_time == actual.bars[2].timestamp);
+    same_trade(first, expected.closed_trade(0)); // Derived from rule 15 (machine play); no TradingView reading
+    for (std::size_t i = 1; i <= population; ++i) {
+        const auto row = actual.closed_trade(i);
+        CHECK(row.exit_from_bracket && row.entry_id == "L" && row.qty == 1.0);
+        CHECK(row.entry_time == first.entry_time && row.exit_time == actual.bars[3].timestamp);
+        CHECK(row.exit_id == Host::exit_name(i) && row.exit_price == 100.0 + i);
+        same_trade(row, expected.closed_trade(i)); // Derived from rule 15 (machine play); no TradingView reading
+    }
 }
 
 void exercise(std::size_t population, std::size_t phase_rows, bool unchanged_phases = false) {
@@ -310,13 +321,13 @@ void exercise(std::size_t population, std::size_t phase_rows, bool unchanged_pha
     scratch.check_queries(population);
     const auto scratch_digest = scratch.digest();
 #endif
-    Host actual;
-    Host expected;
+    Host actual(population);
+    Host expected(population);
 #ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
     actual.set_trade_scratch(scratch.store);
 #endif
-    populate(actual, population, phase_rows, unchanged_phases);
-    populate(expected, population, phase_rows, unchanged_phases);
+    prepare_publication(actual, phase_rows, unchanged_phases);
+    prepare_publication(expected, phase_rows, unchanged_phases);
     for (int publication = 0; publication < 2; ++publication) {
 #ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
         const auto comparisons_before = scratch.comparisons;
@@ -336,11 +347,14 @@ void exercise(std::size_t population, std::size_t phase_rows, bool unchanged_pha
         CHECK(scratch.comparisons == comparisons_before);
         CHECK(scratch.writes == writes_before);
 #endif
-        CHECK(actual.closed_trade_count() == population + 1);
-        CHECK(actual.report_trade_count() == static_cast<int>(population + 2));
+        if (actual.report_trade_count() != static_cast<int>(population + 2)) {
+            std::fprintf(stderr, "NOT COMPARED: expected %zu report rows, got %d\n",
+                         population + 2, actual.report_trade_count());
+            ++failures;
+            return;
+        }
         CHECK(actual.get_report_trade(static_cast<int>(population + 1)).exit_price == mark);
-        for (std::size_t index = 0; index < actual.rows().size(); ++index)
-            same_trade(actual.rows()[index], expected.rows()[index]); // derived from recorded rules 15 (machine play)
+        check_fills(actual, expected, population);
         CHECK(actual.phase_values() == expected.phase_values());
         CHECK(actual.adapter().*access(PhaseFinalTag{})
               == expected.adapter().*access(PhaseFinalTag{}));
@@ -359,22 +373,19 @@ void placement_changes_after_fills(bool exact_pair_first) {
     ScratchFixture scratch;
     CHECK(scratch.store.status() == detail::ScratchStatus::ok);
 #endif
-    Host actual;
-    Host expected;
+    constexpr std::size_t population = 12;
+    Host actual(population);
+    Host expected(population);
 #ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
     actual.set_trade_scratch(scratch.store);
 #endif
-    constexpr std::size_t population = 12;
-    populate(actual, population, population, false);
-    populate(expected, population, population, false);
+    prepare_publication(actual, population, false);
+    prepare_publication(expected, population, false);
     auto& placement = actual.adapter().*access(PlacementTag{});
     auto& reference = expected.adapter().*access(PlacementTag{});
 
     const auto check_output = [&] {
-        CHECK(actual.closed_trade_count() == population + 1);
-        CHECK(actual.rows().size() == expected.rows().size());
-        for (std::size_t index = 0; index < actual.rows().size(); ++index)
-            same_trade(actual.rows()[index], expected.rows()[index]); // derived from recorded rules 15 (machine play)
+        check_fills(actual, expected, population);
         CHECK(actual.phase_values() == expected.phase_values());
         CHECK(actual.adapter().*access(PhaseFinalTag{})
               == expected.adapter().*access(PhaseFinalTag{}));

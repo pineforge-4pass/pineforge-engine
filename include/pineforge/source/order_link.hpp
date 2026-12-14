@@ -170,6 +170,7 @@ private:
 
     // Settlement notifies the host before the walk leaves the piece.
     int source_index() const;
+    std::int64_t fill_bar_open(int index) const;
     const Bar* first_source_bar(const NativeDecisionContext&, const Bar* fallback) const;
     // During Calculate, so_far.close gives the price. Equal prices can
     // still belong to different points of the chart walk.
