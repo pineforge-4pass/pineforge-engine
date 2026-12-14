@@ -103,7 +103,7 @@ void admit_strategy_close_all() noexcept {}
 void admit_strategy_exit(const std::string& id, const std::string& from_entry,
                          double limit_price, double,
                          double, double trail_offset, double trail_price,
-                         double, const std::string& comment, double,
+                         double qty_percent, const std::string& comment, double,
                          const std::string& oca_name, double profit_ticks, double loss_ticks,
                          const std::optional<std::string>& comment_profit,
                          const std::optional<std::string>& comment_loss,
@@ -125,7 +125,13 @@ void admit_strategy_exit(const std::string& id, const std::string& from_entry,
     admit_text(oca_name, value_field::exit_oca_name);
     if (profit_ticks < 0) admit_level(profit_ticks, value_field::exit_profit_ticks);
     if (loss_ticks < 0) admit_level(loss_ticks, value_field::exit_loss_ticks);
-    // Exit qty/qty_percent retain their non-explicit/default semantics.
+    if (std::isfinite(qty_percent) && qty_percent < 0)
+        throw coded<std::runtime_error>(
+            RunFailureCode::pine_invalid_argument,
+            {{"function", "strategy.exit"}, {"argument", "RE10025"}, {"rule", "must_be_positive"}},
+            run_error_bar_prefix() +
+                "Invalid value of the 'qty_percent' argument in 'strategy.exit'. "
+                "A positive value is required.");
 }
 
 void admit_strategy_exit_cancel_bracket(const std::string& exit_id,

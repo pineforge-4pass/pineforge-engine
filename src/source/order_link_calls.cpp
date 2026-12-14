@@ -104,11 +104,9 @@ void admit_strategy_order_levels(const pine::orders::Settings& settings, Prices 
     admit_scaled(order.stop, value_field::order_stop_price, level(order.side, Price::Stop));
 }
 
-double check_distances(const OrderLink::Exit& call, const pine::orders::Settings& settings) {
+double check_trail_distances(const OrderLink::Exit& call, const pine::orders::Settings& settings) {
     const double tick = settings.tick;
     const auto distance = [tick](double ticks) { return ticks * tick; };
-    admit_scaled(call.profit, RelativePrice{}, distance);
-    admit_scaled(call.loss, RelativePrice{}, distance);
     // Rule 12a: the raw product decides whether a start was given.
     // Only the lot's start price goes on the tick, never the distance.
     double trail_points = pine::orders::none;
@@ -247,7 +245,7 @@ void OrderLink::exit(const Exit& call) {
     // Rule 9: an exit needs an open lot or a waiting order.
     if (run.machine.lots().empty() && run.machine.orders().empty()) return;
     run.require_live_id(call.id);
-    const double trail_points = check_distances(call, run.settings);
+    const double trail_points = check_trail_distances(call, run.settings);
     const auto leg_text = [&](const std::optional<std::string>& leg) {
         return run.text(leg && !leg->empty() ? *leg
                         : !call.comment.empty() ? call.comment

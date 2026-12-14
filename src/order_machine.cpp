@@ -705,6 +705,12 @@ std::vector<Outcome> Machine::order(Call call, Side side, double units, Price pr
 
 std::vector<Outcome> Machine::close(Call call, Scope scope, QuantityIntent wish, bool close_by_id) {
     if (!close_by_id) return close(std::move(call), std::move(scope), wish);
+    // Rule 7: a close cannot wait for a future opening.
+    if (std::none_of(lots().begin(), lots().end(),
+                     [&](const Lot& lot) { return scope.includes(lot.id); })) {
+        check_reduction(call, wish);
+        return {{What::Nothing, call.key, 0, 0, Why::None, state_.here}};
+    }
     auto legs = market_close(call);
     return exit(std::move(call), std::move(scope), wish, std::move(legs));
 }
@@ -1169,9 +1175,9 @@ std::vector<Outcome> Machine::exit(Call call, Scope scope, QuantityIntent wish,
     }
     const auto mine = ranked(scope);
     std::vector<Outcome> result{{What::Nothing, call.key, 0, 0, Why::None, state_.here}};
-    // Rule 7: only a non-market exit can wait for a pending opening.
-    if (mine.empty() && (at_market(legs) || std::none_of(orders().begin(), orders().end(),
-        [&](const Order& o) { return !o.margin && !o.close && scope.includes(o.call.lot_id); })))
+    // Rule 9: an exit can wait for its opening even at market.
+    if (mine.empty() && std::none_of(orders().begin(), orders().end(),
+        [&](const Order& o) { return !o.margin && !o.close && scope.includes(o.call.lot_id); }))
         return result;
     if (at_market(legs)) {
         call.group = {};
