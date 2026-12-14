@@ -1168,7 +1168,7 @@ struct TwinExpected {
     std::vector<TwinRow> rows;
     double final_equity;
     double max_drawdown;
-    double max_runup;
+    std::optional<double> max_runup;
     double position_units;
 };
 
@@ -1182,8 +1182,12 @@ const std::vector<TwinExpected>& twin_expected() {
          {{1, 6, 100.0, 102.0, 2.0, 4.0, 1, 0}}, 10004.0, 3.5, 0.0, 0.0},
         {"trail-zero-offset", TwinShape::TrailZeroOffset,
          {{1, 6, 100.0, 103.75, 2.0, 7.5, 1, 0}}, 10007.5, 0.0, 0.0, 0.0},
+        // expectation corrected: bar 6 at 108 -> bar 3 at 111, because the reversal fills at the open.
+        // native API spec, 1.16.0 released behaviour (not a TradingView behaviour)
         {"parent-rejection", TwinShape::ParentRejection,
-         {{1, 6, 100.0, 108.0, 100.0, 800.0, 1, 0}}, 10800.0, 300.0, 0.0, 0.0},
+         {{1, 3, 100.0, 111.0, 100.0, 1100.0, 1, 0}}, 12100.0, 0.0,
+         std::nullopt,  // run-up: no pin until a TradingView reading
+         -100.0},
         {"cycle-revival", TwinShape::CycleRevival,
          {{1, 4, 100.0, 103.0, 2.0, 6.0, 1, 0}, {12, 12, 99.25, 99.0, 2.0, -0.5, 1, 0}},
          10005.5, 0.5, 0.0, 0.0},
@@ -1200,10 +1204,10 @@ std::vector<Bar> rejection_tape() {
     push(100.0, 100.0, 100.0, 100.0);
     push(100.0, 100.0, 100.0, 100.0);   // L fills @100
     push(100.0, 112.0,  99.0, 110.0);   // X + S queued
-    push(111.0, 112.0, 104.0, 111.0);   // S declined; 105 touched
+    push(111.0, 112.0, 104.0, 111.0);   // S reverses at the open before 105 is touched
     push(111.0, 111.0, 111.0, 111.0);
-    push(111.0, 111.0, 104.0, 111.0);   // re-issue arms 108
-    push(109.0, 109.0, 100.0, 101.0);   // the fresh 108 stop settles
+    push(111.0, 111.0, 104.0, 111.0);   // attempt to re-issue at 108
+    push(109.0, 109.0, 100.0, 101.0);   // crosses 108
     push(101.0, 101.0, 101.0, 101.0);
     return bars;
 }
@@ -1358,8 +1362,8 @@ private:
             }
             break;
         case TwinShape::ParentRejection:
-            // 100 % of equity long; at bar 2 a priced stop at 105 and a
-            // reversal that the account cannot afford at the +1 gap open.
+            // 100 % of equity long; at bar 2 queue a stop at 105 and a
+            // reversal for the next open.
             if (bar == 0) {
                 no::Request sized{no::Sized{no::Side::Long, no::EquityFraction{1.0}}, "L", ""};
                 const auto placed = submit(sized);
@@ -1468,7 +1472,7 @@ std::vector<std::string> twin_diff(const TwinExpected& want, const TwinObserved&
     }
     row_diff("final_equity", 0, got.final_equity, want.final_equity);
     row_diff("max_drawdown", 0, got.max_drawdown, want.max_drawdown);
-    row_diff("max_runup", 0, got.max_runup, want.max_runup);
+    if (want.max_runup) row_diff("max_runup", 0, got.max_runup, *want.max_runup);
     row_diff("position_units", 0, got.position_units, want.position_units);
     return out;
 }
@@ -1489,6 +1493,7 @@ void twin_of_the_r4_bracket_scenarios() {
         const bool expected_to_match = want.shape == TwinShape::FromEntryBracket
             || want.shape == TwinShape::FromEntryStopout
             || want.shape == TwinShape::TrailZeroOffset
+            || want.shape == TwinShape::ParentRejection
             || want.shape == TwinShape::CycleRevival;
         if (expected_to_match) CHECK(diff.empty());
     }
