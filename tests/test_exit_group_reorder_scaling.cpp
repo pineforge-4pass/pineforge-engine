@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -332,6 +333,113 @@ void boundary_amendment_publication() {
     require(host.last_error().empty(), host.last_error().c_str());
     require(host.observed, "setup: predecessor amendment publication was not observed");
 }
+
+struct FillHost : source::PineStrategyHost {
+    explicit FillHost(bool any) {
+        source::PineStrategyConfig config;
+        config.initial_capital = 10000.0;
+        config.margin_long = config.margin_short = 0.0;
+        config.pyramiding = 3;
+        config.close_entries_rule_any = any;
+        configure_pine_strategy(config);
+        set_syminfo_metadata("qty_step", 1.0);
+        set_syminfo_mintick(1.0);
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+    }
+
+    std::vector<native_order::ExecutionAppliedEvent> fills;
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
+                                 const NativeDecisionContext&) override {
+        fills.push_back(event);
+    }
+};
+
+struct Brackets final : FillHost {
+    Brackets() : FillHost(false) {}
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) strategy_entry("lot", true, na, na, 3.0);
+        if (pine_bar_index() == 1) {
+            strategy_exit("near", "lot", 104.0, 80.0, na, na, na, 100.0, "", 1.0);
+            strategy_exit("far", "lot", 107.0, 80.0, na, na, na, 100.0, "", 1.0);
+        }
+    }
+};
+
+// Rule 1. The way through a bar. Rule 13. A round.
+void bracket_fill_order(bool touch_before_gap) {
+    Brackets host;
+    std::array<Bar, 20> bars{};
+    for (std::size_t i = 0; i < bars.size(); ++i) {
+        const double price = i < 11 ? 100.0 : 109.0;
+        bars[i] = {price, price, price, price, 1.0, epoch + static_cast<std::int64_t>(i) * 60000};
+    }
+    if (touch_before_gap) bars[10].high = 105.0;
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "5", true);
+    require(host.last_error().empty(), host.last_error().c_str());
+    require(host.fills.size() == 3 && host.closed_trade_count() == 2
+            && host.report_trade_count() == 3 && host.get_report_trade(2).qty == 1.0,
+            "expected two exits and one unit left");
+    const auto& first = host.fills[1];
+    const auto& second = host.fills[2];
+    require(first.ordinal < second.ordinal && first.request().label == (touch_before_gap ? "near" : "far")
+            && second.request().label == (touch_before_gap ? "far" : "near")
+            && first.resolved_price == (touch_before_gap ? 104.0 : 109.0)
+            && second.resolved_price == 109.0, "unexpected limit fill order");
+    const auto a = host.closed_trade(0);
+    const auto b = host.closed_trade(1);
+    require(a.exit_time == b.exit_time && a.entry_incarnation == b.entry_incarnation
+            && a.exit_from_bracket && b.exit_from_bracket
+            && a.exit_id == first.request().label && b.exit_id == second.request().label
+            && a.exit_price == first.resolved_price && b.exit_price == second.resolved_price,
+            "range end moved a bracket exit away from its fill");
+}
+
+struct RepeatedEntry final : FillHost {
+    using FillHost::FillHost;
+    void on_source_bar(const Bar&) override {
+        const auto bar = pine_bar_index();
+        if (bar == 0) strategy_entry("Z", true, na, na, 2.0);
+        if (bar == 1) strategy_entry("A", true, na, na, 2.0);
+        if (bar == 3) strategy_entry("A", true, na, na, 3.0);
+        if (bar == 2 || bar == 4) strategy_close("A");
+    }
+};
+
+// Rule 15. What a fill closes.
+void close_repeated_entry(bool any) {
+    RepeatedEntry host(any);
+    std::array<Bar, 7> bars{};
+    for (std::size_t i = 0; i < bars.size(); ++i)
+        bars[i] = {100.0, 100.0, 100.0, 100.0, 1.0, epoch + static_cast<std::int64_t>(i) * 60000};
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    require(host.last_error().empty(), host.last_error().c_str());
+    require(host.fills.size() == 5 && host.fills[2].closed_units == 2.0
+            && host.fills[4].closed_units == 3.0, "the close did not spend the live A units");
+    const auto z = host.fills[0].opened_lot_incarnation;
+    const auto older = host.fills[1].opened_lot_incarnation;
+    const auto newer = host.fills[3].opened_lot_incarnation;
+    require(z && older && newer && z != older && older != newer && z != newer,
+            "expected three distinct openings");
+    const auto shown = [&](std::size_t index, std::uint64_t opening, double units, int exit_bar) {
+        const auto row = host.closed_trade(index);
+        return row.entry_incarnation == opening && row.qty == units && row.exit_bar_index == exit_bar;
+    };
+    if (any) {
+        require(host.closed_trade_count() == 2 && shown(0, older, 2, 3) && shown(1, newer, 3, 5),
+                "ANY did not show each A in full");
+    } else {
+        require(host.closed_trade_count() == 3 && shown(0, z, 2, 3)
+                && shown(1, older, 2, 5) && shown(2, newer, 1, 5),
+                "FIFO did not show Z, the older A and one step of the newer A");
+    }
+    const auto closed = [&](std::size_t index, std::uint64_t opening) {
+        const auto& fill = host.fills[index];
+        const auto* cuts = std::get_if<native_order::SelectedExposure>(&fill.scope);
+        return cuts && cuts->incarnations.size() == 1 && cuts->incarnations.front() == opening;
+    };
+    require(closed(2, older) && closed(4, newer), "each close must name the A it actually took");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -347,6 +455,10 @@ int main(int argc, char** argv) {
                     exercise(group, parked, false, false, false);
         }
         if (publication) {
+            bracket_fill_order(false);
+            bracket_fill_order(true);
+            close_repeated_entry(false);
+            close_repeated_entry(true);
             exercise(128, 1000, true, false, false);
             exercise(128, 1000, true, true, false);
             exercise(128, 1000, true, false, true);
