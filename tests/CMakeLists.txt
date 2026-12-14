@@ -9002,6 +9002,8 @@ endif()
 list(APPEND TEST_SOURCES test_run_failure_validation test_run_failure_validation_unavailable)
 pineforge_add_unit_test(test_run_failure_validation)
 pineforge_add_unit_test(test_run_failure_validation_unavailable)
+list(APPEND TEST_SOURCES test_numeric_failure_arguments)
+pineforge_add_unit_test(test_numeric_failure_arguments)
 # --- lane run-failure-validation end ---
 
 # --- lane closed-rows-debug-fold-slope begin ---
