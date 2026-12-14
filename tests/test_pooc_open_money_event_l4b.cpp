@@ -180,14 +180,7 @@ void compatibility_scopes() {
                             Guard::Fx, Guard::Pyramiding, Guard::Raw}) {
             Probe p(coof, false, 2, guard);
             p.run(bars.data(), static_cast<int>(bars.size()));
-            if (guard == Guard::Fx && coof) {
-                // Existing unsupported combination: no admitted position, so
-                // it is not counted as a liquidation compatibility control.
-                CHECK(p.last_error().find("does not support calc_on_order_fills")
-                      != std::string::npos);
-                CHECK(p.rows().empty());
-                continue;
-            }
+            // Derived from rule 3, rule 17, rule 19 and rule 21 (machine play); no TradingView reading
             CHECK(p.last_error().empty());
             double total = 0;
             int calls = 0;
@@ -201,18 +194,13 @@ void compatibility_scopes() {
                 // and a 1e-12 percent commission each move nothing. The
                 // one-unit call comes at the next open, less the slippage,
                 // with and without calculation on fills, and never on the
-                // entry's own bar. A conversion rate of exactly 1 was not
-                // recorded with orders on the close, so that scope keeps its
-                // old value until it is.
-                if (guard == Guard::Fx) {
-                    CHECK(row.exit_time == 1000);
-                    continue;
-                }
+                // entry's own bar.
+                // Derived from rule 3, rule 17, rule 19 and rule 21 (machine play); no TradingView reading
                 CHECK(row.exit_time == 2000);
                 CHECK(row.qty == 1.0);
                 CHECK(near(row.exit_price, 1.13590));
             }
-            if (guard != Guard::Fx) CHECK(calls == 1);
+            CHECK(calls == 1);
             CHECK(near(total, qty));
             CHECK(near(p.remaining(), 0));
         }

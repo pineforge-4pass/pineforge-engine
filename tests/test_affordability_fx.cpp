@@ -1053,8 +1053,7 @@ int main() {
         }
     }
 
-    // H. Timestamped FX is currently authoritative only on ordinary
-    // historical dispatch.  Unsupported schedulers fail before on_bar runs.
+    // H. Each historical bar uses its opening rate for all calculations.
     {
         std::vector<Bar> bars = {mk_bar(1000, 100.0), mk_bar(2000, 100.0)};
         const int64_t timestamps[] = {1000, 2000};
@@ -1064,8 +1063,11 @@ int main() {
         CHECK(coof.set_account_currency_fx_series(timestamps, rates, 2));
         coof.enable_coof();
         coof.run(bars.data(), (int)bars.size());
-        CHECK(coof.last_error().find("calc_on_order_fills") != std::string::npos);
-        CHECK(coof.on_bar_calls() == 0);
+        // Derived from rule 3, rule 17 and rule 21 (machine play); no TradingView reading
+        CHECK(coof.last_error().empty());
+        CHECK(coof.on_bar_calls() == 3);
+        CHECK(coof.trades() == 1);
+        if (coof.trades() == 1) CHECK(coof.trade(0).exit_time == bars[1].timestamp);
 
         CarriedFxRolloverOrderingProbe magnifier;
         CHECK(magnifier.set_account_currency_fx_series(timestamps, rates, 2));

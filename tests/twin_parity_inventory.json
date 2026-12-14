@@ -481,10 +481,10 @@
     },
     "test_pooc_open_money_event": {
       "baseAssertions": 57,
-      "reason": "the fee compatibility scope's opening event follows the opening-budget TradingView tapes (tests/fixtures/margin_v6 w5-c2-pooc-flat-explicit-long): under a commission a process_orders_on_close opening is called at the next open, so outside calc_on_order_fills its event is at 2000, not at the entry close; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
+      "reason": "An entry filled on the close leaves the call for the next open. A dated unit conversion also uses the chart opening rate, with or without a fill calculation.",
       "twin": "test_pooc_open_money_event_l4b.cpp",
-      "twinAssertionSha256": "13593de36cf53223070668b9ce93fcd7e33a0cfad84858ad2b8d3fe7c9d17b42",
-      "twinAssertions": 63
+      "twinAssertionSha256": "78899e6554ff8b9bf167ab4ca8ce8b2934aaa08696e71c10d9e4b996027a327d",
+      "twinAssertions": 60
     },
     "test_prearmed_exit_path_cursor": {
       "baseAssertions": 96,

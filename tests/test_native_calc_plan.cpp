@@ -412,6 +412,25 @@ void test_derived_end() {
     }
 }
 
+// The closing calculation belongs to the bar that opened, even if the
+// next event has only a label. Zero is also a valid exclusive end.
+void test_close_uses_opening_interval() {
+    for (const std::int64_t end : {std::int64_t{0}, kMinute}) {
+        const BarClock clock = [end](std::int64_t at, Slot& slot) {
+            if (at > end) return false;
+            slot.bounded = at < end;
+            slot.end_ms = slot.next_open_ms = end;
+            return true;
+        };
+        const Event events[]{{EventKind::Tick, end - 1}, {EventKind::Tick, end},
+                             {EventKind::AdvanceTime, end + 1}};
+        const auto plan = plan_schedule(State{}, kBarCloseOnly, events, 3, clock, true);
+        // Derived from rule 3 (machine play); no TradingView reading
+        expect_rows("only the timed bar closes", plan, {{1, 2, 0, 0, 0, end, kPre, kConfirmed}});
+        CHECK("the raw label stays open", plan.after.bar_open && plan.after.last_bar_key == 1);
+    }
+}
+
 // The window of a Pre position, and the refusal that is not an admission error.
 void test_windows() {
     const BarClock clock = grid(kMinute);
@@ -810,6 +829,7 @@ int main() {
     test_cadence();
     test_no_bar_no_key();
     test_derived_end();
+    test_close_uses_opening_interval();
     test_windows();
     test_refusals();
     test_every_field_counts();

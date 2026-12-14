@@ -131,6 +131,7 @@ void daily_as_served() {
     if (coverage.size() != bars.size()) return;
     // The mid-session bar and Friday's bar end at their day's last traded
     // close; the Saturday bar runs as its own chart bar after Friday's.
+    // Kept at the earlier value: no TradingView reading yet.
     CHECK(coverage[1].chart_end_ms == kMonday + 3 * kDayMs + 17 * kHourMs);
     CHECK(coverage[2].chart_end_ms == kMonday + 4 * kDayMs + 17 * kHourMs);
 }
@@ -143,6 +144,7 @@ void intraday_as_served() {
     const auto coverage = runs_as_served("24x7", "UTC", "60", bars);
     if (coverage.size() != bars.size()) return;
     // The late bar runs from its own stamp to its interval's end.
+    // Kept at the earlier value: no TradingView reading yet.
     CHECK(coverage[0].chart_end_ms == kHourMs);
     CHECK(coverage[1].chart_end_ms == 2 * kHourMs);
 }
@@ -156,6 +158,7 @@ void same_day_as_served() {
     const auto coverage = runs_as_served("24x7", "UTC", "1D", bars);
     if (coverage.size() != bars.size()) return;
     // The first bar ends where the second one starts; the second at the day's end.
+    // Kept at the earlier value: no TradingView reading yet.
     CHECK(coverage[0].chart_end_ms == bars[1].timestamp);
     CHECK(coverage[1].chart_end_ms == kMonday + kDayMs);
 }

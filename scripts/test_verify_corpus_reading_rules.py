@@ -7,8 +7,11 @@ from datetime import datetime, timezone
 from io import StringIO
 from pathlib import PurePosixPath
 from posixpath import normpath
+from types import SimpleNamespace
+from unittest.mock import patch
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from run_strategy import REPORT_SINK_ENV, Strategy, _add_run_warnings
 from verify_corpus import (
     TradePair, _ohlcv_span_ms, align_by_time, analyze_strategy, detect_parity_profile,
     distinct_entry_fill_keys, parse_dt, parse_trades, percentile, tv_tzinfo,
@@ -129,6 +132,29 @@ def lot_grade(result):
 
 
 class ReadingRulesTests(unittest.TestCase):
+    @patch.dict("os.environ", {REPORT_SINK_ENV: "0"})
+    def test_requested_tail_needs_its_setter(self):
+        strategy = Strategy.__new__(Strategy)
+        strategy.lib = SimpleNamespace(strategy_create=lambda _: 1, report_free=lambda _: None,
+                                       strategy_free=lambda _: None,
+                                       run_backtest_full=lambda *_: self.fail("ran with a historical tail"))
+        for options, setter in (({"realtime_tail_horizon": 2}, "strategy_set_realtime_tail"),
+                                ({"probe_suppress_tail": True}, "strategy_set_probe_suppress_tail_logic")):
+            with self.subTest(setter=setter), self.assertRaisesRegex(AttributeError, setter):
+                strategy.run(None, preloaded_bars=([], 0), **options)
+
+    def test_history_coverage_keeps_each_payload_in_delivery_order(self):
+        first = history_bar(1, "1m", "none", 0, 4)
+        second = dict(history_bar(1, "1m", "none", 0, 4, minute=1), bodies=3)
+        warning = {"code": "notice", "args": {}}
+        payload = [{"code": "history_tick_coverage", "args": {"rows": [bar]}}
+                   for bar in (first, second)]
+        payload.insert(1, warning)
+        lib = SimpleNamespace(strategy_get_run_warnings=lambda _: json.dumps(payload))
+        diagnostics = {}
+        _add_run_warnings(lib, None, diagnostics)
+        self.assertEqual(diagnostics, {"history_tick_coverage": [first, second], "warnings": [warning]})
+
     def test_history_input_coverage_precedes_trade_files(self):
         reference = {"chart_open_ms": 0, "chart_end_ms": 60000, "session": "24x7",
                      "timezone": "UTC", "required_input_clock": "10s",
@@ -170,7 +196,10 @@ class ReadingRulesTests(unittest.TestCase):
     def test_history_without_reference_grades_trades_on_measured_grids(self):
         for grid, bars in (
             ("plain", [history_bar(1, "1m", "none", 0, 4)]),
+            # Derived from rule 1 and rule 24 (machine play); no TradingView reading
             ("one minute", [dict(history_bar(1, "10s", "10s", 6, 24), actual_input_clock="5s")]),
+            # Kept at the earlier value: no TradingView reading yet.
+            # These two fixtures do not include the boundary prices.
             ("quarter hours", [history_bar(15, "1m", "2m", 7, 29),
                                history_bar(15, "1m", "2m", 8, 33, minute=15)]),
         ):
@@ -179,6 +208,8 @@ class ReadingRulesTests(unittest.TestCase):
                 self.assertEqual((result.label, result.matched_count), ("excellent", 1))
 
     def test_history_without_reference_grades_calendar_charts(self):
+        # Derived from rule 1 and rule 24 (machine play); no TradingView reading
+        # Each supplied chart bar has four prices. The trade grade comes from the two tapes.
         for chart, bars in (
             ("daily", [calendar_bar("1D", (2025, 1, day), (2025, 1, day + 1)) for day in (1, 2, 3)]),
             ("weekly", [calendar_bar("1W", (2024, 12, 30), (2025, 1, 6))]),
@@ -198,6 +229,7 @@ class ReadingRulesTests(unittest.TestCase):
 
     def test_history_without_reference_or_coverage_grades_by_base_rules(self):
         result = grade_history(None, coverage=False)
+        # Kept at the earlier value: no TradingView reading yet.
         self.assertEqual((result.label, result.matched_count), ("excellent", 1))
 
     def test_history_reference_without_coverage_is_not_compared(self):
@@ -240,6 +272,7 @@ class ReadingRulesTests(unittest.TestCase):
                       "session": "24x7", "timezone": "UTC", "required_input_clock": "1m",
                       "required_slots": 0, "required_points": 4}]
         result = grade_history([bar], reference=reference)
+        # Kept at the earlier value: no TradingView reading yet.
         self.assertEqual((result.label, result.matched_count), ("excellent", 1))
 
     def test_profile_scan_ignores_string_literals_and_comparisons(self):
