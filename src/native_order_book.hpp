@@ -423,7 +423,9 @@ struct WorkingRequestCore::BookSpill {
             while (fast_path_ok(core, context)) {
                 detail::ScratchHandle handle = detail::scratch_no_handle;
                 const auto status = level_index->lower_bound(probe, handle);
-                if (status == detail::ScratchStatus::end) break;
+                // List prefixes increase in index order. Past the last key
+                // there cannot be a candidate in any later list either.
+                if (status == detail::ScratchStatus::end) return woken;
                 if (!index_ok(status)) return woken;
                 if (handle == detail::scratch_no_handle) break;
                 LevelKey key{};
