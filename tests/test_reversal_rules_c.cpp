@@ -1,6 +1,8 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include "order_link_replay.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -36,8 +38,18 @@ public:
         orders_(*this, pine_bar_index());
     }
 
-    void on_native_margin_call(const native_order::MarginCallEvent& call) override {
-        calls.push_back(call);
+    const auto& order_run() const { return source::OrderLinkTest::active(link_); }
+
+    struct Liquidation {
+        double mark, units, position_before, position_after;
+    };
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext&) override {
+        // Each notification sees the position after this fill, before the next one.
+        const double after = live_position_size();
+        if (fill.definition && fill.definition->origin == native_order::RequestOrigin::KernelLiquidation)
+            liquidations.push_back({fill.resolved_price, fill.filled_working, last_position_, after});
+        last_position_ = after;
     }
 
     void market(const char* id, bool buy, double units = omitted) {
@@ -63,10 +75,11 @@ public:
     double initial_at_submit = omitted;
     double maintenance_at_submit = omitted;
     double working_at_submit = omitted;
-    std::vector<native_order::MarginCallEvent> calls;
+    std::vector<Liquidation> liquidations;
 
 private:
     Orders orders_;
+    double last_position_ = 0;
 };
 
 source::PineStrategyConfig fixed(double capital, double fee_per_unit = 0.0) {
@@ -581,15 +594,17 @@ Result short_stop_kernel_slice(std::string_view row) {
                      static_cast<long long>(b.script_bars_processed()), b.signals, b.before);
         return Result::NotCompared;
     }
-    if (b.calls.size() != 1 || b.trade_count() != 1 || b.live_position_size() != called - units) {
-        std::fprintf(stderr, "kernel calls %zu/1, closed trades %d/1, remaining %g/%g\n",
-                     b.calls.size(), b.trade_count(), b.live_position_size(), called - units);
+    const auto calls = b.order_run().machine.state().margin_calls;
+    if (calls != 1 || b.liquidations.size() != 1 || b.trade_count() != 1
+        || b.live_position_size() != called - units) {
+        std::fprintf(stderr, "calls %llu/1, liquidations %zu/1, closed trades %d/1, remaining %g/%g\n",
+                     static_cast<unsigned long long>(calls), b.liquidations.size(), b.trade_count(),
+                     b.live_position_size(), called - units);
         return Result::Difference;
     }
-    const auto& call = b.calls.front();
+    const auto& call = b.liquidations.front();
     const auto trade = b.get_trade(0);
-    return call.definition && call.definition->origin == native_order::RequestOrigin::KernelLiquidation
-        && call.mark == low && call.units == called && call.position_before == -units
+    return call.mark == low && call.units == called && call.position_before == -units
         && call.position_after == called - units && !trade.is_long
         && trade.entry_price == stop && trade.exit_price == low && trade.qty == called
         ? Result::Match : Result::Difference;
@@ -857,12 +872,10 @@ Result gap_keeps_lot(std::string_view row, Book::Orders orders, double expected_
     return Result::Match;
 }
 
-double working_units(Book& b, const char* id) {
-    for (const auto& live : b.native_working_requests()) {
-        if (live.definition->request.label != id) continue;
-        if (const auto* units = std::get_if<native_order::RemainingProjectionUnits>(&live.remaining))
-            return units->q;
-    }
+double working_units(const Book& b, const char* id) {
+    const auto& run = b.order_run();
+    for (const auto& order : run.machine.orders())
+        if (order.call.key == id) return order.steps * run.market.step;
     return 0.0;
 }
 
