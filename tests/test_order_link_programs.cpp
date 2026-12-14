@@ -40,8 +40,63 @@ struct Trades {
         pairs.add(std::move(setup), row.back(), row, verdict);
     }
 };
+
+// Check the host's settled trades, including the prices the pieces omit.
+struct SeedTrades : Trades {
+    struct Host : Player {
+        using Player::Player;
+
+        void play() {
+            Player::play();
+            const auto first = static_cast<int>(program().history);
+            if (report_trade_count() != first + 2)
+                throw NotPlayed("expected two seed trades, got " +
+                                std::to_string(report_trade_count() - first));
+            const auto a = get_report_trade(first);
+            const auto b = get_report_trade(first + 1);
+            if (a.entry_comment != "S1" || a.entry_price != 71.25 ||
+                b.entry_comment != "S2" || b.entry_price != 76.5)
+                throw NotPlayed("expected S1@71.25 S2@76.5, got " +
+                    a.entry_comment + "@" + value(a.entry_price) + " " +
+                    b.entry_comment + "@" + value(b.entry_price));
+            if (a.exit_price != 84 || b.exit_price != 84)
+                throw NotPlayed("expected both exits at 84, got " +
+                                value(a.exit_price) + " and " + value(b.exit_price));
+        }
+    };
+};
+
+bool seed_trades() {
+    char directory[] = "order-seeds-XXXXXX";
+    if (!mkdtemp(directory)) {
+        std::cout << "NOT COMPARED expected a replay directory, could not create one\n";
+        return false;
+    }
+    const auto path = std::string(directory) + "/lots.tsv";
+    std::ofstream table_file(path);
+    table_file << Trades::header.required << Trades::header.extension << "\tclose rule\n";
+    for (const auto when : {"open", "close"}) {
+        table_file << "lots\tfit\t" << when << "\t2\t" << when
+                   << "\tA+2 B+5\t-\tclose_all\t0\t-\tS1>1:2 S2>1:5\t-\t-\tD\t"
+                      "2025-02-03T12:00Z 81,81,81,81 82,84,82,84 84,85,83,85\tFIFO\n";
+    }
+    table_file.close();
+    std::ofstream prices(path + ".seed.tsv");
+    prices << "line\tlot\tentry_price\n"
+              "3\tS2\t76.5\n2\tS2\t76.5\n2\tS1\t71.25\n3\tS1\t71.25\n";
+    prices.close();
+    if (!table_file || !prices) {
+        std::cout << "NOT COMPARED expected two writable tables for " << path
+                  << ", got replay=" << bool(table_file) << " prices=" << bool(prices) << '\n';
+        return false;
+    }
+    std::ifstream input(path);
+    return table<SeedTrades>(input, path, true);
+}
 } // namespace
 
 int main() {
-    return order_link_replay::replay<Trades>(tables, "PINEFORGE_ORDER_PROGRAMS");
+    const bool seeds = seed_trades();
+    const int result = order_link_replay::replay<Trades>(tables, "PINEFORGE_ORDER_PROGRAMS");
+    return seeds ? result : 1;
 }
