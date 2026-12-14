@@ -1745,10 +1745,7 @@ private:
         return spec && spec->margin ? &*spec->margin : nullptr;
     }
     std::optional<double> maintenance_fraction(bool short_side) const noexcept;
-    // E3: the account-currency rate ONE check point converts at -- the one the
-    // declared curve has in force at that point's own cursor. The engine's own
-    // accessor converts at the presented bar clock, which is a later instant
-    // whenever the walk has moved past the point being checked.
+    // The rate for the check point, independent of the presented bar clock.
     double margin_check_fx(const BacktestEngine& engine,
                            const native_order::MatchCursor& cursor) const noexcept;
     // Solve equity(P) == maintenance requirement(P) for the live book, at the
@@ -1769,7 +1766,7 @@ private:
     // extreme, and so on; Open itself has no segment into it). A request
     // matched at a driver point was reached on that segment, so the path left
     // after its fill starts AT the point's own waypoint: the post-fill check
-    // measures from here, as fx_roll_margin_check_at's continuous roll does.
+    // measures from here.
     NativePathPhase margin_segment_origin(NativePathPhase phase) const noexcept;
     // Kernel numbers, the host's requirement decision, the breach test, the
     // kernel sizing, then the host's units override. nullopt means no
@@ -1802,16 +1799,12 @@ private:
     }
     void calculation_margin_check_at(BacktestEngine& engine, const NativeCoordinate& calc,
                                      double mark);
-    // MG9: a step of the declared FX curve is a check point of its own. Run
-    // at the head of every matched driver point; inert without a staged curve
-    // and a margin model, so no other run reaches past its first test.
-    void fx_roll_margin_check(BacktestEngine& engine, const NativeDriverPoint& point,
-                              bool continuous, double from_price) {
+    // Compare the rate at this point with the preceding walked point.
+    void fx_roll_margin_check(BacktestEngine& engine, const NativeDriverPoint& point) {
         if ((staged_fx_curve_ && margin_model() != nullptr) || !point_guards_)
-            fx_roll_margin_check_at(engine, point, continuous, from_price);
+            fx_roll_margin_check_at(engine, point);
     }
-    void fx_roll_margin_check_at(BacktestEngine& engine, const NativeDriverPoint& point,
-                                 bool continuous, double from_price);
+    void fx_roll_margin_check_at(BacktestEngine& engine, const NativeDriverPoint& point);
     // One kernel-originated reduction: the margin model's liquidation, and
     // (L9) the risk block's own flatten. `origin`, `label` and `comment` name
     // which. A signed order carries the timeline position of its look.
@@ -2135,6 +2128,13 @@ private:
     void detach_bar_views() noexcept;
     std::optional<NativeFxCurve> staged_fx_curve_;
     bool staged_ingress_fx_ = false;
+    // Cached projection of staged_ingress_fx_, bound with the input.
+    // Direct curves quote events; account series quote whole intervals.
+    using FxTimeColumn = std::int64_t NativeCoordinate::*;
+    FxTimeColumn fx_time_column_ = &NativeCoordinate::effective_time_ms;
+    std::int64_t fx_time(const NativeCoordinate& point) const noexcept {
+        return point.*fx_time_column_;
+    }
     bool in_callback_ = false;
     CallbackPhase callback_phase_ = CallbackPhase::None;
     bool preparing_begin_ = false;
@@ -2275,7 +2275,7 @@ private:
     // readback state only.
     struct DriverMark {
         uint64_t ordinal = 0;
-        int64_t effective_time_ms = 0;
+        int64_t fx_time_ms = 0;
     };
     uint64_t last_driver_ordinal_ = 0;
     uint64_t last_account_ordinal_ = 0;

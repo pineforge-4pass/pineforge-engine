@@ -566,6 +566,31 @@ no::Sized at_acceptance(no::SizeBasis basis) {
     return sized;
 }
 
+void staged_series_prices_each_calculation_at_its_open() {
+    ClockHost host;
+    host.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        no::Request order;
+        order.intent = at_acceptance(no::CashValue{400.0});
+        order.label = "cash";
+        (void)put(h, order);
+    };
+    auto spec = clock_spec("staged-calculation-rate");
+    spec.margin = model(NativeLiquidationCheck::CalculationOnly);
+    const std::int64_t times[] = {T + kMinute, T + 2 * kMinute};
+    const double rates[] = {2.0, 3.0};
+    REQUIRE(host.set_account_currency_fx_series(times, rates, 2));
+    run_bars(host, spec, std::nullopt, {calm(0), calm(1), calm(2)});
+
+    // Cash buys four units before the first step. The next two bars
+    // each require half their opening notional, at rates two and three.
+    CHECK(host.physical_position().signed_units == 4.0);
+    const auto views = host.measured(NativeMarginCheckKind::Calculation);
+    REQUIRE(views.size() == 2);
+    CHECK(views[0].required == 400.0);
+    CHECK(views[1].required == 600.0);
+}
+
 // A model whose per-side initial is positive, so it gates openings itself;
 // its maintenance line stays far from every book below.
 NativeMarginModel gated_model(double initial) {
@@ -1137,6 +1162,8 @@ int main() {
     test("the tick route keeps its refusal", the_tick_route_keeps_its_refusal);
     test("placement gate converts at its acceptance point",
          placement_gate_converts_at_its_acceptance_point);
+    test("a staged series prices each calculation at its open",
+         staged_series_prices_each_calculation_at_its_open);
     test("the model spelling takes the same gate", the_model_spelling_takes_the_same_gate);
     test("placement gate refuses what its point cannot fund",
          placement_gate_refuses_what_its_point_cannot_fund);

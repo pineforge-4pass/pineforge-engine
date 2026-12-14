@@ -3021,12 +3021,12 @@ double PineStrategyHost::default_entry_qty(double fill_price) const {
     sizing.placement_evaluation = adapter_.history_evaluation_;
     sizing.fx = adapter_.staged_.account_fx;
     if (const auto point = detail::callback_point(*this)) {
-        // Mark the account once at the tick-rounded signal. The hypothetical
-        // fill uses the conversion rate at the opening of this sub-bar.
+        // Mark the account once at the tick-rounded signal. Use the chart
+        // opening rate for both the equity budget and the cost per unit.
         sizing.mark = nearest_tick(point->price, adapter_.staged_.syminfo.mintick);
-        sizing.strategy_equity = native_marked_equity(sizing.mark);
+        sizing.fx = account_currency_fx_at(point->decision.script_bar_open_ms);
+        sizing.strategy_equity = marked_equity_at(sizing.mark, sizing.fx);
         sizing.equity = adapter_.percent_commission_live_equity(sizing.strategy_equity);
-        sizing.fx = account_currency_fx_at(point->decision.sub_bar_open_ms);
     }
     if (!std::isfinite(fill_price) || fill_price == 0.0) return 0.0;
     const double rounded_price =

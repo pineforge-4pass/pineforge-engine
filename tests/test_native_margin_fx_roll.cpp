@@ -217,6 +217,28 @@ void rate_step_breaches_with_prices_unchanged() {
     }
 }
 
+void staged_rate_rolls_at_the_next_open_price() {
+    RollHost host;
+    host.open_units = 10.0;
+    auto spec = roll_spec("staged-rate-roll");
+    spec.margin = model();
+    const std::int64_t step = T + kMinute + kMinute / 2;
+    const double rate = 1.5;
+    REQUIRE(host.set_account_currency_fx_series(&step, &rate, 1));
+    run_bars(host, spec, std::nullopt,
+             {calm(0), ohlc(1, 100, 102, 99, 101), calm(2, 104), calm(3, 104)});
+
+    // The step falls before the close, whose timestamp is also the next open.
+    // Only that open can reprice the book, at 104 across the gap.
+    const auto rolls = host.measured(NativeMarginCheckKind::FxRoll);
+    REQUIRE(rolls.size() == 1);
+    CHECK(rolls[0].cursor.point.open_ms == T + 2 * kMinute);
+    CHECK(rolls[0].cursor.point.path_phase == NativePathPhase::Open);
+    CHECK(rolls[0].mark == 104.0);
+    CHECK(rolls[0].required == 10.0 * 104.0 * rate * 0.5);
+    CHECK(host.margin_calls.empty());
+}
+
 // ── 2. The host's gate owns the point ───────────────────────────────────
 // The same run with the FxRoll point suppressed. Nothing is measured at the
 // roll, so the breach is only seen at the next point the kernel has: bar 2's
@@ -528,6 +550,7 @@ void stream_twin() {
 
 int main() {
     test("rate step breaches with prices unchanged", rate_step_breaches_with_prices_unchanged);
+    test("a staged rate rolls at the next open price", staged_rate_rolls_at_the_next_open_price);
     test("suppressed roll is inert", suppressed_roll_is_inert_until_the_next_bar_open);
     test("rolled level inside the remaining segment",
          rolled_level_is_reached_inside_the_remaining_segment);

@@ -421,6 +421,33 @@ void same_currency_request_identity() {
     }
 }
 
+void overlong_currency_request() {
+    const std::string long_code(33, 'A');
+    const Expected invalid{"currency_rate", "request.currency_rate", "invalid_currency", kBadCode};
+    const auto bars = tape(1);
+    for (const bool with_rate : {false, true}) {
+        ConversionHost host;
+        symbol_currency(host, "USDT");
+        if (with_rate) CHECK(set_scalar(host, 2.5) == 0);
+        // HEAD's outcome kept; no TradingView reading (wfx-probes.tsv:3)
+        expect_refusal(outcome_of([&] {
+            return host.request_currency_rate(long_code, long_code, "EUR", bars[0].timestamp);
+        }), invalid, long_code, long_code, "EUR", "USDT", bars[0].timestamp);
+
+        // HEAD's outcome kept; no TradingView reading (wfx-probes.tsv:3)
+        host.body = [&](ConversionHost& self, const Bar& bar) {
+            CHECK(std::isnan(self.request_currency_rate(long_code, long_code, "EUR",
+                                                        bar.timestamp, true)));
+        };
+        run(host, bars);
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.calculations == 1);
+        CHECK(warnings(host) == warning_array(refusal_args(
+            "currency_rate", "invalid_currency", long_code, long_code, "EUR", "USDT",
+            bars[0].timestamp)));
+    }
+}
+
 // A curve point is in effect from its own timestamp on. Before the first
 // point nothing is: a curve that only starts later supplies no rate now, and
 // the evaluated time is never moved to reach one.
@@ -1015,6 +1042,7 @@ int main() {
         {"forward_reverse_pair", forward_reverse_pair},
         {"same_currency_without_input_identity", same_currency_without_input_identity},
         {"same_currency_request_identity", same_currency_request_identity},
+        {"overlong_currency_request", overlong_currency_request},
         {"curve_effective_boundary_and_future_only_absence",
          curve_effective_boundary_and_future_only_absence},
         {"clear_curve_preserves_explicit_scalar", clear_curve_preserves_explicit_scalar},
