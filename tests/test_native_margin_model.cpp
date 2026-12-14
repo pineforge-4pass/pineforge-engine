@@ -16,6 +16,7 @@
  */
 #include "native_current_fixture.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -395,6 +396,18 @@ void liquidation_price_accessor() {
     }
 }
 
+void nearly_parallel_slopes() {
+    auto s = margin_spec("near-full-maintenance");
+    s.initial_capital = 101.0;
+    s.margin = model(0.5, 0.5, std::nextafter(1.0, 2.0));
+    MarginHost host;
+    host.open_units = 1.0;
+    drive(host, s, {ohlc(0, 100.0, 100.0, 100.0, 100.0)});
+    REQUIRE(host.physical_position().signed_units == 1.0);
+    // Equity exceeds the entry cost by 1; the slopes differ by 2^-52.
+    CHECK(host.native_liquidation_price() == 0x1p52);
+}
+
 // ------------------------------------------------------------------- 5
 // A host fill between the arming and the trigger moves both the level and the
 // units: the first kernel request is withdrawn under Superseded and exactly
@@ -463,6 +476,27 @@ void host_override_wins() {
     if (rows.size() == 1) near(rows[0].closed_units, 7.0);
     near(host.physical_position().signed_units, 13.0);
     CHECK(!host.sizer_views.empty());
+}
+
+void liquidation_remainder() {
+    const double step = 0x1p-36;
+    const double below = std::nextafter(20.0, 0.0);
+    const auto check = [](std::optional<double> grid, double units, double left) {
+        auto s = margin_spec("liquidation-remainder");
+        s.margin = model(0.5, 0.5, 0.5);
+        s.quantity_grid = grid;
+        MarginHost host;
+        host.open_units = 20.0;
+        host.sizer = [units](MarginHost&, const NativeMarginCallView&) { return units; };
+        drive(host, s, twin_tape());
+        const auto rows = liquidations(host);
+        REQUIRE(rows.size() == 1);
+        CHECK(std::holds_alternative<no::Flatten>(rows[0].request().intent) == (left == 0.0));
+        CHECK(host.physical_position().signed_units == left);
+    };
+    check(step, 20.0 - step, step);
+    check(step, below, 0.0); // same step count as the holding
+    check(std::nullopt, below, 20.0 - below);
 }
 
 // ------------------------------------------------------------------- 7
@@ -753,8 +787,10 @@ int main() {
     test("per-side-initial-margin", per_side_initial_margin);
     test("maintenance-breach-sizing", maintenance_breach_sizes_by_policy);
     test("liquidation-price", liquidation_price_accessor);
+    test("near-full-maintenance", nearly_parallel_slopes);
     test("repriced-superseded", repriced_under_superseded);
     test("host-override", host_override_wins);
+    test("liquidation-remainder", liquidation_remainder);
     test("margin-call-order", margin_call_follows_applied);
     test("calculation-only", calculation_only_never_fills_mid_path);
     test("configuration-conflict", mutually_exclusive_configuration);

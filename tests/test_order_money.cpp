@@ -559,6 +559,18 @@ void currency(Side side) {
     CHECK(d.account.equity(100) == 5000 + 100 - 50 - p / 4); // 1% of 2 * p * 50 / 4
 }
 
+// Derived: one unit at 100 with a point worth 2 leaves an intercept of 2.
+// The next margin above one adds 2 * 2^-52 per point to the requirement.
+void parallel_slopes() {
+    Desk full({202, 2, 1});
+    full.hold(Side::Buy, 1);
+    CHECK(!full.account.liquidation_price());
+
+    Desk above({202, 2, std::nextafter(1.0, 2.0)});
+    above.hold(Side::Buy, 1);
+    CHECK(above.account.liquidation_price() == 0x1p52);
+}
+
 // Derived, not measured: zero margin has neither a price limit nor a call.
 void zero_margin(Side side) {
     Desk d({1, 1, 0, 0});
@@ -1081,6 +1093,7 @@ int main() {
         quoted_levels();
         inside_limit();
         margin_call_unit_value();
+        parallel_slopes();
         second_market_entry();
         zero_margin_from_flat();
         paid_sales_below_zero();
