@@ -164,9 +164,11 @@ void trail_levels(int d) {
     auto points = whole_exit();
     points.trail_offset = 0;
     points.trail_points = inf;
-    expect_held("positive infinite points", d, points, 0);
+    // 1.16.0 native spec (pineforge.h strategy_pending_orders_len); no TradingView reading possible.
+    expect_held("positive infinite points", d, points, 1);
     points.trail_points = -inf;
-    expect_held("negative infinite points", d, points, 0);
+    // 1.16.0 native spec (pineforge.h strategy_pending_orders_len); no TradingView reading possible.
+    expect_held("negative infinite points", d, points, 1);
     points.trail_price = price + d * 6;
     expect_fill("finite start beside absent points", d, points, price, price + d * 10,
                 points.trail_price, "trail");

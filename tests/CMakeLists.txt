@@ -4200,6 +4200,11 @@ if(TEST test_standing_orders_wall)
 endif()
 
 if(PINEFORGE_BUILD_SOURCE_LAYER)
+    add_executable(test_c_pending_exit test_c_pending_exit.c pending_exit_strategy.cpp)
+    target_link_libraries(test_c_pending_exit PRIVATE pineforge)
+    target_compile_options(test_c_pending_exit PRIVATE -ffp-contract=off)
+    add_test(NAME test_c_pending_exit COMMAND test_c_pending_exit)
+
     add_executable(test_pending_observer_walk test_pending_observer_walk.cpp)
     target_link_libraries(test_pending_observer_walk PRIVATE pineforge)
     target_compile_options(test_pending_observer_walk PRIVATE -ffp-contract=off -UNDEBUG)
