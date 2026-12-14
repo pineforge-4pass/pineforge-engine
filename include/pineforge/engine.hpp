@@ -563,18 +563,6 @@ struct PriceTickTable {
         }
         return finest;
     }
-    // Whether every tick is a whole multiple of the finest one, so that one
-    // grid holds every band's prices.
-    bool on_finest_grid() const noexcept {
-        const double finest = finest_tick();
-        if (!(finest > 0.0)) return ticks.empty();
-        for (const double tick : ticks) {
-            const double ratio = tick / finest;
-            const double whole = std::floor(ratio + 0.5);
-            if (whole < 1.0 || std::abs(ratio - whole) > 1e-9 * whole) return false;
-        }
-        return true;
-    }
     // Folds the table into a state hash sink (its `s`, `u` and `d`). An empty
     // table folds nothing, so a run without one hashes as it did before.
     template <class Sink> void hash_into(Sink& sink) const {
@@ -613,14 +601,6 @@ struct SymInfo {
     PriceTickTable tick_table;
     double finest_tick() const noexcept {
         return tick_table.empty() ? mintick : tick_table.finest_tick();
-    }
-    double tick_scale() const noexcept {
-        if (tick_table.empty()) return 1.0;
-        const double finest = tick_table.finest_tick();
-        if (!(finest > 0.0) || !(mintick > 0.0)) return 1.0;
-        const double ratio = mintick / finest;
-        const double whole = std::floor(ratio + 0.5);
-        return whole >= 1.0 && std::abs(ratio - whole) <= 1e-9 * whole ? whole : ratio;
     }
 };
 
