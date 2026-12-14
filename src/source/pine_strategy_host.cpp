@@ -3433,9 +3433,8 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
         const std::int64_t slot = chart_slot_of(t);
         return is_na(slot) || slot < at ? t : slot;
     };
-    // The last chart bar opening before `before`: the retained input's while
-    // it holds the instant (a stream's warmup ends where its live bars
-    // begin), else the calendar's last traded chart slot.
+    // Beyond the retained range the preceding bar can itself be a
+    // projection. Use the session grid there, just as for a forward step.
     const auto chart_open_before = [&](std::int64_t before) -> std::int64_t {
         if (calendar_chart) {
             if (const std::int64_t slot = symbol_calendar_open_before(before); !is_na(slot))
@@ -3445,8 +3444,8 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
                                    [](const Bar& bar, std::int64_t value) {
                                        return bar.timestamp < value;
                                    });
-        const bool held = !scheduler_.retains_stream() || it != input.end();
-        if (held && it != input.begin()) return chart_open_of(std::prev(it)->timestamp);
+        if (it != input.end() && it != input.begin())
+            return chart_open_of(std::prev(it)->timestamp);
         std::int64_t t = before - kTimeOffsetMinuteMs;
         while (!session_trades_at(sym_session, sym_tz, t))
             t -= kTimeOffsetMinuteMs;
@@ -3520,16 +3519,14 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
         return is_na(slot) ? held : slot;
     };
 
-    // A chart bar before the current one is one the run has had: the
-    // retained input's, na before its first (time[bars_back]). A stream's
-    // live bars are past its warmup: the calendar's.
+    // Read chart history within the retained range, na before its first
+    // bar (time[bars_back]). Past its end, step on the calendar.
     const auto prior_chart_open = [&](std::int64_t open_ms) -> std::int64_t {
         auto it = std::lower_bound(input.begin(), input.end(), open_ms,
                                    [](const Bar& bar, std::int64_t value) {
                                        return bar.timestamp < value;
                                    });
-        if (scheduler_.retains_stream() && it == input.end())
-            return chart_open_before(open_ms);
+        if (it == input.end()) return chart_open_before(open_ms);
         while (it != input.begin()) {
             --it;
             const std::int64_t prior = chart_open_of(it->timestamp);
@@ -3561,30 +3558,11 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     // history first trades in the period, when it trades later than the
     // calendar's first session day.
     const CalendarPeriod tf_period = calendar_period_for(tf.empty() ? script_tf_ : tf);
-    // A day of the symbol calendar is its "D" bar.
-    const bool calendar_days = session.empty() && tf_period == CalendarPeriod::DAY
-        && internal::tf_to_clock_seconds(tf.empty() ? script_tf_ : tf) == 86400;
     const auto calendar_open_of = [&](std::int64_t ms) -> std::int64_t {
-        if (session.empty() && (tz.empty() || tz == sym_tz)
-            && (tf.empty() || tf == script_tf_)) {
-            if (const auto interval = detail::run_consumer(*this).script_period_interval(ms))
-                return interval->open_ms;
-        }
-        if (calendar_days) {
-            if (const auto* day = symbol_calendar_day(ms)) return day->first;
-        }
-        return pine_time(ms, tf, session, tz, script_tf_, sym_tz, sym_session);
+        return timeframe_time(ms, tf, session, tz, script_tf_, sym_tz, sym_session);
     };
     const auto tf_close_of = [&](std::int64_t open_ms) -> std::int64_t {
-        if (session.empty() && (tz.empty() || tz == sym_tz)
-            && (tf.empty() || tf == script_tf_)) {
-            if (const auto interval = detail::run_consumer(*this).script_period_interval(open_ms))
-                return interval->last_traded_close_ms;
-        }
-        if (calendar_days) {
-            if (const auto* day = symbol_calendar_day(open_ms)) return day->second;
-        }
-        return pine_time_close(open_ms, tf, session, tz, script_tf_, sym_tz, sym_session);
+        return timeframe_time_close(open_ms, tf, session, tz, script_tf_, sym_tz, sym_session);
     };
     const auto tf_open_of = [&](std::int64_t ms) -> std::int64_t {
         const std::int64_t open = calendar_open_of(ms);
