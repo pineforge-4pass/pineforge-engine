@@ -331,8 +331,7 @@ std::optional<order_machine::Call> OrderLink::Run::close_for(pine::orders::Risk:
 
 order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
                                          order_machine::Steps waiting) {
-    // Lot looks see earlier results and fees, never their own. Only a
-    // halt of the walk changes the previous halt's price.
+    // Rule 21: the lot sees earlier results and fees, never its own.
     return risk.watching_loss()
         ? account.booked(lot, waiting, [this](double equity) { risk.look_loss(equity); })
         : account.booked(lot, waiting);
@@ -347,8 +346,7 @@ order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiti
     const bool has_position = !account.state().lots.empty();
     const double equity = account.equity(price);
     risk.mark_day(equity);
-    if (has_position && risk.watching_loss() && machine.mark(here) != price)
-        risk.look_loss(equity);
+    if (has_position) risk.look_loss(equity);
     here = machine.state().here;
     // The host receives the round later. Its trade count would miss cuts
     // just booked here. The account takes the balance at its turn.

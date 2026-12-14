@@ -111,7 +111,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         }
         ~ScriptScope() { run.script = nullptr; }
     };
-    double here = pine::orders::none; // chart price of the previous halt, until the next look
+    double here = pine::orders::none; // chart price for calls at this point
     NativePathPhase phase = NativePathPhase::None; // current point through its reply, then the stretch
     double destination = 0;
     bool closing = false; // the closing calculation and its fills
