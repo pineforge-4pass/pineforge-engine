@@ -433,6 +433,7 @@ void scope_fractions_claim_gross_or_net_of_siblings() {
     // One 10-unit lot with a live 5-unit sibling reduce bound to the same
     // book: Gross claims 5 (5 + 5 across the two siblings), NetOfSiblings
     // claims half of the unclaimed 5.
+    // Kept at the earlier value: no TradingView reading yet.
     for (const Row& row : {Row{"gross sibling claim", no::ScopeClaim::Gross, 5.0},
                            Row{"net-of-siblings claim", no::ScopeClaim::NetOfSiblings, 2.5}}) {
         TermsHost host;
@@ -473,6 +474,108 @@ void scope_fractions_claim_gross_or_net_of_siblings() {
     run(sequential, spec("l3-sequential"), {100.0});
     completed(sequential);
     CHECK(sequential_reached);
+}
+
+void a_later_plan_does_not_reserve_ahead_of_an_earlier_one() {
+    TermsHost host;
+    bool reached = false;
+    host.calculation = [&](Host& base) {
+        auto& h = static_cast<TermsHost&>(base);
+        if (reached) return;
+        reached = true;
+        (void)apply(h, put(h, tx(10.0, "lot")));
+        (void)put(h, resting_reduce(2.0, 1.0, "first"));
+        auto share = fraction_close(0.2, no::ScopeClaim::Gross, "share");
+        share.trigger = no::Stop{1.0};
+        (void)put(h, share);
+        const auto middle = put(h, fraction_close(1.0, no::ScopeClaim::NetOfSiblings));
+        (void)put(h, resting_reduce(4.0, 1.0, "last"));
+        const auto applied = apply(h, middle);
+        // Derived from rule 10 (machine play); no TradingView reading
+        CHECK(applied.closed_units == 6.0);
+    };
+    scenario = "claims follow placement, not match order";
+    run(host, spec("claim-order"), {100.0});
+    completed(host);
+    CHECK(reached);
+}
+
+void repricing_does_not_resize_an_earlier_share() {
+    TermsHost host;
+    bool reached = false;
+    host.calculation = [&](Host& h) {
+        if (reached) return;
+        reached = true;
+        (void)apply(h, put(h, tx(10.0, "lot")));
+        const auto first = put(h, resting_reduce(2.0, 1.0, "first"));
+        auto half = fraction_close(0.5, no::ScopeClaim::NetOfSiblings, "half");
+        half.trigger = no::Stop{1.0};
+        (void)put(h, half);
+        const auto last = put(h, fraction_close(1.0, no::ScopeClaim::NetOfSiblings));
+        const auto preview = h.inspect_current_execution(command(last));
+        REQUIRE(preview.settlement_readiness == ex::Status::Applied);
+        // Derived from rule 10 and rule 11 (machine play); no TradingView reading
+        // The first two plans take 2 and half of 10. Moving the first
+        // price to the back of the queue still leaves 3 for the last.
+        CHECK(preview.account.closed_units == 3.0);
+        no::ReplaceOptions options;
+        options.keep_handle = true;
+        const auto changed = h.replace(first, resting_reduce(2.0, 2.0, "first"), options);
+        REQUIRE(changed.status == no::ReplaceStatus::Replaced && changed.successor == first);
+        CHECK(apply(h, last).closed_units == 3.0);
+    };
+    scenario = "price priority does not set the share basis";
+    run(host, spec("claim-reprice"), {100.0});
+    completed(host);
+    CHECK(reached);
+}
+
+void a_zero_share_leaves_the_lot_available() {
+    TermsHost host;
+    bool reached = false;
+    host.calculation = [&](Host& h) {
+        if (reached) return;
+        reached = true;
+        (void)apply(h, put(h, tx(10.0, "lot")));
+        auto small = fraction_close(0.01, no::ScopeClaim::Gross, "small");
+        small.trigger = no::Stop{1.0};
+        (void)put(h, small);
+        const auto last = put(h, fraction_close(1.0, no::ScopeClaim::NetOfSiblings));
+        // Kept at the earlier value: no TradingView reading yet.
+        CHECK(apply(h, last).closed_units == 10.0);
+    };
+    scenario = "a percent share below one step leaves the whole lot";
+    auto setup = spec("claim-step");
+    setup.quantity_grid = 1.0;
+    run(host, setup, {100.0});
+    completed(host);
+    CHECK(reached);
+}
+
+void a_rounded_zero_does_not_block_another_plan() {
+    TermsHost host;
+    bool reached = false;
+    host.calculation = [&](Host& h) {
+        if (reached) return;
+        reached = true;
+        (void)apply(h, put(h, tx(0.25, "lot")));
+        auto tiny = fraction_close(std::numeric_limits<double>::denorm_min(),
+                                   no::ScopeClaim::Gross, "tiny");
+        tiny.trigger = no::Stop{1.0};
+        (void)put(h, tiny);
+        const auto next = put(h, fraction_close(1.0, no::ScopeClaim::NetOfSiblings));
+        const auto preview = h.inspect_current_execution(command(next));
+        REQUIRE(preview.settlement_readiness == ex::Status::Applied);
+        // Kept at the earlier value: no TradingView reading yet.
+        CHECK(preview.account.closed_units == 0.25);
+        (void)put(h, resting_reduce(0.125, 2.0, "later"));
+        // Derived from rule 10 (machine play); no TradingView reading
+        CHECK(apply(h, next).closed_units == preview.account.closed_units);
+    };
+    scenario = "an underflowing share leaves the next close executable";
+    run(host, spec("claim-underflow"), {100.0});
+    completed(host);
+    CHECK(reached);
 }
 
 // ScopeBasis::AtAcceptance freezes the SIZE of the bound scope when the
@@ -518,6 +621,7 @@ void the_scope_basis_chooses_when_the_scope_is_measured() {
 
     // NetOfSiblings subtracts the live sibling claims from the FROZEN basis.
     // One 10-unit lot, a live 5-unit resting sibling, then a 50 % fraction.
+    // Kept at the earlier value: no TradingView reading yet.
     for (const Row& row : {Row{"at-acceptance gross claim", no::ScopeBasis::AtAcceptance, 5.0, 0.0},
                            Row{"at-acceptance net claim", no::ScopeBasis::AtAcceptance, 2.5, 0.0}}) {
         const bool net = row.first == 2.5;
@@ -913,6 +1017,10 @@ int main() {
     test("explicit units grid policy", explicit_units_policy_keeps_the_literal_quotient);
     test("scope fraction gross and net of siblings",
          scope_fractions_claim_gross_or_net_of_siblings);
+    test("only earlier plans reserve units", a_later_plan_does_not_reserve_ahead_of_an_earlier_one);
+    test("share before and after a reprice", repricing_does_not_resize_an_earlier_share);
+    test("a share below one step", a_zero_share_leaves_the_lot_available);
+    test("a share that rounds to zero", a_rounded_zero_does_not_block_another_plan);
     test("scope basis chooses when the scope is measured",
          the_scope_basis_chooses_when_the_scope_is_measured);
     test("pending bracket parent", a_pending_parent_defers_the_fraction_until_the_parent_fills);

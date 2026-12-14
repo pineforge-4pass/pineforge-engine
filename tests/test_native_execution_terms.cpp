@@ -1037,33 +1037,34 @@ void a_t8_point_budget_binding_and_price_rematch() {
 }
 
 void a_t13_post_binding_no_change_is_contract_failure() {
-    TermsHost host;
-    bool injected = false;
-    host.resolver = [&](const NativeExecutionTermsFacts& facts) {
-        if (std::holds_alternative<no::HostSized>(facts.definition->request.intent)
-            && std::holds_alternative<no::RemainingDeferred>(facts.remaining)) {
+    const no::OrderIntent sources[] = {
+        no::HostSized{no::HostSizedKind::Open, no::Side::Long},
+        no::Sized{no::Side::Long, no::CashValue{100.0}}
+    };
+    for (const auto& source : sources) {
+        TermsHost host;
+        bool injected = false;
+        host.resolver = [&](const NativeExecutionTermsFacts& facts) {
             host.inject_post_binding_no_change(facts.target);
             injected = true;
             return no::ExecutionTerms{facts.default_resolved_price, 1.0,
                                        no::OpeningShape::Transact};
-        }
-        return no::ExecutionTerms{facts.default_resolved_price, std::nullopt,
-                                   no::OpeningShape::Transact};
-    };
-    host.beginning = [](Host& base) {
-        put(static_cast<TermsHost&>(base), host_open(no::Side::Long, "force-nochange"));
-    };
-    run(host, spec("force-post-binding-nochange"), {100.0});
-    CHECK(injected);
-    CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
-    CHECK(host.native_state().failure.code == NativeFailureCode::Contract);
-    const auto receipts = events<no::TermsResolvedEvent>(host);
-    REQUIRE(receipts.size() == 1);
-    CHECK(receipts.front().request().label == "force-nochange");
-    CHECK(receipts.front().input.terms.units);
-    CHECK(bits(*receipts.front().input.terms.units) == bits(1.0));
-    CHECK(events<no::ExecutionAppliedEvent>(host).empty());
-    CHECK(host.lots().empty() && host.rows().empty() && accounts(host) == 0);
+        };
+        host.beginning = [&](Host& base) {
+            put(base, no::Request{source, "force-nochange", ""});
+        };
+        run(host, spec("force-post-binding-nochange"), {100.0});
+        CHECK(injected);
+        CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
+        CHECK(host.native_state().failure.code == NativeFailureCode::Contract);
+        const auto receipts = events<no::TermsResolvedEvent>(host);
+        REQUIRE(receipts.size() == 1);
+        CHECK(receipts.front().request().label == "force-nochange");
+        CHECK(receipts.front().input.terms.units);
+        CHECK(bits(*receipts.front().input.terms.units) == bits(1.0));
+        CHECK(events<no::ExecutionAppliedEvent>(host).empty());
+        CHECK(host.lots().empty() && host.rows().empty() && accounts(host) == 0);
+    }
 }
 
 void a_t8b_explicit_equivalent_allowance_and_t8c_identity_control() {

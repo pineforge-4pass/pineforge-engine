@@ -621,17 +621,20 @@ void plan_keyed_accounting_and_shape_validation() {
     const auto host = whole_close.submit(sized);
     REQUIRE(host.handle);
     const auto host_context = whole_close.evaluate(*host.handle, flat_book());
+    // Derived from rule 7 (machine play); no TradingView reading
     whole_close.install_mutation(whole_close.core.prepare_terms(
-        *host.handle, host_context, terms(100.0, 1.0, no::OpeningShape::CloseOpposite),
+        *host.handle, host_context, terms(100.0, 10.0, no::OpeningShape::CloseOpposite),
         whole_close.ordinal));
     const auto* bound = whole_close.core.find_live(*host.handle);
     REQUIRE(bound);
     auto flatten = proposal_at(host_context, no::ExecutionPlan{ex::Flatten{}}, 10.0, 0.0,
                                no::PositionNonflat{1, no::Side::Short});
     const auto flattened = whole_close.apply(*host.handle, flatten, flat_book());
+    // Kept at the earlier value: no TradingView reading yet.
     CHECK(flattened.filled_working == 10.0);
+    // Derived from rule 13; the old value had no TradingView reading
     CHECK(flattened.filled_working
-          > std::get<no::RemainingProjectionUnits>(flattened.remaining_before).q);
+          == std::get<no::RemainingProjectionUnits>(flattened.remaining_before).q);
     CHECK(flattened.terminal_reason == no::AppliedTerminalReason::WorkingUnitsSatisfied);
     REQUIRE(std::holds_alternative<no::RemainingProjectionUnits>(flattened.remaining_after));
     CHECK(std::get<no::RemainingProjectionUnits>(flattened.remaining_after).q == 0.0);
@@ -681,6 +684,34 @@ void plan_keyed_accounting_and_shape_validation() {
                 no::CoreFailure::InvalidProposal);
 }
 
+void a_whole_close_cannot_exceed_its_grant() {
+    no::Sized sized;
+    sized.basis = no::CashValue{100.0};
+    const no::OrderIntent sources[] = {
+        sized, no::HostSized{no::HostSizedKind::Open, no::Side::Long}
+    };
+    for (const auto& source : sources) {
+        Fixture fixture("sized-flatten");
+        const auto order = fixture.submit(no::Request{source, "whole", ""});
+        REQUIRE(order.handle);
+        const auto context = fixture.evaluate(*order.handle, nonflat_book(1, no::Side::Short));
+        fixture.install_mutation(fixture.core.prepare_terms(
+            *order.handle, context, terms(100.0, 1.0, no::OpeningShape::CloseOpposite),
+            fixture.ordinal));
+        const auto flatten = proposal_at(context, ex::Flatten{}, 10.0, 0.0,
+                                         no::PositionNonflat{1, no::Side::Short});
+        // The inspected amount exceeds the grant for either sizing source.
+        check_error(fixture.core.check_execution(*order.handle, flatten, fixture.ordinal),
+                    no::CoreFailure::InvalidProposal);
+        check_error(fixture.core.prepare_execution(*order.handle, flatten, fixture.ordinal),
+                    no::CoreFailure::InvalidProposal);
+        const auto* live = fixture.core.find_live(*order.handle);
+        REQUIRE(live);
+        CHECK(std::get<no::RemainingUnits>(live->remaining).q == 1.0);
+        CHECK(std::get<no::AllowanceUnits>(live->allowance).left == 1.0);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -691,6 +722,7 @@ int main() {
         authenticated_deduction_and_terminals();
         numeric_absorption_and_chain_authentication();
         plan_keyed_accounting_and_shape_validation();
+        a_whole_close_cannot_exceed_its_grant();
     } catch (const std::exception& error) {
         ++failures;
         std::printf("FAIL exception: %s\n", error.what());

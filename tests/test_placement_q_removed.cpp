@@ -194,6 +194,40 @@ void retirement_ticket(std::uint64_t keys, std::uint64_t bytes, const char* fail
             "deduplicated keys retain both exact minima");
 }
 
+void retirement_charges_the_complete_id() {
+    const std::string id(65, 'x');
+    const std::string from(65, 'y');
+    // One single and one pair store the whole id twice and the owner once.
+    const auto bytes = 2 * id.size() + from.size();
+    for (const auto budget : {bytes - 1, bytes}) {
+        ScratchManifest manifest;
+        manifest.K_e = 2;
+        manifest.B_e = budget;
+        auto slab = std::make_shared<ScratchSlab>(manifest);
+        PlacementTable table;
+        table.bind_auxiliary_scratch_tables(slab);
+        table.try_emplace(1, row(id, from, 17));
+        if (budget == bytes) {
+            require(table.erase(1), "the entire single and pair fit");
+            table.try_emplace(2, row(id, "other", 3));
+            require(table.command_sequence_for(id, from) == 17
+                    && table.command_sequence_for(id, "other") == 3
+                    && table.command_sequence_for(id.substr(0, 64), from) == kAbsent,
+                    "the retained and retired keys keep every byte");
+        } else {
+            const auto before = image(*slab);
+            bool full = false;
+            try { table.erase(1); }
+            catch (const detail::ScratchCapacityError& error) {
+                const auto failure = classify_run_failure(error);
+                full = failure.args && *failure.args == "{\"resource\":\"erased_data\"}";
+            }
+            require(full && table.contains(1) && table.erased_rows() == 0
+                    && image(*slab) == before, "one byte short refuses both keys together");
+        }
+    }
+}
+
 void individual_erase_and_replace() {
     {
         auto slab = std::make_shared<ScratchSlab>(ScratchManifest{});
@@ -241,6 +275,7 @@ int main() {
         scan_reference(false);
         scan_reference(true);
         individual_erase_and_replace();
+        retirement_charges_the_complete_id();
         // Unique workset keys: x, (x,a), (x,b). Duplicate (x,a) rows share
         // storage. K=3,B=5 gives D=120+5=125 exactly; B=4 is one byte short.
         retirement_ticket(3, 5, nullptr);
