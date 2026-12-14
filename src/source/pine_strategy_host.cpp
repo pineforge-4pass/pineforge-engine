@@ -631,17 +631,15 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         stage_chart_bar_fx_series();
 }
 
-// A magnified run walks a chart bar's lower-timeframe bars at their own
-// instants, and the kernel converts each fill and each check at the instant
-// it falls at. The chart has one factor per bar: the rate in force at the
-// bar's open, whichever of its intrabars a fill or a margin check falls in.
-// So the run converts with a copy of the series in which every step that
-// falls inside a chart bar takes effect at the next chart bar's open, and a
-// step at an open stays where it is; several steps inside one bar leave the
-// last of them. The copy becomes the engine's series, which the consumer
-// stages right after this begin; restore_caller_fx_series puts the caller's
-// series back at the next begin. A rate read at a chart bar's open or close
-// is the same in both series.
+// Recorded on TradingView: the chart bar's open FX rate holds for the whole
+// bar; a change takes effect at the next chart open. Entry fees count once,
+// at the original entry rate.
+//
+// On a magnified chart the kernel looks up the rate at the time of each
+// fill or margin check. Stage a copy of the series that moves intrabar
+// changes to the next chart open. A change exactly at an open applies
+// immediately. If several changes land on the same open, the last wins.
+// restore_caller_fx_series puts the caller's series back at the next begin.
 void source::PineStrategyHost::stage_chart_bar_fx_series() {
     const std::size_t count = account_currency_fx_timestamps_.size();
     if (count == 0 || count != account_currency_fx_rates_.size()) return;

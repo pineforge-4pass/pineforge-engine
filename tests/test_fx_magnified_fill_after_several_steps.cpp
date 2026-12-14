@@ -1,12 +1,9 @@
 /*
- * test_fx_magnified_fill_after_several_steps.cpp -- one conversion factor per
- * chart bar when several rate steps fall inside one magnified chart bar
- * (red-first row 2 of the account-currency conversion ruling, rule R1).
+ * Recorded on TradingView: the chart bar's open FX rate holds for the whole
+ * bar; a change takes effect at the next chart open.
  *
- * A long chart bar can hold several steps of the served rate, each strictly
- * inside a child bar (on no child boundary). A fill in the last child still
- * books at the rate in force at the chart bar's open: not at the latest step,
- * not at any step in between.
+ * The stop fills in the last child bar after several rate changes, each
+ * strictly inside a different child bar.
  *
  * Scenario (five one-minute children per chart bar, no commission, point
  * value 1, margin off):
