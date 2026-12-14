@@ -567,17 +567,18 @@ inline DrawingBoundConfig drawing_bound(std::int32_t slot_bound,
 
 namespace detail {
 
-inline constexpr std::int32_t kDrawingObservedSlack = 5;
+// TradingView kept N+5 live and collected six at N+6 (N=3 and N=7).
+// With the box count omitted, the first collection was at creation 56.
+inline constexpr std::int32_t kDrawingCollectionBatch = 6;
+inline constexpr std::int32_t kDrawingObservedSlack = kDrawingCollectionBatch - 1;
+inline constexpr std::int32_t kDrawingDefaultCount = 56 - kDrawingCollectionBatch;
 inline constexpr std::int32_t kDrawingLinefillObservedBound = 10;
 
-// The supplied TradingView measurements provide exactly two declared-count
-// observations for this default: labels reached 15 at declared 10, and lines
-// and boxes reached 10 at declared 5.  The resulting +5 is the measured
-// default used here; those two points are the whole evidence, not a universal
-// collection law.
+// The settled peak excludes the pending creation that triggers collection.
 template <class Rec>
 inline DrawingBoundConfig drawing_bound_from_declared_count(
-        std::int32_t declared_count = 50, std::uint32_t pending_creation_slots = 1) {
+        std::int32_t declared_count = kDrawingDefaultCount,
+        std::uint32_t pending_creation_slots = 1) {
     static_assert(std::is_same_v<Rec, LineRec> || std::is_same_v<Rec, BoxRec>
                       || std::is_same_v<Rec, LabelRec>,
                   "this default requires a declared count for line, box, or label");
@@ -692,7 +693,8 @@ struct BoundDrawingState {
 
 template <class Rec>
 inline DrawingBoundConfig drawing_bound_from_declared_count(
-        std::int32_t declared_count = 50, std::uint32_t pending_creation_slots = 1) {
+        std::int32_t declared_count = detail::kDrawingDefaultCount,
+        std::uint32_t pending_creation_slots = 1) {
     return detail::drawing_bound_from_declared_count<Rec>(
         declared_count, pending_creation_slots);
 }
@@ -775,8 +777,9 @@ class DrawingArena {
     }
 
 public:
-    explicit DrawingArena(int cap = 50) : cap_(std::max(1, cap)) {}
-    explicit DrawingArena(DrawingBoundConfig config) : cap_(50), bound_config_(config) {
+    explicit DrawingArena(int cap = detail::kDrawingDefaultCount) : cap_(cap) {}
+    explicit DrawingArena(DrawingBoundConfig config)
+        : cap_(detail::kDrawingDefaultCount), bound_config_(config) {
         static_assert(detail::is_builtin_drawing_record_v<Rec>,
                       "bounded arenas are only available for drawing records");
         static_assert(!std::is_same_v<Rec, LinefillRec>,
@@ -909,16 +912,30 @@ public:
                 detail::drawing_id_exhausted_error("generic");
         }
 
-        while ((int)order_.size() >= cap_) {        // exact-cap FIFO eviction (oldest first)
-            // Tombstone before leaving order_: the write may copy a shared block
-            // and throw, which must leave the record live and in order_.
+        // Resident IDs are unpinned. Collect a full batch as soon as doing
+        // so would leave the declared count, including the incoming record.
+        constexpr std::size_t batch = detail::kDrawingCollectionBatch;
+        const std::size_t live = order_.size() + 1;
+        const std::size_t retire =
+            live >= batch && static_cast<std::int32_t>(live - batch) >= cap_ ? batch : 0;
+
+        // Unshare every affected block before retiring any record. The new
+        // record can itself be in the batch; append it before taking victims.
+        for (std::size_t i = 0; i < std::min(retire, order_.size()); ++i)
+            (void)recs_.write(static_cast<std::uint32_t>(order_[i]));
+        const std::int32_t id = recs_.size();
+        r.alive = true;
+        order_.push_back(id);
+        try {
+            recs_.push_back(std::move(r));
+        } catch (...) {
+            order_.pop_back();
+            throw;
+        }
+        for (std::size_t i = 0; i < retire; ++i) {
             recs_.write(static_cast<std::uint32_t>(order_.front())).alive = false;
             order_.pop_front();
         }
-        int32_t id = recs_.size();
-        r.alive = true;
-        recs_.push_back(std::move(r));
-        order_.push_back(id);
         return id;
     }
 
@@ -1091,11 +1108,9 @@ struct DrawingBuiltinAccess {
     }
 };
 
-// The builtin bridge has one runtime dispatch at its boundary.  The
-// unbound branch calls the legacy integer allocator, preserving its existing
-// eviction, ID and exception behavior.  Bound allocation consumes the typed
-// result: a slot-bound outcome is the script-visible NA handle, while ID
-// exhaustion remains a typed C++ error.
+// The resident arena collects in batches. Bound allocation consumes the
+// typed result: a slot-bound outcome is the script-visible NA handle,
+// while ID exhaustion remains a typed C++ error.
 template <class Handle, class Rec>
 inline Handle drawing_builtin_allocate(DrawingArena<Rec>& arena, Rec&& record) {
     if (!arena.is_bound())
