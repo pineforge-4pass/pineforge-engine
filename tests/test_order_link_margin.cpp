@@ -226,8 +226,18 @@ struct Recording {
     std::optional<std::vector<RecordedTrade>> trades;
 };
 
-Difference compare(const MoneyProgram& p, MoneyPlayer& host, const Recording& expected) {
-    auto diff = first_fill(expected.fills, host.recorded_fills());
+Difference compare(const MoneyProgram& p, MoneyPlayer& host, const Recording& expected,
+                   trade_print::Row& print) {
+    const auto actual = host.recorded_fills();
+    print.capture([&](auto& out) {
+        out.played.fills = print_fills(actual);
+        out.played.position(host);
+        out.played.closed(host);
+        Words positions;
+        for (double units : host.position) positions.push_back(trade_print::number(units));
+        out.played.closes = order_words::join(positions, ",");
+    });
+    auto diff = first_fill(expected.fills, actual);
     if (!diff.column.empty()) return diff;
     const auto& readings = p.money.expected;
     if (readings.calculations != host.readings.calculations)
@@ -261,10 +271,22 @@ Difference compare(const MoneyProgram& p, MoneyPlayer& host, const Recording& ex
 
 struct Money {
     using Host = MoneyPlayer;
+    static constexpr auto test = "test_order_link_margin";
     static constexpr bool has_close_rule = false;
     static constexpr Header header{order_words::money_header, "trades", nullptr, order_words::money_columns};
 
     static MoneyProgram program(const Words& row) { return MoneyProgram(row); }
+    static void print_recording(trade_print::Record& out, const MoneyProgram& p, const Words& row,
+                                const Recording& expected) {
+        out.recorded.fills = print_fills(expected.fills);
+        out.recorded.closes = row[11];
+        out.tick = p.price_tick;
+        if (!expected.trades) return;
+        out.recorded.trades.emplace();
+        for (const auto& t : *expected.trades)
+            out.recorded.trades->push_back({{}, {}, t.entry * p.price_tick, t.exit * p.price_tick, t.units});
+    }
+
     static Recording recording(const MoneyProgram& p, const Words& row) {
         const auto bars = closes + (p.last_open && !p.money.has_readings());
         auto fills = read_fills(row[10], bars);

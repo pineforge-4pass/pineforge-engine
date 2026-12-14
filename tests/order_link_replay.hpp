@@ -2,6 +2,7 @@
 #pragma once
 
 #include "order_words.hpp"
+#include "trade_print.hpp"
 #include "../src/source/order_link_run.hpp"
 
 #include <pineforge/bar.hpp>
@@ -508,6 +509,14 @@ inline std::string describe(const Fill& fill) {
            value(fill.units) + "@" + value(fill.ticks) + ":" + fill.kind;
 }
 
+inline std::string print_fills(const std::vector<Fill>& fills) {
+    Words result;
+    for (const auto& f : fills)
+        result.push_back(std::to_string(f.bar) + ":" + f.name + ":" + (f.units > 0 ? "+" : "") +
+                         trade_print::number(f.units) + "@" + trade_print::number(f.ticks) + ":" + f.kind);
+    return order_words::join(result);
+}
+
 inline std::vector<Fill> read_fills(const std::string& text, int bars) {
     std::vector<Fill> fills;
     for (const auto& token : words(text)) {
@@ -805,13 +814,18 @@ Difference first_fill(const std::vector<T>& expected, const std::vector<T>& actu
             ", played " + std::to_string(actual.size())};
 }
 
-inline Difference compare(const Program& p, Player& host, Result expected) {
+inline Difference compare(const Program& p, Player& host, Result expected, trade_print::Row& print) {
     Result actual;
     double signed_units = 0;
+    print.capture([&](auto& out) {
+        out.played.trades.emplace();
+        out.played.position(host);
+    });
     for (int i = static_cast<int>(p.history); i < host.report_trade_count(); ++i) {
         const auto t = host.get_report_trade(i);
         const auto opener = label(t.entry_comment, t.entry_id);
         const auto closer = t.open_at_end ? "Z" : label(t.exit_comment, t.exit_id);
+        print.capture([&](auto& out) { out.played.host_trade(t, opener, closer, t.open_at_end); });
         actual.add(opener, closer, t.qty, t.is_long ? 1 : -1);
         if (t.open_at_end) signed_units += t.is_long ? t.qty : -t.qty;
     }
@@ -940,7 +954,7 @@ struct Header {
 };
 
 template<class Format>
-bool table(std::istream& input, const std::string& name, bool required) {
+bool table(std::istream& input, const std::string& name, bool required, const char* output = nullptr) {
     std::string line;
     read_line(input, line);
     const auto header = split(line, '\t');
@@ -968,6 +982,7 @@ bool table(std::istream& input, const std::string& name, bool required) {
         const auto wordings = positions && width == columns ? words(row["decides"]) : Words{};
         for (const auto& word : wordings) ++counts.decides[word].programs;
         std::string verdict = "not played";
+        trade_print::Row print(Format::test, name, "link", counts.read + 1, &fields, output);
         try {
             order_words::check_fields(fields, header);
             if (positions && row["note"] == "open") {
@@ -978,14 +993,19 @@ bool table(std::istream& input, const std::string& name, bool required) {
             if (fallback) fields.emplace_back(fallback);
             const auto p = Format::program(row);
             auto expected = Format::recording(p, row);
+            print.capture([&](auto& out) { Format::print_recording(out, p, row, expected); });
             Difference diff;
             try {
                 typename Format::Host host(p);
                 host.play();
-                diff = compare(p, host, std::move(expected));
+                print.status = "played";
+                diff = compare(p, host, std::move(expected), print);
                 ++counts.completed;
                 counts.compared(name, recording);
             } catch (const std::exception& error) {
+                print.status = "incomplete";
+                print.capture([](auto& out) { out.played.trades.reset(); });
+                print.error(error.what());
                 // The recording was readable. A failed play is a difference
                 // and still leaves the external table incomplete.
                 diff = {"replay " + where, "complete result", error.what()};
@@ -994,11 +1014,16 @@ bool table(std::istream& input, const std::string& name, bool required) {
                 ++counts.equal;
                 for (const auto& word : wordings) ++counts.decides[word].equal;
                 verdict = "equal";
+                print.grade = "equal";
             } else {
                 ++counts.different;
                 for (const auto& word : wordings) ++counts.decides[word].different;
                 if (diff.column.find("position[") == 0) ++counts.positions_only;
                 verdict = "different";
+                print.grade = "different";
+                print.capture([&](auto& out) {
+                    if (out.reason.empty()) out.reason = diff.column;
+                });
                 std::cout << "FAIL " << where << " " << recording << " " << diff.column;
                 if (!positions || counts.completed - counts.equal <= Counts::limit || diff.counts.empty())
                     std::cout << " | recorded " << diff.recorded << " | played " << diff.played
@@ -1006,9 +1031,12 @@ bool table(std::istream& input, const std::string& name, bool required) {
                 std::cout << '\n';
             }
         } catch (const order_words::InvalidRecording& error) {
+            print.error(error.what());
             counts.not_compared(where, recording, error.what());
         } catch (const std::exception& error) {
             verdict = "different";
+            print.grade = "different";
+            print.error(error.what());
             counts.failed(where, recording, error);
             for (const auto& word : wordings) ++counts.decides[word].different;
         }
@@ -1031,14 +1059,15 @@ bool table(std::istream& input, const std::string& name, bool required) {
 template<class Format, std::size_t N>
 int replay(const Table (&tables)[N], const char* variable) {
     bool good = true;
+    const auto output = trade_print::output();
     for (const auto& data : tables) {
         std::istringstream input(data.text);
-        if (!table<Format>(input, data.name, true)) good = false;
+        if (!table<Format>(input, data.name, true, output)) good = false;
     }
     if (const char* paths = std::getenv(variable); paths && *paths) {
         for (const auto& path : split(paths, ':')) {
             std::ifstream input(path);
-            if (!table<Format>(input, path, false)) good = false;
+            if (!table<Format>(input, path, false, output)) good = false;
         }
     }
     return good ? 0 : 1;

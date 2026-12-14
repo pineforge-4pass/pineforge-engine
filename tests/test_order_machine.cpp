@@ -1,6 +1,8 @@
 // Recorded on TradingView in December 2026: the trades. The other result
 // columns are the machine's own words. The scaled examples are marked
 // separately in the input.
+#include "trade_print.hpp"
+
 #include <pineforge/order_action.hpp>
 #include <pineforge/order_machine.hpp>
 
@@ -311,7 +313,7 @@ public:
         }
     }
 
-    Results play(const Program& p) {
+    Results play(const Program& p, trade_print::Row& print) {
         const int cap = number<int>(p.cap);
         const bool five = p.when == "open, five bars" || p.when == "close, five bars";
         const bool level = p.when == "level" || p.when.compare(0, 6, "level ") == 0;
@@ -357,6 +359,10 @@ public:
             for (const auto& lot : fifo_)
                 if (lot.left) trades_.push_back(lot.name + ">Z:" + amount(std::abs(lot.left)));
         }
+        print.capture([&](auto& out) {
+            out.played.pieces(trades_, point_price);
+            out.played.holding(machine_, amount(machine_.held()));
+        });
         std::sort(trades_.begin(), trades_.end());
         result.trades = join(trades_);
         return result;
@@ -3812,13 +3818,17 @@ struct Counts {
         std::cout << "NOT COMPARED " << label << ": " << reason << '\n';
     }
 
-    void compare(const Program& p, int scale, const std::string& label, bool unresolved) {
+    void compare(const Program& p, int scale, const std::string& label, bool unresolved,
+                 trade_print::Row& print) {
         Results result;
+        print.capture([&](auto& out) { out.recorded.pieces(words(p.trades)); });
         try {
-            result = Player(scale, p.before, p.close_rule).play(p);
+            result = Player(scale, p.before, p.close_rule).play(p, print);
         } catch (const std::exception& error) {
+            print.error(error.what());
             return unreadable(label, error.what());
         }
+        print.status = "played";
         ++programs;
         std::string diff;
         const auto check = [&](const char* column, const std::string& table,
@@ -3834,6 +3844,8 @@ struct Counts {
         if (unresolved) ++open;
         else if (diff.empty()) ++equal;
         else ++different;
+        print.grade = unresolved ? "open" : diff.empty() ? "equal" : "different";
+        print.capture([&](auto& out) { out.reason = diff; });
         if (!diff.empty() && details.size() < 20)
             details.push_back((unresolved ? "OPEN " : "FAIL ") + label + diff);
     }
@@ -3873,8 +3885,10 @@ bool table(const std::string& path) {
     while (read_line(input, line)) {
         const auto row = split(line, '\t');
         const auto location = path + ":" + std::to_string(counts.programs + 2);
+        trade_print::Row print("test_order_machine", path, "machine", counts.programs + 2, &row);
         if (row.size() != columns || std::find(row.begin(), row.end(), "") != row.end()
             || (row[1] != "fit" && row[1] != "blind" && row[1] != "open")) {
+            print.error("invalid table row");
             counts.unreadable(location, "expected " + std::to_string(columns)
                               + " nonempty fields and a test class, got '" + line + "'");
             continue;
@@ -3882,7 +3896,7 @@ bool table(const std::string& path) {
         counts.compare({row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10],
                         exits ? row[11] : "", exits ? row[12] : "", exits ? row[13] : "-",
                         has_rule ? row.back() : "FIFO"},
-                       100, row[0] + " n=" + row[2], row[1] == "open");
+                       100, row[0] + " n=" + row[2], row[1] == "open", print);
     }
     if (input.bad() || !input.eof() || !counts.programs) {
         std::cout << "NOT COMPARED " << path << ": expected complete nonempty table, got "
@@ -3896,12 +3910,16 @@ bool table(const std::string& path) {
 int main(int argc, char** argv) {
     if (argc == 1) {
         Counts counts;
-        for (const auto& p : examples)
+        for (const auto& p : examples) {
+            trade_print::Row print("test_order_machine", "orders", "machine", counts.programs + 1);
             counts.compare({p.cap, p.when, p.lots, p.resting, p.calls, {}, {}, p.trades, {}, {}},
-                           10000, "program " + std::to_string(counts.programs + 1), false);
+                           10000, "program " + std::to_string(counts.programs + 1), false, print);
+        }
         Counts exits;
-        for (const auto& p : with_exits)
-            exits.compare(p, 100, "program " + std::to_string(exits.programs + 1), false);
+        for (const auto& p : with_exits) {
+            trade_print::Row print("test_order_machine", "exits", "machine", exits.programs + 1);
+            exits.compare(p, 100, "program " + std::to_string(exits.programs + 1), false, print);
+        }
         const bool good = counts.print("orders");
         const bool good_exits = exits.print("exits");
         return calls_and_points() && good && good_exits ? 0 : 1;

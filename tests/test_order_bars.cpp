@@ -1,4 +1,5 @@
 #include "order_words.hpp"
+#include "trade_print.hpp"
 
 #include <pineforge/order_run.hpp>
 
@@ -190,7 +191,7 @@ public:
         }
     }
 
-    Result play(const std::string& bars) {
+    Result play(const std::string& bars, trade_print::Row& print) {
         const auto path = words(bars);
         if (path.size() != calls_.size()) invalid("ten bars", bars);
         When when;
@@ -207,6 +208,7 @@ public:
             run.move(low_first ? high : low);
             run.close(close);
         }
+        print.capture([&](auto& out) { out.played.holding(machine_, amount(machine_.held(), 2)); });
         return {join(fills_), amount(machine_.held(), 2)};
     }
 };
@@ -221,20 +223,33 @@ struct Counts {
         std::cout << "NOT COMPARED " << label << ": " << error.what() << '\n';
     }
 
-    void compare(const Program& p, const std::string& label, const std::string& position = "",
+    void compare(const Program& p, const std::string& label, trade_print::Row& print,
+                 const std::string& position = "",
                  bool ambiguous = false, const std::string& decides = "-") {
-        const auto result = Player(p).play(p.bars);
+        print.capture([&](auto& out) {
+            out.recorded.fills = p.fills;
+            out.recorded.end_position = trade_print::decimal(position);
+            out.note = ambiguous ? "either order" : "-";
+            out.tick = tick;
+        });
+        const auto result = Player(p).play(p.bars, print);
+        print.status = "played";
+        print.capture([&](auto& out) { out.played.fills = result.fills; });
         const bool same = p.fills == result.fills && (position.empty() || position == result.position);
         if (ambiguous) {
             ++either;
             if (same) ++either_equal;
+            print.grade = "either order";
+            print.capture([&](auto& out) { out.reason = same ? "equal" : "different"; });
             return;
         }
         if (same) {
             ++equal;
+            print.grade = "equal";
             return;
         }
         ++different;
+        print.grade = "different";
         names.push_back(label);
         if (details.size() < 25) {
             std::string detail = "FAIL " + label + "\n  expected " + p.fills;
@@ -289,16 +304,19 @@ bool table(const std::string& path) {
     std::size_t lines = 1;
     while (read_line(input, line)) {
         ++lines;
+        trade_print::Row print("test_order_bars", path, "machine", lines);
         try {
             const auto row = split(line, '\t');
+            print.key(row);
             if (row.size() != 12 + says_when || std::find(row.begin(), row.end(), "") != row.end())
                 invalid("12 nonempty fields, 13 with orders trade", line);
             if (row[1] != "fit" && row[1] != "blind") invalid("fit or blind", row[1]);
             number<std::size_t>(row[2]);
             if (row[10] != "-" && row[10] != "either order") invalid("note", row[10]);
             counts.compare({row[3], row[4], row[5], row[6], row[7], row[8], says_when ? row[12] : "next open"},
-                           row[0] + " n=" + row[2], row[9], row[10] == "either order", row[11]);
+                           row[0] + " n=" + row[2], print, row[9], row[10] == "either order", row[11]);
         } catch (const std::exception& error) {
+            print.error(error.what());
             counts.unreadable(path + ":" + std::to_string(lines), error);
         }
     }
@@ -317,9 +335,11 @@ int main(int argc, char** argv) {
         std::size_t n = 0;
         for (const auto& program : programs) {
             const auto label = "program " + std::to_string(++n);
+            trade_print::Row print("test_order_bars", "bars", "machine", n);
             try {
-                counts.compare(program, label);
+                counts.compare(program, label, print);
             } catch (const std::exception& error) {
+                print.error(error.what());
                 counts.unreadable(label, error);
             }
         }

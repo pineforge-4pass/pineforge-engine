@@ -1037,8 +1037,19 @@ public:
     }
 };
 
-Difference compare(const ChartProgram& p, ChartPlayer& host, const Tape& expected) {
+Difference compare(const ChartProgram& p, ChartPlayer& host, const Tape& expected, trade_print::Row& print) {
     Tape actual{host.fills(), host.live_position_size(), false, std::move(host.positions)};
+    print.capture([&](auto& out) {
+        out.played.fills = print_fills(actual.fills);
+        out.played.end_position = actual.position;
+        out.played.average = host.position_avg_price();
+        out.played.trades.emplace();
+        for (int i = static_cast<int>(p.history); i < host.report_trade_count(); ++i) {
+            const auto t = host.get_report_trade(i);
+            out.played.host_trade(t, label(t.entry_comment, t.entry_id),
+                                  label(t.exit_comment, t.exit_id), t.open_at_end);
+        }
+    });
     // The chart recorder stops before the last bar. An account records
     // through the last calculation but omits its own clearing orders.
     auto& fills = actual.fills;
@@ -1058,14 +1069,17 @@ Difference compare(const ChartProgram& p, ChartPlayer& host, const Tape& expecte
     }
     if (expected.either) {
         const auto account = host.starting_account();
-        if (AllowedTape::accepts(p, expected, account) && AllowedTape::accepts(p, actual, account))
+        if (AllowedTape::accepts(p, expected, account) && AllowedTape::accepts(p, actual, account)) {
+            print.capture([](auto& out) { out.reason = "alternate accepted"; });
             return {};
+        }
     }
     return diff;
 }
 
 struct Fills {
     using Host = ChartPlayer;
+    static constexpr auto test = "test_order_link_newer";
     static constexpr bool has_close_rule = true;
     struct Columns {
         const char* read(const Words& names) const {
@@ -1094,6 +1108,14 @@ struct Fills {
     static constexpr Columns header{};
     static ChartProgram program(const Row& row) { return read_program(row); }
     static Tape recording(const ChartProgram& p, const Row& row) { return read_tape(p, row); }
+
+    static void print_recording(trade_print::Record& out, const ChartProgram& p, const Row& row,
+                                const Tape& expected) {
+        out.recorded.fills = print_fills(expected.fills);
+        out.recorded.end_position = expected.position;
+        out.note = row["note"];
+        out.tick = p.price_tick;
+    }
 
     static void pair(Pairs& pairs, const Row& row, const std::string& verdict) {
         Words setup{row["cap"], row["ids before"], row["calls"], row["bars"]};

@@ -1,6 +1,8 @@
 // Recorded on TradingView in December 2026: one calculation's calls and
 // the trades that follow. Together the programs need every rule of the
 // order model. The table's waiting orders are predictions, not recordings.
+#include "trade_print.hpp"
+
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -218,9 +220,10 @@ struct Stopped : std::runtime_error {
 class Player final : public source::PineStrategyHost {
 public:
     Player(const Program& p, const Calls& lots, const Calls& resting, const Calls& calls,
-           double level)
-        : lots_(lots), resting_(resting), calls_(calls), calculation_(static_cast<int>(lots.size()) + 1),
-          level_(level), repeat_(p.fills_at == "a later bar, every bar"),
+           double level, trade_print::Row& print)
+        : print_(print), lots_(lots), resting_(resting), calls_(calls),
+          calculation_(static_cast<int>(lots.size()) + 1), level_(level),
+          repeat_(p.fills_at == "a later bar, every bar"),
           fill_bar_(calculation_ + (std::isfinite(level) ? 4 : 1)) {
         const bool later = repeat_ || p.fills_at == "a later bar";
         if ((!later && p.fills_at != "open" && p.fills_at != "close")
@@ -269,6 +272,7 @@ public:
             const double mark = bar == fill_bar_ && std::isfinite(level_) ? level_ : price;
             bars.push_back({mark, mark, mark, mark, 1000, 60'000LL * (bar + 1)});
         }
+        print_.capture([](auto& out) { out.played.trades.emplace(); });
         run(bars.data(), count, "1", "1");
         if (last_run_status() != 0 || !last_error().empty() || script_bars_processed() != count) {
             std::ostringstream why;
@@ -389,6 +393,7 @@ public:
     }
 
 private:
+    trade_print::Row& print_;
     const Calls& lots_;
     const Calls& resting_;
     const Calls& calls_;
@@ -545,6 +550,7 @@ private:
             const auto closer = name_of(t.exit_comment, t.exit_id, fill.handle().incarnation);
             if (!std::isfinite(t.qty) || t.qty <= 0)
                 problem_ = "expected positive trade units, got " + std::to_string(t.qty);
+            print_.capture([&](auto& out) { out.played.host_trade(t, opener, closer, closer == "Z"); });
             observed_[{opener, closer}] += t.qty;
             ++rows_;
         }
@@ -622,9 +628,10 @@ std::string judge(const Player& player, Counts& counts, const std::string& label
 }
 
 void play(const Program& p, Counts& counts, const std::string& label,
-          const std::string& orders = {}) {
+          trade_print::Row& print, const std::string& orders = {}) {
     ++counts.ran;
     const bool whole_table = !orders.empty();
+    print.capture([&](auto& out) { out.recorded.pieces(split(p.trades, ' ')); });
     try {
         double level = omitted;
         const auto lots = parse_calls(p.lots, "S", level);
@@ -632,11 +639,15 @@ void play(const Program& p, Counts& counts, const std::string& label,
         const auto calls = parse_calls(p.calls, "", level);
         if (calls.empty()) invalid("calls", p.calls);
         const auto expected = recorded(p.trades, lots, resting, calls);
-        Player player(p, lots, resting, calls, level);
+        Player player(p, lots, resting, calls, level, print);
         Trades actual;
         try {
             actual = player.play();
         } catch (const Stopped& error) {
+            print.status = "stopped";
+            print.grade = "STOPPED";
+            print.capture([](auto& out) { out.played.trades.reset(); });
+            print.error(error.what());
             ++counts.stopped;
             judge(player, counts, label, true, whole_table);
             std::cout << "STOPPED " << label << ": " << error.what() << " | cap " << p.cap
@@ -644,15 +655,22 @@ void play(const Program& p, Counts& counts, const std::string& label,
                       << p.lots << " | " << p.resting << " | " << p.calls << '\n';
             return;
         }
+        print.status = "played";
+        print.capture([&](auto& out) { out.played.position(player); });
         const auto left = player.left_open();
         const bool right = left.empty() && same_trades(expected, actual);
         const auto broken = judge(player, counts, label, !right, whole_table);
         // The table is judged by its trades alone. The programs of this
         // repository must keep the two order rules as well.
         if (right && (whole_table || broken.empty())) {
-            if (whole_table && !player.same_orders(orders)) ++counts.orders_differ;
+            if (whole_table && !player.same_orders(orders)) {
+                ++counts.orders_differ;
+                print.capture([](auto& out) { out.note = "orders differ"; });
+            }
+            print.grade = "right";
             return;
         }
+        print.grade = "FAIL";
         std::cout << "FAIL " << label << ": expected " << p.trades << " got " << show(actual)
                   << left << " | " << p.lots << " | " << p.resting << " | " << p.calls;
         if (whole_table)
@@ -660,6 +678,9 @@ void play(const Program& p, Counts& counts, const std::string& label,
         else
             std::cout << broken;
     } catch (const std::exception& error) {
+        print.grade = "NOT COMPARED";
+        print.capture([](auto& out) { out.played.trades.reset(); });
+        print.error(error.what());
         std::string why = error.what();
         for (auto& c : why) if (c == '\r' || c == '\n') c = ' ';
         std::cout << "NOT COMPARED " << label << ": " << why
@@ -674,7 +695,10 @@ void play(const Program& p, Counts& counts, const std::string& label,
 template<std::size_t N>
 int play_all(const Program (&list)[N], const std::string& name) {
     Counts total;
-    for (std::size_t i = 0; i < N; ++i) play(list[i], total, name + " " + std::to_string(i + 1));
+    for (std::size_t i = 0; i < N; ++i) {
+        trade_print::Row print("test_order_machine_programs", name, "host", i + 1);
+        play(list[i], total, name + " " + std::to_string(i + 1), print);
+    }
     total.print(name, false);
     return total.failed || total.stopped ? 1 : 0;
 }
@@ -703,12 +727,14 @@ bool table(const char* path, Results& results) {
     while (read_line(in, line)) {
         ++row;
         const auto fields = split(line, '\t');
+        trade_print::Row print("test_order_machine_programs", path, "host", row, &fields);
         const auto set = fields[0].empty() ? "(missing)" : fields[0];
         if (fields.size() != 11 || fields[0].empty() || fields[2].empty()
             || fields[8].empty() || fields[9].empty()
             || (fields[1] != "blind" && fields[1] != "fit")) {
             ++results[set].ran;
             ++results[set].failed;
+            print.error("invalid table row");
             const auto n = fields.size() > 2 && !fields[2].empty() ? fields[2] : "(missing)";
             std::cout << "NOT COMPARED " << set << ' ' << n << " row " << row
                       << ": expected 11 nonempty fields with test blind or fit; got "
@@ -716,7 +742,7 @@ bool table(const char* path, Results& results) {
             continue;
         }
         play({fields[3], fields[4], fields[5], fields[6], fields[7], fields[10]},
-             results[set], set + " " + fields[2], fields[9]);
+             results[set], set + " " + fields[2], print, fields[9]);
     }
     if (!in.eof() || in.bad() || row == 1) {
         std::cout << "NOT COMPARED: expected a complete nonempty table, got "
