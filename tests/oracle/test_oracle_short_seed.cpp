@@ -740,9 +740,9 @@ void run_gate_control(GateControl control) {
     // Derived, not measured: a waiting stop does not move the projected
     // position, so the held short keeps the one entry slot. PricedEntry
     // expects the stop and the close: 3 -> 2.
+    // Derived from rule 3, rule 4, rule 6, rule 7, rule 13 and rule 16 (machine play); no TradingView reading
     const std::size_t expected_queued =
-        (control == GateControl::ProcessOnClose || control == GateControl::PricedEntry)
-            ? 2U : 3U;
+        control == GateControl::PricedEntry ? 2U : 3U;
     // close(Short) is sized at its call for the short unit that the pending
     // Short order will open. At the open it fills before that order, finds
     // nothing short to cover, and buys its units as a new lot. Fills at the
@@ -756,8 +756,8 @@ void run_gate_control(GateControl control) {
     // differs from that case by its one setting. For orders on close it
     // also shows that a close is sized at its call and that buys fill
     // before sells, as at an open.
-    // Without a short unit to close, or with a rule that closes by id, no
-    // order opens a lot.
+    // Under ANY the collected close keeps its unit after Long covers
+    // the held short, so the close opens a lot of its own.
     // The repeated Long buys one unit and covers the held short, so the
     // close buys from flat. Expectation corrected: false -> true. Recorded
     // on TradingView in December 2026 with the same five calls: the close
@@ -767,9 +767,9 @@ void run_gate_control(GateControl control) {
     // the same four calls, at a bar's close and, as here, at the fill of
     // the held short inside the bar: the close of Short opens a lot of its
     // own both times.
+    // Derived from rule 3, rule 4, rule 6, rule 7, rule 13 and rule 16 (machine play); no TradingView reading
     const bool artifact_expected =
-        control != GateControl::AnyCloseRule
-        && control != GateControl::ExtraObject
+        control != GateControl::ExtraObject
         && control != GateControl::PricedEntry;
     if (probe.queued_count() != expected_queued
         || probe.has_materialized_close_lot() != artifact_expected) {
