@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
@@ -25,6 +26,61 @@ using pineforge::order_machine::Price;
 using pineforge::order_machine::Side;
 using pineforge::order_machine::Steps;
 using Words = std::vector<std::string>;
+
+// Run the table reader itself. Two seed orders leave a spare slot before
+// the resting bar. Their fills and both sales must use the chart opens.
+template<class Replay>
+bool check_program_bars(const std::string& player, Replay replay) {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto path = player + "-program-" + std::to_string(stamp) + ".tsv";
+    const auto output = path + ".jsonl";
+    std::ofstream table(path), bars(path + ".bars.tsv");
+    table << "set\ttest\tn\tcap\tfills at\topen lots\tresting since an earlier bar\tcalls\t"
+             "book after each call\torders at the end\ttrades\tclose rule\n";
+    for (const auto* set : {"sun", "rain"})
+        table << set << "\tfit\t8\t3\topen\tA+1 B+2\t-\torder:X:sell:1 order:Y:sell:2\t"
+                        "B+2 0\t1:sell:1:mkt 2:sell:2:mkt\tS1>1:1 S2>2:2\tFIFO\n";
+    bars << "set\tn\tk\ttime\topen\thigh\tlow\tclose\n"
+            "sun\t8\t0\t90000000\t41\t46\t40\t43\n"
+            "sun\t8\t1\t90900000\t47\t50\t46\t49\n"
+            "sun\t8\t2\t91800000\t53\t59\t51\t57\n"
+            "sun\t8\t3\t92700000\t61\t65\t60\t62\n"
+            "sun\t8\t4\t93600000\t67\t71\t66\t69\n"
+            "sun\t8\t5\t94500000\t73\t76\t72\t74\n"
+            "sun\t8\t6\t95400000\t79\t83\t78\t81\n";
+    table.close();
+    bars.close();
+    if (!table || !bars || !replay(path, output.c_str())) {
+        std::cout << "NOT COMPARED " << player << ": expected a complete fixture replay, got a failure\n";
+        return false;
+    }
+
+    std::ifstream printed(output);
+    std::string row, fallback, extra;
+    if (!std::getline(printed, row) || !std::getline(printed, fallback) ||
+        std::getline(printed, extra) || !printed.eof() || printed.bad()) {
+        std::cout << "NOT COMPARED " << player << ": expected two prints, got "
+                  << row << '\n' << fallback << '\n' << extra << '\n';
+        return false;
+    }
+    const auto begin = row.find("\"played\":{\"trades\":[");
+    const auto end = row.find("],\"end_position\":", begin);
+    const auto trades = end == std::string::npos ? "" : row.substr(begin, end - begin);
+    if (trades.find("\"entry\":\"S1\",\"exit\":\"1\",\"entry_price\":47,\"exit_price\":73,") == std::string::npos ||
+        trades.find("\"entry\":\"S2\",\"exit\":\"2\",\"entry_price\":53,\"exit_price\":73,") == std::string::npos ||
+        std::count(trades.begin(), trades.end(), '}') != 2) {
+        std::cout << "FAIL " << player << ": expected S1 at 47 and S2 at 53 to sell at 73, got "
+                  << row << '\n';
+        return false;
+    }
+    if (row.find("\"bars\":\"recorded\"") == std::string::npos ||
+        fallback.find("\"bars\":\"set-up\"") == std::string::npos) {
+        std::cout << "FAIL " << player << ": expected recorded then set-up bars, got "
+                  << row << '\n' << fallback << '\n';
+        return false;
+    }
+    return true;
+}
 
 // The first program starts at a numbered close, buys at the next open
 // and closes immediately on the second calculation. The second program

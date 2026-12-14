@@ -98,5 +98,9 @@ bool seed_trades() {
 int main() {
     const bool seeds = seed_trades();
     const int result = order_link_replay::replay<Trades>(tables, "PINEFORGE_ORDER_PROGRAMS");
-    return seeds ? result : 1;
+    const bool bars = order_words::check_program_bars("link", [](const std::string& path, const char* output) {
+        std::ifstream input(path);
+        return order_link_replay::table<Trades>(input, path, false, output);
+    });
+    return seeds && bars ? result : 1;
 }

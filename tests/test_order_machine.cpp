@@ -3876,7 +3876,7 @@ bool read_line(std::istream& input, std::string& line) {
     return true;
 }
 
-bool table(const std::string& path) {
+bool table(const std::string& path, const char* output = trade_print::output()) {
     std::ifstream input(path);
     std::string line;
     const std::string header =
@@ -3899,7 +3899,7 @@ bool table(const std::string& path) {
     while (read_line(input, line)) {
         const auto row = split(line, '\t');
         const auto location = path + ":" + std::to_string(counts.programs + 2);
-        trade_print::Row print("test_order_machine", path, "machine", counts.programs + 2, &row);
+        trade_print::Row print("test_order_machine", path, "machine", counts.programs + 2, &row, output);
         if (row.size() != columns || std::find(row.begin(), row.end(), "") != row.end()
             || (row[1] != "fit" && row[1] != "blind" && row[1] != "open")) {
             print.error("invalid table row");
@@ -3936,7 +3936,8 @@ int main(int argc, char** argv) {
         }
         const bool good = counts.print("orders");
         const bool good_exits = exits.print("exits");
-        return calls_and_points() && good && good_exits ? 0 : 1;
+        const bool bars = order_words::check_program_bars("machine", table);
+        return calls_and_points() && good && good_exits && bars ? 0 : 1;
     }
     bool good = true;
     for (int i = 1; i < argc; ++i)
