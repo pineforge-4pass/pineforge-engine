@@ -814,6 +814,8 @@ static void test_trailing_activation_is_actionable_but_offset_only_is_inert() {
     CHECK(pending_exits_for(ExitActionForm::TrailOffsetOnly) == 0);
     CHECK(pending_exits_for(ExitActionForm::TrailPriceWithoutOffset) == 1);
     CHECK(pending_exits_for(ExitActionForm::TrailPointsWithoutOffset) == 1);
+    // Expectation corrected: 1 -> 0. Infinite trail points never start the trail, so the exit has no working order.
+    // Derived from order rules version 5, rule 12b (Trails and ticks: a trail starts) with 12a; the old value had no TradingView reading.
     CHECK(pending_exits_for(ExitActionForm::InfiniteTrailPoints) == 0);
 }
 
