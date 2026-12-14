@@ -12090,18 +12090,18 @@ bool NativeExecutionConsumer::deliver_timeframe_bar(
         NativeCompletionKind completion) {
     // The pull accessor answers with this bucket for the whole callback.
     subscription.latest = bucket;
-    auto* host = native_host(engine);
-    if (host == nullptr) return true;
+    if (!native_host(engine)) return true;
     NativeTimeframeBarContext context;
     context.subscription = subscription.index;
-    // The bucket's span is read over the bars it was built from: the input's
-    // timeframe, or the auxiliary feed's for a series built from that feed.
-    const native_calendar::Timeframe& built_from =
-        subscription.auxiliary && auxiliary_tf_ ? *auxiliary_tf_ : input_tf_;
-    if (auto interval = native_calendar::interval_containing(
-            calendar_, subscription.tf, built_from, first_contributing_ms, calendar_memo_)) {
-        context.interval = *interval;
-    }
+    const auto& built_from = subscription.auxiliary && auxiliary_tf_ ? *auxiliary_tf_ : input_tf_;
+    const auto& state = engine.security_eval_states_[static_cast<std::size_t>(subscription.sec_id)];
+    const auto period = state.aggregator.late_open_period(first_contributing_ms, engine.daily_stamp_calendar_);
+    const auto interval = period
+        ? native_calendar::interval_containing(calendar_, subscription.tf, built_from,
+            first_contributing_ms, native_calendar::PeriodBounds{period->open, period->close})
+        : native_calendar::interval_containing(calendar_, subscription.tf, built_from,
+            first_contributing_ms, calendar_memo_);
+    if (interval) context.interval = *interval;
     context.completion = completion;
     context.delivered_at_ms = delivered_at_ms;
     return invoke_timeframe_callback(engine, bucket, context);

@@ -727,6 +727,11 @@ public:
     /// first sub-bar IS the bucket open.
     int64_t bar_label_ms(int64_t ms) const;
 
+    /// Bounds when an installed late open shifts the intraday grid, otherwise
+    /// no override. Use the bucket's first contributor even if aggregation has
+    /// already advanced: a prefix can move its label without moving its end.
+    std::optional<SessionPeriod> late_open_period(int64_t first_ms, const SessionDates& dates) const;
+
 private:
     enum class Mode { PASSTHROUGH, RATIO, CALENDAR };
 

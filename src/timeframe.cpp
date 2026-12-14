@@ -327,9 +327,9 @@ struct IntradayBucketKey {
 
 struct IntradayBucket {
     const IntradayBucketKey key;
-    const int64_t open_ms;
-    const int64_t end_ms, completion_end_ms;  // a joined final cell completes before its end
+    const int64_t open_ms, end_ms, completion_end_ms;  // a joined final cell completes before its end
     const int64_t grid_end_ms;  // window or session close, independent of a late open
+    const bool late_open = false;
 };
 
 /// One pure boundary writer. The key floors the WITHIN-session-day clock, never a continuous multi-day
@@ -408,7 +408,7 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
     // clamped to empty. The grid open orders cells across windows as the local ordinal restarts.
     const int64_t end = std::max(actual_open, capped_end);  // a joined final cell completes here
     return {{day, window_grid ? grid_open : ordinal}, actual_open,
-            window_grid && grid_open == last_open ? grid_end : end, end, grid_end};
+            window_grid && grid_open == last_open ? grid_end : end, end, grid_end, origin > grid_start};
 }
 
 /// Open of the `bucket_sec`-wide bucket holding `ms` on that grid clock.
@@ -2395,6 +2395,15 @@ int64_t TimeframeAggregator::bar_label_ms(int64_t ms) const {
             return ms;
     }
     return ms;
+}
+
+std::optional<SessionPeriod> TimeframeAggregator::late_open_period(
+        int64_t first_ms, const SessionDates& dates) const {
+    if (native_late_opens_.empty()) return std::nullopt;
+    const auto cell = intraday_bucket(first_ms, target_seconds_, anchor_tz_, anchor_session_,
+                                      &native_late_opens_, first_ms, false, dated_session(dates, first_ms));
+    if (!cell.late_open || first_ms >= cell.end_ms) return std::nullopt;
+    return SessionPeriod{cell.open_ms, cell.end_ms};
 }
 
 namespace {
