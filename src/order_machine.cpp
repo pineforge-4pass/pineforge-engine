@@ -1261,6 +1261,7 @@ Fill Machine::fill(const Turn& due, Round& round) {
     Fill result{order.call, order.side, order.steps, price, {}, 0, 0, due.owner, due.leg,
                 order.margin, false, order.place, 0, working};
     bool stands = false;
+    Ticket named_owner = 0;
     if (due.exit) {
         for (auto& lot : state_.lots) {
             if (lot.number != due.owner) continue;
@@ -1274,6 +1275,10 @@ Fill Machine::fill(const Turn& due, Round& round) {
                     break;
                 }
                 stands = round.collected.at(x.number) && !x.asleep && x.made > 0;
+                // The twins share a key. The cover ticket tells which one filled.
+                for (const auto& c : cover())
+                    if (c.number == x.cover && !c.scope.id.empty())
+                        named_owner = lot.number;
                 release_start(x.cover, x.trail);
                 return true;
             });
@@ -1306,8 +1311,12 @@ Fill Machine::fill(const Turn& due, Round& round) {
                 leave(x.call.group, std::exchange(x.team, 0), &round);
             }
             lot.exits.clear();
+            // Rule 9: closing its own lot ends the named exit's unnamed twin
+            // for future lots, regardless of the twin's working units.
             erase_if(state_.cover, [&](const Cover& c) {
-                return !c.scope.id.empty() && c.scope.id == lot.id;
+                return (!c.scope.id.empty() && c.scope.id == lot.id)
+                    || (lot.number == named_owner && c.scope.id.empty()
+                        && c.call.key == order.call.key);
             });
             return;
         }
