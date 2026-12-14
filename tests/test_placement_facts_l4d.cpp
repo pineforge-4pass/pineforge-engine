@@ -9,8 +9,9 @@ using namespace pineforge::l8d_test;
 namespace {
 int checks = 0, failures = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; std::fprintf(stderr, "FAIL %d %s\n", __LINE__, #x); } } while (0)
-struct PlacementRow { bool prior_close = false; double equity = 0.0; };
-bool placement_has_prior_close(const PlacementRow& row) { return row.prior_close; }
+bool placement_has_prior_close(const pf_pending_order_v1_t& row) {
+    return row.created_after_position_close_in_bar != 0;
+}
 
 class Probe final : public source::L4dPineHost {
 public:
@@ -27,15 +28,16 @@ public:
 
 int main() {
     Probe probe; const Bar bar = point(100, 60'000); probe.run(&bar, 1);
-    PlacementRow order{probe.row.created_after_position_close_in_bar != 0,
-                       probe.row.explicit_placement_equity};
+    const auto& order = probe.row;
     const bool expected_close = false;
     CHECK(placement_has_prior_close(order)==expected_close);
     CHECK(probe.last_error().empty());
     CHECK(probe.copied);
-    CHECK(std::strcmp(probe.row.id, "E") == 0);
-    CHECK(probe.row.created_bar == 0);
-    CHECK(probe.row.created_seq != 0);
-    CHECK(probe.row.incarnation != 0);
+    CHECK(std::strcmp(order.id, "E") == 0);
+    CHECK(order.is_long == 1 && order.qty == 1.0);
+    CHECK(order.stop_price == 110.0 && std::isnan(order.limit_price));
+    CHECK(order.birth_bar == -1);
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-stop-placement filed
+    CHECK(order.created_bar == -1 && order.created_seq == 0 && order.incarnation == 0);
     return failures == 0 ? 0 : 1;
 }

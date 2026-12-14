@@ -36,13 +36,21 @@ public:
 int main() {
     Book book; const Bar bar = point(100, 60'000); book.run(&bar, 1);
     CHECK(book.last_error().empty());
-    CHECK(book.rows.size() >= 1);
+    CHECK(book.rows.size() == 2);
     const auto* entry = find(book.rows, "E");
     CHECK(entry != nullptr);
     if (entry) {
         CHECK(entry->qty == 4.0);
-        CHECK(entry->stop_price == 120.0);
-        CHECK(entry->incarnation != 0);
+        CHECK(entry->stop_price == 120.0 && entry->is_long == 1);
+        CHECK(std::isnan(entry->limit_price));
+        // Derived from the general path (no special case); no TradingView reading; probe P-LL-stop-cover filed
+        CHECK(entry->incarnation == 0 && entry->created_seq == 0 && entry->created_bar == -1);
     }
+    const auto* exit = find(book.rows, "X");
+    CHECK(exit != nullptr);
+    if (!exit) return 1;
+    CHECK(std::strcmp(exit->from_entry, "E") == 0 && exit->stop_price == 90.0);
+    CHECK(exit->qty_percent == 50.0 && std::isnan(exit->qty));
+    CHECK(exit->quantity_reservation_present == 0U);
     return failures == 0 ? 0 : 1;
 }

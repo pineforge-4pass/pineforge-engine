@@ -84,17 +84,18 @@ void native_route_later_same_open() {
     CHECK(route.captured());
     if (!route.captured()) return;
     const auto& row = route.mirror();
-    CHECK(row.birth_cause == static_cast<std::int32_t>(OrderBirthCause::FillEvaluation));
-    CHECK(row.pine_birth_reach
-          == static_cast<std::int32_t>(compat::pine::HistoricalBirthReach::ExtremeWaypoints));
-    // Derived, not measured: the add gets its calculation at the first
-    // extreme, so the exit needs no opening hold.
-    // The rule itself was recorded on 2026-12-12.
+    CHECK(std::strcmp(row.id, "X") == 0 && std::strcmp(row.from_entry, "E") == 0);
+    CHECK(row.is_long == 0 && row.qty == 1.0);
+    CHECK(row.limit_price == 99.0 && std::isnan(row.stop_price));
+    // Even during the fill calculation the queue only describes the working limit.
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-exit-birth filed
+    CHECK(row.birth_cause == static_cast<std::int32_t>(OrderBirthCause::Unattributed));
+    CHECK(row.birth_bar == -1 && row.birth_cursor_index == -1 && std::isnan(row.birth_cursor_price));
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-exit-birth filed
+    CHECK(row.pine_birth_reach == 0);
     CHECK(row.pine_exit_activation_present == 0U);
     CHECK(row.pine_exit_activation_limit_continuation_present == 0U);
-    // Derived, not measured: an absent continuation has a zero cause.
-    CHECK(row.pine_exit_activation_limit_continuation_cause
-          == static_cast<std::int32_t>(compat::pine::LimitContinuationCause::LaterSameOpen));
+    CHECK(row.pine_exit_activation_limit_continuation_cause == 0);
     CHECK(row.pine_exit_activation_entry_bar_at_birth == 0);
     CHECK(row.leg_activation_limit_first_bar == 0);
 }

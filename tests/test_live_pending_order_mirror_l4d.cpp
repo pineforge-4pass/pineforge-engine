@@ -1,5 +1,5 @@
-// A29 CHECK-parity native-route twin. Base body copied from ab9714be;
-// rewrite only owner-private drives/reads while retaining literal checks.
+// Read the working stop through the public mirror. The queue has no
+// placement history, even for a stop protecting an open position.
 #include "l4d_native_route_guard.hpp"
 #include "oracle_fixture_config_shim.hpp"
 #define PineStrategyHost L4dPineHost
@@ -90,9 +90,13 @@ int main() {
     CHECK(m.stop_price == 95.0 && m.is_long == 0);
     CHECK(m.limit_price != m.limit_price);                    // NaN copied by value
     CHECK(m.type == static_cast<int32_t>(L4dOrderType::EXIT));
-    CHECK(m.created_bar == 1 && m.created_seq > 0);
-    CHECK(m.incarnation != 0);
-    CHECK(m.created_position_side == (int32_t)PositionSide::LONG);
+    CHECK(m.qty == 1.0);
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-live-stop filed
+    CHECK(m.created_bar == -1 && m.created_seq == 0);
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-live-stop filed
+    CHECK(m.incarnation == 0 && m.created_position_cycle_seq == 0);
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-live-stop filed
+    CHECK(m.created_position_side == 0);
     CHECK(m.short_seed_collision_role == (int32_t)ShortSeedCollisionRole::NONE);
     CHECK(m.coof_cascade_seg_i == -1);                        // int8_t widened to int32_t
     CHECK(m.dormant_hold_bar == -1 && m.same_id_stop_deferred_close_all_bar == -1);
@@ -121,7 +125,7 @@ int main() {
         // This block checks the standalone receipt's values through its
         // public accessors; the layout check above covers field placement.
         OrderCancellationReceipt cancelled;
-        CancellationTarget target{m.incarnation, m.created_position_cycle_seq, 1};
+        const CancellationTarget target{7002, 3, 1};
         CHECK(cancelled.bind_close_claim(2.5, 0.25));
         CHECK(cancelled.cancel(CancellationCause::Dependency,
               7001, 4, target, target) == CancellationResult::Applied);

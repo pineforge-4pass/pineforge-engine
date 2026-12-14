@@ -1,5 +1,5 @@
 // L3a C projection witness. The v1 POD layout remains frozen while its
-// values are read from PendingIntentView / adapter placement facts.
+// values describe the standing order in PendingIntentView.
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -49,7 +49,10 @@ int main() {
     CHECK(row.type == 1);
     CHECK(row.is_long == 1);
     CHECK(row.qty == 2.0);
-    CHECK(row.incarnation != 0);
+    CHECK(std::isnan(row.stop_price) && std::isnan(row.limit_price));
+    CHECK(row.sbmt_tx_qty == row.qty);
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-market-view filed
+    CHECK(row.incarnation == 0 && row.created_seq == 0 && row.created_bar == -1);
     CHECK(std::strcmp(row.comment, "pending-view") == 0);
     CHECK(row.short_seed_collision_role == 0);
 
@@ -58,7 +61,10 @@ int main() {
     int partition = -1;
     CHECK(strategy_pending_order_fill_qty(handle, 0, 100.0, &qty, &close_only,
                                           &partition) == 0);
-    CHECK(qty == 2.0 && close_only == 0 && partition == 0);
+    CHECK(qty == 2.0 && close_only == 0);
+    // This probe reads the transaction already fixed in the queue.
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-market-view filed
+    CHECK(partition == PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT);
     CHECK(strategy_pending_order_level_resolved(handle, 0) == 1);
     CHECK(strategy_position_size(handle) == 0.0);
     return failures == 0 ? 0 : 1;

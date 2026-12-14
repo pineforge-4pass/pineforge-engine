@@ -376,10 +376,10 @@
     },
     "test_live_pending_order_mirror": {
       "baseAssertions": 73,
-      "reason": "PendingOrder reads are rewritten to the frozen public C row",
+      "reason": "The public C row reports the standing stop and its quantity without a placement bar, sequence, incarnation or position history. The separate cancellation receipt has its own target.",
       "twin": "test_live_pending_order_mirror_l4d.cpp",
-      "twinAssertionSha256": "0909fb2644ada9488ba7f7992e0cef1dbde091aa775aa28deed97f1db9ef87b7",
-      "twinAssertions": 73
+      "twinAssertionSha256": "d18dff80eb16a5579852b91dfbdad9db3e740333ec38b6811153010fb246fb05",
+      "twinAssertions": 74
     },
     "test_live_position_market_gross_admission": {
       "baseAssertions": 29,

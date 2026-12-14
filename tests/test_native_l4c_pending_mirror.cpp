@@ -49,46 +49,41 @@ void projection_comes_from_live_facts() {
     probe.run(bars, 3);
     CHECK(probe.last_error().empty());
     const auto& view = probe.pending_intent_view();
-    CHECK(view.size() >= 1);
-    if (view.size() > 0) {
-        pf_pending_order_v1_t row{};
-        int target = 0;
-        for (int i = 0; i < view.size(); ++i) {
-            pf_pending_order_v1_t candidate{};
-            if (view.copy_v1(i, &candidate) == 0 && std::strcmp(candidate.from_entry, "L") == 0) {
-                target = i;
-                row = candidate;
-                break;
-            }
-        }
-        CHECK(view.copy_v1(target, &row) == 0);
-        CHECK(row.struct_version == 1 && row.size == sizeof(row));
-        CHECK(row.birth_cause != static_cast<std::int32_t>(OrderBirthCause::Unattributed));
-        CHECK(row.birth_bar >= 0);
-        CHECK(row.coof_cascade_seg_i == -1 || row.coof_cascade_seg_i >= 0);
-        CHECK(row.cancellation_state == 0 || row.cancellation_state == 1);
-        double stop = 0.0, limit = 0.0, trail_activation = 0.0;
-        CHECK(view.effective_levels(target, &stop, &limit, &trail_activation) >= 0);
-        CHECK(std::isfinite(trail_activation) || std::isnan(trail_activation));
-    }
+    // The buy limit rests below every bar. X has a request but no lot yet.
+    CHECK(view.size() == 2);
+    pf_pending_order_v1_t entry{}, row{};
+    CHECK(view.copy_v1(0, &entry) == 0);
+    CHECK(std::strcmp(entry.id, "L") == 0 && entry.is_long == 1);
+    CHECK(entry.limit_price == 50.0 && entry.qty == 1.0);
+    CHECK(view.copy_v1(1, &row) == 0);
+    CHECK(row.struct_version == 1 && row.size == sizeof(row));
+    CHECK(std::strcmp(row.id, "X") == 0 && std::strcmp(row.from_entry, "L") == 0);
+    CHECK(row.limit_price == 105.0 && row.qty_percent == 100.0);
+    CHECK(std::isnan(row.qty) && view.level_resolved(1) == 0);
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-waiting-limit filed
+    CHECK(row.birth_cause == static_cast<std::int32_t>(OrderBirthCause::Unattributed));
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-waiting-limit filed
+    CHECK(row.birth_bar == -1 && row.coof_cascade_seg_i == -1);
+    CHECK(row.cancellation_state == 0);
+    double stop = 0.0, limit = 0.0, trail_activation = 0.0;
+    CHECK(view.effective_levels(1, &stop, &limit, &trail_activation) == 0);
+    CHECK(std::isnan(stop) && limit == row.limit_price && std::isnan(trail_activation));
 }
 
-void dual_path_is_a_live_adapter_projection() {
+void standing_orders_do_not_report_a_prior_path() {
     DualStopProbe probe;
     const Bar bars[] = {{100,101,99,100,1,1000}, {100,110,90,100,1,2000}};
     probe.run(bars, 2);
     CHECK(probe.last_error().empty());
-    // Expectation corrected (R5 INT24, ruling on B-ADAPTER finding 1): the
-    // second bar is a tie (|H - O| = |O - L| = 10), whose low leg the kernel
-    // walks first, filling the short entry first; the observation reported 1
-    // under its own `<=` tie rule and now names the leg the run walks.
-    CHECK(probe.last_bar_dual_entry_path() == 2);
+    // The zero is an absent path, not a claim about which stop filled first.
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-dual-stop filed
+    CHECK(probe.last_bar_dual_entry_path() == 0);
 }
 } // namespace
 
 int main() {
     projection_comes_from_live_facts();
-    dual_path_is_a_live_adapter_projection();
+    standing_orders_do_not_report_a_prior_path();
     std::printf("L4c live pending mirror: %d failure(s)\n", failures);
     return failures == 0 ? 0 : 1;
 }

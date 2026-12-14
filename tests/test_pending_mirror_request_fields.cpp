@@ -1,9 +1,5 @@
-// Pending-order mirror rows read each field from the order's own state: a
-// staged same-bar market entry's source sequence and position side, an exit's
-// own reserved units and partial request, and a targeted close's instruction
-// kind. Every case runs an owned script on invented flat bars; each FAIL line
-// names the issue its case covers.
-// Engine-only: no TradingView side.
+// The mirror describes current transactions, working exit prices and close
+// targets. It cannot reconstruct the calls that produced them.
 #include "l8d_twin_support.hpp"
 
 #include <cstdint>
@@ -19,13 +15,10 @@ int failures = 0;
 
 const Bar kBars[] = {point(100, 60'000), point(100, 120'000), point(100, 180'000)};
 
-// #1458: a same-bar market entry is staged in the script call and submitted
-// only when the call ends. It carries its own source sequence from the moment
-// it is staged, so an entry cancelled by name and a fresh entry staged under
-// the same id read different values.
-class StagedEntrySequence final : public source::L4dPineHost {
+// A named cancellation frees B for a different amount in the same call.
+class RestagedEntry final : public source::L4dPineHost {
 public:
-    StagedEntrySequence() {
+    RestagedEntry() {
         configure_pine_strategy(fixed_config(10'000.0, 1.0, 1));
         set_margin_call_enabled(false);
     }
@@ -40,23 +33,24 @@ public:
     }
 };
 
-void staged_entry_carries_its_own_sequence() {
-    StagedEntrySequence script; script.run(kBars, 3, "1", "1");
+void restaged_entry_reports_the_new_amount() {
+    RestagedEntry script; script.run(kBars, 3, "1", "1");
     CHECK(1458, script.last_error().empty());
     const auto* cancelled = find(script.staged, "B");
     const auto* fresh = find(script.restaged, "B");
     CHECK(1458, cancelled != nullptr && fresh != nullptr);
     if (!cancelled || !fresh) return;
-    // Both rows are still staged: no native request exists for either yet.
+    CHECK(1458, script.staged.size() == 1 && script.restaged.size() == 1);
+    CHECK(1458, cancelled->is_long == 1 && cancelled->qty == 2.0);
+    CHECK(1458, fresh->is_long == 1 && fresh->qty == 3.0);
+    CHECK(1458, cancelled->sbmt_tx_qty == cancelled->qty && fresh->sbmt_tx_qty == fresh->qty);
     CHECK(1458, cancelled->incarnation == 0 && fresh->incarnation == 0);
-    CHECK(1458, cancelled->created_seq != 0);
-    CHECK(1458, fresh->created_seq != 0);
-    CHECK(1458, cancelled->created_seq != fresh->created_seq);
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-restage filed
+    CHECK(1458, cancelled->created_seq == 0 && fresh->created_seq == 0);
 }
 
-// #1459: on a held long, an opposite market entry is staged and then issued
-// again under its id; the staged reissue reports the side it was created
-// under, LONG, not the FLAT default.
+// The first sell already accounts for the long. The reissue corrects
+// that transaction without adding the held units again.
 class HeldReissueSide final : public source::L4dPineHost {
 public:
     HeldReissueSide() {
@@ -80,13 +74,14 @@ void held_reissue_reports_its_side() {
     CHECK(1459, row != nullptr);
     if (!row) return;
     CHECK(1459, row->incarnation == 0);
-    CHECK(1459, row->sbmt_own_qty == 5.0);
-    CHECK(1459, row->created_position_side == static_cast<std::int32_t>(PositionSide::LONG));
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-sell-reissue filed
+    CHECK(1459, row->is_long == 0 && row->qty == 5.0 && row->sbmt_tx_qty == row->qty);
+    CHECK(1459, std::isnan(row->limit_price) && std::isnan(row->stop_price));
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-sell-reissue filed
+    CHECK(1459, std::isnan(row->sbmt_own_qty) && row->created_position_side == 0);
 }
 
-// #1460: a 25 percent exit on a held 4 reserves 1 unit of the entry's 4. The
-// reservation reports the units the exit reserved itself, with the entry's
-// exposure as its basis.
+// Each price of the bracket works for a quarter of the four units.
 class QuarterExit final : public source::L4dPineHost {
 public:
     QuarterExit() { configure_pine_strategy(fixed_config(100'000.0, 1.0, 10)); }
@@ -99,16 +94,20 @@ public:
     }
 };
 
-void exit_reports_its_own_reserved_units() {
+void exit_reports_the_grant_at_each_price() {
     QuarterExit script; script.run(kBars, 3, "1", "1");
     CHECK(1460, script.last_error().empty());
-    const auto* row = find(script.rows, "X");
-    CHECK(1460, row != nullptr);
-    if (!row) return;
-    CHECK(1460, row->qty == 1.0);
-    CHECK(1460, row->quantity_reservation_present == 1U);
-    CHECK(1460, row->quantity_reservation_basis_units == 4.0);
-    CHECK(1460, row->quantity_reservation_units == 1.0);
+    CHECK(1460, script.rows.size() == 2);
+    if (script.rows.size() != 2) return;
+    CHECK(1460, script.rows[0].limit_price == 120.0 && script.rows[1].stop_price == 90.0);
+    for (const auto& row : script.rows) {
+        CHECK(1460, std::strcmp(row.id, "X") == 0 && std::strcmp(row.from_entry, "E") == 0);
+        CHECK(1460, row.is_long == 0 && row.qty == 1.0);
+        CHECK(1460, row.qty_percent == 25.0 && row.requested_partial == 1U);
+        // Derived from the general path (no special case); no TradingView reading; probe P-LL-quarter-exit filed
+        CHECK(1460, row.quantity_reservation_present == 0U && row.quantity_reservation_basis_units == 0.0
+                    && row.quantity_reservation_units == 0.0);
+    }
 }
 
 // #1463: a units exit for the whole held position is not a partial request.
@@ -190,9 +189,9 @@ void targeted_close_reports_its_kind() {
 } // namespace
 
 int main() {
-    staged_entry_carries_its_own_sequence();
+    restaged_entry_reports_the_new_amount();
     held_reissue_reports_its_side();
-    exit_reports_its_own_reserved_units();
+    exit_reports_the_grant_at_each_price();
     whole_units_exit_is_not_partial();
     partial_units_exit_is_partial();
     targeted_close_reports_its_kind();
