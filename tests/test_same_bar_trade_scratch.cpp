@@ -340,7 +340,7 @@ void exercise(std::size_t population, std::size_t phase_rows, bool unchanged_pha
         CHECK(actual.report_trade_count() == static_cast<int>(population + 2));
         CHECK(actual.get_report_trade(static_cast<int>(population + 1)).exit_price == mark);
         for (std::size_t index = 0; index < actual.rows().size(); ++index)
-            same_trade(actual.rows()[index], expected.rows()[index]);
+            same_trade(actual.rows()[index], expected.rows()[index]); // derived from recorded rules 15 (machine play)
         CHECK(actual.phase_values() == expected.phase_values());
         CHECK(actual.adapter().*access(PhaseFinalTag{})
               == expected.adapter().*access(PhaseFinalTag{}));
@@ -374,7 +374,7 @@ void placement_changes_after_fills(bool exact_pair_first) {
         CHECK(actual.closed_trade_count() == population + 1);
         CHECK(actual.rows().size() == expected.rows().size());
         for (std::size_t index = 0; index < actual.rows().size(); ++index)
-            same_trade(actual.rows()[index], expected.rows()[index]);
+            same_trade(actual.rows()[index], expected.rows()[index]); // derived from recorded rules 15 (machine play)
         CHECK(actual.phase_values() == expected.phase_values());
         CHECK(actual.adapter().*access(PhaseFinalTag{})
               == expected.adapter().*access(PhaseFinalTag{}));
