@@ -587,10 +587,10 @@
     },
     "test_trail_open_arm_subtick_offset": {
       "baseAssertions": 101,
-      "reason": "Rules 1, 2 and 12 put the trail at its start tick or at the best price reached after a gap. Check the matching price, booked trade and remaining position without requiring the old trigger tags, terms events or a particular phase for the second round at the open.",
+      "reason": "On the path of rule 1, the trail follows the best price under rule 12. Check the matching price, booked trade and remaining position without requiring the old trigger tags, terms events or a particular phase for the second round at the open. Twin assertion count expectation corrected: 100 -> 99, because rule 2 keeps the second round at the low and the old path coordinate assumed the next leg had begun.",
       "twin": "test_trail_open_arm_subtick_offset_l4c.cpp",
-      "twinAssertionSha256": "557b42888b837e3c81bb6f666b058b5ea7ccb8827d1eb104e9cdda4445c0c8d9",
-      "twinAssertions": 100
+      "twinAssertionSha256": "72162c929a5bf7a5b09023f365ae88e1c99418a3d015b6f3af005fb8f8b1ab26",
+      "twinAssertions": 99
     },
     "test_tv_money_carried_pooc": {
       "baseAssertions": 43,

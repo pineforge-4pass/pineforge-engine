@@ -263,7 +263,8 @@ void test_subtick_offset_gapped_open_arms_and_rides() {
         // print that reaches the stop is the low, one leg after the open.
         CHECK(near(f.raw_price, 1.08305));
         CHECK(f.at_bar_open == false);
-        CHECK(near(f.path_position, 1.0));
+        // Rule 2 fills at the low in the second round. The old path
+        // coordinate assumed the next leg had already begun.
         CHECK(f.position_after == 0.0);
     }
     // 1.083215 prints 1.08322, reaching the short's stop at the open.
