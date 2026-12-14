@@ -840,6 +840,7 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
     // remains. Replaying the extremes would give orders a second chance.
     auto& link = host.link_;
     if (link.started()) {
+        link.run_->source_time_ms = context.coordinate.source_price_time_ms;
         link.close_bar(bar.close, calculate);
     } else if (const Bar* last = lower_path_bar_at(host, context);
                last && host.native_aggregates_input_bars()) {

@@ -146,6 +146,9 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
             point.provenance = NativePriceProvenance::CurrentExecution;
         } else if (closing && !fill.margin) {
             point.provenance = NativePriceProvenance::AfterCalculationClose;
+            // The execution follows the calculation. The chart open
+            // labels the trade, even when the quote arrived later.
+            point.effective_time_ms = current->decision.coordinate.effective_time_ms;
         } else {
             point.provenance = phase == NativePathPhase::Close && !to_close && !closing
                 ? NativePriceProvenance::ModeledOHLCClose : NativePriceProvenance::Confirmed;
