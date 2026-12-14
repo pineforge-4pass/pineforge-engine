@@ -1,6 +1,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "pine_intent_state.hpp"
+#include "pine_value_admission.hpp"
 #include "pine_value_admit_doors.hpp"
 
 #include <limits>
@@ -136,6 +137,9 @@ void PineStrategyHost::send_exit(
         const std::string& comment, double qty, const std::string& oca_name,
         double profit_ticks, double loss_ticks, const std::optional<std::string>& comment_profit,
         const std::optional<std::string>& comment_loss, const std::optional<std::string>& comment_trailing) {
+    // Rule 9: Pine ignores the call before validating its id if there is no target.
+    if (!link_.has_open_lot_or_waiting_order()) return;
+    require_order_id(id, "strategy.exit", "RE10130");
     link_.exit({id, from_entry, qty, qty_percent, limit_price, stop_price, trail_price,
                 profit_ticks, loss_ticks, trail_points, trail_offset, oca_name, comment,
                 comment_profit, comment_loss, comment_trailing});
@@ -159,8 +163,8 @@ void PineStrategyHost::strategy_exit_cancel_bracket(const std::string& exit_id,
 void PineStrategyHost::withdraw_exit(const std::string& exit_id, const std::string& from_entry,
                                      const std::string& comment) {
     constexpr double none = std::numeric_limits<double>::quiet_NaN();
-    link_.exit({exit_id, from_entry, none, none, none, none, none, none, none, none, none,
-                {}, comment, std::nullopt, std::nullopt, std::nullopt});
+    send_exit(exit_id, from_entry, none, none, none, none, none, none, comment, none,
+              {}, none, none, std::nullopt, std::nullopt, std::nullopt);
 }
 
 void PineStrategyHost::strategy_cancel(const std::string& id) {

@@ -4775,6 +4775,16 @@ if(PINEFORGE_ENABLE_COVERAGE)
 endif()
 pineforge_add_twin_test(test_native_c_api_c99 test_native_c_api_c99)
 
+add_executable(test_c_empty_exit_id test_c_empty_exit_id.c)
+set_target_properties(test_c_empty_exit_id PROPERTIES
+    C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF LINKER_LANGUAGE CXX)
+target_link_libraries(test_c_empty_exit_id PRIVATE pineforge)
+target_compile_options(test_c_empty_exit_id PRIVATE -UNDEBUG -pedantic-errors -Wall -Wextra)
+if(PINEFORGE_ENABLE_COVERAGE)
+    target_compile_options(test_c_empty_exit_id PRIVATE ${_pf_cov_test_flags})
+endif()
+pineforge_add_twin_test(test_c_empty_exit_id test_c_empty_exit_id)
+
 # Recorded outputs: group pf_outputs of <pineforge/pineforge.h> (its runtime
 # readers and the per-library declarations) as a strict C99 consumer compiles
 # it, the event record's layout pinned at compile time, and a native C host's
@@ -9453,7 +9463,9 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     target_compile_options(test_empty_id_refusal PRIVATE -ffp-contract=off)
     add_test(NAME test_empty_id_refusal_entry COMMAND test_empty_id_refusal entry)
     add_test(NAME test_empty_id_refusal_order COMMAND test_empty_id_refusal order)
-    add_test(NAME test_empty_id_refusal_exit COMMAND test_empty_id_refusal exit)
+    add_test(NAME test_empty_id_refusal_exit_flat COMMAND test_empty_id_refusal exit_flat)
+    add_test(NAME test_empty_id_refusal_exit_long COMMAND test_empty_id_refusal exit_long)
+    add_test(NAME test_empty_id_refusal_exit_short COMMAND test_empty_id_refusal exit_short)
 endif()
 # --- lane empty-id-refusal end ---
 

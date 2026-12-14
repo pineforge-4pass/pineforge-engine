@@ -1,1 +1,1 @@
-# The empty-id-refusal fence in tests/CMakeLists.txt registers one row per call.
+# The empty-id-refusal fence in tests/CMakeLists.txt registers entry, order and three exit rows.

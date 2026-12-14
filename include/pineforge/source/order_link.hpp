@@ -167,6 +167,7 @@ private:
     PineCancellationReceipt* mutable_cancellation(std::uint64_t place);
 
     static int losing_day_count(double days);
+    bool has_open_lot_or_waiting_order() const;
 
     // Settlement notifies the host before the walk leaves the piece.
     int source_index() const;

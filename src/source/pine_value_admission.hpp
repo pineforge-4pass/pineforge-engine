@@ -11,8 +11,17 @@
 #include <pineforge/run_failure.hpp>
 
 #include <stdexcept>
+#include <string>
 
 namespace pineforge::source {
+
+inline void require_order_id(const std::string& id, const char* function, const char* code) {
+    if (id.empty())
+        throw coded<std::runtime_error>(
+            RunFailureCode::pine_invalid_argument,
+            {{"function", function}, {"argument", code}, {"rule", "unsupported_combination"}},
+            run_error_bar_prefix() + "The '" + function + "' call requires a non-empty 'id'.");
+}
 
 enum class StrategyValueReason { nonfinite, invalid_unicode, numeric_overflow };
 

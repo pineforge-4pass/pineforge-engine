@@ -36,14 +36,6 @@ order_machine::Side order_side(bool is_long) {
     return is_long ? order_machine::Side::Buy : order_machine::Side::Sell;
 }
 
-void require_order_id(const std::string& id, const char* function, const char* code) {
-    if (id.empty())
-        throw coded<std::runtime_error>(
-            RunFailureCode::pine_invalid_argument,
-            {{"function", function}, {"argument", code}, {"rule", "unsupported_combination"}},
-            run_error_bar_prefix() + "The '" + function + "' call requires a non-empty 'id'.");
-}
-
 void check_direction(order_machine::Outcome::Why why, const pine::orders::OrderCall& call,
                      const char* function) {
     if (why != order_machine::Outcome::Why::DirectionChange) return;
@@ -266,8 +258,11 @@ void OrderLink::close_all(const std::string& comment) {
     pine::orders::close_all(run.machine, run.settings, run.moment(), call);
 }
 
+bool OrderLink::has_open_lot_or_waiting_order() const {
+    return !run_->machine.lots().empty() || !run_->machine.orders().empty();
+}
+
 void OrderLink::exit(const Exit& call) {
-    require_order_id(call.id, "strategy.exit", "RE10130");
     auto& run = *run_;
     if (!run.machine.has_exit_target({call.from_entry})) return;
     run.require_live_id(call.id);
