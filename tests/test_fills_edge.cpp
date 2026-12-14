@@ -18,10 +18,8 @@
  *     481-485).
  *   - percent-based partial exit by entry (execute_partial_exit_by_entry_percent,
  *     reached via close_entries_rule_any_ + from_entry, lines 583-591).
- *   - high-level strategy.exit actionability: calls whose limit, stop,
- *     profit, loss, trail_points, and trail_price are all runtime NaN are
- *     inert after cancelling a matching prior bracket; strategy.close remains
- *     the market-close API.
+ *   - strategy.exit with no price keeps its claim but cannot trade.
+ *     strategy.close can still close the position.
  *
  * NDEBUG-PROOF: every assertion uses the returning CHECK macro (failure
  * increments g_fail; main returns nonzero). bare assert() is never used, so
@@ -393,12 +391,9 @@ static void test_layered_partial_by_entry_uses_frozen_qty() {
 // ─────────────────────────────────────────────────────────────────────
 // 6. TV-pinned generic strategy.exit actionability.
 //
-// A high-level strategy.exit is inert only when limit, stop, profit, loss,
-// trail_points, and trail_price are all runtime NaN. trail_offset alone does
-// not make an exit actionable. Shipped compatibility is deliberately kept for
-// activation-only trails and non-Na infinities; this gate does not redefine
-// the existing downstream fill resolver. An inert call is NOT a market exit;
-// the explicit market-close APIs remain strategy.close / strategy.close_all.
+// With no price, an exit can claim units without placing a working order.
+// A trailing offset alone gives no start. A missing price never requests
+// a market close.
 // ─────────────────────────────────────────────────────────────────────
 class NoActionableExitFresh : public pineforge::source::PineStrategyHost {
 public:
@@ -550,13 +545,11 @@ static void test_no_actionable_reissue_cancels_prior_exit() {
     }
 }
 
-// While flat, an inert exit must not bind itself to a same-pass pending entry.
-// The entry remains live, opens normally under POOC, and only strategy.close
-// ends the trade on the following bar.
+// X waits for the entry and claims its unit without trading (rule 9).
+// An explicit close can take the unit, but a later exit cannot.
 class NoActionableExitPendingEntry : public pineforge::source::PineStrategyHost {
 public:
     int entries_after_calls = -1;
-    int exits_after_calls = -1;
     double pos_after_entry_fill = -1.0;
 
     NoActionableExitPendingEntry() {
@@ -567,60 +560,78 @@ public:
         process_orders_on_close_ = true;
     }
 
+    double signed_pos() const { return signed_position_size(); }
+
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0) {
             strategy_entry("L", true, kNaN, kNaN, 1.0, "long");
             strategy_exit("X", "L", kNaN, kNaN, kNaN, kNaN, kNaN,
                           100.0, "inert while flat", kNaN, "", kNaN, kNaN);
             entries_after_calls = 0;
-            exits_after_calls = 0;
             for (const auto& o : pending_orders_) {
-                if (o.type == OrderType::EXIT) ++exits_after_calls;
                 if (o.type == OrderType::ENTRY || o.type == OrderType::MARKET)
                     ++entries_after_calls;
             }
         }
         if (bar_index_ == 1) {
             pos_after_entry_fill = signed_position_size();
-            if (position_side_ == PositionSide::LONG)
-                strategy_close("L", "explicit close");
+            if (position_side_ == PositionSide::LONG) close_lot();
         }
+    }
+
+    virtual void close_lot() { strategy_close("L", "explicit close"); }
+};
+
+class PendingEntrySiblingExit : public NoActionableExitPendingEntry {
+public:
+    void close_lot() override {
+        strategy_exit("Y", "L", /*limit=*/100.90, kNaN,
+                      kNaN, kNaN, kNaN, 100.0, "live Y",
+                      /*qty=*/1.0, /*oca_name=*/"LIVE_GROUP");
     }
 };
 
-static void test_inert_exit_does_not_bind_pending_entry() {
-    std::printf("test_inert_exit_does_not_bind_pending_entry\n");
+static void test_missing_exit_claims_pending_entry_but_allows_close() {
+    std::printf("test_missing_exit_claims_pending_entry_but_allows_close\n");
     NoActionableExitPendingEntry p;
-    Bar bars[3] = {
+    Bar bars[4] = {
         {100, 101, 99, 100, 1000, kT0_UTC + 0 * k15m_ms},
         {101, 102, 100, 101, 1000, kT0_UTC + 1 * k15m_ms},
         {102, 103, 101, 102, 1000, kT0_UTC + 2 * k15m_ms},
+        {103, 104, 102, 103, 1000, kT0_UTC + 3 * k15m_ms},
     };
-    p.run(bars, 3);
+    p.run(bars, 4);
 
     CHECK(p.entries_after_calls == 1);
-    CHECK(p.exits_after_calls == 0);
     CHECK(near(p.pos_after_entry_fill, 1.0));
+    CHECK(near(p.signed_pos(), 0.0));
     CHECK(p.trade_count() == 1);
     if (p.trade_count() == 1) {
         const Trade& t = p.get_trade(0);
         CHECK(t.entry_bar_index == 0);
         CHECK(t.exit_bar_index == 1);
+        CHECK(near(t.qty, 1.0));
         CHECK(near(t.exit_price, 101.0));
         CHECK(t.exit_comment == "explicit close");
         CHECK(t.exit_id == "__close__L");
     }
+
+    // B closes above Y's limit. Without X's claim, Y would sell at B close.
+    PendingEntrySiblingExit cover;
+    cover.run(bars, 4);
+    CHECK(near(cover.pos_after_entry_fill, 1.0));
+    CHECK(cover.trade_count() == 0);
+    CHECK(near(cover.signed_pos(), 1.0));
 }
 
-// An inert same-id call must release the old qty/OCA reservation, and its own
-// qty/OCA arguments must not reserve anything. A following sibling can reserve
-// the full two-lot position.
+// Replacing X's stop with a missing price keeps its claim on one unit.
+// Y asks for both units and can sell only the other one (rules 9 and 10).
 class NoActionableExitReservation : public pineforge::source::PineStrategyHost {
 public:
     int exits_after_reissue = -1;
     bool found_x = false;
     bool found_y = false;
-    double y_qty = kNaN;
+    double pos_before_reissue = kNaN;
     std::string y_oca;
 
     NoActionableExitReservation() {
@@ -631,6 +642,8 @@ public:
         syminfo_mintick_ = 0.01;
     }
 
+    double signed_pos() const { return signed_position_size(); }
+
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0)
             strategy_entry("L", true, kNaN, kNaN, 2.0, "long");
@@ -640,11 +653,12 @@ public:
                           /*qty=*/1.0, /*oca_name=*/"OLD_GROUP");
         }
         if (bar_index_ == 2 && position_side_ == PositionSide::LONG) {
+            pos_before_reissue = signed_position_size();
             strategy_exit("X", "L", kNaN, kNaN,
                           kNaN, kNaN, kNaN, 100.0, "inert X",
                           /*qty=*/1.0, /*oca_name=*/"INERT_GROUP",
                           /*profit_ticks=*/kNaN, /*loss_ticks=*/kNaN);
-            strategy_exit("Y", "L", /*limit=*/130.0, kNaN,
+            strategy_exit("Y", "L", /*limit=*/99.90, kNaN,
                           kNaN, kNaN, kNaN, 100.0, "live Y",
                           /*qty=*/2.0, /*oca_name=*/"LIVE_GROUP");
             exits_after_reissue = 0;
@@ -654,7 +668,6 @@ public:
                 if (o.id == "X") found_x = true;
                 if (o.id == "Y") {
                     found_y = true;
-                    y_qty = o.qty;
                     y_oca = o.oca_name;
                 }
             }
@@ -662,23 +675,33 @@ public:
     }
 };
 
-static void test_inert_exit_has_no_qty_or_oca_reservation() {
-    std::printf("test_inert_exit_has_no_qty_or_oca_reservation\n");
+static void test_missing_exit_keeps_one_unit_on_reissue() {
+    std::printf("test_missing_exit_keeps_one_unit_on_reissue\n");
     NoActionableExitReservation p;
-    Bar bars[5] = {
+    Bar bars[4] = {
         {100, 101, 99, 100, 1000, kT0_UTC + 0 * k15m_ms},
         {100, 101, 99, 100, 1000, kT0_UTC + 1 * k15m_ms},
         {100, 101, 99, 100, 1000, kT0_UTC + 2 * k15m_ms},
-        {100, 101, 99, 100, 1000, kT0_UTC + 3 * k15m_ms},
-        {100, 101, 99, 100, 1000, kT0_UTC + 4 * k15m_ms},
+        {100.05, 101, 99, 100, 1000, kT0_UTC + 3 * k15m_ms},
     };
-    p.run(bars, 5);
+    p.run(bars, 4);
 
+    CHECK(near(p.pos_before_reissue, 2.0));
     CHECK(p.exits_after_reissue == 1);
     CHECK(!p.found_x);
     CHECK(p.found_y);
-    CHECK(near(p.y_qty, 2.0));
     CHECK(p.y_oca == "LIVE_GROUP");
+    CHECK(p.trade_count() == 1);
+    if (p.trade_count() == 1) {
+        const Trade& t = p.get_trade(0);
+        CHECK(t.exit_id == "Y");
+        CHECK(t.exit_bar_index == 3);
+        CHECK(near(t.exit_price, bars[3].open));
+        // expectation corrected: 2 -> 1 unit available to Y, because
+        // X keeps its first unit without a price under rules 9 and 10.
+        CHECK(near(t.qty, 1.0));
+    }
+    CHECK(near(p.signed_pos(), 1.0));
 }
 
 enum class ExitActionForm {
@@ -770,8 +793,6 @@ static void test_absolute_and_relative_exit_forms_are_actionable() {
     CHECK(pending_exits_for(ExitActionForm::Limit) == 1);
     CHECK(pending_exits_for(ExitActionForm::Profit) == 1);
     CHECK(pending_exits_for(ExitActionForm::Loss) == 1);
-    // The new gate is intentionally NaN-based, preserving shipped non-Na
-    // parameter behavior rather than broadening this fix to finite-value QA.
     CHECK(pending_exits_for(ExitActionForm::InfiniteStop) == 1);
 }
 
@@ -782,7 +803,71 @@ static void test_trailing_activation_is_actionable_but_offset_only_is_inert() {
     CHECK(pending_exits_for(ExitActionForm::TrailOffsetOnly) == 0);
     CHECK(pending_exits_for(ExitActionForm::TrailPriceWithoutOffset) == 1);
     CHECK(pending_exits_for(ExitActionForm::TrailPointsWithoutOffset) == 1);
-    CHECK(pending_exits_for(ExitActionForm::InfiniteTrailPoints) == 1);
+    // expectation corrected: 1 -> 0, because the exit has no working order.
+    // Derived from rule 12b; the old value had no TradingView reading.
+    CHECK(pending_exits_for(ExitActionForm::InfiniteTrailPoints) == 0);
+}
+
+// The overflow and missing stop both printed na. Compare what traded,
+// without inferring the script's internal value from that label.
+class HeldExitLevels : public pineforge::source::PineStrategyHost {
+public:
+    double stop = kNaN;
+    double points = kNaN;
+    double pos_before_y = kNaN;
+
+    HeldExitLevels() {
+        initial_capital_ = 1'000'000;
+        syminfo_mintick_ = 0.01;
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0)
+            strategy_entry("L", true, kNaN, kNaN, 1.0, "long");
+        if (bar_index_ == 1 && position_side_ == PositionSide::LONG)
+            strategy_exit("X", "L", kNaN, stop, points, kNaN, kNaN, 100.0, "X");
+        if (bar_index_ == 2) {
+            pos_before_y = signed_position_size();
+            if (position_side_ == PositionSide::LONG)
+                strategy_exit("Y", "L", /*limit=*/99.90, kNaN,
+                              kNaN, kNaN, kNaN, 100.0, "Y", 1.0, "LIVE_GROUP");
+        }
+    }
+    double signed_pos() const { return signed_position_size(); }
+};
+
+static void test_held_exit_levels_at_the_next_open() {
+    Bar bars[4] = {
+        {100, 101, 99, 100, 1000, kT0_UTC + 0 * k15m_ms},
+        {100, 101, 99, 100, 1000, kT0_UTC + 1 * k15m_ms},
+        {100.25, 101, 99, 100, 1000, kT0_UTC + 2 * k15m_ms},
+        {100.05, 101, 99, 100, 1000, kT0_UTC + 3 * k15m_ms},
+    };
+    const double infinity = std::numeric_limits<double>::infinity();
+    HeldExitLevels stop;
+    stop.stop = infinity;
+    stop.run(bars, 4);
+    CHECK(near(stop.pos_before_y, 0.0));
+    CHECK(stop.trade_count() == 1);
+    if (stop.trade_count() == 1) {
+        const Trade& t = stop.get_trade(0);
+        CHECK(t.exit_id == "X");
+        CHECK(t.exit_bar_index == 2);
+        CHECK(near(t.exit_price, bars[2].open));
+        CHECK(near(t.qty, 1.0));
+    }
+    CHECK(near(stop.signed_pos(), 0.0));
+
+    // A missing stop and infinite trail points both leave the unit
+    // unavailable to Y, even though D opens through Y's limit.
+    for (double points : {kNaN, infinity}) {
+        HeldExitLevels held;
+        held.points = points;
+        held.run(bars, 4);
+        CHECK(near(held.pos_before_y, 1.0));
+        CHECK(held.trade_count() == 0);
+        CHECK(near(held.signed_pos(), 1.0));
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -892,10 +977,11 @@ int main() {
     test_layered_partial_by_entry_uses_frozen_qty();
     test_no_actionable_exit_fresh_is_inert();
     test_no_actionable_reissue_cancels_prior_exit();
-    test_inert_exit_does_not_bind_pending_entry();
-    test_inert_exit_has_no_qty_or_oca_reservation();
+    test_missing_exit_claims_pending_entry_but_allows_close();
+    test_missing_exit_keeps_one_unit_on_reissue();
     test_absolute_and_relative_exit_forms_are_actionable();
     test_trailing_activation_is_actionable_but_offset_only_is_inert();
+    test_held_exit_levels_at_the_next_open();
     test_reissued_trail_holds_to_tv_exit_no_retro_arm();
     test_strategy_close_market_behavior_remains();
 
