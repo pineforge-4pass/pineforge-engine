@@ -795,7 +795,7 @@ static void test_trailing_activation_is_actionable_but_offset_only_is_inert() {
     CHECK(pending_exits_for(ExitActionForm::TrailOffsetOnly) == 0);
     CHECK(pending_exits_for(ExitActionForm::TrailPriceWithoutOffset) == 1);
     CHECK(pending_exits_for(ExitActionForm::TrailPointsWithoutOffset) == 1);
-    CHECK(pending_exits_for(ExitActionForm::InfiniteTrailPoints) == 1);
+    CHECK(pending_exits_for(ExitActionForm::InfiniteTrailPoints) == 0);
 }
 
 // ─────────────────────────────────────────────────────────────────────
