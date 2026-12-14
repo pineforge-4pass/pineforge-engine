@@ -25,7 +25,7 @@
  *     script TF) * 1000. With 1-minute bars the buffer is 60_000 ms.
  *   - strategy_cancel_all() clears pending orders (374-376).
  *   - strategy_order with omitted levels submits a market order.
- *   - purge_exit_orders() paths via execute_immediate_close (546-559).
+ *   - a market close replaces the working take-profit before the closing fill.
  *   - explicit and percentage exit reservations beside a fixed partial close.
  *
  * NDEBUG-proof: uses a returning CHECK + failure counter; main() returns
@@ -268,23 +268,15 @@ static void test_raw_market_order_fills_at_open() {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// (4) purge_exit_orders() via the immediate-close path (546-559).
-//
-// With process_orders_on_close enabled, a full strategy.close fills at
-// the bar's close and then purge_exit_orders() wipes every pending EXIT
-// bracket (so a stale TP/SL cannot re-fire). We verify that a pending
-// strategy.exit bracket is GONE after a full close on the same bar.
-//
-// Also exercises the partial-then-flat purge branch (549-553): a partial
-// strategy.close that happens to drain the whole position also triggers
-// purge_exit_orders() once flat.
+// (4) Both the take-profit and the market close appear as EXIT rows.
+// The script sees the close in place of TP before the closing fill.
 // ─────────────────────────────────────────────────────────────────────
-static void test_immediate_close_purges_exit_orders() {
-    std::printf("test_immediate_close_purges_exit_orders\n");
+static void test_close_replaces_pending_take_profit() {
+    std::printf("test_close_replaces_pending_take_profit\n");
     class PurgeProbe : public pineforge::source::PineStrategyHost {
     public:
-        int exit_pending_before_close = -1;
-        int exit_pending_after_close = -1;
+        std::vector<std::string> exits_before_close;
+        std::vector<std::string> exits_after_close;
         double final_pos = 1234.0;
         PurgeProbe() {
             initial_capital_ = 1'000'000;
@@ -292,28 +284,26 @@ static void test_immediate_close_purges_exit_orders() {
             default_qty_value_ = 1.0;
             slippage_ = 0;
             commission_value_ = 0;
-            process_orders_on_close_ = true;  // immediate fills at bar close
+            process_orders_on_close_ = true;
         }
-        static int count_exits(const std::vector<PendingOrder>& v) {
-            int c = 0;
-            for (const auto& o : v) if (o.type == OrderType::EXIT) ++c;
-            return c;
+        static std::vector<std::string> exit_ids(const std::vector<PendingOrder>& orders) {
+            std::vector<std::string> ids;
+            for (const auto& o : orders)
+                if (o.type == OrderType::EXIT) ids.push_back(o.id);
+            return ids;
         }
         void on_source_bar(const Bar& bar) override {
             (void)bar;
-            // Bar 0: open a long qty 4 immediately (process_orders_on_close
-            // fills market entries at bar close).
+            // The market entry fills at the close of bar 0.
             if (bar_index_ == 0) {
                 strategy_entry("L", true, kNaN, kNaN, 4.0, "enter");
             }
-            // Bar 1: arm a far-away TP bracket (won't fire on its own),
-            // then fully close. The full close runs immediately and must
-            // purge the pending EXIT bracket.
+            // The limit is out of reach. Both snapshots precede the fill.
             if (bar_index_ == 1 && position_side_ == PositionSide::LONG) {
                 strategy_exit("TP", "L", /*limit=*/9999.0, /*stop=*/kNaN);
-                exit_pending_before_close = count_exits(pending_orders_);
-                strategy_close("L", "close-full");  // full close, immediate
-                exit_pending_after_close = count_exits(pending_orders_);
+                exits_before_close = exit_ids(pending_orders_);
+                strategy_close("L", "close-full");
+                exits_after_close = exit_ids(pending_orders_);
             }
             final_pos = signed_position_size();
         }
@@ -322,8 +312,10 @@ static void test_immediate_close_purges_exit_orders() {
     auto bars = make_minute_bars(5, 100, 110, 90, 100);
     p.run(bars.data(), (int)bars.size());
 
-    CHECK(p.exit_pending_before_close == 1);  // TP bracket armed
-    CHECK(p.exit_pending_after_close == 0);   // purge_exit_orders() wiped it
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-close-view filed
+    CHECK(p.exits_before_close == std::vector<std::string>{"TP"});
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-close-view filed
+    CHECK(p.exits_after_close == std::vector<std::string>{"__close__L"});
     CHECK(p.final_pos == 0.0);                // fully closed
     // One full-close trade per pyramid entry (single entry here → 1 row).
     CHECK(p.trade_count() == 1);
@@ -332,7 +324,7 @@ static void test_immediate_close_purges_exit_orders() {
 // ─────────────────────────────────────────────────────────────────────
 // (5) A partial close reserves two of four units. A later exit can
 // request one unit explicitly or claim the two that remain.
-// The deferred close keeps an unset qty; its share is one half.
+// The row shows working units and the requested percentage, if any.
 // ─────────────────────────────────────────────────────────────────────
 static void run_reservation_case(bool explicit_qty,
                                  double& exit_qty_out,
@@ -363,14 +355,13 @@ static void run_reservation_case(bool explicit_qty,
             if (bar_index_ == 2 && position_side_ == PositionSide::LONG) {
                 strategy_close("L", "partial", /*qty=*/2.0);  // deferred EXIT
                 if (use_explicit_qty) {
-                    // explicit qty path (310-321): qty=1 clamps to leftover 2.
+                    // One explicit unit takes precedence over the percentage.
                     strategy_exit("X", "L", /*limit=*/9999.0, /*stop=*/kNaN,
                                   /*trail_points=*/kNaN, /*trail_offset=*/kNaN,
                                   /*trail_price=*/kNaN, /*qty_percent=*/100.0,
                                   /*comment=*/"x", /*qty=*/1.0);
                 } else {
-                    // default qty path → compute_exit_reserved_qty (666-668):
-                    // 100% requested clamps to leftover 2.
+                    // The default request is 100% of the original lot.
                     strategy_exit("X", "L", /*limit=*/9999.0, /*stop=*/kNaN);
                 }
                 // Snapshot the resulting pending EXIT orders.
@@ -399,31 +390,33 @@ static void run_reservation_case(bool explicit_qty,
     close_qty_out = p.close_qty;
 }
 
-static void test_exit_qty_reservation_with_percent_sibling() {
-    std::printf("test_exit_qty_reservation_with_percent_sibling\n");
+static void test_exit_qty_reservation_with_fixed_close() {
+    std::printf("test_exit_qty_reservation_with_fixed_close\n");
 
-    // Sub-case (a): explicit qty=1.
-    //   __close__L reserves position_qty_(4) * 50% = 2 → available = 2.
-    //   reserved = min(qty=1, available=2) = 1.  qp = (1/4)*100 = 25.
+    // Rule 7 gives the close two units first in both cases.
     {
         double xq = -1, xqp = -1, cqp = -1, cq = -1;
         run_reservation_case(/*explicit_qty=*/true, xq, xqp, cqp, cq);
-        CHECK(std::isnan(cq));       // deferred close sibling has NaN qty
-        CHECK(near(cqp, 50.0));      // qty_percent = (2/4)*100
+        // Derived from the general path (no special case); no TradingView reading; probe P-LL-exit-units filed
+        CHECK(near(cq, 2.0));
+        // Derived from the general path (no special case); no TradingView reading; probe P-LL-exit-units filed
+        CHECK(std::isnan(cqp));
         CHECK(near(xq, 1.0));        // explicit qty honoured literally
-        CHECK(near(xqp, 25.0));      // effective fraction 1/4
+        // Derived from the general path (no special case); no TradingView reading; probe P-LL-exit-units filed
+        CHECK(std::isnan(xqp));
     }
 
-    // Sub-case (b): default qty (qty_percent=100, no explicit qty).
-    //   already_reserved = 4*50% = 2 → available = 2.
-    //   requested = 4*100% = 4 → reserved = min(4, 2) = 2. qp = (2/4)*100 = 50.
+    // Rule 10 limits the grant to the two units left by the close.
     {
         double xq = -1, xqp = -1, cqp = -1, cq = -1;
         run_reservation_case(/*explicit_qty=*/false, xq, xqp, cqp, cq);
-        CHECK(std::isnan(cq));       // deferred close sibling has NaN qty
-        CHECK(near(cqp, 50.0));
+        // Derived from the general path (no special case); no TradingView reading; probe P-LL-exit-share filed
+        CHECK(near(cq, 2.0));
+        // Derived from the general path (no special case); no TradingView reading; probe P-LL-exit-share filed
+        CHECK(std::isnan(cqp));
         CHECK(near(xq, 2.0));        // clamped to leftover 2
-        CHECK(near(xqp, 50.0));      // 2/4
+        // Derived from the general path (no special case); no TradingView reading; probe P-LL-exit-share filed
+        CHECK(near(xqp, 100.0));
     }
 }
 
@@ -431,8 +424,8 @@ int main() {
     test_cancel_all_clears_pending();
     test_trade_start_buffer_gate();
     test_raw_market_order_fills_at_open();
-    test_immediate_close_purges_exit_orders();
-    test_exit_qty_reservation_with_percent_sibling();
+    test_close_replaces_pending_take_profit();
+    test_exit_qty_reservation_with_fixed_close();
 
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;

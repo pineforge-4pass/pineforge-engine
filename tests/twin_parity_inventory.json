@@ -555,9 +555,9 @@
     },
     "test_strategy_commands_extra": {
       "baseAssertions": 26,
-      "reason": "both reservation cases check the deferred close's unset quantity directly with std::isnan; the raw market order row checks the queued order instead of NaN limit and stop prices",
+      "reason": "The pending view shows the market close in place of the take-profit before the fill. It reports working units and the requested percentage only for a fractional request. The raw market order check reads the queued order instead of missing prices.",
       "twin": "test_strategy_commands_extra_l4d.cpp",
-      "twinAssertionSha256": "81883de4c62080aa436de8a382a23513b4ef1a576623756082897cf44e36b50c",
+      "twinAssertionSha256": "db215d11477f52975672eaab8f118c25e436b68efcb30fa2dca081d3dd2ce3e8",
       "twinAssertions": 26
     },
     "test_strategy_oca": {
