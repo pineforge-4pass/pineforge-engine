@@ -13,6 +13,24 @@ inline double trail_offset_to_ticks(double trail_offset) {
     return std::floor(trail_offset);  // exact; NaN stays NaN
 }
 
+// TradingView's recorded trail_points readings (NYSE:F 15m and the
+// callback-lifecycle *-trailpts-* tapes), kept as written before 4a62bf63 so the
+// private trail tests that check them still build. The machine no longer calls
+// these; its trail start follows order machine rule 12a.
+constexpr double kTrailPointsCeilEps = 5e-5;
+
+inline double trail_points_to_ticks(double trail_points) {
+    return std::ceil(trail_points - kTrailPointsCeilEps);  // NaN stays NaN
+}
+
+constexpr double kTrailPointsCeilMintickScale = 8e-3;
+
+inline double trail_points_to_ticks(double trail_points, double mintick) {
+    if (!(mintick > 0.0) || !std::isfinite(mintick))
+        return trail_points_to_ticks(trail_points);
+    return std::ceil(trail_points - kTrailPointsCeilMintickScale * mintick);
+}
+
 // The broker keeps trailing levels ON the tick grid: an activation level
 // entry -/+ N ticks and a trailing level best -/+ K ticks are tick counts,
 // and a bar extreme landing exactly on the level TOUCHES it. Built in
