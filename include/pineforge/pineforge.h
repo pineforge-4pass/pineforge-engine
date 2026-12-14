@@ -1379,8 +1379,9 @@ PF_API int strategy_pending_orders_len(pf_strategy_t s);
  *  a newer reader with a larger one receives the whole v1 and must not
  *  read past pf_pending_order_v1_t::size. Strings are NUL-terminated
  *  char[64] copies with a `_truncated` flag and a `_hash64` (FNV-1a 64 of
- *  the full string); enums are int32 values; NaN sentinels are copied
- *  verbatim. Returns 0 on success, -1 -- with nothing written -- when
+ *  the full string); enums are int32 values; a standing order reports NaN
+ *  in `frozen_default_qty`, `sizing_equity` and `sizing_price`.
+ *  Returns 0 on success, -1 -- with nothing written -- when
  *  @p s or @p out is NULL, @p index is out of range, or @p size_in < 8
  *  (too small to hold even the `struct_version` + `size` header; every
  *  larger @p size_in is honoured as a prefix copy). The layout is

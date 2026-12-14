@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- 2.0.0: For a standing order, `strategy_pending_order_get` reports `NaN` in `frozen_default_qty`, `sizing_equity` and `sizing_price`.
 - Withdrawing a resting entry or order with `strategy.cancel` withdraws its whole cancel group, even on a later bar. In a reduce group, a fill lowers orders on its side by the filled units and cancels orders on the other side.
 - A second `strategy.cancel` of an entry that the same calculation already cancelled no longer changes how a later entry of that name and its waiting exit fill.
 - `strategy.risk.max_intraday_filled_orders` counts the orders that fill. An entry that `pyramiding` refuses doesn't count, and a close that fills counts once. Every order reached at the same price still fills; then the waiting orders are cancelled and the position is closed, after a closing price at the next open, as on TradingView.
