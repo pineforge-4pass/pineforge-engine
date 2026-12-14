@@ -125,8 +125,10 @@ int main() {
         {"sell five", 100, [](Host& b) { b.strategy_order("sell", false, 5); }, 103, 95},
         {"short fits", -100, buy, 101, -99, 0},
         // Rule 21b: the buy leaves 99. The 49 deficit at 101 calls one.
+        // Margin buy and remaining short re-pinned without a reading.
         {"short fits with margin", -100, buy, 101, -99, 100, 1},
         // The buy fails at 103. Only the account buys: 4 * floor(550 / 103).
+        // Margin buy and remaining short re-pinned without a reading.
         {"short refused", -100, buy, 103, -100, 100, 20},
     };
     bool ok = true;

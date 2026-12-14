@@ -110,7 +110,7 @@ void row_1b_pine_intraday_loss_tick_formed() {
     CHECK(ticks.stream_advance_time(kT0 + 3 * kMinute));
     CHECK(ticks.stream_end(false));
 
-    // expectation corrected: 1 -> 2, because L2 trades before the loss close.
+    // re-pinned without a reading: 1 -> 2, because L2 trades before the loss close (rule 22); a reading is pending.
     CHECK(ticks.trade_count() == 2);
     if (ticks.trade_count() == 2) {
         const Trade row = ticks.get_trade(0);

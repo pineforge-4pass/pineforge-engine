@@ -21,6 +21,7 @@ constexpr Row rows[]{
     {"pending long", true, true, 70, true, 0},
     // At 100% each fits separately. Together they need 22000. Rule 21b
     // sells 4 * (2000 / 200) after both buys, not at submission.
+    // Margin sale and remaining long re-pinned without a reading.
     {"pending long with margin", true, true, 70, true, 100, 40},
     // (d) Equity 20000, margin 100%, close/open 100, point value 2: short 70 costs 14000, 40 + 70 costs 22000.
     {"held short", false, false, 70, false},

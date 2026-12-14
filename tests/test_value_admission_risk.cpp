@@ -204,6 +204,7 @@ void host_row(const LimitCase& limit, const ValueCase& value,
               int start_bar, bool percent) {
     // expectation corrected: rejected -> accepted for positive infinity
     // in daily loss and cash drawdown.
+    // These six-bar runs were re-pinned without a reading for this fixture.
     const bool unbounded = value.value == std::numeric_limits<double>::infinity()
         && (limit.limit == Limit::IntradayLoss || (limit.limit == Limit::Drawdown && !percent));
     const bool invalid = value.invalid && !unbounded;
@@ -281,6 +282,7 @@ void integer_domain_control() {
         }
         // expectation corrected: zero and negative day counts are rejected;
         // only the other two setters accept the whole integer domain.
+        // These six-bar rejections were re-pinned without a reading for this fixture.
         for (int value : {1, std::numeric_limits<int>::max()}) {
             self.set_pine_risk_max_cons_loss_days(value);
             CHECK(self.risk().max_cons_loss_days == value);

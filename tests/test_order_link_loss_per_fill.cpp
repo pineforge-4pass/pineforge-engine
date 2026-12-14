@@ -255,7 +255,7 @@ bool opening(bool same_open) {
     return false;
 }
 
-// Derived. expectation corrected: three at 101 and one left open ->
+// re-pinned without a reading: three at 101 and one left open ->
 // four at 104, because the third buy sees two fees but the next pause is
 // the high. The stop at 102 fills first. Recovery cannot undo the breach.
 bool crossed_level() {

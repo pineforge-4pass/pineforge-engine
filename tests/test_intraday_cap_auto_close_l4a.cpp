@@ -431,7 +431,7 @@ void test_due_pooc_cap_close_survives_day_gap(bool is_long) {
     };
     strat.run(bars, 4);
     CHECK(strat.flat_at_reopen);
-    // expectation corrected: 2 trades / 4 fills -> 1 / 2, because OLD's
+    // re-pinned without a reading: 2 trades / 4 fills -> 1 / 2, because OLD's
     // risk close is today's first filled order, just like a script close.
     CHECK(strat.trade_count() == 1);
     CHECK(strat.pending_order_count() == 0);

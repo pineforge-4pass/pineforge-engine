@@ -146,6 +146,7 @@ bool funds() {
     ok &= check("F4", pair, 120, 1, {{"first", 1000, 100}, {"next", 0, 9300}}, 9400);
     // Rule 21b: 148000 short at 120 calls 4932. Cutting the first 100
     // leaves a second call for 4532, capped at the remaining 4468.
+    // Both margin fills and the flat position were re-pinned without a reading.
     Book funded_pair(-1000, Waiting::None, buys);
     ok &= check("F4 with margin", funded_pair, 120, 1,
                 {{"first", 1000, 100}, {"next", 0, 9300},
@@ -192,6 +193,7 @@ bool separate_close_funds() {
     Book loss(-1000, Waiting::None, close_and_buy, 0);
     ok &= check("close loss", loss, 120, 1, {{close_id, 1000, 0}, {"next", 0, 9300}}, 9300);
     // The entry still buys 9300. Rule 21b then sells 4 * floor(136000 / 120).
+    // Margin sale and remaining long re-pinned without a reading.
     Book loss_margin(-1000, Waiting::None, close_and_buy);
     ok &= check("close loss with margin", loss_margin, 120, 1,
                 {{close_id, 1000, 0}, {"next", 0, 9300}, {"__margin_call__", 4532, 0}}, 4768);
@@ -210,6 +212,7 @@ bool separate_close_funds() {
     fee.set_strategy_override(settings);
     ok &= check("close ticket", fee, 100, 1, {{close_id, 1, 0}, {"next", 0, -10000}}, -10000);
     // The two new fees leave a 400 deficit at the open, after the full sell.
+    // Margin buy and remaining short re-pinned without a reading.
     Book fee_margin(1, Waiting::None, close_and_sell);
     fee_margin.set_strategy_override(settings);
     ok &= check("close fee with margin", fee_margin, 100, 1,
@@ -514,6 +517,7 @@ bool rounding() {
                       true, missing, missing, missing, 1, 663.1335, price, 663.1335});
     // Measured on TradingView (2026-12-12), our own reading of a recorded case.
     // R3: cost 10000 exceeds equity only at the fill. The rounded price budget is 100.
+    // Margin sale and remaining long re-pinned without a reading.
     ok &= flat_with_margin({"R3", 9999.9999999, 1, 1, 99, flat(1, 100),
                             true, 100, missing, missing, 1, 100, 100}, {1, 100});
     return ok;
@@ -580,6 +584,7 @@ bool quotes() {
     // Q4: a resting buy stop must already fit at its level when called.
     ok &= flat_check({"Q4", 1000, 1, 1, 100, touch, true, 10, missing, 110, 0, 0, missing});
     // Derived from the rule, not measured. Once activated, the limit waits for the dip.
+    // Margin sale and remaining long re-pinned without a reading.
     ok &= flat_with_margin({"stop-limit", 1000, 1, 1, 100, touch, true, 10, 110, 100, 1, 10, 110},
                            {4, 98});
     return ok;
@@ -604,12 +609,15 @@ bool slipped_sizes() {
         // Measured on TradingView (2026-12-12), our own script.
         // K2 also covers the two Z1 sells with stops. Each costs less than
         // the account at the bare close, including the resting sell.
+        // Margin buy and remaining short re-pinned without a reading.
         ok &= run("K2 Z1 resting sell", 99, 996, -995, 994, {64, 1010});
         // Measured on TradingView (2026-12-12), our own script.
+        // Margin buy and remaining short re-pinned without a reading.
         ok &= run("K2 Z1 passed sell", 99, 1004, -991, 998, {32, 1010});
         // Measured on TradingView (2026-12-12), our own script.
         ok &= run("Z1 market buy", 99, missing, 988, 1002);
         // Measured on TradingView (2026-12-12), our own script.
+        // Margin buy and remaining short re-pinned without a reading.
         ok &= run("Z1 market sell", 99, missing, -991, 998, {32, 1010});
         // Measured on TradingView (2026-12-12), our own script.
         ok &= run("Z1 passed buy", 99, 996, 988, 1002);
@@ -740,6 +748,7 @@ bool slipped_flat() {
                       false, 10100, missing, missing, 0, 0, missing, missing, 100, 1});
     // Measured on TradingView (2026-12-12), our own script.
     // X4: a bare open of 101 books at 100. At 102 even the slipped price fails.
+    // Margin buy and remaining short re-pinned without a reading.
     ok &= flat_with_margin({"X4 exact", 999900, 1, 1, 100, flat(1, 101),
                             false, 9999, missing, missing, 1, -9999, 100, missing, 100, 1},
                            {792, 102});
@@ -817,6 +826,7 @@ bool slipped_turns() {
         {"Y4 buy", true, missing, 100, 1, 9900, 0},
         // The short closes at 101. With full margin the new long needs
         // 999900 against 999700. At the 100 mark the same 200 is missing.
+        // Both margin sales and remaining longs were re-pinned without a reading.
         {"Y3 exact with margin", true, 9900, 100, 1, 9900, 100, {8, 99}},
         {"Y4 buy with margin", true, missing, 100, 1, 9900, 100, {8, 99}},
     };

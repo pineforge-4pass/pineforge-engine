@@ -165,12 +165,12 @@ int run_issue_1253_rows() {
          {"i1253_b_low_is_open_is_fill", {100, 106, 100, 100, 1, t1}, {100, 101, 99, 100, 1, t2},
           Entry::BuyStop, 100, 1, 3, 1, 1, Exit::CapOnFillBar, 100, 1, 4}},
         // (c) Long 1 unit at 100, tick 0.5, fee 4 % of 100 = 4, cap 3. F = O 100, H 100.2, L 97, C 98.
-        // expectation corrected: 97 -> 100, because the opening halt sees the fee.
+        // re-pinned without a reading: 97 -> 100, because the opening halt sees the fee.
         {{96, 97, 95, 96, 1, t0},
          {"i1253_c_off_grid_extreme", {100, 100.2, 97, 98, 1, t1}, {98, 99, 97, 98, 1, t2},
           Entry::BuyStop, 100, 1, 3, 1, 1, Exit::CapOnFillBar, 100, 0.5, 4}},
         // (d) Long 1 unit at 100, tick 0.5, fee 4 % of 100 = 4, cap 3. F = O 100, H 100.2, L 100, C 100.
-        // expectation corrected: F+1 at 97 -> F at 100, because 96 -> 100 gives a halt look.
+        // re-pinned without a reading: F+1 at 97 -> F at 100, because the open differs from 96.
         {{96, 97, 95, 96, 1, t0},
          {"i1253_d_later_bar", {100, 100.2, 100, 100, 1, t1}, {102, 103, 97, 99, 1, t2},
           Entry::BuyStop, 100, 1, 3, 1, 1, Exit::CapOnFillBar, 100, 0.5, 4}},

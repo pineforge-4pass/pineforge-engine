@@ -543,7 +543,7 @@ void losing_day(int d) {
         });
         s.play(flat(1, 51));
         check("overnight holding", d, s.signed_position_size());
-        // expectation corrected: 0 closes after a favorable gap -> 1,
+        // re-pinned without a reading: 0 closes after a favorable gap -> 1,
         // because the fee loses 1 at day zero's close before either opening.
         const double open = favorable_gap ? 51 + d * 2 : 51;
         s.play(flat(2, open, 1));

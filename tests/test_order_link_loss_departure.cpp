@@ -92,7 +92,7 @@ bool sale(double high, double limit, double units, std::size_t expected_open) {
 int main() {
     bool ok = true;
     for (double high : {115.0, 116.0}) {
-        // derived from the rule; the old value had no TradingView reading
+        // re-pinned without a reading: 1 -> 0 open lots at 9.99, because the sale removes 10.
         ok &= sale(high, 9.99, 1, 0);
         ok &= sale(high, 10.01, 1, 1);
     }

@@ -722,7 +722,7 @@ void test_fresh_0919_replace() {
     for (int b = HSignal; b <= HRejected4; ++b) CHECK(!p.placed_on(b));
     CHECK(p.placed_on(HAccepted));
     CHECK(p.position_side_ == PositionSide::SHORT);
-    // expectation corrected: 100 -> 99 and 0 -> 1 trade, because the high calls one.
+    // re-pinned without a reading: 100 -> 99 and 0 -> 1 trade, because the high calls one.
     check_short_cut(p, 0, 100.0, 30.01);
     CHECK_NEAR(p.position_qty_, 99.0, 1e-9);
     CHECK_NEAR(p.position_entry_price_, 30.00, 1e-9);
@@ -769,7 +769,7 @@ void test_probe_decode_f_0813_and_0919() {
         for (int b = HSignal; b <= HRejected4; ++b) CHECK(!p.placed_on(b));
         CHECK(p.placed_on(HAccepted));
         CHECK(p.position_side_ == PositionSide::SHORT);
-        // expectation corrected: 110 -> 109, because the same high calls one.
+        // re-pinned without a reading: 110 -> 109, because the same high calls one.
         check_short_cut(p, 0, 110.0, 30.01);
         CHECK_NEAR(p.position_qty_, 109.0, 1e-9);
         CHECK_NEAR(p.position_entry_price_, 30.00, 1e-9);
@@ -852,7 +852,7 @@ void test_xau_flatten_once_c10983_no_recheck_fill_at_level() {
     check_xau_phase_a(p);
     CHECK(p.placed_on(GFlatten));
     CHECK(p.position_side_ == PositionSide::SHORT);
-    // expectation corrected: 10.97 -> 9.97, because 200.05 calls one after the touch.
+    // re-pinned without a reading: 10.97 -> 9.97, because 200.05 calls one after the touch.
     check_short_cut(p, 1, 10.97, 200.05);
     CHECK_NEAR(p.position_qty_, 9.97, 1e-9);
     CHECK_NEAR(p.position_entry_price_, 200.00, 1e-9);
@@ -887,7 +887,7 @@ void test_xau_flatten_replace_c10983_rejected_reissue_cancels() {
     CHECK(p.placed_on(GTouch));
     CHECK(!p.called_on(GRetryTouch));
     CHECK(p.position_side_ == PositionSide::SHORT);
-    // expectation corrected: 10.97 -> 9.97, because 200.05 calls one after the retry.
+    // re-pinned without a reading: 10.97 -> 9.97, because 200.05 calls one after the retry.
     check_short_cut(p, 1, 10.97, 200.05);
     CHECK_NEAR(p.position_qty_, 9.97, 1e-9);
     CHECK_NEAR(p.position_entry_price_, 200.00, 1e-9);

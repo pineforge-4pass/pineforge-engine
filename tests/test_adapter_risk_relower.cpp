@@ -575,7 +575,7 @@ int main() {
             // (the kernel stamps a fill with the next interval's time).
             CHECK(adapter.find("@0:100->25:88 pnl=-1200 id='' c='Close Position (Max intraday Loss)' cause=4") != std::string::npos);
             CHECK(kernel.outcome.find("->26:88 pnl=-1200 id='__kernel_risk__' c='Risk limit'") != std::string::npos);
-            // expectation corrected: 0 -> 100, because the forced close
+            // re-pinned without a reading: 0 -> 100, because the forced close
             // takes only what is held. L2 survives for day 3.
             CHECK(adapter.find("pos=100") != std::string::npos);
             CHECK(kernel.outcome.find("pos=100") != std::string::npos);

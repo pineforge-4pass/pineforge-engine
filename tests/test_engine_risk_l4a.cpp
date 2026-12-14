@@ -323,7 +323,7 @@ void test_intraday_loss_short_close_bar() {
             CHECK(t1.entry_time == kT0_UTC + 5 * kBar15m_ms);
             CHECK(t1.exit_time == kT0_UTC + 5 * kBar15m_ms);
             CHECK(std::abs(t1.entry_price - 2426.0) < 1e-6);
-            // expectation corrected: 2422 -> 2426, because the opening fill
+            // re-pinned without a reading: 2422 -> 2426, because the opening fill
             // already sees the booked loss of 2600.
             CHECK(t1.exit_price == 2426.0);
         }
@@ -447,11 +447,11 @@ void test_intraday_loss_flat_entry_bar_closes_at_entry() {
         CHECK(t1.exit_comment == "Close Position (Max intraday Loss)");
         CHECK(t1.close_cause == execution::CloseCause::RiskLimit);
         CHECK(t1.entry_time == kT0_UTC + 5 * kBar15m_ms);
-        // expectation corrected: bar 6 -> bar 5, because the later opening
+        // re-pinned without a reading: bar 6 -> bar 5, because the later opening
         // sees 2600 already lost against a 2500 cap.
         CHECK(t1.exit_time == kT0_UTC + 5 * kBar15m_ms);
         CHECK(std::abs(t1.entry_price - 2426.0) < 1e-6);
-        // expectation corrected: 2422 -> 2426, because it closes at that open.
+        // re-pinned without a reading: 2422 -> 2426, because it closes at that open.
         CHECK(t1.exit_price == 2426.0);
     }
 }
@@ -735,13 +735,13 @@ void test_pine_max_cons_loss_days_includes_open_profit() {
     };
     Strategy s;
     s.run(bars, 10, "60", "60");
-    // expectation corrected: 4 -> 3, because the second losing
+    // re-pinned without a reading: 4 -> 3, because the second losing
     // close triggers the streak before the favorable gap and blocks D3.
     if (!compare_risk_trade_count(s, 3)) return;
     CHECK(near(s.row(0).pnl, -10.95));
     CHECK(near(s.row(1).pnl, -10.95));
     CHECK(s.row(2).entry_id == "held");
-    // expectation corrected: bar 9 -> bar 7, because the market order trades at the open.
+    // re-pinned without a reading: bar 9 -> bar 7, because the order trades at the open.
     CHECK(s.row(2).exit_time == bars[7].timestamp);
     CHECK(s.row(2).exit_price == bars[7].open);
     CHECK(s.row(2).exit_comment == "Close Position (Max consecutive loss days)");
@@ -1968,7 +1968,7 @@ void test_intraday_loss_counts_entry_fee_at_next_point() {
     struct Case { const char* name; bool is_long; Bar entry; int exit_bar; double exit_price; double previous; };
     const auto time = kT0_UTC + 3 * kHour_ms;
     const Case cases[] = {
-        // Derived. expectation corrected: 102 / 98 -> 100 and
+        // re-pinned without a reading: 102 / 98 -> 100 and
         // bar 4 -> 3, because the opening halt differs from 99 or 101. The
         // preceding lot look at 100 does not suppress the halt's fee check.
         {"long, open at low", true, bar(time, 100.0, 102.0, 100.0, 101.0), 3, 100.0, 99.0},
@@ -2057,7 +2057,7 @@ void check_nonfinite_loss_day(bool is_long) {
         // The finite loss and the fall to -inf reach the two-day limit.
         // The risk order closes at the next open, before the script runs.
         {"-inf", 25, 49, 50, 2, 2, 8, false},
-        // expectation corrected: blocked -> open, because an undefined
+        // re-pinned without a reading: blocked -> open, because an undefined
         // change adds no third loss. Observe before the final script close.
         {"NaN", 48, 72, 73, 3, 3, 7, true},
         // Recovery to finite net gives +inf. Stop before the last close:
@@ -2077,7 +2077,7 @@ void check_nonfinite_loss_day(bool is_long) {
                 if (!compare_risk_trade_count(*this, 1)) return;
                 strategy_entry("third", is_long_, kNaN, kNaN, 1.0);
             }
-            // Observe the fee before the next open can close the lot.
+            // re-pinned without a reading: bar 3 only, before the next open can close the lot.
             if (index == 3)
                 CHECK(net_profit() == -std::numeric_limits<double>::infinity());
             if (index == 4) strategy_close("third");
