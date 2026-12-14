@@ -1087,6 +1087,9 @@ class DecodedLiteralCorroborationTests(unittest.TestCase):
                 code = guard.check(archive, source_root=root, evidence_dir=evidence)
             result = json.loads((evidence / "summary.json").read_text())
             self.assertEqual(code, 1, (out.getvalue(), err.getvalue()))
+            self.assertEqual(
+                [line for line in err.getvalue().splitlines() if line.startswith("PINVALUE ")],
+                [f"PINVALUE test_kernel_residuals: nm={len(nm)} strings={len(strings)}"])
             self.assertEqual([(f["kind"], f["token"]) for f in result["findings"]],
                              [("unruled", token)])
             self.assertIn("via strings", result["findings"][0]["detail"])

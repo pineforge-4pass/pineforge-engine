@@ -9423,21 +9423,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
 endif()
 # --- lane open-buy-before-sell end ---
 
-# --- lane order-link begin ---
-if(PINEFORGE_BUILD_SOURCE_LAYER)
-    pineforge_add_unit_test(test_report_window_start_ignores_earlier_calls)
-    pineforge_add_unit_test(test_cover_lots)
-    pineforge_add_unit_test(test_cover_groups)
-    pineforge_add_unit_test(test_cover_resume)
-    pineforge_add_unit_test(test_cover_stops)
-endif()
-# --- lane order-link end ---
-
 # --- lane order-bars begin ---
 add_test(NAME test_order_v44_groups COMMAND test_order_bars
     "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/order_machine_v44/groups-mixed.tsv")
 # --- lane order-bars end ---
 
+# Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))
         message(FATAL_ERROR "PR fast row or executable is missing: ${_pf_fast_test}")

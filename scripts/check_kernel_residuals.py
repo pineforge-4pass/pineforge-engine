@@ -1441,6 +1441,9 @@ def check(archive: Path, adr: Path = ADR, *, evidence_dir: Path | None = None,
             "findings": [finding.__dict__ for finding in findings]}, indent=2) + "\n")
     for finding in findings:
         print("check_kernel_residuals: " + str(finding), file=sys.stderr)
+    if findings:
+        print(f"PINVALUE test_kernel_residuals: nm={len(nm_lines)} strings={len(strings_lines)}",
+              file=sys.stderr)
     verdict = "FAIL" if findings else "OK"
     print(f"kernel residuals: {archive.name}: linkable surface = "
           f"{len(nm_lines)} nm -C lines and {len(strings_lines)} strings -a lines "
