@@ -138,7 +138,7 @@ std::string tradingview_intrabar_timeframe(std::string_view chart_tf) {
 std::vector<HistoryTickCoverage> history_tick_window(
         const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
         const std::string& session, const std::string& timezone, bool magnified) {
-    // A bar has four halts even at one price. A separate chart print has one.
+    // A traded bar has four halts even at one price. A print has one.
     constexpr int points_per_bar = 4;
     HistoryTickCoverage prototype;
     prototype.session = session;
@@ -310,6 +310,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
             }
             if (!usable_feed) {
                 ++row.required_slots;
+                row.required_points += points_per_bar;
             } else {
                 const auto from = input_cut(*calendar, *source, lo, memo);
                 const auto to = input_cut(*calendar, *source, hi, memo);
@@ -322,28 +323,35 @@ std::vector<HistoryTickCoverage> history_tick_window(
                     if (start < chart_first) {
                         row.available_from_ms = start->timestamp;
                         const bool leading_print = separate_print(chart_first->open, start->open);
-                        row.required_points = leading_print;
+                        row.required_points += leading_print;
                         row.actual_points += leading_print;
                     }
+                    // A slot is one print only when the whole span stayed
+                    // at its opening price and nothing traded.
+                    const int points = std::all_of(start, stop, [&](const Bar& bar) {
+                        return bar.volume == 0.0 && bar.open == start->open && bar.high == start->open
+                            && bar.low == start->open && bar.close == start->open;
+                    }) ? 1 : points_per_bar;
+                    row.required_points += points;
                     // Gaps leave the grid in place. Reject off-grid input.
                     if (std::all_of(start, stop, [&](const Bar& bar) {
                             return (bar.timestamp - from) % source_ms == 0;
                         })) {
                         last_owned_input = stop - 1;
                         ++row.actual_slots;
+                        row.actual_points += points;
                     }
                 } else if (!aggregates_input(source_ms, lower_ms)) {
                     // An empty aggregate has no prints. A missing supplied
                     // bar still leaves a hole in the lower path.
                     ++row.required_slots;
+                    row.required_points += points_per_bar;
                     missing(row, from, to);
                 }
             }
             if (hi >= end) break;
             slot = cal::interval_containing(*calendar, *lower, slot->next_input_open_ms, memo);
         }
-        row.required_points += points_per_bar * row.required_slots;
-        row.actual_points += points_per_bar * row.actual_slots;
         if (!usable_feed) {
             row.path_kind = source_ms == chart_ms ? "chart OHLC only" : "unavailable";
             row.actual_points = source_ms == chart_ms ? points_per_bar : -1;

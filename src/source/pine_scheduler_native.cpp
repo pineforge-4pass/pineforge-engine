@@ -5,6 +5,7 @@
 
 #include "pine_host_reads.hpp"
 #include "multi_day_periods.hpp"
+#include "order_link_run.hpp"
 #include <pineforge/run_failure.hpp>
 #include <pineforge/selected_window.h>
 #include <pineforge/selected_window_plan.hpp>
@@ -763,8 +764,7 @@ void PineScheduler::trade(double price, const NativeDecisionContext& context,
 }
 
 namespace {
-// A one-price bar that traded nothing: a print of a Pine magnified path (the
-// chart bar's own open or close, source::tradingview_magnifier_bars).
+// A lower row with no trades and no price movement is one discrete print.
 bool single_print(const Bar& bar) noexcept {
     return bar.volume == 0.0 && bar.high == bar.open && bar.low == bar.open
         && bar.close == bar.open;
@@ -774,24 +774,7 @@ bool single_print(const Bar& bar) noexcept {
 OrderLink::ChartBar PineScheduler::chart_path(const Bar& bar, const NativeDecisionContext& context,
                                               const PineStrategyHost& host) const {
     const auto stamp = chart_stamp(bar.timestamp, context.sub_bar_open_ms, context, host);
-    OrderLink::ChartBar chart_bar{
-        bar.open, bar.high, bar.low, bar.close, stamp.time_ms, stamp.index, stamp.day};
-
-    // At the terminal callback the lower bars of this chart bar are
-    // contiguous and the context names the last one. The lower path
-    // can include the chart's own prints, which the link already has.
-    if (const Bar* last = lower_path_bar_at(host, context)) {
-        const Bar* first = last - context.sub_index;
-        if (first != last && single_print(*first) && first->open == bar.open) ++first;
-        if (first != last && single_print(*last) && last->close == bar.close) --last;
-        auto& pieces = chart_bar.pieces;
-        pieces.clear();
-        pieces.reserve(static_cast<std::size_t>(last - first + 1));
-        for (auto* part = first; part <= last; ++part)
-            pieces.push_back({part->open, part->high, part->low, part->close});
-    }
-
-    return chart_bar;
+    return {bar.open, bar.high, bar.low, bar.close, stamp.time_ms, stamp.index, stamp.day};
 }
 
 void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& context,
@@ -827,7 +810,7 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
 
     const bool coof = host.scheduler_coof_enabled();
     bool first = true;
-    const auto calculate = [&](const OrderLink::Piece& so_far, bool closing) {
+    const OrderLink::Calculate calculate = [&](const OrderLink::Piece& so_far, bool closing) {
         // A fill calculation still sees the complete chart bar. History
         // ticks see only the prices that the walk has reached.
         Bar working = bar;
@@ -875,8 +858,43 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
     };
     // Once the prices have arrived in order, only the closing print
     // remains. Replaying the extremes would give orders a second chance.
-    if (host.link_.started()) host.link_.close_bar(bar.close, calculate);
-    else host.link_.bar(chart_path(bar, context, host), calculate);
+    auto& link = host.link_;
+    if (link.started()) {
+        link.close_bar(bar.close, calculate);
+    } else if (const Bar* last = lower_path_bar_at(host, context);
+               last && host.native_aggregates_input_bars()) {
+        // The lower path already includes any separate chart prints. Walk
+        // its rows in order: consecutive openings can have the same price.
+        auto stamp = chart_stamp(bar.timestamp, context.sub_bar_open_ms, context, host);
+        stamp.piece_count = static_cast<std::size_t>(context.sub_count);
+        link.start(bar.open, stamp);
+        const OrderLink::Calculate at_close = [&](const OrderLink::Piece&, bool closing) {
+            // A crossing row can extend beyond the chart's own range.
+            calculate({bar.open, bar.high, bar.low, bar.close}, closing);
+        };
+        auto& run = *link.run_;
+        const Bar* begin = last - context.sub_index;
+        for (auto* part = begin; part <= last; ++part) {
+            run.source_time_ms = part->timestamp;
+            run.source_index = static_cast<int>(part - begin);
+            if (single_print(*part)) {
+                if (part == last) link.jump_to_close(bar.close, at_close);
+                else link.open(part->open, calculate);
+                continue;
+            }
+            link.open(part->open, calculate);
+            const bool high_first = detail::run_consumer(host).path_high_first(*part);
+            run.phase = high_first ? NativePathPhase::High : NativePathPhase::Low;
+            link.move(high_first ? part->high : part->low, calculate);
+            run.phase = high_first ? NativePathPhase::Low : NativePathPhase::High;
+            link.move(high_first ? part->low : part->high, calculate);
+            run.phase = NativePathPhase::Close;
+            if (part == last) link.close_bar(bar.close, at_close);
+            else link.move(part->close, calculate);
+        }
+    } else {
+        link.bar(chart_path(bar, context, host), calculate);
+    }
     // Every calculation compares with the same preceding chart bar.
     host.prev_bar_timestamp_ = bar.timestamp;
 }
