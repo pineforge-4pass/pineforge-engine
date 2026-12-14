@@ -6,13 +6,10 @@
 // The source facade and physical package location remain migration boundaries.
 #include "intraday_order_budget.hpp"
 #include "../../position_close_obligation.hpp"
-#include "../../session_time.hpp"
-#include "../../timeframe.hpp"
 #include <cmath>
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <string_view>
 
 namespace pineforge::compat::pine {
 
@@ -127,35 +124,12 @@ public:
         configuration_ = configuration;
         declared_ = declared;
     }
-    static bool has_timed_session(const std::string& session) {
-        return session.size() >= 9 && session[4] == '-'
-            && hhmm_to_minutes(session.substr(0, 4)) >= 0
-            && hhmm_to_minutes(session.substr(5, 4)) >= 0;
-    }
+    static bool has_timed_session(const std::string& session);
     static OrderRiskDay risk_day(const CapClock& clock) {
         return {session_day_key(clock.timestamp, clock.session, clock.timezone)};
     }
-    // Each session range starts a risk day. The trading-day index steps at the
-    // first open; shifting that clock to each later open adds one step per leg.
-    // With a single range the trading-day index itself is the key.
     static std::int64_t session_day_key(std::int64_t timestamp, const std::string& session,
-                                        const std::string& timezone) {
-        if (!has_timed_session(session)) return exchange_day_key(timestamp, timezone);
-        const std::int64_t day = internal::session_trading_day_index(timestamp, timezone, session);
-        const std::string_view ranges(session);
-        const std::size_t ranges_end = ranges.find(':');
-        const int first_open = hhmm_minutes_at(ranges, 0);
-        std::int64_t key = day;
-        for (std::size_t comma = ranges.find(','); comma < ranges_end;
-             comma = ranges.find(',', comma + 1)) {
-            const int open = hhmm_minutes_at(ranges, comma + 1);
-            if (open < 0) continue;
-            const std::int64_t lag_minutes = (open - first_open + 24 * 60) % (24 * 60);
-            key += internal::session_trading_day_index(
-                timestamp - lag_minutes * 60'000, timezone, session);
-        }
-        return key;
-    }
+                                        const std::string& timezone);
     Placement placement(const CapClock& clock) {
         if (!active()) return Placement::Allow;
         budget_.enter_day(risk_day(clock));
@@ -168,16 +142,6 @@ public:
     }
 private:
     static std::int64_t exchange_day_key(std::int64_t timestamp_ms, const std::string& timezone);
-    // The minutes of the HHMM that starts at `at` in `text`, or -1.
-    static int hhmm_minutes_at(std::string_view text, std::size_t at) noexcept {
-        if (at > text.size() || text.size() - at < 4) return -1;
-        int digits = 0;
-        for (std::size_t i = at; i < at + 4; ++i) {
-            if (text[i] < '0' || text[i] > '9') return -1;
-            digits = digits * 10 + (text[i] - '0');
-        }
-        return digits / 100 < 24 && digits % 100 < 60 ? digits / 100 * 60 + digits % 100 : -1;
-    }
     static constexpr std::uint8_t kDeclaredSkipNoopMarket = 1;
     static constexpr std::uint8_t kDeclaredDeferPoocClose = 2;
     static constexpr std::uint8_t kDeclaredCountPoocFullClose = 4;

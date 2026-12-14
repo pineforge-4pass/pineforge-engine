@@ -289,11 +289,21 @@ struct NativeExecutionConsumerProbe {
         const auto bump = [](auto& v) { v += 1; };
         out.push_back(field("risk_.has_day", [](C& c) -> bool& { return c.risk_.has_day; }, flip));
         out.push_back(field("risk_.fills_today", [](C& c) -> std::uint64_t& { return c.risk_.fills_today; }, bump));
-        out.push_back(field("risk_.consecutive_loss_days", [](C& c) -> std::uint32_t& {
-            return c.risk_.consecutive_loss_days; }, bump));
+        const auto streak = [](C& c) -> order_machine::LossStreak& { return c.risk_.streak; };
+        out.push_back(field("risk_.streak.count", streak, [](auto& v) {
+            const double close = v.previous_close();
+            v = order_machine::LossStreak(close + 1);
+            v.end_day(close, 2);
+        }));
         out.push_back(field("risk_.has_peak", [](C& c) -> bool& { return c.risk_.has_peak; }, flip));
-        out.push_back(field("risk_.day_open_equity", [](C& c) -> double& { return c.risk_.day_open_equity; }, bump));
-        out.push_back(field("risk_.day_open_realized", [](C& c) -> double& { return c.risk_.day_open_realized; }, bump));
+        out.push_back(field("risk_.day_open_equity", [](C& c) -> double& {
+            return c.risk_.day_open_equity.value(); }, bump));
+        out.push_back(field("risk_.day_open_equity present", [](C& c) -> std::optional<double>& {
+            return c.risk_.day_open_equity; }, [](auto& v) { toggle(v); }));
+        out.push_back(field("risk_.streak.previous_close", streak, [](auto& v) {
+            v = order_machine::LossStreak(v.previous_close() + 1);
+        }));
+        out.push_back(field("risk_.day_close_equity", [](C& c) -> double& { return c.risk_.day_close_equity; }, bump));
         out.push_back(field("risk_.run_block",
             [](C& c) -> std::optional<native_order::RiskLimitKind>& { return c.risk_.run_block; },
             [](auto& v) { if (v) v.reset(); else v = native_order::RiskLimitKind{}; }));

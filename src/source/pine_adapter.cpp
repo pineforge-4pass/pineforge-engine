@@ -11,6 +11,7 @@
 
 #include "../engine_internal.hpp"
 #include "../engine_value_invalid.hpp"
+#include "../native_calendar_memo.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../timezone.hpp"
 #include "pine_host_reads.hpp"
@@ -2409,6 +2410,13 @@ std::int64_t libc_chart_day_key(const std::string& timezone, bool utc_chart,
 
 }  // namespace
 
+PineStrategyHost::BarTime PineStrategyHost::fixture_chart_time(std::int64_t timestamp_ms) const {
+    const auto seconds = static_cast<std::time_t>(timestamp_ms / 1000);
+    std::tm fields{};
+    libc_day_fields(chart_timezone_, utc_day_zone(chart_timezone_), seconds, fields);
+    return BarTime::from_tm(fields);
+}
+
 std::int64_t PineExecutionAdapter::chart_day_key(std::int64_t timestamp_ms) const {
     const std::time_t seconds = static_cast<std::time_t>(timestamp_ms / 1000);
     const std::string& timezone = staged_.chart_timezone;
@@ -4500,6 +4508,36 @@ void visit_bound_openings(const native_order::BindOpenings& owner, const Visit& 
 } // namespace pineforge::source
 
 namespace pineforge::compat::pine {
+
+namespace {
+const native_calendar::SessionCalendar* timed_session(const std::string& session) {
+    if (session.empty() || session == "24x7") return nullptr;
+    const auto* calendar = native_calendar::kept_calendar(session, "UTC");
+    return calendar && !calendar->all_day() ? calendar : nullptr;
+}
+} // namespace
+
+bool IntradayCap::has_timed_session(const std::string& session) {
+    return timed_session(session) != nullptr;
+}
+
+std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::string& session,
+                                         const std::string& timezone) {
+    const auto* calendar = timed_session(session);
+    if (!calendar) return exchange_day_key(timestamp, timezone);
+    // Keep one step per declared open. The first open fixes the date;
+    // an earlier clock time in that cycle falls on the next civil date.
+    const auto day = internal::session_trading_day_index(timestamp, timezone, session);
+    const auto& windows = calendar->windows();
+    std::int64_t key = day;
+    for (std::size_t i = 1; i < windows.size(); ++i) {
+        const int start = windows[i].start_minutes();
+        const auto date = day + (start < calendar->origin_minutes());
+        const auto open = wall_minute_ms(date * (kSecPerDay / 60) + start, timezone);
+        key += day - (timestamp < open);
+    }
+    return key;
+}
 
 std::int64_t IntradayCap::exchange_day_key(std::int64_t timestamp_ms, const std::string& timezone) {
     const auto seconds = static_cast<std::time_t>(timestamp_ms / 1000);

@@ -9,7 +9,6 @@
 #include "../engine_internal.hpp"
 #include "../report_replay.hpp"
 #include "../session_grid_policy.hpp"
-#include "../timezone.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../canonical_json.hpp"
 #include "../scratch_table_binders.hpp"
@@ -1144,69 +1143,26 @@ bool source::PineStrategyHost::is_last_tick() const noexcept {
 }
 
 compat::pine::CapClock source::PineStrategyHost::fixture_cap_clock() const {
-    NativeDecisionContext context;
-    if (const auto point = current_execution_point()) {
-        context = point->decision;
-    } else {
-        context.coordinate.interval_index = bar_index_;
-        context.sub_bar_open_ms = current_bar_.timestamp;
-        context.script_bar_open_ms = current_bar_.timestamp;
-    }
-    const BarTime time = fixture_chart_time(context.sub_bar_open_ms);
-    return {context.sub_bar_open_ms,
+    const auto* point = detail::live_callback_point(*this);
+    const auto stamp = point ? point->decision.sub_bar_open_ms : current_bar_.timestamp;
+    const BarTime time = fixture_chart_time(stamp);
+    return {stamp,
             syminfo_.session.empty() ? "24x7" : syminfo_.session,
             syminfo_.timezone.empty() ? "UTC" : syminfo_.timezone,
             time.dayofmonth, time.month};
 }
 
 compat::pine::Calculation source::PineStrategyHost::fixture_cap_calculation() const {
+    if (const auto* point = detail::live_callback_point(*this))
+        return adapter_.cap_calculation(point->decision);
     NativeDecisionContext context;
-    if (const auto point = current_execution_point()) {
-        context = point->decision;
-    } else {
-        context.coordinate.interval_index = bar_index_;
-        context.sub_bar_open_ms = current_bar_.timestamp;
-        context.script_bar_open_ms = current_bar_.timestamp;
-    }
+    context.coordinate.interval_index = bar_index_;
     return adapter_.cap_calculation(context);
 }
 
 bool source::PineStrategyHost::fixture_intraday_cap_latched() {
     return adapter_.cap.placement(fixture_cap_clock())
         == compat::pine::Placement::Deny;
-}
-
-source::PineStrategyHost::BarTime source::PineStrategyHost::fixture_chart_time(
-        std::int64_t timestamp_ms) const {
-    const std::time_t seconds = static_cast<std::time_t>(timestamp_ms / 1000);
-    std::tm tm{};
-    const auto utc = [&]() {
-        return ::gmtime_r(&seconds, &tm) != nullptr;
-    };
-    if (chart_timezone_.empty() || chart_timezone_ == "UTC"
-        || chart_timezone_ == "Etc/UTC") {
-        (void)utc();
-    } else {
-        bool local = false;
-        try {
-            tz_util::ScopedTimezone guard(chart_timezone_);
-            local = ::localtime_r(&seconds, &tm) != nullptr;
-        } catch (const std::exception& error) {
-            if (tz_util::timezone_failure_is_resource(error)) throw;
-        } catch (...) {  // Non-standard errors retain the UTC fallback.
-        }
-        if (!local) (void)utc();
-    }
-    BarTime result;
-    result.year = tm.tm_year + 1900;
-    result.month = tm.tm_mon + 1;
-    result.dayofmonth = tm.tm_mday;
-    result.hour = tm.tm_hour;
-    result.minute = tm.tm_min;
-    result.second = tm.tm_sec;
-    result.dayofweek = tm.tm_wday + 1;
-    result.weekofyear = (tm.tm_yday + 7 - ((tm.tm_wday + 6) % 7)) / 7;
-    return result;
 }
 
 void source::PineStrategyHost::fixture_retain_all_events() {

@@ -293,13 +293,14 @@ enum class NativeRiskAction : std::uint32_t {
 /// equity there:
 ///   max_drawdown              equity has fallen from its running peak by at
 ///                             least the limit (percent: of that peak)
-///   max_intraday_loss         equity is below the day's opening equity by at
-///                             least the limit (percent: of that opening
-///                             equity)
-///   max_consecutive_loss_days N consecutive days each closing with a realized
-///                             loss; a day that closes with a realized profit
-///                             restarts the count, a day with no realized
-///                             result leaves it where it was
+///   max_intraday_loss         equity has fallen by at least the limit from
+///                             the opening mark (percent: of that mark).
+///                             Mark at the opening quote after the first
+///                             round of fills and their fees have settled.
+///   max_consecutive_loss_days N consecutive days whose closing equity fell
+///                             from the preceding close, including open lots
+///                             and fees. The first day starts from capital.
+///                             A flat or higher close resets the count.
 ///   max_fills_per_day         N applied fills within the day, counted as they
 ///                             settle, so the fills of one matching point all
 ///                             settle and the limit blocks the next admission

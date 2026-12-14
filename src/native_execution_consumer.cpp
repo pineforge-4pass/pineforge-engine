@@ -2862,11 +2862,13 @@ uint64_t NativeExecutionConsumer::continuation_hash() const noexcept {
         f.b(risk_.has_day);
         if (risk_.has_day) f.i(risk_.day_ordinal);
         f.u(risk_.fills_today);
-        f.u(risk_.consecutive_loss_days);
+        f.u(risk_.streak.count());
         f.b(risk_.has_peak);
         if (risk_.has_peak) f.d(risk_.peak_equity);
-        f.d(risk_.day_open_equity);
-        f.d(risk_.day_open_realized);
+        f.b(risk_.day_open_equity.has_value());
+        if (risk_.day_open_equity) f.d(*risk_.day_open_equity);
+        f.d(risk_.streak.previous_close());
+        f.d(risk_.day_close_equity);
         f.b(risk_.run_block.has_value());
         if (risk_.run_block) f.u(static_cast<uint64_t>(*risk_.run_block));
         f.b(risk_.day_block.has_value());
@@ -5310,6 +5312,31 @@ std::optional<std::size_t> NativeExecutionConsumer::record_margin_call(
     return index;
 }
 
+namespace {
+// A missing calendar answer supplies neither session facts nor a day
+// boundary. Resource failures must reach the run in either lookup.
+template<class Lookup>
+auto calendar_answer(Lookup lookup) -> decltype(lookup()) {
+    try {
+        return lookup();
+    } catch (const std::bad_alloc&) {
+        throw;
+    } catch (const std::length_error& error) {
+        // Calendar strings and spans exhausting their capacity are resource
+        // failures, not an instant the calendar cannot key.
+        throw coded<std::length_error>(RunFailureCode::out_of_memory, {}, error);
+    } catch (const std::system_error& error) {
+        if (error.code() == std::errc::not_enough_memory
+            || error.code() == std::errc::resource_unavailable_try_again) {
+            throw coded<std::system_error>(RunFailureCode::out_of_memory, {}, error);
+        }
+        return {};
+    } catch (...) {
+        return {};
+    }
+}
+} // namespace
+
 // ── L9 generic risk limits ───────────────────────────────────────────────
 // Everything below is inert for a spec that leaves NativeRunSpec::risk unset,
 // which is every source-projected spec: risk_limits() answers nullptr, the
@@ -5326,71 +5353,62 @@ std::optional<std::int64_t> NativeExecutionConsumer::risk_day(
         std::int64_t timestamp_ms) const {
     const auto* risk = risk_limits();
     if (!risk) return std::nullopt;
-    // A D bar's moved label keys the bar's own day (day_label_origin).
-    timestamp_ms = day_label_origin(timestamp_ms);
-    try {
-        if (risk->day_basis == NativeRiskDay::CalendarDayInTimezone) {
-            if (!risk_day_calendar_) return std::nullopt;
-            return native_calendar::session_day_ordinal(*risk_day_calendar_, timestamp_ms);
-        }
-        return native_calendar::session_day_ordinal(calendar_, timestamp_ms);
-    } catch (const std::bad_alloc&) {
-        throw;
-    } catch (const std::length_error& error) {
-        // Calendar strings and spans exhausting their capacity are resource
-        // failures, not an instant the calendar cannot key.
-        throw coded<std::length_error>(RunFailureCode::out_of_memory, {}, error);
-    } catch (const std::system_error& error) {
-        if (error.code() == std::errc::not_enough_memory
-            || error.code() == std::errc::resource_unavailable_try_again) {
-            throw coded<std::system_error>(RunFailureCode::out_of_memory, {}, error);
-        }
-        return std::nullopt;
-    } catch (...) {
-        // A day the calendar cannot key is not a new day: the ledger keeps
-        // the one it is on rather than inventing an ordinal.
-        return std::nullopt;
-    }
+    const bool civil = risk->day_basis == NativeRiskDay::CalendarDayInTimezone;
+    if (civil && !risk_day_calendar_) return std::nullopt;
+    const auto& calendar = civil ? *risk_day_calendar_ : calendar_;
+    return calendar_answer([&] {
+        return native_calendar::session_day_ordinal(calendar, day_label_origin(timestamp_ms));
+    });
 }
 
-void NativeExecutionConsumer::risk_roll_day(const BacktestEngine& engine, std::int64_t day,
-                                            double mark, double fx) {
-    if (risk_limits() == nullptr) return;
-    // The closing day's realized result decides the streak: a finite loss
-    // extends it, a finite zero or gain resets it, and a nonfinite result
-    // leaves it as it was.
-    if (risk_.has_day) {
-        const double realized = engine.net_profit() - risk_.day_open_realized;
-        if (std::isfinite(realized) && realized < 0.0) {
-            if (risk_.consecutive_loss_days < std::numeric_limits<std::uint32_t>::max()) {
-                ++risk_.consecutive_loss_days;
-            }
-        } else if (std::isfinite(realized)) {
-            risk_.consecutive_loss_days = 0;
+void NativeExecutionConsumer::risk_mark(const BacktestEngine& engine,
+                                        std::int64_t timestamp_ms, double equity) {
+    const auto day = risk_day(timestamp_ms);
+    if (day && (!risk_.has_day || *day != risk_.day_ordinal)) {
+        // Settle the last completed day before marking the opening gap.
+        if (risk_.has_day) {
+            const auto limit = risk_limits()->max_consecutive_loss_days.value_or(
+                std::numeric_limits<std::uint32_t>::max());
+            risk_.streak.end_day(risk_.day_close_equity, limit);
+        } else {
+            risk_.streak = order_machine::LossStreak(engine.initial_capital_);
         }
+        risk_.day_ordinal = *day;
+        risk_.has_day = true;
+        risk_.fills_today = 0;
+        risk_.day_open_equity.reset();
     }
-    risk_.day_ordinal = day;
-    risk_.has_day = true;
-    risk_.fills_today = 0;
-    risk_.day_open_realized = engine.net_profit();
-    const double equity = engine.marked_equity_at(mark, fx);
-    risk_.day_open_equity = std::isfinite(equity)
-        ? equity : engine.current_equity();
-}
-
-void NativeExecutionConsumer::risk_note_fill(const BacktestEngine& engine,
-                                             const NativeCoordinate& coordinate,
-                                             double price, double fx) {
-    if (risk_limits() == nullptr) return;
-    if (const auto day = risk_day(coordinate.open_ms)) {
-        if (!risk_.has_day || *day != risk_.day_ordinal) risk_roll_day(engine, *day, price, fx);
-    }
-    if (risk_.fills_today < std::numeric_limits<std::uint64_t>::max()) ++risk_.fills_today;
-    const double equity = engine.marked_equity_at(price, fx);
     if (std::isfinite(equity) && (!risk_.has_peak || equity > risk_.peak_equity)) {
         risk_.peak_equity = equity;
         risk_.has_peak = true;
     }
+}
+
+namespace {
+double risk_threshold(const NativeLossLimit& loss, double basis) {
+    const double limit = loss.percent ? basis * loss.value / 100.0 : loss.value;
+    if (std::isfinite(loss.value) && !std::isfinite(limit)) {
+        engine_command_value_invalid_or_count("risk.threshold", EngineValueStage::risk,
+            std::isfinite(basis) ? EngineValueReason::numeric_overflow
+                                 : EngineValueReason::nonfinite);
+    }
+    return limit;
+}
+} // namespace
+
+void NativeExecutionConsumer::risk_finish_open(const BacktestEngine& engine, double open) {
+    // Record the opening book after fees. Only a risk evaluation tests
+    // the limit against this balance.
+    if (!risk_.has_day || risk_.day_open_equity) return;
+    risk_.day_open_equity = engine.marked_equity(open);
+}
+
+void NativeExecutionConsumer::risk_note_fill(const BacktestEngine& engine,
+                                             const NativeCoordinate& coordinate,
+                                             const NativeAccountObservation& observation) {
+    if (risk_limits() == nullptr) return;
+    risk_mark(engine, coordinate.open_ms, observation.marked_equity);
+    if (risk_.fills_today < std::numeric_limits<std::uint64_t>::max()) ++risk_.fills_today;
 }
 
 void NativeExecutionConsumer::risk_evaluate(BacktestEngine& engine,
@@ -5398,16 +5416,8 @@ void NativeExecutionConsumer::risk_evaluate(BacktestEngine& engine,
                                             CallbackPhase phase, bool owns_frame) {
     const auto* risk = risk_limits();
     if (!risk || failed() || consuming_request_) return;
-    const double price = point.price;
-    if (const auto day = risk_day(point.decision.coordinate.open_ms)) {
-        if (!risk_.has_day || *day != risk_.day_ordinal)
-            risk_roll_day(engine, *day, price, engine.active_account_currency_fx());
-    }
-    const double equity = engine.marked_equity(price);
-    if (std::isfinite(equity) && (!risk_.has_peak || equity > risk_.peak_equity)) {
-        risk_.peak_equity = equity;
-        risk_.has_peak = true;
-    }
+    const double equity = engine.marked_equity(point.price);
+    risk_mark(engine, point.decision.coordinate.open_ms, equity);
     // A run block is terminal: nothing further is measured or reported.
     if (!risk_.run_block && !std::isfinite(equity)) {
         engine_command_value_invalid_or_count("risk.equity",
@@ -5419,14 +5429,7 @@ void NativeExecutionConsumer::risk_evaluate(BacktestEngine& engine,
     // Declaration order, one breach per evaluation: the first limit that is
     // reached owns this point's event.
     if (risk->max_drawdown && risk_.has_peak) {
-        const double limit = risk->max_drawdown->percent
-            ? risk_.peak_equity * risk->max_drawdown->value / 100.0
-            : risk->max_drawdown->value;
-        if (std::isfinite(risk->max_drawdown->value) && !std::isfinite(limit)) {
-            engine_command_value_invalid_or_count("risk.threshold", EngineValueStage::risk,
-                std::isfinite(risk_.peak_equity) ? EngineValueReason::numeric_overflow
-                                               : EngineValueReason::nonfinite);
-        }
+        const double limit = risk_threshold(*risk->max_drawdown, risk_.peak_equity);
         const double observed = risk_.peak_equity - equity;
         if (std::isfinite(limit) && limit > 0.0 && observed >= limit) {
             risk_fire(engine, native_order::RiskLimitKind::MaxDrawdown, limit, observed,
@@ -5434,16 +5437,9 @@ void NativeExecutionConsumer::risk_evaluate(BacktestEngine& engine,
             return;
         }
     }
-    if (risk->max_intraday_loss && risk_.has_day && !day_blocked) {
-        const double limit = risk->max_intraday_loss->percent
-            ? risk_.day_open_equity * risk->max_intraday_loss->value / 100.0
-            : risk->max_intraday_loss->value;
-        if (std::isfinite(risk->max_intraday_loss->value) && !std::isfinite(limit)) {
-            engine_command_value_invalid_or_count("risk.threshold", EngineValueStage::risk,
-                std::isfinite(risk_.day_open_equity) ? EngineValueReason::numeric_overflow
-                                                   : EngineValueReason::nonfinite);
-        }
-        const double observed = risk_.day_open_equity - equity;
+    if (risk->max_intraday_loss && risk_.day_open_equity && !day_blocked) {
+        const double limit = risk_threshold(*risk->max_intraday_loss, *risk_.day_open_equity);
+        const double observed = *risk_.day_open_equity - equity;
         if (std::isfinite(limit) && limit > 0.0 && observed >= limit) {
             risk_fire(engine, native_order::RiskLimitKind::MaxIntradayLoss, limit, observed,
                       point, phase, owns_frame);
@@ -5451,10 +5447,10 @@ void NativeExecutionConsumer::risk_evaluate(BacktestEngine& engine,
         }
     }
     if (risk->max_consecutive_loss_days
-        && risk_.consecutive_loss_days >= *risk->max_consecutive_loss_days) {
+        && !risk_.streak.allows(*risk->max_consecutive_loss_days)) {
         risk_fire(engine, native_order::RiskLimitKind::MaxConsecutiveLossDays,
                   static_cast<double>(*risk->max_consecutive_loss_days),
-                  static_cast<double>(risk_.consecutive_loss_days), point, phase, owns_frame);
+                  static_cast<double>(risk_.streak.count()), point, phase, owns_frame);
         return;
     }
     if (risk->max_fills_per_day && risk_.has_day && !day_blocked
@@ -6115,6 +6111,8 @@ bool NativeExecutionConsumer::match_discrete(
     // The opening, tick or calculation callback can have executed the
     // only orders itself, leaving nothing for the matcher to visit.
     if (!applied_notifications_.empty()) finish_fill_print(engine);
+    if (kind == NativeMarginCheckKind::BarOpen && risk_limits() && !failed())
+        risk_finish_open(engine, point.raw_price);
     if (pre_open_birth_point_ordinal_ == point.coordinate.ordinal) {
         pre_open_birth_point_ordinal_ = 0;
         pre_open_birth_time_ms_ = 0;
@@ -7534,8 +7532,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         engine.bar_index_ = ctx.interval_index;
         // L9: one applied fill of its risk day. Counting only — settlement is
         // not a decision point, so no limit is evaluated here.
-        risk_note_fill(engine, notification.point.decision.coordinate, resolved_price,
-                       execution_fx);
+        risk_note_fill(engine, notification.point.decision.coordinate, observation);
         // L4: the margin receipt of a kernel-issued liquidation follows its
         // own fill directly, before any dependency mutation of that fill. The
         // owning event is read from the outcome copy because recording it
@@ -9452,8 +9449,8 @@ void NativeExecutionConsumer::publish_settled_execution(
 
     const auto& applied = std::get<native_order::ExecutionAppliedEvent>(
         requests_.history_at(notification.history_index));
-    record_execution_account(engine, applied, execution_fx);
-    risk_note_fill(engine, applied.cursor.point, applied.resolved_price, execution_fx);
+    const auto observation = record_execution_account(engine, applied, execution_fx);
+    risk_note_fill(engine, applied.cursor.point, observation);
     enqueue_applied_notification(std::move(notification));
 
     // The host may settle another execution before it returns. Notify now
@@ -10162,8 +10159,8 @@ bool NativeExecutionConsumer::certified_interval_meets_span(const CertifiedCycle
 // native_calendar::in_session answers it.
 NativeExecutionConsumer::SessionPoint NativeExecutionConsumer::session_point_resolved(
         int64_t ms) const {
-    SessionPoint point;
-    try {
+    return calendar_answer([&] {
+        SessionPoint point;
         if (!session_day_memo_ || !session_day_memo_->holds(ms)) {
             auto day = native_calendar::session_day_at(calendar_, ms, calendar_memo_);
             if (!day) {
@@ -10177,26 +10174,13 @@ NativeExecutionConsumer::SessionPoint NativeExecutionConsumer::session_point_res
         } else {
             point = {session_day_memo_->in_session_at(ms), session_day_memo_->ordinal};
         }
-    } catch (const std::bad_alloc&) {
-        throw;
-    } catch (const std::length_error& error) {
-        throw coded<std::length_error>(RunFailureCode::out_of_memory, {}, error);
-    } catch (const std::system_error& error) {
-        if (error.code() == std::errc::not_enough_memory
-            || error.code() == std::errc::resource_unavailable_try_again) {
-            throw coded<std::system_error>(RunFailureCode::out_of_memory, {}, error);
-        }
-        return {};
-    } catch (...) {
-        // Not held: the next ask resolves it again, as every ask used to.
-        return {};
-    }
-    auto& entry = session_points_[session_point_next_];
-    entry.held = true;
-    entry.ms = ms;
-    entry.point = point;
-    session_point_next_ ^= 1;
-    return point;
+        auto& entry = session_points_[session_point_next_];
+        entry.held = true;
+        entry.ms = ms;
+        entry.point = point;
+        session_point_next_ ^= 1;
+        return point;
+    });
 }
 
 // The script bar an input of the pumped array belongs to, labelled exactly as
@@ -10219,8 +10203,8 @@ void NativeExecutionConsumer::deliver_bar_open_checks(
     maintain_margin_liquidation(engine, make_cursor(point, 0.0), point.coordinate.path_phase,
                                 price, NativeMarginCheckKind::BarOpen);
     if (failed()) return;
-    // L9: the script bar's own open is one of the two risk evaluation
-    // points. Not entered at all for a run that declares no limits.
+    // Existing limits can block the opening match. A new day's loss
+    // allowance has no basis until that match has finished.
     if (risk_limits() != nullptr) {
         risk_evaluate(engine, point_frame_view(point), CallbackPhase::PreOpen);
         if (failed()) return;
@@ -10734,9 +10718,22 @@ int64_t NativeExecutionConsumer::calculation_time(const NativeCoordinate& base) 
 // is the last point's fingerprint -- the last row, when there are rows -- and
 // not the continuation of the torn-down run. The row folds this same value.
 void NativeExecutionConsumer::record_script_report_point(
-        BacktestEngine& engine, int64_t script_open_ms) const {
+        BacktestEngine& engine, int64_t script_open_ms) {
     const auto* spec = spec_ptr();
     if (!spec) return;
+    // Rule 17: mark the weighted position once. Rule 1 uses the
+    // declared tick for this mark, independent of execution bands.
+    if (spec->risk) {
+        const auto book = weighted_position(engine);
+        const double close = order_action::nearest_tick(
+            engine.current_bar_.close, spec->price_tick, 0.0).mark;
+        const double open_profit = PositionMarginState::gain(
+            *spec, book.signed_units, book.average_price, close,
+            engine.account_currency_fx_at(script_open_ms));
+        double fees = 0.0;
+        for (const auto& lot : engine.pyramid_entries_) fees += engine.open_entry_commission(lot);
+        risk_.day_close_equity = engine.current_equity() + (open_profit - fees);
+    }
     if (spec->report_policy != NativeReportPolicy::KernelRecordedAtHostMarks)
         engine.update_equity_extremes();
     // Under a policy whose host owns the report cadence nothing is folded
@@ -14515,9 +14512,9 @@ NativeRiskState NativeExecutionConsumer::risk_state() const {
     state.has_day = risk_.has_day;
     state.day_ordinal = risk_.day_ordinal;
     state.fills_today = risk_.fills_today;
-    state.consecutive_loss_days = risk_.consecutive_loss_days;
+    state.consecutive_loss_days = static_cast<std::uint32_t>(risk_.streak.count());
     state.peak_equity = risk_.peak_equity;
-    state.day_open_equity = risk_.day_open_equity;
+    if (risk_.day_open_equity) state.day_open_equity = *risk_.day_open_equity;
     return state;
 }
 

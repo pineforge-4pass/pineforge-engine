@@ -18,7 +18,6 @@
 #include <limits>
 #include "timezone.hpp"
 namespace pineforge {
-namespace native_calendar { inline namespace native_calendar_v2 { const SessionCalendar* kept_calendar(std::string_view, std::string_view); } }
 // ─── Auto-detect timeframe from bar timestamps ────────────────────────────────
 
 std::string detect_timeframe(const Bar* bars, int n, int max_samples) {

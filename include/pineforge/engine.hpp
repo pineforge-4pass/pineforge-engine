@@ -1433,6 +1433,13 @@ protected:
     // (test_chart_timezone, test_intraday_rollover_chart_tz_l4a).
     struct BarTime {
         int year, month, dayofmonth, hour, minute, second, dayofweek, weekofyear;
+
+        static BarTime from_tm(const std::tm& fields) {
+            // As in strftime %W, the first Monday starts week one.
+            const int week = (fields.tm_yday + 7 - ((fields.tm_wday + 6) % 7)) / 7;
+            return {fields.tm_year + 1900, fields.tm_mon + 1, fields.tm_mday,
+                    fields.tm_hour, fields.tm_min, fields.tm_sec, fields.tm_wday + 1, week};
+        }
     };
 
     // Single-entry memo: generated scripts commonly read several time
@@ -1448,15 +1455,7 @@ protected:
         time_t secs = (time_t)(current_bar_.timestamp / 1000);
         struct tm tm_buf;
         gmtime_r(&secs, &tm_buf);
-        BarTime bt;
-        bt.year = tm_buf.tm_year + 1900;
-        bt.month = tm_buf.tm_mon + 1;
-        bt.dayofmonth = tm_buf.tm_mday;
-        bt.hour = tm_buf.tm_hour;
-        bt.minute = tm_buf.tm_min;
-        bt.second = tm_buf.tm_sec;
-        bt.dayofweek = tm_buf.tm_wday + 1;
-        bt.weekofyear = (tm_buf.tm_yday + 7 - ((tm_buf.tm_wday + 6) % 7)) / 7;
+        const BarTime bt = BarTime::from_tm(tm_buf);
         bar_time_memo_ts_ = current_bar_.timestamp;
         bar_time_memo_ = bt;
         return bt;

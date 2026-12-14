@@ -6,6 +6,7 @@
 #include <pineforge/detail/ta_lookback.hpp>
 #include <pineforge/execution_consumer.hpp>
 #include <pineforge/native_host.hpp>
+#include <pineforge/order_money.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/native_bar_views.hpp>
 #include <pineforge/metrics_stream.hpp>
@@ -401,6 +402,14 @@ public:
             out.average_price = lot.qty > 0.0 ? lot.price : 0.0;
             return out;
         }
+        return weighted_position(engine);
+    }
+
+    // An account mark uses the products in fill order and one division,
+    // even when the only entry is a single fill for several units.
+    NativePhysicalPosition weighted_position(const BacktestEngine& engine) const {
+        NativePhysicalPosition out;
+        out.lot_count = engine.pyramid_entries_.size();
         double qty = 0.0;
         double weighted = 0.0;
         const auto* spec = spec_ptr();
@@ -924,11 +933,12 @@ private:
         std::int64_t day_ordinal = 0;
         bool has_day = false;
         std::uint64_t fills_today = 0;
-        std::uint32_t consecutive_loss_days = 0;
+        order_machine::LossStreak streak{0.0};
         double peak_equity = 0.0;
         bool has_peak = false;
-        double day_open_equity = 0.0;
-        double day_open_realized = 0.0;
+        // The day counts fills before its first round has a closing balance.
+        std::optional<double> day_open_equity;
+        double day_close_equity = 0.0;
         std::optional<native_order::RiskLimitKind> run_block;
         std::optional<native_order::RiskLimitKind> day_block;
         std::int64_t day_block_day = 0;
@@ -1598,7 +1608,7 @@ private:
     // handed the mark cadence to the host, because they are a property of the
     // run; appending the curve point and the open-position rows is
     // NativeReportPolicy::KernelRecorded's alone.
-    void record_script_report_point(BacktestEngine& engine, int64_t script_open_ms) const;
+    void record_script_report_point(BacktestEngine& engine, int64_t script_open_ms);
     void record_report_point(BacktestEngine& engine, int64_t report_ts) const;
     void record_open_position_report_rows(BacktestEngine& engine) const;
     void match_point(BacktestEngine& engine, const NativeDriverPoint& point);
@@ -1836,14 +1846,14 @@ private:
     // bar is keyed on that bar's OWN open, so a bar never straddles two risk
     // days: its close point belongs to the day it opened in.
     std::optional<std::int64_t> risk_day(std::int64_t timestamp_ms) const;
-    // Roll the ledger onto `day`, closing the previous one: its realized
-    // result decides the consecutive-loss streak, the fill count restarts and
-    // the opening equity is marked at `mark`.
-    void risk_roll_day(const BacktestEngine& engine, std::int64_t day, double mark, double fx);
+    // Fills and account looks share a day boundary and a running peak.
+    // Only the completed first round supplies the opening balance.
+    void risk_mark(const BacktestEngine& engine, std::int64_t timestamp_ms, double equity);
+    void risk_finish_open(const BacktestEngine& engine, double open);
     // One applied fill of the risk day at `coordinate`, counted before any
     // evaluation. It never fires a breach: settlement is not a decision point.
     void risk_note_fill(const BacktestEngine& engine, const NativeCoordinate& coordinate,
-                        double price, double fx);
+                        const NativeAccountObservation& observation);
     // The evaluation itself, at a script-bar open, at that bar's own close
     // calculation, and after an applied drain. `phase` is the frame a
     // FlattenAndBlock breach executes its own flatten in: the bar-open point's

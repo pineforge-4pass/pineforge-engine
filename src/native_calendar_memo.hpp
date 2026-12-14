@@ -75,6 +75,9 @@
 namespace pineforge::native_calendar {
 inline namespace native_calendar_v2 {
 
+// Borrow the parsed calendar for repeated reads on the calling thread.
+const SessionCalendar* kept_calendar(std::string_view session, std::string_view timezone);
+
 // Borrow the thread's cached calendar for multiple windows with a restricted weekday mask, else null.
 const SessionCalendar* window_mask_calendar(std::string_view session, std::string_view timezone);
 
