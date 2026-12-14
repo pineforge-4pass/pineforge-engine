@@ -61,11 +61,12 @@ struct Strategy final : source::PineStrategyHost {
         expect(calls.size() == 2, "expected two warm-up calculations");
     }
 
-    void trade(int index, double price) {
+    std::int64_t trade(int index, double price) {
         ++sequence;
         const pf_trade_tick_t tick{minute(index) + static_cast<std::int64_t>(sequence),
                                    sequence, price, 1};
         check(strategy_stream_push_tick(handle(), &tick), "trade");
+        return tick.timestamp;
     }
 
     void seal(int index) {
@@ -78,11 +79,13 @@ struct Strategy final : source::PineStrategyHost {
 
     int actions() { return strategy_stream_order_actions_len(handle()); }
 
-    void action(int offset, int index, bool entry, bool is_long, const char* id, double price) {
+    void action(int offset, int index, std::int64_t time, bool entry, bool is_long,
+                const char* id, double price) {
         pf_stream_order_action_t fill{};
         check(strategy_stream_order_action_get(handle(), offset, &fill), "read fill");
         expect(fill.sequence == static_cast<std::uint64_t>(offset + 1), "wrong fill sequence");
-        expect(fill.bar_index == index && fill.timestamp_ms == minute(index), "wrong chart stamp");
+        // Derived from the rule; the old value had no TradingView reading.
+        expect(fill.bar_index == index && fill.timestamp_ms == time, "wrong fill stamp");
         expect(fill.is_entry == entry && fill.is_long == is_long, "wrong fill side");
         expect(fill.order_id && std::string_view(fill.order_id) == id, "wrong order name");
         expect(fill.quantity == 1 && fill.price == price, "wrong units or price");
@@ -118,9 +121,9 @@ void resting_limit() {
     s.trade(2, 51);
     // Derived from the rule; the old value had no TradingView reading.
     expect(s.actions() == 0, "limit filled at open");
-    s.trade(2, 44);
+    const auto print = s.trade(2, 44);
     expect(s.actions() == 1 && s.calls.size() == 2, "expected fill before calculation");
-    s.action(0, 2, true, true, "bid", 46);
+    s.action(0, 2, print, true, true, "bid", 46);
     s.seal(2);
     expect(s.calls.size() == 3 && s.calls.back().position == 1, "limit missing at seal");
     s.finish();
@@ -139,9 +142,9 @@ void resting_exit() {
     expect(s.calls.back().position == 1 && s.actions() == 0, "warm-up entry");
     s.trade(2, 51);
     expect(s.actions() == 0, "stop filled at open");
-    s.trade(2, 45);
+    const auto print = s.trade(2, 45);
     expect(s.actions() == 1 && s.closed_trade_count() == 1, "expected one stopped lot");
-    s.action(0, 2, false, true, "guard", 48);
+    s.action(0, 2, print, false, true, "guard", 48);
     const auto row = s.closed_trade(0);
     expect(row.entry_id == "held" && row.entry_bar_index == 1 && row.entry_price == 52
            && row.exit_id == "guard" && row.exit_bar_index == 2 && row.exit_price == 48,
@@ -161,9 +164,9 @@ void next_open() {
     // open is the next bar's first trade: derived, not measured.
     // Derived from the rule; the old value had no TradingView reading.
     expect(s.actions() == 0, "market entry filled on its own close");
-    s.trade(3, 57);
+    const auto print = s.trade(3, 57);
     expect(s.actions() == 1 && s.calls.size() == 3, "expected entry on first trade");
-    s.action(0, 3, true, false, "sell", 57);
+    s.action(0, 3, print, true, false, "sell", 57);
     s.finish();
     expect(s.calls.size() == 3 && s.actions() == 1, "unrequested seal");
 }
@@ -178,7 +181,7 @@ void confirmed_bar() {
     // Derived from the rule; the old value had no TradingView reading.
     expect(s.calls.size() == 3 && s.calls.back().position == -1, "confirmed stop");
     expect(s.actions() == 1, "expected one fill inside confirmed bar");
-    s.action(0, 2, true, false, "break", 49);
+    s.action(0, 2, minute(2), true, false, "break", 49);
     s.finish();
 }
 
@@ -213,9 +216,9 @@ void ordered_actions() {
                                      {minute(3) + 1, 3, 56, 1}};
     s.check(strategy_stream_push_ticks(s.handle(), ticks, 3), "trades across a boundary");
     expect(s.actions() == 3, "expected an exit and two entries");
-    s.action(0, 2, false, true, "guard", 48);
-    s.action(1, 2, true, true, "bid", 46);
-    s.action(2, 3, true, true, "add", 56);
+    s.action(0, 2, ticks[1].timestamp, false, true, "guard", 48);
+    s.action(1, 2, ticks[1].timestamp, true, true, "bid", 46);
+    s.action(2, 3, ticks[2].timestamp, true, true, "add", 56);
     s.finish(true);
     expect(s.actions() == 3 && s.calls.size() == 4 && s.calls.back().position == 2,
            "extra fill or wrong final position");

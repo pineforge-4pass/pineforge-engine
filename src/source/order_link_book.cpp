@@ -275,6 +275,14 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     if (whole_child) {
         for (const auto& taken : fill.taken)
             take(held.at(taken.lot).index, taken.steps);
+    } else if (rows.empty() && !event.definition) {
+        if (settings.close_by_id) {
+            for (const auto& taken : fill.taken)
+                take(held.at(taken.lot).index, taken.steps);
+        } else {
+            for (std::size_t i = 0; i < left.size() && due; ++i)
+                take(i, std::min(left[i], due));
+        }
     } else {
         for (std::size_t i = 0; i < rows.size() && due; ++i)
             take(held.at(rows[i].lot).index, std::abs(rows[i].steps));
