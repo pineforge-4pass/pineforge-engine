@@ -4134,6 +4134,8 @@ if(TEST test_retirement_work_scaling_slice_1)
 endif()
 
 if(PINEFORGE_BUILD_SOURCE_LAYER)
+    add_test(NAME test_security_lower_tf_chart_feed
+        COMMAND test_security_lower_tf_symbol_feed chart_feed)
     target_link_libraries(test_runtime_context_failures PRIVATE Threads::Threads)
     target_link_libraries(test_runtime_security_cursor PRIVATE Threads::Threads)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

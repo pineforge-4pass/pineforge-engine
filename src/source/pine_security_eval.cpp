@@ -76,6 +76,13 @@ void ensure_supported_lower_tf_emulation_flags(bool lookahead_on, bool gaps_on) 
     }
 }
 
+[[noreturn]] void missing_security_feed(const std::string& symbol, const std::string& tf,
+                                       const RunFailureArgs& args = {}) {
+    throw coded<std::runtime_error>(
+        RunFailureCode::other_symbol_feed_missing, args,
+        "request.security: no feed is installed for symbol '" + symbol + "' at timeframe '" + tf + "'");
+}
+
 }  // namespace
 
 
@@ -550,10 +557,11 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
                     + " is non-integer; chart bars cannot be evenly subdivided)"
                 );
             }
-            // Defensive: integer-ratio finer LTF should already have been
-            // accepted by supports_lower_tf_emulation above. Reaching
-            // here implies a mismatch between the two checks (e.g. a
-            // non-fixed-intraday TF on one side).
+            // A chart bar can divide evenly without supporting intraday
+            // emulation. In that case the host must supply finer bars.
+            if (!intrabar_bars_supplied) {
+                missing_security_feed(syminfo_.tickerid, state.tf);
+            }
             throw coded<std::runtime_error>(
                 RunFailureCode::engine_invariant, {},
                 "request.security_lower_tf: internal error - passed integer-ratio check but emulation support returned false (requested '"
@@ -1924,10 +1932,7 @@ void source::PineStrategyHost::prepare_foreign_security_sites(
             // timeframe (no requested timeframe), never the script's.
             RunFailureArgs missing;
             if (site.requested_tf.empty()) missing.emplace_back("timeframe", site.tf);
-            throw coded<std::runtime_error>(RunFailureCode::other_symbol_feed_missing, missing,
-                                            "request.security: no feed is installed for symbol '"
-                                                + site.symbol + "' at timeframe '" + site.tf
-                                                + "'");
+            missing_security_feed(site.symbol, site.tf, missing);
         }
         site.feed = static_cast<std::size_t>(feed);
         // The requested context's syminfo: the symbol's own facts, and nothing

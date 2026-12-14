@@ -92,6 +92,53 @@ void missing_feed_matches_scalar() {
     assert(std::string(run_failure_args_of(array)) == run_failure_args_of(scalar));
 }
 
+void chart_lower_tf_feed() {
+    struct HourlyRequest final : source::PineStrategyHost {
+        int days = 0;
+        int hours = 0;
+        void configure_security_evaluators() override {
+            register_security_lower_tf_eval(0, "60", input_tf_);
+        }
+        void evaluate_security(int, const Bar&, bool complete) override {
+            if (complete) ++hours;
+        }
+        void on_source_bar(const Bar&) override { ++days; }
+    } missing, supplied;
+
+    constexpr int day = 24 * 60;
+    const Bar daily[] = {flat(4 * day, 100), flat(5 * day, 110)};
+    const auto run = [&](HourlyRequest& host) {
+        host.set_syminfo_timezone("UTC");
+        host.set_syminfo_session("24x7");
+        host.set_syminfo_string("tickerid", chart_symbol);
+        host.run(daily, 2, "1D", "1D");
+    };
+
+    run(missing);
+    const auto code = run_failure_value_of(missing).code;
+    if (code != RunFailureCode::other_symbol_feed_missing)
+        std::fprintf(stderr, "FAIL: daily bars only: expected other_symbol_feed_missing, got %s: %s\n",
+                     run_failure_code_of(missing), missing.last_error().c_str());
+    assert(code == RunFailureCode::other_symbol_feed_missing);
+    assert(run_failure_code_class(code) == RunFailureClass::no_data);
+    assert(missing.last_error() ==
+           "request.security: no feed is installed for symbol 'paper:loom' at timeframe '60'");
+    assert(missing.days == 0);
+
+    std::vector<Bar> hourly;
+    for (int i = 0; i < 48; ++i)
+        hourly.push_back(flat(4 * day + i * 60, i < 24 ? 100 : 110));
+    const bool installed = supplied.set_aux_security_feed(
+        hourly.data(), static_cast<int>(hourly.size()), "60");
+    if (!installed)
+        std::fprintf(stderr, "NOT COMPARED: hourly feed installed %d/1: %s\n",
+                     installed, supplied.last_error().c_str());
+    assert(installed);
+    run(supplied);
+    assert(supplied.last_error().empty());
+    assert(supplied.days == 2 && supplied.hours == 48);
+}
+
 void coarser_request_matches_chart_error() {
     struct ChartRequest final : source::PineStrategyHost {
         void configure_security_evaluators() override {
@@ -220,7 +267,11 @@ void request_kind_changes_the_state_hash() {
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "chart_feed") {
+        chart_lower_tf_feed();
+        return 0;
+    }
     bars_inside_each_chart_interval();
     missing_feed_matches_scalar();
     coarser_request_matches_chart_error();
