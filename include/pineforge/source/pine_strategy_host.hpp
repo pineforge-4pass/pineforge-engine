@@ -855,6 +855,16 @@ protected:
     double current_equity() const {
         return BacktestEngine::current_equity() - open_entry_fees_paid();
     }
+    // Issue 1189: the script and its report use the declared tick at every
+    // price. Keep the bands available for metadata queries and the state hash.
+    double price_tick_at(double) const { return syminfo_.mintick; }
+    double round_to_mintick(double price) const {
+        return order_action::nearest_tick(price, price_tick_at(price), 0).mark;
+    }
+    double bar_fill_price(double price) const { return round_to_mintick(price); }
+    double tick_grid_price(double price) const {
+        return internal::nearest_grid_price(price, price_tick_at(price));
+    }
     // strategy.openprofit and the open part of strategy.equity, as generated
     // code reads them (open_profit(current_bar_.close)). TradingView marks the
     // open position at the tick-built close floor(close / mintick + 0.5) *

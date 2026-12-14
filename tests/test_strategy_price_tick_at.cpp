@@ -42,12 +42,14 @@ int main() {
     strategy.set_syminfo_mintick(kDeclaredTick);
     if (!strategy.check_prices()) return 1;
 
-    // Every band differs from the declared tick, including at the threshold.
+    // Pine keeps the declared tick, including at the threshold (issue 1189).
     const double thresholds[] = {1.0, 2.0};
     const double ticks[] = {0.125, 0.25, 0.5};
     strategy.set_price_tick_table(thresholds, ticks, 2);
-    if (strategy.price_tick_table().empty()) {
-        std::cerr << "NOT COMPARED: expected three price bands, got none\n";
+    const auto& table = strategy.price_tick_table();
+    if (table.ticks.size() != 3 || table.thresholds.size() != 2) {
+        std::cerr << "NOT COMPARED Pine: expected three ticks and two thresholds, got "
+                  << table.ticks.size() << " and " << table.thresholds.size() << '\n';
         return 1;
     }
     return strategy.check_prices() ? 0 : 1;

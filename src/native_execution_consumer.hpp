@@ -1008,8 +1008,8 @@ private:
     // measures the exposure a ScopeBasis::AtAcceptance fraction freezes; and
     // admit_placement_units runs the run's opening admission against an
     // acceptance-resolved quantity before the request exists.
-    double sizing_point_price(const NativeRunSpec& spec, const native_order::Sized& sized,
-                              double decision_price) const noexcept;
+    double sizing_point_price(const BacktestEngine& engine, const NativeRunSpec& spec,
+                              const native_order::Sized& sized, double decision_price) const noexcept;
     std::optional<double> placement_scope_units(
         const BacktestEngine& engine, const native_order::Request& request) const;
     bool admit_placement_units(const BacktestEngine& engine, const native_order::Sized& sized,

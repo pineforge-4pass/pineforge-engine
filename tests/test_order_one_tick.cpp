@@ -90,10 +90,17 @@ void round_trip(Script& host, int bar) {
 int open_position(double close) {
     struct Short final : source::PineStrategyHost {
         double profit = none, liquidation = none;
+        double first_tick = none, second_tick = none, mark = none, rounded = none;
 
         void on_source_bar(const Bar& bar) override {
-            if (pine_bar_index() == 0) strategy_entry("in", false);
+            if (pine_bar_index() == 0) {
+                first_tick = syminfo_mintick_;
+                strategy_entry("in", false);
+            }
             if (pine_bar_index() == 1) {
+                second_tick = syminfo_mintick_;
+                mark = script_mark_price(bar.close);
+                rounded = round_to_mintick(bar.close);
                 profit = open_profit(bar.close);
                 liquidation = margin_liquidation_price();
             }
@@ -118,6 +125,15 @@ int open_position(double close) {
                   << host.report_trade_count() << '\n';
         return 1;
     }
+    const auto& table = host.price_tick_table();
+    if (table.tick_at(99) != 0.5 || table.tick_at(100) != 5 || host.first_tick != 1
+        || host.second_tick != 1 || host.mark != 99 || host.rounded != 99) {
+        std::cerr << "FAIL Pine: expected bands 0.5/5, script ticks 1/1, script mark 99 "
+                     "and rounded close 99; got " << table.tick_at(99) << '/'
+                  << table.tick_at(100) << ' ' << host.first_tick << '/' << host.second_tick
+                  << ' ' << host.mark << ' ' << host.rounded << '\n';
+        return 1;
+    }
     const auto row = host.get_report_trade(0);
     if (host.profit == 1 && host.liquidation == 102 && row.open_at_end
         && row.entry_price == 100 && row.exit_price == 99 && row.pnl == 1) return 0;
@@ -135,13 +151,23 @@ int main() {
     // Rule 1: a close just below the tick still marks the short at 99.
     failed += open_position(98.99999995);
     // The buy limit rounds down and the sell limit rounds up.
-    // Both use the same tick across the table boundary.
+    // Both use the declared tick across the table boundary.
     failed += check("outward limits",
         {{998, 999, 997, 998}, {998, 999, 989, 994}, {994, 1007, 993, 1003}},
         [](Script& s, int bar) {
             if (bar == 0) s.strategy_entry("in", true, 994);
             if (bar == 1) s.strategy_exit("out", "in", 1001, none);
         }, {1, 990}, {2, 1005});
+
+    // Issue 1189: the open above 100 rounds to 103. A two-tick
+    // profit order trades at 105, two points above that entry.
+    failed += check("declared tick across 100",
+        {{99, 99, 99, 99}, {102.75, 103, 102, 103}, {103, 106, 103, 106}},
+        [](Script& s, int bar) {
+            if (bar == 0) s.strategy_entry("in", true);
+            if (bar == 1) s.strategy_exit("out", "in", none, none, none, none,
+                                          none, 100, {}, none, {}, 2);
+        }, {1, 103}, {2, 105}, {1, 100, 0.5, 5});
 
     // The declared tick applies even when the open is in the finer band.
     failed += check("market opens",
@@ -200,7 +226,7 @@ int main() {
         }, {1, 995}, {2, 995});
 
     // The high reaches the buy stop only on the tick.
-    // The low does the same for the sell stop.
+    // The sell stop needs the low rounded to its tick.
     failed += check("rounded extremes",
         {{993, 994, 991, 993}, {994, 998, 992, 998}, {998, 999, 991, 993}},
         [](Script& s, int bar) {

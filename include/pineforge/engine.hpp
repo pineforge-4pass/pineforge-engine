@@ -103,6 +103,11 @@ inline double decimal_tick_price(double count, double tick) noexcept {
     return count * tick;
 }
 
+inline double nearest_grid_price(double price, double tick) noexcept {
+    if (std::isnan(price) || tick <= 0.0) return price;
+    return decimal_tick_price(std::floor(price / tick + 0.5), tick);
+}
+
 inline double accounting_price(double price, double tick) noexcept {
     if (!std::isfinite(price) || !std::isfinite(tick) || !(tick > 0.0)) return price;
     const double count = std::floor(price / tick + 0.5);
@@ -531,8 +536,7 @@ enum class CommissionType { PERCENT = 0, CASH_PER_ORDER = 1, CASH_PER_CONTRACT =
 // the last. `ticks` holds one entry more than `thresholds`. Band i is every
 // price below thresholds[i] that no earlier band holds, and the last band is
 // every price at or above the last threshold, so a price equal to a threshold
-// belongs to the band above it. The table describes the instrument. It
-// does not select the run's price increment.
+// belongs to the band above it. An empty table leaves the scalar tick in force.
 struct PriceTickTable {
     std::vector<double> thresholds;
     std::vector<double> ticks;
@@ -604,8 +608,19 @@ struct SymInfo {
     // spec's quantity_grid, where admission requires on-grid units and the
     // kernel's liquidation floors an off-grid slice onto it.
     double qty_step = 0.0;
-    // Optional price bands for explicit metadata queries.
+    // Optional bands for rounding prices without changing the declared tick.
     PriceTickTable tick_table;
+    double finest_tick() const noexcept {
+        return tick_table.empty() ? mintick : tick_table.finest_tick();
+    }
+    double tick_scale() const noexcept {
+        if (tick_table.empty()) return 1.0;
+        const double finest = tick_table.finest_tick();
+        if (!(finest > 0.0) || !(mintick > 0.0)) return 1.0;
+        const double ratio = mintick / finest;
+        const double whole = std::floor(ratio + 0.5);
+        return whole >= 1.0 && std::abs(ratio - whole) <= 1e-9 * whole ? whole : ratio;
+    }
 };
 
 // Value-owned runtime input transport shared by the public rich run overload
@@ -1147,8 +1162,7 @@ protected:
     // --- Fill rounding helpers ---
     // Nearest-tick rounding, floor(price / mintick + 0.5) * mintick with NO
     // epsilon: a tie goes where the binary quotient puts it, never to a
-    // decimal half-up rule (ADR-0001 Section B, `round_to_mintick`; the
-    // instrument's ladder is its declared tick).
+    // decimal half-up rule.
     //
     // Calibration record (finding-446): TradingView's NASDAQ:AAPL and
     // OANDA:EURUSD series carry sub-tick prints (x.xx5 and a few 4-dp
@@ -1166,16 +1180,16 @@ protected:
     // the code reads as the census formula it was fitted to.
     // Money is not rounded here at all: ten-significant-digit money is the
     // source adapter's own arithmetic, and the kernel's money is exact.
-    // The symbol's declared tick applies at every price, even with price bands.
+    // Issue 1189: select the band before rounding, even at a band boundary.
     double price_tick_at(double price) const {
-        (void)price;
-        return syminfo_.mintick;
+        return syminfo_.tick_table.empty() ? syminfo_.mintick
+                                           : syminfo_.tick_table.tick_at(price);
     }
     double accounting_price(double price) const {
         return internal::accounting_price(price, syminfo_.mintick);
     }
     double round_to_mintick(double price) const {
-        return order_action::nearest_tick(price, syminfo_.mintick, 0).mark;
+        return order_action::nearest_tick(price, price_tick_at(price), 0).mark;
     }
 
     // A fill taken AT A RAW BAR PRICE — a market fill at a bar point (the
@@ -1220,9 +1234,7 @@ protected:
     // quantization is the broker's. Trail legs, stop-limit entries and the
     // after-close / fill-recalculation cursors were not pinned and stay raw.
     double tick_grid_price(double price) const {
-        const double tick = syminfo_.mintick;
-        if (std::isnan(price) || tick <= 0.0) return price;
-        return internal::decimal_tick_price(std::floor(price / tick + 0.5), tick);
+        return internal::nearest_grid_price(price, price_tick_at(price));
     }
     // A level on the instrument's PRICE GRID: multiples of 1 / pricescale,
     // pricescale = 10^(the tick's decimals). A level within

@@ -207,14 +207,14 @@ bool price_grid_on(const NativeRunSpec& spec) noexcept {
 // The pre-slippage fill basis. Directional rounds toward the region a resting
 // order needs: a limit toward its own favorable side, a stop or a market fill
 // toward the adverse one.
-double grid_fill_basis(const NativeRunSpec& spec, double price, bool buy,
+double grid_fill_basis(const NativeRunSpec& spec, double price, double tick, bool buy,
                        bool limit_governed) noexcept {
     if (!price_grid_on(spec)) return price;
     if (spec.grid_rounding == NativeGridRounding::Directional) {
         return native_matching::grid_round_directional(
-            price, spec.price_tick, limit_governed ? !buy : buy);
+            price, tick, limit_governed ? !buy : buy);
     }
-    return native_matching::grid_round_half_up(price, spec.price_tick);
+    return native_matching::grid_round_half_up(price, tick);
 }
 
 // Limit-or-better survives the grid: the protection cap moves to the tick on
@@ -223,9 +223,9 @@ double grid_fill_basis(const NativeRunSpec& spec, double price, bool buy,
 // R7): the half-up basis spells that point as k * tick, one ULP past a
 // decimal literal, and the cap clamps it back onto the level instead of
 // booking a fill the terms check below then refuses.
-double grid_limit_cap(const NativeRunSpec& spec, double level, bool buy) noexcept {
+double grid_limit_cap(const NativeRunSpec& spec, double level, double tick, bool buy) noexcept {
     if (!price_grid_on(spec)) return level;
-    return native_matching::grid_round_directional(level, spec.price_tick, !buy);
+    return native_matching::grid_round_directional(level, tick, !buy);
 }
 
 // Only the second mode tests triggers against the quantized path; an
@@ -2873,6 +2873,7 @@ uint64_t NativeExecutionConsumer::continuation_hash() const noexcept {
             f.i(risk_.day_block_day);
         }
     }
+    if (downcast_engine_) downcast_engine_->price_tick_table().hash_into(f);
     if (downcast_host_) {
         BrokerStateHashSink clocks;
         if (downcast_host_->hash_fixed_security_clocks(clocks)) {
@@ -4396,7 +4397,7 @@ native_order::CommandContext NativeExecutionConsumer::make_command_context(
         const auto* native_sized = std::get_if<native_order::Sized>(&request.intent);
         if (native_sized) {
             if (const auto point = current_execution_point()) {
-                const double price = sizing_point_price(*spec, *native_sized, point->price);
+                const double price = sizing_point_price(engine, *spec, *native_sized, point->price);
                 if (native_sized->price != native_order::SizePrice::Resolved) {
                     ctx.sizing_price = price;
                 }
@@ -5062,7 +5063,7 @@ void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const 
         if (failed() || !has_position_margin()) return;
     }
     const auto& spec = *spec_ptr();
-    const double mark = order_action::nearest_tick(point.raw_price, spec.price_tick, 0.0).mark;
+    const double mark = engine.round_to_mintick(point.raw_price);
     const double fx = margin_check_fx(engine, make_cursor(point, 1.0));
     auto& state = static_cast<PositionMarginState&>(*host_state_);
     const double held = position(engine).signed_units;
@@ -5117,7 +5118,7 @@ void NativeExecutionConsumer::trade_waiting_margin(BacktestEngine& engine, const
     const auto old_time = engine.current_bar_.timestamp;
     try {
         auto frame = point_frame_view(point);
-        frame.price = order_action::nearest_tick(point.raw_price, spec_ptr()->price_tick, 0.0).mark;
+        frame.price = engine.round_to_mintick(point.raw_price);
         enter_point_frame(engine, frame, CallbackPhase::Tick);
         if (const auto target = queue_waiting_margin(engine, at))
             (void)execute_current(engine, {*target, NativeCurrentPriceRule::AsPresented});
@@ -6690,19 +6691,19 @@ double NativeExecutionConsumer::sibling_claimed_units(
 // names a source language; a nearest-tick, slippage-adjusted signal price on
 // an otherwise unquantized run is {SignalOnTick, price_tick, slippage}.
 double NativeExecutionConsumer::sizing_point_price(
-        const NativeRunSpec& spec, const native_order::Sized& sized,
-        double decision_price) const noexcept {
+        const BacktestEngine& engine, const NativeRunSpec& spec,
+        const native_order::Sized& sized, double decision_price) const noexcept {
     if (sized.price == native_order::SizePrice::Resolved) return decision_price;
     const bool buy = sized.side == native_order::Side::Long;
     const double slip = static_cast<double>(spec.slippage_ticks) * spec.price_tick;
     if (sized.price == native_order::SizePrice::SignalOnTick) {
         const double on_tick = native_matching::grid_round_half_up(
-            decision_price, spec.price_tick);
-        return native_matching::grid_round_half_up(
-            native_matching::apply_slippage(on_tick, slip, buy), spec.price_tick);
+            decision_price, engine.price_tick_at(decision_price));
+        const double slipped = native_matching::apply_slippage(on_tick, slip, buy);
+        return native_matching::grid_round_half_up(slipped, engine.price_tick_at(slipped));
     }
     const double slipped = native_matching::apply_slippage(decision_price, slip, buy);
-    return grid_fill_basis(spec, slipped, buy, /*limit_governed=*/false);
+    return grid_fill_basis(spec, slipped, engine.price_tick_at(slipped), buy, false);
 }
 
 // A placement-time readback need not be sorted yet. The core checks the run,
@@ -8668,7 +8669,8 @@ void NativeExecutionConsumer::match_path(
         const double slip = static_cast<double>(spec->slippage_ticks) * spec->price_tick;
         // An opted-in grid books on the tick ladder BEFORE slippage, which is
         // itself a whole number of ticks.
-        const double basis = grid_fill_basis(*spec, winner->price, buy, limit_governed);
+        const double basis = grid_fill_basis(*spec, winner->price,
+                                             engine.price_tick_at(winner->price), buy, limit_governed);
         double resolved = native_matching::apply_slippage(basis, slip, buy);
         const auto& trigger = live->request().trigger;
         // Limit protection applies only after finite slippage arithmetic.
@@ -8684,7 +8686,7 @@ void NativeExecutionConsumer::match_path(
             }
             if (!fill_through) {
                 resolved = native_matching::protect_limit(
-                    resolved, grid_limit_cap(*spec, level, buy), buy);
+                    resolved, grid_limit_cap(*spec, level, engine.price_tick_at(level), buy), buy);
             }
         }
         native_order::NativeCandidatePriceKind price_kind =
@@ -8870,15 +8872,15 @@ NativeCoordinate NativeExecutionConsumer::current_execution_coordinate(uint64_t 
 
 double NativeExecutionConsumer::current_price(const BacktestEngine& engine,
         const native_order::LiveRequest& live, NativeCurrentPriceRule rule) const {
-    const double basis = rule == NativeCurrentPriceRule::NearestTick
-        ? engine.bar_fill_price(current_frame_->point.price) : current_frame_->point.price;
+    const double raw = current_frame_->point.price;
+    const double basis = rule == NativeCurrentPriceRule::NearestTick ? engine.bar_fill_price(raw) : raw;
     // An Independent close has not yet been bound during read-only preview.
     const bool buy = std::holds_alternative<native_order::UnboundBookClose>(live.authority)
         ? engine.position_side_ == PositionSide::SHORT : request_is_buy(engine, live);
     const auto* spec = spec_ptr();
     // Current execution is a market fill by contract, so the grid rounds it
     // on the adverse side before the same single slippage step.
-    const double on_grid = grid_fill_basis(*spec, basis, buy, /*limit_governed=*/false);
+    const double on_grid = grid_fill_basis(*spec, basis, engine.price_tick_at(raw), buy, false);
     return native_matching::apply_slippage(on_grid,
         static_cast<double>(spec->slippage_ticks) * spec->price_tick, buy);
 }
@@ -10914,7 +10916,7 @@ bool NativeExecutionConsumer::script_bucket_completions(
 // above, once, after the last point of the run. Reporting only: the live book,
 // the realized sums, the equity curve and every hash are left exactly as the
 // run left them, so enabling this cannot move a fill or a continuation.
-// The mark is the raw close rounded to the declared tick with no
+// The mark is the raw close rounded to its price tick with no
 // slippage: slippage models a market order's fill uncertainty, and this row is
 // a mark, not an order. The exit is dated on the script bar's own label.
 void NativeExecutionConsumer::record_open_position_report_rows(BacktestEngine& engine) const {
@@ -12789,6 +12791,7 @@ void NativeExecutionConsumer::run_rich(BacktestEngine& engine,
         }
         if (!preflight_bars(engine, input_bars, n_input, false)
             || !preflight_intrabar_path(engine)) return;
+        engine.syminfo_.tick_table = syminfo.tick_table;
         const int64_t initial = n_input > 0 ? input_bars[0].timestamp
                                             : std::numeric_limits<int64_t>::min();
         if (!begin_ready(engine, NativeRunPhase::Batch, initial)) return;
