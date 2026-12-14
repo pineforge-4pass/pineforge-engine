@@ -296,8 +296,7 @@ public:
         if (i == previous_) return;
         previous_ = i;
         if (i < kPrefix) {
-            const auto id = which_ == OwnerCase::Empty && i == kPrefix - 1
-                ? std::string{} : id_for(i);
+            const auto id = id_for(i);
             if (which_ == OwnerCase::Coof && i == kPrefix - 1) {
                 // On the next high-first bar: O100 -> H100.5 -> L99
                 // activates the stop, then C100 reaches its sell limit.
