@@ -31,8 +31,8 @@ LEDGER = ROOT / "tests/twin_parity_ledger.md"
 # executable code means a ledger/inventory rewrite cannot silently redefine
 # what the guard proves.
 BASE_MANIFEST_SHA256 = "1d58b7760903fadb000f80bb59948086879302a25e3e89f99a771a69934af5a0"
-INVENTORY_SHA256 = "6081863c5e018b759ee6e704d28e60c2ef77868d4afcc2554e37ac4bcbec6890"
-LEDGER_SHA256 = "149a62d7c47e4e34ae83578f7fd6463eda79e0e5d2b8ac3737bb95fb61d5aa21"
+INVENTORY_SHA256 = "48a71f6d133a3c5969da939ab74fdfeccf790c66ca3f353265ce23acc2b21466"
+LEDGER_SHA256 = "cafb47c3bf46c9489ca7d64a69d9b39d8cb819f7dd89966041c9832242666fe3"
 
 APPENDIX_HEADING = "## Appendix 5 — CHECK-parity unobservable literal ledger"
 TABLE_HEADING = "| base file:line | CHECK text | reason unobservable | covering twin row |"

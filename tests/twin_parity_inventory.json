@@ -316,9 +316,9 @@
     },
     "test_exit_lifecycle_reflection": {
       "baseAssertions": 11,
-      "reason": "retired reflection fields are rewritten to the live lifecycle facade",
+      "reason": "the twin keeps both prices on the selected stop row pending a reading and checks that the standing view has no birth or definition receipt",
       "twin": "test_exit_lifecycle_reflection_l4c.cpp",
-      "twinAssertionSha256": "af185b3c1eedb194ddc4524e6cb47057ac263ff9eb12b9765374e1298d40cc95",
+      "twinAssertionSha256": "7a1f0cc89603bb1b62e0f8cbb753df4711200d2fa398add9fcd9cdfc24df1f40",
       "twinAssertions": 11
     },
     "test_explicit_qty_fill_admission": {

@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <vector>
 
@@ -26,6 +27,20 @@ public:
             strategy_entry("L", true, kNaN, kNaN, 2.0);
             strategy_exit("x", "L", kNaN, kNaN, kNaN, kNaN, kNaN, 100.0, "",
                           kNaN, "", 300.0, 200.0);
+            int waiting = 0;
+            const int count = strategy_pending_orders_len(this);
+            for (int i = 0; i < count; ++i) {
+                pf_pending_order_v1_t row{};
+                CHECK(strategy_pending_order_get(this, i, &row, sizeof row) == 0);
+                if (std::strcmp(row.id, "x") != 0) continue;
+                ++waiting;
+                CHECK(std::strcmp(row.from_entry, "L") == 0);
+                CHECK(strategy_pending_order_level_resolved(this, i) == 0);
+                CHECK(near(row.profit_ticks, 300.0) && near(row.loss_ticks, 200.0));
+                CHECK(std::isnan(row.limit_price) && std::isnan(row.stop_price));
+            }
+            // Derived from the general path (no special case); no TradingView reading; probe P-LL-tick-bracket filed
+            CHECK(waiting == 1);
         }
     }
 };
@@ -37,10 +52,15 @@ int main() {
     probe.set_syminfo_mintick(0.01);
     probe.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(probe.last_error().empty());
+    // Kept at the earlier value: no TradingView reading yet.
+    // PROBE P-LL-x-count: show how many x orders work at 98 and 103 after L opens at 100.
     CHECK(strategy_pending_orders_len(&probe) == 1);
+    pf_pending_order_v1_t row{};
+    CHECK(strategy_pending_order_get(&probe, 0, &row, sizeof row) == 0);
+    CHECK(std::strcmp(row.id, "x") == 0 && std::strcmp(row.from_entry, "L") == 0);
+    CHECK(strategy_pending_order_level_resolved(&probe, 0) == 1);
     double stop = kNaN, limit = kNaN, trail = kNaN;
     CHECK(strategy_pending_order_effective_levels(&probe, 0, &stop, &limit, &trail) == 0);
-    // These are the L0 literal derived levels: entry 100 +/- ticks * mintick.
     CHECK(near(stop, 98.0));
     CHECK(near(limit, 103.0));
     CHECK(std::isnan(trail));
