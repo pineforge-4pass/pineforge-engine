@@ -238,6 +238,7 @@ struct State {
     // The same names can still be waiting for the lookup that splits their places.
     static constexpr std::size_t first_places = 16; // Rule 9 :93
     std::size_t name_places = first_places;
+    Ticket tick = 0; // one visit, including all rounds at that point
 };
 
 struct Taken {
@@ -480,6 +481,7 @@ private:
     void release_start(Ticket cover, const TrailState& old, Ticket kept = 0);
     bool advance(Lot& lot, Exit& exit, Round& round, double print, bool again);
     bool trails(Round& round, std::optional<double> start = {});
+    void begin_tick(double price);
     std::vector<Fill> move_to(double price, Visit visit);
     bool start_at(double tick) const;
     std::optional<double> stands(double tick);

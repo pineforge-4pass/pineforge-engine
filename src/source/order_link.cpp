@@ -318,21 +318,14 @@ std::optional<order_machine::Call> OrderLink::Run::close_for(pine::orders::Risk:
     return Risk::close(reason, note(Note::Limit, {}, limit_comment(reason)));
 }
 
-void OrderLink::Run::mark_loss(double price) {
+void OrderLink::Run::arrive(double price) {
+    risk.arrive(machine.state().tick, price);
     if (risk.watching_loss() && !account.state().lots.empty())
         risk.look_loss(account.equity(price));
 }
 
-void OrderLink::Run::arrive(double price) {
-    // Rule 22: the next different tick marks what the last fill left.
-    if (price != account.state().last) mark_loss(price);
-}
-
 order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
                                          order_machine::Steps waiting) {
-    // At the same tick the next fill supplies that mark. Read the
-    // posted balance before the new cut removes any open result.
-    if (lot.price == account.state().last) mark_loss(lot.price);
     // Rule 21: the lot sees earlier results and fees, never its own.
     return risk.watching_loss()
         ? account.booked(lot, waiting, [this](double equity) { risk.look_loss(equity); })
@@ -340,7 +333,10 @@ order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
 }
 
 void OrderLink::Run::traded(const order_machine::Fill& fill) {
-    risk.count_fill(fill.taken.size());
+    const auto tick = machine.state().tick;
+    risk.count_fill(fill.taken.size(), tick);
+    if (risk.watching_loss() && !account.state().lots.empty())
+        risk.post_loss(account.equity(fill.price), fill.price, tick);
 }
 
 order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiting) {
@@ -551,7 +547,12 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     if (run.risk.limits.loss_per_day.active()) {
         f.s("daily-loss");
         optional_price(run.risk.day_equity());
-        f.d(run.account.state().last);
+        const auto& breach = run.risk.breach();
+        f.b(breach.has_value());
+        if (breach) {
+            f.d(breach->price); f.u(breach->tick); f.u(breach->booking);
+            f.u(state.tick); f.u(run.risk.fills());
+        }
         f.b(run.risk.watching_loss());
         f.i(static_cast<int>(run.risk.pending_balance()));
     }

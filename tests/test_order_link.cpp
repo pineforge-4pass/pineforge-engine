@@ -507,6 +507,54 @@ void cap_at_close(int d) {
     s.link.end();
 }
 
+// An ordinary close marks the loss before the limit is lowered.
+// The repeated open has no breaking fill to wait for.
+void loss_after_ordinary_mark(int d) {
+    Strategy s;
+    s.declaration().process_orders_on_close = true;
+    s.begin();
+    s.play(flat(0, 100), [&](const Piece&, bool) {
+        s.link.most_loss_per_day(10, false);
+        s.enter("held", d, 2);
+    });
+    const double mark = 100 - 2 * d;
+    s.play(flat(1, mark), [&](const Piece&, bool) { s.link.most_loss_per_day(3, false); });
+    s.play(bar(2, mark, mark + 1, mark - 1, mark));
+    s.link.end();
+    if (!check("NOT COMPARED: closed trades", 1u, s.closed_trade_count())) return;
+    const auto trade = s.closed_trade(0);
+    check("loss at repeated open", mark, trade.exit_price);
+    check("opening bar", 2, trade.exit_bar_index);
+    check("daily loss", source::kIntradayLossComment, trade.exit_comment);
+}
+
+// The first cut at the closing mark has no earlier fill at that tick.
+// Before its result posts, one remaining unit loses 2, below 3.
+// Posting the cut makes the loss 4. Only the next new price can close it.
+void first_cut_at_mark(int d) {
+    Strategy s;
+    s.declaration().process_orders_on_close = true;
+    s.begin();
+    s.play(flat(0, 100), [&](const Piece&, bool) {
+        s.link.most_loss_per_day(10, false);
+        s.enter("held", d, 2);
+    });
+    const double mark = 100 - 2 * d;
+    s.play(flat(1, mark), [&](const Piece&, bool) {
+        s.link.most_loss_per_day(3, false);
+        s.link.close("held", "cut", 1, none, false, 1);
+    });
+    s.play(bar(2, mark, mark + 1, mark - 1, mark));
+    s.link.end();
+    if (!check("NOT COMPARED: closed trades", 2u, s.closed_trade_count())) return;
+    check("first cut", "cut", s.closed_trade(0).exit_comment);
+    check("cut price", mark, s.closed_trade(0).exit_price);
+    const auto balance = s.closed_trade(1);
+    check("first different halt", mark - 1, balance.exit_price);
+    check("balance bar", 2, balance.exit_bar_index);
+    check("daily loss", source::kIntradayLossComment, balance.exit_comment);
+}
+
 void opening_fee(int d, bool on_close) {
     Strategy s;
     s.declaration().process_orders_on_close = on_close;
@@ -517,15 +565,16 @@ void opening_fee(int d, bool on_close) {
         s.link.most_loss_per_day(2, false);
         s.enter("fee", d, 1);
     });
-    // At its own point the fee is not yet a loss. A closing fill
-    // gets a favorable gap next: loss = 2 - 1, below the limit. A
-    // premature close would trade there instead of at the first
-    // adverse extreme, where the loss for either entry is 2 + 1.
+    // The fee reaches the limit when posted. A closing fill gets a
+    // different open next; an opening fill waits for the first extreme.
     const double open = on_close ? 75 + d : 75;
     s.play(d > 0 ? bar(1, open, 80, 74, 75) : bar(1, open, 76, 70, 75));
     if (check("one loss close", 1u, s.closed_trade_count())) {
         const auto trade = s.closed_trade(0);
-        check("first adverse extreme", 75 - d, trade.exit_price);
+        // expectation corrected: 74/76 -> 76/74 after a closing fill,
+        // because a recovery does not undo a posted breach.
+        // derived from recorded rules 21, 22 (machine play)
+        check("first different halt", on_close ? open : 75 - d, trade.exit_price);
         check("daily loss comment", "Close Position (Max intraday Loss)", trade.exit_comment);
     }
     s.link.end();
@@ -954,6 +1003,8 @@ int main() {
         run("cap reached inside a bar", cap_inside_bar, d);
         run("cap reached before the close", cap_before_close, d);
         run("cap reached at the close", cap_at_close, d);
+        run("loss after ordinary mark", loss_after_ordinary_mark, d);
+        run("first cut at closing mark", first_cut_at_mark, d);
         run("fee at open", [](int dir) { opening_fee(dir, false); }, d);
         run("fee at close", [](int dir) { opening_fee(dir, true); }, d);
         run("losing day", losing_day, d);

@@ -1385,9 +1385,14 @@ std::optional<double> Machine::next(double from, double to) const {
     return first;
 }
 
+void Machine::begin_tick(double price) {
+    ++state_.tick;
+    state_.here = price;
+}
+
 std::vector<Fill> Machine::jump(double price) {
     check_finite("price", price);
-    state_.here = price;
+    begin_tick(price);
     // A jump must reach the same distance as a move, but trades at the opening price.
     Round round{mark(price), price};
     take_call(round.later);
@@ -1414,7 +1419,7 @@ std::vector<Fill> Machine::move_to(double price, Visit visit) {
     }
     Round round{tick, visit == Visit::OnTheWay ? tick : price, From::NextPoint, market_.through, visit};
     round.arrive(previous, state_.here);
-    state_.here = price;
+    begin_tick(price);
     for (auto& fill : trade(std::move(round), market_.through)) fills.push_back(std::move(fill));
     return fills;
 }
@@ -1562,7 +1567,7 @@ std::vector<Fill> Machine::halt(double price, Visit visit, double previous,
     check_finite("price", price);
     Round round{mark(price), price, From::NextPoint, shift, visit};
     round.arrive(previous, state_.here);
-    state_.here = price;
+    begin_tick(price);
     if (!shift) take_call(round.later);
     std::vector<Fill> fills;
     while (steps(round, fills)) second(round, fills);
@@ -1578,7 +1583,7 @@ std::vector<Fill> Machine::reply() {
 }
 
 std::vector<Fill> Machine::between(double price) {
-    state_.here = price;
+    begin_tick(price);
     Round round{price, price, From::NextPoint, market_.through, Visit::OnTheWay};
     std::vector<Fill> fills;
     drain(round, fills);

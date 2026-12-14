@@ -37,6 +37,12 @@ public:
 
     enum class Reason { None, FillsPerDay, LossPerDay, Drawdown, LosingDays };
 
+    struct LossBreach {
+        double price;
+        om::Ticket tick;
+        std::size_t booking;
+    };
+
     // The new day counts the opening fills. Its loss base does not
     // exist until that round, including any close carried in, has traded.
     Reason day() {
@@ -61,9 +67,11 @@ public:
     }
 
     // One filled order, even if it closes several lots or reverses.
-    void count_fill(std::size_t cuts) {
+    void count_fill(std::size_t cuts, om::Ticket tick) {
         cuts_since_look_ += cuts;
         ++fills_;
+        if (breach_ && tick == breach_->tick && fills_ > breach_->booking)
+            release_loss();
     }
 
     // Recorded on TradingView: mark the whole book, including all fees,
@@ -78,12 +86,28 @@ public:
         }
     }
 
-    bool watching_loss() const { return day_equity_ && !loss_reached_ && limits.loss_per_day.active(); }
+    bool watching_loss() const {
+        return day_equity_ && !loss_reached_ && !breach_ && limits.loss_per_day.active();
+    }
 
     void look_loss(double equity) {
-        if (watching_loss() && *day_equity_ - equity >= loss_limit())
-            reach(Reason::LossPerDay, loss_reached_);
+        if (loss_at_limit(equity)) reach(Reason::LossPerDay, loss_reached_);
     }
+
+    // Rule 22: only a completed fill can leave a breach. A later
+    // booking in that visit releases it after the order has traded.
+    void post_loss(double equity, double price, om::Ticket tick) {
+        if (!loss_at_limit(equity)) return;
+        loss_reached_ = true;
+        breach_ = LossBreach{price, tick, fills_};
+    }
+
+    void arrive(om::Ticket tick, double price) {
+        if (breach_ && tick > breach_->tick && price != breach_->price)
+            release_loss();
+    }
+
+    const std::optional<LossBreach>& breach() const { return breach_; }
 
     static om::Call close(Reason reason, std::size_t ref) {
         const auto key = keys_[static_cast<std::size_t>(reason) - 1];
@@ -123,6 +147,15 @@ public:
     Reason pending_balance() const { return pending_; }
 
 private:
+    bool loss_at_limit(double equity) const {
+        return watching_loss() && *day_equity_ - equity >= loss_limit();
+    }
+
+    void release_loss() {
+        breach_.reset();
+        if (pending_ == Reason::None) pending_ = Reason::LossPerDay;
+    }
+
     double loss_limit() const {
         return limits.loss_per_day.threshold(*day_equity_);
     }
@@ -151,6 +184,7 @@ private:
     om::LossStreak streak_;
     std::size_t cuts_since_look_ = 0;
     std::optional<double> day_equity_;
+    std::optional<LossBreach> breach_;
     std::size_t fills_ = 0;
     bool fills_reached_ = false;
     bool loss_reached_ = false;
