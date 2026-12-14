@@ -1016,6 +1016,9 @@ void check_reports_and_margin_calls() {
 
 #if defined(PINEFORGE_QUIET_BAR_WITNESS_PROBE)
 // ── The probe rows (built on the probed source layer) ──────────────────
+// Retired, not replaced: the hook-name table size check and the per-hook
+// "every gate is taken both ways" count. Internal 1.16.0 adapter counter;
+// the order machine has no such table.
 void quiet_bars_preserve_the_book() {
     for (const bool magnifier : {false, true}) {
         auto all = fixtures();

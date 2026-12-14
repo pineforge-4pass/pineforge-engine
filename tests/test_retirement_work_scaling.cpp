@@ -173,6 +173,9 @@ std::vector<Bar> feed(Shape shape, int count) {
     return bars;
 }
 
+// Retired, not replaced: the before/after guard that each of the 24 work
+// fields only grew. Internal 1.16.0 adapter counter; the order machine has
+// no such table.
 void print_phase(Shape shape, const char* phase, int n, int history, bool recording,
                  int bars, const Sample& before, const Sample& after) {
     std::printf("PF_RETIREMENT_WORK shape=%s phase=%s recording=%d N=%d "
