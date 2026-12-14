@@ -19,10 +19,13 @@
  */
 
 #include <pineforge/engine.hpp>
+#include <pineforge/order_action.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,13 +40,33 @@ void build_calendar_day_partition(
     const std::vector<std::pair<int64_t, int64_t>>& days,
     std::size_t projection_cache_bytes, const std::string& scratch_directory);
 
-// General partial-exit and position quantity comparisons.
-inline constexpr double kQtyEpsilon = 1e-10;
+// A transaction spends the booked close first. Whole steps already
+// account for the entire order. In continuous units the low part of the
+// sum belongs to the opening after the opposite book has been consumed.
+inline double transaction_opening(order_action::Transact flow, double closed,
+                                  double step) noexcept {
+    const double units = std::abs(flow.signed_units);
+    const double rest = order_action::StepBalance::uncharged(units, closed);
+    return closed == 0.0 || order_action::on_quantity_grid(units, step)
+        ? rest : flow.opening_magnitude(rest);
+}
 
-//   kSegmentDenomEps — degenerate path-segment denominator guard.
-//   kPathTimeEps     — magnifier t-value dedupe tolerance.
-inline constexpr double kSegmentDenomEps = 1e-15;
-inline constexpr double kPathTimeEps     = 1e-12;
+struct QuantityBalance {
+    double deducted;
+    double left;
+};
+
+// Rule 10: a plan can take at most what earlier plans left. The same
+// capped subtraction applies to a grant, a working order and a group cut.
+inline std::optional<QuantityBalance> balance_after(double before, double requested,
+                                                    double step) noexcept {
+    if (!std::isfinite(before) || before < 0.0 || !std::isfinite(requested) || requested < 0.0)
+        return std::nullopt;
+    const double amount = std::min(before, requested);
+    const double left = order_action::StepBalance::difference(before, amount, step);
+    if (!(left >= 0.0 && left <= before)) return std::nullopt;
+    return QuantityBalance{left == before ? 0.0 : amount, left};
+}
 
 // Among flat pending opposite ENTRY stop-only orders, which stop price is touched
 // first on the synthesized OHLC path (exactly one long + one short, both touched).

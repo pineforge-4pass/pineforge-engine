@@ -12,6 +12,7 @@
 #include "optional_window.hpp"
 #include "read_through_window.hpp"
 #include <pineforge/native_host.hpp>
+#include "engine_internal.hpp"
 #include "native_execution_consumer.hpp"
 #include <cassert>
 #include <cerrno>
@@ -463,71 +464,60 @@ bool checked_add_positive(double a, double b, double* out) noexcept {
     return true;
 }
 
-// A complete split spends the accepted slice. Adding the two booked
-// quantities back together can put the charge one ulp on either side.
+// Spend the transaction slice once. Its opening is the unspent part after
+// closing, not another quantity to add back to the close. A proposal for
+// less than the slice is charged only for the legs it actually booked.
 bool transact_filled_units(Transact action, const ExecutionProposal& proposal,
                            double step, double* out) noexcept {
     const double closed = proposal.inspected_closed_units;
-    const double opened = proposal.inspected_opened_units;
+    const double opened = std::abs(proposal.inspected_opened_units);
     const double units = std::abs(action.signed_units);
-    if (closed > 0.0 && opened != 0.0 && closed <= units) {
-        const auto count = proposal.inspected_book_steps;
-        const order_action::BookSteps book{count ? step : 0.0, count.value_or(0.0)};
-        const auto split = order_action::plan(-std::copysign(closed, action.signed_units), action, book);
-        if (split && split->close_units() == closed && std::abs(split->open_units()) == std::abs(opened)) {
-            *out = units;
-            return true;
-        }
-    }
-    return checked_add_positive(closed, std::abs(opened), out);
-}
-
-bool checked_sub_cap(double before, double deduct, double* after, bool* exhausted,
-                     double step) noexcept {
-    if (!std::isfinite(before) || !std::isfinite(deduct) || before <= 0.0 || deduct <= 0.0) {
-        return false;
-    }
-    if (deduct == before) {
-        *after = 0.0;
-        *exhausted = true;
-        return true;
-    }
-    if (deduct > before) return false;
-    const double next = order_action::StepBalance::difference(before, deduct, step);
-    if (!std::isfinite(next) || !(next >= 0.0 && next < before)) return false;
-    *after = next;
-    *exhausted = next == 0.0;
+    const double grid = proposal.inspected_book_steps ? step : 0.0;
+    if (closed > units || internal::transaction_opening(action, closed, grid) != opened)
+        return checked_add_positive(closed, opened, out);
+    *out = units;
     return true;
 }
 
-// A group deduction binary64 cannot take off what it is taken from: `deduct`
-// is below `before`, and fl(before - deduct) is `before` again -- at most half
-// an ulp of it. The deduction is absorbed: the units stay as
-// they are, which is the exact binary64 result of the subtraction, and the
-// event that records it deducts nothing.
-bool absorbed_deduction(double before, double deduct) noexcept {
-    return std::isfinite(before) && std::isfinite(deduct) && deduct > 0.0 && deduct < before
-        && before - deduct == before;
-}
+using internal::balance_after;
 
 // Accumulate deferred deductions in commit order, counting whole steps
-// when both quantities are on the grid. An absorbed delta is not added
-// (absorbed_pending_delta); a total below half an ulp of a later delta rounds
-// into it, as the addition does; overflowing sums are refused as
-// unrepresentable.
+// when both quantities are on the grid.
 bool pending_sum(double total, double delta, double* out, double step) noexcept {
     if (!std::isfinite(total) || !std::isfinite(delta) || total < 0.0 || !(delta > 0.0)) {
         return false;
     }
     const double sum = order_action::StepBalance::sum(total, delta, step);
-    if (!std::isfinite(sum) || !(sum > total)) return false;
+    if (!std::isfinite(sum) || sum < total) return false;
     *out = sum;
     return true;
 }
 
-bool absorbed_pending_delta(double total, double delta) noexcept {
-    return std::isfinite(total) && std::isfinite(delta) && total > 0.0 && delta > 0.0
-        && total + delta == total;
+// The journal records every cause, but only changes to the pending total
+// become links in the chain replayed when the recipient gets its size.
+std::optional<DeferredGroupAdjustmentEvent> deferred_reduction_event(
+        const LiveRequest& live, const EventId& cause, uint64_t ordinal,
+        double filled, double step) {
+    const auto* previous = std::get_if<PendingDeferred>(&live.pending);
+    const double before = previous ? previous->total : 0.0;
+    double total = 0.0;
+    if (!pending_sum(before, filled, &total, step)) return std::nullopt;
+
+    DeferredGroupAdjustmentEvent event;
+    event.ordinal = ordinal;
+    event.definition = live.definition;
+    event.cause = cause;
+    event.recipient = live.handle();
+    event.pending_before = live.pending;
+    if (previous) event.pending_after = *previous;
+    if (total > before) {
+        event.deferred_delta = filled;
+        if (previous) event.previous_pending_receipt = previous->tail_receipt;
+        event.pending_after.total = total;
+        ++event.pending_after.count;
+        event.pending_after.tail_receipt = EventId{cause.run, ordinal};
+    }
+    return event;
 }
 
 Side side_from_opened(double opened_units) noexcept {
@@ -3883,7 +3873,9 @@ bool WorkingRequestCore::collect_pending_chain(const PendingAdjustments& pending
             if (!before || before->total != sum || before->count != i
                 || before->tail_receipt != previous) return false;
         }
-        if (!pending_sum(sum, payload->deferred_delta, &sum, instance_->quantity_step)) return false;
+        const double before = sum;
+        if (!pending_sum(before, payload->deferred_delta, &sum, instance_->quantity_step)
+            || sum == before) return false;
         if (payload->pending_after.total != sum || payload->pending_after.count != i + 1
             || payload->pending_after.tail_receipt != id) return false;
         previous = id;
@@ -5594,19 +5586,17 @@ Allowance WorkingRequestCore::evaluated_allowance(const LiveRequest& live,
 
 void WorkingRequestCore::refresh_point_allowances(uint64_t point,
                                                  const PositionIdentity& position) {
-    // Only a book close on the nonflat position's cycle and side is refreshed;
-    // against a flat position no row changes.
-    const auto* nonflat = std::get_if<PositionNonflat>(&position);
-    if (!nonflat) return;
+    // The position proves liveness of the whole book. Finer scopes need
+    // their lot observations at evaluation before they can receive a grant.
+    if (!std::holds_alternative<PositionNonflat>(position)) return;
+    TargetObservation observation;
+    observation.current_position = position;
     const auto refresh = [&](LiveRequest& live) {
         if (same_point_allowance(live.allowance, point)) return false;
-        if (const auto* close = std::get_if<BookClose>(&live.authority)) {
-            if (nonflat->cycle == close->cycle && nonflat->side == close->side) {
-                live.allowance = evaluated_allowance(live, point);
-                return true;
-            }
-        }
-        return false;
+        const auto* close = std::get_if<BookClose>(&live.authority);
+        if (!close || !book_close_alive(observation, *close)) return false;
+        live.allowance = evaluated_allowance(live, point);
+        return true;
     };
     for (auto& live : live_) refresh(live);
     if (spilled_count() == 0) return;
@@ -5737,34 +5727,13 @@ bool WorkingRequestCore::effective_host_units(const PendingAdjustments& pending,
 bool WorkingRequestCore::effective_host_units_at_step(const PendingAdjustments& pending,
                                                       double resolved_units, double* deduction,
                                                       double* after, bool* exhausted, double step) noexcept {
-    if (!deduction || !after || !exhausted || !std::isfinite(resolved_units)
-        || resolved_units < 0.0) {
-        return false;
-    }
-    double pending_total = 0.0;
-    if (const auto* deferred = std::get_if<PendingDeferred>(&pending)) {
-        pending_total = deferred->total;
-        if (!std::isfinite(pending_total) || pending_total < 0.0) return false;
-    }
-
-    double computed_deduction = std::min(pending_total, resolved_units);
-    double computed_after = resolved_units;
-    bool computed_exhausted = computed_deduction == resolved_units;
-    if (resolved_units == 0.0 || computed_exhausted) {
-        computed_after = 0.0;
-    } else if (absorbed_deduction(resolved_units, computed_deduction)) {
-        // Absorbed: the resolved units stand and nothing is deducted.
-        computed_deduction = 0.0;
-    } else if (computed_deduction > 0.0) {
-        if (!checked_sub_cap(resolved_units, computed_deduction, &computed_after,
-                             &computed_exhausted, step)) {
-            return false;
-        }
-    }
-
-    *deduction = computed_deduction;
-    *after = computed_after;
-    *exhausted = computed_exhausted;
+    if (!deduction || !after || !exhausted) return false;
+    const auto* deferred = std::get_if<PendingDeferred>(&pending);
+    const auto balance = balance_after(resolved_units, deferred ? deferred->total : 0.0, step);
+    if (!balance) return false;
+    *deduction = balance->deducted;
+    *after = balance->left;
+    *exhausted = balance->left == 0.0;
     return true;
 }
 
@@ -6863,361 +6832,33 @@ Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
     if (journal_ && journal_->codec) {
         return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0}, target};
     }
-    std::size_t live_index = 0;
-    if (classify(target, &live_index) != TargetKind::Live) {
-        return NoChange{NoChangeReason::NotWorking};
-    }
+    auto computed = execution_values(target, proposal, next_timeline_ordinal, open_activation_grant);
+    if (const auto* none = std::get_if<NoChange>(&computed)) return *none;
+    if (const auto* error = std::get_if<PreparationError>(&computed)) return *error;
+    auto& values = std::get<ExecutionValues>(computed);
+    const auto live_index = values.live_index;
     const LiveRequest& live = live_[live_index];
-    if (std::holds_alternative<RemainingDeferred>(live.remaining)
-        || std::holds_alternative<NoTarget>(live.remaining)
-        || std::holds_alternative<AllowanceDeferred>(live.allowance)) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-    if (std::holds_alternative<Wait>(live.authority)
-        || std::holds_alternative<UnboundBookClose>(live.authority)) {
-        return NoChange{NoChangeReason::NotEligible};
-    }
-    const bool birth_ok = point_eligible(live.birth(), proposal.cursor.point.ordinal,
-                                         proposal.cursor.point.effective_time_ms)
-        || (same_point_allowance(live.allowance, proposal.cursor.point.ordinal)
-            && proposal.cursor.point.effective_time_ms
-                >= live.birth().decision_time_lower_bound)
-        || (proposal.pre_open_birth_eligible
-            && std::holds_alternative<Market>(live.request().trigger)
-            && std::holds_alternative<ImmediateRemaining>(live.request().capacity)
-            && pre_open_delivery_cursor(proposal.cursor)
-            && proposal.cursor.point.effective_time_ms >= live.birth().decision_time_lower_bound)
-        || open_grant_birth_ok(live, proposal.cursor, open_activation_grant);
-    if (!birth_ok) {
-        return NoChange{NoChangeReason::NotEligible};
-    }
-    if (!fillable_state(live.trigger_state)) return NoChange{NoChangeReason::NotEligible};
-    const bool current = proposal.cursor.point.provenance == NativePriceProvenance::CurrentExecution;
-    if (current && !current_shape(live)) return NoChange{NoChangeReason::NotEligible};
-
-    const uint64_t point = proposal.cursor.point.ordinal;
-    double allowance_left = 0.0;
-    const bool has_units_allowance = std::holds_alternative<AllowanceUnits>(live.allowance);
-    const bool has_all_allowance = std::holds_alternative<AllowanceAllScope>(live.allowance);
-    if (has_units_allowance) {
-        const auto& units = std::get<AllowanceUnits>(live.allowance);
-        if (units.point_ordinal != point) return NoChange{NoChangeReason::NotEligible};
-        allowance_left = units.left;
-        if (!(allowance_left > 0.0) && !std::holds_alternative<RemainingFlattenAll>(live.remaining)) {
-            return NoChange{NoChangeReason::NotEligible};
-        }
-    } else if (has_all_allowance) {
-        if (std::get<AllowanceAllScope>(live.allowance).point_ordinal != point) {
-            return NoChange{NoChangeReason::NotEligible};
-        }
-    } else {
-        return NoChange{NoChangeReason::NotEligible};
-    }
-
-    const bool flatten = as_flatten(live.request().intent) != nullptr;
-    const bool reduce = as_reduce(live.request().intent) != nullptr;
-    const auto* transact = as_transact(live.request().intent);
-    const auto* reverse_to = as_reverse_to(live.request().intent);
-    const auto* host_sized = as_host_sized(live.request().intent);
-    const auto* native_sized = as_sized(live.request().intent);
-    const bool plan_flatten = std::holds_alternative<execution::Flatten>(proposal.physical_action);
-    const auto* plan_reduce = std::get_if<order_action::Reduce>(&proposal.physical_action);
-    const auto* plan_transact = std::get_if<order_action::Transact>(&proposal.physical_action);
-    const auto* plan_reverse = std::get_if<execution::ReverseTo>(&proposal.physical_action);
-    double cap = flatten ? 0.0 : working_units(live.remaining);
-    if (has_units_allowance) cap = std::min(cap, allowance_left);
-
-    if (flatten) {
-        if (!plan_flatten) {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    } else if (reduce) {
-        if (!plan_reduce || !finite_positive(plan_reduce->units) || plan_reduce->units > cap) {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    } else if (transact) {
-        if (!plan_transact || !finite_nonzero(plan_transact->signed_units)
-            || ((plan_transact->signed_units > 0.0) != (transact->signed_units > 0.0))
-            || std::abs(plan_transact->signed_units) > cap) {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    } else if (reverse_to) {
-        if (!plan_reverse || !finite_nonzero(plan_reverse->signed_units)
-            || plan_reverse->signed_units != reverse_to->signed_units) {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    } else if (host_sized) {
-        if (host_sized->kind == HostSizedKind::Close) {
-            if (!plan_reduce || !finite_positive(plan_reduce->units) || plan_reduce->units > cap) {
-                return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-            }
-        } else if (host_sized->kind == HostSizedKind::Open && host_sized->side) {
-            const bool long_side = *host_sized->side == Side::Long;
-            if (plan_transact) {
-                if (!finite_nonzero(plan_transact->signed_units)
-                    || ((plan_transact->signed_units > 0.0) != long_side)
-                    || std::abs(plan_transact->signed_units) > cap) {
-                    return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-                }
-            } else if (plan_reverse) {
-                if (!finite_nonzero(plan_reverse->signed_units)
-                    || ((plan_reverse->signed_units > 0.0) != long_side)
-                    || !has_units_allowance
-                    || std::abs(plan_reverse->signed_units) != working_units(live.remaining)
-                    || std::abs(plan_reverse->signed_units) != allowance_left) {
-                    return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-                }
-            } else if (plan_reduce) {
-                if (!finite_positive(plan_reduce->units) || !has_units_allowance
-                    || plan_reduce->units != working_units(live.remaining)
-                    || plan_reduce->units != allowance_left) {
-                    return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-                }
-            } else if (plan_flatten) {
-                if (!has_units_allowance
-                    || working_units(live.remaining) != allowance_left) {
-                    return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-                }
-            } else {
-                return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-            }
-        } else {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    } else if (native_sized) {
-        // A kernel-sized opening settles as a signed book transaction on its
-        // declared side, or -- when the terms named one -- through the same
-        // ReverseTo / CloseOpposite shapes a HostSized{Open} may name, with the
-        // kernel's own units as the opening on that side.
-        const bool long_side = native_sized->side == Side::Long;
-        if (plan_transact) {
-            if (!finite_nonzero(plan_transact->signed_units)
-                || ((plan_transact->signed_units > 0.0) != long_side)
-                || std::abs(plan_transact->signed_units) > cap) {
-                return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-            }
-        } else if (plan_reverse) {
-            if (!finite_nonzero(plan_reverse->signed_units)
-                || ((plan_reverse->signed_units > 0.0) != long_side)
-                || !has_units_allowance
-                || std::abs(plan_reverse->signed_units) != working_units(live.remaining)
-                || std::abs(plan_reverse->signed_units) != allowance_left) {
-                return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-            }
-        } else if (plan_reduce) {
-            if (!finite_positive(plan_reduce->units) || !has_units_allowance
-                || plan_reduce->units != working_units(live.remaining)
-                || plan_reduce->units != allowance_left) {
-                return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-            }
-        } else if (plan_flatten) {
-            if (!has_units_allowance || working_units(live.remaining) != allowance_left) {
-                return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-            }
-        } else {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    } else {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-
     const bool opening_auth = std::holds_alternative<OpeningClose>(live.authority);
     const auto* selected_auth = std::get_if<OpeningsClose>(&live.authority);
     const auto* cohort_auth = std::get_if<CohortClose>(&live.authority);
-    ExecutionScope canonical_scope = proposal.scope;
-    if (opening_auth) {
-        const auto& close = std::get<OpeningClose>(live.authority);
-        const auto* scope = std::get_if<execution::OpeningExposure>(&proposal.scope);
-        if (!scope || scope->incarnation != close.opening.incarnation || scope->cycle != close.cycle) {
-            return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-        }
-    } else if (selected_auth) {
-        std::size_t live_count = 0;
-        if (const auto error = observe_openings_checked(proposal.pre_target, *selected_auth, &live_count)) {
-            return PreparationError{*error, EventId{identity_, 0}, target};
-        }
-        if (!same_position(proposal.pre_fill, proposal.pre_target.current_position)) {
-            return PreparationError{CoreFailure::ObservationMismatch, EventId{identity_, 0}, target};
-        }
-        auto* scope = std::get_if<SelectedExposure>(&canonical_scope);
-        if (!scope || scope->cycle != selected_auth->cycle || live_count == 0
-            || scope->incarnations.size() != live_count) {
-            return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-        }
-        std::sort(scope->incarnations.begin(), scope->incarnations.end());
-        if (std::adjacent_find(scope->incarnations.begin(), scope->incarnations.end())
-            != scope->incarnations.end()) {
-            return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-        }
-        for (const auto& observation : ObservationRows{proposal.pre_target}) {
-            if (observation.has_live_matching_lot
-                && !std::binary_search(scope->incarnations.begin(), scope->incarnations.end(),
-                                        observation.queried_opening.incarnation)) {
-                return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-            }
-        }
-        if (proposal.inspected_opened_units != 0.0) {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    } else if (cohort_auth) {
-        const auto* position = std::get_if<PositionNonflat>(&proposal.pre_target.current_position);
-        auto* scope = std::get_if<SelectedExposure>(&canonical_scope);
-        if (!position || position->cycle <= 0 || !scope || scope->cycle != position->cycle
-            || !same_position(proposal.pre_fill, proposal.pre_target.current_position)
-            || scope->incarnations.empty()) {
-            return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-        }
-        std::sort(scope->incarnations.begin(), scope->incarnations.end());
-        if (std::adjacent_find(scope->incarnations.begin(), scope->incarnations.end())
-            != scope->incarnations.end()) {
-            return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-        }
-        std::size_t live_count = 0;
-        for (const auto& observation : ObservationRows{proposal.pre_target}) {
-            if (!cohort_contains(cohort_auth->cohort, observation.queried_opening)) {
-                return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-            }
-            if (!same_position(observation.current_position, proposal.pre_target.current_position)) {
-                return PreparationError{CoreFailure::ObservationMismatch, EventId{identity_, 0}, target};
-            }
-            if (observation.has_live_matching_lot) {
-                ++live_count;
-                if (!std::binary_search(scope->incarnations.begin(), scope->incarnations.end(),
-                                        observation.queried_opening.incarnation)) {
-                    return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-                }
-            }
-        }
-        if (live_count == 0 || scope->incarnations.size() != live_count
-            || proposal.inspected_opened_units != 0.0) {
-            return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-        }
-        canonical_scope = cohort_fill_scope(std::move(*scope));
-    } else if (std::holds_alternative<BookTransaction>(live.authority)
-               || std::holds_alternative<ArmedTransaction>(live.authority)
-               || std::holds_alternative<BookClose>(live.authority)) {
-        if (!std::holds_alternative<execution::Book>(proposal.scope)) {
-            return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-        }
-    } else {
-        return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-    }
+    const bool flatten = values.flatten;
+    const bool units_exhausted = values.units_exhausted;
+    const auto& remaining_after = values.remaining_after;
+    const auto& allowance_after = values.allowance_after;
 
-    const bool reversal_plan = plan_reverse != nullptr;
-    const bool host_open = host_sized && host_sized->kind == HostSizedKind::Open;
-    const bool whole_host_flatten = host_open && plan_flatten;
-    if ((reversal_plan || (host_open && !plan_transact))
-        && (!std::holds_alternative<BookTransaction>(live.authority)
-            || !std::holds_alternative<execution::Book>(canonical_scope))) {
-        return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-    }
-
-    if (!std::isfinite(proposal.inspected_closed_units) || proposal.inspected_closed_units < 0.0
-        || !std::isfinite(proposal.inspected_opened_units)
-        || !std::isfinite(proposal.resolved_price)
-        || (proposal.resolved_price <= 0.0
-            && !(current && proposal.inspected_opened_units == 0.0))) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-
-    if (reversal_plan) {
-        if (!has_units_allowance || !finite_nonzero(plan_reverse->signed_units)
-            || ((proposal.inspected_opened_units > 0.0) != (plan_reverse->signed_units > 0.0))
-            || proposal.inspected_opened_units != plan_reverse->signed_units
-            || std::abs(proposal.inspected_opened_units) != working_units(live.remaining)
-            || std::abs(proposal.inspected_opened_units) != allowance_left) {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    }
-    if (host_open && plan_reduce
-        && (proposal.inspected_opened_units != 0.0
-            || proposal.inspected_closed_units != plan_reduce->units)) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-    if (whole_host_flatten && proposal.inspected_opened_units != 0.0) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-
-    const double step = instance_->quantity_step;
-    double filled = proposal.inspected_closed_units;
-    if (plan_transact) {
-        if (!transact_filled_units(*plan_transact, proposal, step, &filled)) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
-                                    target};
-        }
-    } else if (reversal_plan) {
-        filled = proposal.inspected_closed_units + std::abs(proposal.inspected_opened_units);
-        if (!std::isfinite(filled)) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
-                                    target};
-        }
-    }
-    if (!(filled > 0.0) || !std::isfinite(filled)) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-    const bool special_turnover = reversal_plan || whole_host_flatten;
-    if (!flatten && !special_turnover && filled > working_units(live.remaining)) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-    if (has_units_allowance && !special_turnover && filled > allowance_left) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-
-    RemainingProjection remaining_after = RemainingProjectionUnits{};
-    if (flatten) remaining_after = RemainingProjectionFlattenAll{};
-    bool units_exhausted = flatten || special_turnover;
-    if (!flatten) {
-        if (special_turnover) {
-            remaining_after = RemainingProjectionUnits{0.0};
-        } else {
-            double after = 0.0;
-            if (!checked_sub_cap(working_units(live.remaining),
-                                 std::min(filled, working_units(live.remaining)),
-                                 &after, &units_exhausted, step)) {
-                if (filled != working_units(live.remaining)) {
-                    return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
-                                            target};
-                }
-                units_exhausted = true;
-                after = 0.0;
-            }
-            remaining_after = project_remaining(remaining_tail(live.remaining, after, filled, step));
-        }
-    }
-
-    Allowance allowance_after = live.allowance;
-    if (has_units_allowance) {
-        auto units = std::get<AllowanceUnits>(live.allowance);
-        bool allow_ex = false;
-        double left = 0.0;
-        const double allowance_deduction = reversal_plan
-            ? std::abs(proposal.inspected_opened_units)
-            : (whole_host_flatten ? working_units(live.remaining) : filled);
-        if (allowance_deduction == units.left) {
-            units.left = 0.0;
-        } else if (!checked_sub_cap(units.left, allowance_deduction, &left, &allow_ex, step)) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
-                                    target};
-        } else {
-            units.left = left;
-        }
-        allowance_after = units;
-    }
-
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     ExecutionAppliedEvent base;
-    base.ordinal = ordinal;
+    base.ordinal = values.ordinal;
     base.definition = live.definition;
     base.raw_price = proposal.raw_price;
     base.resolved_price = proposal.resolved_price;
     base.current_ticket = proposal.inspected_current_ticket;
     base.closed_units = proposal.inspected_closed_units;
     base.opened_units = proposal.inspected_opened_units;
-    base.filled_working = filled;
+    base.filled_working = values.filled;
     base.remaining_before = project_remaining(live.remaining);
     base.allowance_before = live.allowance;
     base.allowance_after = allowance_after;
-    base.scope = std::move(canonical_scope);
+    base.scope = std::move(values.scope);
     fill_applied_cursor(base, proposal.cursor);
 
     ExecutionAppliedEvent terminal = base;
@@ -7324,8 +6965,7 @@ InstallResult WorkingRequestCore::install_execution(PreparedExecution&& prepared
     return commit(impl.terminal);
 }
 
-// prepare_execution's checks, as values: the same tests in the
-// same order, answering what the token's events and retained row are made of.
+// Both kinds of install use the same inspection, grant and working balance.
 Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_values(
         const RequestHandle& target,
         const ExecutionProposal& proposal,
@@ -7372,9 +7012,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
         const auto& units = std::get<AllowanceUnits>(live.allowance);
         if (units.point_ordinal != point) return NoChange{NoChangeReason::NotEligible};
         allowance_left = units.left;
-        if (!(allowance_left > 0.0) && !std::holds_alternative<RemainingFlattenAll>(live.remaining)) {
-            return NoChange{NoChangeReason::NotEligible};
-        }
+        if (!(allowance_left > 0.0)) return NoChange{NoChangeReason::NotEligible};
     } else if (has_all_allowance) {
         if (std::get<AllowanceAllScope>(live.allowance).point_ordinal != point) {
             return NoChange{NoChangeReason::NotEligible};
@@ -7389,6 +7027,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
     const auto* reverse_to = as_reverse_to(live.request().intent);
     const auto* host_sized = as_host_sized(live.request().intent);
     const auto* native_sized = as_sized(live.request().intent);
+    const bool sized_open = native_sized || (host_sized && host_sized->kind == HostSizedKind::Open);
     const bool plan_flatten = std::holds_alternative<execution::Flatten>(proposal.physical_action);
     const auto* plan_reduce = std::get_if<order_action::Reduce>(&proposal.physical_action);
     const auto* plan_transact = std::get_if<order_action::Transact>(&proposal.physical_action);
@@ -7400,7 +7039,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
         if (!plan_flatten) {
             return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
         }
-    } else if (reduce) {
+    } else if (reduce || (host_sized && host_sized->kind == HostSizedKind::Close)) {
         if (!plan_reduce || !finite_positive(plan_reduce->units) || plan_reduce->units > cap) {
             return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
         }
@@ -7415,50 +7054,10 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
             || plan_reverse->signed_units != reverse_to->signed_units) {
             return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
         }
-    } else if (host_sized) {
-        if (host_sized->kind == HostSizedKind::Close) {
-            if (!plan_reduce || !finite_positive(plan_reduce->units) || plan_reduce->units > cap) {
-                return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-            }
-        } else if (host_sized->kind == HostSizedKind::Open && host_sized->side) {
-            const bool long_side = *host_sized->side == Side::Long;
-            if (plan_transact) {
-                if (!finite_nonzero(plan_transact->signed_units)
-                    || ((plan_transact->signed_units > 0.0) != long_side)
-                    || std::abs(plan_transact->signed_units) > cap) {
-                    return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-                }
-            } else if (plan_reverse) {
-                if (!finite_nonzero(plan_reverse->signed_units)
-                    || ((plan_reverse->signed_units > 0.0) != long_side)
-                    || !has_units_allowance
-                    || std::abs(plan_reverse->signed_units) != working_units(live.remaining)
-                    || std::abs(plan_reverse->signed_units) != allowance_left) {
-                    return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-                }
-            } else if (plan_reduce) {
-                if (!finite_positive(plan_reduce->units) || !has_units_allowance
-                    || plan_reduce->units != working_units(live.remaining)
-                    || plan_reduce->units != allowance_left) {
-                    return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-                }
-            } else if (plan_flatten) {
-                if (!has_units_allowance
-                    || working_units(live.remaining) != allowance_left) {
-                    return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-                }
-            } else {
-                return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-            }
-        } else {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    } else if (native_sized) {
-        // A kernel-sized opening settles as a signed book transaction on its
-        // declared side, or -- when the terms named one -- through the same
-        // ReverseTo / CloseOpposite shapes a HostSized{Open} may name, with the
-        // kernel's own units as the opening on that side.
-        const bool long_side = native_sized->side == Side::Long;
+    } else if (sized_open) {
+        const auto side = declared_side(live.request().intent);
+        if (!side) return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
+        const bool long_side = *side == Side::Long;
         if (plan_transact) {
             if (!finite_nonzero(plan_transact->signed_units)
                 || ((plan_transact->signed_units > 0.0) != long_side)
@@ -7573,9 +7172,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
     }
 
     const bool reversal_plan = plan_reverse != nullptr;
-    const bool host_open = host_sized && host_sized->kind == HostSizedKind::Open;
-    const bool whole_host_flatten = host_open && plan_flatten;
-    if ((reversal_plan || (host_open && !plan_transact))
+    if ((reversal_plan || (sized_open && !plan_transact))
         && (!std::holds_alternative<BookTransaction>(live.authority)
             || !std::holds_alternative<execution::Book>(canonical_scope))) {
         return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
@@ -7598,12 +7195,12 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
             return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
         }
     }
-    if (host_open && plan_reduce
+    if (sized_open && plan_reduce
         && (proposal.inspected_opened_units != 0.0
             || proposal.inspected_closed_units != plan_reduce->units)) {
         return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
     }
-    if (whole_host_flatten && proposal.inspected_opened_units != 0.0) {
+    if (plan_flatten && proposal.inspected_opened_units != 0.0) {
         return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
     }
 
@@ -7624,53 +7221,26 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
     if (!(filled > 0.0) || !std::isfinite(filled)) {
         return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
     }
-    const bool special_turnover = reversal_plan || whole_host_flatten;
-    if (!flatten && !special_turnover && filled > working_units(live.remaining)) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-    if (has_units_allowance && !special_turnover && filled > allowance_left) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-
-    RemainingProjection remaining_after = RemainingProjectionUnits{};
-    if (flatten) remaining_after = RemainingProjectionFlattenAll{};
-    bool units_exhausted = flatten || special_turnover;
-    if (!flatten) {
-        if (special_turnover) {
-            remaining_after = RemainingProjectionUnits{0.0};
-        } else {
-            double after = 0.0;
-            if (!checked_sub_cap(working_units(live.remaining),
-                                 std::min(filled, working_units(live.remaining)),
-                                 &after, &units_exhausted, step)) {
-                if (filled != working_units(live.remaining)) {
-                    return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
-                                            target};
-                }
-                units_exhausted = true;
-                after = 0.0;
-            }
-            remaining_after = project_remaining(remaining_tail(live.remaining, after, filled, step));
-        }
-    }
-
+    // Only a reversal names a target exposure. Every other numeric
+    // request spends the units that traded, even when it emptied the book.
+    const double working = working_units(live.remaining);
+    const double spent = plan_reverse ? std::abs(plan_reverse->signed_units) : filled;
+    RemainingProjection remaining_after = RemainingProjectionFlattenAll{};
     Allowance allowance_after = live.allowance;
-    if (has_units_allowance) {
-        auto units = std::get<AllowanceUnits>(live.allowance);
-        bool allow_ex = false;
-        double left = 0.0;
-        const double allowance_deduction = reversal_plan
-            ? std::abs(proposal.inspected_opened_units)
-            : (whole_host_flatten ? working_units(live.remaining) : filled);
-        if (allowance_deduction == units.left) {
-            units.left = 0.0;
-        } else if (!checked_sub_cap(units.left, allowance_deduction, &left, &allow_ex, step)) {
+    bool units_exhausted = flatten;
+    if (!flatten) {
+        if (!has_units_allowance || spent > cap) {
+            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
+        }
+        const auto balance = balance_after(working, spent, step);
+        const auto grant = balance_after(allowance_left, spent, step);
+        if (!balance || !grant || balance->deducted != spent || grant->deducted != spent) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
-        } else {
-            units.left = left;
         }
-        allowance_after = units;
+        std::get<AllowanceUnits>(allowance_after).left = grant->left;
+        units_exhausted = balance->left == 0.0;
+        remaining_after = project_remaining(remaining_tail(live.remaining, balance->left, spent, step));
     }
 
     ExecutionValues values;
@@ -7869,63 +7439,22 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
         || std::holds_alternative<RemainingDeferred>(live.remaining)
         || std::holds_alternative<NoTarget>(live.remaining)) {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        PendingDeferred after;
-        PendingAdjustments before = live.pending;
-        // A fill the pending total absorbs joins no chain: the total,
-        // its count and its tail stay, and the event defers nothing.
-        bool absorbed = false;
-        if (const auto* pending = std::get_if<PendingDeferred>(&live.pending)) {
-            if (absorbed_pending_delta(pending->total, payload->filled_working)) {
-                absorbed = true;
-                after = *pending;
-            } else if (!pending_sum(pending->total, payload->filled_working, &after.total,
-                                    instance_->quantity_step)) {
-                return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
-            } else {
-                after.count = pending->count + 1;
-                after.tail_receipt = EventId{identity_, ordinal};
-            }
-        } else {
-            after.total = payload->filled_working;
-            after.count = 1;
-            after.tail_receipt = EventId{identity_, ordinal};
-            if (!std::isfinite(after.total) || !(after.total > 0.0)) {
-                return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
-            }
-        }
-        DeferredGroupAdjustmentEvent deferred;
-        deferred.ordinal = ordinal;
-        deferred.definition = live.definition;
-        deferred.cause = applied;
-        deferred.recipient = recipient;
-        deferred.effect = GroupEffect::Reduce;
-        deferred.deferred_delta = absorbed ? 0.0 : payload->filled_working;
-        deferred.pending_before = before;
-        deferred.pending_after = after;
-        if (const auto* pending = std::get_if<PendingDeferred>(&before)) {
-            if (!absorbed) deferred.previous_pending_receipt = pending->tail_receipt;
-        }
-        plan.events.emplace_back(std::move(deferred));
-        if (!absorbed) {
-            LiveRequest updated = live;
-            updated.pending = after;
-            plan.live_change = kLiveUpdate;
-            plan.live_index = live_index;
-            plan.live_row = std::move(updated);
-        }
+        auto event = deferred_reduction_event(live, applied, ordinal, payload->filled_working,
+                                              instance_->quantity_step);
+        if (!event) return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
+        LiveRequest updated = live;
+        updated.pending = event->pending_after;
+        plan.live_change = kLiveUpdate;
+        plan.live_index = live_index;
+        plan.live_row = std::move(updated);
+        plan.events.emplace_back(std::move(*event));
         plan.receipt_outcome = ordinal;
         return finish_mutation(std::move(plan));
     }
 
     const double before_q = working_units(live.remaining);
-    const double deduct = std::min(payload->filled_working, before_q);
-    double after_q = before_q;
-    bool exhausted = false;
-    // A deduction binary64 cannot take off the remaining units is absorbed
-    // without changing the units; the event records a deduction of 0, and the
-    // row is not touched.
-    const bool absorbed = absorbed_deduction(before_q, deduct);
-    if (!absorbed && !checked_sub_cap(before_q, deduct, &after_q, &exhausted, instance_->quantity_step)) {
+    const auto balance = balance_after(before_q, payload->filled_working, instance_->quantity_step);
+    if (!balance) {
         return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
     }
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
@@ -7936,13 +7465,13 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
     reduced.recipient = recipient;
     reduced.effect = GroupEffect::Reduce;
     reduced.requested_delta = payload->filled_working;
-    reduced.actual_deduction = absorbed ? 0.0 : deduct;
+    reduced.actual_deduction = balance->deducted;
     reduced.before = remaining_tail(live.remaining, before_q);
-    const auto tail = remaining_tail(live.remaining, after_q, reduced.actual_deduction, instance_->quantity_step);
+    const auto tail = remaining_tail(live.remaining, balance->left, balance->deducted, instance_->quantity_step);
     reduced.after = project_remaining(tail);
     plan.events.emplace_back(std::move(reduced));
     plan.receipt_outcome = ordinal;
-    if (exhausted) {
+    if (balance->left == 0.0) {
         uint64_t cancel_ord = ordinal + 1;
         if (cancel_ord == 0 || cancel_ord == std::numeric_limits<uint64_t>::max()
             || cancel_ord <= last_ordinal_) {
@@ -7955,7 +7484,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
                 payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index));
         plan.live_change = kLiveErase;
         plan.live_index = live_index;
-    } else if (!absorbed) {
+    } else {
         LiveRequest updated = live;
         updated.remaining = tail;
         plan.live_change = kLiveUpdate;
@@ -8037,55 +7566,21 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
         || std::holds_alternative<RemainingDeferred>(live.remaining)
         || std::holds_alternative<NoTarget>(live.remaining)) {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        PendingDeferred after;
-        PendingAdjustments before = live.pending;
-        // prepare_group_effect, step for step: an absorbed fill joins no chain.
-        bool absorbed = false;
-        if (const auto* pending = std::get_if<PendingDeferred>(&live.pending)) {
-            if (absorbed_pending_delta(pending->total, filled_working)) {
-                absorbed = true;
-                after = *pending;
-            } else if (!pending_sum(pending->total, filled_working, &after.total,
-                                    instance_->quantity_step)) {
-                return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
-            } else {
-                after.count = pending->count + 1;
-                after.tail_receipt = EventId{identity_, ordinal};
-            }
-        } else {
-            after.total = filled_working;
-            after.count = 1;
-            after.tail_receipt = EventId{identity_, ordinal};
-            if (!std::isfinite(after.total) || !(after.total > 0.0)) {
-                return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
-            }
-        }
-        DeferredGroupAdjustmentEvent deferred;
-        deferred.ordinal = ordinal;
-        deferred.definition = live.definition;
-        deferred.cause = applied;
-        deferred.recipient = recipient;
-        deferred.effect = GroupEffect::Reduce;
-        deferred.deferred_delta = absorbed ? 0.0 : filled_working;
-        deferred.pending_before = before;
-        deferred.pending_after = after;
-        if (const auto* pending = std::get_if<PendingDeferred>(&before)) {
-            if (!absorbed) deferred.previous_pending_receipt = pending->tail_receipt;
-        }
+        auto event = deferred_reduction_event(live, applied, ordinal, filled_working,
+                                              instance_->quantity_step);
+        if (!event) return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
+        const auto after = event->pending_after;
         seal_direct(1, false, true, false);
         const std::size_t first = history_end();
-        append_direct(std::move(deferred), false);
-        if (!absorbed) live.pending = after;
+        append_direct(std::move(*event), false);
+        live.pending = after;
         receipt(ordinal);
         return Installed{finish_direct(first)};
     }
 
     const double before_q = working_units(live.remaining);
-    const double deduct = std::min(filled_working, before_q);
-    double after_q = before_q;
-    bool exhausted = false;
-    const bool absorbed = absorbed_deduction(before_q, deduct);
-    if (!absorbed && !checked_sub_cap(before_q, deduct, &after_q, &exhausted, instance_->quantity_step)) {
+    const auto balance = balance_after(before_q, filled_working, instance_->quantity_step);
+    if (!balance) {
         return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
     }
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
@@ -8096,11 +7591,11 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
     reduced.recipient = recipient;
     reduced.effect = GroupEffect::Reduce;
     reduced.requested_delta = filled_working;
-    reduced.actual_deduction = absorbed ? 0.0 : deduct;
+    reduced.actual_deduction = balance->deducted;
     reduced.before = remaining_tail(live.remaining, before_q);
-    const auto tail = remaining_tail(live.remaining, after_q, reduced.actual_deduction, instance_->quantity_step);
+    const auto tail = remaining_tail(live.remaining, balance->left, balance->deducted, instance_->quantity_step);
     reduced.after = project_remaining(tail);
-    if (exhausted) {
+    if (balance->left == 0.0) {
         uint64_t cancel_ord = ordinal + 1;
         if (cancel_ord == 0 || cancel_ord == std::numeric_limits<uint64_t>::max()
             || cancel_ord <= last_ordinal_) {
@@ -8122,7 +7617,7 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
     seal_direct(1, false, true, false);
     const std::size_t first = history_end();
     append_direct(std::move(reduced), false);
-    if (!absorbed) live.remaining = tail;
+    live.remaining = tail;
     receipt(ordinal);
     return Installed{finish_direct(first)};
 }
@@ -8252,19 +7747,8 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_owner_applied(
         if (!collect_pending_chain(live.pending, child, &chain, &pending_total)) {
             return PreparationError{CoreFailure::ConflictingReceipt, applied, child};
         }
-        double deduct = std::min(pending_total, source);
-        double after = source;
-        bool exhausted = deduct == source;
-        if (deduct > 0.0 && !exhausted) {
-            if (absorbed_deduction(source, deduct)) {
-                // Absorbed: the owner's units stand, nothing deducted.
-                deduct = 0.0;
-            } else if (!checked_sub_cap(source, deduct, &after, &exhausted, instance_->quantity_step)) {
-                return PreparationError{CoreFailure::UnrepresentableReservation, applied, child};
-            }
-        } else if (exhausted) {
-            after = 0.0;
-        }
+        const auto balance = balance_after(source, pending_total, instance_->quantity_step);
+        if (!balance) return PreparationError{CoreFailure::UnrepresentableReservation, applied, child};
         QuantityBoundEvent bound;
         bound.ordinal = ordinal;
         bound.definition = live.definition;
@@ -8272,8 +7756,8 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_owner_applied(
         bound.source_units = source;
         bound.prior_adjustment_ids = std::move(chain.inline_ids);
         bound.pending_total = pending_total;
-        bound.effective_deduction = deduct;
-        bound.remaining = RemainingProjectionUnits{after};
+        bound.effective_deduction = balance->deducted;
+        bound.remaining = RemainingProjectionUnits{balance->left};
         plan.events.emplace_back(std::move(bound));
         if (chain.external) {
             plan.chain_segment = true;
@@ -8283,7 +7767,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_owner_applied(
         }
         quantity_resolution = EventId{identity_, ordinal};
         updated.pending = PendingNone{};
-        if (exhausted) {
+        if (balance->left == 0.0) {
             uint64_t cancel_ord = ordinal + 1;
             if (cancel_ord <= last_ordinal_ || cancel_ord == 0) {
                 throw std::invalid_argument("native timeline ordinal reused or regressed");
@@ -8295,7 +7779,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_owner_applied(
             plan.live_index = live_index;
             return finish_mutation(std::move(plan));
         }
-        remaining = RemainingUnits{after};
+        remaining = RemainingUnits{balance->left};
         updated.remaining = remaining;
     }
 
@@ -8456,18 +7940,8 @@ Preparation<Installed> WorkingRequestCore::apply_owner_applied(
         if (!collect_pending_chain(live.pending, child, &chain, &pending_total)) {
             return PreparationError{CoreFailure::ConflictingReceipt, applied, child};
         }
-        double deduct = std::min(pending_total, source);
-        double after = source;
-        bool exhausted = deduct == source;
-        if (deduct > 0.0 && !exhausted) {
-            if (absorbed_deduction(source, deduct)) {
-                deduct = 0.0;   // absorbed, as prepare_owner_applied
-            } else if (!checked_sub_cap(source, deduct, &after, &exhausted, instance_->quantity_step)) {
-                return PreparationError{CoreFailure::UnrepresentableReservation, applied, child};
-            }
-        } else if (exhausted) {
-            after = 0.0;
-        }
+        const auto balance = balance_after(source, pending_total, instance_->quantity_step);
+        if (!balance) return PreparationError{CoreFailure::UnrepresentableReservation, applied, child};
         bound.emplace();
         bound->ordinal = ordinal;
         bound->definition = live.definition;
@@ -8475,10 +7949,10 @@ Preparation<Installed> WorkingRequestCore::apply_owner_applied(
         bound->source_units = source;
         bound->prior_adjustment_ids = std::move(chain.inline_ids);
         bound->pending_total = pending_total;
-        bound->effective_deduction = deduct;
-        bound->remaining = RemainingProjectionUnits{after};
+        bound->effective_deduction = balance->deducted;
+        bound->remaining = RemainingProjectionUnits{balance->left};
         quantity_resolution = EventId{identity_, ordinal};
-        if (exhausted) {
+        if (balance->left == 0.0) {
             uint64_t cancel_ord = ordinal + 1;
             if (cancel_ord <= last_ordinal_ || cancel_ord == 0) {
                 throw std::invalid_argument("native timeline ordinal reused or regressed");
@@ -8494,7 +7968,7 @@ Preparation<Installed> WorkingRequestCore::apply_owner_applied(
             erase_live(live_index);
             return Installed{finish_direct(first)};
         }
-        remaining = RemainingUnits{after};
+        remaining = RemainingUnits{balance->left};
     }
 
     const uint64_t arm_ord = owner_opened ? ordinal + 1 : ordinal;

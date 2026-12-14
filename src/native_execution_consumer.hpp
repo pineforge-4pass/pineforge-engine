@@ -379,14 +379,10 @@ public:
     static std::int64_t last_opened_cycle(const BacktestEngine& engine) noexcept {
         return engine.next_position_cycle_seq_ - 1;
     }
-    // A caller projecting a different size still starts with these lots.
-    // A standalone holding with no physical roster is one quantity.
+    // Derive both position and step count from the physical lots.
     static order_action::BookSteps book_steps(const BacktestEngine& engine,
-            std::optional<double> grid, double held) {
-        const double step = grid.value_or(0.0);
-        return engine.pyramid_entries_.empty() && held != 0.0
-            ? order_action::BookSteps::single(held, step)
-            : order_action::BookSteps::from(engine.pyramid_entries_, step);
+            std::optional<double> grid) {
+        return order_action::BookSteps::from(engine.pyramid_entries_, grid.value_or(0.0));
     }
     // The book as one aggregate, off the engine's lots. Defined here so every
     // host read of it (NativeStrategyHost::physical_position) and every margin
@@ -1002,7 +998,8 @@ private:
     bool grid_boundary_holds(const BacktestEngine& engine,
                              const native_order::LiveRequest& live,
                              const native_order::MatchCursor& cursor) const;
-    double sibling_claimed_units(const native_order::LiveRequest& live) const;
+    std::optional<double> unclaimed_units(const native_order::LiveRequest& live,
+                                          double exposure, double basis) const;
     // L3b placement-time sizing. sizing_point_price answers the price a Sized
     // request's basis converts at when it is accepted; placement_scope_units
     // measures the exposure a ScopeBasis::AtAcceptance fraction freezes; and

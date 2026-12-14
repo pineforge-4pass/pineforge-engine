@@ -4264,6 +4264,13 @@ CohortExposureFold fold_cohort_exposure(
     if (live_units_by_origin.empty() || origins.members().empty()) return {0.0, 0, 0};
     std::uint64_t steps = 0;
     std::uint8_t path = 1;
+    double total = 0.0;
+    const auto add = [&](double units) {
+        if (std::isfinite(units) && units > 0.0) total += units;
+    };
+    const auto result = [&]() -> CohortExposureFold {
+        return {std::isfinite(total) ? total : 0.0, steps, path};
+    };
     if (origins.members().size() > 4 * live_units_by_origin.size() + 16) {
         // Positions are disjoint across incarnations and ascending within
         // each row. Sorting all occurrences restores the roster's order.
@@ -4295,13 +4302,12 @@ CohortExposureFold fold_cohort_exposure(
             for (auto remaining = n > 0 ? n - 1 : 0; remaining; remaining >>= 1)
                 ++levels;
             steps += static_cast<std::uint64_t>(n) * levels;
-            double total = 0.0;
             for (std::size_t i = 0; i < n; ++i) {
                 ++steps;
-                const double units = buf[i].units;
-                if (std::isfinite(units) && units > 0.0) total += units;
+                add(buf[i].units);
             }
-            return {std::isfinite(total) && total > 0.0 ? total : 0.0, steps, 2};
+            path = 2;
+            return result();
         }
         // The partial stack gather is discarded. Comparing this charge with
         // M keeps either overflow completion bounded by the frozen selector.
@@ -4328,7 +4334,6 @@ CohortExposureFold fold_cohort_exposure(
         if (static_cast<std::uint64_t>(origins.members().size()) >= selector_charge) {
             // Frozen selector, kept term-for-term so its acceptance-ordered
             // floating-point additions remain the old fold's additions.
-            double total = 0.0;
             bool have_previous = false;
             std::size_t previous = 0;
             for (;;) {
@@ -4351,22 +4356,20 @@ CohortExposureFold fold_cohort_exposure(
                     }
                 }
                 if (!have_next) break;
-                if (std::isfinite(units) && units > 0.0) total += units;
+                add(units);
                 have_previous = true;
                 previous = next;
             }
-            return {std::isfinite(total) && total > 0.0 ? total : 0.0, steps, path};
+            return result();
         }
     }
-    double total = 0.0;
     for (const auto& origin : origins) {
         ++steps;
         const auto unit = live_units_by_origin.find(origin.incarnation);
         if (unit == live_units_by_origin.end()) continue;
-        const double units = unit->second;
-        if (std::isfinite(units) && units > 0.0) total += units;
+        add(unit->second);
     }
-    return {std::isfinite(total) && total > 0.0 ? total : 0.0, steps, path};
+    return result();
 }
 
 #ifdef PINEFORGE_COHORT_EXPOSURE_FIXTURES

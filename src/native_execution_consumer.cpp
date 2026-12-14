@@ -4889,7 +4889,7 @@ bool NativeExecutionConsumer::kernel_submit_liquidation(
                 request.call_ordinal = std::max(request.call_ordinal, live.request().call_ordinal);
         }
     } else if (order_action::StepBalance::difference(
-                   held, units, book_steps(engine, spec->quantity_grid, held)) <= 0.0) {
+                   held, units, book_steps(engine, spec->quantity_grid)) <= 0.0) {
         request.intent = native_order::Flatten{};
     } else {
         double sized = units;
@@ -5077,7 +5077,7 @@ void NativeExecutionConsumer::settle_point_margin(BacktestEngine& engine, const 
     // orders after the driver took its ordinal. The look follows them.
     state.check(spec, next_timeline_ordinal_ - 1, held, mark, fx,
                 state.equity(spec, engine.pyramid_entries_, held, balance, mark, fx),
-                book_steps(engine, spec.quantity_grid, held));
+                book_steps(engine, spec.quantity_grid));
 }
 
 // Limit the call to what it can close when it joins the book. A carried
@@ -5089,7 +5089,7 @@ std::optional<native_order::RequestHandle> NativeExecutionConsumer::queue_waitin
     if (waiting.units == 0.0) return std::nullopt;
     auto call = std::exchange(waiting, {});
     const double held = position(engine).signed_units;
-    const auto book = book_steps(engine, spec_ptr()->quantity_grid, held);
+    const auto book = book_steps(engine, spec_ptr()->quantity_grid);
     const double cap = book.step() > 0.0 ? book.count * book.step() : std::abs(held);
     if (cap == 0.0 || (held > 0.0) == (call.units > 0.0)) return std::nullopt;
     if (std::abs(call.units) > cap) call.units = std::copysign(cap, call.units);
@@ -6433,10 +6433,7 @@ NativeExecutionTermsFacts NativeExecutionConsumer::build_terms_facts(
     out.driver_class = evaluation.driver_class;
     out.trigger_state = live.trigger_state;
     out.remaining = live.remaining;
-    out.allowance = evaluation.driver_class == native_order::DriverEligibilityClass::CurrentExecution
-        ? native_order::WorkingRequestCore::evaluated_allowance(
-              live, evaluation.cursor.point.ordinal)
-        : live.allowance;
+    out.allowance = live.allowance;
     out.position = position(engine);
     out.is_buy = std::holds_alternative<native_order::UnboundBookClose>(live.authority)
         ? engine.position_side_ == PositionSide::SHORT : request_is_buy(engine, live);
@@ -6616,12 +6613,6 @@ NativeExecutionConsumer::ResolvedCandidate NativeExecutionConsumer::inspect_cand
     }
     if (plan_override) {
         candidate.physical = *plan_override;
-        if (std::holds_alternative<native_order::Sized>(live.request().intent)) {
-            const auto* slice = std::get_if<native_order::Transact>(plan_override);
-            const auto* remaining = std::get_if<native_order::RemainingUnits>(&live.remaining);
-            if (slice && remaining)
-                candidate.physical = remaining->slice(std::abs(slice->signed_units), slice->signed_units > 0.0);
-        }
     } else if (!std::holds_alternative<native_order::RemainingFlattenAll>(live.remaining)
         && !std::holds_alternative<native_order::Flatten>(live.request().intent)) {
         const auto* remaining = std::get_if<native_order::RemainingUnits>(&live.remaining);
@@ -6630,13 +6621,19 @@ NativeExecutionConsumer::ResolvedCandidate NativeExecutionConsumer::inspect_cand
         if (const auto* allowance = std::get_if<native_order::AllowanceUnits>(&live.allowance)) {
             if (allowance->point_ordinal == cursor.point.ordinal) qty = std::min(qty, allowance->left);
         }
+        const auto* host = host_sized_intent(live);
         if (std::holds_alternative<native_order::Transact>(live.request().intent)
-            || std::holds_alternative<native_order::Sized>(live.request().intent)) {
-            candidate.physical = remaining->slice(qty, request_is_buy(engine, live));
+            || sized_intent(live) || (host && host->kind == native_order::HostSizedKind::Open)) {
+            candidate.physical = order_action::Transact{request_is_buy(engine, live) ? qty : -qty};
         } else if (const auto* reverse = std::get_if<native_order::ReverseTo>(&live.request().intent))
             candidate.physical = execution::ReverseTo{reverse->signed_units};
         else
             candidate.physical = order_action::Reduce{qty};
+    }
+    // A resolved transaction always draws its slice from the working balance.
+    if (auto* flow = std::get_if<native_order::Transact>(&candidate.physical)) {
+        if (const auto* remaining = std::get_if<native_order::RemainingUnits>(&live.remaining))
+            *flow = remaining->slice(std::abs(flow->signed_units), flow->signed_units > 0.0);
     }
     candidate.fill = execution::Fill{resolved, live.request().label, live.request().comment,
                                     live.handle().incarnation, std::nullopt,
@@ -6658,23 +6655,44 @@ NativeExecutionConsumer::ResolvedCandidate NativeExecutionConsumer::inspect_cand
     return candidate;
 }
 
-double NativeExecutionConsumer::sibling_claimed_units(
-        const native_order::LiveRequest& live) const {
-    double claimed = 0.0;
-    // A spilled row can leave the book's ring during this walk. Keep what
-    // we compare, and let either a row or a frozen membership read fail the
-    // candidate before the caller sees any part of the claim.
-    const native_order::RequestHandle handle = live.handle();
+static std::optional<double> fraction_basis(const native_order::LiveRequest& live,
+        const native_order::ScopeFraction& fraction, double exposure) {
+    if (fraction.basis == native_order::ScopeBasis::AtAcceptance) return live.sizing_scope;
+    return exposure;
+}
+
+std::optional<double> NativeExecutionConsumer::unclaimed_units(
+        const native_order::LiveRequest& live, double exposure, double basis) const {
+    // Rule 10: size each plan on its own basis, then cap it in list order.
+    // A repriced handle keeps its place here even when its price moves
+    // to the back of the queue. Never retain references into the spill ring.
+    const auto accepted = live.handle().incarnation;
     const native_order::Authority authority = live.authority;
+    const double step = requests_.instance_->quantity_step;
+    std::vector<std::pair<std::uint64_t, double>> plans;
     for (const auto& other : requests_.live()) {
-        if (other.handle() == handle) continue;
-        const auto* units = std::get_if<native_order::RemainingUnits>(&other.remaining);
-        if (!units || !std::isfinite(units->q) || units->q <= 0.0) continue;
+        const auto place = other.handle().incarnation;
+        if (place >= accepted) continue;
         if (!same_reduction_scope(authority, other.authority)) continue;
-        claimed += units->q;
-        if (!std::isfinite(claimed)) return std::numeric_limits<double>::quiet_NaN();
+        if (const auto* units = std::get_if<native_order::RemainingUnits>(&other.remaining)) {
+            plans.emplace_back(place, units->q);
+        } else if (std::holds_alternative<native_order::RemainingFlattenAll>(other.remaining)) {
+            plans.emplace_back(place, exposure);
+        } else if (const auto* fraction = scope_fraction_intent(other)) {
+            const auto scope = fraction_basis(other, *fraction, exposure);
+            if (!scope) return std::nullopt;
+            // A plan may reserve zero. Only the order being executed needs
+            // a positive size; the balance walk can spend zero directly.
+            plans.emplace_back(place, floor_to_quantity_grid(*scope * fraction->fraction, step));
+        }
     }
-    return claimed;
+    std::sort(plans.begin(), plans.end());
+    for (const auto& plan : plans) {
+        const auto balance = internal::balance_after(basis, plan.second, step);
+        if (!balance) return std::nullopt;
+        basis = balance->left;
+    }
+    return basis;
 }
 
 // The price a Sized basis converts at when the request is accepted.
@@ -6882,35 +6900,20 @@ std::optional<double> NativeExecutionConsumer::resolve_sized_units(
     }
     const auto* fraction = scope_fraction_intent(live);
     if (!fraction) return std::nullopt;
-    double scope = facts.scope_exposure_units;
-    if (fraction->basis == native_order::ScopeBasis::AtAcceptance) {
-        // The placement-time live basis, frozen when the request was accepted.
-        // A request accepted with no measurable scope never becomes resolvable.
-        if (!live.sizing_scope) return std::nullopt;
-        scope = *live.sizing_scope;
-    }
+    const double exposure = facts.scope_exposure_units;
+    auto scope = fraction_basis(live, *fraction, exposure);
+    if (!scope) return std::nullopt;
     if (fraction->claim == native_order::ScopeClaim::NetOfSiblings) {
         requests_.rethrow_book_read_failure();
-        // Floor the requested fraction, not the balance it draws from.
-        scope -= sibling_claimed_units(live);
+        scope = unclaimed_units(live, exposure, *scope);
     }
-    if (!std::isfinite(scope) || scope <= 0.0) return std::nullopt;
-    // The caller converts percent to a fraction; one binary64 multiplication sizes it.
-    const double units = scope * fraction->fraction;
-    // A fraction whose product is its scope's own held total -- fraction 1,
-    // "close it all", of the gross scope as it stands -- resolves to that
-    // total, which the grid does not floor, for a request that settles it in
-    // one fill. The total is the binary64 fold of the book's own lots, which
-    // settlement arithmetic moves off any decimal grid: floored, the close fell
-    // up to a whole step short, left a dust lot, or found nothing to close. A
-    // scope net of siblings' claims or frozen at another total, a point budget
-    // and a pending group deduction that takes any settle something else, and
-    // are floored as before (the representable-quantity refusal change); an outstanding total the units absorb
-    // takes none (the stable group-recipient ordering).
-    if (units == scope && scope == facts.scope_exposure_units
-        && settles_in_one_fill(live, units, requests_.instance_->quantity_step)) {
+    if (!scope || !std::isfinite(*scope) || *scope <= 0.0) return std::nullopt;
+    // The native request chooses its execution basis independently of
+    // the plans reserved above. A full close keeps the booked spelling.
+    const double units = *scope * fraction->fraction;
+    if (units == *scope && *scope == exposure
+        && settles_in_one_fill(live, units, requests_.instance_->quantity_step))
         return scope;
-    }
     return representable_units(units, native_order::ExecutionGridPolicy::SnapToGrid,
                                spec->quantity_grid);
 }
@@ -7086,9 +7089,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         if (!check_abort_or_projection(engine, NativeFailureOperation::Settlement, P)) {
             return std::nullopt;
         }
-        if (unresolved && (native_sized || scope_fraction) && !terms.units) {
-            terms.units = kernel_units;
-        }
+        if (!terms.units) terms.units = kernel_units;
 
         const bool identity = identity_terms(terms, default_resolved_price);
         const auto nonidentity_attempt = identity
@@ -7271,18 +7272,6 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
             if (!live) {
                 return terminal_from_history(engine, handle, NativeFailureOperation::Settlement);
             }
-            if (host_sized && !plan) {
-                const auto* remaining = std::get_if<native_order::RemainingUnits>(&live->remaining);
-                if (!remaining) {
-                    fail(engine, NativeFailure{NativeFailureCode::Contract,
-                                               NativeFailureOperation::Settlement, P});
-                    render(engine, "native bound terms have no remaining quantity");
-                    return std::nullopt;
-                }
-                plan = plan_from_terms(host_sized->kind, host_sized->side,
-                    native_order::OpeningShape::Transact, remaining->q,
-                    allowance_left_at(live->allowance, P), terms_facts.opposite_book_units);
-            }
         }
 
         // An off-grid Reduce the grid admitted at submit as a FIFO boundary of
@@ -7388,11 +7377,9 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
             }
         }
         if (!ready) {
-            if (host_sized) {
-                fail(engine, NativeFailure{NativeFailureCode::Contract,
-                                           NativeFailureOperation::Settlement, P});
-                render(engine, "native host-sized candidate silently skipped after binding");
-            }
+            fail(engine, NativeFailure{NativeFailureCode::Contract,
+                                       NativeFailureOperation::Settlement, P});
+            render(engine, "native execution install missing preparation");
             return std::nullopt;
         }
         execution::PhysicalExecutionContext ctx;
@@ -7597,7 +7584,7 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
                     // Before the last row each cut has taken a whole lot.
                     // Only the final cut can leave part of a lot behind.
                     const bool last = i + 1 == applied.closed_trade_count;
-                    if (last) margin_book = book_steps(engine, spec.quantity_grid, held);
+                    if (last) margin_book = book_steps(engine, spec.quantity_grid);
                     else margin_book.remove(row.qty);
                     const double left = last ? std::abs(held)
                         : margin_book.units(std::abs(signed_units_before) - closed);
@@ -8928,6 +8915,10 @@ NativeCurrentExecutionPreview NativeExecutionConsumer::inspect_current_execution
     auto facts = build_terms_facts(engine, *live, evaluation, books,
         native_order::NativeCandidatePriceKind::CurrentQuote, command.price_rule,
         raw_price, default_resolved);
+    // Preview has no installed evaluation. Project the grant the new point
+    // will receive; actual executions always read the installed grant.
+    facts.allowance = native_order::WorkingRequestCore::evaluated_allowance(
+        *live, cursor.point.ordinal);
     std::optional<double> kernel_units;
     if (unresolved && (native_sized || scope_fraction)) {
         kernel_units = resolve_sized_units(engine, *live, facts);
@@ -8952,9 +8943,7 @@ NativeCurrentExecutionPreview NativeExecutionConsumer::inspect_current_execution
         out.refusal = NativeCurrentRefusal::ConfigurationMismatch;
         return out;
     }
-    if (unresolved && (native_sized || scope_fraction) && !terms.units) {
-        terms.units = kernel_units;
-    }
+    if (!terms.units) terms.units = kernel_units;
     if (!unresolved && (terms.units || terms.shape != native_order::OpeningShape::Transact)) {
         out.terms_rejection = native_order::MatchRejectReason::InvalidTerms;
         return out;
