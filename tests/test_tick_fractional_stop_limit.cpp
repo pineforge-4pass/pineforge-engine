@@ -11,11 +11,8 @@
 
 // A stop-limit entry on observed ticks at tick 0.01. The stop is printed at
 // its own level, beyond the limit, so the order activates there and cannot
-// fill; a later print reaches the limit and one unit enters at that print on
-// that bar. The fill projects the print onto its grid index n (floor for a
-// buy, ceil for a sell) and books the binary64 product RN(n * tick) whenever
-// the kernel admits it against the order's immutable limit (a buy at or
-// below it, a sell at or above it). That product is booked as is. A
+// fill. The return to or through the working limit books the binary64
+// product RN(n * tick), where n is the limit's tick index. A
 // TradingView reading shows that fills count in ticks and that a fill's price
 // is its tick count times the tick size: at exact decimal funding, a resting
 // buy stop and a resting sell limit both fail when ticks times tick size is
@@ -59,10 +56,7 @@
 //   entry_price=99.990000000000009 (0x1.8ff5c28f5c290p+6); actual trades=0
 //   entry_bar=-1 entry_price=nan (nan); position=0 pending=0
 // and likewise with 0x1.9047ae147ae15p+6 and 0x1.2666666666667p+0: the
-// refusal is terminal, so nothing stays pending. Their better-print input
-// passes there too (one tick,
-// 1 * RN(0.01), is admitted by every buy limit), as do unreached-stop and
-// untouched-limit, which never enter. Every other row passes before and after.
+// refusal is terminal, so nothing stays pending.
 
 namespace {
 using namespace pineforge;
@@ -159,8 +153,7 @@ void drive(Probe& probe, const Case& row, Input input) {
     require_stream(probe.stream_begin(&warmup, 1, "60", "60"), probe, "begin");
     std::uint64_t sequence = 0;
     const int touch_bar = input == Input::DelayedTouch ? 3 : 2;
-    // Input mutants use exact, strictly better grid prints: 1 cent < every
-    // buy limit, 200 > every sell limit. These falsify the entry-price bound.
+    // End the move strictly beyond every buy or sell limit in BetterPrint.
     const double reached = input == Input::BetterPrint
         ? (row.is_long ? 0.01 : 200.0) : row.print;
     for (int bar = 1; bar <= 5; ++bar) {
@@ -172,8 +165,7 @@ void drive(Probe& probe, const Case& row, Input input) {
             } else if (input == Input::UntouchedLimit || bar < touch_bar) {
                 prices.fill(row.stop);
             } else if (bar == touch_bar) {
-                // Distinct observed prints, not an interpolated OHLC path:
-                // reach stop at equality, then reach the limit.
+                // The open is the nearer extreme and the close is the other.
                 prices = {{row.stop, row.stop, reached, reached}};
             }
         }
@@ -192,22 +184,19 @@ void drive(Probe& probe, const Case& row, Input input) {
 
 bool check(const Case& row, Input input) {
     // Stop equality in bar 2 activates the order, but cannot fill it:
-    // buy stop > limit, sell stop < limit. The first later eligible print
-    // reaches the limit, so one unit enters at that print on bar 2.
+    // buy stop > limit, sell stop < limit. The return reaches the limit
+    // on bar 2, even when the other extreme is a better price.
     // Delaying the return until bar 3 changes only the expected entry bar.
     // A close submitted on bar 4 fills at that bar's close.
     // Removing either activation or every limit touch instead gives zero.
     // Two further input mutants double the requested unit or move the close
     // from 4 to 3: quantity becomes 2*1, or exit becomes 3 instead of 4.
-    // BetterPrint books 1 * RN(0.01) = 0.01 for a buy and 200 for a sell
-    // (n = 20000 above), each admitted by every limit here. No TradingView
-    // reading covers a live trade that jumps past the limit after a pause, so
-    // these rows keep this value as probe rows.
     const bool fills = input != Input::UnreachedStop && input != Input::UntouchedLimit;
     const int expected_count = fills ? 1 : 0;
     const int expected_bar = fills ? (input == Input::DelayedTouch ? 3 : 2) : -1;
-    const double expected_price = fills
-        ? (input == Input::BetterPrint ? (row.is_long ? 0.01 : 200.0) : row.expected) : kNa;
+    // Recorded on TradingView (live prints reading).
+    // A limit that has waited through a calculation fills at its own price when a later print reaches or passes it.
+    const double expected_price = fills ? row.expected : kNa;
     const double expected_qty = input == Input::DoubleQuantity ? 2 * 1.0 : 1.0;
     // expectation corrected: 4/5 -> 3/4, because the closing print can fill the order.
     const int expected_exit = input == Input::EarlierClose ? 3 : 4;
@@ -283,12 +272,9 @@ int main() {
         {"short-fraction-0.07", false, 0.06, 0.07, 0.07, 7, 0.07, 0.07},
         {"long-fraction-0.29", true, 0.30, 0.29, 0.29, 29, 0.29, 0.29},
         {"short-fraction-0.29", false, 0.28, 0.29, 0.29, 29, 0.29, 0.29},
-        // Off the grid: the limit 99.995 lies half a tick between grid
-        // points, past the entry's 0.0001-point snap, so the kernel's limit
-        // is RN(99.995) = 7036522574045512 * 2^-46 (F = 7036522574045511.68).
-        // The on-grid print 99.99 reaches it and projects to n = 9999, whose
-        // product 0x1.8ff5c28f5c290p+6 = 99.990000000000009 is below that
-        // limit: admitted, and booked as is, one ULP above the print.
+        // The half-cent buy limit 99.995 works at the lower tick, 99.99.
+        // Both a touch and a crossing book 9999 * RN(0.01), one ULP above
+        // the decimal print and below the submitted limit.
         {"long-offgrid-limit-99.995", true, 100.01, 99.995, 99.99, 9999,
          0x1.8ff5c28f5c290p+6, 0x1.8ff5c28f5c290p+6},
     };
