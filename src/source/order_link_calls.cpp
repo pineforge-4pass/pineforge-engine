@@ -133,23 +133,27 @@ void OrderLink::Run::require_live_id(const std::string& id) const {
     const auto limit = slab->live_order_ids_limit();
     if (!limit) return;
 
-    // An exit can work on several lots and have several legs on each.
-    // Only count distinct keys when there could be enough to reach the limit.
-    auto possible = machine.orders().size();
+    // A key can be queued, held on several lots or working on several legs.
+    // Skip the set only when even the upper bound fits another ID.
+    auto possible = machine.orders().size() + machine.cover().size() + machine.lots().size();
     for (const auto& lot : machine.lots()) possible += lot.exits.size();
     if (possible < limit) return;
 
     std::unordered_set<std::string_view> live;
-    for (const auto& order : machine.orders()) {
-        // A waiting margin call has no order id.
-        if (!order.margin) live.insert(order.call.key);
-    }
+    const auto collect = [&](const auto& items, auto active) {
+        for (const auto& item : items)
+            if (active(item)) live.insert(item.call.key);
+    };
+    // Use the standing orders, including covers still waiting for a lot.
+    // A waiting margin call has no order ID.
+    collect(machine.orders(), [](const auto& order) { return !order.margin; });
+    collect(machine.cover(), [](const auto& cover) { return cover.waiting; });
     for (const auto& lot : machine.lots()) {
-        for (const auto& exit : lot.exits) {
-            if (!exit.asleep && std::any_of(exit.work.begin(), exit.work.end(),
-                    [](const auto& leg) { return leg.steps > 0; }))
-                live.insert(exit.call.key);
-        }
+        live.insert(lot.id);
+        collect(lot.exits, [](const auto& exit) {
+            return !exit.asleep && std::any_of(exit.work.begin(), exit.work.end(),
+                [](const auto& leg) { return leg.steps > 0; });
+        });
     }
     if (live.size() >= limit && !live.count(id))
         throw ::pineforge::coded<std::runtime_error>(
@@ -226,17 +230,21 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
     auto key = std::make_pair(place, place == 0 ? entry_id : "");
     const auto known = numbers.find(key);
     const auto number = known == numbers.end() ? numbers.size() : known->second;
-    run.require_live_id(pine::orders::close_id(number));
-    if (known == numbers.end()) numbers.emplace(std::move(key), number);
-    const pine::orders::CloseCall call{
-        entry_id, number, finite_amount(qty), finite_amount(percent), immediately,
-        run.text(comment), run.note(Run::Note::Close, entry_id, comment)};
+    pine::orders::CloseCall call{
+        entry_id, number, finite_amount(qty), finite_amount(percent), immediately};
+    const auto send = [&](const std::string& id, auto submit) {
+        run.require_live_id(id);
+        if (known == numbers.end()) numbers.emplace(std::move(key), number);
+        call.text = run.text(comment);
+        call.ref = run.note(Run::Note::Close, entry_id, comment);
+        submit(run.machine, run.settings, run.moment(), call);
+    };
     // Generated close_all is an unsized close with an empty id. A sized
     // close still needs the numbered rule to honor its units or percentage.
     if (entry_id.empty() && std::isnan(call.qty) && std::isnan(call.percent))
-        pine::orders::close_all(run.machine, run.settings, run.moment(), call);
+        send(pine::orders::close_all_id, pine::orders::close_all);
     else
-        pine::orders::close(run.machine, run.settings, run.moment(), call);
+        send(pine::orders::close_id(number), pine::orders::close);
 }
 
 void OrderLink::close_all(const std::string& comment) {
