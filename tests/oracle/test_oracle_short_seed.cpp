@@ -335,36 +335,19 @@ void run_empty_held_id_fail_closed(bool source_long) {
             slippage_ = 0;
         }
         void on_source_bar(const Bar&) override {
-            if (bar_index_ == 0) {
-                strategy_entry("", source_long_);
-            } else if (bar_index_ == 1) {
-                strategy_entry("Opposite", !source_long_);
-                strategy_entry("", source_long_);
-                strategy_close("Opposite");
-                strategy_close("");  // close_all, never close(held-id)
-                queued_count_ = pending_orders_.size();
-            }
+            strategy_entry("", source_long_);
         }
-        PositionSide final_side() const { return position_side_; }
-        std::size_t queued_count() const { return queued_count_; }
     private:
         bool source_long_;
-        std::size_t queued_count_ = 0;
     };
 
     Probe probe(source_long);
-    Bar bars[] = {
-        flat_bar(600'000),
-        flat_bar(1'200'000),
-        flat_bar(1'800'000),
-        flat_bar(2'400'000),
-    };
-    probe.run(bars, 4);
+    const Bar bar = flat_bar(600'000);
+    probe.run(&bar, 1);
 
-    CHECK(probe.queued_count() == 3);
-    CHECK(probe.final_side() ==
-          (source_long ? PositionSide::LONG : PositionSide::SHORT));
-    CHECK(probe.trade_count() == 2);
+    // Recorded on TradingView (EID reading).
+    CHECK(probe.last_run_status() != 0);
+    CHECK(probe.last_error().find("requires a non-empty 'id'") != std::string::npos);
 }
 
 void run_mismatched_reentry_qty_fail_closed(bool source_long) {
