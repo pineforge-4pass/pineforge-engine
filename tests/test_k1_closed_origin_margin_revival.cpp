@@ -171,7 +171,7 @@ void check_path(const Outcome& out) {
         CHECK(trade.entry_bar_index == static_cast<int>(i) + 1);
         CHECK(trade.entry_incarnation != 0 && trade.entry_price == 100.0);
         CHECK(trade.exit_bar_index == 3 && trade.exit_price == 105.0);
-        // Derived, not measured: each stop closes its full lot at a loss.
+        // Derived, not measured (rule 10 Units of an exit, and the look at a lot's exits, + the closed trade's profit computed from its fill rows; probe K1R-4, read by 16:15): each stop closes its full lot at a loss.
         CHECK(trade.qty == 40.0 && trade.pnl == -200.0);
     }
 }

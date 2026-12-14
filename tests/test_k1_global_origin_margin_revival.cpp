@@ -220,7 +220,7 @@ std::uint64_t trade_digest(const std::vector<Trade>& trades) {
     return f.h;
 }
 
-void check_path(const Outcome& out, int margin_bar) {
+void check_path(const Outcome& out) {
     CHECK(out.error.empty());
     CHECK(out.observations.size() == 14);
     CHECK(out.positions.size() == 14);
@@ -273,8 +273,6 @@ void check_path(const Outcome& out, int margin_bar) {
             // At 175: equity 9800 - 40*75 = 6800; maintenance 7000.
             // The retained engine's 4x shortfall slice is 4*200/175 = 32/7.
             CHECK(trade.entry_id == "S" && trade.entry_bar_index == 5);
-            // Derived, not measured: a margin call here would fill on bar 11 in either mode.
-            CHECK(trade.exit_bar_index == margin_bar && trade.exit_price == 175.0);
             // Back to main's value: no TradingView reading says otherwise; without a declared quantity step a call is not rounded.
             CHECK(trade.qty == 32.0 / 7.0);
         } else if (trade.exit_id == "X") {
@@ -304,6 +302,9 @@ void check_path(const Outcome& out, int margin_bar) {
             CHECK(trade.pnl == 0.0);
         }
     }
+    // Derived, not measured (rule 21 The margin call: no units held, nothing to cut; probe K1R-5, read by 16:15): The position stays flat after both stops and no margin call trades.
+    CHECK(out.positions[7] == 0.0 && out.positions[10] == 0.0);
+    CHECK(margins == 0);
     // Derived, not measured: rule 9 closes both lots before the rise to 175 can cause a margin call.
     CHECK(through_x == 2 && margins == 0 && anchor_closes == 1);
     // Derived, not measured: the anchor close and both rule 9 stops give three trades.
@@ -315,14 +316,10 @@ void check_path(const Outcome& out, int margin_bar) {
 
 void global_original_revives_on_the_base_and_lane() {
     for (bool magnifier : {false, true}) for (bool recording : {false, true}) {
-        // Same suffix as measured F2, shifted +3: its margin bar 8 becomes
-        // 11, with or without distribution samples (re-pinned to the
-        // margin-call rule measured 2026-12-11).
-        const int margin_bar = 11;
         const auto retained = run(true, magnifier, recording);
         const auto erased = run(false, magnifier, recording);
-        check_path(retained, margin_bar);
-        check_path(erased, margin_bar);
+        check_path(retained);
+        check_path(erased);
         CHECK(erased.observations == retained.observations);
         CHECK(trade_digest(erased.trades) == trade_digest(retained.trades));
         CHECK(erased.open == retained.open);
