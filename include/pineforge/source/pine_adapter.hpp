@@ -2077,11 +2077,9 @@ private:
         double operand_ticks = 0.0;
     };
     void reset_projection() noexcept;
-    // The placement-time default quantity: the core's own conversion, read as
-    // a query (NativeStrategyHost::native_sized_units) and floored by the
-    // source.  The source's money band and affordability gates consume the
-    // number before any request exists.
-    double default_sizing_units(const PineSizingSnapshot&) const;
+    // A hypothetical price carries the sign of the answer. Compute the
+    // budget and whole steps at its magnitude before applying that sign.
+    double default_sizing_units(PineSizingSnapshot) const;
     // The three pieces of the default quantity the source keeps as its own
     // policy: the money the percentage is taken of (with its equity mark and
     // its ten-significant-digit rounding), whether a percentage fee is
@@ -2097,9 +2095,8 @@ private:
     // leaves out the fee its own order pays.
     bool default_sizing_reserves_cash_fee() const noexcept;
     double default_sizing_lot_floor(double units) const noexcept;
-    // Cash basis and fee reserve for the default quantity query.
-    std::optional<native_order::Sized> default_sizing_shape(
-        const PineSizingSnapshot&) const;
+    // The native conversion at the price magnitude, before the lot floor.
+    std::optional<double> default_sizing_quotient(const PineSizingSnapshot&) const;
     std::uint64_t key_for(const SourceId&, const SourceId& = {}) const noexcept;
     void refresh_pending_view() noexcept;
     using ReceiptHighWaterReader = std::uint64_t (*)(const NativeStrategyHost&) noexcept;

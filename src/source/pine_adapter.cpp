@@ -1410,16 +1410,21 @@ double PineExecutionAdapter::default_percent_of_equity() const noexcept {
 // long and short, flat, pyramided, after a partial close, reversing, priced
 // entries and strategy.order, point values 1 and 50) and all 366 trades of
 // corpus order-percent-equity-cash-commission-01.
-std::optional<native_order::Sized> PineExecutionAdapter::default_sizing_shape(
+std::optional<double> PineExecutionAdapter::default_sizing_quotient(
         const PineSizingSnapshot& sizing) const {
+    if (!std::isfinite(sizing.price) || !std::isfinite(sizing.fx)) {
+        engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
+                                             EngineValueReason::nonfinite);
+        return std::nullopt;
+    }
     native_order::Sized sized;
     sized.time = native_order::SizeTime::AtAcceptance;
     sized.price = native_order::SizePrice::SignalOnTick;
     sized.grid_policy = native_order::ExecutionGridPolicy::ExplicitUnits;
-    const auto from_cash = [&](double cash) -> std::optional<native_order::Sized> {
+    const auto from_cash = [&](double cash) -> std::optional<double> {
         if (!finite_positive(cash)) return std::nullopt;
         sized.basis = native_order::CashValue{cash};
-        return sized;
+        return require_host().native_sized_units(sized, sizing.price, sizing.equity, sizing.fx);
     };
     if (config_.default_qty_type == static_cast<int>(QtyType::CASH)) {
         if (!std::isfinite(config_.default_qty_value)) {
@@ -1517,23 +1522,13 @@ double PineExecutionAdapter::default_sizing_lot_floor(double units) const noexce
     return units;
 }
 
-// The placement-time default quantity: the source's money band and
-// affordability gates consume it before any request exists (entry(): "The TV
-// money band is a source policy"), so the source asks the core for its own
-// conversion and floors it -- the arithmetic exists once (R5 N11).
-double PineExecutionAdapter::default_sizing_units(const PineSizingSnapshot& sizing) const {
-    if (!finite_positive(sizing.price) || !finite_positive(sizing.fx)) {
-        if (!std::isfinite(sizing.price) || !std::isfinite(sizing.fx)) {
-            engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
-                                                 EngineValueReason::nonfinite);
-        }
-        return 0.0;
-    }
-    const auto sized = default_sizing_shape(sizing);
-    if (!sized) return 0.0;
-    const auto quotient = require_host().native_sized_units(
-        *sized, sizing.price, sizing.equity, sizing.fx);
-    return quotient ? default_sizing_lot_floor(*quotient) : 0.0;
+// Rule 18: reserve fees and count whole steps at the price magnitude.
+// Only a converted quantity carries the hypothetical price's sign.
+double PineExecutionAdapter::default_sizing_units(PineSizingSnapshot sizing) const {
+    const double price = sizing.price;
+    sizing.price = std::abs(price);
+    const auto quotient = default_sizing_quotient(sizing);
+    return quotient ? std::copysign(default_sizing_lot_floor(*quotient), price) : 0.0;
 }
 
 namespace detail {
@@ -3037,15 +3032,8 @@ double PineStrategyHost::default_entry_qty(double fill_price) const {
     const double rounded_price =
         nearest_tick(std::abs(fill_price), adapter_.staged_.syminfo.mintick);
     if (!finite_positive(rounded_price)) return 0.0;
-    sizing.price = rounded_price;
-    if (fill_price > 0.0) return adapter_.default_sizing_units(sizing);
-    const auto sized = adapter_.default_sizing_shape(sizing);
-    if (!sized) return 0.0;
-    const auto units = native_sized_units(
-        *sized, rounded_price, sizing.equity, sizing.fx);
-    // The core computes the positive-magnitude quotient once; apply the source
-    // lot floor before restoring the negative hypothetical price's sign.
-    return units ? -adapter_.default_sizing_lot_floor(*units) : 0.0;
+    sizing.price = std::copysign(rounded_price, fill_price);
+    return adapter_.default_sizing_units(sizing);
 }
 
 } // namespace pineforge::source
