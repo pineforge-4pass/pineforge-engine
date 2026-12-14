@@ -96,8 +96,9 @@ int main() {
         for (bool base_long : {true, false}) {
             const double with_closes = turn_size(bars, tf, base_long, true);
             const double reference = turn_size(bars, tf, base_long, false);
-            // Recorded on TradingView 2025-12-22 (15m / 1m, tv-round-9-3.txt lines 5-61 / 65-137):
-            // turn size equals the reference. The fixed default makes that one unit here.
+            // Turn size equals the reference: recorded on TradingView 2025-12-22, 15m and 1m
+            // (captures cap-p1ok0..cap-p1ok3, as-served sha256 272cce4a / 0a2d2058 / a808b17f / 6b498609).
+            // One unit: derived from recorded rules 6, 4, 7 with the fixed default of one.
             if (with_closes != reference || reference != 1) {
                 std::cerr << tf << "m " << (base_long ? "long" : "short")
                           << ": expected both turns to be 1; two closes=" << with_closes
