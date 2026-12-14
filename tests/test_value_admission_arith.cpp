@@ -438,9 +438,8 @@ void quantity_rows() {
         CHECK(host.probe_fill_qty(0, price, &contracts, &close_only, &partition) == 0);
         CHECK(same_bits(contracts, unquantized_units));
         CHECK(close_only == 0);
-        // derived from the rule; the old value had no TradingView reading
-        // 4. expectation corrected: 0 -> 1, because the quantity is fixed at submission.
-        CHECK(partition == PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT);
+        // Follows the interface: a supplied quantity or amount is partition 0; the old value had no TradingView reading.
+        CHECK(partition == PF_FILL_QTY_PARTITION_EXPLICIT);
     } else {
         std::fprintf(stderr, "NOT COMPARED [%s] opening units: expected %.17g, got no admitted order\n",
                      row, unquantized_units);

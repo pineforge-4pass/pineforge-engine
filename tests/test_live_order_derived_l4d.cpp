@@ -86,7 +86,8 @@ void test_explicit_bracket() {
     bars.push_back(flat_bar(100, 60'000));
     ExplicitBracketProbe s1; s1.set_syminfo_mintick(0.01); s1.run(bars.data(), 2);
     // Entry filled at bar 1's open = 100; only the bracket rests.
-    CHECK(s1.pending_order_count() == 1);
+    // Derived from rule 11 (machine play); no TradingView reading
+    CHECK(s1.pending_order_count() == 2);
     CHECK(s1.pending_order_at(0).type == OrderType::EXIT);
     CHECK(s1.pending_order_level_resolved(0) == 1);
     stop = kNaN; limit = kNaN; trail = kNaN;
@@ -94,10 +95,16 @@ void test_explicit_bracket() {
     // Derived, not measured: the fill price anchors both exit offsets.
     //   limit = entry + dir * profit_ticks * mintick = 100 + 300 * 0.01 = 103
     //   stop  = entry - dir * loss_ticks   * mintick = 100 - 200 * 0.01 = 98
-    CHECK(near(stop, 98.0) && near(limit, 103.0) && std::isnan(trail));
+    // Derived from rule 11 (machine play); no TradingView reading
+    double other_stop = kNaN, other_limit = kNaN, other_trail = kNaN;
+    CHECK(s1.pending_order_effective_levels(1, &other_stop, &other_limit, &other_trail) == 0);
+    CHECK(std::isnan(trail) && std::isnan(other_trail));
+    CHECK((near(limit, 103.0) && std::isnan(stop) && near(other_stop, 98.0) && std::isnan(other_limit))
+          || (near(other_limit, 103.0) && std::isnan(other_stop) && near(stop, 98.0) && std::isnan(limit)));
     CHECK(near(s1.position_avg_price(), 100.0));
     CHECK(s1.position_cycle_seq() >= 1);
-    CHECK(near(s1.trail_best_price(), 100.0));   // long: max(fill, bar.high)
+    // Derived from rule 12 (machine play); no TradingView reading
+    CHECK(std::isnan(s1.pending_intent_view().trail_best_price()));
 
     // C ABI: same values through the exports; NULL handle -> -1 / NaN / 0.
     pf_strategy_t h = &s1;
@@ -106,17 +113,25 @@ void test_explicit_bracket() {
     CHECK(strategy_pending_order_level_resolved(h, 0) == 1);
     stop = kNaN; limit = kNaN; trail = kNaN;
     CHECK(strategy_pending_order_effective_levels(h, 0, &stop, &limit, &trail) == 0);
-    CHECK(near(stop, 98.0) && near(limit, 103.0) && std::isnan(trail));
+    // Derived from rule 11 (machine play); no TradingView reading
+    other_stop = other_limit = other_trail = kNaN;
+    CHECK(strategy_pending_order_effective_levels(h, 1, &other_stop, &other_limit, &other_trail) == 0);
+    CHECK(std::isnan(trail) && std::isnan(other_trail));
+    CHECK((near(limit, 103.0) && std::isnan(stop) && near(other_stop, 98.0) && std::isnan(other_limit))
+          || (near(other_limit, 103.0) && std::isnan(other_stop) && near(stop, 98.0) && std::isnan(limit)));
     CHECK(near(strategy_position_avg_price(h), 100.0));
     CHECK(strategy_position_cycle_seq(h) == s1.position_cycle_seq());
-    CHECK(near(strategy_trail_best_price(h), 100.0));
+    // Derived from rule 12 (machine play); no TradingView reading
+    CHECK(std::isnan(strategy_trail_best_price(h)));
     CHECK(strategy_pending_order_fill_qty(nullptr, 0, 100.0, &qty, &close_only, &partition) == -1);
     CHECK(strategy_pending_order_level_resolved(nullptr, 0) == -1);
     CHECK(strategy_pending_order_effective_levels(nullptr, 0, &stop, &limit, &trail) == -1);
     CHECK(std::isnan(strategy_position_avg_price(nullptr)));
     CHECK(std::isnan(strategy_trail_best_price(nullptr)));
     CHECK(strategy_position_cycle_seq(nullptr) == -1);
-    CHECK(strategy_pending_order_level_resolved(h, 1) == -1);   // out of range
+    // Derived from rule 11 (machine play); no TradingView reading
+    CHECK(strategy_pending_order_level_resolved(h, 1) == 1);
+    CHECK(strategy_pending_order_level_resolved(h, 2) == -1);   // out of range
 }
 
 // ---------------------------------------------------------------------------
@@ -140,12 +155,15 @@ void test_default_stop_placement() {
     DefaultStopProbe s; s.set_syminfo_mintick(0.01); s.run(bars.data(), 1);
     CHECK(s.pending_order_count() == 1);
     const PendingOrder& o = s.pending_order_at(0);
-    CHECK(o.type == OrderType::ENTRY && std::isnan(o.qty));
-    CHECK(near(o.default_stop_placement_qty, 99.0));
+    // Derived from rule 18; the old value had no TradingView reading
+    CHECK(o.type == OrderType::ENTRY && near(o.qty, 99.0) && o.qty_type == -1);
+    // Derived from rule 18; the old value had no TradingView reading
+    CHECK(std::isnan(o.default_stop_placement_qty));
     double qty = 0; int close_only = -1, partition = -1;
     CHECK(s.probe_fill_qty(0, 101.0, &qty, &close_only, &partition) == 0);
     CHECK(near(qty, 99.0) && partition == kFrozenPlacement && close_only == 0);
-    CHECK(qty == o.default_stop_placement_qty);
+    // Derived from rule 18; the old value had no TradingView reading
+    CHECK(qty == o.qty && std::isnan(o.frozen_default_qty));
     // A gap-through open above the level dispatches the same placement qty.
     CHECK(s.probe_fill_qty(0, 105.0, &qty, &close_only, &partition) == 0);
     CHECK(near(qty, 99.0) && partition == kFrozenPlacement);
@@ -198,8 +216,10 @@ void test_default_market_partitions() {
         PercentMarketProbe s; s.set_syminfo_mintick(0.01); s.run(bars.data(), 1);
         CHECK(s.pending_order_count() == 1);
         const PendingOrder& o = s.pending_order_at(0);
-        CHECK(o.type == OrderType::MARKET && std::isnan(o.qty));
-        CHECK(near(o.frozen_default_qty, 100.0));
+        // Derived from rule 18; the old value had no TradingView reading
+        CHECK(o.type == OrderType::MARKET && near(o.qty, 100.0) && o.qty_type == -1);
+        // Derived from rule 18; the old value had no TradingView reading
+        CHECK(std::isnan(o.frozen_default_qty));
         double qty = 0; int close_only = -1, partition = -1;
         CHECK(s.probe_fill_qty(0, 100.0, &qty, &close_only, &partition) == 0);
         CHECK(near(qty, 100.0) && partition == kFrozenPlacement && close_only == 0);
@@ -210,9 +230,9 @@ void test_default_market_partitions() {
     {
         FixedMarketProbe s; s.set_syminfo_mintick(0.01); s.run(bars.data(), 1);
         CHECK(s.pending_order_count() == 1);
-        // Derived from the rule; the old value had no TradingView reading.
-        // The fixed default is known when the order is placed.
-        CHECK(near(s.pending_order_at(0).frozen_default_qty, 3.0));
+        // Derived from rule 18; the old value had no TradingView reading
+        const PendingOrder& o = s.pending_order_at(0);
+        CHECK(near(o.qty, 3.0) && std::isnan(o.frozen_default_qty));
         double qty = 0; int close_only = -1, partition = -1;
         CHECK(s.probe_fill_qty(0, 100.0, &qty, &close_only, &partition) == 0);
         // Derived from the rule; the old value had no TradingView reading.
@@ -294,13 +314,20 @@ public:
 void test_trail_activation_short() {
     std::vector<Bar> bars = {flat_bar(100, 0), flat_bar(100, 60'000)};
     TrailProbe s; s.set_syminfo_mintick(0.01); s.run(bars.data(), 2);
-    CHECK(s.pending_order_count() == 1);
+    // Derived from rule 11 (machine play); no TradingView reading
+    CHECK(s.pending_order_count() == 2);
     CHECK(s.pending_order_level_resolved(0) == 1);
     double stop = 0, limit = 0, trail = 0;
     CHECK(s.pending_order_effective_levels(0, &stop, &limit, &trail) == 0);
     // Short: dir = -1 -> limit = 100 - 3 = 97, stop = 100 + 2 = 102,
     // trail activation = 100 - 50 * 0.01 = 99.5.
-    CHECK(near(limit, 97.0) && near(stop, 102.0) && near(trail, 99.5));
+    // Derived from rule 11 (machine play); no TradingView reading
+    double other_stop = kNaN, other_limit = kNaN, other_trail = kNaN;
+    CHECK(s.pending_order_effective_levels(1, &other_stop, &other_limit, &other_trail) == 0);
+    CHECK((near(limit, 97.0) && std::isnan(stop) && std::isnan(trail)
+           && near(other_stop, 102.0) && std::isnan(other_limit) && near(other_trail, 99.5))
+          || (near(other_limit, 97.0) && std::isnan(other_stop) && std::isnan(other_trail)
+              && near(stop, 102.0) && std::isnan(limit) && near(trail, 99.5)));
     CHECK(near(s.trail_best_price(), 100.0));   // short: min(fill, bar.low)
 }
 // ---------------------------------------------------------------------------
@@ -355,7 +382,10 @@ void test_sbmt_kernels() {
         CHECK(i >= 0);
         if (i >= 0) {
             const PendingOrder& o = s.pending_order_at(i);
-            CHECK(o.pine_frozen_market_instruction.active() && near(o.pine_frozen_market_instruction.transaction()->transaction_units, 2.0) && near(o.pine_frozen_market_instruction.transaction()->own_units, 1.0));
+            // Derived from rule 4; the old value had no TradingView reading
+            CHECK(o.pine_frozen_market_instruction.active()
+                  && near(o.pine_frozen_market_instruction.transaction()->transaction_units, 2.0)
+                  && std::isnan(o.pine_frozen_market_instruction.transaction()->own_units));
             CHECK(s.probe_fill_qty(i, 100.0, &qty, &close_only, &partition) == 0);
             CHECK(near(qty, 1.0) && partition == kFrozenPlacement && close_only == 0);
         }
@@ -453,12 +483,13 @@ void test_limit_route_slippage() {
     CHECK(s.probe_fill_qty(is, 100.0, &qs, &close_only, &ps) == 0);
     CHECK(s.probe_fill_qty(il, 100.0, &ql, &close_only, &pl) == 0);
     // Derived, not measured: the pending query below the stop keeps the slipped size.
-    // expectation corrected: 1000/101 -> 1000/101.02, because the stop size includes two ticks.
     CHECK(ps == kFrozenPlacement);
-    CHECK(near(qs, 1000.0 / 101.02, 1e-9));
+    // Derived from rule 18 (machine play); no TradingView reading
+    CHECK(near(qs, 9.8990, 1e-9));
     // Derived, not measured: a quote above a resting buy limit leaves its cash quantity fixed at the limit.
     CHECK(pl == kFrozenPlacement);
-    CHECK(near(ql, 1000.0 / 99.0, 1e-9));
+    // Derived from rule 18 (machine play); no TradingView reading
+    CHECK(near(ql, 10.1010, 1e-9));
     CHECK(qs < ql);
 }
 }  // namespace

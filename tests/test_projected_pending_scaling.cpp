@@ -356,9 +356,8 @@ public:
             break;
         case Observer::Probe:
             CHECK(result == 0 && qty == 2.0 && close_only == 0);
-            // derived from the rule; the old value had no TradingView reading
-            // 4. expectation corrected: 0 -> 1, because the call fixes the two opening units.
-            CHECK(partition == PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT);
+            // Follows the interface: a supplied quantity or amount is partition 0; the old value had no TradingView reading.
+            CHECK(partition == PF_FILL_QTY_PARTITION_EXPLICIT);
             break;
         case Observer::Resolved: CHECK(result == 1); break;
         }
