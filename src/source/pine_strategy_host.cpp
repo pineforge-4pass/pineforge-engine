@@ -2872,13 +2872,12 @@ void source::PineStrategyHost::record_applied_range_end() {
 }
 
 void source::PineStrategyHost::scheduler_record_range_end(const Bar& terminal_bar) {
-    range_end_trades_.clear();
     // On the chart timeframe a probe's suppressed tail is the array's last bar and keeps the rows
     // ab9714be wrote (pine_scheduler.cpp:796); an aggregated run keeps its pending bars: no rows.
     if (stream_warmup_mode_ || realtime_tail_
         || (probe_suppress_tail_logic_ && native_aggregates_input_bars())
         || position_side_ == PositionSide::FLAT || !last_equity_point()
-        || !std::isfinite(terminal_bar.close)) return;
+        || !std::isfinite(terminal_bar.close)) return range_end_trades_.clear();
     const double fill_price = round_to_mintick(terminal_bar.close);
     // R5 audit lane Q6 (duplicate D5): the row loop itself is the kernel's
     // generic producer, called here at TradingView's own mark instead of

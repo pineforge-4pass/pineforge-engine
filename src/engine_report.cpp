@@ -2256,6 +2256,7 @@ void OpenReportRowSource::release() noexcept {
 void OpenReportRowSource::begin(
         double mark_price, std::int64_t mark_time_ms, int interval_index,
         double account_fx, bool was_long, std::size_t count) {
+    auto previous = std::move(excursions_);
     clear();
     was_long_ = was_long;
     mark_price_ = mark_price;
@@ -2264,7 +2265,10 @@ void OpenReportRowSource::begin(
     account_fx_ = account_fx;
     std::shared_ptr<OwnedExcursions> excursions;
     if (count != 0 && owner_ != nullptr && owner_->lot_excursion_hook_) {
-        excursions = std::make_shared<OwnedExcursions>();
+        excursions = previous.use_count() == 1
+            ? std::const_pointer_cast<OwnedExcursions>(previous)
+            : std::make_shared<OwnedExcursions>();
+        excursions->values.clear();
         excursions->values.set_directory(owner_->trades_.scratch_directory());
     }
     internal::ProfitSums marked;
