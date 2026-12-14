@@ -194,6 +194,22 @@ const Bar* OrderLink::first_source_bar(const NativeDecisionContext& context, con
     return last ? last - context.sub_index : fallback;
 }
 
+void OrderLink::walk_piece(const Bar& piece, std::size_t index, double chart_close,
+                           const Calculate& calculate, const Calculate& at_close) {
+    open(piece.open, calculate);
+    const bool high_first = detail::run_consumer(host_).path_high_first(piece);
+    // Equal prices still have distinct destinations on the walk.
+    move(high_first ? piece.high : piece.low, calculate,
+         high_first ? NativePathPhase::High : NativePathPhase::Low);
+    move(high_first ? piece.low : piece.high, calculate,
+         high_first ? NativePathPhase::Low : NativePathPhase::High);
+    // Equal closes share a calculation. Otherwise the jump takes any
+    // orders from the smaller close to the chart print.
+    if (index + 1 == run_->bar.piece_count && piece.close == chart_close)
+        return close_bar(chart_close, at_close);
+    move(piece.close, calculate, NativePathPhase::Close);
+}
+
 void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
     const auto& driver = detail::run_consumer(host_);
     const auto* point = driver.current_point();
@@ -214,7 +230,7 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
     };
     // A smaller bar can straddle two charts. The running range ends
     // with the chart's own prices, not the union of the smaller bars.
-    const auto at_close = [&](const Piece&, bool closing) {
+    const Calculate at_close = [&](const Piece&, bool closing) {
         calculate({bar.open, bar.high, bar.low, bar.close}, closing);
     };
 
@@ -229,22 +245,13 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
     for (std::size_t i = 0; i < count; ++i) {
         const auto& piece = bar.pieces[i];
         use_source(offset + i);
-        open(piece.open, calculate);
-        const bool high_first = driver.path_high_first(
-            {piece.open, piece.high, piece.low, piece.close, 0.0, run_->source_time_ms});
-        // Equal prices still have distinct destinations on the walk.
-        move(high_first ? piece.high : piece.low, calculate,
-             high_first ? NativePathPhase::High : NativePathPhase::Low);
-        move(high_first ? piece.low : piece.high, calculate,
-             high_first ? NativePathPhase::Low : NativePathPhase::High);
-        // Equal closes share a calculation. Otherwise the jump takes any
-        // orders from the smaller close to the chart print.
-        const bool terminal = i + 1 == count;
-        if (terminal && piece.close == bar.close) return close_bar(bar.close, at_close);
-        move(piece.close, calculate, NativePathPhase::Close);
+        walk_piece({piece.open, piece.high, piece.low, piece.close, 0.0, run_->source_time_ms},
+                   i, bar.close, calculate, at_close);
     }
-    use_source(last);
-    jump_to_close(bar.close, at_close);
+    if (started()) {
+        use_source(last);
+        jump_to_close(bar.close, at_close);
+    }
 }
 
 void OrderLink::finish_bar() {

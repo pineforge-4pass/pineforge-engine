@@ -875,22 +875,16 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
         auto& run = *link.run_;
         const Bar* begin = last - context.sub_index;
         for (auto* part = begin; part <= last; ++part) {
+            const auto index = static_cast<std::size_t>(part - begin);
             run.source_time_ms = part->timestamp;
-            run.source_index = static_cast<int>(part - begin);
+            run.source_index = static_cast<int>(index);
             if (single_print(*part)) {
-                if (part == last) link.jump_to_close(bar.close, at_close);
-                else link.open(part->open, calculate);
-                continue;
+                if (part != last || part->close != bar.close) link.open(part->open, calculate);
+            } else {
+                link.walk_piece(*part, index, bar.close, calculate, at_close);
             }
-            link.open(part->open, calculate);
-            const bool high_first = detail::run_consumer(host).path_high_first(*part);
-            link.move(high_first ? part->high : part->low, calculate,
-                      high_first ? NativePathPhase::High : NativePathPhase::Low);
-            link.move(high_first ? part->low : part->high, calculate,
-                      high_first ? NativePathPhase::Low : NativePathPhase::High);
-            if (part == last) link.close_bar(bar.close, at_close);
-            else link.move(part->close, calculate, NativePathPhase::Close);
         }
+        if (link.started()) link.jump_to_close(bar.close, at_close);
     } else {
         link.bar(chart_path(bar, context, host), calculate);
     }
