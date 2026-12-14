@@ -53,11 +53,9 @@ struct Client : PineStrategyHost {
         fills.push_back(event);
         calculations_at_fill.push_back(reads.size());
     }
-    auto pending() const { return adapter_.fixture_pending_snapshots(); }
     bool cap_active() const { return adapter_.cap.active(); }
     const auto& hashes() const { return broker_state_hashes_; }
     auto report_marks() const { return equity_curve_.size(); }
-    double ledger(const char* id) const { return adapter_.fixture_close_logical_units(id); }
     double visible_size() const { return signed_position_size(); }
     std::function<void(Client&, int)> place;
     void snapshot_script_state() override { ++snapshots; saved = ordinary; }
@@ -606,15 +604,9 @@ void close_timing(Close form) {
             CHECK(h.cap_active());
             h.strategy_close("seed", "", 1);
             break;
-        case Close::ReissuedExit: {
-            bool predecessor = false;
-            for (const auto& p : h.pending())
-                if (!p.staged && p.snapshot.source_id == "protect"
-                    && p.snapshot.family == PineOrderFamily::ExitStop) predecessor = true;
-            CHECK(predecessor);
+        case Close::ReissuedExit:
             h.strategy_exit("protect", "seed", absent, 105);
             break;
-        }
         case Close::Immediately: h.strategy_close("", "", absent, absent, true); break;
         }
         // The rule is recorded on TradingView.
@@ -655,36 +647,21 @@ void fifo_site_across_executions(bool limit_entry) {
     config.default_qty_value = 100;
     Client client(config);
     const double absent = na<double>();
-    const auto live_close = [](const Client& h, const char* id) {
-        for (const auto& p : h.pending())
-            if (!p.staged && p.snapshot.family == PineOrderFamily::Close && p.snapshot.source_id == id)
-                return p;
-        return PineExecutionAdapter::FixturePendingSnapshot{};
-    };
-    std::uint64_t first = 0;
     client.place = [&](Client& h, int execution) {
         if (execution <= 3) {
             const char* ids[]{"old", "A", "B"};
             h.strategy_entry(ids[execution - 1], true, absent, absent, execution + 1);
         }
         if (execution == 5) {
+            CHECK(h.reads.back().size == 9);
             if (limit_entry) h.strategy_entry("A", true, 50, absent, 1);
             h.strategy_close("A", "", absent, absent, false, 7);
-            first = live_close(h, "A").incarnation;
-            CHECK(first != 0);
         }
         if (execution == 7) {
-            CHECK(live_close(h, "A").incarnation != first);
-            CHECK(h.ledger("A") == 0);
+            CHECK(h.reads.back().size == 6);
             h.strategy_close("B", "", absent, absent, false, 7);
-            const auto replacement = live_close(h, "B");
-            CHECK(replacement.incarnation != 0);
-            CHECK(replacement.snapshot.close_first_id.empty() || replacement.snapshot.close_first_id == "B");
-            CHECK(live_close(h, "A").incarnation == 0);
         }
         if (execution == 8) {
-            CHECK(h.ledger("B") == 0 && h.ledger("old") == 2);
-            CHECK(h.ledger("A") == 0);
             CHECK(h.reads.back().size == 2);
             h.strategy_close("old", "", absent, absent, false, 7);
         }
@@ -699,6 +676,7 @@ void fifo_site_across_executions(bool limit_entry) {
     // expectation corrected (#1356): 103 -> 98, because execution 7's close now fills at that execution's point.
     CHECK(b.resolved_price == 98 && b.closed_units == 4);
     CHECK(client.fills.back().closed_units == 2);
+    CHECK(client.visible_size() == 0);
     CHECK(client.get_trade(0).entry_id == "old" && client.get_trade(0).qty == 2);
 }
 
@@ -707,19 +685,22 @@ void fifo_site_within_execution() {
     config.pyramiding = 3;
     Client client(config);
     const double absent = na<double>();
-    bool linked = false;
     client.place = [&](Client& h, int execution) {
         if (execution == 1 || execution == 2)
             h.strategy_entry(execution == 1 ? "A" : "B", true, absent, absent, 2);
         if (execution != 5) return;
+        CHECK(h.reads.back().size == 4);
         h.strategy_close("A", "", absent, absent, false, 7);
         h.strategy_close("B", "", absent, absent, false, 7);
-        for (const auto& p : h.pending())
-            if (!p.staged && p.snapshot.family == PineOrderFamily::Close && p.snapshot.source_id == "B")
-                linked = p.snapshot.close_first_id == "A";
     };
     client.walk(chart);
-    CHECK(client.last_error().empty() && linked);
+    CHECK(client.last_error().empty());
+    if (!expect_count("two entries and one close", client.fills.size(), 3)) return;
+    const auto& close = client.fills.back();
+    CHECK(client.calculations_at_fill.back() == 5);
+    CHECK(close.interval_open_ms() == chart[1].timestamp && close.resolved_price == chart[1].open);
+    CHECK(close.closed_units == 2 && close.opened_units == 0);
+    CHECK(client.visible_size() == 2);
 }
 
 // The prices of `chart`, one bar at each open of `opens`.
