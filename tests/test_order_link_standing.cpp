@@ -133,6 +133,43 @@ void waiting_exit() {
     s.finish();
 }
 
+void shared_note_on_two_covers() {
+    Strategy s;
+    s.play(0, 50, [&](bool) {
+        s.strategy_order("lot", true, 4);
+        s.strategy_exit("take", "lot", 54, none, none, none, none, 25);
+        s.strategy_exit("take", "", 56, none, none, none, none, 50);
+    });
+    s.play(1, 50, [&](bool) { s.strategy_order("lot", true, 4); });
+
+    // Derived from rule 11; the old value had no TradingView reading
+    const auto requests = [&](int expected, double named_percent) {
+        const auto& view = s.pending_intent_view();
+        const int count = view.size();
+        if (count != expected) {
+            std::cerr << "NOT COMPARED: standing exits " << count << ", expected " << expected << '\n';
+            ++failures;
+            return;
+        }
+        // The younger lot owns the last two rows before and after the sale.
+        pf_pending_order_v1_t named{}, general{};
+        check(view.copy_v1(count - 2, &named) == 0 && named.limit_price == 54
+              && std::string(named.from_entry) == "lot" && same(named.qty_percent, named_percent),
+              "named exit took the wrong request");
+        check(view.copy_v1(count - 1, &general) == 0 && general.limit_price == 56
+              && !general.from_entry[0] && general.qty_percent == 50,
+              "general exit lost its request");
+    };
+    s.play(2, 50, [&](bool) {
+        requests(4, 25);
+        s.strategy_order("trim", false, 4);
+    });
+    s.play(3, 50);
+    // Closing the first lot ends only the named cover. Both exits remain.
+    requests(2, none);
+    s.finish();
+}
+
 void cancel_now() {
     Strategy s;
     s.play(0, 50, [&](bool) {
@@ -179,6 +216,7 @@ int main() {
     queue_order();
     lot_exit();
     waiting_exit();
+    shared_note_on_two_covers();
     cancel_now();
     many_limits();
     missing_values();

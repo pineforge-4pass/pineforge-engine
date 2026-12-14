@@ -226,14 +226,15 @@ void look_after_cut() {
     expect_after_f(m, "M", 3, "X", 26);
 }
 
-// Rule 11b. Repeating the last call keeps the cut.
+// Rule 11b. The last call asked for 26, but the record still says 14.
 void direct_repeat_after_cut() {
     auto m = after_group_cut();
     call_x(m, 26);
-    expect_after_f(m, "X", 21, "M", 3);
+    // Derived from rule 11 (machine play); no TradingView reading
+    expect_after_f(m, "M", 3, "X", 26);
 }
 
-// Rule 11c. Calling the recorded size keeps the cut too.
+// Rule 11c. Calling the recorded size keeps the cut.
 void call_back_to_record_after_cut() {
     auto m = after_group_cut();
     call_x(m, 14);
