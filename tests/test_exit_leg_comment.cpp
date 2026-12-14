@@ -57,6 +57,8 @@ public:
     const double units;
     int exit_calls = 0;
     std::int64_t exit_called_at = -1;
+    std::vector<std::string> fill_comments;
+    std::optional<std::string> script_comment;
 
     Strategy(bool buy, bool variant, bool selected, const Exit& exit)
         : buy_(buy), selected_(selected), exit_(exit), units(variant ? 3.5 : 2.) {
@@ -68,7 +70,15 @@ public:
         set_syminfo_metadata("qty_step", variant ? 0.5 : 1.);
     }
 
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext&) override {
+        if (fill.request().label == exit_id)
+            fill_comments.push_back(fill.request().comment);
+    }
+
     void on_source_bar(const Bar& bar) override {
+        if (!script_comment && closed_trade_count() == 1)
+            script_comment = closed_trade_exit_comment(0);
         if (bar.timestamp == chart_time(1))
             strategy_entry(entry_id, buy_, na_price, na_price, units);
         if (bar.timestamp != chart_time(selected_ ? 1 : 2)) return;
@@ -199,13 +209,17 @@ bool run_row(const char* rule, Leg leg, bool buy, bool variant, Mode mode, Exit 
     require_equal(row, "exit price", t.exit_price, expected_fill);
     require_in_interval(row, "exit bar", t.exit_time, chart_time(fill_bar), chart_time(fill_bar + 1));
     require_equal(row, "quantity", t.qty, host.units);
-    if (t.exit_comment != expected) {
-        std::cout << "FAIL " << row << " exit_comment actual=" << std::quoted(t.exit_comment)
-                  << " expected=" << std::quoted(expected) << '\n';
-        return false;
-    }
-    std::cout << "PASS " << row << " exit_comment=" << std::quoted(t.exit_comment) << '\n';
-    return true;
+    require_equal(row, "exit fills", host.fill_comments.size(), 1U);
+    require_equal(row, "script read", host.script_comment.has_value(), true);
+    const auto& fill = host.fill_comments.front();
+    const auto& script = *host.script_comment;
+    const bool ok = fill == expected && t.exit_comment == expected && script == expected;
+    std::cout << (ok ? "PASS " : "FAIL ") << row
+              << " fill.comment=" << std::quoted(fill)
+              << " trade.exit_comment=" << std::quoted(t.exit_comment)
+              << " closedtrades.exit_comment()=" << std::quoted(script)
+              << " expected=" << std::quoted(expected) << '\n';
+    return ok;
 }
 
 bool pending_leg_comment_hash() {
@@ -294,6 +308,12 @@ int main() try {
                 check("profit-only", Leg::Stop, "", "TP", std::nullopt, std::nullopt, exit_id);
                 // The trailing leg prints its own comment when it fills; measured on TradingView with owned scripts (2026-12-04).
                 check("trailing", Leg::Trail, "", std::nullopt, "SL", "TR", "TR");
+                // The trailing stop must never borrow the plain stop's comment.
+                check("precedence-empty", Leg::Trail, "X", std::nullopt, "SL", "", "X");
+                check("empty-to-id", Leg::Trail, "", std::nullopt, "SL", "", exit_id);
+                check("omitted-to-id", Leg::Trail, "", std::nullopt, "SL", std::nullopt, exit_id);
+                check("precedence", Leg::Trail, "X", std::nullopt, "SL", "TR", "TR");
+                check("common", Leg::Trail, "X", std::nullopt, "SL", std::nullopt, "X");
             }
         }
     }
