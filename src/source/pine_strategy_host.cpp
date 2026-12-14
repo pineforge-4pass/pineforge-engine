@@ -47,9 +47,6 @@ namespace pineforge {
 using namespace source;
 
 namespace {
-constexpr std::string_view kClosePrefix = "__close__";
-constexpr std::string_view kCloseExitTextPrefix = "Close entry(s) order ";
-
 bool currency_code_valid(const std::string& code) noexcept;
 ::pineforge::detail::ScratchStoreConfig command_scratch_config(
         std::size_t page_size, ::pineforge::detail::ScratchKeyOrder order) noexcept {
@@ -1337,18 +1334,11 @@ int source::PineStrategyHost::last_bar_dual_entry_path() const {
 }
 
 std::string source::PineStrategyHost::closed_trade_exit_id(int idx) const {
-    auto id = BacktestEngine::closed_trade_exit_id(idx);
-    if (id.size() > kClosePrefix.size() && id.compare(0, kClosePrefix.size(), kClosePrefix) == 0)
-        id.replace(0, kClosePrefix.size(), kCloseExitTextPrefix);
-    return id;
+    return PineExecutionAdapter::script_exit_id(BacktestEngine::closed_trade_exit_id(idx));
 }
 
 bool source::PineStrategyHost::closed_trade_exit_id_equals(int idx, std::string_view rhs) const {
-    const auto suffix = rhs.compare(0, kCloseExitTextPrefix.size(), kCloseExitTextPrefix) == 0
-        ? rhs.substr(kCloseExitTextPrefix.size()) : std::string_view{};
-    if (const auto match = trades_.exit_id_suffix_matches(idx, kClosePrefix, suffix))
-        return *match;
-    return BacktestEngine::closed_trade_exit_id_equals(idx, rhs);
+    return PineExecutionAdapter::script_exit_id_is(trades_, idx, rhs);
 }
 
 double source::PineStrategyHost::open_entry_fees_paid() const {
