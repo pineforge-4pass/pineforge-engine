@@ -183,7 +183,7 @@ public:
             return;
         }
         const auto& levels = exit_.exit_levels;
-        strategy_exit(exit_.source_id, exit_.from_entry, levels.limit, levels.stop,
+        strategy_exit("restored", exit_.from_entry, levels.limit, levels.stop,
                       levels.trail_points, levels.trail_offset, levels.trail_price,
                       exit_.qty_percent, exit_.comment, exit_.requested_qty);
         status = pending_intent_view().copy_v1(0, &row);
