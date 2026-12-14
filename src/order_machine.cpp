@@ -114,6 +114,12 @@ bool at_market(const std::vector<Leg>& legs) {
     return legs.size() == 1 && legs.front().kind == Price::Market;
 }
 
+std::vector<Leg> market_close(const Call& call) {
+    Leg leg{Price::Market};
+    leg.text = call.text;
+    return {leg};
+}
+
 bool working(const Working& work) {
     return work.level && work.steps > 0;
 }
@@ -558,7 +564,11 @@ void Machine::update(Due due, Steps direction, Steps available) {
             return;
         }
     }
-    erase_if(orders, [](const Order& o) { return o.margin; });
+    erase_if(orders, [&](const Order& o) {
+        if (!o.margin) return false;
+        end_cover(o.place);
+        return true;
+    });
     if (!due.steps) return;
     const auto send = [&](Steps steps, Ticket owner) {
         Order call;
@@ -572,6 +582,7 @@ void Machine::update(Due due, Steps direction, Steps available) {
     };
     if (due.highest) {
         send(due.steps, 0);
+        reset_book();
     } else {
         // One call spends one size across the lots in exit order.
         Steps left = due.steps;
@@ -581,7 +592,6 @@ void Machine::update(Due due, Steps direction, Steps available) {
             if (part) send(part, lot->number);
         }
     }
-    reset_book();
 }
 
 void Machine::booked(const Booked& lot) {
@@ -590,12 +600,22 @@ void Machine::booked(const Booked& lot) {
     update(money_->booked(lot, waiting()), lot.steps);
 }
 
-// At most one call waits. Its lots share a name from the halt look
-// or, for a shortage first found while booking, from collection.
+// Rule 21c. A shortage found while booking becomes an order only at
+// the halt look or at collection. Its parts share a name and one cover.
 void Machine::number(Order& order, std::string& call_name) {
     if (!awaiting_number(order)) return;
-    if (call_name.empty()) call_name = "Margin call " + std::to_string(state_.margin_calls++);
-    order.call.lot_id = call_name;
+    if (call_name.empty()) {
+        call_name = "Margin call " + std::to_string(state_.margin_calls++);
+        order.call.lot_id = call_name;
+        if (!order.owner) return; // The single order already reset the book.
+        // A new lot gets its own market exit until the first part trades (rule 21d).
+        keep_cover({order.call, {}, QuantityIntent::all(), market_close(order.call),
+                    false, order.place}, state_.cover.end());
+    } else {
+        order.call.lot_id = call_name;
+    }
+    // Rule 7: play each part once, against its own lot first.
+    play(order, sign(order.side) * order.steps, order.owner);
 }
 
 void Machine::look(double price) {
@@ -681,9 +701,8 @@ std::vector<Outcome> Machine::order(Call call, Side side, double units, Price pr
 
 std::vector<Outcome> Machine::close(Call call, Scope scope, QuantityIntent wish, bool close_by_id) {
     if (!close_by_id) return close(std::move(call), std::move(scope), wish);
-    Leg leg{Price::Market};
-    leg.text = call.text;
-    return exit(std::move(call), std::move(scope), wish, {leg});
+    auto legs = market_close(call);
+    return exit(std::move(call), std::move(scope), wish, std::move(legs));
 }
 
 std::vector<Outcome> Machine::close(Call call, Scope scope, QuantityIntent wish) {
@@ -910,7 +929,7 @@ std::vector<Outcome> Machine::cancel(const std::string& id) {
         return true;
     });
     removed |= erase_if(state_.cover, [&](const Cover& c) {
-        if (c.call.key != id) return false;
+        if (c.call.key != id || queued(c)) return false;
         withdrawals.cover(c.call);
         return true;
     });
@@ -937,8 +956,10 @@ std::vector<Outcome> Machine::cancel(const std::string& id) {
 std::vector<Outcome> Machine::cancel_all() {
     std::vector<Outcome> result;
     Withdrawals withdrawals{result, state_.here};
-    for (const auto& order : orders())
+    for (const auto& order : orders()) {
         if (!order.margin) withdrawals.order(order);
+        else end_cover(order.place);
+    }
     // Only the account's compulsory close has a scope in the margin slot.
     erase_if(state_.orders, [](const Order& o) { return !o.margin || !o.close; });
     for (const auto& c : cover()) withdrawals.cover(c.call);
@@ -1154,7 +1175,7 @@ std::vector<Outcome> Machine::exit(Call call, Scope scope, QuantityIntent wish,
     }
     if (!scope.id.empty()) remember(scope.id);
     const auto old = std::find_if(state_.cover.begin(), state_.cover.end(), [&](const Cover& c) {
-        return c.call.key == call.key && c.scope.id == scope.id;
+        return c.call.key == call.key && c.scope.id == scope.id && !queued(c);
     });
     Cover next{std::move(call), std::move(scope), wish, std::move(legs), mine.empty()};
     next.number = ++state_.tail;
@@ -1167,9 +1188,24 @@ std::vector<Outcome> Machine::exit(Call call, Scope scope, QuantityIntent wish,
         if (what == What::Nothing || part == What::Replaced
             || (what == What::Kept && part == What::Placed)) what = part;
     }
+    keep_cover(std::move(next), old);
+    return result;
+}
+
+void Machine::keep_cover(Cover next, std::vector<Cover>::iterator old) {
     if (old == state_.cover.end()) state_.cover.push_back(std::move(next));
     else *old = std::move(next);
-    return result;
+}
+
+// A cover with an order's ticket belongs to that order, not to a
+// caller's key. Once collected, it stays with the round until the fill.
+bool Machine::queued(const Cover& cover) const {
+    return std::any_of(orders().begin(), orders().end(),
+                       [&](const Order& order) { return order.place == cover.number; });
+}
+
+void Machine::end_cover(Ticket place) {
+    erase_if(state_.cover, [place](const Cover& c) { return c.number == place; });
 }
 
 void Machine::open(const Fill& fill, Round& round) {
@@ -1232,6 +1268,7 @@ Fill Machine::fill(const Turn& due, Round& round) {
         return result;
     }
     act(order.call.group, &due, &round);
+    end_cover(order.place);
     Ticket partial = 0; // Only the last cut can leave a lot to review.
     const Steps change = sign(order.side) * order.steps;
     const Steps rest = spend(state_.lots, change, [&](const Lot& lot) {
@@ -1357,8 +1394,12 @@ std::vector<Fill> Machine::immediate() {
     take_call(round.later);
     // The closing calculation remakes each lot's exit behind the
     // orders just placed. A single order for the book keeps its place.
-    for (auto& due : round.later)
-        if (due.owner) due.order.place = ++state_.tail;
+    for (auto& due : round.later) {
+        if (!due.owner) continue;
+        const auto old = std::exchange(due.order.place, ++state_.tail);
+        for (auto& c : state_.cover)
+            if (c.number == old) c.number = due.order.place;
+    }
     return rounds(round);
 }
 
@@ -1526,6 +1567,9 @@ void Machine::collect(const Lot& lot, const Exit& x, Round& round, bool limits, 
         const Price price{p.kind, *p.level};
         if (!trigger(price, side, through).reached(side, round.price)) continue;
         Order order{x.call, side, p.steps, price, {}, p.place, false};
+        // A cover lent by a queued order carries its fill reason.
+        for (const auto& due : round.turn)
+            if (due.order.place == x.cover) order.margin = due.order.margin;
         order.team = x.team;
         order.call.ref = p.ref;
         order.call.text = p.text;

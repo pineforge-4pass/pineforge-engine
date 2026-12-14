@@ -112,7 +112,7 @@ struct Cover {
     // Waiting survives a flat position so a pending opening gets its exit.
     // Covering ends there or the next holding would inherit an old exit.
     bool waiting = false;
-    Ticket number = 0; // shared by all the lots of this call
+    Ticket number = 0; // shared by all lots; a queued close lends its place until it trades
 };
 
 struct TrailState {
@@ -425,6 +425,9 @@ private:
     void number(Order& order, std::string& call_name);
     void booked(const Booked& lot);
     void take_call(std::vector<Turn>& turns);
+    void keep_cover(Cover next, std::vector<Cover>::iterator old);
+    bool queued(const Cover& cover) const;
+    void end_cover(Ticket place);
     void play(const Order& order, Steps change, Ticket owner = 0, const Round* round = nullptr);
     void sleep_exits(Lot& lot, const Round* round = nullptr);
     Ticket join(const Group& group, Ticket place);
