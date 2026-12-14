@@ -1786,9 +1786,9 @@ protected:
     // An N-day timeframe ("2D", "3D", ...) is compared here by the period of
     // TradingView's N-day partition holding each bar (N trading dates counted
     // from the year's first, src/source/multi_day_periods.hpp), the partition
-    // an N-day request.security reads. Every other timeframe, another
-    // symbol's requested context, and an N-day timeframe whose partition this
-    // run cannot build keep the namespace-level answer (pine_strategy_host.cpp).
+    // an N-day request.security reads. N-week boundaries use the requested
+    // session's trading dates, including for another symbol. Other timeframes
+    // and unavailable N-day partitions keep the namespace-level answer.
     // The run's partitions are no member of this class, whose layout is the
     // generated script's ABI: they are parked with the consumer that serves
     // the run (TimeframeChangeState, src/source/pine_host_reads.hpp).

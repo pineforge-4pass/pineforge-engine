@@ -33,6 +33,10 @@
 namespace pineforge {
 namespace internal {
 
+// Trading date of the period boundary used by crosses_boundary (Monday for weeks).
+int64_t session_period_key(int64_t ms, const std::string& tz, const std::string& session,
+                           CalendarPeriod period);
+
 // Build the chart partition from ordered calendar days, given as open and
 // exclusive close. The caller supplies a nonempty calendar.
 void build_calendar_day_partition(

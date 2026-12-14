@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -2548,6 +2549,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
         feeds.days = days;
         feeds.chart = bars.data();
         feeds.n_chart = static_cast<int>(bars.size());
+        // Recorded on TradingView (clock reading).
         feeds.daily_chart = internal::tf_to_clock_seconds(input_tf_) == 86400;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
         if (aux_security_feed_enabled()) {
@@ -3356,11 +3358,6 @@ int64_t source::PineStrategyHost::chart_bar_close_ms(int64_t stamp) const {
 namespace {
 
 constexpr std::int64_t kTimeOffsetMinuteMs = 60'000;
-// The farthest the calendar walk looks for a traded minute: past any
-// weekend and any run of closed days.
-constexpr int kTimeOffsetCalendarMinutes = 16 * 24 * 60;
-// The most chart bars a step inside a tf bar may pass before it leaves it.
-constexpr int kTimeOffsetBarsPerStep = 100'000;
 
 }  // namespace
 
@@ -3428,14 +3425,13 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
         while (!input_is_chart && it != input.end() && chart_open_of(it->timestamp) < at)
             ++it;
         if (it != input.end()) return chart_open_of(it->timestamp);
+        // The symbol's session repeats on its local week. Walk actual
+        // minutes, including over a clock change that skips a window.
         std::int64_t t = at;
-        for (int k = 0; k < kTimeOffsetCalendarMinutes; ++k, t += kTimeOffsetMinuteMs) {
-            if (session_trades_at(sym_session, sym_tz, t)) {
-                const std::int64_t slot = chart_slot_of(t);
-                return is_na(slot) || slot < at ? t : slot;
-            }
-        }
-        return na<int64_t>();
+        while (!session_trades_at(sym_session, sym_tz, t))
+            t += kTimeOffsetMinuteMs;
+        const std::int64_t slot = chart_slot_of(t);
+        return is_na(slot) || slot < at ? t : slot;
     };
     // The last chart bar opening before `before`: the retained input's while
     // it holds the instant (a stream's warmup ends where its live bars
@@ -3452,13 +3448,10 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
         const bool held = !scheduler_.retains_stream() || it != input.end();
         if (held && it != input.begin()) return chart_open_of(std::prev(it)->timestamp);
         std::int64_t t = before - kTimeOffsetMinuteMs;
-        for (int k = 0; k < kTimeOffsetCalendarMinutes; ++k, t -= kTimeOffsetMinuteMs) {
-            if (session_trades_at(sym_session, sym_tz, t)) {
-                const std::int64_t slot = chart_slot_of(t);
-                return is_na(slot) || slot >= before ? t : slot;
-            }
-        }
-        return na<int64_t>();
+        while (!session_trades_at(sym_session, sym_tz, t))
+            t -= kTimeOffsetMinuteMs;
+        const std::int64_t slot = chart_slot_of(t);
+        return is_na(slot) || slot >= before ? t : slot;
     };
     // A slot of the symbol's session that the input holds no bar for: the first one at or after
     // `from` and before `held`, the input's next chart bar past the bar or slot `after`.
@@ -3622,30 +3615,26 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
         if (is_na(held)) return na<int64_t>();
         return close ? chart_close_of(held) : held;
     }
-    for (int k = 0; k < -timeframe_bars_back && !is_na(open); ++k) {
-        // The first chart bar past this tf bar's end that a tf bar holds.
-        const std::int64_t end = tf_close_of(open);
-        std::int64_t at = chart_open_past(open, is_na(end) || end <= open ? open + 1 : end);
-        std::int64_t next = na<int64_t>();
-        for (int guard = 0; guard < kTimeOffsetBarsPerStep && !is_na(at); ++guard) {
-            next = tf_open_of(at);
-            if (!is_na(next) && next > open) break;
-            next = na<int64_t>();
-            at = next_chart_open(at);
+    // A step ends at the next distinct requested open, however many chart
+    // slots intervene. Stop if the chart itself can no longer advance.
+    // Recorded on TradingView (clock reading).
+    const auto adjacent_open = [&](std::int64_t at, const auto& advance, const auto& beyond) {
+        std::int64_t previous = open;
+        while (!is_na(at) && beyond(at, previous)) {
+            const auto candidate = tf_open_of(at);
+            if (!is_na(candidate) && beyond(candidate, open)) return candidate;
+            previous = at;
+            at = advance(at);
         }
-        open = next;
+        return na<std::int64_t>();
+    };
+    for (int k = 0; k < -timeframe_bars_back && !is_na(open); ++k) {
+        const std::int64_t end = tf_close_of(open);
+        const auto at = chart_open_past(open, is_na(end) || end <= open ? open + 1 : end);
+        open = adjacent_open(at, next_chart_open, std::greater<>{});
     }
     for (int k = 0; k < timeframe_bars_back && !is_na(open); ++k) {
-        // The last chart bar before this tf bar's open that a tf bar holds.
-        std::int64_t at = chart_open_before(open);
-        std::int64_t prev = na<int64_t>();
-        for (int guard = 0; guard < kTimeOffsetBarsPerStep && !is_na(at); ++guard) {
-            prev = tf_open_of(at);
-            if (!is_na(prev) && prev < open) break;
-            prev = na<int64_t>();
-            at = chart_open_before(at);
-        }
-        open = prev;
+        open = adjacent_open(chart_open_before(open), chart_open_before, std::less<>{});
     }
     if (is_na(open)) return na<int64_t>();
     return close ? tf_close_of(open) : open;
@@ -3902,9 +3891,8 @@ double source::PineStrategyHost::request_currency_rate(
 // (multi_day_periods.hpp). The two bars are therefore compared by the open of
 // the period of that partition holding each: the partition an N-day
 // request.security reads (scheduler_prepare_security_sequence), from the same
-// feeds and symbol facts. The zero-stamp guard, a single-unit or intraday
-// timeframe, a W or M multiple, another symbol's requested context and a
-// partition the rule does not yield stay the namespace-level answer.
+// feeds and symbol facts. Weeks can be grouped directly by trading date,
+// including in a requested symbol's context, without a chart partition.
 //
 // The run's partitions are parked in the consumer's host-state slot for this
 // host and run (detail::TimeframeChangeState, pine_host_reads.hpp), never in
@@ -3919,18 +3907,37 @@ double source::PineStrategyHost::request_currency_rate(
 bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr_ms,
                                          const std::string& tf, const std::string& tz,
                                          const std::string& session) const {
-    if (prev_ms == 0 || curr_ms == 0) return false;
-    const int days = multi_day_count(tf);
-    if (days == 0 || foreign_context_ != nullptr || tz != syminfo_.timezone
-        || session != syminfo_.session) {
+    using Unit = native_calendar::TimeframeUnit;
+    const auto period = native_calendar::parse_timeframe(tf);
+    if (prev_ms == 0 || curr_ms == 0 || !period
+        || (period->unit() != Unit::Week
+            && (period->unit() != Unit::Day || period->count() == 1
+                || foreign_context_ != nullptr || tz != syminfo_.timezone
+                || session != syminfo_.session))) {
         return pineforge::tf_change(prev_ms, curr_ms, tf, tz, session);
     }
+    if (period->unit() == Unit::Week) {
+        // Count from the first Monday of the week key's year. Days before
+        // January's first Monday still belong to December's final group.
+        // Recorded on TradingView (clock reading).
+        const std::int64_t width = 7LL * period->count();
+        const auto group = [&](std::int64_t ms) {
+            const auto monday = internal::session_period_key(ms, tz, session, CalendarPeriod::WEEK);
+            const auto year = native_calendar::native_civil_date(monday).year;
+            const auto january = native_calendar::native_civil_days(year, 1, 1);
+            const auto first_monday = january + (monday - january) % 7;
+            return monday - (monday - first_monday) % width;
+        };
+        return group(prev_ms) != group(curr_ms);
+    }
+    const int days = period->count();
     const auto build_partition = [&] {
         const auto bars = scheduler_.retained_input();
         MultiDayFeeds feeds;
         feeds.days = days;
         feeds.chart = bars.data();
         feeds.n_chart = static_cast<int>(bars.size());
+        // Recorded on TradingView (clock reading).
         feeds.daily_chart = internal::tf_to_clock_seconds(input_tf_) == 86400;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
         if (aux_security_feed_enabled()) {

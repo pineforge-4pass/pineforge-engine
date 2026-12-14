@@ -1195,8 +1195,8 @@ static int64_t session_window_close_ms(int64_t ms, const std::string& tz,
 /// forex months at the session closing on the 1st, while equity/24x7 feeds —
 /// whose sessions open and close on one local date — resolve exactly as
 /// before (weeks stay Monday-partitioned over traded days; months unchanged).
-static int64_t session_period_key(int64_t ms, const std::string& tz, const std::string& session,
-                                  CalendarPeriod period) {
+int64_t internal::session_period_key(int64_t ms, const std::string& tz, const std::string& session,
+                                     CalendarPeriod period) {
     if (const auto group = internal::TradingPeriod::at(ms, tz, session, period)) return group->first_date;
     return session_period_first_day(calendar_session_day(ms, tz, session), session, period)
         + internal::session_trading_date_shift_days(session);
@@ -1254,8 +1254,8 @@ bool crosses_boundary(int64_t prev_ms, int64_t curr_ms, CalendarPeriod period,
                    prev_tm.tm_year != curr_tm.tm_year;
         case CalendarPeriod::WEEK:
         case CalendarPeriod::MONTH:
-            return session_period_key(prev_ms, tz, session, period)
-                   != session_period_key(curr_ms, tz, session, period);
+            return internal::session_period_key(prev_ms, tz, session, period)
+                   != internal::session_period_key(curr_ms, tz, session, period);
         case CalendarPeriod::NONE:
             return false;
     }
