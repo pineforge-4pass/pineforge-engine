@@ -22,8 +22,8 @@ bool all_in(const admission::CommandObservation& o) {
     if (!o.original_sizing) return false;
     const auto& c=o.configuration;const auto& s=*o.original_sizing;
     const double margin=o.buy?c.long_margin:c.short_margin;
-    return c.default_quantity_type==1 && std::abs(c.default_quantity_value-100.0)<1e-12
-        && std::isfinite(margin) && std::abs(margin/100.0-1.0)<1e-12
+    return c.default_quantity_type==1 && c.default_quantity_value==100.0
+        && margin==100.0
         && std::isfinite(s.quantity) && std::isfinite(s.equity) && std::isfinite(s.price)
         && std::isfinite(s.mark) && std::isfinite(s.fx) && s.fx>0.0;
 }
@@ -33,15 +33,15 @@ bool removed(const admission::CommandEvent& e,uint64_t incarnation) {
 }
 bool explicit_pair_scope(const admission::Configuration& c) {
     return !c.process_on_close && !c.calc_on_fills && c.slippage==0 && c.pyramiding==2
-        && std::abs(c.long_margin-100.0)<1e-12 && std::abs(c.short_margin-100.0)<1e-12
+        && c.long_margin==100.0 && c.short_margin==100.0
         && c.risk_direction==0 && c.loss_days_limit==0 && c.drawdown_limit<=0
         && c.intraday_loss_limit<=0 && c.position_limit<=0 && !c.fill_cap_active && !c.risk_halted;
 }
 bool default_gross_scope(const admission::Configuration& c) {
     return !c.process_on_close && !c.calc_on_fills && !c.magnifier && !c.fill_recalculation
         && c.pyramiding==1 && c.slippage==0 && c.commission_value==0.0
-        && c.default_quantity_type==1 && std::abs(c.default_quantity_value-100.0)<1e-12
-        && std::abs(c.long_margin-100.0)<1e-12 && std::abs(c.short_margin-100.0)<1e-12
+        && c.default_quantity_type==1 && c.default_quantity_value==100.0
+        && c.long_margin==100.0 && c.short_margin==100.0
         && c.risk_direction==0 && c.loss_days_limit==0 && c.drawdown_limit<=0
         && c.intraday_loss_limit<=0 && c.position_limit<=0 && !c.fill_cap_active && !c.risk_halted;
 }

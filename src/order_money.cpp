@@ -107,7 +107,7 @@ std::optional<double> Account::liquidation_price() const {
     // Per unit, one price point adds rate to need and a signed point to equity.
     const double point = terms_.point_value * rate_;
     const double slope = rate - (position > 0 ? point : -point);
-    if (std::abs(slope) < 1e-12 * point) return std::nullopt;
+    if (slope == 0) return std::nullopt;
     const double level = (closed_equity() + open_at_zero)
         / (std::abs(position) * market_.step * slope);
     if (!std::isfinite(level)) return std::nullopt;

@@ -4874,10 +4874,8 @@ bool NativeExecutionConsumer::kernel_submit_liquidation(
     const auto* spec = spec_ptr();
     if (!spec) return false;
     const bool resting = std::isfinite(level) && level > 0.0;
-    const auto book = position(engine);
-    const double held = std::abs(book.signed_units);
+    const double held = std::abs(position(engine).signed_units);
     native_order::Request request;
-    const double slack = std::max(1e-12, held * 1e-12);
     // A signed order retains its quantity even if another fill changes
     // the book before its turn in the queue.
     if (transaction) {
@@ -4890,7 +4888,8 @@ bool NativeExecutionConsumer::kernel_submit_liquidation(
             if (live.birth().acceptance_ordinal <= sent)
                 request.call_ordinal = std::max(request.call_ordinal, live.request().call_ordinal);
         }
-    } else if (units >= held - slack) {
+    } else if (order_action::StepBalance::difference(
+                   held, units, book_steps(engine, spec->quantity_grid, held)) <= 0.0) {
         request.intent = native_order::Flatten{};
     } else {
         double sized = units;
