@@ -185,6 +185,52 @@ void test_hourly_over_quarter_hour() {
     }
 }
 
+void test_split_session_late_open_interval() {
+    scenario = "split session hourly intervals follow the daily open";
+    const auto regular = utc_ms(2024, 1, 2, 9, 30);
+    const auto late = utc_ms(2024, 1, 3, 10, 15);
+    auto bars = quarter_hour_bars(9);
+    for (int i = 0; i < 2; ++i) bars[i].timestamp = regular + i * kQuarter;
+    for (int i = 0; i < 7; ++i) bars[i + 2].timestamp = late + i * kQuarter;
+    const Bar daily[] = {hand_aggregate(bars, 0, 2, regular), hand_aggregate(bars, 2, 7, late)};
+
+    NativeRunSpec spec = base_spec("15", "15", "split-session-interval");
+    spec.session = "0930-1200,1300-1600";
+    NativeTimeframeSubscription hourly;
+    hourly.tf = "60";
+    spec.subscriptions.push_back(hourly);
+    SeriesHost host;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    CHECK(host.set_native_security_feed("D", daily, 2));
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false, 4,
+             MagnifierDistribution::ENDPOINTS);
+    CHECK(host.last_error().empty());
+    CHECK(host.deliveries.size() == 3);
+    if (host.deliveries.size() != 3) return;
+
+    // The regular first hour is clipped at the open. The late day starts
+    // a full hour at its own stamp, then trades only until the break.
+    const auto& first = host.deliveries[0];
+    CHECK(first.bar.timestamp == regular);
+    CHECK(first.context.interval.open_ms == regular);
+    CHECK(first.context.interval.next_period_open_ms == utc_ms(2024, 1, 2, 10));
+
+    const auto& shifted = host.deliveries[1];
+    check_bucket(shifted.bar, hand_aggregate(bars, 2, 4, late), "late first hour");
+    CHECK(shifted.context.interval.open_ms == shifted.bar.timestamp);
+    CHECK(shifted.context.interval.eligible_open_ms == late);
+    CHECK(shifted.context.interval.last_traded_close_ms == late + kHour);
+    CHECK(shifted.context.interval.next_period_open_ms == late + kHour);
+    CHECK(shifted.context.interval.next_input_open_ms == late + kHour);
+
+    const auto& before_break = host.deliveries[2];
+    CHECK(before_break.bar.timestamp == late + kHour);
+    CHECK(before_break.context.interval.open_ms == before_break.bar.timestamp);
+    CHECK(before_break.context.interval.last_traded_close_ms == utc_ms(2024, 1, 3, 12));
+    CHECK(before_break.context.interval.next_period_open_ms == late + 2 * kHour);
+    CHECK(before_break.context.interval.next_input_open_ms == utc_ms(2024, 1, 3, 13));
+}
+
 // ---- 2. lookahead_on: the same buckets on each group's first bar ----------
 
 void test_hourly_lookahead() {
@@ -1871,6 +1917,13 @@ void test_fixed_period_auxiliary_prefix_own_close() {
     const auto& delivery = host.deliveries.front();
     check_bucket(delivery.bar, authoritative, "auxiliary prefix payload");
     CHECK(delivery.bar.timestamp == 1704199800000LL);  // 12:50 UTC
+    const auto& interval = delivery.context.interval;
+    CHECK(interval.open_ms == delivery.bar.timestamp);
+    CHECK(interval.eligible_open_ms == delivery.bar.timestamp);
+    const auto end = utc_ms(2024, 1, 2, 14, 15);
+    CHECK(interval.last_traded_close_ms == end);
+    CHECK(interval.next_period_open_ms == end);
+    CHECK(interval.next_input_open_ms == end);
     CHECK(delivery.context.delivered_at_ms == 1704202200000LL);  // 13:30 UTC
     CHECK(delivery.context.completion == NativeCompletionKind::Confirmed);
 }
@@ -2447,6 +2500,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     test_hourly_over_quarter_hour();
+    test_split_session_late_open_interval();
     test_hourly_lookahead();
     test_same_timeframe_instances();
     test_gaps_clears_between_deliveries();
