@@ -492,7 +492,62 @@ void flat_intrabar_inside_chart_bar() {
     CHECK(client.reads[8].quote == 20 && client.reads[9].quote == 10);
 }
 
+void resting_stop_across_quiet_minutes() {
+    constexpr int minute = 60000;
+    const Bar crossing{44, 49, 43, 47, 1, 7 * minute};
+    std::vector<Bar> feed{
+        {40, 43, 39, 42, 1, 0},
+        {42, 45, 41, 43, 1, minute},
+        crossing,
+    };
+    // The next chart bar seals the first one after its quiet tail.
+    for (int t = 10; t < 20; ++t)
+        feed.push_back({47, 50, 46, 49, 1, t * minute});
+    Client client(history_config());
+    client.set_syminfo_session("24x7");
+    client.set_syminfo_timezone("UTC");
+    client.fixture_retain_all_events();
+    client.place = [](Client& host, int execution) {
+        if (execution == 1) host.strategy_entry("resting", true, na<double>(), 48, 1);
+    };
+    client.walk(feed, "1", "10", true);
+    const auto& rows = client.history_tick_coverage();
+    if (client.last_run_status() != 0 || !client.last_error().empty()
+        || rows.empty() || !rows.front().reason.empty()) {
+        std::fprintf(stderr, "EGAP RED: reason=%s; error=%s; NOT COMPARED: expected a complete run, got status %d\n",
+                     rows.empty() ? "no coverage row" : rows.front().reason.c_str(),
+                     client.last_error().c_str(), client.last_run_status());
+        ++failures;
+        return;
+    }
+    if (!expect_count("chart bars", rows.size(), 2)) return;
+    const auto& row = rows.front();
+    CHECK(row.path_kind == "retained lower" && !row.missing_from_ms && !row.missing_to_ms);
+    CHECK(row.required_slots == 3 && row.actual_slots == 3);
+    CHECK(row.required_points == 12 && row.actual_points == 12 && row.bodies == 12);
+    CHECK(row.chart_open_ms == 0 && row.chart_end_ms == 10 * minute);
+    CHECK(row.available_from_ms == 0 && row.available_to_ms == 8 * minute);
+
+    std::vector<NativeDriverPoint> path;
+    for (const auto& event : client.native_events(0))
+        if (event.driver) path.push_back(*event.driver);
+    if (!expect_count("served points", path.size(), 4 * feed.size())
+        || !expect_count("history calculations", client.reads.size(), path.size())
+        || !expect_count("resting stop fills", client.fills.size(), 1)) return;
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        const auto& bar = feed[i / 4];
+        const double prices[]{bar.open, bar.low, bar.high, bar.close};
+        CHECK(path[i].coordinate.source_price_time_ms == bar.timestamp);
+        CHECK(path[i].raw_price == prices[i % 4] && client.reads[i].quote == prices[i % 4]);
+    }
+    const auto& fill = client.fills.front();
+    CHECK(fill.request().label == "resting" && fill.resolved_price == 48);
+    CHECK(fill.cursor.point.source_price_time_ms == crossing.timestamp);
+    CHECK(fill.cursor.point.path_phase == NativePathPhase::High);
+}
+
 void incomplete_or_unmeasured_window() {
+    resting_stop_across_quiet_minutes();
     flat_intrabar_inside_chart_bar();
     // expectation corrected: missing lower feed -> four calculations, because the chart bar is one complete piece.
     // Derived from src/source/magnifier_intrabars.cpp:264; the old value had no TradingView reading.
