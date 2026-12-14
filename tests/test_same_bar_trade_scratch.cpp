@@ -1,7 +1,4 @@
-// X07: exercise the production publication over an actual same-bar trade
-// tail. The frozen stable-sort oracle checks every Trade field, phase and
-// phase hash leaf. On 21ba62bd the resident-byte bound fails on the real tail,
-// not on a missing declaration or a fixture-sized container.
+// Rule 13. A round.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #define PINEFORGE_TEST_ALLOCATION_BYTES
@@ -13,7 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <numeric>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -127,10 +124,10 @@ struct PrivateAccess {
     friend typename Tag::type access(Tag) { return Member; }
 };
 struct PublishTag {
-    using type = std::optional<std::size_t> (SourceHost::*)(TradeLedger&, Adapter&);
+    using type = void (SourceHost::*)(const Bar&);
     friend type access(PublishTag);
 };
-template struct PrivateAccess<PublishTag, &SourceHost::sort_same_bar_exit_trades>;
+template struct PrivateAccess<PublishTag, &SourceHost::scheduler_record_range_end>;
 struct PlacementTag {
     using type = source::PlacementTable Adapter::*;
     friend type access(PlacementTag);
@@ -153,7 +150,23 @@ struct PhaseDigestTag {
 template struct PrivateAccess<PhaseDigestTag, &Adapter::exit_phase_digest_>;
 
 struct Host final : SourceHost {
-    void on_source_bar(const Bar&) override {}
+    std::array<Bar, 3> bars{};
+    Host() {
+        source::PineStrategyConfig config;
+        config.initial_capital = 10000.0;
+        config.margin_long = config.margin_short = 0.0;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(1.0);
+        set_syminfo_metadata("qty_step", 1.0);
+        for (std::size_t i = 0; i < bars.size(); ++i)
+            bars[i] = {100.0, 101.0, 99.0, 100.0, 1.0, 60000 * static_cast<std::int64_t>(i + 1)};
+        run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+        CHECK(last_error().empty() && closed_trade_count() == 0 && report_trade_count() == 1);
+    }
+    void on_source_bar(const Bar&) override {
+        constexpr double na = std::numeric_limits<double>::quiet_NaN();
+        if (pine_bar_index() == 0) strategy_entry("held", true, na, na, 1.0);
+    }
     TradeLedger& rows() { return trades_; }
     Adapter& adapter() { return adapter_; }
     detail::ScratchSequence<std::uint8_t>& phases() { return adapter_.*access(PhasesTag{}); }
@@ -161,8 +174,10 @@ struct Host final : SourceHost {
         const auto& phases = adapter_.*access(PhasesTag{});
         return std::vector<std::uint8_t>(phases.begin(), phases.end());
     }
-    void publish() {
-        (this->*access(PublishTag{}))(trades_, adapter_);
+    void publish(double price = 100.0) {
+        auto terminal = bars.back();
+        terminal.close = price;
+        (this->*access(PublishTag{}))(terminal);
     }
     std::uint64_t adapter_hash() {
         BrokerStateHashSink sink;
@@ -288,22 +303,6 @@ void populate(Host& host, std::size_t population, std::size_t phase_rows, bool u
     CHECK(tail == population);
 }
 
-void reference_sort(Host& host) {
-    const auto original = host.rows();
-    std::vector<std::size_t> indices(original.size() - 1);
-    std::iota(indices.begin(), indices.end(), std::size_t{1});
-    std::stable_sort(indices.begin(), indices.end(), [&](std::size_t a, std::size_t b) {
-        const bool open_a = host.adapter().is_open_phase_exit(a);
-        const bool open_b = host.adapter().is_open_phase_exit(b);
-        if (open_a != open_b) return open_a;
-        return host.adapter().command_sequence_for_exit(original[a].exit_id, original[a].entry_id)
-            < host.adapter().command_sequence_for_exit(original[b].exit_id, original[b].entry_id);
-    });
-    for (std::size_t index = 0; index < indices.size(); ++index)
-        host.rows().replace(index + 1, original[indices[index]]);
-    host.adapter().permute_exit_phases(1, indices);
-}
-
 void exercise(std::size_t population, std::size_t phase_rows, bool unchanged_phases = false) {
 #ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
     ScratchFixture scratch;
@@ -318,9 +317,6 @@ void exercise(std::size_t population, std::size_t phase_rows, bool unchanged_pha
 #endif
     populate(actual, population, phase_rows, unchanged_phases);
     populate(expected, population, phase_rows, unchanged_phases);
-    reference_sort(expected);
-    expected.publish();
-
     for (int publication = 0; publication < 2; ++publication) {
 #ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
         const auto comparisons_before = scratch.comparisons;
@@ -330,17 +326,19 @@ void exercise(std::size_t population, std::size_t phase_rows, bool unchanged_pha
         global_allocation::live_bytes = 0;
         global_allocation::on_recorded = record_bytes;
         global_allocation::recording = true;
-        actual.publish();
+        const double mark = publication == 0 ? 101.0 : 99.0;
+        actual.publish(mark);
         global_allocation::recording = false;
         global_allocation::on_recorded = nullptr;
 #ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
         scratch.check_empty();
         CHECK(scratch.digest() == scratch_digest);
-        CHECK(publication == 0 ? scratch.comparisons > comparisons_before
-                               : scratch.comparisons == comparisons_before);
-        CHECK(publication == 0 ? scratch.writes > writes_before : scratch.writes == writes_before);
+        CHECK(scratch.comparisons == comparisons_before);
+        CHECK(scratch.writes == writes_before);
 #endif
         CHECK(actual.closed_trade_count() == population + 1);
+        CHECK(actual.report_trade_count() == static_cast<int>(population + 2));
+        CHECK(actual.get_report_trade(static_cast<int>(population + 1)).exit_price == mark);
         for (std::size_t index = 0; index < actual.rows().size(); ++index)
             same_trade(actual.rows()[index], expected.rows()[index]);
         CHECK(actual.phase_values() == expected.phase_values());
@@ -349,15 +347,14 @@ void exercise(std::size_t population, std::size_t phase_rows, bool unchanged_pha
         CHECK(actual.adapter().*access(PhaseDigestTag{})
               == expected.adapter().*access(PhaseDigestTag{}));
         CHECK(actual.adapter_hash() == expected.adapter_hash());
-        constexpr std::size_t kSortBytes = 2048;
-        CHECK(peak_bytes <= kSortBytes);
+        constexpr std::size_t kPublicationBytes = 2048;
+        CHECK(peak_bytes <= kPublicationBytes);
         std::printf("X07 population=%zu phase_rows=%zu publication=%d peak=%zu bound=%zu\n",
-                    population, phase_rows, publication, peak_bytes, kSortBytes);
-        expected.publish();
+                    population, phase_rows, publication, peak_bytes, kPublicationBytes);
     }
 }
 
-void populated_inline_certificate_promotion(bool exact_pair_first) {
+void placement_changes_after_fills(bool exact_pair_first) {
 #ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
     ScratchFixture scratch;
     CHECK(scratch.store.status() == detail::ScratchStatus::ok);
@@ -393,15 +390,10 @@ void populated_inline_certificate_promotion(bool exact_pair_first) {
         CHECK(expected.adapter().command_sequence_for_exit(id, from) == answer);
     };
     const auto check_republication = [&] {
-        const auto before = actual.adapter().exit_group_work();
+        const auto before = placement.sequence_work();
         actual.publish();
-        const auto after = actual.adapter().exit_group_work();
-        CHECK(after.publications > before.publications);
-        CHECK(after.tail_rows == before.tail_rows);
-        CHECK(after.sequence_queries == before.sequence_queries);
-        CHECK(after.sequence_index_operations == before.sequence_index_operations);
-        CHECK(after.sequence_index_pages == before.sequence_index_pages);
-        CHECK(after.scratch_operations == before.scratch_operations);
+        CHECK(placement.sequence_work() == before);
+        check_output();
     };
     const auto append = [&](std::uint64_t incarnation, const std::string& id,
                             const std::string& from, std::uint64_t sequence) {
@@ -409,33 +401,19 @@ void populated_inline_certificate_promotion(bool exact_pair_first) {
         row.source_id = id;
         row.from_entry = from;
         row.command_sequence = sequence;
-        // The actual table already has the publication's dependencies.
-        // This public append must promote before publishing its new row.
         CHECK(placement.try_emplace(incarnation, row).second);
         CHECK(reference.try_emplace(incarnation, std::move(row)).second);
     };
     const auto republish_against_oracle = [&] {
-        reference_sort(expected);
-        expected.publish();
-        actual.publish();
-        check_output();
+        check_republication();
         check_republication();
 #ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
         scratch.check_empty();
 #endif
     };
 
-    // Real publication records dependencies for s0/s1/s2 and absent unknown.
-    // Nonzero work/residency with no backing I/O proves this is inline;
-    // repeated publication proves that its populated certificate is valid.
-    actual.publish();
-    const auto inline_work = actual.adapter().exit_group_work();
-    CHECK(inline_work.retained_placements == 3);
-    CHECK(inline_work.tail_rows >= population);
-    CHECK(inline_work.sequence_rows > 0);
-    CHECK(inline_work.sequence_index_operations > 0);
-    CHECK(inline_work.sequence_index_resident_bytes > 0);
-    CHECK(inline_work.sequence_index_pages == 0);
+    CHECK(placement.size() == 3);
+    check_republication();
     const auto absent = ~std::uint64_t{0};
     check_query("s0", "L", 10);
     check_query("s1", "L", 20);
@@ -444,16 +422,14 @@ void populated_inline_certificate_promotion(bool exact_pair_first) {
     check_query("unknown", "L", absent);
     check_republication();
 
-    const auto before_promotion = actual.adapter().exit_group_work();
+    const auto direct = placement.sequence_work();
+    CHECK(direct[1] > 0 && direct[3] == 0);
     append(4, "unrelated", "L", 40);
-    const auto promoted = actual.adapter().exit_group_work();
-    CHECK(promoted.retained_placements == 4);
-    CHECK(promoted.sequence_index_pages > inline_work.sequence_index_pages);
-    CHECK(promoted.sequence_index_resident_bytes > inline_work.sequence_index_resident_bytes);
-    // An unrelated append preserves the migrated certificate as well as its
-    // answers. No exception is caught or treated as a successful transition.
-    check_republication();
-    CHECK(actual.adapter().exit_group_work().tail_rows == before_promotion.tail_rows);
+    for (std::uint64_t i = 5; i <= 257; ++i)
+        append(i, "extra", "L", i);
+    check_query("extra", "L", 5);
+    const auto indexed = placement.sequence_work();
+    CHECK(indexed[2] > direct[2] && indexed[3] > direct[3] && indexed[4] > direct[4]);
     republish_against_oracle();
     check_query("s0", "L", 10);
     check_query("s1", "L", 20);
@@ -462,25 +438,9 @@ void populated_inline_certificate_promotion(bool exact_pair_first) {
     check_query("unknown", "L", absent);
     check_query("unrelated", "L", 40);
 
-    // No publication may rebuild the migrated evidence before either
-    // scenario's first changing append.
-    CHECK(actual.adapter().exit_group_work().tail_rows == before_promotion.tail_rows);
-    const auto before_change = actual.rows();
-    const auto check_reordered = [&] {
-        bool reordered = false;
-        for (std::size_t index = 0; index < actual.rows().size(); ++index)
-            if (actual.rows()[index].entry_incarnation != before_change[index].entry_incarnation)
-                reordered = true;
-        CHECK(reordered);
-    };
     if (exact_pair_first) {
-        // This invocation owns fresh hosts: the migrated exact-pair evidence
-        // must invalidate before any fallback change can rebuild it.
-        append(5, "s2", "L", 1);
-        const auto before_pair = actual.adapter().exit_group_work();
+        append(258, "s2", "L", 1);
         republish_against_oracle();
-        CHECK(actual.adapter().exit_group_work().tail_rows > before_pair.tail_rows);
-        check_reordered();
         check_query("s0", "L", 10);
         check_query("s1", "L", 20);
         check_query("s2", "L", 1);
@@ -489,21 +449,13 @@ void populated_inline_certificate_promotion(bool exact_pair_first) {
         return;
     }
 
-    // The migrated absent answer depends on any-entry fallback evidence.
-    // Changing that answer must invalidate certification and reorder the tail.
-    append(5, "unknown", "other", 5);
-    const auto before_fallback = actual.adapter().exit_group_work();
+    append(258, "unknown", "other", 5);
     republish_against_oracle();
-    CHECK(actual.adapter().exit_group_work().tail_rows > before_fallback.tail_rows);
-    check_reordered();
     check_query("unknown", "L", 5);
     check_query("unknown", "other", 5);
 
-    // The certificate rebuilt after fallback must also track paired changes.
-    append(6, "s2", "L", 1);
-    const auto before_pair = actual.adapter().exit_group_work();
+    append(259, "s2", "L", 1);
     republish_against_oracle();
-    CHECK(actual.adapter().exit_group_work().tail_rows > before_pair.tail_rows);
     check_query("s0", "L", 10);
     check_query("s1", "L", 20);
     check_query("s2", "L", 1);
@@ -517,9 +469,9 @@ int main() {
     exercise(128, 128);
     exercise(2048, 2048);
     exercise(97, 10);
-    exercise(3, 3, true);  // row order changes; phase bytes and folded prefix do not
-    populated_inline_certificate_promotion(false);
-    populated_inline_certificate_promotion(true);
+    exercise(3, 3, true);
+    placement_changes_after_fills(false);
+    placement_changes_after_fills(true);
     std::printf("%s X07 same-bar trade scratch (%d failures)\n",
                 failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;

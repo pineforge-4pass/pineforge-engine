@@ -815,7 +815,7 @@ void PineExecutionAdapter::reset_for_run() {
     dropped_close_count_ = 0;
     dropped_close_digest_ = 1469598103934665603ULL;
     open_entry_fees_.clear();
-    trade_exit_phase_.clear(); exit_group_certificate_ = {}; exit_group_work_ = {};
+    trade_exit_phase_.clear();
     exit_phase_final_ = 0;
     exit_phase_digest_ = 1469598103934665603ULL;
     exit_rank_keys_.clear();
@@ -2315,9 +2315,6 @@ double PineExecutionAdapter::percent_commission_live_equity(double marked) const
 // ab9714be pine_fills.cpp:664-670: candidate exit fills tie-break by order creation sequence created_seq
 std::uint64_t PineExecutionAdapter::command_sequence_for_exit(
         const SourceId& exit_id, const SourceId& from_entry) const {
-    // The same-bar exit sort asks this on every script bar while its tail
-    // group persists; the table scans retained placements and consults the
-    // historical minima for erased rows.
     return placement_.command_sequence_for(exit_id, from_entry);
 }
 
@@ -2387,7 +2384,7 @@ void PineExecutionAdapter::set_exit_phase(std::size_t trade_index, std::uint8_t 
         exit_phase_digest_ = prefix.exit_phase_digest;
         if (host_) detail::run_consumer(*host_).restart_exit_phases();
     }
-    if (trade_exit_phase_[offset] != phase) { invalidate_exit_group(trade_index); } trade_exit_phase_.set(offset, phase);
+    trade_exit_phase_.set(offset, phase);
 }
 
 
@@ -3647,10 +3644,6 @@ int PineExecutionAdapter::projected_raw_pending_next(int raw) const noexcept {
 
 namespace pineforge::source {
 
-// Retained identities and the current tail's dependencies are derived evidence.
-// The backed comparison index has logarithmic population cost and fixed
-// resident workspace; small books can instead read authoritative rows and keep
-// an inline certificate. Neither representation enters the broker hash.
 struct PlacementTable::SequenceIndex {
     using Status = ::pineforge::detail::ScratchStatus;
     using Handle = ::pineforge::detail::ScratchHandle;
@@ -3661,8 +3654,6 @@ struct PlacementTable::SequenceIndex {
 
     // A length-delimited exact identity, followed by big-endian sequence and
     // incarnation words. Domains 0 and 1 index retained singles and pairs.
-    // Domain 3 watches query answers. Domain 2 orders fallback dependencies
-    // by their answer before their from-entry bytes, for bounded range checks.
     class Key final : public ::pineforge::detail::ScratchByteSource {
     public:
         Key(unsigned domain, std::string_view id,
@@ -3677,7 +3668,6 @@ struct PlacementTable::SequenceIndex {
         std::uint64_t prefix_size() const noexcept {
             return 9 + id_.size() + (from_ ? 8 + from_->size() : 0);
         }
-        std::uint64_t id_prefix_size() const noexcept { return 9 + id_.size(); }
         std::uint64_t size() const noexcept override { return prefix_size() + 16; }
         Status read(std::uint64_t offset, Buffer destination) const noexcept override {
             if (offset > size() || destination.size > size() - offset
@@ -3697,17 +3687,12 @@ struct PlacementTable::SequenceIndex {
             at -= 8;
             if (at < id_.size()) return static_cast<unsigned char>(id_[at]);
             at -= id_.size();
-            if (domain_ == 2) {
-                if (at < 8) return word(sequence_, at);
-                at -= 8;
-            }
             if (from_) {
                 if (at < 8) return word(from_->size(), at);
                 at -= 8;
                 if (at < from_->size()) return static_cast<unsigned char>((*from_)[at]);
                 at -= from_->size();
             }
-            if (domain_ == 2) return word(incarnation_, at);
             return at < 8 ? word(sequence_, at) : word(incarnation_, at - 8);
         }
         unsigned domain_;
@@ -3756,15 +3741,6 @@ struct PlacementTable::SequenceIndex {
     mutable std::uint64_t operations = 0;
     std::unique_ptr<::pineforge::detail::ScratchBacking> backing;
     std::unique_ptr<::pineforge::detail::CommandScratchStore> store;
-    // Small retained books can answer readers directly. Keep their exact
-    // query dependencies in one fixed workspace page, without opening the
-    // backing/cache merely to certify an otherwise allocation-bounded sort.
-    // Overflow promotes through the normal production factory.
-    std::array<std::byte, ::pineforge::detail::scratch_min_page_size> dependencies{};
-    std::size_t dependency_bytes = 0;
-    bool certified = false;
-
-    SequenceIndex() = default;
     SequenceIndex(SequenceIndex&&) = delete;
     SequenceIndex& operator=(SequenceIndex&&) = delete;
     explicit SequenceIndex(CacheCapacity capacity)
@@ -3774,43 +3750,6 @@ struct PlacementTable::SequenceIndex {
                   2, 512, 1, 1, {0x6578697473657131ULL, this, compare},
                   ::pineforge::detail::ScratchOpenMode::create_empty}, backing.get())) {
         require(store->status());
-    }
-    template<class Visit>
-    bool visit_inline_dependencies(const Visit& visit) const {
-        std::size_t offset = 0;
-        while (offset < dependency_bytes) {
-            std::array<std::uint64_t, 3> header{};
-            std::memcpy(header.data(), dependencies.data() + offset, sizeof header);
-            offset += sizeof header;
-            const std::string_view id(
-                reinterpret_cast<const char*>(dependencies.data() + offset),
-                static_cast<std::size_t>(header[0]));
-            offset += id.size();
-            const std::string_view from(
-                reinterpret_cast<const char*>(dependencies.data() + offset),
-                static_cast<std::size_t>(header[1]));
-            offset += from.size();
-            ++operations;
-            if (visit(id, from, header[2])) return true;
-        }
-        return false;
-    }
-    bool watch_inline(std::string_view id, std::string_view from, std::uint64_t answer) {
-        if (visit_inline_dependencies([&](auto watched_id, auto watched_from, auto) {
-                return watched_id == id && watched_from == from;
-            })) return true;
-        const std::array<std::uint64_t, 3> header{id.size(), from.size(), answer};
-        const auto remaining = dependencies.size() - dependency_bytes;
-        if (remaining < sizeof header || id.size() > remaining - sizeof header
-            || from.size() > remaining - sizeof header - id.size()) return false;
-        auto* destination = dependencies.data() + dependency_bytes;
-        std::memcpy(destination, header.data(), sizeof header);
-        destination += sizeof header;
-        if (!id.empty()) std::memcpy(destination, id.data(), id.size());
-        destination += id.size();
-        if (!from.empty()) std::memcpy(destination, from.data(), from.size());
-        dependency_bytes += sizeof header + id.size() + from.size();
-        return true;
     }
     void require(Status status) const {
         if (status == Status::ok) return;
@@ -3900,82 +3839,10 @@ struct PlacementTable::SequenceIndex {
         erase(Key(0, row.source_id, std::nullopt, row.command_sequence, incarnation));
         erase(Key(1, row.source_id, row.from_entry, row.command_sequence, incarnation));
     }
-    void clear_dependencies() {
-        certified = false;
-        if (!store) { dependency_bytes = 0; return; }
-        Transaction transaction(*this);
-        const Key first(2, {});
-        for (auto handle = seek(first); handle != ::pineforge::detail::scratch_no_handle;
-             handle = seek(first)) {
-            ++operations;
-            require(store->erase(handle));
-        }
-        transaction.commit();
-    }
-    void watch(unsigned domain, std::string_view id,
-               std::optional<std::string_view> from, std::uint64_t minimum) {
-        const Key key(domain, id, from, domain == 2 ? minimum : 0);
-        if (find(key) != ::pineforge::detail::scratch_no_handle) return;
-        Transaction transaction(*this);
-        put(key, {reinterpret_cast<const std::byte*>(&minimum), sizeof minimum});
-        transaction.commit();
-    }
-    template<class Erased>
-    std::uint64_t combined_minimum(unsigned domain, std::string_view id,
-                                   std::optional<std::string_view> from,
-                                   const Erased& erased) const {
-        auto current = minimum(domain, id, from);
-        const auto historical = from ? erased.lookup(id, *from) : erased.lookup(id);
-        return historical ? std::min(current, *historical) : current;
-    }
-    template<class Erased>
-    void check_pair(std::string_view id, std::string_view from, const Erased& erased) {
-        if (!certified) return;
-        const auto handle = find(Key(3, id, from));
-        if (handle == ::pineforge::detail::scratch_no_handle) return;
-        std::uint64_t previous = absent;
-        ++operations;
-        require(store->read(handle, Field::value, 0,
-                           {reinterpret_cast<std::byte*>(&previous), sizeof previous}));
-        const auto paired = combined_minimum(1, id, from, erased);
-        const auto current = paired != absent
-            ? paired : combined_minimum(0, id, std::nullopt, erased);
-        if (previous != current) { certified = false; return; }
-        // A pair can begin/end using the fallback while its final answer
-        // stays identical. Maintain that dependency without dirtying the tail.
-        const Key fallback(2, id, from, previous);
-        const auto dependency = find(fallback);
-        if (paired == absent && dependency == ::pineforge::detail::scratch_no_handle)
-            put(fallback);
-        else if (paired != absent && dependency != ::pineforge::detail::scratch_no_handle) {
-            ++operations;
-            require(store->erase(dependency));
-        }
-    }
-    template<class Erased>
-    void check_fallbacks(std::string_view id, const Erased& erased) {
-        if (!certified) return;
-        const Key first(2, id);
-        const auto handle = seek(first);
-        if (!matches(handle, first, first.id_prefix_size())) return;
-        const auto current = combined_minimum(0, id, std::nullopt, erased);
-        std::array<std::byte, 8> bytes{};
-        ++operations;
-        require(store->read(handle, Field::key, first.id_prefix_size(), {bytes.data(), bytes.size()}));
-        std::uint64_t minimum = 0;
-        for (const auto byte : bytes)
-            minimum = (minimum << 8) | std::to_integer<unsigned char>(byte);
-        if (minimum != current) { certified = false; return; }
-        if (current == absent) return;
-        // Every remaining fallback must have this exact answer. One lower
-        // bound rules out the whole greater-answer range, without a tail walk.
-        const Key greater(2, id, std::nullopt, current + 1);
-        if (matches(seek(greater), greater, greater.id_prefix_size())) certified = false;
-    }
 };
 
 PlacementTable::SequenceIndex& PlacementTable::sequence_index() const {
-    if (!sequence_index_ || !sequence_index_->store) {
+    if (!sequence_index_) {
         auto next = std::make_shared<SequenceIndex>(sequence_cache_capacity_);
         SequenceIndex::Transaction transaction(*next);
         // Appends and erasures can precede the first sequence reader.
@@ -3985,23 +3852,6 @@ PlacementTable::SequenceIndex& PlacementTable::sequence_index() const {
             next->insert(incarnation, row);
             return false;
         });
-        if (sequence_index_) {
-            // Promotion preserves every exact answer, including absence and
-            // pair-less fallbacks. Admit dependencies in the same transaction
-            // as retained rows; watch() would open a nested transaction.
-            sequence_index_->visit_inline_dependencies(
-                [&](auto id, auto from, auto answer) {
-                    const SequenceIndex::Bytes value{
-                        reinterpret_cast<const std::byte*>(&answer), sizeof answer};
-                    next->put(SequenceIndex::Key(3, id, from), value);
-                    if (next->combined_minimum(1, id, from, erased_minima_)
-                        == SequenceIndex::absent)
-                        next->put(SequenceIndex::Key(2, id, from, answer), value);
-                    return false;
-                });
-            next->certified = sequence_index_->certified;
-            next->operations += sequence_index_->operations;
-        }
         transaction.commit();
         sequence_index_ = std::move(next);
     }
@@ -4061,12 +3911,6 @@ void PlacementTable::change_sequences(std::uint64_t incarnation,
     // transactional identity replacement even before the first read, so a
     // failed backed publication cannot change a retained row.
     if (!sequence_index_ && (!before || !after)) return;
-    // A retirement transfers the same answers into erased history. An
-    // uncertified inline workset has no valid answer to maintain on append.
-    // A certified workset is promoted before a potentially changing append;
-    // replacements always retain the backed transaction/admission path.
-    if (sequence_index_ && !sequence_index_->store
-        && (!after || (!before && !sequence_index_->certified))) return;
     if (before && after && before->source_id == after->source_id
         && before->from_entry == after->from_entry
         && before->command_sequence == after->command_sequence) return;
@@ -4075,14 +3919,6 @@ void PlacementTable::change_sequences(std::uint64_t incarnation,
         SequenceIndex::Transaction transaction(index);
         if (before) index.remove(incarnation, *before);
         if (after) index.insert(incarnation, *after);
-        // Erasure transfers the identical minima to erased_minima_; its
-        // combined query answers therefore do not change at all.
-        if (after) {
-            if (before) index.check_pair(before->source_id, before->from_entry, erased_minima_);
-            index.check_pair(after->source_id, after->from_entry, erased_minima_);
-            if (before) index.check_fallbacks(before->source_id, erased_minima_);
-            index.check_fallbacks(after->source_id, erased_minima_);
-        }
         transaction.commit();
     } catch (...) {
         // Placements are still unchanged. Discard all possibly stale derived
@@ -4095,7 +3931,7 @@ void PlacementTable::change_sequences(std::uint64_t incarnation,
 std::array<std::uint64_t, 2> PlacementTable::retained_sequences(
         const SourceId& id, const SourceId& from) const {
     constexpr auto absent = SequenceIndex::absent;
-    if ((!sequence_index_ || !sequence_index_->store) && size_ <= kWindowReserve) {
+    if (!sequence_index_ && size_ <= kWindowReserve) {
         // Bound the direct read by the existing window reservation size.
         // These are authoritative rows, so identity rewrites and duplicate
         // minima need neither a second durable container nor speculative keys.
@@ -4117,103 +3953,10 @@ std::array<std::uint64_t, 2> PlacementTable::retained_sequences(
 
 std::array<std::uint64_t, 5> PlacementTable::sequence_work() const noexcept {
     if (!sequence_index_) return {sequence_queries_, sequence_rows_, 0, 0, 0};
-    const auto stats = sequence_index_->store
-        ? sequence_index_->store->stats() : ::pineforge::detail::ScratchStoreStats{};
+    const auto stats = sequence_index_->store->stats();
     return {sequence_queries_, sequence_rows_, sequence_index_->operations,
             stats.page_reads + stats.page_writes + stats.syncs,
             stats.resident_bytes + sizeof(SequenceIndex)};
-}
-
-bool PlacementTable::exit_sequences_certified() const noexcept {
-    return sequence_index_ && sequence_index_->certified;
-}
-
-void PlacementTable::begin_exit_sequence_certificate() {
-    if ((!sequence_index_ || !sequence_index_->store) && size_ > kWindowReserve)
-        (void)sequence_index();
-    if (!sequence_index_) sequence_index_ = std::make_shared<SequenceIndex>();
-    sequence_index_->clear_dependencies();
-}
-
-void PlacementTable::watch_exit_sequence(const SourceId& id, const SourceId& from) {
-    if (!sequence_index_) begin_exit_sequence_certificate();
-    if (!sequence_index_->store) {
-        const auto retained = retained_sequences(id, from);
-        auto paired = retained[1];
-        if (const auto historical = erased_minima_.lookup(id, from))
-            paired = std::min(paired, *historical);
-        auto answer = paired;
-        if (paired == SequenceIndex::absent) {
-            answer = retained[0];
-            if (const auto historical = erased_minima_.lookup(id))
-                answer = std::min(answer, *historical);
-        }
-        if (!sequence_index_->store && sequence_index_->watch_inline(id, from, answer)) return;
-    }
-    auto& index = sequence_index();
-    const auto paired = index.combined_minimum(1, id, from, erased_minima_);
-    const auto answer = paired != SequenceIndex::absent
-        ? paired : index.combined_minimum(0, id, std::nullopt, erased_minima_);
-    index.watch(3, id, from, answer);
-    // A finite paired minimum masks the any-entry fallback completely.
-    if (paired != SequenceIndex::absent) return;
-    index.watch(2, id, from, answer);
-}
-
-void PlacementTable::certify_exit_sequences() noexcept {
-    if (sequence_index_) sequence_index_->certified = true;
-}
-
-PineExecutionAdapter::ExitGroupWork PineExecutionAdapter::exit_group_work() const noexcept {
-    auto result = exit_group_work_;
-    const auto sequence = placement_.sequence_work();
-    result.sequence_queries = sequence[0];
-    result.sequence_rows = sequence[1];
-    result.sequence_index_operations = sequence[2];
-    result.sequence_index_pages = sequence[3];
-    result.sequence_index_resident_bytes = sequence[4];
-    result.retained_placements = placement_.size();
-    return result;
-}
-
-bool PineExecutionAdapter::exit_group_certified(const TradeLedger& trades) const noexcept {
-    const auto& certificate = exit_group_certificate_;
-    return certificate.rows_valid && certificate.ledger == &trades
-        && certificate.base == trades.base() && certificate.end == trades.size()
-        && placement_.exit_sequences_certified();
-}
-
-void PineExecutionAdapter::invalidate_exit_group(std::size_t first, std::size_t count) noexcept {
-    auto& certificate = exit_group_certificate_;
-    // The preceding row is a dependency too: a key rewrite can merge it
-    // into the formerly certified group without changing the ledger size.
-    const auto boundary = certificate.start == 0 ? 0 : certificate.start - 1;
-    if (count && first < certificate.end
-        && (first >= boundary || count > boundary - first))
-        certificate.rows_valid = false;
-}
-
-void PineExecutionAdapter::certify_exit_group(const TradeLedger& trades, std::size_t start, bool ordered) {
-    exit_group_certificate_.rows_valid = false;
-    placement_.begin_exit_sequence_certificate();
-    for (std::size_t index = start; index < trades.size(); ++index) {
-        ++exit_group_work_.tail_rows;
-        const Trade& row = trades[index];
-        placement_.watch_exit_sequence(row.exit_id, row.entry_id);
-    }
-    placement_.certify_exit_sequences();
-    exit_group_certificate_ = {&trades, trades.base(), start, trades.size(), ordered};
-}
-
-void PineExecutionAdapter::finish_exit_group_sort(
-        ::pineforge::detail::CommandScratchStore& scratch,
-        const ::pineforge::detail::ScratchStoreStats& before) noexcept {
-    const auto after = scratch.stats();
-    exit_group_work_.scratch_operations += (after.page_reads - before.page_reads)
-        + (after.page_writes - before.page_writes) + (after.syncs - before.syncs);
-    // The permutation changes positions, preserving the watched key set.
-    // Publish only after all replacements and scratch rollback succeeded.
-    exit_group_certificate_.rows_valid = true;
 }
 
 } // namespace pineforge::source

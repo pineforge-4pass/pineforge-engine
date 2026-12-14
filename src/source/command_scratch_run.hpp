@@ -43,12 +43,6 @@ struct CommandScratchRun {
     // A pending close has taken these orders out of matching. They can
     // still be withdrawn by name during the calculation that placed it.
     std::set<SourceId> reserved_orders;
-    // Consecutive closed rows from limit fills at one opening print, from
-    // the applied receipts. Indices are global even after a ledger seal.
-    struct OpenLimitFills {
-        std::uint64_t point = 0;
-        std::size_t first = 0, end = 0;
-    } open_limits;
 };
 
 } // namespace pineforge::source::detail

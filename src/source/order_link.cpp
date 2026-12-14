@@ -363,8 +363,7 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
     // The account has already booked this visit. Even if the next visit
     // trades at the same price, it will bring its own batch of rows.
     for (const auto& row : account.closed()) rows.push_back(row);
-    const bool child = !fill.refused && fill.owner && !fill.opened && fill.taken.size() == 1
-        && fill.taken.front().lot == fill.owner
+    const bool child = !fill.refused && !fill.opened && fill.taken.size() == 1
         && fill.general_cover && fill.call.function == pine::orders::Function::Exit;
     if (!children.empty()) {
         const auto& head = children.front();

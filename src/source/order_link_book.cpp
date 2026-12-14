@@ -108,20 +108,13 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
         request.group = native_order::Member{fill.team, static_cast<std::int64_t>(fill.place), effect};
     }
     event.cycle_before = host.position_cycle_seq_;
-    // A queued exit can outlive its owner. Bind only a reduction which
-    // really takes that lot alone. FIFO names the book and its row range.
-    if (settings.close_by_id && fill.owner && !fill.opened && fill.taken.size() == 1
-        && fill.taken.front().lot == fill.owner) {
-        const auto opening = held.at(fill.owner).opening;
-        request.intent = native_order::Reduce{native_order::ExplicitUnits{before}};
-        request.owner = native_order::BindOpening{{definition->handle.run, opening}, event.cycle_before};
-        event.scope = execution::OpeningExposure{opening, event.cycle_before};
-    } else if (settings.close_by_id && !fill.taken.empty()) {
+    // Rule 15. What a fill closes.
+    if (!fill.taken.empty()) {
         native_order::SelectedExposure selection;
         selection.cycle = event.cycle_before;
         selection.incarnations.reserve(fill.taken.size());
         for (const auto& taken : fill.taken)
-            selection.incarnations.push_back(held.at(taken.lot).opening);
+            selection.incarnations.push_back(openings.at(taken.lot));
         event.scope = std::move(selection);
     }
     event.definition = std::move(definition);
@@ -275,14 +268,13 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
                                                        count, fill.steps, !due && !fill.opened));
         }
     };
-    // A global exit settles each whole opening once. Under FIFO the
-    // account's cuts decide which rows display that settlement.
-    if (settings.close_by_id || whole_child) {
+    // Rule 15. What a fill closes. Rule 17. Equity.
+    if (whole_child) {
         for (const auto& taken : fill.taken)
             take(held.at(taken.lot).index, taken.steps);
     } else {
-        for (std::size_t i = 0; i < left.size() && due; ++i)
-            take(i, std::min(left[i], due));
+        for (std::size_t i = 0; i < rows.size() && due; ++i)
+            take(held.at(rows[i].lot).index, std::abs(rows[i].steps));
     }
     if (due) require_applied(Status::InvalidBook, action, part.incarnation);
 
@@ -378,12 +370,13 @@ bool OrderLink::Run::book_children() {
     std::vector<std::size_t> order;
     order.reserve(count);
     for (const auto& child : children) {
-        const auto it = held.find(child.owner);
+        const auto& taken = child.taken.front();
+        const auto it = held.find(taken.lot);
         if (it == held.end()) return false;
         const auto& lot = it->second;
-        if (lot.index >= count || entry_lots[lot.index] != child.owner
+        if (lot.index >= count || entry_lots[lot.index] != taken.lot
             || lots[lot.index].entry_incarnation != lot.opening
-            || lot.steps != child.steps || child.taken.front().steps != child.steps
+            || lot.steps != child.steps || taken.steps != child.steps
             || lots[lot.index].qty != step_units(lot.steps, market.step)
             || originals[lot.index].left)
             return false;
@@ -393,34 +386,32 @@ bool OrderLink::Run::book_children() {
     }
 
     const bool reordered = !std::is_sorted(order.begin(), order.end());
-    const bool recut = reordered && !settings.close_by_id;
     struct Slice { std::size_t lot, child; Steps steps; };
     std::vector<Slice> slices;
     slices.reserve(child_rows);
 
-    // Check the account's cuts in whole steps. Convert to units only
-    // for display so rounding cannot move a boundary between lots.
-    std::size_t oldest = 0;
+    // Rule 15. What a fill closes.
     for (std::size_t i = 0; i < count; ++i) {
         const auto child = order[i];
         Steps wanted = children[i].steps;
         while (wanted > 0) {
-            const auto lot = recut ? oldest : child;
-            if (lot == count || slices.size() == child_rows) return false;
+            if (slices.size() == child_rows) return false;
             const auto& cut = rows[slices.size()];
+            const auto lot = held.at(cut.lot).index;
             auto& original = originals[lot];
-            const Steps taken = std::min(original.left, wanted);
-            if (cut.lot != entry_lots[lot] || taken <= 0 || taken != std::abs(cut.steps))
+            const Steps taken = std::abs(cut.steps);
+            if (taken <= 0 || taken != std::min(original.left, wanted))
                 return false;
             slices.push_back({lot, child, taken});
             original.excursion.favorable += cut.run_up;
             original.excursion.adverse += std::abs(cut.drawdown);
             wanted -= taken;
             original.left -= taken;
-            if (recut && !original.left) ++oldest;
         }
     }
-    if (slices.size() != child_rows || (recut && oldest != count)) return false;
+    if (slices.size() != child_rows) return false;
+    const bool recut = std::any_of(slices.begin(), slices.end(),
+        [](const Slice& slice) { return slice.lot != slice.child; });
 
     // A later slice can fail even when every whole close is finite.
     // Quote the entire FIFO split before replacing any settlement.

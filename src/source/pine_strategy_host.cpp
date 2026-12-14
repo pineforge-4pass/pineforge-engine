@@ -17,11 +17,9 @@
 #include "pine_account_currency.hpp"
 #include "pine_host_reads.hpp"
 #include "pine_intent_state.hpp"
-#include "pine_quiet_bar.hpp"
 #include "pine_run_failure.hpp"
 #include "pine_value_admit_decl.hpp"
 #include "pine_value_admit_risk.hpp"
-#include "command_scratch_run.hpp"
 #include "pine_command_scratch_production.hpp"
 #include "exit_scratch_versions_production.hpp"
 
@@ -106,13 +104,6 @@ struct SourceExitScratchRun {
 };
 
 using TradeScratchKey = std::array<std::uint64_t, 4>;
-enum : std::uint64_t {
-    scratch_sort = 2, scratch_permutation
-};
-
-::pineforge::detail::ScratchBytes scratch_bytes(const void* data, std::size_t size) noexcept {
-    return {static_cast<const std::byte*>(data), size};
-}
 
 ::pineforge::detail::ScratchBuffer scratch_buffer(void* data, std::size_t size) noexcept {
     return {static_cast<std::byte*>(data), size};
@@ -142,72 +133,6 @@ void require_trade_scratch(::pineforge::detail::ScratchStatus status,
         : RunFailureCode::engine_invariant;
     throw coded<std::logic_error>(code, {},
         "trade scratch contract operation failed");
-}
-
-// These records are temporary, including on success. Rollback restores the
-// empty store and its handle counter; no scratch state survives a callback.
-class TradeScratchTransaction {
-public:
-    explicit TradeScratchTransaction(::pineforge::detail::CommandScratchStore& store) : store_(store) {
-        require_trade_scratch(store_.begin(), store_);
-    }
-    ~TradeScratchTransaction() {
-        if (store_.transaction_active()) (void)store_.rollback();
-    }
-    void finish() { require_trade_scratch(store_.rollback(), store_); }
-private:
-    ::pineforge::detail::CommandScratchStore& store_;
-};
-
-::pineforge::detail::ScratchHandle scratch_seek(const ::pineforge::detail::CommandScratchStore& store,
-                                  const TradeScratchKey& key) {
-    ::pineforge::detail::ScratchSpanSource probe(scratch_bytes(key.data(), sizeof key));
-    ::pineforge::detail::ScratchHandle handle = ::pineforge::detail::scratch_no_handle;
-    const auto status = store.lower_bound(probe, handle);
-    if (status != ::pineforge::detail::ScratchStatus::end) require_trade_scratch(status, store);
-    return handle;
-}
-
-TradeScratchKey scratch_key(const ::pineforge::detail::ScratchReadback& store,
-                           ::pineforge::detail::ScratchHandle handle) {
-    TradeScratchKey key{};
-    require_trade_scratch(store.read(handle, ::pineforge::detail::ScratchField::key, 0,
-                                     scratch_buffer(key.data(), sizeof key)), store);
-    return key;
-}
-
-::pineforge::detail::ScratchHandle scratch_find(const ::pineforge::detail::CommandScratchStore& store,
-                                  const TradeScratchKey& key) {
-    const auto handle = scratch_seek(store, key);
-    return handle != ::pineforge::detail::scratch_no_handle && scratch_key(store, handle) == key
-        ? handle : ::pineforge::detail::scratch_no_handle;
-}
-
-void scratch_put(::pineforge::detail::CommandScratchStore& store, const TradeScratchKey& key,
-                 const ::pineforge::detail::ScratchByteSource& value) {
-    ::pineforge::detail::ScratchSpanSource source(scratch_bytes(key.data(), sizeof key));
-    ::pineforge::detail::ScratchHandle handle = ::pineforge::detail::scratch_no_handle;
-    require_trade_scratch(store.put(source, value, handle), store);
-}
-
-void scratch_put(::pineforge::detail::CommandScratchStore& store, const TradeScratchKey& key,
-                 ::pineforge::detail::ScratchBytes value) {
-    ::pineforge::detail::ScratchSpanSource source(value);
-    scratch_put(store, key, source);
-}
-
-template<class Visit>
-void scratch_walk(const ::pineforge::detail::CommandScratchStore& store, std::uint64_t kind, Visit&& visit) {
-    auto handle = scratch_seek(store, {kind, 0, 0, 0});
-    while (handle != ::pineforge::detail::scratch_no_handle) {
-        const auto key = scratch_key(store, handle);
-        if (key[0] != kind) break;
-        visit(handle, key);
-        ::pineforge::detail::ScratchHandle next = ::pineforge::detail::scratch_no_handle;
-        const auto status = store.next(handle, next);
-        if (status != ::pineforge::detail::ScratchStatus::end) require_trade_scratch(status, store);
-        handle = next;
-    }
 }
 
 [[noreturn]] void reject_begin_bar(int index, const char* field, const char* detail,
@@ -328,13 +253,6 @@ void source::PineStrategyHost::set_trade_scratch(::pineforge::detail::CommandScr
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                       "trade scratch must be exclusively owned and empty");
     trade_scratch_ = &store;
-}
-
-::pineforge::detail::CommandScratchStore& source::PineStrategyHost::trade_scratch() {
-    if (!trade_scratch_)
-        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                      "run owner did not provision trade scratch");
-    return *trade_scratch_;
 }
 
 source::PineStrategyHost::PineStrategyHost(compat::pine::CapAttachment cap)
@@ -2864,28 +2782,6 @@ void source::PineStrategyHost::scheduler_finish_security_sequence() {
 #endif
 }
 
-// A range-end sort needs at least two bracket exits for the same entry
-// at the same time.
-static bool same_bar_exit_group_possible(const TradeLedger& trades) {
-#if PINEFORGE_PINE_QUIET_BAR_GATES
-    if (trades.size() < 2) return false;
-    const auto last_index = trades.size() - 1;
-    const auto previous_index = last_index - 1;
-    const Trade last = trades.numeric_at(last_index);
-    const Trade previous = trades.numeric_at(previous_index);
-    if (!previous.exit_from_bracket || !last.exit_from_bracket
-        || previous.exit_time != last.exit_time || previous.entry_time != last.entry_time)
-        return false;
-    // Entry identity is still exact, but comments and exit IDs are irrelevant
-    // here. Do not decode even the entry IDs unless the numeric test matches.
-    const auto last_entry_id = trades.entry_id_at(last_index);
-    return trades.entry_id_at(previous_index) == last_entry_id;
-#else
-    (void)trades;
-    return true;
-#endif
-}
-
 bool source::PineStrategyHost::report_terminal_quote_eligible() const {
     if (!last_equity_point() || range_end_trades_.empty() || !native_bound()) return false;
     const auto state = as_native_consumer(execution_consumer()).view();
@@ -3007,124 +2903,6 @@ void source::PineStrategyHost::scheduler_record_range_end(const Bar& terminal_ba
         // Presentation later receives its own copy of this editable tail.
         refold_equity_tail();
     }
-    if (same_bar_exit_group_possible(trades_)) {
-        if (const auto moved = sort_same_bar_exit_trades(trades_, adapter_))
-            native_closed_rows_amended(*moved);
-    }
-}
-
-// Report the first row moved so the kernel can refresh its hash.
-std::optional<std::size_t> source::PineStrategyHost::sort_same_bar_exit_trades(
-        TradeLedger& trades, source::PineExecutionAdapter& adapter) {
-    ++adapter.exit_group_work_.publications; if (adapter.exit_group_certified(trades) || trades.size() < 2) return std::nullopt;
-    const std::size_t end = trades.size();
-    std::size_t start = end - 1;
-    while (start > 0
-           && trades[start - 1].exit_time == trades[end - 1].exit_time
-           && trades[start - 1].entry_time == trades[end - 1].entry_time
-           && trades[start - 1].entry_id == trades[end - 1].entry_id
-           && trades[start - 1].exit_from_bracket
-           && trades[end - 1].exit_from_bracket) {
-        --start; ++adapter.exit_group_work_.tail_rows;
-    }
-    if (end - start > 1) {
-        // ab9714be pine_scheduler.cpp:262-283 and pine_fills.cpp:3710-3730:
-        // fills on the bar OPEN precede intrabar fills. Keep the fill order of
-        // limit legs of one entry at one opening print (#1366). Other points
-        // still use command sequence, including intrabar exits in this group.
-        const auto* fills = adapter.trade_scratch_run_
-            ? &adapter.trade_scratch_run_->open_limits : nullptr;
-        bool keep_open_fill_order = fills && fills->first <= start && start + 1 < fills->end
-            && adapter.is_open_phase_exit(start);
-        if (keep_open_fill_order) {
-            const auto first = trades.numeric_at(start);
-            for (std::size_t i = start + 1; i < end; ++i) {
-                if (!adapter.is_open_phase_exit(i)) continue;
-                const auto row = trades.numeric_at(i);
-                if (i >= fills->end || row.entry_incarnation != first.entry_incarnation
-                    || row.exit_price != first.exit_price) {
-                    keep_open_fill_order = false;
-                    break;
-                }
-            }
-        }
-        const auto sort_key = [&](std::size_t source,
-                                  std::optional<std::uint8_t> phase) -> TradeScratchKey {
-            const bool open = phase == static_cast<std::uint8_t>(NativePathPhase::Open);
-            std::uint64_t sequence = 0;
-            if (!open || !keep_open_fill_order) {
-                const auto row = trades[source];
-                sequence = adapter.command_sequence_for_exit(row.exit_id, row.entry_id);
-            }
-            return {scratch_sort, open ? 0U : 1U, sequence, source};
-        };
-        const auto none = static_cast<std::uint8_t>(NativePathPhase::None);
-        bool ordered = true;
-        auto previous = sort_key(start, adapter.recorded_exit_phase(start));
-        for (std::size_t index = start + 1; index < end; ++index) {
-            const auto key = sort_key(index, adapter.recorded_exit_phase(index));
-            ++adapter.exit_group_work_.comparisons;
-            if (key < previous) { ordered = false; break; }
-            previous = key;
-        }
-        if (ordered) { adapter.certify_exit_group(trades, start); return std::nullopt; }
-        auto& scratch = trade_scratch(); adapter.certify_exit_group(trades, start, false);
-        const auto scratch_before = scratch.stats(); TradeScratchTransaction transaction(scratch);
-        for (std::size_t source = start; source < end; ++source) {
-            const auto phase = adapter.recorded_exit_phase(source);
-            const auto byte = phase.value_or(none);
-            scratch_put(scratch, sort_key(source, phase), scratch_bytes(&byte, sizeof byte));
-        }
-        std::size_t target = start;
-        // source is the last key word, so ties retain their original order.
-        // This is a seek walk, not a store callback: the fixed mapping value
-        // is read out before put, and its source never reads the same store.
-        scratch_walk(scratch, scratch_sort,
-            [&](::pineforge::detail::ScratchHandle handle, const TradeScratchKey& key) {
-                std::uint8_t phase = none;
-                require_trade_scratch(scratch.read(handle, ::pineforge::detail::ScratchField::value, 0,
-                                                   scratch_buffer(&phase, sizeof phase)), scratch);
-                const std::array<std::uint64_t, 2> mapping{key[3], phase};
-                scratch_put(scratch, {scratch_permutation, target++, 0, 0},
-                            scratch_bytes(mapping.data(), sizeof mapping));
-            });
-        // One saved Trade carries each cycle; erasing a mapping marks its target visited.
-        for (std::size_t cycle = start; cycle < end; ++cycle) {
-            auto handle = scratch_find(scratch, {scratch_permutation, cycle, 0, 0});
-            if (handle == ::pineforge::detail::scratch_no_handle) continue;
-            const Trade row = trades[cycle];
-            auto* const replay = report_replay_state();
-            const auto saved_replay = replay ? replay->trade(cycle) : report::ReplayTrade{};
-            std::size_t current = cycle;
-            for (;;) {
-                std::array<std::uint64_t, 2> mapping{};
-                require_trade_scratch(scratch.read(handle, ::pineforge::detail::ScratchField::value, 0,
-                    scratch_buffer(mapping.data(), sizeof mapping)), scratch);
-                const auto source = static_cast<std::size_t>(mapping[0]);
-                const auto phase = static_cast<std::uint8_t>(mapping[1]);
-                // The indices are global. Clear an existing phase when None
-                // moves here without extending an absent all-None tail.
-                if (phase != none || adapter.exit_phase_value(current) != none)
-                    adapter.set_exit_phase(current, phase);
-                ++adapter.exit_group_work_.replacements;
-                if (source == cycle) trades.replace_deferred(current, row);
-                else trades.replace_deferred(current, trades[source]);
-                if (replay)
-                    replay->replace(current, source == cycle ? saved_replay : replay->trade(source));
-                require_trade_scratch(scratch.erase(handle), scratch);
-                if (source == cycle) break;
-                current = source;
-                handle = scratch_find(scratch, {scratch_permutation, current, 0, 0});
-                if (handle == ::pineforge::detail::scratch_no_handle)
-                    throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                                  "incomplete trade scratch permutation");
-            }
-        }
-        trades.finish_replacements();
-        transaction.finish(); adapter.finish_exit_group_sort(scratch, scratch_before);
-        return start;
-    }
-    return std::nullopt;
 }
 
 namespace {

@@ -761,7 +761,7 @@ public:
     // separate. An explicitly present UINT64_MAX pair still falls back.
     std::uint64_t command_sequence_for(const std::string& source_id,
                                        const std::string& from_entry) const;
-private: friend class PineExecutionAdapter; bool exit_sequences_certified() const noexcept; void begin_exit_sequence_certificate(); void watch_exit_sequence(const SourceId&, const SourceId&); void certify_exit_sequences() noexcept; public:
+
     // Whether an erased row that is not a margin close carried a source id
     // other than `first` and `second`: what a scan for such a row over every
     // placement ever made reads of the erased ones.
@@ -1771,7 +1771,6 @@ public:
     bool fixture_named_entry_cancel_active(const SourceId& id) const noexcept {
         return named_entry_cancel_tokens_.find(id) != named_entry_cancel_tokens_.end();
     }
-    struct ExitGroupWork;
     std::uint64_t command_sequence_for_exit(const SourceId& exit_id,
                                             const SourceId& from_entry = {}) const;
     // A discrete print has a recorded phase of None. An absent row has no phase.
@@ -1785,11 +1784,9 @@ public:
     std::size_t resident_exit_phases() const noexcept {
         return std::min(trade_exit_phase_.size(), trade_exit_phase_.resident_capacity());
     }
-    // Reorders trade_exit_phase_[start..) to follow a same-bar exit-group sort:
-    // slot start + i takes the phase of the trade previously at indices[i].
     void permute_exit_phases(std::size_t start, const std::vector<std::size_t>& indices);
     void permute_exit_phase_rows(std::size_t start, std::size_t count,
-                                const std::function<std::size_t(std::size_t)>& source_at); ExitGroupWork exit_group_work() const noexcept;
+                                const std::function<std::size_t(std::size_t)>& source_at);
     void hash_state(BrokerStateHashSink&) const;
     // The v4 folds of one dropped-close receipt and one exit phase, onto a
     // running digest (pine_state_hash.cpp).
@@ -2344,27 +2341,7 @@ private:
         std::numeric_limits<std::int64_t>::min();
     PendingIntentView pending_view_{};
     ::pineforge::detail::ScratchSequence<std::uint8_t> trade_exit_phase_;
-public:
-    struct ExitGroupWork {
-        std::uint64_t publications = 0, tail_rows = 0, comparisons = 0;
-        std::uint64_t sequence_queries = 0, sequence_rows = 0, sequence_index_operations = 0;
-        std::uint64_t sequence_index_pages = 0, sequence_index_resident_bytes = 0;
-        std::uint64_t scratch_operations = 0, replacements = 0;
-        std::size_t retained_placements = 0;
-    };
-private:
-    // Derived ordering evidence and diagnostics are absent from the state fold.
-    struct ExitGroupCertificate {
-        const TradeLedger* ledger = nullptr;
-        std::size_t base = 0, start = 0, end = 0;
-        bool rows_valid = false;
-    } exit_group_certificate_;
-    ExitGroupWork exit_group_work_{};
-    bool exit_group_certified(const TradeLedger&) const noexcept;
-    void invalidate_exit_group(std::size_t first, std::size_t count = 1) noexcept;
-    void certify_exit_group(const TradeLedger&, std::size_t start, bool ordered = true);
-    void finish_exit_group_sort(::pineforge::detail::CommandScratchStore&,
-                                const ::pineforge::detail::ScratchStoreStats&) noexcept;
+    [[maybe_unused]] std::uint64_t reserved_publication_words[16]{};
     // Retain the scratch table and its hash fields. The book orders exit children.
     ::pineforge::detail::DiskIdTable<std::uint32_t> exit_rank_keys_{
         pineforge::detail::IdTableReadCache::kCacheBytes};
@@ -2373,9 +2350,6 @@ private:
     std::uint32_t exit_rank_alt_peak_ = 0;
     void require_tree_precommit(const NativePrecommitView&) const;
     void require_exit_rank_key(const SourceId&) const;
-    // The exit phases of the trades before exit_phase_final_
-    // are final (a same-bar exit sort reorders only its own bar's rows) and
-    // folded once into exit_phase_digest_; a write below the mark refolds.
     std::size_t exit_phase_final_ = 0;
     std::uint64_t exit_phase_digest_ = 1469598103934665603ULL;
     // The journal supplies the count, last sequence and digest at hash time.

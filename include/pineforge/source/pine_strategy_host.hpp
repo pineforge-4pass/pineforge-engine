@@ -1466,9 +1466,6 @@ private:
     void withdraw_exit(const std::string& exit_id, const std::string& from_entry,
                        const std::string& comment);
     detail::CommandScratchStore* trade_scratch_ = nullptr;
-    detail::CommandScratchStore& trade_scratch();
-    std::optional<std::size_t> sort_same_bar_exit_trades(
-        TradeLedger&, PineExecutionAdapter&);
     bool scheduler_coof_enabled() const noexcept {
         return config_.calc_on_order_fills && !config_.calc_on_every_history_tick;
     }
