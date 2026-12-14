@@ -8,6 +8,7 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/native_host.hpp>
 #include <pineforge/native_toolkit.hpp>
+#include <pineforge/report_pages.hpp>
 
 #include "ratio_timing.hpp"
 
@@ -29,6 +30,12 @@
 
 using namespace pineforge;
 namespace no = pineforge::native_order;
+
+namespace pineforge::detail {
+struct TradeLedgerStorageProbe {
+    static auto source(const TradeLedger& ledger) { return ledger.retained_trade_source(); }
+};
+}
 
 namespace {
 
@@ -944,31 +951,78 @@ void underivable_zone_identity_is_refused() {
 #endif
 }
 
+// Both readers already agree on the values. Count the decisions too: a
+// second classifier could drift without failing a comparison on these rows.
+void report_close_causes(const std::string& accessors, const std::string& orders) {
+    using Cause = execution::CloseCause;
+    if (accessors.empty() || orders.empty()) {
+        std::fprintf(stderr, "NOT COMPARED: expected two nonempty sources, read %zu and %zu bytes\n",
+                     accessors.size(), orders.size());
+        ++failed;
+        return;
+    }
+    std::istringstream tokens(accessors + "\n" + orders);
+    std::string code;
+    for (std::string word; tokens >> word;) code += word;
+    const auto once = [&](const char* term) {
+        const auto first = code.find(term);
+        return first != std::string::npos && code.find(term, first + 1) == std::string::npos;
+    };
+    const auto check = [](bool terminal, Cause recorded, bool bracket, Cause expected) {
+        Trade trade{};
+        trade.open_at_end = terminal;
+        trade.close_cause = recorded;
+        trade.exit_from_bracket = bracket;
+        TradeLedger ledger;
+        ledger.push_back(trade);
+        const auto source = detail::TradeLedgerStorageProbe::source(ledger);
+        CHECK(source->at(0).close_cause == static_cast<int>(expected));
+        CHECK(BacktestEngine::classify_report_close_cause(trade) == static_cast<int>(expected));
+    };
+
+    // No TradingView reading is possible: a script cannot mark a liquidated row as still open; the native contract follows release 1.16.0.
+    CHECK(once("CloseCause::RangeEnd"));
+    check(true, Cause::Liquidation, true, Cause::RangeEnd);
+    // No TradingView reading is possible: a script cannot attach a risk cause to a bracket row; the native contract follows release 1.16.0.
+    CHECK(once("!=execution::CloseCause::Unspecified"));
+    check(false, Cause::RiskLimit, true, Cause::RiskLimit);
+    // No TradingView reading is possible: a script cannot set a raw bracket bit without a cause; the native contract follows release 1.16.0.
+    CHECK(once("CloseCause::Bracket"));
+    check(false, Cause::Unspecified, true, Cause::Bracket);
+    // No TradingView reading is possible: a script cannot inject a row with no close metadata; the native contract follows release 1.16.0.
+    CHECK(once("CloseCause::Script"));
+    check(false, Cause::Unspecified, false, Cause::Script);
+}
+
 // ─── item 8: the adapter's `__close__` id prefix is not kernel code ─────────
 // A strategy.close order id is the source adapter's own spelling. The kernel
 // carried a copy of that prefix (`internal::kClosePrefix`) with no reader left
 // anywhere in the tree: dead, Pine-shaped code in every object that includes
 // the kernel's internal header. Fails at the base: engine_internal.hpp still
 // defines it.
-void close_prefix_is_not_kernel_code() {
+void kernel_close_contracts() {
     const auto files = split_paths(PINEFORGE_F3_KERNEL_FILES);
     CHECK(files.size() > 40);
     int readable = 0;
+    std::string accessors, orders;
     for (const auto& path : files) {
         const std::string text = read_file(path);
         if (!text.empty()) ++readable;
         const std::string code = code_only(text);
+        if (path.find("/src/engine_trade_accessors.cpp") != std::string::npos) accessors = code;
+        if (path.find("/src/engine_orders.cpp") != std::string::npos) orders = code;
         const bool carries = code.find("\"__close__\"") != std::string::npos;
         if (carries) std::fprintf(stderr, "  __close__ literal in kernel code: %s\n", path.c_str());
         CHECK(!carries);
     }
     CHECK(readable == static_cast<int>(files.size()));
+    report_close_causes(accessors, orders);
 }
 
 }  // namespace
 
 int main() {
-    close_prefix_is_not_kernel_code();
+    kernel_close_contracts();
     configure_phase_refusal_is_wrong_phase();
     magnifier_flag_follows_the_spec();
     armed_close_records_bracket();

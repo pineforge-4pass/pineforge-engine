@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -169,6 +170,29 @@ struct Host final : SourceHost {
         return sink.h;
     }
 };
+
+// Read either version of the phase interface as an optional byte. The
+// original byte reader reports a discrete print even past the last fill.
+template<class A>
+auto recorded(const A& adapter, std::size_t index, int)
+        -> decltype(adapter.recorded_exit_phase(index)) {
+    return adapter.recorded_exit_phase(index);
+}
+template<class A>
+std::optional<std::uint8_t> recorded(const A& adapter, std::size_t index, long) {
+    return adapter.exit_phase_value(index);
+}
+
+// No TradingView reading is possible: a script cannot omit a fill's phase from the ledger; the native contract follows release 1.16.0.
+void missing_phase_is_not_a_discrete_print() {
+    Host host;
+    const auto none = static_cast<std::uint8_t>(NativePathPhase::None);
+    host.phases().push_back(none);
+    CHECK(recorded(host.adapter(), 0, 0) == none);
+    CHECK(!recorded(host.adapter(), 1, 0).has_value());
+    CHECK(!host.adapter().is_open_phase_exit(1));
+    CHECK(host.phases().size() == 1);
+}
 
 std::size_t peak_bytes = 0;
 void record_bytes(std::size_t) {
@@ -489,6 +513,7 @@ void populated_inline_certificate_promotion(bool exact_pair_first) {
 }  // namespace
 
 int main() {
+    missing_phase_is_not_a_discrete_print();
     exercise(128, 128);
     exercise(2048, 2048);
     exercise(97, 10);

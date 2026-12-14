@@ -199,6 +199,29 @@ std::string read_file(const std::string& path) {
 }
 #endif
 
+void sizing_uses_the_callers_clock(const std::string& adapter) {
+    // A rate selected by host type is invisible when the caller always has
+    // the same type. Inspect the functions doing the two account reads.
+    const auto reader = [&](const char* name) {
+        const auto at = adapter.find(name);
+        if (at == std::string::npos) return std::string{};
+        const auto first = adapter.rfind("\n}", at);
+        const auto last = adapter.find("\n}", at);
+        if (first == std::string::npos || last == std::string::npos) return std::string{};
+        return adapter.substr(first, last - first);
+    };
+    if (adapter.empty()) {
+        std::fprintf(stderr, "NOT COMPARED: expected nonempty adapter source, read 0 bytes\n");
+        return;
+    }
+    // No TradingView reading is possible: a script cannot supply a second FX rate for the equity mark; the native contract follows release 1.16.0.
+    const auto mark = reader("native_marked_equity(");
+    CHECK(!mark.empty() && mark.find("marked_equity_at(") == std::string::npos);
+    // No TradingView reading is possible: a script cannot detach the clock from its host; the native contract follows release 1.16.0.
+    const auto rate = reader("account_currency_fx_at(");
+    CHECK(!rate.empty() && rate.find("pine_view_of(") == std::string::npos);
+}
+
 void the_source_layer_writes_no_clock() {
 #if defined(PINEFORGE_B_ADAPTER_SOURCE_DIR)
     const std::string dir = PINEFORGE_B_ADAPTER_SOURCE_DIR;
@@ -210,6 +233,7 @@ void the_source_layer_writes_no_clock() {
                              "market_admission.cpp"}) {
         const std::string text = read_file(dir + "/" + file);
         CHECK(!text.empty());
+        if (std::string(file) == "pine_adapter.cpp") sizing_uses_the_callers_clock(text);
         std::size_t at = 0;
         while ((at = text.find("current_bar_.timestamp =", at)) != std::string::npos) {
             ++writes;
