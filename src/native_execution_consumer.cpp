@@ -13901,9 +13901,10 @@ std::size_t NativeExecutionConsumer::cancel_all(BacktestEngine& engine) {
     if (before == 0) return 0;
     std::vector<native_order::RequestHandle> handles;
     handles.reserve(before);
-    for (const auto& live : requests_.live()) {
-        if (!requests_.due(live.handle())) handles.push_back(live.handle());
-    }
+    for (const auto& live : requests_.live()) handles.push_back(live.handle());
+    // Bulk cancellation takes the live book, including peers awaiting
+    // their turn. Release them before the per-handle working check.
+    requests_.instance_->due.clear();
     for (const auto& handle : handles) {
         if (!requests_.find_live(handle)) continue;
         cancel(engine, handle);
@@ -13926,12 +13927,14 @@ std::size_t NativeExecutionConsumer::cancel_where(BacktestEngine& engine,
         const auto& request = live.request();
         const std::string& value =
             field == NativeRequestField::Label ? request.label : request.comment;
-        if (std::string_view(value) == text && !requests_.due(live.handle()))
-            handles.push_back(live.handle());
+        if (std::string_view(value) == text) handles.push_back(live.handle());
     }
     std::size_t cancelled = 0;
     for (const auto& handle : handles) {
         if (!requests_.find_live(handle)) continue;
+        // Unmatched peers keep their place in the fill batch.
+        auto& due = requests_.instance_->due;
+        due.erase(std::remove(due.begin(), due.end(), handle), due.end());
         if (cancel(engine, handle).status == native_order::CancelStatus::Cancelled) ++cancelled;
     }
     return cancelled;
