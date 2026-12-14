@@ -1,6 +1,7 @@
 // Recorded on TradingView in December 2026: one calculation's calls and
 // the trades that follow. Together the programs need every rule of the
 // order model. The table's waiting orders are predictions, not recordings.
+#include "order_words.hpp"
 #include "trade_print.hpp"
 
 #include <pineforge/bar.hpp>
@@ -220,9 +221,9 @@ struct Stopped : std::runtime_error {
 class Player final : public source::PineStrategyHost {
 public:
     Player(const Program& p, const Calls& lots, const Calls& resting, const Calls& calls,
-           double level, trade_print::Row& print)
-        : print_(print), lots_(lots), resting_(resting), calls_(calls),
-          calculation_(static_cast<int>(lots.size()) + 1), level_(level),
+           double level, trade_print::Row& print, const std::vector<double>& prices)
+        : print_(print), lots_(lots), resting_(resting), calls_(calls), seed_prices_(prices),
+          calculation_(static_cast<int>(lots.size()) + 1 + !prices.empty()), level_(level),
           repeat_(p.fills_at == "a later bar, every bar"),
           fill_bar_(calculation_ + (std::isfinite(level) ? 4 : 1)) {
         const bool later = repeat_ || p.fills_at == "a later bar";
@@ -249,7 +250,7 @@ public:
     void on_source_bar(const Bar&) override {
         const int bar = pine_bar_index();
         if (bar == calculation_ + 1) finish_queue();
-        if (bar < calculation_ - 1) {
+        if (bar < static_cast<int>(lots_.size())) {
             send(lots_[bar]);
         } else if (bar == calculation_ - 1) {
             for (const auto& call : resting_) send(call);
@@ -270,8 +271,10 @@ public:
         std::vector<Bar> bars;
         for (int bar = 0; bar < count; ++bar) {
             const double mark = bar == fill_bar_ && std::isfinite(level_) ? level_ : price;
-            bars.push_back({mark, mark, mark, mark, 1000, 60'000LL * (bar + 1)});
+            const auto time = 60'000LL * (bar + 1 - !seed_prices_.empty());
+            bars.push_back({mark, mark, mark, mark, 1000, time});
         }
+        order_words::price_seed_bars(bars, 0, seed_prices_);
         print_.capture([](auto& out) { out.played.trades.emplace(); });
         run(bars.data(), count, "1", "1");
         if (last_run_status() != 0 || !last_error().empty() || script_bars_processed() != count) {
@@ -397,6 +400,7 @@ private:
     const Calls& lots_;
     const Calls& resting_;
     const Calls& calls_;
+    const std::vector<double>& seed_prices_;
     const int calculation_;
     const double level_;
     const bool repeat_;
@@ -628,10 +632,14 @@ std::string judge(const Player& player, Counts& counts, const std::string& label
 }
 
 void play(const Program& p, Counts& counts, const std::string& label,
-          trade_print::Row& print, const std::string& orders = {}) {
+          trade_print::Row& print, const std::string& orders = {},
+          const order_words::SeedPrices& seeds = {}, std::size_t line = 0) {
     ++counts.ran;
     const bool whole_table = !orders.empty();
-    print.capture([&](auto& out) { out.recorded.pieces(split(p.trades, ' ')); });
+    print.capture([&](auto& out) {
+        out.recorded.pieces(split(p.trades, ' '));
+        order_words::entry_prices(out.recorded, seeds.on_line(line));
+    });
     try {
         double level = omitted;
         const auto lots = parse_calls(p.lots, "S", level);
@@ -639,7 +647,8 @@ void play(const Program& p, Counts& counts, const std::string& label,
         const auto calls = parse_calls(p.calls, "", level);
         if (calls.empty()) invalid("calls", p.calls);
         const auto expected = recorded(p.trades, lots, resting, calls);
-        Player player(p, lots, resting, calls, level, print);
+        const auto prices = seeds.for_lots(line, lots.size());
+        Player player(p, lots, resting, calls, level, print, prices);
         Trades actual;
         try {
             actual = player.play();
@@ -723,6 +732,8 @@ bool table(const char* path, Results& results) {
         std::cout << "NOT COMPARED: expected header '" << header << "', got '" << line << "'\n";
         return false;
     }
+    order_words::SeedPrices seeds;
+    if (!seeds.load(path)) return false;
     int row = 1;
     while (read_line(in, line)) {
         ++row;
@@ -742,7 +753,7 @@ bool table(const char* path, Results& results) {
             continue;
         }
         play({fields[3], fields[4], fields[5], fields[6], fields[7], fields[10]},
-             results[set], set + " " + fields[2], print, fields[9]);
+             results[set], set + " " + fields[2], print, fields[9], seeds, row);
     }
     if (!in.eof() || in.bad() || row == 1) {
         std::cout << "NOT COMPARED: expected a complete nonempty table, got "

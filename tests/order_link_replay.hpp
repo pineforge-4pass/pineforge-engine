@@ -260,7 +260,7 @@ struct Program {
     std::vector<Bar> bars;
     std::vector<Bar> lower;
     std::vector<Calls> script;
-    std::size_t history = 0, start = 0;
+    std::size_t history = 0, seed_count = 0, start = 0;
     int last_line = 0;
 
     // One round trip per earlier id, in first-open order.
@@ -279,6 +279,16 @@ struct Program {
         bars.insert(bars.begin(), start, point(first.open, first.timestamp));
         for (std::size_t i = 0; i < start; ++i)
             bars[i].timestamp -= static_cast<std::int64_t>(start - i) * spacing;
+    }
+
+    void price_seeds(const order_words::SeedPrices& table, std::size_t line) {
+        const auto prices = table.for_lots(line, seed_count);
+        if (prices.empty()) return;
+        // Move setup back one interval. The extra close sends no orders.
+        bars.insert(bars.begin(), point(bars.front().open, bars.front().timestamp - interval));
+        script.insert(script.begin() + start, Calls{});
+        ++start;
+        order_words::price_seed_bars(bars, 2 * history, prices);
     }
 
     Program() = default;
@@ -305,9 +315,8 @@ struct Program {
                 remember(lot_id(id));
             }
         }
-        std::size_t lots = 0;
         for (const auto& lot : words(row[5]))
-            script.push_back({seed(lot, "S" + std::to_string(++lots))});
+            script.push_back({seed(lot, "S" + std::to_string(++seed_count))});
         start = script.size();
 
         // A single calculation has a preceding bar for resting calls.
@@ -390,7 +399,7 @@ private:
     void check_start(double mark) {
         const auto& p = program_;
         const auto open = native_open_lots(mark);
-        const auto expected = p.start - 2 * p.history;
+        const auto expected = p.seed_count;
         if (closed_trade_count() != p.history || open.size() != expected) {
             problem_ = "expected earlier trades " + std::to_string(p.history) +
                 ", open lots " + std::to_string(expected) + "; got " +
@@ -954,7 +963,8 @@ struct Header {
 };
 
 template<class Format>
-bool table(std::istream& input, const std::string& name, bool required, const char* output = nullptr) {
+bool table(std::istream& input, const std::string& name, bool required, const char* output = nullptr,
+           const order_words::SeedPrices& seeds = {}) {
     std::string line;
     read_line(input, line);
     const auto header = split(line, '\t');
@@ -991,9 +1001,13 @@ bool table(std::istream& input, const std::string& name, bool required, const ch
                 continue;
             }
             if (fallback) fields.emplace_back(fallback);
-            const auto p = Format::program(row);
+            auto p = Format::program(row);
+            p.price_seeds(seeds, counts.read + 1);
             auto expected = Format::recording(p, row);
-            print.capture([&](auto& out) { Format::print_recording(out, p, row, expected); });
+            print.capture([&](auto& out) {
+                Format::print_recording(out, p, row, expected);
+                order_words::entry_prices(out.recorded, seeds.on_line(counts.read + 1));
+            });
             Difference diff;
             try {
                 typename Format::Host host(p);
@@ -1054,6 +1068,12 @@ bool table(std::istream& input, const std::string& name, bool required, const ch
         if (!positions) std::cout << name << ": close-rule pairs " << pairs.count() << '\n';
     return counts.summary(name) && counts.completed == counts.read &&
            ((!required && !positions) || counts.equal == counts.read);
+}
+
+template<class Format>
+bool table(std::ifstream& input, const std::string& path, bool required, const char* output = nullptr) {
+    order_words::SeedPrices seeds;
+    return seeds.load(path) && table<Format>(input, path, required, output, seeds);
 }
 
 template<class Format, std::size_t N>

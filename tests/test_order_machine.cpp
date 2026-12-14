@@ -1,6 +1,7 @@
 // Recorded on TradingView in December 2026: the trades. The other result
 // columns are the machine's own words. The scaled examples are marked
 // separately in the input.
+#include "order_words.hpp"
 #include "trade_print.hpp"
 
 #include <pineforge/order_action.hpp>
@@ -217,9 +218,9 @@ class Player {
 
     // A lot can open and close in one round. Remember its opener by
     // ticket for ANY, even if the lot is gone when point returns.
-    void point() {
-        for (const auto& fill : machine_.jump(point_price)) {
-            if (fill.price != point_price) invalid("point price", std::to_string(fill.price));
+    void point(double price = point_price) {
+        for (const auto& fill : machine_.jump(price)) {
+            if (fill.price != price) invalid("point price", std::to_string(fill.price));
             const auto& name = calls_.at(fill.call.ref).name;
             Steps accounted = fill.opened;
             for (const auto& cut : fill.taken) {
@@ -313,14 +314,18 @@ public:
         }
     }
 
-    Results play(const Program& p, trade_print::Row& print) {
+    Results play(const Program& p, trade_print::Row& print, const order_words::SeedPrices& seeds,
+                 std::size_t line) {
         const int cap = number<int>(p.cap);
         const bool five = p.when == "open, five bars" || p.when == "close, five bars";
         const bool level = p.when == "level" || p.when.compare(0, 6, "level ") == 0;
         if (!five && !level && p.when != "open" && p.when != "close" &&
             p.when != "a later bar" && p.when != "a later bar, every bar")
             invalid("fill time", p.when);
-        for (const auto& lot : words(p.lots)) {
+        const auto lots = words(p.lots);
+        const auto prices = seeds.for_lots(line, lots.size());
+        std::map<std::string, double> openings;
+        for (const auto& lot : lots) {
             const auto sign = lot.find_first_of("+-");
             if (sign == 0 || sign == std::string::npos) invalid("open lot", lot);
             const auto ref = calls_.size();
@@ -330,9 +335,12 @@ public:
             calls_.push_back({"S" + std::to_string(ref + 1), "mkt"});
             machine_.start();
             machine_.order({id, id, 2, ref}, lot[sign] == '+' ? Side::Buy : Side::Sell, units);
-            point();
+            point(prices.empty() ? point_price : prices[ref]);
             if (machine_.lots().size() != ref + 1 || !trades_.empty()) invalid("opening holding", lot);
+            if (!prices.empty())
+                openings.emplace(calls_.back().name, machine_.lots().back().opened_at);
         }
+        if (!prices.empty()) point(); // Return to the program price before any resting calls.
         if (!five) calculate(p.resting, "R", cap, -1);
         auto rounds = split(p.calls, '|');
         if (rounds.size() != (five ? 5U : 1U)) invalid("one call list per calculation", p.calls);
@@ -361,6 +369,7 @@ public:
         }
         print.capture([&](auto& out) {
             out.played.pieces(trades_, point_price);
+            order_words::entry_prices(out.played, openings);
             out.played.holding(machine_, amount(machine_.held()));
         });
         std::sort(trades_.begin(), trades_.end());
@@ -3819,11 +3828,14 @@ struct Counts {
     }
 
     void compare(const Program& p, int scale, const std::string& label, bool unresolved,
-                 trade_print::Row& print) {
+                 trade_print::Row& print, const order_words::SeedPrices& seeds = {}) {
         Results result;
-        print.capture([&](auto& out) { out.recorded.pieces(words(p.trades)); });
+        print.capture([&](auto& out) {
+            out.recorded.pieces(words(p.trades));
+            order_words::entry_prices(out.recorded, seeds.on_line(programs + 2));
+        });
         try {
-            result = Player(scale, p.before, p.close_rule).play(p, print);
+            result = Player(scale, p.before, p.close_rule).play(p, print, seeds, programs + 2);
         } catch (const std::exception& error) {
             print.error(error.what());
             return unreadable(label, error.what());
@@ -3881,6 +3893,8 @@ bool table(const std::string& path) {
     }
     const bool exits = line == extended || line == extended + rule;
     const std::size_t columns = (exits ? 15 : 11) + has_rule;
+    order_words::SeedPrices seeds;
+    if (!seeds.load(path)) return false;
     Counts counts;
     while (read_line(input, line)) {
         const auto row = split(line, '\t');
@@ -3896,7 +3910,7 @@ bool table(const std::string& path) {
         counts.compare({row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10],
                         exits ? row[11] : "", exits ? row[12] : "", exits ? row[13] : "-",
                         has_rule ? row.back() : "FIFO"},
-                       100, row[0] + " n=" + row[2], row[1] == "open", print);
+                       100, row[0] + " n=" + row[2], row[1] == "open", print, seeds);
     }
     if (input.bad() || !input.eof() || !counts.programs) {
         std::cout << "NOT COMPARED " << path << ": expected complete nonempty table, got "

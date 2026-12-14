@@ -4,6 +4,7 @@
 #include <pineforge/order_machine.hpp>
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -278,6 +279,90 @@ T number(const std::string& text) {
     T value{};
     if (!parse_number(text, value)) invalid("nonnegative number", text);
     return value;
+}
+
+// The line is the physical line in the program table, including its header.
+// Lot names follow opening order, independently of the order of trade pieces.
+class SeedPrices {
+    std::string table_;
+    std::map<std::size_t, std::map<std::string, double>> rows_;
+
+public:
+    bool load(const std::string& table) {
+        table_ = table;
+        const auto path = table + ".seed.tsv";
+        std::ifstream input(path);
+        if (!input && errno == ENOENT) return true;
+        std::string text;
+        std::size_t n = 0;
+        while (std::getline(input, text)) {
+            ++n;
+            if (!text.empty() && text.back() == '\r') text.pop_back();
+            if (n == 1 && text == "line\tlot\tentry_price") continue;
+            const auto fields = split(text, '\t');
+            std::size_t line{};
+            double price{};
+            if (n == 1 || fields.size() != 3 || !parse_number(fields[0], line) ||
+                line < 2 || fields[1].empty() || !parse_number(fields[2], price) ||
+                !rows_[line].emplace(fields[1], price).second) {
+                std::cout << "NOT COMPARED " << path << ':' << n
+                          << ": expected line, lot and entry_price once, got '" << text << "'\n";
+                return false;
+            }
+        }
+        if (!n || input.bad() || !input.eof()) {
+            std::cout << "NOT COMPARED " << path << ": expected complete seed table with header, got "
+                      << n << " lines, read error=" << (input.bad() || !input.eof()) << '\n';
+            return false;
+        }
+        return true;
+    }
+
+    const std::map<std::string, double>& on_line(std::size_t line) const {
+        static const std::map<std::string, double> empty;
+        const auto row = rows_.find(line);
+        return row == rows_.end() ? empty : row->second;
+    }
+
+    std::vector<double> for_lots(std::size_t line, std::size_t count) const {
+        std::vector<double> prices;
+        const auto& row = on_line(line);
+        if (row.empty()) return prices;
+        for (std::size_t i = 1; i <= count; ++i) {
+            const auto name = "S" + std::to_string(i);
+            const auto price = row.find(name);
+            if (price == row.end())
+                throw InvalidRecording(table_ + ":" + std::to_string(line) +
+                                       ": expected entry price for " + name + ", got no seed row");
+            prices.push_back(price->second);
+        }
+        return prices;
+    }
+};
+
+// A lot can appear on several closed pieces and on a remaining open piece.
+template<class Snapshot>
+void entry_prices(Snapshot& side, const std::map<std::string, double>& openings) {
+    if (!side.trades || openings.empty()) return;
+    for (auto& trade : *side.trades) {
+        const auto found = openings.find(trade.entry);
+        if (found != openings.end()) trade.entry_price = found->second;
+    }
+}
+
+// Both possible fill points belong to setup: the sending close and the
+// following open. The last open needs a bar before the program starts.
+template<class Bar>
+void price_seed_bars(std::vector<Bar>& bars, std::size_t first, const std::vector<double>& prices) {
+    for (std::size_t i = 0; i < prices.size(); ++i) {
+        auto& send = bars[first + i];
+        auto& fill = bars[first + i + 1];
+        send.close = fill.open = prices[i];
+        send.high = std::max(send.open, send.close);
+        send.low = std::min(send.open, send.close);
+        fill.high = std::max(fill.open, fill.close);
+        fill.low = std::min(fill.open, fill.close);
+    }
 }
 
 inline bool same_units(double recorded, const std::string& played) {
