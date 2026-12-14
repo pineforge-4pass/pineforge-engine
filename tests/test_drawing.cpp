@@ -225,7 +225,7 @@ template <class Rec, class Create>
 static void check_first_batch(DrawingArena<Rec>& arena, int count, Create create) {
     for (int n = 1; n <= count + 7; ++n) {
         CHECK(create(n - 1).id == n - 1);
-        // Recorded on TradingView: ta2-xid-cx-b DEV reading, report.md:21-22.
+        // Recorded on TradingView (DEV reading).
         const int retired = n < count + 6 ? 0 : 6;
         CHECK(arena.order().size() == static_cast<std::size_t>(n - retired));
         int expected = retired;
@@ -244,12 +244,12 @@ static void test_fifo_eviction() {
         DrawingArena<LineRec> lines(count);
         check_first_batch(lines, count, [&](int i) { return pf_line_new(lines, i, i, i + 1, i + 1); });
         // Collection retires the ID but does not overwrite its resident geometry.
-        // Recorded on TradingView: ta2-xid-cx-b DEV reading, report.md:21-22.
+        // Recorded on TradingView (DEV reading).
         for (int i = 0; i < 6; ++i) {
             CHECK(std::as_const(lines).at(i).x1 == i);
             CHECK(is_na(pf_line_get_x1(lines, Line{i})));
         }
-        // Recorded on TradingView: ta2-xid-cx-b DEV reading, report.md:21-22.
+        // Recorded on TradingView (DEV reading).
         for (int i = 6; i < lines.size(); ++i)
             CHECK(pf_line_get_x1(lines, Line{i}) == i);
 
@@ -269,11 +269,11 @@ static void test_fifo_eviction() {
 // A direct C++ count of zero collects the triggering creation too.
 static void test_zero_count_collection() {
     DrawingArena<LineRec> a(0);
-    // Derived from the recorded drawing limit (ta2-xid-cx-b DEV reading, report.md:21-22).
+    // Derived from the recorded drawing limit (DEV reading).
     check_first_batch(a, 0, [&](int i) { return pf_line_new(a, i, i, i + 1, i + 1); });
     CHECK(std::as_const(a).at(0).x1 == 0);
     CHECK(is_na(pf_line_get_x1(a, Line{0})));
-    // Derived from the recorded drawing limit (ta2-xid-cx-b DEV reading, report.md:21-22).
+    // Derived from the recorded drawing limit (DEV reading).
     CHECK(pf_line_get_x1(a, Line{6}) == 6);
 }
 
