@@ -1,13 +1,11 @@
 // Raw-argument overflow through real source command doors.
 // Written before the checked header / adapter changes; expectations come
 // from revision 3 section 4. The supervisor builds and runs these rows.
-#include <pineforge/compat/pine/trail_ticks.hpp>
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "../src/source/pine_checked_arith.hpp"
-#include "../src/compat/pine/callback_lifecycle_rules.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -280,7 +278,7 @@ public:
         config.commission_value = 0.0;
         config.slippage = 0;
         configure_pine_strategy(config);
-        syminfo_mintick_ = tick;
+        set_syminfo_mintick(tick);
         entry_ = entry;
         fixture_retain_all_events();
     }
@@ -312,19 +310,18 @@ void trail_rows() {
     CHECK(overflow.failure.code == RunFailureCode::none);
     CHECK(overflow.live_position_size() == 1.0);
 
-    row = "exit_trail_near_boundary_bits";
-    const double tolerance = compat::pine::kTrailPointsCeilMintickScale * 1e308;
-    const double points = -0.99 * kMax;
-    const auto checked = source::checked_add(points, -tolerance);
-    CHECK(checked && same_bits(*checked, points - tolerance));
-    CHECK(checked && same_bits(std::ceil(*checked), std::ceil(points - tolerance)));
+    // NO COUNTERPART: tolerance conversion removed; a trail start follows order machine rule 12a, checked in tests/test_trail_fractional_start.cpp
+    // The count is finite. Its product with the tick overflows before
+    // the machine can add the distance to the lot's opening price.
+    row = "exit_trail_distance_overflow";
+    TrailHost product(-0.99 * kMax, 1e308, 1e308);
+    product.run_probe();
 
     row = "exit_trail_large_finite_bits";
     TrailHost finite(kMax, 0.01, 100.0);
     finite.run_probe();
     CHECK(finite.failure.code == RunFailureCode::none);
-    const double ticks = std::ceil(kMax - compat::pine::kTrailPointsCeilMintickScale * 0.01);
-    const double activation = old_directional(100.0 + 1.0 * ticks * 0.01, 0.01, true);
+    const double activation = old_directional(100.0 + kMax * 0.01, 0.01, true);
     bool found = false;
     for (const auto& event : finite.native_events(0)) {
         if (!event.command) continue;
@@ -337,23 +334,14 @@ void trail_rows() {
     CHECK(found);
 
     row = "trail_constant_rule_fallback";
-    const auto rule = source::detail::PineCallbackLifecycleRule::TrailPointsMintickTolerance;
-    const bool previous = source::detail::pine_callback_lifecycle_rule(rule);
-    source::detail::set_pine_callback_lifecycle_rule(rule, false);
     TrailHost fallback(-kMax, 1e308, 1e308);
     fallback.run_probe();
-    source::detail::set_pine_callback_lifecycle_rule(rule, previous);
-    // The raw product is missing under either tick conversion.
+    // Rule 12a: the missing distance leaves the held unit open.
     CHECK(fallback.failure.code == RunFailureCode::none);
     CHECK(fallback.live_position_size() == 1.0);
 
-    row = "trail_invalid_mintick_fallback_bits";
-    for (double tick : {0.0, -1.0, kNaN, kInf}) {
-        const double p = 14.00001;
-        CHECK(same_bits(compat::pine::trail_points_to_ticks(p, tick),
-                        std::ceil(p - compat::pine::kTrailPointsCeilEps)));
-    }
-    CHECK(std::isnan(compat::pine::trail_points_to_ticks(kNaN, 0.01)));
+    // trail_invalid_mintick_fallback_bits
+    // NO COUNTERPART: tolerance conversion removed; a trail start follows order machine rule 12a, checked in tests/test_trail_fractional_start.cpp
 }
 
 // A cash-typed entry reaches the grid floor through typed_quantity_units,

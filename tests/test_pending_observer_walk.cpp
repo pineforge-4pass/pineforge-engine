@@ -273,7 +273,9 @@ Levels exit_prices(const source::PineExitLevels& call, bool long_lot,
     levels.limit = first_level(call.limit, call.profit_ticks, booked, long_lot);
     // Rule 12a: loss counts in the opposite direction.
     levels.stop = first_level(call.stop, call.loss_ticks, booked, !long_lot);
-    // Rule 12a: a start in points needs its own lot's booking.
+    // Rule 12a: apply the raw points to this lot's booking, then round the start.
+    // NO COUNTERPART: the distance tolerance is gone; test_trail_fractional_start.cpp
+    // checks both sides of the price allowance.
     if (std::isnan(call.trail_points) || !std::isnan(booked))
         levels.trail = first_level(call.trail_price, call.trail_points, booked, long_lot);
     // Rule 12b: the only look before inspection is also the best if it starts the trail.

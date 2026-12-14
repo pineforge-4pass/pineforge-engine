@@ -1,68 +1,14 @@
 #pragma once
-// TradingView's trailing-exit tick arithmetic: how strategy.exit's
-// trail_points / trail_offset are read as tick counts and how a trailing
-// level is materialized on the tick grid. Every constant here is a
-// TradingView calibration (the pins are quoted below), so it belongs to the
-// source layer; the kernel's own trail is TrailTicks (native_order.hpp),
-// which needs none of it (the source-runtime extraction: moved verbatim from
-// src/engine_internal.hpp, where no kernel translation unit used it).
+// A trail's start is a price placed by order_machine::on_tick (order machine rule 12a).
+// Only its offset is floored in ticks.
 #include <cmath>
 
 namespace pineforge::compat::pine {
 
-// ── Trailing-exit tick arithmetic ─────────────────────────────────────
-//
-// TradingView reads strategy.exit's trail_points / trail_offset as TICK
-// COUNTS: trail_points is ceiled WITH a tolerance that swallows floating-
-// point residue — a value computed as close * 0.02 / syminfo.mintick that
-// lands a few ulps past a whole number is that whole number, not the next
-// one — while trail_offset is floored EXACTLY. Pinned with `lab tv` on
-// NYSE:F 15m; a synthetic short entered at 20.06 with mintick 0.01
-// illustrates the same rule, with each zero-offset
-// exit filling at its activation level:
-//   trail_points 14.00001                -> 14 ticks (19.92)
-//   trail_points 14.0001 / 14.001        -> 15 ticks (19.91)
-//   trail_points 0.14 / syminfo.mintick  (= 14.000000000000002) -> 14 (19.92)
-//   trail_points 14.0000001              -> 14 (19.92)
-//   trail_points 18.2                    -> 19 (19.87)
+// Pinned with `lab tv` on NYSE:F 15m:
 //   trail_offset 0.3 / (syminfo.mintick * 10)  (= 2.9999999999999996)
 //     -> 2 ticks (synthetic trough 19.80: fill 19.82
 //     = trough + 2t; a tolerant floor would trail 3t and print 19.83)
-// A synthetic BINANCE:BTCUSDT 15m short at 12807.99 with
-// trail_points = 12808 * 0.02 / 0.01 = 25616.000000000004 exits
-// at 12551.83 (25616 ticks); std::ceil gives 25617 -> 12551.82.
-// The ceil tolerance is bounded in [1e-5, 1e-4) by the 14.00001 / 14.0001
-// pair; 5e-5 sits in the middle. Round 5's sub-tick pins hold: 0.0006 ->
-// 1 tick, offsets 0 / 0.5 / 0.9 -> 0, 1.4 -> 1. This constant is
-// only the fallback for a run without a usable mintick: TradingView's
-// tolerance is c * mintick ticks (the two-argument overload below), which
-// at mintick 0.01 also satisfies every pin above.
-constexpr double kTrailPointsCeilEps = 5e-5;
-
-inline double trail_points_to_ticks(double trail_points) {
-    return std::ceil(trail_points - kTrailPointsCeilEps);  // NaN stays NaN
-}
-
-// The tolerance is not a constant number of ticks: it is c * mintick ticks.
-// Pinned with `lab tv` synthetics (4 identical exports each; the
-// callback-lifecycle test tapes, *-trailpts-*), each long's trail
-// filling at its activation:
-//   BINANCE:ETHUSDT.P (0.01): 24.000057417376482 -> 24, 24.00001 -> 24,
-//     24.0001 / 24.001 / 24.4 / 24.6 -> 25
-//   OANDA:XAUUSD (0.001): 1000.0 / 1000.000003 -> 1000, 1000.00003 -> 1001
-//   OANDA:EURUSD (1e-5): 20.0 -> 20, 20.000001 / 20.00003 / 20.02 / 20.2 -> 21
-// The ETH pair bounds c to (5.7417e-3, 1e-2); the XAU and EUR rows refute
-// any constant tick or price tolerance, and 8e-3 sits inside the interval.
-// At mintick 0.01 the tolerance is 8e-5 ticks, so every F and BTC pin above
-// still holds. Without a usable mintick the constant rule applies.
-constexpr double kTrailPointsCeilMintickScale = 8e-3;
-
-inline double trail_points_to_ticks(double trail_points, double mintick) {
-    if (!(mintick > 0.0) || !std::isfinite(mintick))
-        return trail_points_to_ticks(trail_points);
-    return std::ceil(trail_points - kTrailPointsCeilMintickScale * mintick);
-}
-
 inline double trail_offset_to_ticks(double trail_offset) {
     return std::floor(trail_offset);  // exact; NaN stays NaN
 }

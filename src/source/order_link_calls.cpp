@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "order_link_run.hpp"
 #include "pine_value_admission.hpp"
-#include "../compat/pine/callback_lifecycle_rules.hpp"
 #include "../engine_value_invalid.hpp"
 
 #include <orders/closes.hpp>
 #include <orders/entries.hpp>
 #include <orders/exits.hpp>
 #include <orders/plain.hpp>
-#include <pineforge/compat/pine/trail_ticks.hpp>
 #include <pineforge/detail/scratch_errors.hpp>
 #include <pineforge/detail/scratch_slab.hpp>
 #include <pineforge/run_failure.hpp>
@@ -112,19 +110,10 @@ double check_distances(const OrderLink::Exit& call, const pine::orders::Settings
     admit_scaled(call.profit, RelativePrice{}, distance);
     admit_scaled(call.loss, RelativePrice{}, distance);
     // Rule 12a: the raw product decides whether a start was given.
-    // Keep the original count for the order library when it was.
+    // Only the lot's start price goes on the tick, never the distance.
     double trail_points = pine::orders::none;
-    if (std::isfinite(distance(call.trail_points))) {
+    if (std::isfinite(distance(call.trail_points)))
         trail_points = call.trail_points;
-        const bool scaled = detail::pine_callback_lifecycle_rule(
-            detail::PineCallbackLifecycleRule::TrailPointsMintickTolerance);
-        const double ticks = scaled ? compat::pine::trail_points_to_ticks(trail_points, tick)
-                                    : compat::pine::trail_points_to_ticks(trail_points);
-        if (!std::isfinite(ticks))
-            throw_strategy_value_invalid(value_field::exit_trail_points,
-                                         StrategyValueReason::numeric_overflow);
-        admit_scaled(ticks, RelativePrice{}, distance);
-    }
     if (std::isfinite(trail_points) || !std::isnan(call.trail_price))
         admit_scaled(pine::orders::trail_offset_ticks(call.trail_offset), RelativePrice{}, distance);
     return trail_points;

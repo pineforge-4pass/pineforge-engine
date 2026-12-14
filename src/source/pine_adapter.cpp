@@ -12,11 +12,9 @@
 #include "../engine_internal.hpp"
 #include "../engine_value_invalid.hpp"
 #include "../native_execution_consumer.hpp"
-#include <pineforge/compat/pine/trail_ticks.hpp>
 #include "../timezone.hpp"
 #include "pine_host_reads.hpp"
 #include "pine_quiet_bar.hpp"
-#include "../compat/pine/callback_lifecycle_rules.hpp"
 #include "pine_run_failure.hpp"
 #include "command_scratch_run.hpp"
 #include "pine_command_scratch_production.hpp"
@@ -282,22 +280,6 @@ NativeFeeKind fee_kind_for(int commission_type) noexcept {
 
 
 } // namespace
-
-namespace detail {
-namespace {
-std::atomic<bool> callback_lifecycle_rules[kPineCallbackLifecycleRuleCount] = {true};
-} // namespace
-void set_pine_callback_lifecycle_rule(PineCallbackLifecycleRule rule, bool on) noexcept {
-    const int index = static_cast<int>(rule);
-    if (index >= 0 && index < kPineCallbackLifecycleRuleCount)
-        callback_lifecycle_rules[index].store(on, std::memory_order_relaxed);
-}
-bool pine_callback_lifecycle_rule(PineCallbackLifecycleRule rule) noexcept {
-    const int index = static_cast<int>(rule);
-    return index < 0 || index >= kPineCallbackLifecycleRuleCount
-        || callback_lifecycle_rules[index].load(std::memory_order_relaxed);
-}
-}  // namespace detail
 
 #if PINEFORGE_PINE_QUIET_BAR_PROBE
 namespace detail {

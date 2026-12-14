@@ -3149,8 +3149,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
     if(_pf_clt_emitted GREATER 0 AND _pf_clt_emitted EQUAL _pf_clt_listed)
         file(GENERATE OUTPUT ${_pf_clt_dir}/callback_lifecycle_tapes.inc CONTENT "${_pf_clt_inc}")
         add_library(callback_lifecycle_tapes MODULE callback_lifecycle_tapes.cpp)
-        target_include_directories(callback_lifecycle_tapes PRIVATE
-            ${_pf_clt_dir} ${PROJECT_SOURCE_DIR}/src)
+        target_include_directories(callback_lifecycle_tapes PRIVATE ${_pf_clt_dir})
         target_link_libraries(callback_lifecycle_tapes PRIVATE pineforge)
         if(APPLE)
             target_link_options(callback_lifecycle_tapes PRIVATE
@@ -8164,6 +8163,9 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     # Walk across the levels placed by on_tick (see lanes.d/order-tick-band.cmake).
     list(APPEND TEST_SOURCES test_order_tick_steps_walk)
     pineforge_add_unit_test(test_order_tick_steps_walk)
+
+    list(APPEND TEST_SOURCES test_trail_fractional_start)
+    pineforge_add_unit_test(test_trail_fractional_start)
 
     list(APPEND TEST_SOURCES test_order_link_fill_cascade_magnifier)
     pineforge_add_unit_test(test_order_link_fill_cascade_magnifier)

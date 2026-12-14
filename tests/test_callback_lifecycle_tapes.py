@@ -21,11 +21,6 @@ yet, each with its reason and the first row where the engine departs. For
 those the test requires exactly that first departure, so a change that moves
 one, for better or worse, fails here until the file is updated.
 
-For the remaining switches (src/compat/pine/callback_lifecycle_rules.hpp),
-the test clears each in turn and requires exactly the departures
-rule_off_departures.json records for it: the tapes that rule decides, and
-nothing else. That pins the rule-to-tape map and keeps every OFF branch run.
-
 The tapes the resting limit rule decides (rule_off_departures.json) are also
 replayed forward: strategy_stream_begin over their first bar, as a live run
 starts. Each is a calc_on_order_fills script, and a stream calculates on bar
@@ -43,9 +38,7 @@ and the reissued long stop. The market entry fills before the stop at the
 next open, so the trades alone cannot show whether the stop was still
 active at the end of the calculation.
 
-usage: test_callback_lifecycle_tapes.py <fixtures dir> <module> <scripts dir> [--record]
-  --record rewrites rule_off_departures.json from this run instead of
-  checking it (the all-on run is still checked).
+usage: test_callback_lifecycle_tapes.py <fixtures dir> <module> <scripts dir>
 """
 import csv
 import ctypes
@@ -54,10 +47,6 @@ import json
 import re
 import sys
 from pathlib import Path
-
-RULES = (  # PineCallbackLifecycleRule values
-    ("trail_points_mintick_tolerance", 0),
-)
 
 # Tapes replayed as a bar-by-bar stream and the bars of history it begins with.
 STREAMED = ("carried-trail-14",)
@@ -169,7 +158,7 @@ def full_trades(result):
 
 
 def stream_departures(fixtures, lib, batch_class, stream_class, inputs_run_kwargs):
-    """Compare each stream with the backtest and TradingView with all rules on."""
+    """Compare each stream with the backtest and TradingView."""
     failures = []
     for name in STREAMED:
         tape = fixtures / name
@@ -190,7 +179,7 @@ def stream_departures(fixtures, lib, batch_class, stream_class, inputs_run_kwarg
             elif first_departure(tv, engine_trades(streamed)) is not None:
                 failures.append(f"{name} stream ({warm} warm-up bars) departs from TradingView "
                                 f"at {first_departure(tv, engine_trades(streamed))}")
-        print(f"  {name} stream == backtest with all rules on "
+        print(f"  {name} stream vs backtest trades including PnL; backtest trades excluding PnL "
               f"({', '.join(str(w) for w in STREAM_WARMUPS)} warm-up bars): "
               f"{'equal to' if first_departure(tv, batch_rows) is None else 'departs from'} TradingView")
     return failures
@@ -278,7 +267,6 @@ def main():
     if not _pf_private_marker.exists():
         print("SKIP private fixtures not present: tests/fixtures/callback_lifecycle/carried-static-stop/bars.csv")
         raise SystemExit(77)
-    record = "--record" in sys.argv[4:]
     sys.path.insert(0, str(scripts))
     from run_strategy import Strategy, _check_abi, _load_bars, inputs_run_kwargs  # noqa: E402
 
@@ -295,12 +283,9 @@ def main():
             self._setup_signatures()
 
     lib = ctypes.CDLL(str(module))
-    lib.callback_lifecycle_tapes_set_rule.argtypes = [ctypes.c_int, ctypes.c_int]
-    lib.callback_lifecycle_tapes_set_rule.restype = ctypes.c_int
     lib.strategy_stream_push_bar.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.strategy_stream_push_bar.restype = ctypes.c_int
     lib.strategy_stream_order_actions_clear.argtypes = [ctypes.c_void_p]
-    assert lib.callback_lifecycle_tapes_rule_count() == len(RULES), "the module and the test name the same rules"
 
     names = (fixtures / "tapes.txt").read_text().split()
     known = json.loads((fixtures / "known_divergences.json").read_text())
@@ -308,20 +293,18 @@ def main():
     assert set(known) <= set(names), "known divergences name only tapes"
     failures = []
 
-    for _, index in RULES:
-        assert lib.callback_lifecycle_tapes_set_rule(index, 1) == 1
-    on = run_tapes(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
+    departures = run_tapes(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
     equal = 0
     for name in names:
         expected = known.get(name)
         if expected is None:
-            if on[name] is None:
+            if departures[name] is None:
                 equal += 1
             else:
-                failures.append(f"{name}: engine departs from TradingView at {on[name]}")
-        elif on[name] != {k: expected[k] for k in ("trade", "tv", "engine")}:
+                failures.append(f"{name}: engine departs from TradingView at {departures[name]}")
+        elif departures[name] != {k: expected[k] for k in ("trade", "tv", "engine")}:
             failures.append(f"{name}: known divergence moved, recorded "
-                            f"{ {k: expected[k] for k in ('trade', 'tv', 'engine')} }, now {on[name]}")
+                            f"{ {k: expected[k] for k in ('trade', 'tv', 'engine')} }, now {departures[name]}")
     print(f"callback lifecycle tapes: {equal} equal to TradingView row for row, "
           f"{len(known)} known divergences, {len(names)} tapes")
     barrier = pair_hold_barrier(fixtures, lib, TapeStrategy, inputs_run_kwargs)
@@ -341,25 +324,6 @@ def main():
               f"stream ({FORWARD_REFUSAL})")
     elif not forward:
         failures.append(f"{FORWARD_RULE}: no tape to replay forward")
-
-    # Keep the recorded groups used for forward replay even without a switch.
-    observed = recorded.copy()
-    for rule, index in RULES:
-        assert lib.callback_lifecycle_tapes_set_rule(index, 0) == 0
-        try:
-            off = run_tapes(fixtures, names, lib, TapeStrategy, inputs_run_kwargs)
-        finally:
-            assert lib.callback_lifecycle_tapes_set_rule(index, 1) == 1
-        moved = {name: off[name] for name in names if off[name] != on[name]}
-        observed[rule] = moved
-        print(f"  {rule} off: {len(moved)} tapes move ({', '.join(sorted(moved))})")
-        if not moved:
-            failures.append(f"{rule} off moves no tape")
-        if not record and moved != recorded.get(rule):
-            failures.append(f"{rule} off: recorded {recorded.get(rule)}, now {moved}")
-    if record:
-        recorded_path.write_text(json.dumps(observed, indent=1, sort_keys=True) + "\n")
-        print(f"recorded {recorded_path}")
 
     for failure in failures:
         print("FAIL", failure)
