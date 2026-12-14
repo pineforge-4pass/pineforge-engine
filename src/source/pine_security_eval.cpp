@@ -543,7 +543,7 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
                     + "'. Use request.security_lower_tf for sub-input timeframes."
                 );
             }
-            // LTF case: must be an exact integer divisor.
+            // Reject an invalid ratio before checking for missing intrabars.
             if (input_seconds % requested_seconds != 0) {
                 throw coded<std::runtime_error>(
                     RunFailureCode::request_timeframe_unsupported,
@@ -1058,7 +1058,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         // accumulator vector and pushes once per dispatch.
         //
         // Bucket-aware dispatch (mirrors feed_ratio_mode in
-        // src/timeframe.cpp:1100): when the incoming bar belongs to a
+        // src/timeframe.cpp): when the incoming bar belongs to a
         // different wall-clock script-TF bucket than the buffered
         // window, we MUST flush the buffer (even if partial) BEFORE
         // pushing — otherwise a feed gap, warmup misalignment, or

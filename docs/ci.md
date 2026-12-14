@@ -822,15 +822,21 @@ overlay (`source-guard-native-versions`), `source-guard-twin-parity`,
 `configure`, `profile-options`, a build of only the targets its rows need,
 `stale-binaries`, the seven ABI providers, and CTest over the pinned rows of
 `tests/private_fixture_rows.txt` that the registry holds (the population of the
-`private_fixtures` label) plus `test_two_world_registration`, with the
-`ctest-private-fixtures` and `ctest-floor` checks. Its floor is the table's
-pinned count for `release`. Its summary names every row it left out
+`private_fixtures` label), `test_two_world_registration` and any enabled
+lab measurements. Only the pinned rows count toward the `release` pin floor.
+The summary names every row it left out
 (`ctestExcludedNames`, no exclude label). Everything else (the other eleven
 guards, the corpus submodule checks, the examples, native-include
 independence, install and the smoke consumer, and every public row) runs in
 the release run without the overlay, which the merge gate requires on the same
 head beside a narrowed private run and which must have run every row the
 private leg left out.
+
+`PINEFORGE_LAB_ONLY_TESTS` defaults to `OFF`. The overlay summary records
+`test_requested_bar_grid_private_tapes` as `unavailable` under `ctestLabOnly`
+in that build. With the option `ON`, the test must register and produce its
+own CTest result. The separate `lab-only` check still needs its external
+inputs. An explicit `--exclude-label` may filter optional rows only.
 
 The two run floors are overlay-aware, keyed on `PINEFORGE_PRIVATE_FIXTURES`.
 Both numbers are constants of the profile, from the campaign's two-world
@@ -844,10 +850,12 @@ cache setup rows, six retirement rows and four multi-day rows:
 | `release` | 904 | 595 | 904 / 904 |
 | `kernel` | 323 | 292 | 323 / 323 |
 
-With the variable set and non-empty (the private-fixture overlay is present in
-the tree) the floor is the full population and EVERY row of it must run: a row
-that skips, is disabled or cannot start fails the run -- a skip there means the
-overlay did not reach the tree. With the variable unset (public CI, where the
+With the variable set and non-empty the verifier checks each declared path
+before configuration. A required row that skips, is disabled or cannot start
+fails coverage. A skip alone does not establish that a file is absent. The
+`ctest-private-fixtures` check also reads each row's output for fixture skips
+and unexplained unittest or pytest skips, even when CTest reports a pass.
+With the variable unset (public CI, where the
 pinned rows register as placeholders and skip) the floor is that profile's
 full population minus the pinned rows it registers, so a public row that
 leaves the registry or stops running falls under the floor either way, an

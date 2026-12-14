@@ -568,12 +568,12 @@ def _assertion_digest(assertions: list[AssertionLiteral]) -> str:
 
 
 def _skip_or_fail_private(
-    name: str, missing: str, skipped_private: list[tuple[str, str]]
+    name: str, missing: str, skipped_private: list[tuple[str, str]], *, public_field: str = ""
 ) -> None:
     if private_fixtures_overlay():
         raise ParityError(f"NOT COMPARED: family {name} requires {missing}; "
                           f"absent with private-fixtures at {fixture_revision()}")
-    skipped_private.append((name, missing))
+    skipped_private.append((name, public_field or missing))
 
 
 def declared_private_twin(name: str, paths: tuple[set[str], set[str]]) -> bool:
@@ -635,6 +635,16 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
     used_ranges: set[tuple[str, int, int]] = set()
     restored_fingerprints: dict[str, str] = {}
     skipped_private: list[tuple[str, str]] = []
+    if private_fixtures_overlay():
+        # A frozen base or another match for the twin glob is not evidence
+        # that the overlay supplied the selected family's declared sources.
+        requested = set(selected)
+        sources = (p for p in private_paths[1] if p.startswith("tests/") and p.endswith(".cpp"))
+        for path in sorted(sources):
+            stem = path[len("tests/"):-len(".cpp")]
+            family = stem if stem in requested else re.sub(r"_l4[^/]*$", "", stem)
+            if family in requested and not (root / path).is_file():
+                _skip_or_fail_private(family, path, skipped_private)
     for name in selected:
         private = declared_private_twin(name, private_paths)
         private_rewrite = private and name in rewrites
@@ -644,11 +654,8 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
                     raise ParityError("unexpected private rewrite field: " + field)
         removed = removed_private_test(root, name)
         if removed:
-            if private:
-                removed = "twin"
-                if private_fixtures_overlay():
-                    raise ParityError("NOT COMPARED: twin")
-            _skip_or_fail_private(name, removed, skipped_private)
+            _skip_or_fail_private(name, removed, skipped_private,
+                                  public_field="twin" if private else "")
             continue
         base_path = "tests/" + name + ".cpp"
         field = "baseAssertions"
@@ -666,12 +673,12 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
             field = "twinAssertions"
             twin_assertions = extract_assertions(twin.read_text(), twin_path, root=root)
         except MissingLocalIncludeError as error:
-            pinned = has_pinned_private_row(root, name)
-            if private and (not pinned or private_fixtures_overlay()):
-                raise ParityError("NOT COMPARED: " + field) from None
-            if not pinned:
+            if not private_fixtures_overlay() and not has_pinned_private_row(root, name):
+                if private:
+                    raise ParityError("NOT COMPARED: " + field) from None
                 raise
-            _skip_or_fail_private(name, field if private else error.missing_path, skipped_private)
+            _skip_or_fail_private(name, error.missing_path, skipped_private,
+                                  public_field=field if private else "")
             continue
         except (OSError, UnicodeError, ParityError):
             if private:

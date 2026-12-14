@@ -869,14 +869,15 @@ def overlay_aware_floor(profile: 'Profile') -> 'int | None':
 # which test_pinned_rows_are_exactly_the_labelled_ctest_rows holds equal to
 # every LABELS private_fixtures registration. The label itself cannot select
 # them here: with the overlay present a guarded row registers its real test,
-# and only the overlay-absent placeholder carries the label. One more row runs
-# in this leg only: test_two_world_registration, whose overlay half executes
-# only when the overlay is present.
+# and only the overlay-absent placeholder carries the label. The registration
+# check and enabled lab measurements also need execution but are not pins.
 # The one source guard that reads the overlay: check_native_cpp_versions.py
 # authenticates the historical host manifests the overlay carries and, without
 # them, skips that half (exit 77). The other guards read public sources only.
 OVERLAY_SOURCE_GUARD = 'source-guard-native-versions'
 TWO_WORLD_REGISTRATION_ROW = 'test_two_world_registration'
+LAB_ONLY_FIXTURE_ROWS = frozenset({'test_requested_bar_grid_private_tapes'})
+OVERLAY_EXTRA_ROWS = LAB_ONLY_FIXTURE_ROWS | {TWO_WORLD_REGISTRATION_ROW}
 
 
 def narrowed_private_release(profile: str, exclude_label: 'str | None') -> bool:
@@ -2345,12 +2346,16 @@ def ctest_report(output: bytes) -> str:
     return f'tests: ran {rows.ran}, failed {rows.failed}, skipped {len(rows.skipped)}'
 
 
-def private_skip_output(log: Path, skipped: list[str]) -> dict[str, str]:
-    """Read only skipped rows' own output; the Command line can contain the marker too."""
-    wanted = set(skipped)
-    reasons = {}
+UNITTEST_SKIPS = re.compile(r'OK \([^)]*\bskipped=(\d+)[^)]*\)')
+PYTEST_SKIPS = re.compile(r'(?:=+ )?(?:\d+ [\w ]+, )*(\d+) skipped(?:, \d+ [\w ]+)* in [\d.]+s.*')
+
+
+def private_skip_output(log: Path, wanted: set[str]) -> dict[str, set[str]]:
+    """Read fixture skips and unexplained Python skips from each row's own output."""
+    reasons: dict[str, set[str]] = {}
     row = None
     in_output = False
+    explained = 0
     try:
         with log.open(encoding='utf-8', errors='replace') as handle:
             for raw in handle:
@@ -2359,18 +2364,37 @@ def private_skip_output(log: Path, skipped: list[str]) -> dict[str, str]:
                     if line == '<end of output>':
                         in_output = False
                         row = None
-                    elif row in wanted and line.startswith(PRIVATE_FIXTURE_SKIP_LITERAL):
-                        if line[len(PRIVATE_FIXTURE_SKIP_LITERAL):].strip():
-                            reasons[row] = line
+                    elif row in wanted:
+                        # Prefer the actual reasons (unittest -v, pytest -rs).
+                        # A summary alone cannot establish an optional skip.
+                        reason = line
+                        if '... skipped ' in line:
+                            reason = line.partition('... skipped ')[2].strip("'\"")
+                            explained += bool(reason)
+                        elif line.startswith('SKIPPED '):
+                            detail = re.fullmatch(r'SKIPPED \[(\d+)\] .+?:\d+: (.+)', line)
+                            if detail:
+                                explained += int(detail[1])
+                                reason = detail[2]
+                        elif 'skipped' in line:
+                            summary = UNITTEST_SKIPS.fullmatch(line) or PYTEST_SKIPS.fullmatch(line)
+                            if summary:
+                                if int(summary[1]) > explained:
+                                    reasons.setdefault(row, set()).add('')
+                                explained = 0
+                        if reason.startswith(PRIVATE_FIXTURE_SKIP_LITERAL):
+                            reasons.setdefault(row, set()).add(
+                                reason[len(PRIVATE_FIXTURE_SKIP_LITERAL):].strip())
                 elif line == 'Output:':
                     in_output = True
+                    explained = 0
                 else:
-                    match = re.fullmatch(r'\d+/\d+ Test: (.+)', line)
+                    match = re.fullmatch(r'\s*\d+/\d+ Test: (.+)', line)
                     if match:
                         row = match[1]
     except OSError:
-        # The CTest non-result still fails; no path can be attributed to it.
-        return {}
+        # A CTest non-result still fails even if no reason was available.
+        pass
     return reasons
 
 
@@ -2902,6 +2926,7 @@ class Driver:
     def __init__(self, cfg: VerifyConfig):
         self.cfg = cfg
         self.narrowed = cfg.narrowed
+        self.lab_only_tests = False
         self.corpus_inputs: set[str] = set()
         self.logs = cfg.build_dir / 'ci-logs'
         self.install_prefix = cfg.build_dir / 'ci-install'
@@ -3303,7 +3328,9 @@ class Driver:
         overlay = private_fixtures_overlay()
         if overlay:
             self.reject_private_fixture_skips(
-                rows, excluded_names=frozenset(self.summary['ctestExcludedNames']))
+                rows, output=ran.stdout + ran.stderr, registered_names=frozenset(registry),
+                selected_names=frozenset(selected),
+                excluded_names=frozenset(self.summary['ctestExcludedNames']))
         stage = 'ctest-floor'
         pinned = frozenset()
         absent = self.cfg.profile.name in PRIVATE_FIXTURE_PROFILE_FLOORS and not overlay
@@ -3414,11 +3441,17 @@ class Driver:
                            if PRIVATE_FIXTURE_SKIP_LITERAL in line), '')
             print(f'ci_verify: {name}: skipped (exit 77): {reason}', flush=True)
         if result.returncode != 0 and not skipped:
-            self.failures.append({
+            failure = {
                 'stage': name,
                 'exitCode': result.returncode,
                 'log': stage['log'],
-            })
+            }
+            if name == 'private-fixture-paths' or (
+                    name == 'source-guard-twin-parity' and private_fixtures_overlay()
+                    and b'NOT COMPARED:' in body):
+                # Preserve the checker's revision and missing input in the summary.
+                failure['error'] = stage['error'] = body.decode('utf-8', 'replace').strip()
+            self.failures.append(failure)
         self.write_summary()
         return result
 
@@ -3772,6 +3805,7 @@ class Driver:
             self.fail_stage('configure-cache', f'missing {cache_path}')
             return self.finish('failed', 1)
         cache = read_cache(cache_path)
+        self.lab_only_tests = cmake_on(cache.get('PINEFORGE_LAB_ONLY_TESTS'))
         profile_error = self.verify_configured_profile(cache)
         if profile_error:
             self.fail_stage('profile-options', profile_error)
@@ -4052,6 +4086,10 @@ class Driver:
             self.test_report = ctest_report(ran.stdout + ran.stderr)
             registered_names = (ctest_list_names(all_rows.stdout + all_rows.stderr)
                                 if all_rows.returncode == 0 else None)
+            if (private_fixtures_overlay() and registered is not None
+                    and len(registered_names or ()) != registered):
+                self.fail_stage('ctest-discovery', 'NOT COMPARED: private-fixtures at '
+                                f'{fixture_revision()}: incomplete CTest registry names')
             self.enforce_test_floor(ran, registered=registered, selected=selected,
                                     registered_names=registered_names, excluded_names=excluded_names)
         if build_inventory is not None:
@@ -4162,8 +4200,10 @@ class Driver:
         # With the overlay present every private-fixtures row must run; this
         # check is profile-independent (a floorless profile refuses the skip
         # too) and runs before the exclude-label branch returns.
+        executed = set()
         if private_fixtures_overlay():
-            self.reject_private_fixture_skips(rows, excluded_names=excluded_names)
+            executed = self.reject_private_fixture_skips(
+                rows, output=output, registered_names=registered_names, excluded_names=excluded_names)
         if self.cfg.exclude_label:
             minimum = max(EXCLUDED_REGISTERED_MIN.get(self.cfg.profile.name, 0),
                           self.cfg.min_tests or 0)
@@ -4303,21 +4343,11 @@ class Driver:
         counted = rows.ran + len(tolerated) if rows is not None else 0
         clause = (f' ({WEBSOCKET_SKIP_ROW} skipped: exit 77 without WebSocket '
                   f'support, counted as run, allowed as on main)' if tolerated else '')
-        # The narrowed leg is held to the table's pinned count, and it selects
-        # one row beyond the pinned ones: the two-world registration row, which
-        # tests/CMakeLists.txt registers in every build. Counted, that row's
-        # own run would stand in for a pinned row that left the registry, so
-        # the floor counts the pinned rows only. The two-world row comes off
-        # the count unless this run shows it did not run: named outside the
-        # selection, or listed skipped, not run or disabled. Without the row
-        # names it comes off too, so an unreadable listing cannot lift the count.
-        if self.narrowed and rows is not None:
-            outside = (registered_names is not None and excluded_names is not None
-                       and TWO_WORLD_REGISTRATION_ROW not in registered_names - excluded_names)
-            listed = {*rows.skipped, *rows.not_run, *rows.disabled}
-            if not outside and TWO_WORLD_REGISTRATION_ROW not in listed:
+        # Supplemental checks must never stand in for a lost pin.
+        if self.narrowed:
+            for name in sorted(OVERLAY_EXTRA_ROWS & executed):
                 counted -= 1
-                clause += (f'; {TWO_WORLD_REGISTRATION_ROW} is not a pinned row and is '
+                clause += (f'; {name} is not a pinned row and is '
                            f'not counted: the floor of {effective} counts the pinned rows only')
         if unreadable:
             self.fail_stage(
@@ -4342,7 +4372,7 @@ class Driver:
 
     def private_selection(self, registry: 'tuple[str, ...]',
                           stage: str) -> 'tuple[str, ...] | None':
-        """The private leg's rows: the registered pinned rows and the two-world row.
+        """The private leg's rows: registered pins and supplemental overlay checks.
 
         None after failing `stage` closed: an unreadable or truncated pin, or a
         registry holding no pinned row, cannot select the private population.
@@ -4350,8 +4380,7 @@ class Driver:
         pinned = self.pinned_private_fixture_rows(stage)
         if pinned is None:
             return None
-        selection = tuple(name for name in registry
-                          if name in pinned or name == TWO_WORLD_REGISTRATION_ROW)
+        selection = tuple(name for name in registry if name in pinned or name in OVERLAY_EXTRA_ROWS)
         if not set(selection) & pinned:
             self.fail_stage(stage, 'NOT COMPARED: the private leg found no pinned private '
                             'row in the CTest registry')
@@ -4386,49 +4415,91 @@ class Driver:
             self.fail_stage(stage, f'cannot expand the equivalence private-fixture pin: {error}')
             return None
 
-    def reject_private_fixture_skips(self, rows: 'CTestRows | None', *,
-                                     excluded_names: frozenset[str] | None = None) -> None:
-        """A private run requires execution independently of the numeric floor."""
+    def reject_private_fixture_skips(self, rows: 'CTestRows | None', *, output: bytes = b'',
+                                     registered_names: frozenset[str] | None = None,
+                                     selected_names: frozenset[str] | None = None,
+                                     excluded_names: frozenset[str] | None = None) -> set[str]:
+        """Check private coverage and return the names with execution evidence."""
         stage = 'ctest-private-fixtures'
         if rows is None:
             self.fail_stage(stage, 'NOT COMPARED: expected CTest results for the private run; '
                             'no readable row lists')
-            return
+            return set()
         pinned = self.pinned_private_fixture_rows(stage)
         if pinned is None:
-            return
+            return set()
         if not rows.total and not rows.disabled:
             self.fail_stage(stage, 'NOT COMPARED: expected a nonempty private CTest selection; '
                             'reported 0 rows')
-            return
+            return set()
         findings = []
+        required = pinned | OVERLAY_EXTRA_ROWS
         if self.cfg.explicit_exclusion:
             if excluded_names is None:
                 findings.append(f'--exclude-label {self.cfg.exclude_label}: expected excluded row '
                                 'names, none available')
             else:
                 findings.extend(f'{name}: excluded by --exclude-label {self.cfg.exclude_label}'
-                                for name in sorted(pinned & excluded_names))
+                                for name in sorted(required & excluded_names))
+
+        # A balanced count can hide a lost result. Compare the required names
+        # on this shard only; the full registry still determines availability.
+        registry = registered_names or frozenset()
+        if selected_names is None:
+            selected_names = registry - (excluded_names or frozenset())
+        listed = {*rows.skipped, *rows.not_run, *rows.disabled}
+        text = output.decode('utf-8', 'replace')
+        summary = ctest_summary(text)
+        executed = {match['name'] for match in CTEST_NAMED_RESULT.finditer(
+            text[:summary.start()] if summary else text)
+            if not match['result'].startswith(('***Skipped', '***Not Run'))} - listed
+        findings.extend(f'{name}: no CTest result' for name in sorted(
+            (selected_names & required) - executed - listed))
+        lab = {}
+        for name in LAB_ONLY_FIXTURE_ROWS:
+            if name not in registry:
+                if self.lab_only_tests and self.cfg.profile.name not in LIVE_ONLY_PROFILES:
+                    lab[name] = 'missing'
+                    findings.append(f'{name}: not registered with PINEFORGE_LAB_ONLY_TESTS=ON')
+                else:
+                    lab[name] = 'unavailable'
+            elif name in executed:
+                lab[name] = 'ran'
+            elif name in selected_names:
+                lab[name] = 'not run'
+            elif excluded_names and name in excluded_names:
+                lab[name] = 'excluded'
+            else:
+                lab[name] = 'other shard'
+        self.summary['ctestLabOnly'] = lab
+
         # Labelled selections already check every unpinned non-result in
         # ctest-exclusion (or the multi-shard floor), including the conditional
         # platform skip. A full run has no such accounting, even on native.
-        skipped = [n for n in rows.skipped if not self.cfg.exclude_label or n in pinned]
-        if skipped:
-            test_dir = self.cfg.build_dir
-            if self.cfg.profile.name in LIVE_ONLY_PROFILES:
-                test_dir /= 'runner'
-            reasons = private_skip_output(test_dir / 'Testing/Temporary/LastTest.log', skipped)
-            for name in skipped:
-                findings.append(f'{name}: Skipped; ' + reasons.get(name, 'no fixture path reported'))
+        skipped = {n for n in rows.skipped if not self.cfg.exclude_label or n in required}
+        test_dir = self.cfg.build_dir
+        if self.cfg.profile.name in LIVE_ONLY_PROFILES:
+            test_dir /= 'runner'
+        reasons = private_skip_output(test_dir / 'Testing/Temporary/LastTest.log',
+                                      set(rows.skipped) | executed)
+        for name in sorted(skipped | reasons.keys()):
+            status = 'Skipped' if name in rows.skipped else 'inner skip'
+            for path in sorted(reasons.get(name, {''})):
+                detail = 'no fixture path reported'
+                if path:
+                    state = 'present on disk' if (self.cfg.source / path).exists() else 'missing'
+                    detail = f'reported path ({state}): {path}'
+                findings.append(f'{name}: {status}; {detail}')
         findings.extend(f'{name}: {status}' for status, names in (
             ('Disabled', rows.disabled), ('Not Run', rows.not_run)) for name in names
-            if not self.cfg.exclude_label or name in pinned)
+            if not self.cfg.exclude_label or name in required)
         if findings:
             self.fail_stage(stage, f'NOT COMPARED: required rows did not run with private-fixtures '
                             f'at {fixture_revision()}:\n' + '\n'.join(findings))
         else:
             self.pass_stage(stage, f'checked CTest results against {len(pinned)} private row pins; '
                             f'{rows.ran} executed; {len(rows.skipped)} selected skips')
+        return executed
 
     def finish(self, status: str, code: int) -> int:
         self.finish_disk_telemetry()

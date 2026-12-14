@@ -2421,7 +2421,7 @@ no source layer and no Pine expression.
 
 ```cpp
 NativeTimeframeSubscription hourly;
-hourly.tf = "60";                    // pairs with input_tf like script_tf does
+hourly.tf = "60";                    // e.g. over 15-minute input
 hourly.lookahead = false;            // barmerge.lookahead_off (the default)
 hourly.gaps = false;                 // barmerge.gaps_off (the default)
 // hourly.authoritative_bars = …;    // optional exchange bars, see below
@@ -2452,17 +2452,26 @@ thing same-period instances cannot each own is a different
 `authoritative_bars` feed. Calendar feeds match by unit and count: `M` and
 `1M` share prices, while `3M`, `12M` and `3551W` each have their own. Fixed
 feeds match by duration: `60S` and `1` share prices, while `1440` and `D`
-are distinct. Two conflicting feeds for
-the same period are refused
-(`DuplicateSubscriptionTimeframe`), while declaring the same bars twice — or
-leaving one, or both, empty — is accepted.
+are distinct. Two conflicting feeds for the same period are refused
+(`DuplicateSubscriptionTimeframe`). Declaring the same bars twice or leaving
+one or both feeds empty creates no conflict.
 
-**Validation (at `configure_native`).** Each `tf` must parse and must pair
-with `input_tf` exactly as `script_tf` does. Named refusals:
+**Validation (at `configure_native`).** Each `tf` must parse. When the kernel
+derives a series from the chart feed, `tf` pairs with `input_tf` as `script_tf`
+does. For fixed intervals (seconds or minutes), the input interval must divide
+the requested interval evenly.
+
+A coarser fixed interval need not be an integer multiple if this subscription
+or another for the same period supplies valid, nonempty `authoritative_bars`.
+For example, on 60-minute input a 75-minute series is accepted with 75-minute
+`authoritative_bars` and refused without them. This exception does not apply
+to `script_tf`.
+
+Named refusals:
 
 | `NativeRunSpecError` | Cause |
 | --- | --- |
-| `InvalidSubscriptionTimeframe` | unparseable literal, or a pairing `script_tf` would not accept |
+| `InvalidSubscriptionTimeframe` | unparseable literal or a pairing outside the rules above |
 | `SubscriptionFinerThanInput` | strictly finer than `input_tf` — a lower-timeframe array is a different contract and is not promoted |
 | `DuplicateSubscriptionTimeframe` | two series declaring **different** `authoritative_bars` for the same calendar unit and count, or for fixed periods of equal duration |
 | `UnorderedSubscriptionBars` | `authoritative_bars` not strictly increasing in time |
@@ -2755,10 +2764,10 @@ existed (each folds only where a host opted in). The feed drives nothing by
 itself — no matching point, no calculation, no script bar; it is read only by
 the series that name it.
 
-A series built from the feed pairs with the **feed's** timeframe exactly as
-`script_tf` pairs with `input_tf`, so it may be finer than the input (`"5"`
-over a `"15"` input and a `"1"` feed), equal to it, or coarser (`"60"`, `"D"`)
-— and a series of the feed's own timeframe passes every feed bar through.
+For a series built from the auxiliary feed, the subscription rules above use
+the **feed's** timeframe in place of `input_tf`. The series may be finer than
+the input (`"5"` over a `"15"` input and a `"1"` feed), equal to it, or coarser
+(`"60"`, `"D"`). A series of the feed's own timeframe passes every feed bar through.
 `lookahead`, `gaps`, `authoritative_bars`, the series-instance rule, the
 callback, the pull accessor and the chronology against the script interval
 are all as above; a series still built from the input is unchanged by the

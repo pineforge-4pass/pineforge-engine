@@ -7,8 +7,8 @@
 #     (so a prerelease tag vX.Y.Z-rc.N gives MMP X.Y.Z and FULL X.Y.Z-rc.N);
 #     otherwise use the VERSION file. Git SHA/dirty are observed the same way.
 #   FILE — MMP and FULL always come from VERSION (stable release identity).
-#     Git SHA/dirty are still observed as separate fields; checkout depth or
-#     missing tags cannot change MMP/FULL. Invalid values fail configure.
+#     Keep the dirty flag separate, but leave the SHA "unknown" so a new
+#     checkout revision alone cannot change version.h. Invalid values fail configure.
 #
 # Sets in the calling scope:
 #   PINEFORGE_VERSION_MAJOR   integer
@@ -72,16 +72,18 @@ function(pineforge_resolve_version)
             endif()
         endif()
 
-        execute_process(
-            COMMAND "${GIT_EXECUTABLE}" rev-parse --short=7 HEAD
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            OUTPUT_VARIABLE _sha_out
-            ERROR_QUIET
-            RESULT_VARIABLE _sha_rc
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-        )
-        if(_sha_rc EQUAL 0 AND _sha_out)
-            set(_git_sha "${_sha_out}")
+        if(PINEFORGE_VERSION_SOURCE STREQUAL "AUTO")
+            execute_process(
+                COMMAND "${GIT_EXECUTABLE}" rev-parse --short=7 HEAD
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                OUTPUT_VARIABLE _sha_out
+                ERROR_QUIET
+                RESULT_VARIABLE _sha_rc
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+            )
+            if(_sha_rc EQUAL 0 AND _sha_out)
+                set(_git_sha "${_sha_out}")
+            endif()
         endif()
     endif()
 
