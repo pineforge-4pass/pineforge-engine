@@ -119,6 +119,7 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
         if (!order.close && !order.margin) {
             const auto opposite = std::max<Steps>(0, row.buy ? -held : held);
             row.opening = std::max<Steps>(0, order.steps - opposite) * step;
+            row.partition = run.notes[order.call.ref].partition;
         }
         return emit(row);
     };

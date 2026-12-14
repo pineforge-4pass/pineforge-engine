@@ -2799,7 +2799,7 @@ int PendingIntentView::probe_fill_qty(int index, double, double* qty,
     // resize it. Exits have no opening quantity or sizing partition.
     *qty = row.opening;
     *close_only = row.opening == 0.0;
-    *partition = std::isnan(row.opening) ? -1 : 1;
+    *partition = row.partition;
     return std::isnan(row.opening) ? 1 : 0;
 }
 

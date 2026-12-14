@@ -480,7 +480,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     // Keep their sizes and contents in number order, never the reverse lookups.
     const auto notes = run.note_hash.apply(f, run.notes,
         [](BrokerStateHashSink& hash, const Run::Note& note) {
-            hash.i(note.kind); hash.s(note.id); hash.s(note.comment);
+            hash.i(note.kind); hash.s(note.id); hash.s(note.comment); hash.i(note.partition);
         });
     const auto texts = run.text_hash.apply(f, run.texts,
         [](BrokerStateHashSink& hash, const std::string& text) { hash.s(text); });

@@ -142,6 +142,7 @@ public:
         bool buy = false;
         bool armed = false;
         double units = absent, opening = absent, market_units = absent;
+        int partition = -1; // No sizing source without an opening.
         double limit = absent, stop = absent;
         double profit_ticks = absent, loss_ticks = absent;
         double trail_points = absent, trail_price = absent, trail_offset = absent;

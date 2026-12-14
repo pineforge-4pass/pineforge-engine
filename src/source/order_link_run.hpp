@@ -77,10 +77,13 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         enum Kind { Entry, Order, Close, CloseAll, Exit, MarginCall, Limit } kind = Entry;
         std::string id;      // its own; for Close the entry id it closes
         std::string comment; // for Limit the text of the limit
+        pf_fill_qty_partition_t partition = PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT;
     };
     std::vector<Note> notes;
-    std::map<std::tuple<int, std::string, std::string>, std::size_t> note_numbers;
-    std::size_t note(Note::Kind kind, const std::string& id, const std::string& comment);
+    using NoteKey = std::tuple<Note::Kind, std::string, std::string, pf_fill_qty_partition_t>;
+    std::map<NoteKey, std::size_t> note_numbers;
+    std::size_t note(Note::Kind kind, const std::string& id, const std::string& comment,
+                     pf_fill_qty_partition_t partition = PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT);
     // The comments themselves. Two calls differ in their text exactly when
     // these numbers differ. An exit's fill brings the number of the price
     // that filled in Fill::call.text. Number 0 is the empty text.

@@ -36,6 +36,11 @@ order_machine::Side order_side(bool is_long) {
     return is_long ? order_machine::Side::Buy : order_machine::Side::Sell;
 }
 
+pf_fill_qty_partition_t sizing_source(double qty) {
+    return std::isfinite(qty) ? PF_FILL_QTY_PARTITION_EXPLICIT
+                              : PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT;
+}
+
 void check_direction(order_machine::Outcome::Why why, const pine::orders::OrderCall& call,
                      const char* function) {
     if (why != order_machine::Outcome::Why::DirectionChange) return;
@@ -166,9 +171,9 @@ void OrderLink::Run::require_live_id(const std::string& id) const {
 }
 
 std::size_t OrderLink::Run::note(Note::Kind kind, const std::string& id,
-                                 const std::string& comment) {
-    const auto [it, added] = note_numbers.try_emplace({kind, id, comment}, notes.size());
-    if (added) notes.push_back({kind, id, comment});
+                                 const std::string& comment, pf_fill_qty_partition_t partition) {
+    const auto [it, added] = note_numbers.try_emplace({kind, id, comment, partition}, notes.size());
+    if (added) notes.push_back({kind, id, comment, partition});
     return it->second;
 }
 
@@ -191,6 +196,7 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
     }
     run.require_live_id(id);
     auto settings = run.settings;
+    const auto source = sizing_source(qty);
     if (std::isfinite(qty) && size_kind(qty_kind) != pine::orders::SizeKind::Units) {
         // For this one call its own cash or share is the declared size.
         settings.size_kind = size_kind(qty_kind);
@@ -201,7 +207,7 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
     admit_strategy_order_levels(settings, {side, limit, stop}, {});
     const pine::orders::OrderCall call{
         id, side, qty, limit, stop, order_group(group, group_kind),
-        run.text(comment), run.note(Run::Note::Entry, id, comment)};
+        run.text(comment), run.note(Run::Note::Entry, id, comment, source)};
     check_direction(pine::orders::entry(run.machine, settings, run.moment(), call),
                     call, "strategy.entry");
 }
@@ -222,7 +228,7 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
     }
     const pine::orders::OrderCall call{
         id, side, qty, limit, stop, order_group(group, group_kind),
-        run.text(comment), run.note(Run::Note::Order, id, comment)};
+        run.text(comment), run.note(Run::Note::Order, id, comment, sizing_source(qty))};
     check_direction(pine::orders::order(run.machine, run.settings, run.moment(), call),
                     call, "strategy.order");
 }
