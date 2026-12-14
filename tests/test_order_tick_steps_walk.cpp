@@ -19,6 +19,9 @@ struct Walk {
     bool is_long;
     double tick, open, stop, end;
     int stop_ticks;
+    double scale = 100;
+    const char* metadata = "pricescale";
+    double value = 100;
 };
 
 struct Host final : om::Host {
@@ -30,7 +33,7 @@ struct Host final : om::Host {
 };
 
 void machine(const Walk& w) {
-    const om::Market market{1, w.tick, 0, 0, 0.01 / (100 * 100), 0.01};
+    const om::Market market{1, w.tick, 0, 0, 0.01 / (w.scale * w.scale), 1 / w.scale};
     om::Machine book(market, [](const std::string&, std::size_t, std::size_t) { return 0; });
     Host host;
     om::Run run(book, {}, host);
@@ -61,7 +64,7 @@ struct Script final : pineforge::source::PineStrategyHost {
         configure_pine_strategy({});
         set_syminfo_string("tickerid", "paper:spindle");
         set_syminfo_mintick(w.tick);
-        set_syminfo_metadata("pricescale", 100);
+        set_syminfo_metadata(w.metadata, w.value);
     }
 
     void on_source_bar(const pineforge::Bar&) override {
@@ -109,6 +112,9 @@ int main() {
         {"long", true, 0.05, 1.25, 1.20, 1.10, 24},
         // Here the tick product rounds below the step product, missing a buy stop.
         {"short below stop", false, 0.15, 1.65, 1.80, 2.10, 12},
+        // Derived from rule 12a (machine play); no TradingView reading
+        // 125 price steps per tick determine the scale even without a quoted denominator.
+        {"declared move", true, 0.125, 1.50, 1.25 - 1e-6, 1.00, 9, 1000, "minmove", 125},
     };
     bool ok = true;
     for (const auto& walk : walks) {

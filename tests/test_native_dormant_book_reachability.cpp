@@ -1,8 +1,7 @@
-// Join and wake reachability must use the same production computation and
-// conservative margin so dormant rows cannot hide an executable trigger.
+// Join and wake must agree on the prices the eager matcher can reach.
 // Test-only adapters call the actual predicates with arguments
 // (bool ge, double level, double from, double to, GridThreshold).
-// Compare them with existing matcher geometry and a separate envelope oracle;
+// Compare them with existing matcher geometry at legal cursors;
 // missing adapters must produce an explicit compile diagnostic.
 #include "../src/native_execution_consumer.hpp"
 #include "../src/native_matching.hpp"
@@ -120,49 +119,52 @@ void one(double from, double to, double level, bool buy, int kind,
     const bool wake = PINEFORGE_TEST_DORMANT_WAKE_REACHABLE(ge, level, from, to, grid);
     require(join == wake, "dormant join and wake use different reachability computations");
 
-    // Two independent oracles:
-    // (1) The conservative envelope, evaluated by existing matcher geometry.
-    // Hand arithmetic pads each edge by two tick excursions plus the chosen
-    // 2^-20 relative safety margin. Requiring the complete envelope pins the
-    // margin as well as safety, detecting a smaller margin even when the
-    // generated unpadded paths would happen to remain safe.
-    const double lo = std::min(from, to), hi = std::max(from, to);
-    const double relative = std::ldexp(std::max({1.0, std::abs(lo), std::abs(hi)}), -20);
-    const double delta = (nm::grid_active(grid.tick) ? 2 * grid.tick : 0) + relative;
-    const double padded_lo = lo - delta, padded_hi = hi + delta;
-    const bool envelope = nm::first_region_entry(
-        padded_lo, padded_hi, {0, padded_lo, false}, level, ge, true).has_value();
-    if (join != envelope || wake != envelope) {
-        std::fprintf(stderr, "reachability envelope ge=%d kind=%d from=%a to=%a level=%a tick=%a "
-                     "join=%d wake=%d base-envelope=%d\n",
-                     ge, kind, from, to, level, grid.tick, join, wake, envelope);
-        throw std::runtime_error("production reachability predicate disagrees with the conservative envelope");
+    // Derived from rule 1 and rule 13 (machine play); no TradingView reading
+    // A grid always takes the eager path. Otherwise an indexed row needs
+    // a hit at some legal cursor, including either end of the segment.
+    bool expected = nm::grid_active(grid.tick);
+    for (std::size_t i = 0; !expected && i < starts.size; ++i)
+        expected = base_reach(trigger, state, buy, from, to, starts.rows[i], grid).has_value();
+    if (join != expected || wake != expected) {
+        std::fprintf(stderr, "reachability ge=%d kind=%d from=%a to=%a level=%a tick=%a "
+                     "join=%d wake=%d eager=%d\n",
+                     ge, kind, from, to, level, grid.tick, join, wake, expected);
+        throw std::runtime_error("dormant reachability disagrees with eager matching");
     }
-    // (2) Any trigger reachable from an unpadded path and legal cursor print
-    // must also be reachable to the join and wake predicates.
     if (!join || !wake) {
         ++absent;
-        for (std::size_t i = 0; i < starts.size; ++i) {
-            const auto hit = base_reach(trigger, state, buy, from, to, starts.rows[i], grid);
-            if (hit) {
-                std::fprintf(stderr, "false dormant reachability ge=%d kind=%d from=%a to=%a level=%a "
-                             "tick=%a start=(%a,%a) hit=(%a,%a)\n",
-                             ge, kind, from, to, level, grid.tick,
-                             starts.rows[i].t, starts.rows[i].price, hit->t, hit->price);
-                throw std::runtime_error("dormant reachability rejected a trigger hit by existing matcher geometry");
-            }
-        }
     } else {
         ++reachable;
     }
+}
+
+void segment_edges() {
+    const GridThreshold raw{};
+    // Derived from rule 1 and rule 13 (machine play); no TradingView reading
+    // The endpoint counts, the next price outside does not.
+    for (const double end : {-0.5, 0.5}) {
+        const bool ge = end < 0;
+        const double outside = std::nextafter(end, 2 * end);
+        require(PINEFORGE_TEST_DORMANT_JOIN_REACHABLE(ge, end, 0, end, raw)
+                && PINEFORGE_TEST_DORMANT_WAKE_REACHABLE(ge, end, 0, end, raw),
+                "a trigger at the endpoint slept");
+        require(!PINEFORGE_TEST_DORMANT_JOIN_REACHABLE(ge, outside, 0, end, raw)
+                && !PINEFORGE_TEST_DORMANT_WAKE_REACHABLE(ge, outside, 0, end, raw),
+                "a trigger beyond the endpoint woke");
+    }
+    // The eager crossing fraction can round to one even outside the raw
+    // endpoints. The index must not drop a crossing that the matcher books.
+    require(PINEFORGE_TEST_DORMANT_JOIN_REACHABLE(true, -1, 0x1p54, 0, raw)
+            && PINEFORGE_TEST_DORMANT_WAKE_REACHABLE(true, -1, 0x1p54, 0, raw),
+            "a crossing rounded to the endpoint slept");
 }
 } // namespace
 
 int main() {
     try {
+        segment_edges();
         // Public bars and ticks reject nonfinite prices before matching.
-        // Exercise the production finite-segment predicate used by eligible(),
-        // alongside the reachability checks for the conservative grid envelope.
+        // Exercise the production finite-segment predicate used by eligible().
         // Independent classification: the first four values are finite
         // (including the largest finite double); the last three are not.
         const std::array<double, 7> endpoints{{
@@ -203,7 +205,7 @@ int main() {
                                             starts, absent, reachable);
                                 }
                             }
-                            // Closed envelope boundaries catch >= versus >.
+                            // Also exercise the former index boundaries.
                             for (const double level : {lo - delta, hi + delta,
                                      lo - 1.5 * tick - relative, hi + 1.5 * tick + relative,
                                      center + (rng.fraction() - 0.5) * 16 * scale})

@@ -1,5 +1,6 @@
 #include <pineforge/order_run.hpp>
 
+#include <cmath>
 #include <cstddef>
 #include <exception>
 #include <iostream>
@@ -80,6 +81,35 @@ void high_on_tick() {
     w.expect_trail(80.64, 8061 * tick);
     w.run.close(80.61);
     w.expect_exit(8061 * tick);
+}
+
+void fractional_scale() {
+    constexpr double unit = 1.0 / 3;
+    Machine m({1, unit, 0, 0, 0.01 / 9, unit},
+              [](const auto&, auto, auto) { return std::size_t{0}; });
+    m.start();
+    m.entry({"lot", "lot"}, Side::Buy, 1, 1);
+    m.jump(1);
+    m.start();
+    m.exit({"trail", "trail"}, {"lot"}, pineforge::QuantityIntent::all(),
+           {{Price::Trail, 4 * unit, false, unit}});
+    // Derived from rule 12b and rule 12d (machine play); no TradingView reading
+    constexpr double chart = 5.0 / 3;
+    m.jump(chart);
+    const auto best = [&] {
+        const auto& lots = m.lots();
+        const auto exits = lots.empty() ? 0 : lots.front().exits.size();
+        if (lots.size() != 1 || exits != 1) {
+            std::cerr << "NOT COMPARED: expected one lot with one exit, got "
+                      << lots.size() << " lots and " << exits << " exits on the first lot\n";
+            throw std::runtime_error("missing working trail");
+        }
+        return lots.front().exits.front().trail.best;
+    };
+    require(best() == 5 * unit, "a chart tick was not saved as ticks times tick size");
+    const double higher = std::nextafter(chart, 2.0);
+    m.jump(higher);
+    require(best() == higher, "a price between ticks lost its last bit");
 }
 
 // Derived from the recorded rule (trails see the chart's own price at the open); the old value had no TradingView reading.
@@ -167,7 +197,8 @@ void joint_look() {
 int main() {
     const struct { const char* name; void (*run)(); } rows[] = {
         {"raw high", raw_high}, {"raw low", raw_low},
-        {"high on tick", high_on_tick}, {"raw open", raw_open},
+        {"high on tick", high_on_tick}, {"fractional scale", fractional_scale},
+        {"raw open", raw_open},
         {"high just short", high_just_short}, {"low just short", low_just_short},
         {"open below tick", open_below_tick}, {"zero offset", zero_offset},
         {"joint look", joint_look},

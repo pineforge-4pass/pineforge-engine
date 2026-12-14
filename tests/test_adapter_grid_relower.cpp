@@ -243,11 +243,32 @@ void kernel_index_is_exact_on_the_ladder() {
             CHECK(nm::grid_index_down(level, l.tick) == static_cast<double>(l.first_failure_before));
         }
     }
-    // Off the ladder the nanotick guard still decides, unchanged.
+    // A native ladder specifies a tick and a direction, without a chart band.
     CHECK(nm::grid_index_up(100.003, 0.01) == 10001.0);
     CHECK(nm::grid_index_down(100.003, 0.01) == 10000.0);
-    CHECK(nm::grid_index_up(100.00 + 1e-11, 0.01) == 10000.0);
+    // Derived from rule 12a (machine play); no TradingView reading
+    // expectation corrected: 10000 -> 10001, because the level is above the native tick.
+    CHECK(nm::grid_index_up(100.00 + 1e-11, 0.01) == 10001.0);
     CHECK(same_bits(nm::grid_round_directional(2409.493, 0.01, false), 240949 * 0.01));
+}
+
+void directional_edges() {
+    scenario = "directional tick edges";
+    const nm::GridThreshold grid{0.25, false};
+    for (const bool buy : {false, true}) {
+        const double direction = buy ? -1 : 1;
+        const double inside = std::nextafter(100.0, 100.0 + direction);
+        const double next = 100 + direction * grid.tick;
+        // Derived from rule 12a and rule 13 (machine play); no TradingView reading
+        CHECK(nm::grid_round_directional(inside, grid.tick, !buy) == next);
+        CHECK(nm::grid_region_threshold(next, buy, grid) == inside);
+        const auto reached = [&](double print) {
+            return nm::first_limit_entry(print, print, {0, print}, 100, buy, true,
+                                         grid, 1, grid.tick).has_value();
+        };
+        CHECK(!reached(100));
+        CHECK(reached(inside));
+    }
 }
 
 // --- 3. a decimal-literal limit fills at its level under the grid ---------
@@ -731,6 +752,7 @@ int main() {
 #else
     kernel_half_up_boundary_matches_its_rounding();
     kernel_index_is_exact_on_the_ladder();
+    directional_edges();
     kernel_books_the_ladder_level_it_reached();
     for (const auto& pinned : kScenarios) compare(pinned);
     grid_fires_the_trail_stop_one_tick_early();

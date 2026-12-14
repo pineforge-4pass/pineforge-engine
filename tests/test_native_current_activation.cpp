@@ -162,10 +162,41 @@ void quantized_reachedness(bool prepared, bool buy, NativePriceGrid grid,
     run(host, settings, {quote});
     completed(host);
 }
+
+void bound_levels(bool prepared, bool buy) {
+    ActivationHost host;
+    host.consumer().set_direct_mutation(!prepared);
+    auto settings = spec("bound-levels");
+    settings.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
+    settings.price_tick = 0.25;
+    host.calculation = [&](Host& h) {
+        const auto opening = put(h, tx(buy ? -1 : 1));
+        const auto fill = apply(h, opening);
+        auto close = reduce(1);
+        close.owner = no::BindOpening{opening, fill.cycle_after};
+        close.trigger = no::StopLimit{100.125, 100.125};
+        const auto handle = put(h, close);
+        const auto live = host.consumer().request_core().hold_live(handle);
+        const auto* pair = live ? std::get_if<no::StopLimit>(&live->request().trigger) : nullptr;
+        if (!pair)
+            std::fprintf(stderr, "NOT COMPARED: expected one live stop-limit, got %s\n",
+                         live ? "another trigger" : "no live order");
+        REQUIRE(pair);
+        // Derived from rule 12a (machine play); no TradingView reading
+        CHECK(pair->stop == (buy ? 100.25 : 100));
+        CHECK(pair->limit == (buy ? 100 : 100.25));
+        h.cancel(handle);
+    };
+    run(host, settings, {100});
+    completed(host);
+    CHECK(host.calculations == 1);
+}
 } // namespace
 
 int main() {
     for (const bool prepared : {false, true}) {
+        for (const bool buy : {false, true})
+            test("bound close uses its opening's side", [&] { bound_levels(prepared, buy); });
         for (const bool buy : {false, true})
             for (const auto grid : {NativePriceGrid::None, NativePriceGrid::QuantizeFills,
                                     NativePriceGrid::QuantizeFillsAndTriggers})

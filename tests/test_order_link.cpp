@@ -668,6 +668,23 @@ void run(const char* name, Test test, int d) {
     }
 }
 
+void sizing_uses_working_tick(int direction) {
+    namespace om = pineforge::order_machine;
+    constexpr double tick = 0x1p-30;
+    const auto side = direction > 0 ? om::Side::Buy : om::Side::Sell;
+    const om::Price stop{om::Price::Stop, (16 + direction * 0.25) * tick};
+    const pine::orders::Settings settings{1, tick, 1};
+    const pine::orders::Moment now{16 * tick, 1, 1, true};
+    om::Machine machine({1, tick}, [](const auto&, auto, auto) { return std::size_t{0}; });
+    machine.start();
+    machine.order({"stop", "stop"}, side, 1, stop);
+    if (!check("NOT COMPARED: working stop count", 1u, machine.orders().size())) return;
+    const double working = machine.orders().front().price.level;
+    // Derived from rule 12a and rule 18a (machine play); no TradingView reading
+    check("price for sizing", working, pine::orders::size_price(settings, now, side, stop));
+    check("price before placement", working, om::on_tick(stop, side, tick, settings.slack).level);
+}
+
 void exact_quotient_sizes() {
     using pine::orders::SizeKind;
     struct Example {
@@ -993,6 +1010,7 @@ int main() {
         run("named close", named_close, d);
         run("exit of a younger lot", younger_exit, d);
         run("size kind of a call", sized_calls, d);
+        run("sizing on a fine tick", sizing_uses_working_tick, d);
         run("no declared step", undeclared_step, d);
         run("limit first", [](int dir) { bracket(dir, false); }, d);
         run("equal distances", [](int dir) { bracket(dir, true); }, d);
