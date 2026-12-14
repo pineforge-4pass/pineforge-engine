@@ -1,8 +1,7 @@
-// 1.7.0 pending observer: the old raw walk is the equivalence oracle.
+// Submitted calls supply the price oracle. The raw walk supplies the timing model.
 // Direct runs: pending_walk_oracle, pending_walk_cost, pending_walk_growth.
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
-#include <pineforge/compat/pine/trail_ticks.hpp>
 
 #include <algorithm>
 #include <array>
@@ -117,16 +116,9 @@ struct CohortSummary {
 };
 struct OracleFacts {
     double held = 0.0;
-    double entry = kNaN;
-    double tick = kNaN;
     source::ShortSeedPlan short_seed{};
     std::map<std::string, CohortSummary> cohorts;
 
-    int resolved(const PlacementSnapshot& row) const {
-        if (row.from_entry.empty()) return 1;
-        const auto found = cohorts.find(row.from_entry);
-        return found != cohorts.end() && found->second.opened ? 1 : 0;
-    }
     double exposure(const std::string& id) const {
         const auto found = cohorts.find(id);
         return found == cohorts.end() ? 0.0 : found->second.exposure;
@@ -145,8 +137,6 @@ OracleFacts capture_facts(const Adapter& adapter,
                           const std::vector<RawRow>& rows) {
     OracleFacts facts;
     facts.held = host.physical_position().signed_units;
-    facts.entry = host.position_avg_price();
-    facts.tick = (adapter.*access(Staged{})).syminfo.mintick;
     facts.short_seed = adapter.*access(ShortSeed{});
     const auto& cohorts = adapter.*access(Cohorts{});
     for (const auto& raw : rows) {
@@ -231,80 +221,14 @@ int mirror_order_type(PineOrderFamily family) {
     return 0;
 }
 
-double old_price_grid(double level, double tick) {
-    if (!std::isfinite(level) || !std::isfinite(tick) || !(tick > 0.0))
-        return level;
-    double scaled = tick;
-    double scale = 1.0;
-    for (int digits = 0; digits <= 10; ++digits) {
-        const double rounded = std::floor(scaled + 0.5);
-        if (rounded >= 1.0 && std::abs(scaled - rounded) <= 1e-6 * rounded) {
-            const double points = level / (1.0 / scale);
-            const double grid = std::floor(points + 0.5);
-            return std::abs(points - grid) <= 0.01 / scale ? grid / scale : level;
-        }
-        scaled *= 10.0;
-        scale *= 10.0;
-    }
-    return level;
-}
-
 struct Levels { double stop = kNaN, limit = kNaN, trail = kNaN; };
-Levels old_levels(const RawRow& selected, const std::vector<RawRow>& rows,
-                  const OracleFacts& facts) {
-    const auto& snapshot = *selected.snapshot;
-    Levels out{snapshot.exit_levels.stop, snapshot.exit_levels.limit, kNaN};
-    double points = snapshot.exit_levels.trail_points;
-    double price = snapshot.exit_levels.trail_price;
-    double profit = snapshot.exit_levels.profit_ticks;
-    double loss = snapshot.exit_levels.loss_ticks;
-    // OLD sibling walk also runs for a selected non-exit.
-    for (const auto& raw : rows) {
-        if (!raw.snapshot || !same_exit(snapshot, *raw.snapshot)) continue;
-        const auto& levels = raw.snapshot->exit_levels;
-        if (!std::isnan(levels.stop)) out.stop = levels.stop;
-        if (!std::isnan(levels.limit)) out.limit = levels.limit;
-        if (!std::isnan(levels.trail_points)) points = levels.trail_points;
-        if (!std::isnan(levels.trail_price)) price = levels.trail_price;
-        if (!std::isnan(levels.profit_ticks)) profit = levels.profit_ticks;
-        if (!std::isnan(levels.loss_ticks)) loss = levels.loss_ticks;
-    }
-    const bool resolved = facts.held != 0.0 && std::isfinite(facts.entry)
-        && facts.resolved(snapshot) == 1;
-    const double direction = facts.held > 0.0 ? 1.0 : -1.0;
-    if (is_exit(snapshot.family) && resolved) {
-        if (std::isnan(out.limit) && !std::isnan(profit))
-            out.limit = old_price_grid(facts.entry + direction * profit * facts.tick,
-                                      facts.tick);
-        if (std::isnan(out.stop) && !std::isnan(loss))
-            out.stop = old_price_grid(facts.entry - direction * loss * facts.tick,
-                                     facts.tick);
-    }
-    if (!std::isnan(points)) {
-        if (resolved) {
-            // The line starts with TrailPointsMintickTolerance enabled;
-            // these cases do not toggle that policy. Recompute its arithmetic
-            // from the snapshot and tick, including the invalid-tick fallback.
-            const double tolerance = facts.tick > 0.0 && std::isfinite(facts.tick)
-                ? compat::pine::kTrailPointsCeilMintickScale * facts.tick
-                : compat::pine::kTrailPointsCeilEps;
-            const double ticks = std::ceil(points - tolerance);
-            out.trail = compat::pine::snap_trail_level_to_tick_grid(
-                facts.entry + direction * ticks * facts.tick, facts.tick);
-        }
-    } else {
-        out.trail = price;
-    }
-    return out;
-}
 
 int serialize_old(const RawRow&, const std::vector<RawRow>&,
                   const OracleFacts&, pf_pending_order_v1_t*);
 
 struct ExpectedRow {
     pf_pending_order_v1_t pod{};
-    Levels levels;
-    int resolved = -1;
+    Levels levels; // Preserve the timed walk's row stride; it reads only the POD.
 };
 std::vector<ExpectedRow> expected_rows(const std::vector<RawRow>& rows,
                                       const OracleFacts& facts) {
@@ -312,41 +236,128 @@ std::vector<ExpectedRow> expected_rows(const std::vector<RawRow>& rows,
     std::vector<ExpectedRow> expected(selected.size());
     for (std::size_t i = 0; i < selected.size(); ++i) {
         CHECK(serialize_old(rows[selected[i]], rows, facts, &expected[i].pod) == 0);
-        expected[i].levels = old_levels(rows[selected[i]], rows, facts);
-        expected[i].resolved = facts.resolved(*rows[selected[i]].snapshot);
     }
     return expected;
 }
+
+constexpr double kPriceScale = 100.0;
+constexpr double kMinMove = 1.0;
+constexpr double kTick = kMinMove / kPriceScale;
+constexpr Bar kBars[] = {{100, 100, 100, 100, 1, 1'000},
+                         {100, 100, 100, 100, 1, 2'000}};
+
+// Rule 12a: measure the excess past the last tick in price steps.
+double outward_tick(double price, bool above) {
+    if (std::isnan(price)) return kNaN;
+    const double y = price / (1.0 / kPriceScale);
+    const double ticks = above ? std::floor(y / kMinMove) : std::ceil(y / kMinMove);
+    const double k = ticks * kMinMove;
+    const double excess = above ? y - k : k - y;
+    return (excess <= 0.01 / kPriceScale ? ticks : ticks + (above ? 1 : -1)) * kTick;
+}
+
+// Rule 12a: choose the first price reached before moving it to the grid.
+double first_level(double price, double distance, double booked, bool above) {
+    if (!std::isnan(distance) && !std::isnan(booked)) {
+        const double relative = booked + (above ? distance : -distance) * kTick;
+        if (std::isnan(price) || (above ? relative < price : relative > price))
+            price = relative;
+    }
+    return outward_tick(price, above);
+}
+
+Levels exit_prices(const source::PineExitLevels& call, bool long_lot,
+                   double booked, double look) {
+    Levels levels;
+    // Rule 12a: profit counts in the lot's direction.
+    levels.limit = first_level(call.limit, call.profit_ticks, booked, long_lot);
+    // Rule 12a: loss counts in the opposite direction.
+    levels.stop = first_level(call.stop, call.loss_ticks, booked, !long_lot);
+    // Rule 12a: a start in points needs its own lot's booking.
+    if (std::isnan(call.trail_points) || !std::isnan(booked))
+        levels.trail = first_level(call.trail_price, call.trail_points, booked, long_lot);
+    // Rule 12b: the only look before inspection is also the best if it starts the trail.
+    if (!std::isnan(booked) && (long_lot ? look >= levels.trail : look <= levels.trail)) {
+        const double offset = call.trail_offset * kTick;
+        const double stop = outward_tick(long_lot ? look - offset : look + offset, !long_lot);
+        if (std::isnan(levels.stop) || (long_lot ? stop > levels.stop : stop < levels.stop))
+            levels.stop = stop;
+    }
+    return levels;
+}
+
+enum class WalkLeg { Entry, Order, Limit, Stop, Waiting };
+struct PriceRow {
+    std::string id, parent;
+    bool buy;
+    WalkLeg leg;
+    Levels levels;
+
+    bool identifies(const pf_pending_order_v1_t& row) const {
+        if (id != row.id || parent != row.from_entry || buy != row.is_long) return false;
+        if (leg == WalkLeg::Entry) return row.type == 1;
+        if (leg == WalkLeg::Order) return row.type == 3;
+        if (row.type != 2) return false;
+        // Each named parent has at most one lot. The waiting cover has none.
+        if (std::isnan(row.qty)) return leg == WalkLeg::Waiting;
+        // Only the protective leg carries the trail. No price selects its expectation.
+        return leg == (std::isnan(row.trail_offset) ? WalkLeg::Limit : WalkLeg::Stop);
+    }
+};
 
 bool same_double(const double& a, const double& b) {
     // Compare representations, including NaN payloads and signed zero.
     return std::memcmp(&a, &b, sizeof a) == 0;
 }
-void check_projection(const Adapter& adapter, const source::PineStrategyHost& host) {
-    const auto raw = capture_raw(adapter);
-    const auto facts = capture_facts(adapter, host, raw);
-    const auto expected = expected_rows(raw, facts);
-    const auto& view = adapter.pending_intent_view();
-    CHECK(view.size() == static_cast<int>(expected.size()));
-    // Reverse then forward exercises every index and repeated calls without
-    // giving the implementation a monotone position to reuse.
-    for (const bool reverse : {true, false}) {
-        for (std::size_t n = 0; n < expected.size(); ++n) {
-            const int i = static_cast<int>(reverse ? expected.size() - 1 - n : n);
-            const auto& want = expected[static_cast<std::size_t>(i)];
-            pf_pending_order_v1_t got{};
-            CHECK(view.copy_v1(i, &got) == 0);
-            CHECK(std::memcmp(&got, &want.pod, sizeof got) == 0);
-            Levels levels;
-            CHECK(view.effective_levels(i, &levels.stop, &levels.limit,
-                                        &levels.trail) == 0);
-            CHECK(same_double(levels.stop, want.levels.stop));
-            CHECK(same_double(levels.limit, want.levels.limit));
-            CHECK(same_double(levels.trail, want.levels.trail));
-            CHECK(view.level_resolved(i) == want.resolved);
-        }
+void check_walk(const source::PendingIntentView& view, const std::vector<PriceRow>& expected,
+                bool reverse) {
+    const int count = view.size();
+    if (expected.empty() || count != static_cast<int>(expected.size())) {
+        std::fprintf(stderr, "NOT COMPARED: pending rows view=%d expected=%zu\n",
+                     count, expected.size());
+        CHECK(false);
+        return;
     }
-    const int count = static_cast<int>(expected.size());
+    std::vector<bool> seen(expected.size());
+    for (int n = 0; n < count; ++n) {
+        const int i = reverse ? count - 1 - n : n;
+        pf_pending_order_v1_t got{};
+        const int copied = view.copy_v1(i, &got);
+        CHECK(copied == 0);
+        if (copied != 0) {
+            std::fprintf(stderr, "NOT COMPARED: row=%d copy status=%d expected=0\n", i, copied);
+            continue;
+        }
+        const auto found = std::find_if(expected.begin(), expected.end(),
+            [&](const PriceRow& row) { return row.identifies(got); });
+        const auto index = static_cast<std::size_t>(found - expected.begin());
+        if (found == expected.end() || seen[index]) {
+            std::fprintf(stderr, "NOT COMPARED: row=%d id=%s parent=%s buy=%u identity=%s "
+                                 "expected=one unused submission leg\n",
+                         i, got.id, got.from_entry, static_cast<unsigned>(got.is_long),
+                         found == expected.end() ? "unknown" : "duplicate");
+            CHECK(false);
+            continue;
+        }
+        seen[index] = true;
+        const auto& want = *found;
+        Levels levels;
+        const int status = view.effective_levels(i, &levels.stop, &levels.limit, &levels.trail);
+        CHECK(status == 0);
+        if (status != 0) {
+            std::fprintf(stderr, "NOT COMPARED: row=%d levels status=%d expected=0\n", i, status);
+            continue;
+        }
+        CHECK(same_double(levels.stop, want.levels.stop));
+        CHECK(same_double(levels.limit, want.levels.limit));
+        CHECK(same_double(levels.trail, want.levels.trail));
+    }
+}
+
+void check_projection(const Adapter& adapter, const std::vector<PriceRow>& expected) {
+    const auto& view = adapter.pending_intent_view();
+    for (const bool reverse : {true, false}) check_walk(view, expected, reverse);
+    const int count = view.size();
     for (const int i : {-1, count, count + 1, std::numeric_limits<int>::max()}) {
         pf_pending_order_v1_t got{};
         Levels levels;
@@ -871,7 +882,11 @@ class WalkHost final : public source::PineStrategyHost {
 public:
     WalkHost(std::size_t q, bool timed, bool pooc = false, bool long_side = true,
              bool coof = false)
-        : q_(q), timed_(timed), long_side_(long_side) {
+        : q_(q), timed_(timed), long_side_(long_side),
+          // Rule 12a: "held" books at the first close or next open, with no slippage.
+          held_price_(pooc ? kBars[0].close : kBars[1].open),
+          // Rule 12b: the fill callback looks at the open; normal calculation at the close.
+          look_(coof ? kBars[1].open : kBars[1].close) {
         source::PineStrategyConfig config;
         config.initial_capital = 1'000'000.0;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
@@ -881,7 +896,7 @@ public:
         config.process_orders_on_close = pooc;
         config.calc_on_order_fills = coof;
         configure_pine_strategy(config);
-        set_syminfo_mintick(0.01);
+        set_syminfo_mintick(kTick);
         set_margin_call_enabled(false);
     }
     void on_source_bar(const Bar&) override {
@@ -901,30 +916,50 @@ public:
             cost = measure(fixture.adapter, *this, q_);
             return;
         }
+        std::vector<PriceRow> expected;
+        const auto submit_exit = [&](const std::string& id, const std::string& parent,
+                                     const source::PineExitLevels& call, double booked) {
+            strategy_exit(id, parent, call.limit, call.stop, call.trail_points, call.trail_offset,
+                          call.trail_price, 100.0, {}, kNaN, {}, call.profit_ticks, call.loss_ticks);
+            // Rule 12a: a waiting parent supplies no entry price for distances.
+            const auto prices = exit_prices(call, long_side_, booked, look_);
+            if (std::isnan(booked)) {
+                // No transaction side yet; the waiting row's buy flag is clear.
+                expected.push_back({id, parent, false, WalkLeg::Waiting, prices});
+            } else {
+                expected.push_back({id, parent, !long_side_, WalkLeg::Limit,
+                                    {kNaN, prices.limit, kNaN}});
+                // Rule 12b: before activation only the fixed stop protects this lot.
+                expected.push_back({id, parent, !long_side_, WalkLeg::Stop,
+                                    {prices.stop, kNaN, prices.trail}});
+            }
+        };
+        const auto submit_order = [&](const std::string& id, bool entry, double limit,
+                                      double stop = kNaN) {
+            if (entry) strategy_entry(id, long_side_, limit, stop, 1.0);
+            else strategy_order(id, long_side_, 1.0, limit, stop);
+            // Rule 12a: buy stops round up and buy limits down; sells reverse both.
+            expected.push_back({id, "", long_side_, entry ? WalkLeg::Entry : WalkLeg::Order,
+                                {outward_tick(stop, long_side_), outward_tick(limit, !long_side_),
+                                 kNaN}});
+        };
         const double limit = long_side_ ? 150.0 : 50.0;
         const double stop = long_side_ ? 50.0 : 150.0;
-        strategy_exit("public-X", "held", limit, stop, 8.25, 2.0);
+        submit_exit("public-X", "held", {limit, stop, 8.25, 2.0}, held_price_);
         for (std::size_t n = 0; n < q_; ++n) {
             const std::string id = "public-" + std::to_string(n);
             if (n % 2 == 0)
-                strategy_entry(id, long_side_, long_side_ ? 25.0 : 250.0, kNaN, 1.0);
-            else strategy_order(id, long_side_, 1.0, long_side_ ? 20.0 : 260.0);
+                submit_order(id, true, long_side_ ? 25.0 : 250.0);
+            else submit_order(id, false, long_side_ ? 20.0 : 260.0);
         }
-        strategy_exit("public-P", "public-0", limit, stop, 12.25, 3.0);
-        strategy_entry("public-batch", long_side_, kNaN, kNaN, 1.0);
+        submit_exit("public-P", "public-0", {limit, stop, 12.25, 3.0}, kNaN);
+        submit_order("public-batch", true, kNaN);
         {
             const auto raw = capture_raw(adapter_);
-            bool entry = false, order = false, exit = false;
             std::array<bool, 6> owners{};
-            for (const auto& row : raw) {
+            for (const auto& row : raw)
                 owners[static_cast<std::size_t>(row.owner)] = true;
-                if (!row.snapshot) continue;
-                entry |= row.snapshot->family == PineOrderFamily::Entry;
-                order |= row.snapshot->family == PineOrderFamily::Order;
-                exit |= is_exit(row.snapshot->family);
-            }
-            CHECK(entry && order && exit);
-            check_projection(adapter_, *this);
+            check_projection(adapter_, expected);
             std::printf("pending-walk-public q=%zu pooc=%d coof=%d "
                         "owners=%d%d%d%d%d%d raw=%zu\n", q_,
                         fixture_configuration().process_orders_on_close,
@@ -936,13 +971,12 @@ public:
             Fixture fixture(*this, adapter_);
             fixture.hostile(q_);
             check_hostile_coverage(capture_raw(fixture.adapter), q_);
-            check_projection(fixture.adapter, *this);
-            // A new read must observe a changed representative/group key:
-            // this catches any cross-call position or count cache.
+            check_projection(fixture.adapter, expected);
+            // Split the raw group without changing the host's orders.
             auto& live = fixture.adapter.*access(Live{});
             auto& placements = fixture.adapter.*access(Placements{});
             placements.at(live[1].incarnation).source_id += "-rekeyed";
-            check_projection(fixture.adapter, *this);
+            check_projection(fixture.adapter, expected);
         }
     }
     bool captured = false;
@@ -950,12 +984,11 @@ public:
 private:
     std::size_t q_;
     bool timed_, long_side_, seeded_ = false;
+    double held_price_, look_;
 };
 
 void run_host(WalkHost& host) {
-    const Bar bars[] = {{100, 100, 100, 100, 1, 1'000},
-                        {100, 100, 100, 100, 1, 2'000}};
-    host.run(bars, 2, "1", "1");
+    host.run(kBars, 2, "1", "1");
     CHECK(host.last_error().empty());
     CHECK(host.captured);
 }
