@@ -96,9 +96,7 @@ struct WorkingRequestCore::BookSpill {
     mutable uint64_t lookup_rows = 0;
     mutable uint64_t lookup_steps = 0;
 
-    // Join and wake share one predicate and delta; the 2^-20 relative margin
-    // is chosen for safety, not derived from ulps, and checked against eager geometry.
-    using Reach = bool (*)(bool, double, double, double, double) noexcept;
+    using Reach = NativeExecutionConsumer::DormantReach;
     struct ResidentMeta {
         uint64_t priority = 0;
         double initial = 0.0;
@@ -289,6 +287,9 @@ struct WorkingRequestCore::BookSpill {
         std::memcpy(&level, &bits, sizeof(level));
         return level;
     }
+    static bool reached_key(const Reach& reachable, const LevelKey& key) noexcept {
+        return reachable((std::to_integer<unsigned char>(key[0]) & 1u) == 0, key_level(key));
+    }
     static detail::ScratchStatus compare_keys(void*, const detail::ScratchByteSource& a,
             const detail::ScratchByteSource& b, int& order) noexcept {
         LevelKey left{}, right{};
@@ -362,23 +363,18 @@ struct WorkingRequestCore::BookSpill {
     }
 
     static bool join(WorkingRequestCore& core, const RequestHandle& handle,
-                     const EvaluationContext& context,
-                     double lo, double hi, double delta, Reach reachable) {
+                     const EvaluationContext& context, const DormantSpec& spec) {
         if (!core.book_spill_ || !names_run(handle, core.identity_)) return false;
         auto& book = *core.book_spill_;
-        if (!book.fast_path_ok(core, context) || !reachable) return false;
+        if (!book.fast_path_ok(core, context)) return false;
         const std::size_t at = core.repriced_.empty()
                 ? book_position<false>(core.live_, handle.incarnation)
                 : core.repriced_position(handle.incarnation);
         if (at == core.live_.size() || book.resident[at].dormant) return false;
         const auto& row = core.live_[at];
-        DormantSpec spec;
-        if (!dormant_class(core, row, spec) || !class_permitted(core, context, spec.cls)
+        if (!class_permitted(core, context, spec.cls)
             || !point_eligible(row.birth(), context.cursor.point.ordinal,
-                               context.cursor.point.effective_time_ms)
-            || !std::isfinite(lo) || !std::isfinite(hi) || lo > hi
-            || !std::isfinite(delta) || delta < 0.0
-            || reachable(spec.ge, spec.level, lo, hi, delta)) return false;
+                               context.cursor.point.effective_time_ms)) return false;
         const auto& allowance = std::get<AllowanceUnits>(row.allowance);
         if (allowance.point_ordinal != context.cursor.point.ordinal
             || allowance.initial != spec.initial || allowance.left != spec.initial) return false;
@@ -413,8 +409,8 @@ struct WorkingRequestCore::BookSpill {
         assert(!resident[at].dormant);
     }
     uint64_t wake_by_price(WorkingRequestCore& core, const EvaluationContext& context,
-                          double lo, double hi, double delta, Reach reachable) {
-        if (!fast_path_ok(core, context) || !reachable) return 0;
+                          const Reach& reachable) {
+        if (!fast_path_ok(core, context)) return 0;
         uint64_t woken = 0;
         for (unsigned list = 0; list != 4; ++list) {
             if (!class_permitted(core, context, list / 2)) continue;
@@ -432,7 +428,7 @@ struct WorkingRequestCore::BookSpill {
                 IndexValue value{};
                 if (!index_record(handle, key, value)) return woken;
                 if (key[0] != prefix) break;
-                if (!reachable((list & 1u) == 0, key_level(key), lo, hi, delta)) break;
+                if (!reached_key(reachable, key)) break;
                 const uint64_t priority = load_be(key.data() + 9);
                 const uint64_t incarnation = load_be(value.data());
                 const std::size_t at = book_position<true>(core.live_, priority);

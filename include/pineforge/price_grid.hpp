@@ -1,0 +1,54 @@
+#pragma once
+
+#include <cmath>
+
+namespace pineforge::internal {
+
+// A reciprocal grid can spell the same tick as either k / scale or k * tick.
+// The reciprocal test determines the grid, never how close a price may be.
+inline double decimal_tick_price(double count, double tick) noexcept {
+    const double inverse = 1.0 / tick;
+    const double scale = std::floor(inverse + 0.5);
+    if (scale > 0.0 && std::abs(inverse - scale) <= 1e-6 * scale)
+        return count / scale;
+    return count * tick;
+}
+
+struct PriceGrid {
+    double tick;
+    double unit = 0; // Without a separate price step, one tick is one step.
+
+    bool active() const noexcept { return tick > 0 && std::isfinite(tick); }
+    double step() const noexcept { return unit == 0 ? tick : unit; }
+    double minmove() const noexcept { return std::round(tick / step()); }
+
+    // Rule 12a: compare the difference in price steps before rounding.
+    double directional(double price, bool above, double slack) const noexcept {
+        return project(price, [&](double points) {
+            const double direction = above ? 1 : -1;
+            const double y = direction * points;
+            const double move = minmove();
+            const double k = std::floor(y / move);
+            const double last = k * move;
+            const double ticks = y - last <= slack / step() ? k : k + 1;
+            return direction * ticks * tick;
+        });
+    }
+
+    // Recognize an existing grid point without moving a price outside the band.
+    double nearby(double price, double band) const noexcept {
+        return project(price, [&](double points) {
+            const double k = std::floor(points + 0.5);
+            return std::abs(points - k) <= band ? decimal_tick_price(k, step()) : price;
+        });
+    }
+
+private:
+    template<class Projection>
+    double project(double price, Projection convert) const noexcept {
+        if (!active() || !std::isfinite(price)) return price;
+        return convert(price / step());
+    }
+};
+
+} // namespace pineforge::internal

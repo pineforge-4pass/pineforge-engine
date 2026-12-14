@@ -31,6 +31,7 @@
 #include "execution_reverse_to.hpp"
 #include "position_close_obligation.hpp"
 #include "order_action.hpp"
+#include "price_grid.hpp"
 #include "order_cancellation.hpp"
 #include "leg_activation.hpp"
 #include "exit_leg_lifecycle.hpp"
@@ -93,16 +94,6 @@ struct StreamOrderAction {
 // (private to libruntime); only the underlying-type pin is needed here.
 namespace internal {
 enum class DualEntryStopPathWinner : int;
-
-// A reciprocal grid can spell the same tick as either k / scale or k * tick.
-// The reciprocal test determines the grid, never how close a price may be.
-inline double decimal_tick_price(double count, double tick) noexcept {
-    const double inverse = 1.0 / tick;
-    const double scale = std::floor(inverse + 0.5);
-    if (scale > 0.0 && std::abs(inverse - scale) <= 1e-6 * scale)
-        return count / scale;
-    return count * tick;
-}
 
 inline double nearest_grid_price(double price, double tick) noexcept {
     if (std::isnan(price) || tick <= 0.0) return price;
@@ -1237,7 +1228,7 @@ protected:
     // 1e-12 on EURUSD (pricescale 1e5); comparing the raw level against the
     // tick-quantized bar instead cost 148 of the 179 exit-time mismatches of
     // the F@15 lane.
-    static constexpr double kLevelGridBandPoints = 0.01;  // x 1/pricescale
+    static constexpr double kLevelGridBandPoints = 0.01;  // Rule 12a: divide by pricescale in points.
     int price_grid_decimals() const {
         if (syminfo_.mintick <= 0.0) return -1;
         double scaled = syminfo_.mintick;
@@ -1249,23 +1240,13 @@ protected:
         return -1;
     }
     double level_on_price_grid(double level) const {
-        if (std::isnan(level) || !std::isfinite(level)) return level;
         const int n = price_grid_decimals();
-        if (n < 0) return level;
         double pricescale = 1.0;
         for (int i = 0; i < n; ++i) pricescale *= 10.0;
-        // Points as level / pointsize (pointsize = 1 / pricescale as a
-        // double): of the candidate arithmetics this is the one that
-        // reproduces every tape at the band's FP boundary (EURUSD
-        // synthetic levels near 2.00000 and ES 5000.00 illustrate the bands;
-        // F 25.04 + 8e-7 snaps, while + 1.2e-6 does not).
-        const double pointsize = 1.0 / pricescale;
-        const double p = level / pointsize;
-        const double k = std::floor(p + 0.5);
-        if (std::abs(p - k) <= kLevelGridBandPoints / pricescale) {
-            return k / pricescale;
-        }
-        return level;
+        // This grid counts price steps, not whole ticks. No decimal
+        // scale means no price step, just as for an absent tick.
+        const internal::PriceGrid points{n < 0 ? 0.0 : 1.0 / pricescale};
+        return points.nearby(level, kLevelGridBandPoints / pricescale);
     }
     // --- Commission helper ---
     // PERCENT commission is a % of the order's notional value. The notional

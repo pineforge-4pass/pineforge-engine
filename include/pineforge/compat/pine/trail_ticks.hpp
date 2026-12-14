@@ -2,6 +2,7 @@
 // A trail's start is a price placed by order_machine::on_tick (order machine rule 12a).
 // Only its offset is floored in ticks.
 #include <cmath>
+#include <pineforge/price_grid.hpp>
 
 namespace pineforge::compat::pine {
 
@@ -44,16 +45,8 @@ inline double trail_points_to_ticks(double trail_points, double mintick) {
 // a genuinely sub-tick level (best 35.035 - 1 tick = 35.025) stays raw
 // and takes the directional fill snap downstream.
 inline double snap_trail_level_to_tick_grid(double price, double mintick) {
-    if (std::isnan(price) || !(mintick > 0.0)) return price;
-    const double r = price / mintick;
-    const double k = std::floor(r + 0.5);
-    if (std::abs(r - k) > 1e-6) return price;
-    const double inv = 1.0 / mintick;
-    const double inv_int = std::floor(inv + 0.5);
-    if (inv_int > 0.0 && std::abs(inv - inv_int) <= 1e-6 * inv_int) {
-        return k / inv_int;
-    }
-    return k * mintick;
+    constexpr double residue_in_ticks = 1e-6; // The on-grid touch above.
+    return internal::PriceGrid{mintick}.nearby(price, residue_in_ticks);
 }
 
 }  // namespace pineforge::compat::pine

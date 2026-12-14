@@ -53,19 +53,10 @@ inline std::optional<double> t_for_price(double from, double to, double price) n
 // nonfinite price or a nonpositive tick, so a host that leaves the grid unset
 // keeps the kernel's unquantized prices.
 //
-// The nanotick boundary guard on the directional forms mirrors the reference
-// arithmetic in engine.hpp: a computed level that lands one ULP off an exact
-// tick keeps that tick instead of jumping a whole one. Nearest rounding needs
-// no guard, a nanotick being far inside the half-tick it would have to cross.
-//
-// Exactness (R7 ruling): a ladder price is a fixed point of the grid. A level
+// A ladder price is a fixed point of the grid. A level
 // bit-identical to either binary64 spelling of its ladder point — k * tick,
 // or k / n for a decimal tick 1 / n, which is what a decimal literal parses
-// to — maps to index k without consulting the quotient's last bit (the guard
-// alone misindexes ladder prices from k ~ 1.7e7 on), and the directional
-// forms hand such a price back unchanged instead of re-spelling it as k *
-// tick one ULP away. Off the ladder the guard decides as before.
-inline constexpr double kGridBoundaryTicks = 1e-9;
+// to — maps to index k without consulting the quotient's last bit.
 
 inline bool grid_active(double tick) noexcept {
     return std::isfinite(tick) && tick > 0.0;
@@ -84,16 +75,23 @@ inline double grid_exact_index(double price, double tick) noexcept {
     return std::numeric_limits<double>::quiet_NaN();
 }
 
-inline double grid_index_up(double price, double tick) noexcept {
+// Compare the price itself: division can put the next double on the
+// integer index even though it lies strictly past the tick.
+inline double grid_directional_index(double price, double tick, bool up) noexcept {
     const double exact = grid_exact_index(price, tick);
     if (!std::isnan(exact)) return exact;
-    return std::ceil(price / tick - kGridBoundaryTicks);
+    const double k = std::round(price / tick);
+    const double point = k * tick;
+    if (up) return price > point ? k + 1 : k;
+    return price < point ? k - 1 : k;
+}
+
+inline double grid_index_up(double price, double tick) noexcept {
+    return grid_directional_index(price, tick, true);
 }
 
 inline double grid_index_down(double price, double tick) noexcept {
-    const double exact = grid_exact_index(price, tick);
-    if (!std::isnan(exact)) return exact;
-    return std::floor(price / tick + kGridBoundaryTicks);
+    return grid_directional_index(price, tick, false);
 }
 
 // A ladder point, spelled so no binary64 ULP hides it from the side it is
@@ -163,19 +161,18 @@ inline double grid_half_up_boundary(double index, bool le, double tick) noexcept
     return boundary;
 }
 
-// The raw price at which the quantized path first enters the closed region
-// first_region_entry tests. Half-up rounding opens the region at the exact
-// boundary of its own rounding (grid_half_up_boundary); a directional path
-// extends its own excursion to the enclosing tick, so the region opens a tick
-// early with the boundary itself left outside by the same nanotick.
+// With directional rounding the adjacent tick itself is outside. The
+// first print towards the level, past both spellings of that tick, is in.
+inline double grid_index_threshold(double index, bool le, const GridThreshold& grid) noexcept {
+    if (grid.half_up) return grid_half_up_boundary(index, le, grid.tick);
+    const double outside = grid_ladder_price(le ? index + 1 : index - 1, grid.tick, !le);
+    return std::nextafter(outside, index * grid.tick);
+}
+
 inline double grid_region_threshold(
         double level, bool le, const GridThreshold& grid) noexcept {
     if (!std::isfinite(level) || !grid_active(grid.tick)) return level;
-    const double index = le ? grid_index_down(level, grid.tick)
-                            : grid_index_up(level, grid.tick);
-    if (grid.half_up) return grid_half_up_boundary(index, le, grid.tick);
-    const double shift = 1.0 - kGridBoundaryTicks;
-    return (le ? index + shift : index - shift) * grid.tick;
+    return grid_index_threshold(grid_directional_index(level, grid.tick, !le), le, grid);
 }
 
 // Region is price <= level when le is true, otherwise price >= level.
@@ -314,10 +311,7 @@ inline std::optional<GeometricHit> first_limit_entry(
         if (!std::isfinite(base_index)) return std::nullopt;
         const double target_index = buy ? (base_index - n_ticks) : (base_index + n_ticks);
         if (!std::isfinite(target_index)) return std::nullopt;
-        target_threshold = grid.half_up
-            ? grid_half_up_boundary(target_index, buy, grid.tick)
-            : (buy ? target_index + (1.0 - kGridBoundaryTicks)
-                   : target_index - (1.0 - kGridBoundaryTicks)) * grid.tick;
+        target_threshold = grid_index_threshold(target_index, buy, grid);
         if (!std::isfinite(target_threshold)) return std::nullopt;
         use_threshold = true;
         if (is_open_point && !require_open_penetration) {

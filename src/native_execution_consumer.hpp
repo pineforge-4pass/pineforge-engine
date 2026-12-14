@@ -3021,23 +3021,16 @@ public:
     // The transcript witness reads the Limit-class resident watermark only.
     std::uint64_t dormant_watermark_for_test() const noexcept;
 
-    using DormantReach = bool (*)(bool ge, double level, double lo,
-                                 double hi, double delta) noexcept;
-    // GE means level >= lo - delta; LE means level <= hi + delta.
-    // Check false answers against the independent eager geometry oracle.
-    static bool dormant_reachable(bool ge, double level, double lo,
-                                  double hi, double delta) noexcept;
-    static double dormant_margin(double lo, double hi, double grid_tick) noexcept;
-    // Tests and eligible() share this exact finite-segment gate.
+    // Join and wake see the same oriented segment. The index orders levels
+    // by level >= price (ge) or level <= price, respectively.
+    struct DormantReach {
+        double from, to;
+        bool grid;
+        bool indexed() const noexcept;
+        bool operator()(bool ge, double level) const noexcept;
+    };
     static bool dormant_segment_finite(double from, double to) noexcept;
-    // Both return dormant_reachable in production. Separate accessors test
-    // the actual join/wake call sites with altered margins and boundaries.
-    static DormantReach dormant_join_reach() noexcept;
-    static DormantReach dormant_wake_reach() noexcept;
-    static bool dormant_join_reachable(bool ge, double level, double from, double to,
-                                       double grid_tick) noexcept;
-    static bool dormant_wake_reachable(bool ge, double level, double from, double to,
-                                       double grid_tick) noexcept;
+    static bool dormant_wake_reachable(bool ge, double level, const DormantReach&) noexcept;
 
 private:
     struct MatchDormantCounts {
@@ -3089,9 +3082,9 @@ private:
     void match_book_note_class_guard_failure(const native_order::EvaluationContext&) noexcept;
     bool match_book_join(const native_order::RequestHandle&,
                          const native_order::EvaluationContext&,
-                         double lo, double hi, double delta, DormantReach);
+                         const DormantReach&);
     std::uint64_t match_book_wake_by_price(const native_order::EvaluationContext&,
-                                          double lo, double hi, double delta, DormantReach);
+                                          const DormantReach&);
     void match_book_begin(const native_order::EvaluationContext&);
     void match_book_advance(std::uint64_t priority);
     // false preserves the failed/unwinding point's partially refreshed book.
@@ -3132,13 +3125,8 @@ private:
         BacktestEngine& engine_;
         native_order::EvaluationContext evaluation_;
         MatchDormantResident resident_;
-        double from_ = 0.0;
-        double to_ = 0.0;
-        double lo_ = 0.0;
-        double hi_ = 0.0;
-        double delta_ = 0.0;
+        DormantReach reach_;
         int exceptions_ = 0;
-        bool grid_ = false;
         bool fast_ = false;
         bool begun_ = false;
         bool closed_ = false;
@@ -3333,14 +3321,13 @@ void compute_selected_report_metrics(
 
 }  // namespace pineforge::internal
 
-// Internal test adapters exercise the production margin and each actual call
-// site's predicate, including the separately compiled mutation variants.
+// Admission reads a row. Waking reads the same level from the ordered index.
 #define PINEFORGE_TEST_DORMANT_JOIN_REACHABLE(ge, level, from, to, grid) \
-    (::pineforge::NativeExecutionConsumer::dormant_join_reachable(     \
-        (ge), (level), (from), (to), (grid).tick))
+    (::pineforge::NativeExecutionConsumer::DormantReach{               \
+        (from), (to), (grid).tick > 0.0}((ge), (level)))
 #define PINEFORGE_TEST_DORMANT_WAKE_REACHABLE(ge, level, from, to, grid) \
     (::pineforge::NativeExecutionConsumer::dormant_wake_reachable(     \
-        (ge), (level), (from), (to), (grid).tick))
+        (ge), (level), {(from), (to), (grid).tick > 0.0}))
 #define PINEFORGE_TEST_DORMANT_CORE_EPOCH(consumer) ((consumer).dormant_core_epoch())
 #define PINEFORGE_TEST_DORMANT_DRIVER_PERMITTED(consumer, context, limit) \
     ((consumer).dormant_driver_permitted((context), (limit)))

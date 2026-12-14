@@ -135,16 +135,16 @@ void price_changed(Ticket& place, Ticket& tail) {
     place = ++tail;
 }
 
-// A chart can spell a tick as count * minmove / scale, while the
-// order book uses count * (minmove / scale). Only exact equality
-// identifies that spelling. Keep every price between ticks in full.
-double trail_print(double chart, double price, double tick) {
+// Rule 12b and rule 12d: a chart tick is count * minmove / scale, while
+// the saved tick is count * (minmove / scale). Use the order's own
+// price step. A print between ticks keeps its full value.
+double trail_print(double chart, double price, const Market& market) {
     if (chart == price) return price;
-    double scale = 1;
-    while (std::round(tick * scale) / scale != tick && std::isfinite(scale * 10))
-        scale *= 10;
-    const double decimal = std::round(price / tick) * std::round(tick * scale) / scale;
-    return chart == decimal ? price : chart;
+    const internal::PriceGrid grid{market.tick, market.unit};
+    const double scale = std::round(1.0 / grid.step());
+    if (!(scale > 0) || 1.0 / scale != grid.step()) return chart;
+    const double count = std::round(price / market.tick);
+    return chart == count * grid.minmove() / scale ? price : chart;
 }
 
 // Rule 12a: compare before rounding. Only a strictly nearer level
@@ -471,13 +471,11 @@ Machine::Machine(Market market, Rank rank, Money* money, CanMakeOrder can_make_o
     : market_(market), rank_(std::move(rank)), money_(money), can_make_order_(std::move(can_make_order)) {
     check(std::isfinite(market.step) && market.step > 0,
           "Market::step", "a finite number above 0", market.step);
-    check(std::isfinite(market.tick) && market.tick > 0,
+    check(internal::PriceGrid{market.tick}.active(),
           "Market::tick", "a finite number above 0", market.tick);
-    // On a finer ladder the default absolute allowance can span whole
-    // ticks. Use the exact grid there; still reject invalid custom bands.
-    if (market.slack == Market{}.slack && 2 * market.slack >= market.tick)
-        market_.slack = market.slack = 0;
-    check(std::isfinite(market.slack) && market.slack >= 0 && 2 * market.slack < market.tick,
+    check(std::isfinite(market.slack) && market.slack >= 0
+              && (market.slack == Market{}.slack
+                  || level_slack(market.tick, market.slack) == market.slack),
           "Market::slack", "finite, at least 0 and below half a tick", market.slack);
     const auto distance = [&](const char* name, double value) {
         check(std::isfinite(value) && value >= 0
@@ -1456,7 +1454,7 @@ bool Machine::advance(Lot& lot, Exit& x, Round& round, double print, bool again)
     auto& trail = x.trail;
     if (!trail.place) return false;
     const auto side = exit_side(lot);
-    const double price = trail_print(print, round.price, market_.tick);
+    const double price = trail_print(print, round.price, market_);
     if (!trail.best) {
         const Price start{Price::Trail, trail.start};
         if (!start.reached(side, print)) return false;

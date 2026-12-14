@@ -16407,52 +16407,21 @@ std::uint64_t native_run_spec_digest(const NativeRunSpec& spec, const NativeBarV
 // Dormant matcher helpers preserve eager behavior through a derived price index.
 namespace pineforge::engine_script_run_v20 {
 
-bool NativeExecutionConsumer::dormant_reachable(
-        bool ge, double level, double lo, double hi, double delta) noexcept {
-    // Unknown geometry must wake rather than suppress an eager candidate.
-    if (!std::isfinite(level) || !std::isfinite(lo) || !std::isfinite(hi)
-        || lo > hi || !std::isfinite(delta) || delta < 0.0) return true;
-    return ge ? level >= lo - delta : level <= hi + delta;
-}
-
 bool NativeExecutionConsumer::dormant_segment_finite(double from, double to) noexcept {
-    if (!std::isfinite(from) || !std::isfinite(to)) return false;
-    return true;
+    return std::isfinite(from) && std::isfinite(to);
 }
 
-double NativeExecutionConsumer::dormant_margin(
-        double lo, double hi, double grid_tick) noexcept {
-    if (!std::isfinite(lo) || !std::isfinite(hi) || lo > hi
-        || !std::isfinite(grid_tick) || grid_tick < 0.0) {
-        return std::numeric_limits<double>::infinity();
-    }
-    // Chosen safety margins, not a derived ULP/error bound: tightening the
-    // 2^-20 relative or two-tick allowance requires checking eager geometry.
-    const double scale = std::max({1.0, std::abs(lo), std::abs(hi)});
-    const double relative = std::ldexp(scale, -20);
-    return relative + 2.0 * grid_tick;
+bool NativeExecutionConsumer::DormantReach::indexed() const noexcept {
+    return !grid && dormant_segment_finite(from, to);
 }
 
-NativeExecutionConsumer::DormantReach NativeExecutionConsumer::dormant_join_reach() noexcept {
-    return &dormant_reachable;
-}
-
-NativeExecutionConsumer::DormantReach NativeExecutionConsumer::dormant_wake_reach() noexcept {
-    return &dormant_reachable;
-}
-
-bool NativeExecutionConsumer::dormant_join_reachable(
-        bool ge, double level, double from, double to, double grid_tick) noexcept {
-    if (!std::isfinite(from) || !std::isfinite(to)) return true;
-    const double lo = std::min(from, to), hi = std::max(from, to);
-    return dormant_join_reach()(ge, level, lo, hi, dormant_margin(lo, hi, grid_tick));
-}
-
-bool NativeExecutionConsumer::dormant_wake_reachable(
-        bool ge, double level, double from, double to, double grid_tick) noexcept {
-    if (!std::isfinite(from) || !std::isfinite(to)) return true;
-    const double lo = std::min(from, to), hi = std::max(from, to);
-    return dormant_wake_reach()(ge, level, lo, hi, dormant_margin(lo, hi, grid_tick));
+bool NativeExecutionConsumer::DormantReach::operator()(bool ge, double level) const noexcept {
+    if (!indexed() || !std::isfinite(level)) return true;
+    // Rule 1 and rule 13: a rescan can start at the destination itself.
+    // Keep the eager crossing calculation too: its fraction can round to
+    // one even when the level lies beyond the last print.
+    return native_matching::in_region(to, level, ge)
+        || native_matching::first_region_entry(from, to, {0.0, from}, level, ge, true).has_value();
 }
 
 void NativeExecutionConsumer::reset_match_counters() noexcept {
@@ -16482,15 +16451,13 @@ NativeExecutionConsumer::MatchDormantPoint::MatchDormantPoint(
         NativeExecutionConsumer& consumer, BacktestEngine& engine,
         const NativeDriverPoint& point, native_order::DriverEligibilityClass driver_class,
         double from_price, double to_price) noexcept
-    : consumer_(consumer), engine_(engine), from_(from_price), to_(to_price),
-      lo_(std::min(from_price, to_price)), hi_(std::max(from_price, to_price)),
+    : consumer_(consumer), engine_(engine), reach_{from_price, to_price, false},
       exceptions_(std::uncaught_exceptions()) {
     evaluation_.cursor = consumer_.make_cursor(point, 0.0);
     evaluation_.driver_class = driver_class;
     evaluation_.existing_matching_bit = point.matching;
     const auto* spec = consumer_.spec_ptr();
-    grid_ = spec && price_grid_on(*spec);
-    delta_ = dormant_margin(lo_, hi_, grid_ ? spec->price_tick : 0.0);
+    reach_.grid = spec && price_grid_on(*spec);
 }
 
 NativeExecutionConsumer::MatchDormantPoint::~MatchDormantPoint() noexcept {
@@ -16508,9 +16475,8 @@ NativeExecutionConsumer::MatchDormantPoint::~MatchDormantPoint() noexcept {
 }
 
 bool NativeExecutionConsumer::MatchDormantPoint::eligible() const noexcept {
-    if (!consumer_.match_dormant_ || grid_) return false;
-    if (!dormant_segment_finite(from_, to_)) return false;
-    return consumer_.match_book_fast_path_ok(evaluation_);
+    return consumer_.match_dormant_ && reach_.indexed()
+        && consumer_.match_book_fast_path_ok(evaluation_);
 }
 
 void NativeExecutionConsumer::MatchDormantPoint::fall_back() noexcept {
@@ -16541,8 +16507,7 @@ void NativeExecutionConsumer::MatchDormantPoint::start() {
         return;
     }
     try {
-        consumer_.match_dormant_counts_.woken += consumer_.match_book_wake_by_price(
-            evaluation_, lo_, hi_, delta_, dormant_wake_reach());
+        consumer_.match_dormant_counts_.woken += consumer_.match_book_wake_by_price(evaluation_, reach_);
         // A promotion can spill an active row. No sweep has begun yet.
         if (!eligible()) {
             fall_back();
@@ -16627,7 +16592,7 @@ void NativeExecutionConsumer::MatchDormantPoint::join(
         const native_order::RequestHandle& handle) {
     if (!fast_ || !eligible() || consumer_.failed()) return;
     if (consumer_.match_book_join(
-            handle, evaluation_, lo_, hi_, delta_, dormant_join_reach())) {
+            handle, evaluation_, reach_)) {
         ++consumer_.match_dormant_counts_.joined;
     }
 }

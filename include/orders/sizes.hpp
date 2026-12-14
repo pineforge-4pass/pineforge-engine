@@ -14,9 +14,7 @@ namespace pine::orders {
 
 inline double size_price(const Settings& settings, const Moment& moment, om::Side side,
                          const om::Price& price) {
-    // Match the machine's exact grid when the default allowance is too large.
-    const double slack = 2 * settings.slack < settings.tick ? settings.slack : 0;
-    const auto levels = om::on_tick(price, side, settings.tick, slack, settings.unit);
+    const auto levels = om::on_tick(price, side, settings.tick, settings.slack, settings.unit);
     const bool buy = side == om::Side::Buy;
     double mark = moment.price;
     if (levels.kind == om::Price::Stop || levels.kind == om::Price::StopLimit)

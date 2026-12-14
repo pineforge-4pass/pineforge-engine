@@ -19,13 +19,21 @@ namespace {
 // none gets this one, the step in our recorded lists from such feeds.
 constexpr double undeclared_step = 0.0001;
 
-// A declared scale disambiguates fractional and decimal quotes. Otherwise
-// keep quotes in whole hundredths decimal; for finer unit fractions use
-// their own denominator, with minmove one.
-double price_scale(double tick, double declared, int decimals) {
+// Rule 12a: tick = minmove / pricescale. A declared move determines
+// the denominator too, provided it reproduces the instrument's tick.
+double declared_scale(double tick, double declared, double move) {
     if (std::isfinite(declared) && declared >= 1 && declared == std::round(declared)
         && std::round(tick * declared) / declared == tick)
         return declared;
+    if (std::isfinite(move) && move >= 1 && move == std::round(move) && tick > 0) {
+        const double scale = std::round(move / tick);
+        if (std::isfinite(scale) && scale >= 1 && move / scale == tick) return scale;
+    }
+    return 0;
+}
+
+// Without either field the tick alone does not identify the scale.
+double inferred_scale(double tick, int decimals) {
     const double inverse = std::round(1.0 / tick);
     if (inverse > 0 && 1.0 / inverse == tick && (decimals < 0 || decimals > 2))
         return inverse;
@@ -97,14 +105,18 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config)
     : host(owner),
       market([this, &config] {
           const double tick = host.syminfo_.mintick;
-          const double scale = price_scale(tick, host.get_syminfo_metadata("pricescale"),
-                                           host.price_grid_decimals());
-          return order_machine::Market{
+          const double declared = declared_scale(tick, host.get_syminfo_metadata("pricescale"),
+                                                  host.get_syminfo_metadata("minmove"));
+          const double scale = declared > 0 ? declared : inferred_scale(tick, host.price_grid_decimals());
+          order_machine::Market result{
               host.qty_step_ > 0 ? host.qty_step_ : undeclared_step, tick,
               config.slippage * tick,
-              config.backtest_fill_limits_assumption * tick,
-              scale > 0 ? host.kLevelGridBandPoints / (scale * scale) : order_machine::Market{}.slack,
-              scale > 0 ? 1.0 / scale : 0};
+              config.backtest_fill_limits_assumption * tick};
+          if (scale > 0) {
+              result.slack = host.kLevelGridBandPoints / (scale * scale);
+              result.unit = 1.0 / scale;
+          }
+          return result;
       }()),
       settings(order_settings(config, market, host.syminfo_.pointvalue)),
       terms{config.initial_capital, settings.point_value,

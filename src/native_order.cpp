@@ -534,28 +534,24 @@ std::optional<Side> declared_side(const OrderIntent& intent) noexcept {
     return std::nullopt;
 }
 
-TriggerState trigger_state_from(Trigger& trigger, const OrderIntent& intent, double tick) {
+TriggerState trigger_state_from(const Trigger& trigger) {
     if (std::holds_alternative<Market>(trigger)) return MarketReady{};
-    const auto side = declared_side(intent);
-    const auto level = [side, tick](double price, bool adverse) {
-        return side ? NativeExecutionConsumer::executable_level(
-                          price, tick, (*side == Side::Long) == adverse)
-                    : price;
-    };
-    if (auto* limit = std::get_if<Limit>(&trigger)) {
-        limit->price = level(limit->price, false);
-        return LimitReady{};
-    }
-    if (auto* stop = std::get_if<Stop>(&trigger)) {
-        stop->price = level(stop->price, true);
-        return StopIdle{};
-    }
-    if (auto* pair = std::get_if<StopLimit>(&trigger)) {
-        pair->stop = level(pair->stop, true);
-        pair->limit = level(pair->limit, false);
-        return StopLimitPending{};
-    }
+    if (std::holds_alternative<Limit>(trigger)) return LimitReady{};
+    if (std::holds_alternative<Stop>(trigger)) return StopIdle{};
+    if (std::holds_alternative<StopLimit>(trigger)) return StopLimitPending{};
     return TrailWaitArm{};
+}
+
+// Rule 12a: the stop and limit face opposite ways, including on a close.
+void place_trigger(Trigger& trigger, bool buy, double tick) {
+    if (auto* limit = std::get_if<Limit>(&trigger)) {
+        limit->price = NativeExecutionConsumer::executable_level(limit->price, tick, !buy);
+    } else if (auto* stop = std::get_if<Stop>(&trigger)) {
+        stop->price = NativeExecutionConsumer::executable_level(stop->price, tick, buy);
+    } else if (auto* pair = std::get_if<StopLimit>(&trigger)) {
+        pair->stop = NativeExecutionConsumer::executable_level(pair->stop, tick, buy);
+        pair->limit = NativeExecutionConsumer::executable_level(pair->limit, tick, !buy);
+    }
 }
 
 bool fillable_state(const TriggerState& state) noexcept {
@@ -4551,10 +4547,9 @@ BookClose kept_book_close(const PositionNonflat& book, const EvaluationContext& 
 LiveRequest WorkingRequestCore::make_live(const std::shared_ptr<RequestDefinition>& definition,
                                           const CommandContext& context, EventId accepted) const {
     LiveRequest live;
-    live.trigger_state = trigger_state_from(definition->request.trigger,
-                                            definition->request.intent, instance_->trigger_tick);
     live.definition = definition;
     const Request& request = live.request();
+    live.trigger_state = trigger_state_from(request.trigger);
     live.allowance = AllowanceUnset{};
     live.pending = PendingNone{};
     // Placement-time sizing measurements are carried only for the intent that
@@ -4606,9 +4601,7 @@ LiveRequest WorkingRequestCore::make_live(const std::shared_ptr<RequestDefinitio
             live.remaining = RemainingFlattenAll{};
             live.authority = UnboundBookClose{};
         }
-        return live;
-    }
-    if (const auto* wait = std::get_if<WaitForApplied>(&request.owner)) {
+    } else if (const auto* wait = std::get_if<WaitForApplied>(&request.owner)) {
         live.authority = Wait{wait->parent};
         if (const auto* transact = as_transact(request.intent)) {
             live.remaining = RemainingUnits{std::abs(transact->signed_units),
@@ -4624,40 +4617,43 @@ LiveRequest WorkingRequestCore::make_live(const std::shared_ptr<RequestDefinitio
         } else {
             live.remaining = RemainingFlattenAll{};
         }
-        return live;
-    }
-    if (const auto* bind = std::get_if<BindOpening>(&request.owner)) {
-        const auto& nonflat = std::get<PositionNonflat>(context.opening->current_position);
-        live.authority = OpeningClose{bind->opening, bind->cycle, nonflat.side,
-                                      EnrollmentFromCommand{accepted}};
-    } else if (const auto* bind = std::get_if<BindOpenings>(&request.owner)) {
-        OpeningObservation first;
-        if (context.external_openings) {
-            if (context.external_openings->observation_at(0, first) != ReadStatus::ok)
-                throw detail::ScratchIoError(EIO, "native opening observation");
-        } else {
-            first = context.openings.front();
-        }
-        const auto& nonflat = std::get<PositionNonflat>(first.current_position);
-        live.authority = OpeningsClose{bind->openings, bind->cycle, nonflat.side,
-                                       EnrollmentFromCommand{accepted}, bind->external_openings};
-    } else {
-        const auto& cohort = std::get<BindCohort>(request.owner);
-        live.authority = CohortClose{cohort.cohort};
+    } else if (const auto* cohort = std::get_if<BindCohort>(&request.owner)) {
+        live.authority = CohortClose{cohort->cohort};
         live.remaining = NoTarget{};
-        return live;
-    }
-    if (const auto* sized = as_host_sized(request.intent)) {
-        live.remaining = sized->kind == HostSizedKind::Close
-            ? Remaining{RemainingDeferred{}}
-            : Remaining{RemainingUnbound{}};
-    } else if (const auto* reduce = as_reduce(request.intent)) {
-        live.remaining = fraction_size(*reduce)
-            ? Remaining{RemainingDeferred{}}
-            : Remaining{RemainingUnits{explicit_size(*reduce)->units}};
     } else {
-        live.remaining = RemainingFlattenAll{};
+        if (const auto* bind = std::get_if<BindOpening>(&request.owner)) {
+            const auto& nonflat = std::get<PositionNonflat>(context.opening->current_position);
+            live.authority = OpeningClose{bind->opening, bind->cycle, nonflat.side,
+                                          EnrollmentFromCommand{accepted}};
+        } else {
+            const auto& group = std::get<BindOpenings>(request.owner);
+            OpeningObservation first;
+            if (context.external_openings) {
+                if (context.external_openings->observation_at(0, first) != ReadStatus::ok)
+                    throw detail::ScratchIoError(EIO, "native opening observation");
+            } else {
+                first = context.openings.front();
+            }
+            const auto& nonflat = std::get<PositionNonflat>(first.current_position);
+            live.authority = OpeningsClose{group.openings, group.cycle, nonflat.side,
+                                           EnrollmentFromCommand{accepted}, group.external_openings};
+        }
+        if (const auto* sized = as_host_sized(request.intent)) {
+            live.remaining = sized->kind == HostSizedKind::Close
+                ? Remaining{RemainingDeferred{}}
+                : Remaining{RemainingUnbound{}};
+        } else if (const auto* reduce = as_reduce(request.intent)) {
+            live.remaining = fraction_size(*reduce)
+                ? Remaining{RemainingDeferred{}}
+                : Remaining{RemainingUnits{explicit_size(*reduce)->units}};
+        } else {
+            live.remaining = RemainingFlattenAll{};
+        }
     }
+    // Use the same side as matching. For a still unbound order the matcher
+    // gets the side and hence the grid threshold from the later binding.
+    if (const auto buy = working_is_buy_on(request.intent, live.authority))
+        place_trigger(definition->request.trigger, *buy, instance_->trigger_tick);
     return live;
 }
 
@@ -8911,15 +8907,15 @@ bool NativeExecutionConsumer::match_book_spill_scope(bool enabled) noexcept {
 bool NativeExecutionConsumer::match_book_join(
         const native_order::RequestHandle& handle,
         const native_order::EvaluationContext& context,
-        double lo, double hi, double delta, DormantReach reachable) {
+        const DormantReach& reachable) {
     using Book = native_order::WorkingRequestCore::BookSpill;
-    if (!match_book_scratch_ || !reachable || match_book_setup_failed_) return false;
+    if (!match_book_scratch_ || match_book_setup_failed_) return false;
     const auto* row = requests_.find_resident(handle);
     Book::DormantSpec spec;
     // Avoid constructing the dormant pimpl for ordinary active/market rows,
     // or for a row the current path can reach.
     if (!row || !Book::dormant_class(requests_, *row, spec)
-        || reachable(spec.ge, spec.level, lo, hi, delta)) return false;
+        || reachable(spec.ge, spec.level)) return false;
     try {
         auto& book = Book::ensure(requests_);
         book.level_index = match_book_scratch_;
@@ -8928,20 +8924,29 @@ bool NativeExecutionConsumer::match_book_join(
         // only for an actual dormant admission. Setup failure is cache-only.
         try { prepare_match_book_scratch(); }
         catch (...) { book.index_failed(); return false; }
-        return Book::join(requests_, handle, context, lo, hi, delta, reachable);
+        return Book::join(requests_, handle, context, spec);
     } catch (const std::bad_alloc&) {
         match_book_allocation_failure();
         return false;
     }
 }
 
+bool NativeExecutionConsumer::dormant_wake_reachable(
+        bool ge, double level, const DormantReach& reachable) noexcept {
+    using Book = native_order::WorkingRequestCore::BookSpill;
+    Book::DormantSpec spec;
+    spec.ge = ge;
+    spec.level = level;
+    return Book::reached_key(reachable, Book::level_key(spec, 0));
+}
+
 std::uint64_t NativeExecutionConsumer::match_book_wake_by_price(
         const native_order::EvaluationContext& context,
-        double lo, double hi, double delta, DormantReach reachable) {
+        const DormantReach& reachable) {
     // Called before the first candidate/held winner of this point exists.
     MatchBookSpillScope candidate_free(*this, true);
     return requests_.book_spill_
-        ? requests_.book_spill_->wake_by_price(requests_, context, lo, hi, delta, reachable) : 0;
+        ? requests_.book_spill_->wake_by_price(requests_, context, reachable) : 0;
 }
 
 void NativeExecutionConsumer::match_book_begin(const native_order::EvaluationContext& context) {

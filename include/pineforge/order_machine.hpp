@@ -1,5 +1,6 @@
 #pragma once
 
+#include <pineforge/price_grid.hpp>
 #include <pineforge/quantity_intent.hpp>
 
 #include <any>
@@ -32,25 +33,19 @@ struct Price {
     bool reached(Side side, double price) const;
 };
 
-// Compare the distance past the last tick with the band in price steps.
-// Subtracting the band before rounding can lose the last bit of a level
-// just outside it. Without a separate price step, use the tick.
+// The two adjacent ticks must have disjoint bands. Sizing and placement
+// both use the exact tick when the default band spans half a tick.
+inline double level_slack(double tick, double slack) {
+    return 2 * slack < tick ? slack : 0;
+}
+
 inline Price on_tick(Price price, Side side, double tick, double slack, double unit = 0) {
-    if (price.kind == Price::Market || !(tick > 0) || !std::isfinite(tick)) return price;
-    const double step = unit == 0 ? tick : unit;
-    const double minmove = std::round(tick / step);
-    const double band = slack / step;
-    const auto round_level = [=](double level, bool above) {
-        const double direction = above ? 1 : -1;
-        const double y = direction * (level / step);
-        const double k = std::floor(y / minmove);
-        const double last = k * minmove;
-        const double ticks = y - last <= band ? k : k + 1;
-        return direction * ticks * tick;
-    };
+    if (price.kind == Price::Market) return price;
+    const internal::PriceGrid grid{tick, unit};
+    slack = level_slack(tick, slack);
     const bool above = price.reached_above(side);
-    price.level = round_level(price.level, above);
-    if (price.kind == Price::StopLimit) price.limit = round_level(price.limit, !above);
+    price.level = grid.directional(price.level, above, slack);
+    if (price.kind == Price::StopLimit) price.limit = grid.directional(price.limit, !above, slack);
     return price;
 }
 
