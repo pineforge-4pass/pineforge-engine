@@ -78,11 +78,14 @@ public:
         if (bar_index_ == 0) strategy_entry("E", true, na, na, 1.0);
         if (bar_index_ == 1) {
             strategy_exit("X", "E", na, 95.0);
-            snapshot = l4c_pending_orders();
+            const auto& view = pending_intent_view();
+            snapshot.resize(view.size());
+            for (int i = 0; i < view.size(); ++i)
+                CHECK(view.copy_v1(i, &snapshot[i]) == 0);
         }
     }
 
-    std::vector<pineforge::source::L4cPendingOrder> snapshot;
+    std::vector<pf_pending_order_v1_t> snapshot;
 };
 
 void public_route_contract() {
@@ -97,9 +100,9 @@ void public_route_contract() {
     CHECK(host.snapshot.size() == 1);
     if (host.snapshot.size() == 1) {
         const auto& pending = host.snapshot.front();
-        CHECK(pending.id == "X");
-        CHECK(pending.from_entry == "E");
-        CHECK(pending.type == pineforge::source::L4cOrderType::EXIT);
+        CHECK(std::string_view(pending.id) == "X");
+        CHECK(std::string_view(pending.from_entry) == "E");
+        CHECK(pending.type == static_cast<int>(pineforge::source::L4cOrderType::EXIT));
         CHECK(std::abs(pending.stop_price - 95.0) < 1e-9);
     }
     CHECK(host.trade_count() == 1);

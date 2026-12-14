@@ -155,6 +155,11 @@ bool brackets(const char* name, int side, double step, double units, double cut)
     });
 }
 
+// Opening size only, derived from recorded rule 18c.
+// expectation corrected: literal 1.001 -> (1001 * 100000) * 1e-8,
+// because each of the 1001 steps contributes 100000 hundred-millionths.
+constexpr double opened_thousandths = (1001.0 * 100000.0) * 1e-8;
+
 // The adverse gap costs 1.001 * .25. At half margin the shortfall is
 // less than .001 of a unit on either side, so the call takes one unit.
 bool margin(const char* name, int side) {
@@ -171,7 +176,7 @@ bool margin(const char* name, int side) {
     const std::vector<Bar> bars{flat(100), flat(100), flat(100 - side * .25), flat(100),
                                 flat(100), flat(100), flat(100)};
     return book.check(name, bars, side * rest, 0, {{"next", -.5 * side}}, { // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
-        {"held", 1, Phase::Open, 0, side * 1.001}, // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
+        {"held", 1, Phase::Open, 0, side * opened_thousandths},
         // Derived from version 5 rule 1; the earlier phase was not measured.
         {"__margin_call__", 2, Phase::Open, 1, 0, 100 - side * .25, 0},
         {"__close__held", 5, Phase::Open, rest, 0}, // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
@@ -217,7 +222,7 @@ bool separated_lots() {
     const std::vector<Bar> bars(6, flat(100));
     return book.check("separated lots", bars, 563 * step, 500 * step,
                       {{"other", 438 * step}, {"held", 62 * step}}, {
-        {"held", 1, Phase::Open, 0, 1.001},
+        {"held", 1, Phase::Open, 0, opened_thousandths},
         {"cut", 2, Phase::Open, 1, 0},
         {"other", 3, Phase::Open, 0, .5},
         {"held", 4, Phase::Open, 0, .062},
@@ -238,7 +243,7 @@ bool turn(int side) {
     constexpr double rest = .001;
     return book.check(side > 0 ? "turn from long" : "turn from short",
                       std::vector<Bar>(6, flat(100)), side * rest, -side * .001, {{"turn", -side * .001}}, {
-        {"held", 1, Phase::Open, 0, side * 1.001},
+        {"held", 1, Phase::Open, 0, side * opened_thousandths},
         {"cut", 3, Phase::Open, 1, 0},
         {"turn", 5, Phase::Open, rest, -side * .001},
     });

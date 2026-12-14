@@ -390,12 +390,32 @@ public:
         if (bar_index_ == 0)
             strategy_entry("entry", true, kNa, kNa, 1.0);
         if (bar_index_ == 1) {
-            // One filled entry is enough to call the real lot reader before
-            // the adapter chooses between whole-position and per-entry exits.
-            // The distant target leaves a nonempty working book to inspect.
             strategy_exit("exit", "", kNa, kNa, kNa, kNa, kNa,
                           100.0, {}, kNa, {}, 10000.0, kNa);
             ++exits_returned;
+            // Rule 12 prices the global exit on the machine's lot. The
+            // bound working reader enumerates native requests separately.
+            native_order::Request request{
+                native_order::Reduce{native_order::ExplicitUnits{1.0}}, "reader-exit", ""};
+            const int prices = link_.standing_orders([&](const auto& price) {
+                require(price.id == "exit" && price.from_entry.empty()
+                        && price.profit_ticks == 10000 && price.limit == 2600
+                        && price.units == 1, "relative exit on the filled entry");
+                request.trigger = native_order::Limit{price.limit};
+                return true;
+            });
+            require(prices == 1, "one standing relative exit");
+            const auto accepted = submit(request);
+            require(accepted.status == native_order::SubmitStatus::Accepted
+                    && accepted.handle, "native reader exit must be live");
+            source::detail::ExitScratchRows<native_order::RequestHandle> rows(scratch());
+            source::detail::exit_scratch_working(scratch(), *this,
+                [&](const NativeWorkingRequest& row) {
+                    rows.push_back(row.definition->handle);
+                    return true;
+                });
+            require(rows.size() == 1 && rows.front() == *accepted.handle,
+                    "run scratch returns the submitted exit handle");
         }
     }
 
@@ -451,7 +471,7 @@ void check_bound_readers(ExitHost& host) {
     require(scratch.store.status() == Status::ok, "run scratch is usable");
     require(!scratch.store.transaction_active(), "exit scopes close their transactions");
     require(scratch.store.record_count() == 0, "exit scopes release their rows");
-    require(scratch.next_scope != 0, "the production exit actually used scratch");
+    require(scratch.next_scope != 0, "the bound working reader used run scratch");
 
     const double mark = host.position_avg_price();
     const auto lots = host.native_open_lots(mark);

@@ -29,9 +29,8 @@
 //                  the book (lots_at_call).
 //   close-basis    after a same-id add, strategy.close(id, qty_percent) takes
 //                  its share of both lots, not of the add alone.
-// The test checks the credit itself, read through the adapter's read-only
-// fixture facade (source_unclosed_qty_for, source_entry_slot_count), and each
-// reader's result: positions and closed-trade rows.
+// Before the next call, count X's units and all settled lots (rule 4 and rule 16).
+// Also check each reader's result: positions and closed-trade rows.
 //
 // How the old purge shows: close-percent, close-qty, close-basis and
 // exit-bracket detect it by their outcome too (positions and closed rows).
@@ -118,8 +117,8 @@ struct Observation {
     double script_position;
     double live_position;
     std::size_t closed;
-    double credit;  // the reversing id's cohort credit (fixture facade)
-    int slots;      // opening slots held across every cohort (fixture facade)
+    double credit;  // units still held under X
+    int slots;      // lots across all entry ids
 };
 
 class PurgeHost final : public source::PineStrategyHost {
@@ -155,9 +154,12 @@ public:
 
     void on_source_bar(const Bar&) override {
         const int i = pine_bar_index();
+        double credit = 0.0;
+        for (const auto& lot : pyramid_entries_)
+            if (lot.entry_id == "X") credit += lot.qty;
         observations.push_back({i, signed_position_size(), live_position_size(),
-                                closed_trade_count(), adapter_.source_unclosed_qty_for("X"),
-                                adapter_.source_entry_slot_count()});
+                                closed_trade_count(), credit,
+                                static_cast<int>(pyramid_entries_.size())});
         if (i == 0) strategy_entry(first_id, false, kNaN, kNaN, kFirstQty);
         if (i == 2) strategy_entry("X", true, kNaN, kNaN, kReversalQty);
         switch (reader) {

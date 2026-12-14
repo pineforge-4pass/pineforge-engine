@@ -1,9 +1,10 @@
 // Issue #1127 (follow-up to #1058): with the bar magnifier on and pyramiding=2,
 // after a reversal closes the old side's lots (whether 1 lot or a full 2-lot
 // base) the new side opens up to 2 lots in the same calculation and refuses a
-// third entry. A smaller correction can end flat. An unaffordable
-// correction leaves the original turn working, in either direction.
+// third entry. A smaller correction can end flat. Changing a pending
+// entry's side under its existing ID stops the run at the call.
 #include <pineforge/bar.hpp>
+#include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cstdint>
@@ -79,7 +80,12 @@ public:
             if (c_.mode == Mode::CloseBaseSameIdReissue) {
                 strategy_entry("turn", !c_.seed_long);
             } else if (c_.mode == Mode::OppositeSideReissueS7) {
+                // derived from recorded REX batch 1 (same-id opposite-side re-call of a pending
+                // market order, same calculation); the old two-trade value was engine output
+                // with no TradingView reading.
+                reissue_bar = i;
                 strategy_entry("turn", c_.seed_long);
+                reissue_returned = true;
             } else {
                 strategy_entry("other", !c_.seed_long);
                 if (c_.mode == Mode::CloseBaseThenOtherAndThird) {
@@ -98,6 +104,8 @@ public:
     double before_pos = kNaN;
     double after_pos = kNaN;
     int pending_after = -1;
+    int reissue_bar = -1;
+    bool reissue_returned = false;
 };
 
 int run_case(const Case& c) {
@@ -116,37 +124,38 @@ int run_case(const Case& c) {
 
     const double expected_before = s7_case ? (600.0 * sign)
         : (full_two_lot ? (2.0 * sign) : sign);
-    if (!host.last_error().empty() || host.before_pos != expected_before) {
+    if ((!s7_case && !host.last_error().empty()) || host.before_pos != expected_before) {
         std::fprintf(stderr, "NOT COMPARED %s: error='%s' before_pos=%g expected=%g\n",
                      c.name, host.last_error().c_str(), host.before_pos, expected_before);
         return 2;
     }
 
-    // expectation corrected: 600 -> -600 for a long seed and the reverse
-    // for a short seed. The correction needs another 600 alongside the
-    // 600 held. Refusing it leaves the first turn and its later close.
-    const double expected_after = s7_case ? (-600.0 * sign)
-        : (flat_reissue ? 0.0 : -2.0 * sign);
-    const std::size_t expected_trades = s7_case ? 2U : flat_reissue ? 1U
-        : (full_two_lot ? 4U : 3U);
+    if (s7_case) {
+        // expectation corrected: two trades -> none, because the second
+        // turn call stops the calculation before either order can fill.
+        const auto& error = host.last_error();
+        const std::string args = run_failure_args_of(host);
+        const bool stopped = host.reissue_bar == 2 && !host.reissue_returned
+            && host.last_run_status() == 1 && host.native_state().kind == NativeLifecycleKind::Failed
+            && error.find("Error on bar 2:") != std::string::npos
+            && args.find("\"argument\":\"RE10028\"") != std::string::npos
+            && host.pending_after == -1 && host.closed_trade_count() == 0;
+        if (!stopped)
+            std::fprintf(stderr, "FAIL %s: expected RE10028 on bar 2, no subsequent trades; "
+                         "got '%s', args '%s', call bar %d, returned %d, closed trades %zu\n",
+                         c.name, error.c_str(), args.c_str(), host.reissue_bar, host.reissue_returned,
+                         host.closed_trade_count());
+        return stopped ? 0 : 1;
+    }
+
+    const double expected_after = flat_reissue ? 0.0 : -2.0 * sign;
+    const std::size_t expected_trades = flat_reissue ? 1U : (full_two_lot ? 4U : 3U);
     bool ok = host.after_pos == expected_after && host.pending_after == 0
         && host.closed_trade_count() == expected_trades
         && host.live_position_size() == 0.0;
     std::string base_exit_id;
     if (host.closed_trade_count() == expected_trades) {
-        if (s7_case) {
-            const Trade t0 = host.get_trade(0);
-            const Trade t1 = host.get_trade(1);
-            base_exit_id = t0.exit_id;
-            ok = ok && t0.entry_id == "base" && t0.exit_id == "turn"
-                && t0.is_long == c.seed_long && t0.qty == 600.0
-                && t0.entry_bar_index == 1 && t0.exit_bar_index == 3
-                && t1.entry_id == "turn" && t1.exit_id == "__close__"
-                && t1.is_long != c.seed_long && t1.qty == 600.0
-                && t1.entry_bar_index == 3 && t1.exit_bar_index == 4
-                && t0.entry_price == 100 && t0.exit_price == 100
-                && t1.entry_price == 100 && t1.exit_price == 100;
-        } else if (full_two_lot) {
+        if (full_two_lot) {
             const Trade t0 = host.get_trade(0);
             const Trade t1 = host.get_trade(1);
             const Trade t2 = host.get_trade(2);

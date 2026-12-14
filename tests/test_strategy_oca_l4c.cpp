@@ -45,7 +45,7 @@ static bool near(double a, double b, double tol = 1e-6) {
 namespace {
 
 // Probe that places a configurable batch of OCA-grouped limit orders on
-// bar 1, then exposes pending_orders_ each bar so the test can inspect
+// bar 1, then exposes the standing orders each bar so the test can inspect
 // remaining qty after the first sibling fires.
 class OcaProbe : public pineforge::source::PineStrategyHost {
 public:
@@ -81,7 +81,7 @@ public:
             }
         }
         std::vector<PendingSnap> snap;
-        for (const auto& o : pending_orders_) {
+        for (const auto& o : source_pending_view()) {
             snap.push_back({o.id, o.qty});
         }
         pending_per_bar.push_back(std::move(snap));
@@ -242,9 +242,10 @@ static void test_cross_group_isolation() {
                                "GRP_B", 2);
             }
             std::vector<PendingSnap> snap;
-            for (const auto& po : pending_orders_) {
-                snap.push_back({po.id, po.qty, po.oca_name});
-            }
+            link_.standing_orders([&](const auto& po) {
+                snap.push_back({std::string(po.id), po.units, std::string(po.group)});
+                return true;
+            });
             pending_per_bar.push_back(std::move(snap));
         }
         const PendingSnap* find(int bar, const std::string& id) const {
@@ -333,7 +334,7 @@ static void test_cancel_oca_oversized_fill_cancels_sibling() {
             }
             positions.push_back(live_position_size());
             std::vector<PendingSnap> snap;
-            for (const auto& po : pending_orders_) {
+            for (const auto& po : source_pending_view()) {
                 snap.push_back({po.id, po.qty});
             }
             pending_per_bar.push_back(std::move(snap));
@@ -552,7 +553,7 @@ public:
             }
         }
         std::vector<PendingSnap> snap;
-        for (const auto& po : pending_orders_) {
+        for (const auto& po : source_pending_view()) {
             snap.push_back({po.id, po.qty});
         }
         pending_per_bar.push_back(std::move(snap));
@@ -719,7 +720,7 @@ public:
             }
         }
         std::vector<PendingSnap> snap;
-        for (const auto& po : pending_orders_) {
+        for (const auto& po : source_pending_view()) {
             snap.push_back({po.id, po.qty});
         }
         pending_per_bar.push_back(std::move(snap));
@@ -805,7 +806,7 @@ public:
             }
         }
         std::vector<PendingSnap> snap;
-        for (const auto& po : pending_orders_) {
+        for (const auto& po : source_pending_view()) {
             snap.push_back({po.id, po.qty});
         }
         pending_per_bar.push_back(std::move(snap));

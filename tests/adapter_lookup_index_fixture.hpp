@@ -301,7 +301,8 @@ private:
             ++commands;
             const bool is_long = rng_.percent(50);
             const double limit = rng_.percent(50) ? near(bar, 1, 6) : kNa;
-            strategy_order("o", is_long, 1.0, limit);
+            // Rule 5: a previous limit can still be working when the side changes.
+            strategy_order(is_long ? "o-buy" : "o-sell", is_long, 1.0, limit);
         }
         if (rng_.percent(3)) { ++commands; strategy_exit_cancel_bracket("xl", "L"); }
     }

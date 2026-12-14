@@ -12,6 +12,7 @@
 
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
+#include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include "oracle_fixture_config_shim.hpp"
 #include "l4b_pending_projection_shim.hpp"
@@ -318,6 +319,7 @@ void run_rejection_control(RejectedLeg rejected_leg) {
 }
 
 void run_empty_held_id_fail_closed(bool source_long) {
+    // recorded (probe scrb: an empty entry id is refused with RE10131)
     class Probe final : public pineforge::source::PineStrategyHost {
     public:
         explicit Probe(bool source_long) : source_long_(source_long) {
@@ -330,20 +332,14 @@ void run_empty_held_id_fail_closed(bool source_long) {
         }
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
+                attempted = true;
                 strategy_entry("", source_long_);
-            } else if (bar_index_ == 1) {
-                strategy_entry("Opposite", !source_long_);
-                strategy_entry("", source_long_);
-                strategy_close("Opposite");
-                strategy_close("");  // close_all, never close(held-id)
-                queued_count_ = pending_orders_.size();
+                returned = true;
             }
         }
-        PositionSide final_side() const { return position_side_; }
-        std::size_t queued_count() const { return queued_count_; }
+        bool attempted = false, returned = false;
     private:
         bool source_long_;
-        std::size_t queued_count_ = 0;
     };
 
     Probe probe(source_long);
@@ -355,10 +351,13 @@ void run_empty_held_id_fail_closed(bool source_long) {
     };
     probe.run(bars, 4);
 
-    CHECK(probe.queued_count() == 3);
-    CHECK(probe.final_side() ==
-          (source_long ? PositionSide::LONG : PositionSide::SHORT));
-    CHECK(probe.trade_count() == 2);
+    // expectation corrected: two trades -> none, because the initial call stops the run.
+    CHECK(probe.attempted && !probe.returned);
+    CHECK(probe.last_run_status() == 1 && probe.native_state().kind == NativeLifecycleKind::Failed);
+    CHECK(probe.last_error().find("RE10131") != std::string::npos
+          || std::string(run_failure_args_of(probe)).find("\"RE10131\"") != std::string::npos);
+    CHECK(probe.live_position_size() == 0.0);
+    CHECK(probe.trade_count() == 0);
 }
 
 void run_mismatched_reentry_qty_fail_closed(bool source_long) {
@@ -755,9 +754,9 @@ void run_gate_control(GateControl control) {
     // TradingView in December 2026 with the same four calls: the trades are
     // the same with and without calculation on fills. Expectation
     // corrected: 2 -> 3. The old value had no TradingView reading.
-    const std::size_t expected_queued =
-        (control == GateControl::ProcessOnClose || control == GateControl::PricedEntry)
-            ? 2U : 3U;
+    // expectation corrected: process-on-close 2 -> 3, because rule 3a
+    // runs the closing round only after all three orders are visible.
+    const std::size_t expected_queued = control == GateControl::PricedEntry ? 2U : 3U;
     // close(Short) is sized at its call for the short unit that the pending
     // Short order will open. At the open it fills before that order, finds
     // nothing short to cover, and buys its units as a new lot. Fills at the

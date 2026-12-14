@@ -1,8 +1,8 @@
-// Repeated absent-parent exits must not restore empty cohort payloads just
-// to read live membership or an immutable native owner handle. Exercise the
-// real run()/strategy_exit() path and existing production work counters.
+// Under rule 9 an absent parent must cost no order place, instruction,
+// name or payload. With a resting parent the two levels must both survive.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include "../src/source/exit_scratch_versions_production.hpp"
+#include "../src/source/order_link_run.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -14,6 +14,12 @@
 #include <utility>
 #include <variant>
 #include <vector>
+
+namespace pineforge::source {
+struct OrderLinkTest {
+    static const auto& run(const OrderLink& link) { return *link.run_; }
+};
+} // namespace pineforge::source
 
 namespace {
 using namespace pineforge;
@@ -65,19 +71,45 @@ public:
         ++callbacks;
         require(live_position_size() == 0.0 && trade_count() == 0,
                 "absent-parent calls produced a position or trade");
+        const auto& run = source::OrderLinkTest::run(link_);
+        const auto& state = run.machine.state();
         for (int slot = 0; slot < fanout_; ++slot) {
             const int parent = (pine_bar_index() * fanout_ + slot) % parents_;
             const auto suffix = std::to_string(parent);
             const auto before = adapter_.cohort_table_work().rows_restored;
-            // The reporter's one/two absent brackets. The issuance assertion
-            // below also requires every repeated call to reach native code.
+            const auto notes = run.notes.size(), texts = run.texts.size();
             strategy_exit("guard-" + suffix, "parent-" + suffix,
                           bar.close * (slot == 0 ? 1.06 : 0.94),
                           bar.close * (slot == 0 ? 0.97 : 1.03));
+            require(state.orders.empty() && state.cover.empty() && state.tail == 0
+                    && state.seen.empty() && state.seen_at.empty()
+                    && run.notes.size() == notes && run.texts.size() == texts,
+                    "absent exit retained an order, name, instruction or payload");
             restored_in_calls += adapter_.cohort_table_work().rows_restored - before;
             ++calls;
         }
         spilled = adapter_.cohort_table_work().rows_spilled;
+        if (callbacks != empty_bars) return;
+
+        // Positive control on each run, after the absent-call measurement.
+        // Exercise every name, including the 17-parent table growth case.
+        for (int i = 0; i < parents_; ++i) {
+            const auto suffix = std::to_string(i);
+            const auto parent = "parent-" + suffix;
+            strategy_entry(parent, true, 80.0, na, 2.0);
+            strategy_exit("guard-" + suffix, parent, 106, 97);
+            require(state.cover.size() == static_cast<std::size_t>(i + 1)
+                    && state.seen_at.count(parent) == 1, "missing waiting exit or parent");
+            const auto& cover = state.cover.back();
+            require(cover.waiting && cover.scope.id == parent && cover.call.key == "guard-" + suffix
+                    && cover.legs.size() == 2 && cover.legs[0].kind == order_machine::Price::Limit
+                    && cover.legs[0].level == 106 && cover.legs[1].kind == order_machine::Price::Stop
+                    && cover.legs[1].level == 97, "waiting bracket lost a leg");
+        }
+        require(state.orders.size() == state.cover.size() && state.seen.size() == state.cover.size(),
+                "one working parent and registered name per cover");
+        strategy_cancel_all();
+        require(state.orders.empty() && state.cover.empty(), "cancel left active work");
     }
 
     std::uint64_t restored_in_calls = 0, spilled = 0;
@@ -112,9 +144,10 @@ std::uint64_t empty_exit_work(int fanout, int parents) {
                 ++definitions;
             }
         }
-        require(definitions == static_cast<std::size_t>(2 * host.calls),
-                "an absent exit lost or duplicated a native leg");
-        require(host.spilled > 0, "production policy never spilled an empty cohort");
+        // expectation corrected: two definitions per call -> zero, because
+        // a waiting cover lives on the machine and an absent call does nothing.
+        require(definitions == 0, "exit created a second native definition");
+        require(host.spilled == 0, "absent exit spilled an empty cohort");
         std::printf("empty_exit_retention fanout=%d parents=%d calls=%d definitions=%zu "
                     "spilled=%llu restored_in_calls=%llu\n",
                     fanout, parents, host.calls, definitions,
@@ -309,9 +342,9 @@ int main() {
         // Nonempty semantic controls run before the expected base work failure.
         trading_controls();
         version_only_scratch_control();
-        // Exceed the bounded handle working set. Real restoration must remain
-        // possible; a disabled or fabricated work counter cannot pass.
-        require(empty_exit_work(1, 17) > 0, "churn control never restored a cohort");
+        // expectation corrected: positive restores -> zero even for 17
+        // parents, because absent calls never register their names.
+        require(empty_exit_work(1, 17) == 0, "churn restored an absent cohort");
         const auto one = empty_exit_work(1, 1);
         const auto two = empty_exit_work(2, 2);
         require(one == 0 && two == 0,

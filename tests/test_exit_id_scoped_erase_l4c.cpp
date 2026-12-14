@@ -88,30 +88,33 @@ public:
         pyramiding_ = 1;
     }
 
-    // Count pending orders with the given id, split by whether they are
-    // EXIT orders. Helpers read the protected pending_orders_ queue.
+    // The link includes both waiting covers and working prices (rule 9).
     int count_id(const std::string& id) const {
         int n = 0;
-        for (const auto& o : pending_orders_) if (o.id == id) ++n;
+        for (const auto& o : source_pending_view()) if (o.id == id) ++n;
         return n;
     }
     int count_id_type(const std::string& id, bool is_exit) const {
         int n = 0;
-        for (const auto& o : pending_orders_)
-            if (o.id == id && (o.type == OrderType::EXIT) == is_exit) ++n;
+        for (const auto& o : source_pending_view())
+            if (o.id == id && (o.type == FixtureIntentKind::EXIT) == is_exit) ++n;
         return n;
     }
     int count_exit(const std::string& id, const std::string& from_entry) const {
         int n = 0;
-        for (const auto& o : pending_orders_)
-            if (o.type == OrderType::EXIT && o.id == id && o.from_entry == from_entry) ++n;
+        for (const auto& o : source_pending_view())
+            if (o.type == FixtureIntentKind::EXIT && o.id == id && o.from_entry == from_entry) ++n;
         return n;
     }
     double exit_limit(const std::string& id, const std::string& from_entry) const {
-        for (const auto& o : pending_orders_)
-            if (o.type == OrderType::EXIT && o.id == id && o.from_entry == from_entry)
-                return o.legs.prices().limit_price;
-        return NA;
+        double limit = NA;
+        link_.standing_orders([&](const source::OrderLink::StandingOrder& o) {
+            if (o.family != source::PineOrderFamily::ExitLimit || o.id != id
+                || o.from_entry != from_entry) return true;
+            limit = o.limit;
+            return false;
+        });
+        return limit;
     }
     // trades_ is protected on the engine; expose it for main()'s asserts.
     size_t trade_count() const { return trades_.size(); }

@@ -1,12 +1,9 @@
 // A strategy.entry reversal ends the exit orders of the side it closes in the
 // same way whichever side it opens.
 //
-// When a reversal's fill is applied, the adapter takes the exit orders of the
-// side that fill closed off the book in purge_brackets_after_applied_reversal
-// (src/source/pine_adapter.cpp): every exit bound to an entry id that placed
-// an opening order on that side. The reversal's earlier cleanup spares two
-// kinds of exit, so those end only there: an exit bound to the reversing
-// entry's own id, and an exit bound to an entry id whose order still rests.
+// Rule 15 ends the closed lots' exits in either direction. An instruction
+// waiting for a resting entry survives without working units (rule 9).
+// The old adapter used purge_brackets_after_applied_reversal for both.
 // The adapter used to make that call only for a reversal that opened long.
 // After a reversal that opened short, an exit of either kind stayed on the
 // book:
@@ -16,9 +13,7 @@
 //     of the reversal;
 //   - a bracket bound to a limit entry resting on the closed side stayed on
 //     the book, where a reversal that opened long took it off.
-// The call is now made for a reversal in either direction, and the side the
-// reversal closed is taken by the same rule, reflected. This test holds the
-// two directions to one book.
+// This test holds the two directions to one book.
 //
 // Four exits that are on the book when the reversal fills, each driven only
 // through the public host commands:
@@ -48,8 +43,6 @@
 //                       reversal closes; "opened-side" is the control: the
 //                       entry rests on the side that reversal opens, where
 //                       its bracket stays bound to it in both directions.
-// Every "into-long" run and every control gave these results before the call
-// was made in both directions, and must keep them.
 //
 // How the old call condition shows, in the "into-short" runs only:
 //   held-bracket-any, same-bar-bracket ("reused-id")  the bracket fills on
@@ -69,6 +62,7 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -127,9 +121,8 @@ constexpr double kRestStopDistance = 20.0;
 //   side, and P's order is on the other side, so PB stays.
 //   Bar 2: P and PB are on the book. "X" reverses at the close: row 1 closes
 //   B's lot (opened bar 1, closed bar 2), position s * 1.
-//   Bar 3 on: P's order is on the side X's reversal closed, so PB ended at
-//   that reversal and is off the book. P itself keeps resting: a reversal
-//   ends exits, not entry orders.
+//   Bar 3 on: P keeps resting. PB has never covered an open lot and
+//   therefore still waits for P, without a claim against X.
 //
 // Resting bracket, "opened-side":
 //   Bar 0: "A" opens -s * 1.
@@ -147,6 +140,7 @@ struct Observation {
     std::size_t closed;
     bool exit_on_book;   // the bracket under test
     bool entry_on_book;  // the resting entry; false where the scenario has none
+    bool waiting_only;
 };
 
 struct Checks {
@@ -200,9 +194,19 @@ protected:
         const int i = pine_bar_index();
         if (i == last_bar_) return false;
         last_bar_ = i;
+        int covers = 0;
+        bool waiting = false;
+        if (entry_id) link_.standing_orders([&](const auto& order) {
+            if (order.id == exit_id) {
+                ++covers;
+                waiting = order.from_entry == entry_id && std::isnan(order.units)
+                    && std::isnan(order.plan) && std::isnan(order.basis);
+            }
+            return true;
+        });
         observations.push_back({i, signed_position_size(), live_position_size(),
                                 closed_trade_count(), on_book(exit_id),
-                                entry_id != nullptr && on_book(entry_id)});
+                                entry_id != nullptr && on_book(entry_id), covers == 1 && waiting});
         return true;
     }
 
@@ -382,10 +386,13 @@ void verify(const BookHost& host, const std::vector<ExpectedRow>& rows,
         checks.require(seen.exit_on_book == want.exit_on_book,
                        label + " exit " + exit_id
                            + (want.exit_on_book ? " is on the book" : " is off the book"));
-        if (entry_id != nullptr)
+        if (entry_id != nullptr) {
             checks.require(seen.entry_on_book == want.entry_on_book,
                            label + " entry " + entry_id
                                + (want.entry_on_book ? " is on the book" : " is off the book"));
+            checks.require(seen.waiting_only == want.entry_on_book,
+                           label + " PB must wait for P without a working leg");
+        }
     }
 }
 
@@ -428,9 +435,9 @@ void verify_resting(const RestingBracketHost& host, Checks& checks) {
                 want.position = s * kUnit;
                 want.closed = 2;
             }
-            // The bracket is on the book until X's reversal closes the side
-            // its entry rests on; the entry keeps resting.
-            want.exit_on_book = bar == 2;
+            // expectation corrected: bar 2 only -> bar 2 onward, because
+            // rule 15 retains a waiting cover without a funded order.
+            want.exit_on_book = bar >= 2;
             want.entry_on_book = bar >= 2;
         }
     } else {

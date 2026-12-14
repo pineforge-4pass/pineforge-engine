@@ -57,12 +57,19 @@
 #include <pineforge/engine.hpp>
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include "../src/source/order_link_run.hpp"
 
 #include "oracle_fixture_config_shim.hpp"
 #include <pineforge/bar.hpp>
 #include <pineforge/na.hpp>
 
 using namespace pineforge;
+
+namespace pineforge::source {
+struct OrderLinkTest {
+    static const auto& lots(const OrderLink& link) { return link.run_->machine.lots(); }
+};
+} // namespace pineforge::source
 
 static int tests_passed = 0;
 static int tests_failed = 0;
@@ -412,24 +419,28 @@ static bool run_reservation(PartialReservationProbe& probe,
     return true;
 }
 
-#include "exit_retention_cases.hpp"
-
-struct FillPlacements {
-    using Type = source::PlacementTable source::PineExecutionAdapter::*;
-    friend Type retention_member(FillPlacements);
-};
-template struct RetentionMember<FillPlacements, &source::PineExecutionAdapter::placement_>;
-
 class AddBarPercentProbe final : public PartialReservationProbe {
 public:
     explicit AddBarPercentProbe(int add_bar, bool from_average = false, int close_delay = 1)
         : PartialReservationProbe(config(), 0.01, 0.00001), add_bar_(add_bar),
           from_average_(from_average), close_delay_(close_delay) {}
 
-    struct TakeProfit { std::uint64_t handle, origin; int bar; double units, reserved; };
+    struct TakeProfit { std::uint64_t handle; int bar; double units, reserved; };
     std::vector<TakeProfit> fills;
+    std::vector<std::pair<std::uint64_t, int>> spent;
 
     void on_source_bar(const Bar&) override {
+        // Rule 9 marks the lot that spent its share. FIFO trade rows can
+        // name a different opening, and a round can fill both shares.
+        for (const auto& lot : source::OrderLinkTest::lots(link_)) {
+            const auto uses = std::count(lot.done.begin(), lot.done.end(), "TP");
+            if (!uses) continue;
+            CHECK(uses == 1 && lot.id == "Long" && lot.steps * 2 == lot.size);
+            if (std::none_of(spent.begin(), spent.end(), [&](const auto& seen) {
+                    return seen.first == lot.number;
+                }))
+                spent.emplace_back(lot.number, bar_index_);
+        }
         if (bar_index_ == 0 || bar_index_ == add_bar_ - 1)
             strategy_entry("Long", true, kNaN, kNaN, 0.02);
         if (position() > 0.0)
@@ -444,13 +455,12 @@ protected:
         PartialReservationProbe::on_native_applied_event(event, context);
         if (event.request().label != "TP") return;
         const auto handle = event.handle().incarnation;
-        const auto& placements = adapter_.*retention_member(FillPlacements{});
-        const auto leg = placements.find(handle);
-        CHECK(leg != placements.end());
-        if (leg != placements.end())
-            fills.push_back({handle, leg->second.per_entry_origin,
-                static_cast<int>(context.coordinate.interval_index), event.closed_units,
-                leg->second.per_entry_units});
+        const auto* reserved = std::get_if<native_order::RemainingProjectionUnits>(
+            &event.remaining_before);
+        CHECK(reserved != nullptr);
+        if (reserved)
+            fills.push_back({handle, static_cast<int>(context.coordinate.interval_index),
+                             event.closed_units, reserved->q});
     }
 
 private:
@@ -489,11 +499,12 @@ static void test_percent_exit_on_add_fill_bar() {
         CHECK(probe.fills.size() == 2);
         if (probe.fills.size() == 2) {
             CHECK(probe.fills[0].handle != probe.fills[1].handle);
+            for (const auto& fill : probe.fills)
+                CHECK(fill.bar == add_bar && near(fill.units, 0.01) && near(fill.reserved, 0.01));
+            CHECK(probe.spent.size() == 2);
             for (const auto& opening : probe.openings)
-                CHECK(std::count_if(probe.fills.begin(), probe.fills.end(), [&](const auto& fill) {
-                    return fill.origin == opening.origin && fill.bar == add_bar
-                        && near(fill.units, 0.01) && near(fill.reserved, 0.01);
-                }) == 1);
+                CHECK(std::count(probe.spent.begin(), probe.spent.end(),
+                                 std::make_pair(opening.origin, add_bar)) == 1);
         }
         CHECK(probe.trade_count() == 3);
         if (probe.trade_count() != 3) continue;
@@ -532,8 +543,11 @@ static void test_percent_add_after_first_take_profit() {
         CHECK_SETUP(near(first.units, 0.02) && near(add.units, 0.02));
         CHECK(probe.fills.size() == 2);
         if (probe.fills.size() == 2) {
-            CHECK(probe.fills[0].bar == 2 && probe.fills[0].origin == first.origin);
-            CHECK(probe.fills[1].bar == (resting ? 4 : 3) && probe.fills[1].origin == add.origin);
+            CHECK(probe.spent.size() == 2);
+            CHECK(probe.fills[0].bar == 2 && probe.spent.size() == 2
+                  && probe.spent[0] == std::make_pair(first.origin, 2));
+            CHECK(probe.fills[1].bar == (resting ? 4 : 3) && probe.spent.size() == 2
+                  && probe.spent[1] == std::make_pair(add.origin, resting ? 4 : 3));
             CHECK(probe.fills[0].handle != probe.fills[1].handle);
             for (const auto& fill : probe.fills)
                 CHECK(near(fill.units, 0.01) && near(fill.reserved, 0.01));

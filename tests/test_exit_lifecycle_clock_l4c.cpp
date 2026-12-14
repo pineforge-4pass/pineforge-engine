@@ -114,7 +114,7 @@ void completion_clocks() {
 }
 class HookBook : public pineforge::source::PineStrategyHost {
     bool bound_ = false;
-    std::vector<pineforge::source::L4cPendingOrder> observed_;
+    std::vector<pf_pending_order_v1_t> observed_;
 public:
     HookBook() { initial_capital_ = 100000; commission_value_ = 0; margin_long_ = margin_short_ = 0; }
     void on_source_bar(const Bar&) override {
@@ -123,7 +123,10 @@ public:
         CHECK(position_qty_ == 1);
         strategy_exit("X", "E", absent(), 95);
         strategy_exit("X", "E", absent(), 90);
-        observed_ = l4c_pending_orders();
+        const auto& view = pending_intent_view();
+        observed_.resize(view.size());
+        for (int i = 0; i < view.size(); ++i)
+            CHECK(view.copy_v1(i, &observed_[i]) == 0);
         bound_ = true;
     }
     void exercise() {
@@ -134,14 +137,15 @@ public:
         CHECK(!observed_.empty());
         if (observed_.size() != 1) return;
         const auto& x = observed_.front();
-        CHECK(x.id == "X" && x.from_entry == "E");
-        CHECK(x.type == pineforge::source::L4cOrderType::EXIT);
-        if (!x.leg_activation.bounds()) return;
-        const auto& receipt = *x.leg_activation.bounds();
-        CHECK(receipt.stop_first_bar >= 1);
-        CHECK(receipt.position_cycle > 0);
-        CHECK(receipt.limit_first_bar >= receipt.stop_first_bar);
-        CHECK(receipt.limit_first_bar >= 1);
+        CHECK(std::string_view(x.id) == "X" && std::string_view(x.from_entry) == "E");
+        CHECK(x.type == static_cast<int>(pineforge::source::L4cOrderType::EXIT));
+        CHECK(x.stop_price == 90 && std::isnan(x.limit_price));
+        if (x.leg_activation_present) {
+            CHECK(x.leg_activation_stop_first_bar >= 1);
+            CHECK(x.leg_activation_owner_cycle > 0);
+            CHECK(x.leg_activation_limit_first_bar >= x.leg_activation_stop_first_bar);
+            CHECK(x.leg_activation_limit_first_bar >= 1);
+        }
     }
 };
 }

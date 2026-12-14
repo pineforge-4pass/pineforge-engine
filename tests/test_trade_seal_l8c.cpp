@@ -231,13 +231,21 @@ public:
     void on_source_bar(const Bar& bar) override {
         const int index = pine_bar_index();
         maximum_resident = std::max(maximum_resident, trades_.size() - trades_.base());
+        std::optional<Trade> tail;
         if (options_.rewind && index == 32 && !rewound && trades_.size() > trades_.base() + 1) {
+            tail = trades_[trades_.size() - 1];
             trades_.resize(trades_.size() - 1);
             native_closed_rows_amended(trades_.size());
-            rewound = true;
         }
         observations.push_back({broker_state_hash(), extension_hash(),
             {avg_trade_percent(), avg_winning_trade_percent(), avg_losing_trade_percent()}});
+        if (tail) {
+            // Observe the rewound money fold, then replay the resident row.
+            // The machine still owns that fill at the end of the run.
+            trades_.push_back(std::move(*tail));
+            native_closed_rows_amended(trades_.size() - 1);
+            rewound = true;
+        }
         if (commanded_ == index) return;
         commanded_ = index;
         trace("seal", bar.close);
