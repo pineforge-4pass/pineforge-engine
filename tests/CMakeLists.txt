@@ -9440,6 +9440,17 @@ add_test(NAME test_order_v44_groups COMMAND test_order_bars
     "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/order_machine_v44/groups-mixed.tsv")
 # --- lane order-bars end ---
 
+# --- lane empty-id-refusal begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    add_executable(test_empty_id_refusal test_empty_id_refusal.cpp)
+    target_link_libraries(test_empty_id_refusal PRIVATE pineforge)
+    target_compile_options(test_empty_id_refusal PRIVATE -ffp-contract=off)
+    add_test(NAME test_empty_id_refusal_entry COMMAND test_empty_id_refusal entry)
+    add_test(NAME test_empty_id_refusal_order COMMAND test_empty_id_refusal order)
+    add_test(NAME test_empty_id_refusal_exit COMMAND test_empty_id_refusal exit)
+endif()
+# --- lane empty-id-refusal end ---
+
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

@@ -36,6 +36,14 @@ order_machine::Side order_side(bool is_long) {
     return is_long ? order_machine::Side::Buy : order_machine::Side::Sell;
 }
 
+void require_order_id(const std::string& id, const char* function, const char* code) {
+    if (id.empty())
+        throw coded<std::runtime_error>(
+            RunFailureCode::pine_invalid_argument,
+            {{"function", function}, {"argument", code}, {"rule", "unsupported_combination"}},
+            run_error_bar_prefix() + "The '" + function + "' call requires a non-empty 'id'.");
+}
+
 void check_direction(order_machine::Outcome::Why why, const pine::orders::OrderCall& call,
                      const char* function) {
     if (why != order_machine::Outcome::Why::DirectionChange) return;
@@ -180,6 +188,7 @@ std::size_t OrderLink::Run::text(const std::string& value) {
 void OrderLink::entry(const std::string& id, bool is_long, double limit, double stop, double qty,
                       const std::string& comment, const std::string& group, int group_kind,
                       int qty_kind) {
+    require_order_id(id, "strategy.entry", "RE10131");
     auto& run = *run_;
     if (run.risk.refuses()) {
         // A refused entry ends the waiting order of its name. A refused plain order leaves it.
@@ -205,6 +214,7 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
 
 void OrderLink::order(const std::string& id, bool is_long, double limit, double stop, double qty,
                       const std::string& comment, const std::string& group, int group_kind) {
+    require_order_id(id, "strategy.order", "RE10129");
     auto& run = *run_;
     if (run.risk.refuses()) return;
     run.require_live_id(id);
@@ -257,6 +267,7 @@ void OrderLink::close_all(const std::string& comment) {
 }
 
 void OrderLink::exit(const Exit& call) {
+    require_order_id(call.id, "strategy.exit", "RE10130");
     auto& run = *run_;
     if (!run.machine.has_exit_target({call.from_entry})) return;
     run.require_live_id(call.id);
