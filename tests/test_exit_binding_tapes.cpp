@@ -424,12 +424,10 @@ void backtest_equals_forward(const char* label) {
                 sizeof(kTapes) / sizeof(kTapes[0]));
 }
 
-// Mechanism case: engine rows, not TradingView's, on the tapes' bars, for a
-// branch no tape reaches. At pyramiding 1, with L1 held, the add L2 is called
-// at the cap and then L1 is closed, on the 17:15 bar. At the next opening the
-// position is flat, so the cap part keeps L2. A market L3 refills the cap at
-// 18:00; the cap part judges an add once, at the opening after its call, so
-// L2 still rests and fills at its limit on 2025-11-03 02:30 UTC.
+// Mechanism case on the tapes' bars. At pyramiding 1, with L1 held, the priced
+// add L2 is called at the cap and then L1 is closed, on the 17:15 bar. A priced
+// add called at the cap before the close is refused, so L2 never rests or fills;
+// a market L3 refills the cap at 18:00 and the first close-all flattens it.
 const Tape kCapAddJudgedOnce = {
     "cap-add-judged-once", 100000.0, 1, 0.0, true, 0, 0.0, {
         {1761871500000LL, {{Kind::Entry, "L1", "", true, 1.5217, kNaN, kNaN, "", 0ULL}}},
@@ -444,8 +442,9 @@ const std::vector<Row> kCapAddJudgedOnceRows = {
      1.5217, -13.938772, 0.0},
     {"L3", "Close position order", 1761933600000LL, 1761940800000LL, true, 3827.08, 3886.86, 1.0,
      59.78, 0.0},
-    {"L2", "Close position order", 1762137000000LL, 1762200000000LL, true, 3804.34, 3607.58,
-     1.5213, -299.330988, 0.0},
+    // No L2 row: recorded (probe s19c, round 8, 6.txt :2-5: a priced add at cap 1
+    // called before the close never fills) and rule 4 (Units; tapes pyr1 and
+    // pyr1-close-sibling). The old L2 row was engine output with no TradingView reading.
 };
 
 // The engine books the pinned rows, and the forward stream closes the
