@@ -112,16 +112,18 @@ bool declares_leg(const OrderLink::Exit& call) {
         || !std::isnan(call.trail_price) || !std::isnan(call.trail_points);
 }
 
-double check_trail_distances(const OrderLink::Exit& call, const pine::orders::Settings& settings) {
-    const double tick = settings.tick;
-    const auto distance = [tick](double ticks) { return ticks * tick; };
+double admit_strategy_trail_points(double points, double tick) noexcept {
     // Rule 12a: the raw product decides whether a start was given.
     // Only the lot's start price goes on the tick, never the distance.
-    double trail_points = pine::orders::none;
-    if (std::isfinite(distance(call.trail_points)))
-        trail_points = call.trail_points;
+    return std::isfinite(points * tick) ? points : pine::orders::none;
+}
+
+double check_trail_distances(const OrderLink::Exit& call, const pine::orders::Settings& settings) {
+    const double tick = settings.tick;
+    const double trail_points = admit_strategy_trail_points(call.trail_points, tick);
     if (std::isfinite(trail_points) || !std::isnan(call.trail_price))
-        admit_scaled(pine::orders::trail_offset_ticks(call.trail_offset), RelativePrice{}, distance);
+        admit_scaled(pine::orders::trail_offset_ticks(call.trail_offset), RelativePrice{},
+                     [tick](double ticks) { return ticks * tick; });
     return trail_points;
 }
 

@@ -24,12 +24,17 @@
 #endif
 
 namespace pineforge::source::detail {
-void hash_cancellation(BrokerStateHashSink& f, const PineCancellationReceipt& receipt) {
-    f.i(static_cast<std::int32_t>(receipt.cause)); f.i(receipt.state);
+static void hash_cancellation_tail(BrokerStateHashSink& f, const PineCancellationReceipt& receipt) {
+    f.i(receipt.state);
     f.i(receipt.close_claim_release); f.u(receipt.source_incarnation);
     f.i(receipt.source_sequence); f.u(receipt.target_incarnation);
     f.i(receipt.target_owner); f.u(receipt.target_revision);
     f.d(receipt.close_claim_consumed); f.d(receipt.close_claim_retired);
+}
+
+void hash_cancellation(BrokerStateHashSink& f, const PineCancellationReceipt& receipt) {
+    f.i(static_cast<std::int32_t>(receipt.cause));
+    hash_cancellation_tail(f, receipt);
 }
 
 // Borrowed for this read only. A null pointer denotes an absent operand,
@@ -328,7 +333,8 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.b(value.pooc_global_full_exit_dynamic_qty);
     f.b(value.pooc_global_full_exit_tracks_bound_adds);
     f.b(value.pooc_global_full_exit_bound_add);
-    source::detail::hash_cancellation(f, value.cancellation);
+    f.i(static_cast<std::int32_t>(value.cancellation.cause));
+    source::detail::hash_cancellation_tail(f, value.cancellation);
     if (comments) hash_exit_comments(f, source::detail::placement_comment_fields(comments, value));
 }
 
