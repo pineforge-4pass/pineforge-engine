@@ -1482,8 +1482,12 @@ public:
     }
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) strategy_entry("coof", true);
-        if (pine_bar_index() == 1) throw std::runtime_error("streaming-ratio mid-recalculation error");
+        if (pine_bar_index() == 1 && adapter_.fixture_coof_recalc_active()) {
+            ++fill_replies;
+            throw std::runtime_error("streaming-ratio mid-recalculation error");
+        }
     }
+    int fill_replies = 0;
 };
 void failure_and_monthly_rows() {
     if (row("COOF-mid-recalculation-error")) {
@@ -1493,7 +1497,7 @@ void failure_and_monthly_rows() {
         old.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
         next.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
         const auto control = mt::capture(old), got = mt::capture(next);
-        STREAM_CHECK(old.native_recalculation_count() > 0);
+        STREAM_CHECK(old.fill_replies > 0 && next.fill_replies == old.fill_replies);
         STREAM_CHECK(control.message.find("streaming-ratio mid-recalculation error") != std::string::npos);
         STREAM_CHECK(mt::same_run(control, got));
         active->original_code = control.code; active->original_args = control.args;

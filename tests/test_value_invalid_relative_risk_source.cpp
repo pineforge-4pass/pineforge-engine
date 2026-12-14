@@ -42,6 +42,38 @@ public:
     double capital = 0x1p1023;
     bool short_side = false;
     int calls = 0;
+    int waiting = 0, working = 0;
+    bool saw_entry_fill = false;
+
+    void observe_exit(bool before_fill) {
+        int entries = 0;
+        link_.standing_orders([&](const source::OrderLink::StandingOrder& order) {
+            if (order.id == "E" && order.family == source::PineOrderFamily::Entry) {
+                CHECK(!order.buy && order.units == 1.0);
+                ++entries;
+            }
+            if (order.id != "X") return true;
+            CHECK(order.from_entry == "E" && same_bits(order.profit_ticks, operand));
+            if (before_fill) {
+                CHECK(std::isnan(order.limit) && std::isnan(order.units));
+                ++waiting;
+            } else {
+                CHECK(order.buy && order.units == 1.0);
+                // derived from the rule; the old value had no TradingView reading
+                // 12a. expectation corrected: 0 or 1 -> -100, because the short opened at 100.
+                CHECK(same_bits(order.limit, -100.0));
+                ++working;
+            }
+            return true;
+        });
+        if (before_fill) {
+            CHECK(entries == 1);
+        } else {
+            CHECK(entries == 0 && live_position_size() == -1.0);
+            saw_entry_fill = true;
+        }
+    }
+
     void setup(Shape chosen, double ticks, double initial, bool is_short = false,
                bool calc_on_fills = false) {
         shape = chosen;
@@ -87,8 +119,10 @@ public:
             } else if (shape == Shape::Placeholder) {
                 strategy_exit("X", "E", na, na, na, na, na, 100.0, "", na, "",
                               operand, na);
+                observe_exit(true);
             }
         }
+        if (index == 1 && shape == Shape::Placeholder) observe_exit(false);
         if (index == 2) {
             if (shape == Shape::Profit || shape == Shape::Loss) {
                 strategy_exit("X", "E", na, na, na, na, na, 100.0, "", na, "",
@@ -103,10 +137,8 @@ public:
             } else if (shape == Shape::Preclose) {
                 set_pine_risk_max_intraday_loss(operand, true);
                 strategy_close("E", "", na, na, true);
-                // Settlement queues the applied notification until this
-                // callback returns. Keep the limit active through that drain;
-                // this is the final input bar, so no later marked-price check
-                // can rescue a removed preclose producer.
+                // This is the final bar. Keep the limit active through the
+                // close and check for the settled fill even on error.
             }
         }
         if (index == 4 && (shape == Shape::Placeholder || shape == Shape::NoExit
@@ -210,43 +242,29 @@ void row16_placeholder_withdrawal_keep(bool raw_projection = false) {
         CHECK(a.is_long == b.is_long && a.open_at_end == b.open_at_end);
         CHECK(a.entry_bar_index == b.entry_bar_index && a.exit_bar_index == b.exit_bar_index);
     }
-    int armed = 0;
-    int withdrawn = 0;
-    native_order::RequestHandle child{};
-    std::uint64_t armed_ordinal = 0;
     if (placeholder.host) {
+        CHECK(placeholder.host->saw_entry_fill);
+        const int withdrawn = placeholder.host->waiting - placeholder.host->working;
+        // derived from the rule; the old value had no TradingView reading
+        // 7, 9. expectation corrected: (1, 1) -> (1, 0), because X binds to the new lot.
+        CHECK(placeholder.host->waiting == 1 && withdrawn == 0);
+        int fills = 0;
         for (const auto& event : placeholder.host->native_events(0)) {
             if (!event.command) continue;
-            if (const auto* arm = std::get_if<native_order::ArmedEvent>(&*event.command)) {
-                if (!arm->definition || arm->definition->request.label != "X") continue;
-                const auto* limit = std::get_if<native_order::Limit>(
-                    &arm->definition->request.trigger);
-                // The ordinary negative profit level is clamped to zero by
-                // source_trigger_threshold. The raw on-grid COOF fixture
-                // instead retains -100, so resolve_anchored_level returns the
-                // documented tick=1 placeholder and marks it unadoptable.
-                CHECK(limit && same_bits(limit->price, raw_projection ? 1.0 : 0.0));
-                CHECK(std::holds_alternative<native_order::Absolute>(
-                    arm->definition->request.anchor));
-                child = arm->definition->handle;
-                armed_ordinal = arm->ordinal;
-                ++armed;
-            }
-            if (const auto* cancel = std::get_if<native_order::CancelledEvent>(&*event.command)) {
-                if (armed && cancel->definition && cancel->handle() == child) {
-                    CHECK(cancel->ordinal > armed_ordinal);
-                    ++withdrawn;
-                }
-            }
+            const auto* fill = std::get_if<native_order::ExecutionAppliedEvent>(&*event.command);
+            if (!fill) continue;
+            CHECK(fill->definition && fill->definition->request.label != "X");
+            ++fills;
         }
+        CHECK(fills == 2);
+        CHECK(placeholder.host->trade_count() == 1);
+        if (placeholder.host->trade_count() == 1)
+            CHECK(placeholder.host->get_trade(0).exit_id != "X");
     }
-    CHECK(armed == 1 && withdrawn == 1);
 }
 
 void row16_invalid_installed_level_placeholder_keep() {
-    // On a magnified path the on-grid limit is raw: short one at 100,
-    // equity 10000, tick 1, profit 200 gives -100. The child must arm at
-    // the one-tick placeholder and be withdrawn in the fill notification.
+    // The fill reply sees the same buy limit: 100 minus 200 ticks of 1.
     row16_placeholder_withdrawal_keep(true);
 }
 

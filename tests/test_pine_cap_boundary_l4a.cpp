@@ -1,7 +1,6 @@
 #include "l4a_native_route_guard.hpp"
+#include "order_link_replay.hpp"
 #include "oracle_fixture_config_shim.hpp"
-
-#define broker_fill_event_seq_ fixture_applied_receipt_count()
 
 // Literal native characterization of the temporary Pine source boundary.
 // These fixtures pin dispatch, ownership, and metadata contracts; they are
@@ -42,7 +41,7 @@ public:
         slippage_ = 0;
     }
     void on_source_bar(const Bar&) override {}
-    void limit(int value) { adapter_.cap = value; }
+    void limit(int value) { set_pine_risk_max_intraday_filled_orders(value); }
     int limit() const { return adapter_.cap.configuration().limit; }
     bool flag(int index) const {
         const auto& c = adapter_.cap.configuration();
@@ -50,16 +49,46 @@ public:
                                                          : c.count_pooc_full_close;
     }
     CapAttachment attachment() const { return adapter_.cap.attachment(); }
-    int slots() const { return adapter_.cap.budget().charged_slots(); }
-    bool latched() const { return adapter_.cap.budget().latched(); }
-    bool due() const { return position_close_obligation_.pending(); }
-    bool cause() const { return adapter_.cap.due_cause().has_value(); }
-    uint64_t action() const { return adapter_.cap.next_action(); }
-    uint64_t fills() const { return broker_fill_event_seq_; }
+    const auto& active() const { return source::OrderLinkTest::active(link_); }
+    bool latched() const { return active().risk.fills_reached(); }
+    int slots() const {
+        const auto& risk = active().risk;
+        if (risk.limits.fills_per_day <= 0 && !latched()) return 0;
+        // A forced close fills once, even across several lots. It does
+        // not spend another slot after the allowance is exhausted.
+        int charged = static_cast<int>(risk.fills());
+        if (latched() && trade_count() && get_trade(trade_count() - 1).exit_comment == cap_comment)
+            --charged;
+        return charged;
+    }
+    const order_machine::Order* pending_close() const {
+        for (const auto& order : active().machine.orders())
+            if (order.margin && order.close) return &order;
+        return nullptr;
+    }
+    bool due() const { return pending_close() != nullptr; }
+    bool cause() const {
+        const auto* order = pending_close();
+        return order && active().notes.at(order->call.ref).comment == cap_comment;
+    }
+    uint64_t action() const {
+        // The copy fixture observes the queue before any close trades.
+        uint64_t next = 1;
+        for (const auto& order : active().machine.orders())
+            if (order.margin && order.close) ++next;
+        return next;
+    }
+    uint64_t fills() const { return fixture_applied_receipt_count(); }
     double position() const { return signed_position_size(); }
     double metadata(const char* key) const { return get_syminfo_metadata(key); }
     void reset() { run(nullptr, 0); }
-    void clone_cap_policy_from(const Probe& other) { adapter_.cap = other.adapter_.cap; }
+    void clone_cap_policy_from(const Probe& other) {
+        adapter_.cap = other.adapter_.cap;
+        auto& copy = source::OrderLinkTest::active(link_);
+        copy.risk = other.active().risk;
+        copy.notes = other.active().notes;
+        copy.machine.restore(other.active().machine.state());
+    }
 };
 
 class GeneratedShapeMetadataOracle final : public pineforge::source::PineStrategyHost {
@@ -253,6 +282,7 @@ void test_native_default_and_constructor_frontend_activation() {
             CHECK(frontend.fills() == 1);
             CHECK(frontend.slots() == 1);
             CHECK(frontend.trade_count() == 0);
+            CHECK(!frontend.latched() && !frontend.due());
             CHECK(frontend.position() == (direction ? 1 : -1));
             CHECK(legacy.attachment() == CapAttachment::LegacySource);
             CHECK(legacy.fills() == frontend.fills());
@@ -304,6 +334,26 @@ void test_all_eight_policy_combinations_on_engine_paths() {
             CHECK(noop.trade_count() == 0);
             CHECK(!noop.latched());
             CHECK(noop.position() == (is_long ? 1.0 : -1.0));
+
+            // The refused add left one slot. Spend it on a second lot.
+            // One close must settle both lots at the next open.
+            struct NextFill : Script {
+                using Script::Script;
+                void on_source_bar(const Bar& bar) override {
+                    Script::on_source_bar(bar);
+                    if (bar_index_ == 2) strategy_order("SECOND", direction, 1.0);
+                }
+            } next(Commands::Noop, is_long);
+            next.limit(2);
+            configure(next, mask);
+            next.run(bars, 4);
+            CHECK(next.last_error().empty());
+            CHECK(next.slots() == 2 && next.latched());
+            CHECK(next.fills() == 3 && next.trade_count() == 2);
+            CHECK(next.position() == 0 && !next.due());
+            if (next.trade_count() == 2)
+                check_risk_row(next.get_trade(1), "SECOND", bars[2].close,
+                               bars[3].open, day + 2 * step, day + 3 * step);
 
             Script first(Commands::FirstFill, is_long);
             first.limit(1);

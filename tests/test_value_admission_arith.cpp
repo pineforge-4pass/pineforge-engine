@@ -2,9 +2,11 @@
 // Written before the checked header / adapter changes; expectations come
 // from revision 3 section 4. The supervisor builds and runs these rows.
 #include <pineforge/pending_order_mirror.hpp>
+#include <pineforge/pineforge.h>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include "order_link_replay.hpp"
 #include "../src/source/pine_checked_arith.hpp"
 
 #include <cmath>
@@ -14,7 +16,6 @@
 #include <limits>
 #include <optional>
 #include <string>
-#include <variant>
 
 using namespace pineforge;
 
@@ -145,15 +146,13 @@ public:
         config.default_qty_type = static_cast<int>(percent_default
             ? QtyType::PERCENT_OF_EQUITY : QtyType::FIXED);
         config.default_qty_value = 1.0;
-        // Isolate the directional producer: this branch leaves the native
-        // stop raw and never calls the later threshold helper.
+        // The directional stop uses the declared percentage at its own price.
         config.calc_on_order_fills = percent_default;
         config.margin_long = config.margin_short = 0.0;
         config.commission_value = 0.0;
         config.slippage = 0;
         configure_pine_strategy(config);
-        syminfo_mintick_ = tick;
-        fixture_retain_all_events();
+        set_syminfo_mintick(tick);
     }
 
     void on_source_bar(const Bar&) override {
@@ -168,13 +167,50 @@ public:
             else
                 strategy_order("raw", true, 1.0, limit, stop);
             pf_pending_order_v1_t pending{};
-            if (pending_intent_view().copy_v1(0, &pending) == 0) {
+            if (pending_intent_view().copy_v1(0, &pending) == 0
+                && std::strcmp(pending.id, "raw") == 0) {
                 projected = true;
                 projected_level = is_limit(door_) ? pending.limit_price : pending.stop_price;
             }
         } catch (const std::exception& error) {
             failure = classify_run_failure(error);
         }
+    }
+
+    void check_trigger(double trigger) const {
+        namespace om = order_machine;
+        const auto& run = source::OrderLinkTest::active(link_);
+        const auto& orders = run.machine.orders();
+        if (orders.size() != 1) {
+            std::fprintf(stderr, "NOT COMPARED [%s] trigger: got %zu orders, expected 1\n",
+                         row, orders.size());
+            ++failures;
+            return;
+        }
+        const auto& order = orders.front();
+        CHECK(order.call.key == "raw" && order.side == om::Side::Buy);
+        const auto price = order.working_price();
+        CHECK(price.kind == (is_limit(door_) ? om::Price::Limit : om::Price::Stop));
+        CHECK(same_bits(price.level, projected_level));
+
+        // Start each jump from the admitted order. The test only needs
+        // the match, without posting the extreme price to the account.
+        om::Machine matcher(run.market, [](const std::string&, std::size_t, std::size_t i) { return i; });
+        const auto matches = [&](double print) {
+            matcher.restore(run.machine.state());
+            const auto fills = matcher.jump(print);
+            return fills.size() == 1 && !fills.front().refused && fills.front().call.key == "raw";
+        };
+        CHECK(matches(trigger));
+        const double away = is_limit(door_) ? kInf : -kInf;
+        double outside = std::nextafter(trigger, away);
+        if (percent_default_ || trigger == 0.0) {
+            // These controls supply a tick rather than a half-tick edge.
+            // At the large stop a tick can be smaller than one double step.
+            const double adjacent = trigger + (is_limit(door_) ? run.market.tick : -run.market.tick);
+            if (adjacent != trigger) outside = adjacent;
+        }
+        CHECK(!matches(outside));
     }
 
     bool called = false, projected = false;
@@ -205,29 +241,21 @@ void price_failure(const char* name, Door d, double level, double tick, bool per
 void price_bits(const char* name, Door d, double level, double tick, bool percent = false) {
     row = name;
     PriceHost host(d, level, tick, percent);
+    // 4. At 1e296 the 1% budget buys about 1e-292 units. Give the
+    // finite stop a quantity step small enough to place the order.
+    if (percent) host.set_syminfo_metadata("qty_step", 1e-294);
     run_price(host);
     CHECK(host.failure.code == RunFailureCode::none);
-    double expected = old_level(level, tick);
-    if (percent) expected = old_directional(expected, tick, true);
+    const double submitted = old_level(level, tick);
+    // derived from the rule; the old value had no TradingView reading
+    // 1. expectation corrected: submitted -> working, because a buy
+    // limit rounds down and a buy stop rounds up to a whole tick.
+    const double working = old_directional(submitted, tick, !is_limit(d));
     CHECK(host.projected);
-    CHECK(same_bits(host.projected_level, expected));
-    const double trigger = percent ? expected : old_threshold(expected, tick, true, is_limit(d));
+    CHECK(same_bits(host.projected_level, working));
+    const double trigger = percent ? working : old_threshold(submitted, tick, true, is_limit(d));
     CHECK(std::isfinite(trigger));
-    bool accepted = false;
-    for (const auto& event : host.native_events(0)) {
-        if (!event.command) continue;
-        const auto* admission = std::get_if<native_order::AcceptedEvent>(&*event.command);
-        if (!admission || admission->request().label != "raw") continue;
-        accepted = true;
-        if (is_limit(d)) {
-            const auto* level_event = std::get_if<native_order::Limit>(&admission->request().trigger);
-            CHECK(level_event && same_bits(level_event->price, trigger));
-        } else {
-            const auto* level_event = std::get_if<native_order::Stop>(&admission->request().trigger);
-            CHECK(level_event && same_bits(level_event->price, trigger));
-        }
-    }
-    CHECK(accepted);
+    host.check_trigger(trigger);
 }
 
 void price_rows() {
@@ -280,7 +308,6 @@ public:
         configure_pine_strategy(config);
         set_syminfo_mintick(tick);
         entry_ = entry;
-        fixture_retain_all_events();
     }
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0) strategy_entry("E", true, kNaN, kNaN, 1.0);
@@ -295,6 +322,16 @@ public:
         run(input, 2, "1", "1", false);
         CHECK(called);
         CHECK(last_error().empty());
+    }
+    void check_activation(double expected) const {
+        int found = 0;
+        link_.standing_orders([&](const source::OrderLink::StandingOrder& order) {
+            if (order.id != "trail") return true;
+            CHECK(order.from_entry == "E" && same_bits(order.activation, expected));
+            ++found;
+            return true;
+        });
+        CHECK(found == 1);
     }
     bool called = false;
     RunFailureValue failure{};
@@ -322,16 +359,7 @@ void trail_rows() {
     finite.run_probe();
     CHECK(finite.failure.code == RunFailureCode::none);
     const double activation = old_directional(100.0 + kMax * 0.01, 0.01, true);
-    bool found = false;
-    for (const auto& event : finite.native_events(0)) {
-        if (!event.command) continue;
-        const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*event.command);
-        if (!accepted || accepted->request().label != "trail") continue;
-        const auto* trail = std::get_if<native_order::Trail>(&accepted->request().trigger);
-        CHECK(trail && trail->best_seed && same_bits(*trail->best_seed, activation));
-        found = true;
-    }
-    CHECK(found);
+    finite.check_activation(activation);
 
     row = "trail_constant_rule_fallback";
     TrailHost fallback(-kMax, 1e308, 1e308);
@@ -344,10 +372,8 @@ void trail_rows() {
     // NO COUNTERPART: tolerance conversion removed; a trail start follows order machine rule 12a, checked in tests/test_trail_fractional_start.cpp
 }
 
-// A cash-typed entry reaches the grid floor through typed_quantity_units,
-// without explicit_entry_quantity_floor's noexcept boundary. One signal bar
-// admits the order; its public fill-quantity probe observes the fallback in
-// contracts without involving later fill/margin arithmetic.
+// One signal bar asks for a cash entry. Read the opening quantity before
+// a later fill can introduce any account arithmetic.
 class QuantityFallbackHost final : public source::PineStrategyHost {
 public:
     QuantityFallbackHost(double cash, double grid) : cash_(cash) {
@@ -360,7 +386,6 @@ public:
         config.slippage = 0;
         configure_pine_strategy(config);
         qty_step_ = grid;
-        fixture_retain_all_events();
     }
     void on_source_bar(const Bar&) override {
         if (bar_index_ != 0) return;
@@ -402,25 +427,23 @@ void quantity_rows() {
     pf_pending_order_v1_t pending{};
     const bool projected = host.pending_intent_view().copy_v1(0, &pending) == 0;
     CHECK(projected);
-    bool accepted = false;
-    for (const auto& event : host.native_events(0)) {
-        if (!event.command) continue;
-        const auto* admission = std::get_if<native_order::AcceptedEvent>(&*event.command);
-        if (admission && admission->request().label == "fallback") accepted = true;
-    }
+    const bool accepted = projected && std::strcmp(pending.id, "fallback") == 0;
     CHECK(accepted);
-    if (host.failure.code == RunFailureCode::none && projected && accepted) {
-        // pending.qty retains the cash argument. The probe converts that
-        // admitted order to contracts using the real quantity-grid helper.
-        // Its underlying view is noexcept; skip it after a placement failure.
-        // The guard only helps when the failure was raised at placement; a throw
-        // first reached inside the noexcept probe would terminate the process.
+    if (host.failure.code == RunFailureCode::none && accepted) {
+        // derived from the rule; the old value had no TradingView reading
+        // 4. The pending quantity is the opening units fixed at the call.
+        CHECK(same_bits(pending.qty, unquantized_units));
         double contracts = kNaN;
         int close_only = -1, partition = -1;
         CHECK(host.probe_fill_qty(0, price, &contracts, &close_only, &partition) == 0);
         CHECK(same_bits(contracts, unquantized_units));
         CHECK(close_only == 0);
-        CHECK(partition == 0);
+        // derived from the rule; the old value had no TradingView reading
+        // 4. expectation corrected: 0 -> 1, because the quantity is fixed at submission.
+        CHECK(partition == PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT);
+    } else {
+        std::fprintf(stderr, "NOT COMPARED [%s] opening units: expected %.17g, got no admitted order\n",
+                     row, unquantized_units);
     }
     CHECK(host.last_error().empty());
     CHECK(run_failure_value_of(host).code == RunFailureCode::none);

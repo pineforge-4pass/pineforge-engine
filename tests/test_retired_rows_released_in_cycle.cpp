@@ -1,29 +1,16 @@
 #include <pineforge/source/pine_strategy_host.hpp>
+#include "order_link_replay.hpp"
 
 #include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace {
 using namespace pineforge;
 constexpr double na = std::numeric_limits<double>::quiet_NaN();
 constexpr int rounds = 12;
-
-// Read the adapter's rosters through a const host, including members parked
-// behind a working leg. The settled prefix no longer holds individual members.
-template<class Tag, typename Tag::type Member>
-struct Access {
-    friend typename Tag::type member(Tag) { return Member; }
-};
-struct Families {
-    using type = std::unordered_map<std::uint64_t, source::BracketRoster>
-        source::PineExecutionAdapter::*;
-    friend type member(Families);
-};
-template struct Access<Families, &source::PineExecutionAdapter::bracket_families_>;
 
 struct Case {
     const char* name;
@@ -42,11 +29,19 @@ struct Sample {
     double units;
 };
 
-Sample sample(const source::PineExecutionAdapter& adapter, double units) {
-    std::size_t members = 0;
-    for (const auto& family : adapter.*member(Families{}))
-        members += family.second.members().size();
-    return {adapter.retirement_population().retired_exit_rows, members, units};
+Sample sample(const source::OrderLink& link, double units) {
+    Sample result{0, 0, units};
+    // The standing view omits dormant and exhausted legs. Count the
+    // storage they occupy on the lot as well as the working pair.
+    for (const auto& lot : source::OrderLinkTest::active(link).machine.lots()) {
+        for (const auto& exit : lot.exits) {
+            for (const auto& leg : exit.work) {
+                ++result.members;
+                if (exit.asleep || !leg.steps) ++result.retired;
+            }
+        }
+    }
+    return result;
 }
 
 class Host final : public source::PineStrategyHost {
@@ -71,7 +66,7 @@ public:
         }
         const int i = (bar - 1) / 3;
         if (bar % 3 == 1) {
-            if (i) samples.push_back(sample(adapter_, live_position_size()));
+            if (i) samples.push_back(sample(link_, live_position_size()));
             if (i < rounds) strategy_entry(c_.entry(i), true, na, na, 1);
         } else if (bar % 3 == 2) {
             strategy_exit(c_.exit(i), c_.entry(i), na, na, na, na, na, 100, "", na,
@@ -79,13 +74,20 @@ public:
             if (pyramid_entries_.empty()) return;
             const auto& add = pyramid_entries_.back();
             bool profit = false, loss = false;
-            for (const auto& pending : adapter_.fixture_pending_snapshots()) {
-                const auto& row = pending.snapshot;
-                if (!row.per_entry_origin || row.per_entry_origin != add.entry_incarnation
-                    || row.source_id != c_.exit(i) || row.from_entry != c_.entry(i)
-                    || row.oca_name != (c_.grouped ? "group" : "")) continue;
-                profit |= row.family == source::PineOrderFamily::ExitLimit && row.exit_levels.limit == 105;
-                loss |= row.family == source::PineOrderFamily::ExitStop && row.exit_levels.stop == 95;
+            const auto& run = source::OrderLinkTest::active(link_);
+            for (const auto& lot : run.machine.lots()) {
+                const auto owner = run.held.find(lot.number);
+                if (owner == run.held.end() || !owner->second.opening
+                    || owner->second.opening != add.entry_incarnation || lot.id != c_.entry(i)) continue;
+                for (const auto& exit : lot.exits) {
+                    if (exit.asleep || exit.call.key != c_.exit(i)
+                        || exit.call.group.name != (c_.grouped ? "group" : "")) continue;
+                    for (const auto& leg : exit.work) {
+                        if (!leg.steps) continue;
+                        profit |= leg.kind == order_machine::Price::Limit && leg.level == 105;
+                        loss |= leg.kind == order_machine::Price::Stop && leg.level == 95;
+                    }
+                }
             }
             if (profit && loss && add.entry_bar_index == bar && add.entry_id == c_.entry(i)
                 && add.price == 100 && add.qty == 1) ++armed;
@@ -184,7 +186,7 @@ public:
         const int bar = pine_bar_index();
         if (bar == 0) strategy_entry("lot", true, na, na, 1);
         if (bar < 2 || bar > rounds + 2) return;
-        if (bar > 2) samples.push_back(sample(adapter_, live_position_size()));
+        if (bar > 2) samples.push_back(sample(link_, live_position_size()));
         if (bar <= rounds + 1)
             strategy_exit("pair", "lot", na, na, na, na, na, 100, "", na, "", 5, 5 + bar);
     }
