@@ -175,7 +175,7 @@ void test_third_fill_on_return_supplies_close_run() {
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::OneReturn);
     check_path_fills(strategy, {{Phase::Open, 100}, {Phase::High, 108}, {Phase::Close, 106}});
-    // Recorded on TradingView 2026-12-13, long and short: a market order fills at the open, a stop on the
+    // Recorded on TradingView 2026-12-13 (long): a market order fills at the open, a stop on the
     // way to an extreme, then a carried stop-limit on the way to the close. The script calculates after
     // the open, where the stop's stretch ends and at the close. The stop-limit adds no calculation.
     CHECK(strategy.runs == 3);
@@ -196,7 +196,7 @@ void test_immediate_exit_at_close_fill_supplies_close_run() {
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::ImmediateExitAtClose);
     check_path_fills(strategy, {{Phase::Open, 100}, {Phase::Close, 100}});
-    // Recorded on TradingView 2026-12-13, long and short: a carried order that fills exactly at the close
+    // Recorded on TradingView 2026-12-13 (long): a carried order that fills exactly at the close
     // has no calculation of its own, the bar's closing calculation sees it. An immediate close sent there
     // fills at that close, and no calculation follows it on the bar.
     CHECK(strategy.immediate_exits == std::vector<double>{100});
@@ -248,7 +248,7 @@ private:
 void test_carried_bracket_keeps_last_fill_count() {
     CloseRunBracket strategy;
     run_close_path(strategy);
-    // Recorded on TradingView 2026-12-13, long and short: one calculation after the fill at the open and
+    // Recorded on TradingView 2026-12-13 (long): one calculation after the fill at the open and
     // the closing one, none for a carried order that fills on the way to the close. The recorded script
     // wrote the same kind of count into its exit comments.
     CHECK(strategy.runs == 2);
@@ -280,7 +280,7 @@ void check_short_path_fills(CloseRunOrders& strategy, const std::vector<PathFill
 }
 
 void test_short_open_fill_keeps_close_run() {
-    // The short mirror had the same separate close after the open in both captures.
+    // Derived from recorded rules 1 and 24 (side-independent); short reading pending.
     CloseRunOrders strategy(FillSequence::Open, false);
     check_short_path_fills(strategy, {{NativePathPhase::Open, 100}});
     CHECK(strategy.runs == 2);
@@ -288,7 +288,7 @@ void test_short_open_fill_keeps_close_run() {
 }
 
 void test_short_last_fill_at_second_extreme_keeps_close_run() {
-    // Both short captures kept a separate close after the second extreme, as for a long.
+    // Derived from recorded rules 1 and 24 (side-independent); short reading pending.
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::SecondExtreme, false);
     check_short_path_fills(strategy, {{Phase::Open, 100}, {Phase::Low, 88}});
@@ -297,7 +297,7 @@ void test_short_last_fill_at_second_extreme_keeps_close_run() {
 }
 
 void test_short_limit_entry_on_return_supplies_close_run() {
-    // Both captures of the short mirror ended the bar on the return entry, as for a long.
+    // Derived from recorded rules 1 and 24 (side-independent); short reading pending.
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::ReenterOnReturn, false);
     check_short_path_fills(strategy, {{Phase::Open, 100}, {Phase::Low, 88}, {Phase::Close, 94}});
@@ -306,7 +306,7 @@ void test_short_limit_entry_on_return_supplies_close_run() {
 }
 
 void test_short_stop_exit_on_return_supplies_close_run() {
-    // Both captures of the short mirror ended the bar on the return exit, as for a long.
+    // Derived from recorded rules 1 and 24 (side-independent); short reading pending.
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::ExitOnReturn, false);
     check_short_path_fills(strategy, {{Phase::Low, 88}, {Phase::Close, 94}});
@@ -315,7 +315,7 @@ void test_short_stop_exit_on_return_supplies_close_run() {
 }
 
 void test_short_prior_bar_stop_limit_supplies_close_run() {
-    // The recording the long case names covers both sides.
+    // Derived from recorded rules 1 and 24 (side-independent); short reading pending.
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::OneReturn, false);
     check_short_path_fills(strategy, {{Phase::Open, 100}, {Phase::Low, 92}, {Phase::Close, 94}});
@@ -324,7 +324,7 @@ void test_short_prior_bar_stop_limit_supplies_close_run() {
 }
 
 void test_short_prior_bar_stop_limits_supply_close_run() {
-    // The recording the long case names covers both sides.
+    // Derived from recorded rules 1 and 24 (side-independent); short reading pending.
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::TwoReturns, false);
     check_short_path_fills(strategy, {{Phase::Open, 100}, {Phase::Low, 92},
@@ -334,7 +334,7 @@ void test_short_prior_bar_stop_limits_supply_close_run() {
 }
 
 void test_short_carried_bracket_keeps_last_fill_count() {
-    // The recording the long case names covers both sides.
+    // Derived from recorded rules 1 and 24 (side-independent); short reading pending.
     CloseRunBracket strategy(false);
     run_short_close_path(strategy);
     CHECK(strategy.runs == 2);
@@ -351,7 +351,7 @@ void test_short_carried_bracket_keeps_last_fill_count() {
 }
 
 void test_short_immediate_exit_at_close_fill() {
-    // The recording the long case names covers both sides.
+    // Derived from recorded rules 1 and 24 (side-independent); short reading pending.
     using Phase = NativePathPhase;
     CloseRunOrders strategy(FillSequence::ImmediateExitAtClose, false);
     check_short_path_fills(strategy, {{Phase::Open, 100}, {Phase::Close, 100}});
