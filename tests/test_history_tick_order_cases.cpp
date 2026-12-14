@@ -31,10 +31,12 @@ struct Client : PineStrategyHost {
 
     std::vector<double> quotes;
     std::vector<Fill> fills;
+    std::vector<std::size_t> calculations_at_fill;
     std::function<void(Client&, std::size_t)> place;
 
     void on_native_applied_event(const Fill& fill, const NativeDecisionContext&) override {
         fills.push_back(fill);
+        calculations_at_fill.push_back(quotes.size());
     }
 
     void on_source_bar(const Bar& bar) override {
@@ -51,11 +53,16 @@ struct Client : PineStrategyHost {
     }
 };
 
-bool fill_at(const Fill& fill, const char* id, const Bar& bar, NativePathPhase phase,
+bool fill_at(const Fill& fill, const char* id, const Bar& bar,
              double price, double opened, double closed = 0) {
     return fill.request().label == id && fill.interval_open_ms() == bar.timestamp
-        && fill.cursor.point.path_phase == phase && fill.resolved_price == price
+        && fill.resolved_price == price
         && fill.opened_units == opened && fill.closed_units == closed;
+}
+
+bool fill_at(const Fill& fill, const char* id, const Bar& bar, NativePathPhase phase,
+             double price, double opened, double closed = 0) {
+    return fill_at(fill, id, bar, price, opened, closed) && fill.cursor.point.path_phase == phase;
 }
 
 void reversal_without_history_ticks() {
@@ -166,15 +173,14 @@ void session_four_fills() {
     if (client.fills.size() != 12) return;
     for (std::size_t bar = 0; bar < 3; ++bar) {
         const std::size_t first = 4 * bar;
-        using Phase = NativePathPhase;
-        const auto first_extreme = bar == 0 ? Phase::High : bar == 1 ? Phase::Low
-            : client.fills[first + 1].cursor.point.path_phase;
-        CHECK(first_extreme == Phase::High || first_extreme == Phase::Low);
-        const auto second_extreme = first_extreme == Phase::High ? Phase::Low : Phase::High;
-        check_session_fill(client, first, bar, Phase::Open, quotes[first]);
-        check_session_fill(client, first + 1, bar, first_extreme, quotes[first + 1]);
-        check_session_fill(client, first + 2, bar, second_extreme, quotes[first + 2]);
-        check_session_fill(client, first + 3, bar + 1, Phase::Open, session_bars[bar + 1].open);
+        // The three prices can coincide. Each fill must precede the next calculation.
+        for (std::size_t order = first; order < first + 3; ++order) {
+            const auto id = std::to_string(order + 1);
+            CHECK(client.calculations_at_fill[order] == order + 1);
+            CHECK(fill_at(client.fills[order], id.c_str(), session_bars[bar], quotes[order], 1));
+        }
+        CHECK(client.fills[first].effective_time_ms() == session_bars[bar].timestamp);
+        check_session_fill(client, first + 3, bar + 1, NativePathPhase::Open, session_bars[bar + 1].open);
     }
 }
 

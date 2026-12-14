@@ -47,8 +47,12 @@ struct Client : PineStrategyHost {
     };
     std::vector<Read> reads;
     std::vector<native_order::ExecutionAppliedEvent> fills;
+    std::vector<std::size_t> calculations_at_fill;
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
-                                 const NativeDecisionContext&) override { fills.push_back(event); }
+                                 const NativeDecisionContext&) override {
+        fills.push_back(event);
+        calculations_at_fill.push_back(reads.size());
+    }
     auto pending() const { return adapter_.fixture_pending_snapshots(); }
     bool cap_active() const { return adapter_.cap.active(); }
     const auto& hashes() const { return broker_state_hashes_; }
@@ -163,10 +167,14 @@ void stop_next_crossing() {
 }
 
 bool market_fill_at(const native_order::ExecutionAppliedEvent& fill, const char* id,
-                    const Bar& bar, NativePathPhase phase, double price) {
+                    const Bar& bar, double price) {
     return fill.request().label == id && fill.opened_units == 1
-        && fill.interval_open_ms() == bar.timestamp && fill.cursor.point.path_phase == phase
-        && fill.resolved_price == price;
+        && fill.interval_open_ms() == bar.timestamp && fill.resolved_price == price;
+}
+
+bool market_fill_at(const native_order::ExecutionAppliedEvent& fill, const char* id,
+                    const Bar& bar, NativePathPhase phase, double price) {
+    return market_fill_at(fill, id, bar, price) && fill.cursor.point.path_phase == phase;
 }
 
 void four_entries() {
@@ -187,9 +195,10 @@ void four_entries() {
     // Measured on TradingView with owned scripts (2026-12-07), 1-minute: each
     // history-tick execution fills at its own tick; the close run fills at the
     // next bar's open (#1356). The first bar walks open, high, low, close.
-    CHECK(market_fill_at(client.fills[0], ids[0], first, NativePathPhase::Open, first.open));
-    CHECK(market_fill_at(client.fills[1], ids[1], first, NativePathPhase::High, first.high));
-    CHECK(market_fill_at(client.fills[2], ids[2], first, NativePathPhase::Low, first.low));
+    // The cursor names the next leg. Count the calculations seen at settlement.
+    CHECK(client.calculations_at_fill[0] == 1 && market_fill_at(client.fills[0], ids[0], first, first.open));
+    CHECK(client.calculations_at_fill[1] == 2 && market_fill_at(client.fills[1], ids[1], first, first.high));
+    CHECK(client.calculations_at_fill[2] == 3 && market_fill_at(client.fills[2], ids[2], first, first.low));
     CHECK(market_fill_at(client.fills[3], ids[3], next, NativePathPhase::Open, next.open));
 }
 
@@ -1079,13 +1088,13 @@ void same_bar_reentry() {
     CHECK(client.fills.size() == 3);
     if (client.fills.size() != 3) return;
     CHECK(client.fills[0].opened_units == 1
-          && client.fills[0].cursor.point.path_phase == NativePathPhase::Open
+          && client.calculations_at_fill[0] == 1
           && client.fills[0].resolved_price == bar.open);
     CHECK(client.fills[1].closed_units == 1
-          && client.fills[1].cursor.point.path_phase == NativePathPhase::High
+          && client.calculations_at_fill[1] == 2
           && client.fills[1].resolved_price == bar.high);
     CHECK(client.fills[2].opened_units == 1
-          && client.fills[2].cursor.point.path_phase == NativePathPhase::Low
+          && client.calculations_at_fill[2] == 3
           && client.fills[2].resolved_price == bar.low);
     CHECK(client.reads.back().size == 1 && client.reads.back().average == bar.low);
 }
@@ -1105,12 +1114,12 @@ void intrabar_reversal() {
     CHECK(client.fills.size() == 2);
     if (client.fills.size() != 2) return;
     CHECK(client.fills[0].opened_units == 1);
-    CHECK(client.fills[0].cursor.point.path_phase == NativePathPhase::Open);
+    CHECK(client.calculations_at_fill[0] == 1);
     CHECK(client.fills[0].resolved_price == bar.open);
     CHECK(client.fills[1].closed_units == 1);
     // expectation corrected: 1 -> -1, because opened units are signed.
     CHECK(client.fills[1].opened_units == -1);
-    CHECK(client.fills[1].cursor.point.path_phase == NativePathPhase::High);
+    CHECK(client.calculations_at_fill[1] == 2);
     CHECK(client.fills[1].resolved_price == bar.high);
     CHECK(client.reads.back().size == -1 && client.reads.back().average == bar.high);
 }
@@ -1161,7 +1170,9 @@ void declared_switch_market_fill_point() {
             const auto& fill = client.fills.front();
             // Derived from version 5 rule 1; the earlier phase was not measured.
             CHECK(fill.interval_open_ms() == high_second_bar.timestamp
-                  && fill.cursor.point.path_phase == NativePathPhase::Open);
+                  && fill.cursor.point.path_phase == NativePathPhase::Open
+                  && client.calculations_at_fill.front() == 1
+                  && fill.resolved_price == high_second_bar.open && fill.opened_units == 1);
         }
     }
 }
