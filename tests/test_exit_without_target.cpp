@@ -16,15 +16,23 @@ struct Script final : source::PineStrategyHost {
         set_syminfo_mintick(2);
     }
 
+    void exit_for_other_entry() {
+        // Neither the order for X nor the lot it opens lets this exit wait.
+        // Converting the offset to price would overflow at the declared tick.
+        strategy_exit("Other guard", "Y", na, na, 1, std::numeric_limits<double>::max());
+    }
+
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) {
             // Rule 9: no order yet. Even the profit needs no conversion.
             strategy_exit("Guard", "", na, 90, na, na, na, 100, {}, na, {},
                           std::numeric_limits<double>::max());
             strategy_entry("X", true, na, na, 3);
+            exit_for_other_entry();
         }
         if (pine_bar_index() == 1) {
             held_after_crossing = live_position_size();
+            exit_for_other_entry();
             strategy_order("CLEAN", false, 3);
         }
     }

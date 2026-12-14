@@ -1164,8 +1164,19 @@ What Machine::attach(Lot& lot, const Cover& call, Round& round, bool birth) {
     return What::Placed;
 }
 
+bool Machine::has_exit_target(const Scope& scope) const {
+    // V9: with no lot in scope, only a working opening can carry the exit.
+    return std::any_of(lots().begin(), lots().end(),
+                       [&](const Lot& lot) { return scope.includes(lot.id); })
+        || std::any_of(orders().begin(), orders().end(), [&](const Order& order) {
+               return !order.margin && !order.close && scope.includes(order.call.lot_id);
+           });
+}
+
 std::vector<Outcome> Machine::exit(Call call, Scope scope, QuantityIntent wish,
                                    std::vector<Leg> legs) {
+    std::vector<Outcome> result{{What::Nothing, call.key, 0, 0, Why::None, state_.here}};
+    if (!has_exit_target(scope)) return result;
     check_reduction(call, wish);
     for (const auto& leg : legs) {
         check(leg.kind != Price::StopLimit, "Leg::kind", "Market, Limit, Stop or Trail", leg.kind);
@@ -1174,11 +1185,6 @@ std::vector<Outcome> Machine::exit(Call call, Scope scope, QuantityIntent wish,
         if (leg.kind == Price::Trail && !std::isnan(leg.offset)) check_amount("Leg::offset", leg.offset);
     }
     const auto mine = ranked(scope);
-    std::vector<Outcome> result{{What::Nothing, call.key, 0, 0, Why::None, state_.here}};
-    // Rule 9: an exit can wait for its opening even at market.
-    if (mine.empty() && std::none_of(orders().begin(), orders().end(),
-        [&](const Order& o) { return !o.margin && !o.close && scope.includes(o.call.lot_id); }))
-        return result;
     if (at_market(legs)) {
         call.group = {};
         for (auto* lot : mine) sleep_exits(*lot);
@@ -1260,6 +1266,13 @@ Fill Machine::fill(const Turn& due, Round& round) {
             if (lot.number != due.owner) continue;
             erase_if(lot.exits, [&](const Exit& x) {
                 if (x.number != due.exit) return false;
+                // V15: taking the final lot can end the cover before delivery.
+                // The lot names its instruction even when two scopes share a ref.
+                for (const auto& cover : state_.cover) {
+                    if (cover.number != x.cover) continue;
+                    if (cover.scope.id.empty()) result.general_cover = cover.number;
+                    break;
+                }
                 stands = round.collected.at(x.number) && !x.asleep && x.made > 0;
                 release_start(x.cover, x.trail);
                 return true;

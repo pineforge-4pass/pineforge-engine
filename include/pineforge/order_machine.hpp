@@ -251,6 +251,7 @@ struct Fill {
     Ticket place = 0; // the order or exit leg that filled
     Steps left = 0; // steps still working at this place
     Price price_order = {}; // working price before execution
+    Ticket general_cover = 0; // V9: shared by children of the same all-lot instruction
 };
 
 struct Outcome {
@@ -349,6 +350,8 @@ public:
     std::vector<Outcome> close(Call call, Scope scope, QuantityIntent wish);
     // Rule 7: one order for the book, or one market exit per open lot.
     std::vector<Outcome> close(Call call, Scope scope, QuantityIntent wish, bool close_by_id);
+    // V9: callers can check the scope before converting any exit arguments.
+    bool has_exit_target(const Scope& scope) const;
     // Two legs of one kind give one thing twice, as a price and as a
     // distance: the one reached first counts. Without legs the exit
     // still claims units in its place but replaces all its orders with none.

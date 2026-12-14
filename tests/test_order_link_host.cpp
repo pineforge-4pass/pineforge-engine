@@ -4,6 +4,7 @@
 #include <array>
 #include <cassert>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -41,6 +42,12 @@ struct Script final : source::PineStrategyHost {
         body(*this, pine_bar_index());
     }
 
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext&) override {
+        if (fill.closed_trade_count)
+            ranges.emplace_back(fill.first_trade_index, fill.closed_trade_count);
+    }
+
     void play() {
         run(bars.data(), static_cast<int>(bars.size()));
         assert(last_error().empty());
@@ -52,7 +59,38 @@ struct Script final : source::PineStrategyHost {
     Body body;
     std::vector<double> positions, averages, runups, drawdowns;
     std::vector<int> closed;
+    std::vector<std::pair<std::size_t, std::size_t>> ranges;
 };
+
+bool exit_ranges_follow_scope() {
+    // Both stops have the same note and hit together. Only two children
+    // of the same global call report a joint range on the second fill.
+    for (bool named : {false, true}) {
+        Script script([named](Script& host, int bar) {
+            if (bar != 0) return;
+            host.strategy_order("A", true, 1);
+            host.strategy_order("B", true, 1);
+            if (named) host.strategy_exit("guard", "B", none, 97);
+            host.strategy_exit("guard", "", none, 97);
+        });
+        script.play();
+        if (script.ranges.size() != 2 || script.trade_count() != 2) {
+            std::cerr << "NOT COMPARED: closing fills " << script.ranges.size()
+                      << "/2, trades " << script.trade_count() << "/2\n";
+            return false;
+        }
+        const auto& first = script.ranges.front();
+        const auto& last = script.ranges.back();
+        const std::size_t start = named ? 1 : 0;
+        if (first.first != 0 || first.second != 1 || last.first != start || last.second != 2 - start) {
+            std::cerr << "FAIL: exit ranges (" << first.first << ',' << first.second << ") ("
+                      << last.first << ',' << last.second << "), expected (0,1) ("
+                      << start << ',' << 2 - start << ")\n";
+            return false;
+        }
+    }
+    return true;
+}
 
 void finish_partly_open_in_window(bool buy) {
     Script script([buy](Script& host, int bar) {
@@ -188,4 +226,5 @@ int main() {
         turn_and_stay_open(buy);
         open_in_the_last_bar(buy);
     }
+    return exit_ranges_follow_scope() ? 0 : 1;
 }

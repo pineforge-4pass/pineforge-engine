@@ -250,8 +250,7 @@ void OrderLink::close_all(const std::string& comment) {
 
 void OrderLink::exit(const Exit& call) {
     auto& run = *run_;
-    // Rule 9: an exit needs an open lot or a waiting order.
-    if (run.machine.lots().empty() && run.machine.orders().empty()) return;
+    if (!run.machine.has_exit_target({call.from_entry})) return;
     run.require_live_id(call.id);
     const double trail_points = check_trail_distances(call, run.settings);
     // A reservation alone has no order note. Zero is reserved at run start.

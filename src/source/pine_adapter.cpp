@@ -129,36 +129,6 @@ native_order::CloseOrder lot_close_order(const PineStrategyConfig& config) noexc
                                         : native_order::CloseOrder::OldestFirst;
 }
 
-// A filled named origin-free limit has no consumed-origin reader. Even if a
-// later reversal suspends it, margin revival cannot execute it: both the placed
-// and inherited lifecycle definitions lack a stop (and every loss/trail input).
-// Global rows must stay: the revival's supersession walk reads them, while K3
-// only supplies witnesses for named exits. Do not infer safety from !live alone:
-// cancelled stops and dormant replacements can still revive. K2/K3 may
-// nevertheless need a named filled limit as another row's supersessor.
-bool unbound_limit_without_revival(const PlacementSnapshot& row) noexcept {
-    const auto& levels = row.exit_levels;
-    const auto no_protection = [](const exit_legs::Prices& prices) {
-        return std::isnan(prices.stop_price) && std::isnan(prices.loss_ticks)
-            && std::isnan(prices.trail_points) && std::isnan(prices.trail_price)
-            && std::isnan(prices.trail_offset);
-    };
-    const auto& suspension = row.legs.suspension();
-    return row.family == PineOrderFamily::ExitLimit && !row.from_entry.empty()
-        && row.bracket_origin.incarnation == 0 && row.per_entry_origin == 0
-        && !row.pending_bound_exit && !row.legs.pending_replacement()
-        && std::isnan(levels.stop) && std::isnan(levels.loss_ticks)
-        && std::isnan(levels.trail_points) && std::isnan(levels.trail_price)
-        && std::isnan(levels.trail_offset)
-        && no_protection(row.legs.prices())
-        && (!suspension || !suspension->revival_definition
-            || no_protection(suspension->revival_definition->prices()));
-}
-
-bool filled_limit_without_revival(const PlacementSnapshot& row) noexcept {
-    return row.filled_exit && unbound_limit_without_revival(row);
-}
-
 // Order-independent keyed fold: only immutable archive records enter it.
 // XOR permits exact removal on restore/cancel without replaying history.
 std::uint64_t settled_bracket_hash(std::uint64_t key, const BracketRoster::Settled& row) {
@@ -1714,11 +1684,8 @@ std::uint64_t retired_rows_erased() noexcept { return rows_erased.load(std::memo
 // level -- no re-issue at another stop supersedes it -- no longer holds a row
 // per bar either.
 //
-// O1W: a terminally filled named origin-free limit without any stop/loss/trail
-// or inherited replacement definition is not a revival candidate. K2, K3 and
-// the ordinary roots still keep it when another reader needs its identity.
-// Global filled limits retain K1: they can supersede global dormant legs that
-// are outside K3's named candidate population.
+// V9: the machine records spent exit ids on each lot. Retiring a placement
+// does not decide whether that lot can receive another claim.
 void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& context, RetirementWork& work) {
     // The previous bars' trades are final: their exit phases fold once.
     const std::size_t phase_base = detail::run_consumer(require_host()).closed_trade_prefix().base;
@@ -1796,7 +1763,6 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
         // Supersession below still releases legs the revival can no longer use.
         const bool askable = contains(askable_origins, value.bracket_origin.incarnation);
         if (value.legs.target().incarnation != 0
-            && !filled_limit_without_revival(value)
             && ((value.last_opening_at_placement() >= cycle && !withdrawn(value.legs))
                 || (askable && !value.legs.dormant()
                     && (!withdrawn(value.legs) || !superseded_withdrawal(incarnation, value)))
@@ -2046,7 +2012,7 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
     placement_.visit_rows([&](std::uint64_t incarnation, const PlacementSnapshot& value) { ++work.row_visits; ++work.candidate_rows;
         if (value.legs.target().incarnation == 0 || value.last_opening_at_placement() != cycle
             || !exit_family(value.family) || value.from_entry.empty()
-            || withdrawn(value.legs) || filled_limit_without_revival(value)) {
+            || withdrawn(value.legs)) {
             return false;
         }
         if (unpinned) {

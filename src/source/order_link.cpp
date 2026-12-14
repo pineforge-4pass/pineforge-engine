@@ -309,18 +309,7 @@ void OrderLink::Run::calculate(double price, bool at_close) {
     closing = at_close;
     update_open_excursions();
     (*script)(so_far, closing);
-    remember_global_exits();
     at_point = at_close;
-}
-
-void OrderLink::Run::remember_global_exits() {
-    // A live call can also arrive between two prints, outside calculate().
-    global_exits.clear();
-    for (const auto& cover : machine.cover()) {
-        if (cover.scope.id.empty() && cover.call.function == pine::orders::Function::Exit
-            && !cover.legs.empty())
-            global_exits.push_back(cover.call.ref);
-    }
 }
 
 std::optional<order_machine::Call> OrderLink::Run::close_for(pine::orders::Risk::Reason reason) {
@@ -376,10 +365,10 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
     for (const auto& row : account.closed()) rows.push_back(row);
     const bool child = !fill.refused && fill.owner && !fill.opened && fill.taken.size() == 1
         && fill.taken.front().lot == fill.owner
-        && std::find(global_exits.begin(), global_exits.end(), fill.call.ref) != global_exits.end();
+        && fill.general_cover && fill.call.function == pine::orders::Function::Exit;
     if (!children.empty()) {
         const auto& head = children.front();
-        if (!child || fill.call.ref != head.call.ref || fill.leg != head.leg
+        if (!child || fill.general_cover != head.general_cover || fill.leg != head.leg
             || fill.price != head.price || fill.side != head.side)
             finish_children();
     }

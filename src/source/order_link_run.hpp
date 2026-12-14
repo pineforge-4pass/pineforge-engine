@@ -106,7 +106,6 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     struct ScriptScope {
         Run& run;
         ScriptScope(Run& owner, const Calculate& calculate) : run(owner) {
-            run.remember_global_exits();
             run.script = &calculate;
         }
         ~ScriptScope() { run.script = nullptr; }
@@ -154,9 +153,6 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     // The account's closed trades still to be matched with the host's rows.
     std::deque<order_machine::Account::Closed> rows;
 
-    // The last close removes the cover before the walk delivers its fills.
-    std::vector<std::size_t> global_exits;
-    void remember_global_exits();
     // Consecutive children of one leg at one point, in execution order.
     std::vector<order_machine::Fill> children;
     std::size_t child_rows = 0;
