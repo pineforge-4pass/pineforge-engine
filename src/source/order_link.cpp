@@ -486,6 +486,12 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
         f.b(order.close.has_value());
         if (order.close) f.s(order.close->id);
         f.u(order.place); f.b(order.armed); f.b(order.margin);
+        // Merely asking for a receipt, including an invalid edit, adds no bytes.
+        const auto* receipt = order.receipt<PineCancellationReceipt>();
+        if (receipt && !receipt->empty()) {
+            f.s("order-cancellation/v1");
+            detail::hash_cancellation(f, *receipt);
+        }
     }
 
     // A call can wait for a future lot. On an existing lot each price

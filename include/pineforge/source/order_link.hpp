@@ -21,6 +21,7 @@ inline namespace engine_script_run_v20 { class BrokerStateHashSink; }
 namespace pineforge::source {
 
 class PineStrategyHost;
+struct PineCancellationReceipt;
 enum class PineOrderFamily : std::uint8_t;
 
 // One strategy run on the order machine. The script's calls go in, the
@@ -131,7 +132,7 @@ public:
     // its row gets its own figures together with the fill.
     ClosedLotExcursion excursion(std::uint64_t opening, double units, double fee) const;
 
-    // Names and wishes borrow from the run until its next change. A caller
+    // Names, wishes and receipts borrow from the run until its next change. A caller
     // can stop at one row without copying the book or allocating strings.
     struct StandingOrder {
         static constexpr double absent = std::numeric_limits<double>::quiet_NaN();
@@ -147,6 +148,8 @@ public:
         double activation = absent, best = absent;
         const QuantityIntent* wish = nullptr;
         double percent = absent, plan = absent, basis = absent;
+        std::uint64_t place = 0;
+        const PineCancellationReceipt* cancellation = nullptr;
     };
     int standing_orders(const std::function<bool(const StandingOrder&)>& visit) const;
 
@@ -159,6 +162,9 @@ private:
     friend struct OrderLinkTest; // tests hand fills to the run directly
     friend class PineScheduler;
     friend class PineStrategyHost;
+    friend class PineExecutionAdapter;
+
+    PineCancellationReceipt* mutable_cancellation(std::uint64_t place);
 
     static int losing_day_count(double days);
 

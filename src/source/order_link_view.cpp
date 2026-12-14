@@ -59,6 +59,10 @@ const Cover* covering(const State& state, const Lot& lot, const order_machine::E
 }
 } // namespace
 
+PineCancellationReceipt* OrderLink::mutable_cancellation(std::uint64_t place) {
+    return run_->machine.mutable_receipt<PineCancellationReceipt>(place);
+}
+
 int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& visit) const {
     using order_machine::Call;
     using order_machine::Order;
@@ -112,6 +116,8 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
         row.buy = order.margin ? held < 0 : order.side == Side::Buy;
         row.units = order.steps * step;
         row.armed = order.armed;
+        row.place = order.place;
+        row.cancellation = order.receipt<PineCancellationReceipt>();
         if (order.close) row.from_entry = order.close->id;
         const auto price = order.working_price();
         Levels levels;

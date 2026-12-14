@@ -177,7 +177,18 @@ struct PineCancellationReceipt {
     std::uint64_t target_revision = 0;
     double close_claim_consumed = std::numeric_limits<double>::quiet_NaN();
     double close_claim_retired = std::numeric_limits<double>::quiet_NaN();
+
+    bool empty() const noexcept {
+        return cause == PineCancellationCause::None && !state && !close_claim_release
+            && !source_incarnation && !source_sequence && !target_incarnation
+            && !target_owner && !target_revision
+            && std::isnan(close_claim_consumed) && std::isnan(close_claim_retired);
+    }
 };
+
+namespace detail {
+void hash_cancellation(BrokerStateHashSink&, const PineCancellationReceipt&);
+}
 
 struct PineSizingSnapshot {
     double equity = std::numeric_limits<double>::quiet_NaN();

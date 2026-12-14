@@ -824,6 +824,7 @@ std::vector<Outcome> Machine::place(Order next, std::optional<std::size_t> cap) 
         next.place = old->place;
         next.armed = old->armed;
         next.team = old->team;
+        next.placement = std::move(old->placement);
         *old = std::move(next);
         return {{correction ? What::Corrected : What::Kept, old->call.key,
                  before, before, Why::None, state_.here}};

@@ -2,6 +2,7 @@
 
 #include <pineforge/quantity_intent.hpp>
 
+#include <any>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -206,6 +207,14 @@ struct Order {
     bool margin = false;  // a waiting call keeps its terms; close takes the whole balance
     Ticket team = 0; // collected orders keep the group they joined
     Ticket owner = 0; // a queued exit keeps its lot until its turn
+    // A host's receipt belongs to this placement. Copying State copies
+    // its value; moving the order in the queue carries the receipt along.
+    std::any placement{};
+
+    template<class Receipt>
+    const Receipt* receipt() const noexcept {
+        return std::any_cast<Receipt>(&placement);
+    }
 
     Price working_price() const {
         return armed ? Price{Price::Limit, price.limit} : price;
@@ -376,6 +385,17 @@ public:
     void restore(State state);
     const std::vector<Lot>& lots() const { return state_.lots; }
     const std::vector<Order>& orders() const { return state_.orders; }
+    // Only a standing order can acquire a receipt. The place is borrowed
+    // from the current view and is not an identity across changes.
+    template<class Receipt>
+    Receipt* mutable_receipt(Ticket place) {
+        for (auto& order : state_.orders) {
+            if (order.place != place) continue;
+            if (!order.placement.has_value()) return &order.placement.emplace<Receipt>();
+            return std::any_cast<Receipt>(&order.placement);
+        }
+        return nullptr;
+    }
     const std::vector<BookLot>& book() const { return state_.book; }
     const std::vector<Cover>& cover() const { return state_.cover; }
     Steps held() const;

@@ -24,6 +24,14 @@
 #endif
 
 namespace pineforge::source::detail {
+void hash_cancellation(BrokerStateHashSink& f, const PineCancellationReceipt& receipt) {
+    f.i(static_cast<std::int32_t>(receipt.cause)); f.i(receipt.state);
+    f.i(receipt.close_claim_release); f.u(receipt.source_incarnation);
+    f.i(receipt.source_sequence); f.u(receipt.target_incarnation);
+    f.i(receipt.target_owner); f.u(receipt.target_revision);
+    f.d(receipt.close_claim_consumed); f.d(receipt.close_claim_retired);
+}
+
 // Borrowed for this read only. A null pointer denotes an absent operand,
 // including for the common field when this owner has no leg comments.
 using ExitCommentFields = std::array<const std::string*, 4>;
@@ -320,11 +328,7 @@ void hash_placement(BrokerStateHashSink& f, const source::PlacementSnapshot& val
     f.b(value.pooc_global_full_exit_dynamic_qty);
     f.b(value.pooc_global_full_exit_tracks_bound_adds);
     f.b(value.pooc_global_full_exit_bound_add);
-    f.i(static_cast<std::int32_t>(value.cancellation.cause)); f.i(value.cancellation.state);
-    f.i(value.cancellation.close_claim_release); f.u(value.cancellation.source_incarnation);
-    f.i(value.cancellation.source_sequence); f.u(value.cancellation.target_incarnation);
-    f.i(value.cancellation.target_owner); f.u(value.cancellation.target_revision);
-    f.d(value.cancellation.close_claim_consumed); f.d(value.cancellation.close_claim_retired);
+    source::detail::hash_cancellation(f, value.cancellation);
     if (comments) hash_exit_comments(f, source::detail::placement_comment_fields(comments, value));
 }
 

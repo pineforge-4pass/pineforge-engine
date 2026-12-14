@@ -2660,11 +2660,13 @@ PineExecutionAdapter::fixture_close_callsites() const {
 }
 
 PineCancellationReceipt*
-PineExecutionAdapter::fixture_mutable_cancellation(int index) noexcept {
-    if (index < 0 || index >= static_cast<int>(live_handles_.size())) return nullptr;
-    const auto handle = live_handles_[static_cast<std::size_t>(index)];
-    const auto found = placement_.find(handle.incarnation);
-    return found == placement_.end() ? nullptr : &found->second.cancellation;
+PineExecutionAdapter::fixture_mutable_cancellation(int index) noexcept try {
+    auto* host = dynamic_cast<PineStrategyHost*>(host_);
+    OrderLink::StandingOrder row;
+    if (!host || !pending_view_.at(index, row) || !row.place) return nullptr;
+    return host->link_.mutable_cancellation(row.place);
+} catch (const std::bad_alloc&) {
+    return nullptr;
 }
 
 
@@ -2979,7 +2981,18 @@ int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noex
     out->paired_flat_market_signal_pointvalue = out->paired_flat_market_signal_fx = kNaN;
     out->dormant_original_stop_price = out->dormant_trail_best = out->dormant_trail_best_start = kNaN;
     out->suppressed_close_consumed_ledger_qty = out->suppressed_close_retired_ledger_qty = kNaN;
-    out->cancellation_close_claim_consumed = out->cancellation_close_claim_retired = kNaN;
+    const PineCancellationReceipt empty{};
+    const auto& receipt = row.cancellation ? *row.cancellation : empty;
+    out->cancellation_cause = static_cast<std::int32_t>(receipt.cause);
+    out->cancellation_state = receipt.state;
+    out->cancellation_close_claim_release = receipt.close_claim_release;
+    out->cancellation_source_incarnation = receipt.source_incarnation;
+    out->cancellation_source_sequence = receipt.source_sequence;
+    out->cancellation_target_incarnation = receipt.target_incarnation;
+    out->cancellation_target_owner = receipt.target_owner;
+    out->cancellation_target_revision = receipt.target_revision;
+    out->cancellation_close_claim_consumed = receipt.close_claim_consumed;
+    out->cancellation_close_claim_retired = receipt.close_claim_retired;
     // Preserve the mirror's empty price and leg slots even for callers
     // that read the values before checking the presence bits.
     out->legs_definition_limit_price = out->legs_definition_stop_price = kNaN;
