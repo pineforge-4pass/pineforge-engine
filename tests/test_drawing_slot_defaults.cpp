@@ -2,7 +2,24 @@
 
 using namespace pineforge;
 
+// With the count omitted, the first box survived creation 55 and
+// disappeared at 56. The settled bound must match the resident peak.
+static void test_omitted_box_count() {
+    const auto bound = drawing_bound_from_declared_count<BoxRec>();
+    DrawingArena<BoxRec> arena;
+    for (int i = 0; i < 55; ++i) pf_box_new(arena, i, 2, i + 1, 1);
+    assert(bound.slot_bound == 55);
+    assert(arena.occupied_slots() == static_cast<std::size_t>(bound.slot_bound));
+    assert(arena.alive(0));
+    pf_box_new(arena, 55, 2, 56, 1);
+    assert(arena.occupied_slots() == 50 && arena.order().front() == 6);
+    assert(!arena.alive(0));
+    pf_box_new(arena, 56, 2, 57, 1);
+    assert(arena.occupied_slots() == 51 && arena.order().front() == 6);
+}
+
 int main() {
+    test_omitted_box_count();
     // Independent expectations are the observed sampled maxima: 15 at a
     // label declaration of 10; 10 at line and box declarations of 5.
     const auto labels = drawing_bound_from_declared_count<LabelRec>(10);

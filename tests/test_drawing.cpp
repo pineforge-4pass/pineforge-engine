@@ -219,52 +219,59 @@ static void test_deleted_line_is_missing() {
 }
 
 // ---------------------------------------------------------------------------
-// FIFO eviction at exact cap (spec §3.8)
+// Check every prefix through the first creation after collection. DEV's
+// creations 1..6 are arena IDs 0..5. No handle is pinned in this arena.
+template <class Rec, class Create>
+static void check_first_batch(DrawingArena<Rec>& arena, int count, Create create) {
+    for (int n = 1; n <= count + 7; ++n) {
+        CHECK(create(n - 1).id == n - 1);
+        // Derived from the rule; the old value had no TradingView reading.
+        const int retired = n < count + 6 ? 0 : 6;
+        CHECK(arena.order().size() == static_cast<std::size_t>(n - retired));
+        int expected = retired;
+        for (const auto id : arena.order()) {
+            CHECK(id == expected);
+            ++expected;
+        }
+        for (int id = 0; id < n; ++id)
+            CHECK(arena.alive(id) == (id >= retired));
+    }
+}
+
 static void test_fifo_eviction() {
     std::printf("test_fifo_eviction\n");
-    const int cap = 3;
-    DrawingArena<LineRec> a(cap);
-    Line h[5];
-    for (int i = 0; i < 5; ++i)               // create cap+2 = 5
-        h[i] = pf_line_new(a, i, (double)i, i + 1, (double)(i + 1));
+    for (int count : {3, 7}) {
+        DrawingArena<LineRec> lines(count);
+        check_first_batch(lines, count, [&](int i) { return pf_line_new(lines, i, i, i + 1, i + 1); });
+        // Collection retires the ID but does not overwrite its resident geometry.
+        for (int i = 0; i < 6; ++i) {
+            CHECK(std::as_const(lines).at(i).x1 == i);
+            CHECK(is_na(pf_line_get_x1(lines, Line{i})));
+        }
+        for (int i = 6; i < lines.size(); ++i)
+            CHECK(pf_line_get_x1(lines, Line{i}) == i);
 
-    // The unbound legacy collector still evicts at its exact cap. Direct
-    // records remain resident; missing builtin reads are a separate policy.
-    CHECK(!a.alive(h[0].id));
-    CHECK(!a.alive(h[1].id));
-    CHECK(std::as_const(a).at(h[0].id).x1 == 0);
-    CHECK(std::as_const(a).at(h[1].id).x1 == 1);
-    CHECK(is_na(pf_line_get_x1(a, h[0])));
-    CHECK(is_na(pf_line_get_x1(a, h[1])));
-
-    // The newest `cap` are live and read back correctly.
-    CHECK(pf_line_get_x1(a, h[2]) == 2);
-    CHECK(pf_line_get_x1(a, h[3]) == 3);
-    CHECK(pf_line_get_x1(a, h[4]) == 4);
-
-    // order() holds exactly the live ids, oldest -> newest.
-    const auto& ord = a.order();
-    CHECK(ord.size() == (size_t)cap);
-    CHECK(ord.front() == h[2].id);
-    CHECK(ord.back() == h[4].id);
+        DrawingArena<BoxRec> boxes(count);
+        check_first_batch(boxes, count, [&](int i) { return pf_box_new(boxes, i, 2, i + 1, 1); });
+        DrawingArena<LabelRec> labels(count);
+        check_first_batch(labels, count, [&](int i) { return pf_label_new(labels, i, i, "x"); });
+        // The same arena rule for fills is derived, not a recorded fill readout.
+        DrawingArena<LinefillRec> fills(count);
+        check_first_batch(fills, count, [&](int i) {
+            return pf_linefill_new(fills, Line{i}, Line{i + 1});
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Defensive cap floor: Pine strategy caps are validated as >=1 by codegen, but
-// a malformed direct runtime use must not hit empty-deque front() UB.
-static void test_cap_zero_floors_to_one() {
-    std::printf("test_cap_zero_floors_to_one\n");
+// A direct C++ count of zero collects the triggering creation too.
+static void test_zero_count_collection() {
     DrawingArena<LineRec> a(0);
-    Line h0 = pf_line_new(a, 0, 0.0, 1, 1.0);
-    Line h1 = pf_line_new(a, 1, 1.0, 2, 2.0);
-
-    // The cap floor belongs to the legacy collector.
-    CHECK(!a.alive(h0.id));
-    CHECK(std::as_const(a).at(h0.id).x1 == 0);
-    CHECK(is_na(pf_line_get_x1(a, h0)));
-    CHECK(pf_line_get_x1(a, h1) == 1);
-    CHECK(a.order().size() == 1u);
-    CHECK(a.order().front() == h1.id);
+    // Derived from the rule; the old value had no TradingView reading.
+    check_first_batch(a, 0, [&](int i) { return pf_line_new(a, i, i, i + 1, i + 1); });
+    CHECK(std::as_const(a).at(0).x1 == 0);
+    CHECK(is_na(pf_line_get_x1(a, Line{0})));
+    CHECK(pf_line_get_x1(a, Line{6}) == 6);
 }
 
 // ---------------------------------------------------------------------------
@@ -491,7 +498,7 @@ int main() {
     test_copy_is_deep();
     test_deleted_line_is_missing();
     test_fifo_eviction();
-    test_cap_zero_floors_to_one();
+    test_zero_count_collection();
     test_get_price();
     test_box();
     test_label();
