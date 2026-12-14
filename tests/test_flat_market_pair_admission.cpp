@@ -23,6 +23,7 @@ struct Fill {
     double price = 50;
     int bar = 1;
     NativePathPhase phase = NativePathPhase::Open;
+    std::string comment = {};
 };
 
 // Rule 15: the only closed lot in either two-sided result is long Buy,
@@ -60,7 +61,7 @@ public:
         // Each settled position change includes both parts of a reversal.
         const double now = live_position_size();
         fills.push_back({event.request().label, now - previous_, event.resolved_price,
-                         event.interval_index(), event.cursor.point.path_phase});
+                         event.interval_index(), event.cursor.point.path_phase, event.request().comment});
         previous_ = now;
     }
 
@@ -108,11 +109,12 @@ bool check(const char* row, const Config& config, Calls send, const std::vector<
         const auto& got = host.fills[i];
         const auto& want = fills[i];
         if (got.id != want.id || !matches(got.units, want.units) || !matches(got.price, want.price)
-            || got.bar != want.bar || got.phase != want.phase) {
+            || got.bar != want.bar || got.phase != want.phase || got.comment != want.comment) {
             std::cerr << row << " FAIL: fill " << i << ' ' << got.id << '/' << want.id
                       << " signed size " << got.units << '/' << want.units << " price "
                       << got.price << '/' << want.price << " bar " << got.bar << '/' << want.bar
-                      << " phase " << int(got.phase) << '/' << int(want.phase) << '\n';
+                      << " phase " << int(got.phase) << '/' << int(want.phase)
+                      << " comment '" << got.comment << "'/'" << want.comment << "'\n";
             return false;
         }
     }
@@ -249,8 +251,32 @@ int main() {
     // Rule 1: the first smaller open fills only the buy admitted by 19b.
     ok &= check("K9", base, pair, buy, 36, {}, true);
 
+    // Recorded: The larger second buy left no buy to fill. The position stayed flat.
+    ok &= check("L1", base, [](Host& h) {
+        h.strategy_entry("Twin", true, omitted, omitted, 21);
+        h.strategy_entry("Twin", true, omitted, omitted, 41);
+    }, {}, 0);
+
+    // Recorded: The larger second sell left no sell to fill. The position stayed flat.
+    ok &= check("L2", base, [](Host& h) {
+        h.strategy_entry("Twin", false, omitted, omitted, 21);
+        h.strategy_entry("Twin", false, omitted, omitted, 41);
+    }, {}, 0);
+
+    // Recorded: Neither buy filled when both sizes cost more than the account held.
+    ok &= check("L3", base, [](Host& h) {
+        h.strategy_entry("Twin", true, omitted, omitted, 42);
+        h.strategy_entry("Twin", true, omitted, omitted, 41);
+    }, {}, 0);
+
+    // Recorded: One buy filled at the next open with the second size and comment.
+    ok &= check("L4", base, [](Host& h) {
+        h.strategy_entry("Twin", true, omitted, omitted, 21, "first");
+        h.strategy_entry("Twin", true, omitted, omitted, 36, "second");
+    }, {{"Twin", 36, 50, 1, NativePathPhase::Open, "second"}}, 36);
+
     std::cout << (ok ? "PASS" : "FAIL")
-              << " A, C-I, K1-K5, K7-K9: fill ids, sides, sizes, prices and timing, "
+              << " A, C-I, K1-K5, K7-K9, L1-L4: fill ids, sides, sizes, prices, timing and comments, "
                  "bar 1 positions and closed trades; NOT COMPARED: B (same id changes side), "
                  "K6 (allow_entry_in with opposite entry), internal order state\n";
     return ok ? 0 : 1;
