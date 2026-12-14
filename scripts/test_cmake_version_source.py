@@ -19,7 +19,7 @@ MODULE = CMAKE_DIR / "PineForgeVersion.cmake"
 PROBE_NAME = "version_probe.txt"
 
 PROBE_CMAKELISTS = """cmake_minimum_required(VERSION 3.16)
-list(APPEND CMAKE_MODULE_PATH "@CMAKE_DIR@")
+list(APPEND CMAKE_MODULE_PATH "@ROOT@/cmake")
 include(PineForgeVersion)
 pineforge_resolve_version()
 file(WRITE "${CMAKE_BINARY_DIR}/version_probe.txt"
@@ -33,6 +33,8 @@ file(WRITE "${CMAKE_BINARY_DIR}/version_probe.txt"
     "PINEFORGE_VERSION_SOURCE=${PINEFORGE_VERSION_SOURCE}\\n"
 )
 project(pineforge_version_probe VERSION ${PINEFORGE_VERSION_MMP} LANGUAGES NONE)
+configure_file("@ROOT@/include/pineforge/version.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/include/pineforge/version.h" @ONLY)
 """
 
 
@@ -111,7 +113,7 @@ class VersionSourceTests(unittest.TestCase):
     def write_tree(self, source: Path, version: str) -> None:
         source.mkdir(parents=True, exist_ok=True)
         source.joinpath("VERSION").write_text(version + "\n", encoding="utf-8")
-        text = PROBE_CMAKELISTS.replace("@CMAKE_DIR@", CMAKE_DIR.as_posix())
+        text = PROBE_CMAKELISTS.replace("@ROOT@", ROOT.as_posix())
         source.joinpath("CMakeLists.txt").write_text(text, encoding="utf-8")
 
     def init_repo(self, source: Path) -> None:
@@ -179,6 +181,21 @@ class VersionSourceTests(unittest.TestCase):
         self.assertEqual(omitted["PINEFORGE_VERSION_DIRTY"], "OFF")
         self.assertNotEqual(omitted["PINEFORGE_VERSION_MMP"], "0.14.0")
 
+    def test_file_version_header_identical_across_commits(self) -> None:
+        source = self.base / "file-header"
+        self.write_tree(source, "1.2.3")
+        self.init_repo(source)
+        first_sha = self.expected_sha(source)
+        first = self.probe(source, "first", "-DPINEFORGE_VERSION_SOURCE=FILE")
+
+        self.git(source, "commit", "--allow-empty", "-m", "same tree, new revision")
+        self.assertNotEqual(self.expected_sha(source), first_sha)
+        second = self.probe(source, "second", "-DPINEFORGE_VERSION_SOURCE=FILE")
+
+        header = Path("include/pineforge/version.h")
+        self.assertEqual((Path(first["_build"]) / header).read_bytes(),
+                         (Path(second["_build"]) / header).read_bytes())
+
     def test_mismatched_tag_file_uses_version(self) -> None:
         source = self.base / "mismatch"
         self.write_tree(source, "0.14.0")
@@ -202,7 +219,7 @@ class VersionSourceTests(unittest.TestCase):
         self.assertEqual(file_mode["PINEFORGE_VERSION_MINOR"], "14")
         self.assertEqual(file_mode["PINEFORGE_VERSION_PATCH"], "0")
         self.assertEqual(auto["PINEFORGE_VERSION_GIT_SHA"], sha)
-        self.assertEqual(file_mode["PINEFORGE_VERSION_GIT_SHA"], sha)
+        self.assertEqual(file_mode["PINEFORGE_VERSION_GIT_SHA"], "unknown")
         self.assertEqual(auto["PINEFORGE_VERSION_DIRTY"], "OFF")
         self.assertEqual(file_mode["PINEFORGE_VERSION_DIRTY"], "OFF")
         self.assertNotEqual(file_mode["PINEFORGE_VERSION_FULL"], auto["PINEFORGE_VERSION_FULL"])
@@ -233,11 +250,12 @@ class VersionSourceTests(unittest.TestCase):
         self.assertEqual(len(self.git(clone, "rev-list", "--all").splitlines()), 1)
         auto = self.probe(clone, "shallow-auto", "-DPINEFORGE_VERSION_SOURCE=AUTO")
         file_mode = self.probe(clone, "shallow-file", "-DPINEFORGE_VERSION_SOURCE=FILE")
+        self.assertEqual(auto["PINEFORGE_VERSION_GIT_SHA"], sha)
+        self.assertEqual(file_mode["PINEFORGE_VERSION_GIT_SHA"], "unknown")
         for values, source in ((auto, "AUTO"), (file_mode, "FILE")):
             self.assertEqual(values["PINEFORGE_VERSION_SOURCE"], source)
             self.assertEqual(values["PINEFORGE_VERSION_MMP"], "2.3.4")
             self.assertEqual(values["PINEFORGE_VERSION_FULL"], "2.3.4")
-            self.assertEqual(values["PINEFORGE_VERSION_GIT_SHA"], sha)
             self.assertEqual(values["PINEFORGE_VERSION_DIRTY"], "OFF")
 
     def test_archive_no_git(self) -> None:
@@ -361,7 +379,7 @@ class VersionSourceTests(unittest.TestCase):
         self.assertEqual(file_mode["PINEFORGE_VERSION_FULL"], "3.2.1")
         self.assertFalse(file_mode["PINEFORGE_VERSION_FULL"].endswith("-dirty"))
         self.assertEqual(file_mode["PINEFORGE_VERSION_DIRTY"], "ON")
-        self.assertEqual(file_mode["PINEFORGE_VERSION_GIT_SHA"], sha)
+        self.assertEqual(file_mode["PINEFORGE_VERSION_GIT_SHA"], "unknown")
         self.assertEqual(auto["PINEFORGE_VERSION_GIT_SHA"], sha)
 
 

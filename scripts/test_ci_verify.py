@@ -562,6 +562,7 @@ class Scripted:
             'PINEFORGE_BUILD_LIVE_RUNNER': live,
             'PINEFORGE_LIVE_TSAN': 'ON' if ci_verify.PROFILE[self.profile].thread_sanitizers else 'OFF',
             'PINEFORGE_BUILD_SOURCE_LAYER': source_layer,
+            'PINEFORGE_LAB_ONLY_TESTS': self.exits.get('cache_lab_only_tests', 'OFF'),
             'PINEFORGE_ENABLE_SANITIZERS': sanitizers,
             'PINEFORGE_BUILD_EXAMPLES': examples,
             'PINEFORGE_REQUIRE_ABI_RECEIPTS': 'ON',
@@ -5509,6 +5510,90 @@ class PrivateFixtureFloors(unittest.TestCase):
         # Empty is the unset spelling: the flag counts only when non-empty.
         return mock.patch.dict(os.environ, {'PINEFORGE_PRIVATE_FIXTURES': ''})
 
+    def overlay_tree(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        (root / 'VERSION').write_text('0.0.0\n')
+        (root / 'tests/data').mkdir(parents=True)
+        (root / 'tests/private_fixture_paths.txt').write_text(
+            '// dirs: 1\n// files: 1\n// paths: 2\nD tests/data\nF tests/data/input.csv\n')
+        (root / 'tests/private_fixture_rows.txt').write_text('test_required\n')
+        return root
+
+    def overlay_result(self, root, name, output, *, skipped=False):
+        build = root / 'build'
+        driver = ci_verify.Driver(ci_verify.build_config(
+            ['native', '--build-dir', str(build)], source=root, stream_output=False))
+        log = build / 'Testing/Temporary/LastTest.log'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(f'1/1 Test: {name}\nCommand: "python" "test.py"\n'
+                       f'Output:\n------------------\n{output}\n<end of output>\n')
+        result = named_ctest_output([name], skipped=[name] if skipped else [])
+        with mock.patch.object(ci_verify, 'PRIVATE_FIXTURE_ROW_COUNT', 1):
+            driver.enforce_test_floor(Completed(0, result), registered=1, selected=1,
+                                      registered_names=frozenset({name}))
+        return driver.failures
+
+    def test_overlay_skip_does_not_blame_delivery_of_a_present_file(self):
+        root = self.overlay_tree()
+        path = 'tests/data/input.csv'
+        (root / path).write_text('present\n')
+        pin = 'b4' * 20
+        with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES=pin):
+            failures = self.overlay_result(root, 'test_required',
+                                           ci_verify.PRIVATE_FIXTURE_SKIP_LITERAL + path,
+                                           skipped=True)
+        self.assertEqual(len(failures), 1)
+        message = failures[0]['error']
+        for token in (pin, 'test_required', path, 'present on disk'):
+            self.assertIn(token, message)
+        self.assertNotIn('fixtures not present', message)
+
+    def test_overlay_refuses_inner_skips_in_an_unpinned_passing_row(self):
+        root = self.overlay_tree()
+        path = 'tests/data/input.csv'
+        pin = 'a7' * 20
+        reason = ci_verify.PRIVATE_FIXTURE_SKIP_LITERAL + path
+        for output in (f"test_input (Suite) ... skipped '{reason}'\nOK (skipped=1)",
+                       f'SKIPPED [1] tests/test_input.py:8: {reason}\n1 passed, 1 skipped in 0.02s',
+                       'Ran 2 tests in 0.02s\n\nOK (skipped=1)',
+                       '=== 1 passed, 1 skipped in 0.02s ==='):
+            with self.subTest(output=output):
+                with self.overlay_absent():
+                    self.assertFalse(self.overlay_result(root, 'test_suite', output))
+                with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES=pin):
+                    failures = self.overlay_result(root, 'test_suite', output)
+                    self.assertEqual(len(failures), 1)
+                    for token in (pin, 'test_suite', path if reason in output else 'no fixture path'):
+                        self.assertIn(token, failures[0]['error'])
+        (root / path).write_text('present\n')
+        with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES=pin):
+            for output in ('Ran 2 tests in 0.02s\nOK',
+                           "test_optional (Suite) ... skipped 'optional platform'\nOK (skipped=1)",
+                           'SKIPPED [2] tests/test_input.py:8: optional host\n2 skipped in 0.02s'):
+                self.assertFalse(self.overlay_result(root, 'test_suite', output))
+
+    def test_overlay_promised_path_refusal_reaches_the_failure_summary(self):
+        root = self.overlay_tree()
+        pin = 'c8' * 20
+
+        def checker(argv, **kwargs):
+            self.assertEqual(Path(argv[1]).name, 'check_private_fixture_reads.py')
+            return default_runner([argv[0], str(ROOT / 'scripts' / Path(argv[1]).name),
+                                   *argv[2:]], **kwargs)
+
+        with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES='1',
+                             PINEFORGE_PRIVATE_FIXTURES_SHA=pin):
+            driver = ci_verify.Driver(ci_verify.build_config(
+                ['native', '--build-dir', str(root / 'build')], source=root,
+                runner=checker, stream_output=False))
+            self.assertEqual(driver.run(), 1)
+        summary = load_summary(root / 'build')
+        self.assertEqual(failure_stages(summary), ['private-fixture-paths'])
+        for token in (pin, 'tests/data/input.csv'):
+            self.assertIn(token, summary['failures'][0].get('error', ''))
+
     def test_overlay_is_checked_against_the_declared_paths_before_configure(self):
         # This runs the real driver and overlay guard against a disposable
         # source. Stop at tool discovery: no Git, configure or build is needed.
@@ -5898,6 +5983,52 @@ class PrivateFixtureFloors(unittest.TestCase):
                 self.assertEqual(failure_stages(summary), ['ctest-private-fixtures'])
                 self.assertIn(row, summary['failures'][0]['error'])
                 self.assertIn(label, summary['failures'][0]['error'])
+
+    def test_overlay_exclusion_cannot_remove_the_registration_check(self):
+        required = 'test_two_world_registration'
+        inventory = (required, 'optional', *(f'row_{i}' for i in range(1000)))
+        pin = 'a5' * 20
+        with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES=pin):
+            for labelled in ('optional', required):
+                with self.subTest(labelled=labelled):
+                    code, summary, _, _ = self.run_profile(
+                        'native', extra=['--exclude-label', 'weekend'],
+                        ctest_shard_inventory=inventory, ctest_shard_labelled=(labelled,))
+                    if labelled == 'optional':
+                        self.assertEqual(code, 0, summary['failures'])
+                    else:
+                        self.assertEqual(code, 1)
+                        self.assertEqual(failure_stages(summary), ['ctest-private-fixtures'])
+                        for token in (required, 'weekend', pin):
+                            self.assertIn(token, summary['failures'][0]['error'])
+
+    def test_overlay_accounts_for_lab_tapes_by_execution(self):
+        tape = 'test_requested_bar_grid_private_tapes'
+        rows = (*self.pinned_probe(1), 'test_two_world_registration', 'optional')
+        pin = 'c3' * 20
+        with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES=pin):
+            for option, registered, expected in (
+                    ('OFF', False, 'unavailable'), ('ON', False, 'missing'), ('ON', True, 'ran')):
+                with self.subTest(option=option, registered=registered):
+                    code, summary, _, _ = self.run_profile(
+                        'release', extra=['--min-tests', '1'], cache_lab_only_tests=option,
+                        ctest_shard_inventory=(*rows, tape) if registered else rows)
+                    if expected == 'missing':
+                        self.assertEqual(code, 1)
+                        for token in (pin, tape, 'PINEFORGE_LAB_ONLY_TESTS'):
+                            self.assertIn(token, summary['failures'][0]['error'])
+                    else:
+                        self.assertEqual(code, 0, summary['failures'])
+                        self.assertEqual(tape in summary['ctestBuildResults']['ran'], registered)
+                    self.assertEqual(summary.get('ctestLabOnly', {}).get(tape), expected)
+            # A different result keeps the total unchanged in a full run.
+            code, summary, _, _ = self.run_profile(
+                'native', cache_lab_only_tests='ON', ctest_registered=2,
+                ctest_registered_names=(tape, 'optional'),
+                ctest_raw=named_ctest_output(('other', 'optional')))
+            self.assertEqual(code, 1)
+            self.assertEqual(summary['ctestLabOnly'][tape], 'not run')
+            self.assertIn(tape, summary['failures'][0]['error'])
 
     def absent_run(self, profile, registered, pinned_skips, extra_skips=()):
         """A real Driver run of the absent world with a scripted registry."""

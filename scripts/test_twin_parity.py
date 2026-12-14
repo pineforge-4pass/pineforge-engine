@@ -385,6 +385,36 @@ class TwinParity(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PINEFORGE_PRIVATE_FIXTURES": pin}):
             self.assertEqual(compare()["matched"], 2)
 
+    def test_declared_twin_source_refusal_names_the_fixture_revision_and_path(self):
+        root, inventory, ledger = self.fixture(BASE, "")
+        source = "tests/test_case_l4d.cpp"
+        (root / "tests/test_case.cpp").write_text(BASE)
+        (root / "tests/private_fixture_rows.txt").write_text("test_case_l4d\n")
+        (root / "tests/private_fixture_paths.txt").write_text(
+            f"D tests/invented_private\nF {source}\n")
+        pin = "c4" * 20
+
+        def compare():
+            return checker.check_inventory(root=root, inventory=inventory, ledger=ledger,
+                                           base_reader=lambda _: BASE, names=["test_case"])
+
+        with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES=pin):
+            self.assertEqual(compare()["matched"], 2)
+            (root / source).unlink()
+            with self.assertRaises(checker.ParityError) as caught:
+                compare()
+            self.assertIn(pin, str(caught.exception))
+            self.assertIn(source, str(caught.exception))
+        with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES=""):
+            self.assertEqual(compare()["skipped"], 1)
+        # A different match for the discovery glob cannot replace the declared source.
+        (root / "tests/test_case_l4a.cpp").write_text(BASE)
+        with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES=pin):
+            with self.assertRaises(checker.ParityError) as caught:
+                compare()
+            self.assertIn(source, str(caught.exception))
+            self.assertIn(pin, str(caught.exception))
+
     def test_pinned_family_missing_local_include_skips_without_overlay(self) -> None:
         twin_src = (
             '#include "missing_fixture.hpp"\n'

@@ -2397,7 +2397,7 @@ add_test(NAME test_run_json_selected_window
         ${PROJECT_SOURCE_DIR}/tests/test_run_json_selected_window.py
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 add_test(NAME test_run_json_nonfinite_report
-    COMMAND ${Python3_EXECUTABLE} -B -m pytest -p no:cacheprovider
+    COMMAND ${Python3_EXECUTABLE} -B -m pytest -rs -p no:cacheprovider
         --basetemp "${CMAKE_BINARY_DIR}/pytest-tmp/test_run_json_nonfinite_report"
         ${PROJECT_SOURCE_DIR}/tests/test_run_json_nonfinite_report.py
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
@@ -4894,7 +4894,7 @@ add_test(NAME test_two_world_registration_controls COMMAND ${Python3_EXECUTABLE}
 set_tests_properties(test_two_world_registration_controls PROPERTIES
     ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp")
 add_test(NAME test_oracle_fixture_checks COMMAND ${Python3_EXECUTABLE} -B
-    ${PROJECT_SOURCE_DIR}/scripts/test_oracle_fixture_checks.py)
+    ${PROJECT_SOURCE_DIR}/scripts/test_oracle_fixture_checks.py -v)
 # R5 P6: every NativeRunSpec field the Pine adapter's project() never assigns
 # has a ruling row in ADR-0001 naming executed native consumers (the price grid
 # and the risk limits are native-only by ruling), plus the check's mutation
