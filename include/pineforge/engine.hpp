@@ -1326,31 +1326,15 @@ protected:
     }
 
     // --- Lot-increment floors ---
-    // Floor a quantity to the instrument's lot increment (qty_step_). A
-    // quotient that is only binary64 residue below an integer is treated as
-    // that integer (a 1e-6-of-a-step tolerance), so an on-grid request such
-    // as 1 / 0.00001 does not lose a whole lot because the quotient
-    // materializes as 99999.999999..., while a genuinely off-grid request
-    // still floors. When the floor would be a no-op the original double is
-    // returned, so the tolerance never increases a requested quantity;
-    // qty_step_ == 0 (the corpus default) leaves every quantity untouched,
-    // and a quantity may floor to zero (no floor-to-one-step fallback).
-    //
-    // No production code calls either floor: the Pine adapter sizes and
-    // floors its own lots (src/source/pine_adapter.cpp, measured by
-    // test_adapter_sizing_relower), and a native host sizes with Sized /
-    // native_sized_units over the run spec's quantity_grid. They stay
-    // because twin-parity-frozen suites pin them
-    // (test_qty_step_epsilon_floor_l4b, the frozen-size oracle rows).
-    // Calibration record: the floor-not-round rule was verified row-for-row
-    // on TradingView's DCA / safety-order quantities (baseOrderSize/close).
+    // Rule 18c: count whole steps from the decimal request. Convert back
+    // with the decimal step so a binary product cannot add a fraction.
     double apply_qty_step(double qty) const {
         if (qty_step_ <= 0.0 || !std::isfinite(qty) || qty <= 0.0) return qty;
-        double floored = std::floor(qty / qty_step_ + 1e-6) * qty_step_;
-        return floored < qty ? floored : qty;
+        const double steps = order_action::asked_step_count(qty, qty_step_);
+        return std::min(qty, static_cast<double>(steps * order_action::decimal_amount(qty_step_)));
     }
 
-    // The same floor for a percent-derived exit leg: 50% of an on-grid
+    // A separate floor for a percent-derived exit leg: 50% of an on-grid
     // position is often exactly on-grid in real numbers but lands one ulp
     // below the grid ratio in doubles (2.7051/0.0001 = 27050.999999…), and a
     // plain floor would knock such a leg a FULL step down; the tolerance
