@@ -80,9 +80,7 @@ public:
             if (c_.mode == Mode::CloseBaseSameIdReissue) {
                 strategy_entry("turn", !c_.seed_long);
             } else if (c_.mode == Mode::OppositeSideReissueS7) {
-                // derived from recorded REX batch 1 (same-id opposite-side re-call of a pending
-                // market order, same calculation); the old two-trade value was engine output
-                // with no TradingView reading.
+                // recorded (probe psh P9: a same-id opposite-side re-call of a pending market order stops with RE10028 on bar 2, both seeds)
                 reissue_bar = i;
                 strategy_entry("turn", c_.seed_long);
                 reissue_returned = true;
