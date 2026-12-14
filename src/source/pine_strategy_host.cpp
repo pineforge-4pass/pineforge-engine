@@ -2850,10 +2850,10 @@ void source::PineStrategyHost::present_report(ReportC* out) const {
     auto sums = out->total_trades == out->trades_len
         ? internal::ProfitSums{} : report_closed_profit_sums();
     for (int index = 0; index < out->trades_len; ++index) sums.add(out->trades[index].pnl);
-    out->net_profit = sums.net();
+    const double marked_profit = sums.net();
     last.time_ms = report_quote_time_ms_;
-    last.equity = initial_capital_ + out->net_profit;
-    amend_report_replay_point(last.time_ms, report::EquityBasis::terminal_quote, out->net_profit);
+    last.equity = initial_capital_ + marked_profit;
+    amend_report_replay_point(last.time_ms, report::EquityBasis::terminal_quote, marked_profit);
 }
 
 void source::PineStrategyHost::record_applied_range_end() {

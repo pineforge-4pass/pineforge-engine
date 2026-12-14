@@ -238,15 +238,18 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     rows.clear();
     rows.reserve(closed + open - trade_start);
     auto sums = state.profit_prefix;
-    for (std::size_t i = trade_start; i < closed + open; ++i) {
-        const Trade row = i < closed ? engine.trades_.numeric_at(i)
-                                    : engine.range_end_trades_.row(i - closed);
+    const auto append = [&](const Trade& row) {
         ++state.work.trade_rows_materialized;
         report::validate_trade(row);
         rows.push_back(internal::report_trade_row(row));
+    };
+    for (std::size_t i = trade_start; i < closed; ++i) {
+        const Trade row = engine.trades_.numeric_at(i);
+        append(row);
         (void)report::add_profit(sums, row.pnl);
         ++state.work.trade_rows_folded;
     }
+    for (const auto& row : engine.range_end_trades_) append(row);
 
     const auto old_points = state.points;
     patch.equity.offset = old_points ? old_points - 1 : 0;

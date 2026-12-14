@@ -8,7 +8,6 @@
 #include <pineforge/order_action.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_adapter.hpp>
-#include <pineforge/source/pine_policy_support.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -306,8 +305,6 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     stage.after_qty = step_units(total, market.step);
     if (fill.opened) weighted += part.price * stage.opening;
     if (stage.survivors.empty()) stage.after_price = fill.opened ? part.price : 0.0;
-    else if (!fill.opened && stage.survivors.size() == 1)
-        stage.after_price = stage.survivors.front().price;
     else stage.after_price = weighted / stage.after_qty;
 
     if (flat_fee) {
@@ -449,7 +446,7 @@ bool OrderLink::Run::book_children() {
         for (const auto lot : order) {
             const auto& transaction = whole[lot];
             const auto& child = children[originals[lot].turn];
-            const double ticket = tv_money_round(originals[lot].exit_fee);
+            const double ticket = originals[lot].exit_fee;
             double fee_left = ticket;
             while (amended.size() < slices.size() && slices[amended.size()].child == lot) {
                 const auto& slice = slices[amended.size()];
@@ -464,9 +461,9 @@ bool OrderLink::Run::book_children() {
                     const double exit = host.commission_type_ == CommissionType::CASH_PER_ORDER
                         ? take_flat_fee(ticket, fee_left, slice.steps, child.steps, last)
                         : ticket * row.qty / transaction.qty;
-                    row.commission = tv_money_round(tv_money_round(entry * share) + tv_money_round(exit));
+                    row.commission = entry * share + exit;
                 }
-                row.pnl = tv_money_round((original.pnl + original.commission) * share) - row.commission;
+                row.pnl = (original.pnl + original.commission) * share - row.commission;
                 const double cost = row.entry_price * row.qty * settings.point_value * rate;
                 row.pnl_pct = cost > 0 ? row.pnl / cost * 100 : 0;
                 row.max_runup *= share;
@@ -572,7 +569,7 @@ bool OrderLink::Run::book_children() {
                     marker.fees = recut && host.commission_value_ != 0;
                     if (marker.fees) {
                         marker.whole_exit_fee = originals[slice.lot].exit_fee;
-                        marker.transaction_fee = tv_money_round(originals[slice.child].exit_fee);
+                        marker.transaction_fee = originals[slice.child].exit_fee;
                     }
                     replay->replace(first + j, marker);
                 }

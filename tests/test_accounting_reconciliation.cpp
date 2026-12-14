@@ -152,9 +152,10 @@ static void test_reconciliation_identities() {
         range_end_total += expected;
     }
 
-    // Report mirror foots to the cached sum plus the range-end rows.
     ReportC r{}; p.fill_report(&r);
-    CHECK(near(r.net_profit, p.net_sum() + range_end_total));
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK(near(r.net_profit, p.net_sum()));
+    CHECK(near(r.metrics.all.net_profit, p.net_sum() + range_end_total));
     CHECK(r.total_trades == p.trade_count() + (int)p.range_end_rows().size());
     BacktestEngine::free_report(&r);
 }

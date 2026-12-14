@@ -138,8 +138,10 @@ void compare(bool long_side, bool stream, bool magnifier = true,
     CHECK(presented ? change != 0.0 : change == 0.0);
     double row_net_profit = 0.0;
     for (int index = 0; index < after.trades_len; ++index) row_net_profit += after.trades[index].pnl;
-    CHECK(presented ? after.net_profit == row_net_profit : after.net_profit == before.net_profit);
-    CHECK(!presented || after.net_profit == after.metrics.all.net_profit);
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK(after.net_profit == before.net_profit);
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK(!presented || row_net_profit == after.metrics.all.net_profit);
     CHECK(before.equity_curve_len == after.equity_curve_len);
     for (std::int64_t index = 0; index < before.equity_curve_len; ++index) {
         auto normalized = after.equity_curve[index];
@@ -152,7 +154,6 @@ void compare(bool long_side, bool stream, bool magnifier = true,
         CHECK(std::memcmp(&normalized, &before.equity_curve[index], sizeof(normalized)) == 0);
     }
     auto normalized = after;
-    normalized.net_profit = before.net_profit;
     normalized.trades = before.trades;
     normalized.equity_curve = before.equity_curve;
     normalized.broker_state_hash = before.broker_state_hash;

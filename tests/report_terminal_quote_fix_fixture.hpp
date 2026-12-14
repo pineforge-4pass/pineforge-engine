@@ -129,16 +129,19 @@ inline void require_quote_rows(const QuoteHost& host, const ReportC& report) {
     require(host.report_terminal_quote_applied(report), "L8c terminal quote did not apply");
     int marks = 0;
     double net = 0.0;
+    double closed = 0.0;
     for (int i = 0; i < report.trades_len; ++i) {
         const auto& row = report.trades[i];
         net += row.pnl;
         if (row.open_at_end) {
             ++marks;
             require(row.exit_price == 112.0, "open row did not receive terminal price");
-        }
+        } else closed += row.pnl;
     }
     require(marks == 2, "L8c fixture did not leave two open rows");
-    require(same_bits(report.net_profit, net), "FULL net profit differs from its marked rows");
+    // Derived from rule 25 (machine play); no TradingView reading
+    require(same_bits(report.net_profit, closed), "FULL net profit differs from its closes");
+    require(same_bits(report.metrics.all.net_profit, net), "FULL trade statistics lost a mark");
     require(report.equity_curve_len > 1, "L8c fixture has no equity history");
     require(same_bits(report.equity_curve[report.equity_curve_len - 1].equity,
                       10000.0 + net), "FULL terminal equity lost open PnL");

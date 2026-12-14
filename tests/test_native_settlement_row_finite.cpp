@@ -698,7 +698,8 @@ void run_terminal_quote_row(const char* name, QuoteCase which, bool emit_snapsho
             Snapshot normalized;
             snapshot_trade(normalized, projected);
             CHECK(normalized.words == before.words);
-            CHECK(report.net_profit == 12.0 && report.metrics.all.net_profit == 12.0);
+            // Derived from rule 25 (machine play); no TradingView reading
+            CHECK(report.net_profit == 0.0 && report.metrics.all.net_profit == 12.0);
             const auto& last = report.equity_curve[report.equity_curve_len - 1];
             CHECK(last.time_ms == quote_time && last.equity == 10012.0);
             pineforge::ReportC repeated{};

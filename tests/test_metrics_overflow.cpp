@@ -108,10 +108,10 @@ public:
 };
 
 void report_trade_assembly() {
-    for (bool tail : {false, true}) {
+    {
         ReportRowsHost host;
         host.append(trade(1e308));
-        host.append(trade(1e308), tail);
+        host.append(trade(1e308));
         nonfinite("report_net_profit_sum", "summary.net_pnl", [&] {
             ReportC out{};
             try { host.read(out); }
@@ -125,6 +125,19 @@ void report_trade_assembly() {
             }
             BacktestEngine::free_report(&out);
         });
+    }
+    {
+        row = "terminal_mark_outside_realized_sum";
+        ReportRowsHost host;
+        host.append(trade(1e308));
+        host.append(trade(1e308), true);
+        ReportC out{};
+        host.read(out);
+        // Derived from rule 25 (machine play); no TradingView reading
+        CHECK(out.net_profit == 1e308);
+        CHECK(out.total_trades == 2 && out.trades_len == 2);
+        CHECK(out.trades && out.trades[0].pnl == 1e308 && out.trades[1].pnl == 1e308);
+        BacktestEngine::free_report(&out);
     }
     ReportRowsHost corrupted;
     auto bad = trade(1);
@@ -160,7 +173,8 @@ void report_trade_assembly() {
     finite.append(trade(-1), true);
     ReportC out{};
     finite.read(out);
-    CHECK(out.trades_len == 2 && out.total_trades == 2 && out.net_profit == 2);
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK(out.trades_len == 2 && out.total_trades == 2 && out.net_profit == 3);
     CHECK(out.trades[0].pnl == 3 && out.trades[1].pnl == -1);
     BacktestEngine::free_report(&out);
 }
@@ -429,6 +443,7 @@ void sub_day_monotonic_returns() {
             {kTime, capital, 0}, {kTime + span, final_equity, 0},
         };
         const double ratio = final_equity / capital;
+        // HEAD's outcome kept; no TradingView reading (probe row :34)
         const double expected = (ratio - 1.0) * (1.0 / span_years) * 100.0;
         const auto got = metrics::compute_equity_stats(
             curve, 2, capital, "UTC", 1, 1, 0, final_equity - capital);
@@ -507,7 +522,13 @@ void compounded_overflow_fallback() {
 void bar_ratio_span_boundary() {
     // Both ratios always equal the frozen walk. Only sub-day CAGR/calmar
     // use the proportional formula; at and above one day compounding fits.
-    const std::int64_t spans[] = {7 * 60'000, kDay - 1, kDay, kDay + 1};
+    const std::int64_t spans[] = {
+        // HEAD's outcome kept; no TradingView reading (probe row :34)
+        7 * 60'000,
+        // HEAD's outcome kept; no TradingView reading (probe row :34)
+        kDay - 1,
+        kDay, kDay + 1,
+    };
     for (const std::int64_t span : spans) {
         row = span < kDay ? "sub_day_finite_bar_ratios" : "one_day_finite_bar_ratios";
         const pf_equity_point_t curve[] = {
@@ -598,9 +619,10 @@ void short_span_real_report() {
                 CHECK(same_bits(report.equity_curve[i].equity, expected_curve[i].equity));
             }
         }
-        CHECK(report.net_profit == 800);
+        // Derived from rule 25 (machine play); no TradingView reading
+        CHECK(report.net_profit == 0 && report.metrics.all.net_profit == 800);
         auto reference = equity_stats_reference::compute_equity_stats(
-            expected_curve, 8, spec.initial_capital, "UTC", 100, 900, 0, 800);
+            expected_curve, 8, spec.initial_capital, "UTC", 100, 900, 0, 0);
         CHECK(std::isfinite(reference.sharpe_bar) && std::isfinite(reference.sortino_bar));
         // Expected return and span come from the input tape, not ReportC.
         const double final_equity = spec.initial_capital

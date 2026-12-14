@@ -432,7 +432,8 @@ void BacktestEngine::fill_report(ReportC* out) const try {
 // Copy ``trades_`` — followed by ``range_end_trades_``, the report-only rows
 // of a position still open after the final bar
 // (NativeExecutionConsumer::append_open_position_report_rows) — into a
-// freshly heap-allocated TradeC[] on ``out`` and accumulate ``net_profit``.
+// freshly heap-allocated TradeC[] on ``out``. Only booked closes contribute
+// to net profit. Marks are displayed and counted with the other rows.
 // A FULL sink allocates only the range-end view. The SUMMARY_ONLY and STREAMED
 // routes allocate no TradeC array at all: they keep the logical total and fold
 // the same rows one at a time. free_report owns the FULL arrays.
@@ -447,90 +448,29 @@ void BacktestEngine::fill_trades_section(ReportC* out) const {
     if (!sink_generation && trades_.base() != 0)
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
             "array report requires the sealed trade rows in the report sink");
-    const int n_closed = (int)trades_.size();
-    const int n = n_closed + (int)range_end_trades_.size();
     out->total_trades = 0;
     out->trades_len = 0;
     out->net_profit = 0.0;
-    internal::ProfitSums sums;
-    const auto account = [&](double pnl) { out->net_profit = report::add_profit(sums, pnl); };
-    if (report_mode_ != ReportMode::FULL) {
-        // O1 R13: summary and streamed capture keep the logical total and the
-        // two signed totals and materialize no TradeC row array. Every row
-        // enters once, in report order: the closed rows first, then one
-        // rebuilt range-end row per open lot. A streamed run's closed rows
-        // are already at the sink cursor, so only their fold prefix is read.
-        out->trades = nullptr;
-        if (sink_generation) {
-            sums = report_closed_profit_sums();
-            out->net_profit = sums.net();
-            out->total_trades = n_closed;
-        } else {
-            for (std::size_t index = trades_.base(); index < trades_.size(); ++index) {
-                const Trade trade = trades_.numeric_at(index);
-                report::validate_trade(trade);
-                ++out->total_trades;
-                account(trade.pnl);
-            }
-        }
-        for (const auto& row : range_end_trades_) {
-            report::validate_trade(row);
-            ++out->total_trades;
-            account(row.pnl);
-        }
-        return;
-    }
+    const auto resident = sink_generation ? open : closed + open;
+    out->trades = report_mode_ == ReportMode::FULL && resident ? new TradeC[resident] : nullptr;
+    const auto append = [&](const Trade& row) {
+        report::validate_trade(row);
+        if (out->trades) out->trades[out->trades_len++] = report_trade_row(row);
+        ++out->total_trades;
+    };
     if (sink_generation) {
-        // The hook can re-mark open lots, but closed history is immutable.
-        // Never materialize that history merely to discard it at finalization.
-        const int open_count = (int)range_end_trades_.size();
-        sums = report_closed_profit_sums();
-        out->net_profit = sums.net();
-        out->total_trades = n_closed;
-        out->trades = open_count > 0 ? new TradeC[open_count] : nullptr;
-        for (int i = 0; i < open_count; ++i) {
-            const Trade row = range_end_trades_.row((std::size_t)i);
-            report::validate_trade(row);
-            out->trades[i] = report_trade_row(row);
-            out->trades_len = i + 1;
-            out->total_trades = n_closed + i + 1;
-            account(out->trades[i].pnl);
-        }
-        return;
-    }
-
-    if (n > 0) {
-        out->trades = new TradeC[n];
-
-        for (int i = 0; i < n; i++) {
-            // Closed and terminal rows are detached values. Only the FULL
-            // route's owning output array retains per-row report storage.
-            const Trade t = (i < n_closed)
-                ? trades_.numeric_at(static_cast<std::size_t>(i))
-                : range_end_trades_.row(static_cast<std::size_t>(i - n_closed));
-            report::validate_trade(t);
-            out->trades[i].entry_time = t.entry_time;
-            out->trades[i].exit_time = t.exit_time;
-            out->trades[i].entry_price = t.entry_price;
-            out->trades[i].exit_price = t.exit_price;
-            out->trades[i].pnl = t.pnl;
-            out->trades[i].pnl_pct = t.pnl_pct;
-            out->trades[i].is_long = t.is_long ? 1 : 0;
-            out->trades[i].max_runup = t.max_runup;
-            out->trades[i].max_drawdown = t.max_drawdown;
-            out->trades[i].qty = t.qty;
-            out->trades[i].commission = t.commission;
-            out->trades[i].entry_bar_index = t.entry_bar_index;
-            out->trades[i].exit_bar_index = t.exit_bar_index;
-            out->trades[i].open_at_end = t.open_at_end ? 1 : 0;
-            // A partial report keeps each fully initialized row, including
-            // this one if only the following aggregate overflows.
-            out->trades_len = out->total_trades = i + 1;
-            account(t.pnl);
-        }
+        out->net_profit = report_closed_profit_sums().net();
+        out->total_trades = static_cast<int>(closed);
     } else {
-        out->trades = nullptr;
+        internal::ProfitSums sums;
+        for (std::size_t i = 0; i < closed; ++i) {
+            const Trade trade = trades_.numeric_at(i);
+            // Retain the initialized row even if the following sum overflows.
+            append(trade);
+            out->net_profit = report::add_profit(sums, trade.pnl);
+        }
     }
+    for (const auto& row : range_end_trades_) append(row);
 }
 
 internal::ProfitSums BacktestEngine::report_closed_profit_sums() const {
@@ -618,7 +558,7 @@ void compute_report_metrics(pf_metrics_t& result,
     result.equity = metrics::compute_equity_stats(
         equity_curve, equity_len, initial_capital, chart_timezone,
         first_bar_open, last_close, bars_in_market,
-        net_profit,    // includes the range-end rows, like the trades
+        net_profit,
         observation_count);
 }
 

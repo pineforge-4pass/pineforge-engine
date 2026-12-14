@@ -41,8 +41,8 @@
  *      script close on the same bar would have booked 258.48).
  *   F. Equity curve: points before the shorter run's final bar are identical
  *      to a run that stops one bar earlier; the last point is re-marked to the
- *      flat account so equity == capital + net_profit + open_profit(0)
- *      holds, and the report's net_profit / total_trades include the row.
+ *      flat account. The mark enters trade statistics and the logical
+ *      count, while net_profit includes booked closes only.
  *   J. Drawdown / run-up: the compute_equity_stats curve walk reproduces the
  *      engine's scalar extremes with commission and a position open at the
  *      end whose last bar is the trough (or ends a recovery from it) — the
@@ -208,7 +208,9 @@ static void test_open_long_at_end() {
         CHECK(rep.trades[0].exit_bar_index == 3);
         CHECK(rep.trades[0].exit_time == 4 * kDay);
     }
-    CHECK_NEAR(rep.net_profit, 258.50 - 252.00, 1e-9); // one row, gross 6.50
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK(rep.net_profit == 0.0);
+    CHECK_NEAR(rep.metrics.all.net_profit, 258.50 - 252.00, 1e-9);
     CHECK(rep.metrics.all.num_trades == 1);
     CHECK(rep.metrics.longs.num_trades == 1);
     // The last point is the flat account: the row is closed, nothing is open.
@@ -287,7 +289,8 @@ static void test_commission_applied_like_a_close() {
     eng.fill_report(&rep);
     const pf_equity_point_t& last = eng.curve().back();
     CHECK_NEAR(last.open_profit, 0.0, 1e-12);
-    CHECK_NEAR(last.equity, 100000.0 + rep.net_profit, 1e-9);
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK_NEAR(last.equity, 100000.0 + rep.metrics.all.net_profit, 1e-9);
     // Capital + 6.50 gross - 0.5105 commission = 100,005.9895.
     CHECK_NEAR(last.equity, 100000.0 + (258.50 - 252.00) - (252.00 * 0.001 + 258.50 * 0.001), 1e-9);
     CHECK_NEAR(rep.metrics.all.commission_paid, 252.00 * 0.001 + 258.50 * 0.001, 1e-12);
@@ -349,9 +352,11 @@ static void test_equity_curve_earlier_points_unchanged() {
     full.fill_report(&rep);
     const pf_equity_point_t& last = full.curve().back();
     CHECK_NEAR(last.open_profit, 0.0, 1e-12);
-    CHECK_NEAR(last.equity, 100000.0 + rep.net_profit + last.open_profit, 1e-9);
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK_NEAR(last.equity, 100000.0 + rep.metrics.all.net_profit + last.open_profit, 1e-9);
     // Full net PnL = 10 - (0.252 + 0.262) = 9.486.
-    CHECK_NEAR(rep.net_profit, (262.00 - 252.00) - (252.00 * 0.001 + 262.00 * 0.001), 1e-9);
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK_NEAR(rep.metrics.all.net_profit, (262.00 - 252.00) - (252.00 * 0.001 + 262.00 * 0.001), 1e-9);
     // The curve walk reproduces the re-folded scalars on both runs.
     CHECK_NEAR(rep.metrics.equity.max_equity_drawdown, full.max_dd(), 1e-9);
     CHECK_NEAR(rep.metrics.equity.max_equity_runup, full.max_ru(), 1e-9);
@@ -390,7 +395,9 @@ static void test_pyramiding_two_rows() {
     ReportC rep{};
     eng.fill_report(&rep);
     CHECK(rep.total_trades == 2);
-    CHECK_NEAR(rep.net_profit, (258.50 - 252.00) + (258.50 - 254.50), 1e-9);
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK(rep.net_profit == 0.0);
+    CHECK_NEAR(rep.metrics.all.net_profit, (258.50 - 252.00) + (258.50 - 254.50), 1e-9);
     BacktestEngine::free_report(&rep);
 }
 
@@ -414,7 +421,9 @@ static void test_closed_then_open_rows_ordered() {
         CHECK(rep.trades[1].open_at_end == 1);
         CHECK(rep.trades[1].entry_bar_index == 5);
         CHECK(rep.trades[1].exit_bar_index == 7);
-        CHECK_NEAR(rep.net_profit, rep.trades[0].pnl + rep.trades[1].pnl, 1e-12);
+        // Derived from rule 25 (machine play); no TradingView reading
+        CHECK(rep.net_profit == rep.trades[0].pnl);
+        CHECK_NEAR(rep.metrics.all.net_profit, rep.trades[0].pnl + rep.trades[1].pnl, 1e-12);
     }
     BacktestEngine::free_report(&rep);
 }

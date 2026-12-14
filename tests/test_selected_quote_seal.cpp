@@ -479,7 +479,9 @@ void off_retains(bool long_side) {
     ReadReport second;
     host.fill_report(&second.raw);
     check_quote_presented(host, second.raw, quote_time, 105.0);
-    CHECK(second.raw.net_profit != first.raw.net_profit);
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK(second.raw.net_profit == first.raw.net_profit);
+    CHECK(second.raw.metrics.all.net_profit != first.raw.metrics.all.net_profit);
 
     // A late invalid call still refuses and leaves the accepted quote in force.
     CHECK(!host.set_report_terminal_quote(quote_time, kNaN));

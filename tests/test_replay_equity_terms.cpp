@@ -87,7 +87,9 @@ void terminal_quote_with_open_lots() {
     const auto row = last_q(path);
     require(std::strcmp(row.basis, "terminal_quote") == 0
                 && row.net != 0.0 && row.term != 0.0, "terminal Q lacks nonzero operands");
-    require(same_bits(row.term, out.value.net_profit), "terminal term is not presented net");
+    // Derived from rule 25 (machine play); no TradingView reading
+    require(same_bits(row.term, out.value.metrics.all.net_profit), "terminal term is not marked net");
+    require(same_bits(row.net, out.value.net_profit), "terminal quote changed realized profit");
     const auto& last = out.value.equity_curve[out.value.equity_curve_len - 1];
     require(same_bits(last.equity, 10000.0 + row.term),
             "terminal quote did not use capital plus presented net");

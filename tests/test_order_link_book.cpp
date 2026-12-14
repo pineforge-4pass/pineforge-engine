@@ -1,6 +1,7 @@
 #include "../src/source/order_link_run.hpp"
 
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -41,6 +42,32 @@ struct Host final : source::PineStrategyHost {
     void on_source_bar(const Bar&) override {}
     const auto& lots() const { return pyramid_entries_; }
     std::uint64_t fills() const { return broker_fill_event_seq_; }
+    using source::PineStrategyHost::open_trade_max_runup_percent;
+    using source::PineStrategyHost::open_trade_max_drawdown_percent;
+    using source::PineStrategyHost::closed_trade_max_runup_percent;
+    using source::PineStrategyHost::closed_trade_max_drawdown_percent;
+
+    void check_open_ratios() {
+        current_bar_.close = -10;
+        auto& lot = pyramid_entries_.at(0);
+        lot.max_runup = 4;
+        lot.max_drawdown = 2;
+        lot.sampled_max_runup = 6;
+        lot.sampled_max_drawdown = 1;
+        assert(std::isnan(open_trade_profit_percent(0)));
+        assert(BacktestEngine::open_trade_max_runup_percent(0) == 0.0);
+        assert(BacktestEngine::open_trade_max_drawdown_percent(0) == 0.0);
+        assert(open_trade_max_runup_percent(0) == 0.0);
+        assert(open_trade_max_drawdown_percent(0) == 0.0);
+    }
+
+    void check_closed_ratios() const {
+        assert(closed_trade(0).pnl_pct == 0.0);
+        assert(BacktestEngine::closed_trade_max_runup_percent(0) == 0.0);
+        assert(BacktestEngine::closed_trade_max_drawdown_percent(0) == 0.0);
+        assert(closed_trade_max_runup_percent(0) == 0.0);
+        assert(closed_trade_max_drawdown_percent(0) == 0.0);
+    }
 };
 
 struct Book {
@@ -130,6 +157,87 @@ void one_taken_lot_closes_two_trades() {
     b.row(0, "older", "", 8, "out", "take", 16, 1, 8, CloseCause::Unspecified, true);
     b.row(1, "younger", "", 12, "out", "take", 16, 2, 8, CloseCause::Unspecified, true);
     b.lot(0, 29, 2, "younger", "", 12, 1, 2);
+}
+
+void weighted_price_after_partial_close() {
+    Book b(CommissionType::PERCENT, 0, false, 0.1);
+    b.run.settle({b.call(Note::Entry, "first", ""), Side::Buy, 2, 3, {}, 2, 17});
+    b.run.settle({b.call(Note::Close, "first", ""), Side::Sell, 1, 4, {{17, 1}}});
+    const auto& lot = b.host.lots().at(0);
+    const double weighted = lot.price * lot.qty / lot.qty;
+    assert(weighted != lot.price);
+    b.position(0.1, weighted, 1, 1, 2);
+}
+
+void excursion_percent_at_a_constant_rate() {
+    Book b(CommissionType::PERCENT, 0, false);
+    b.run.rate = 0.1;
+    auto& account = b.run.account;
+    account.rate(b.run.rate);
+    const auto entry = b.call(Note::Entry, "lot", "");
+    account.booked({17, 3, 4, true, entry.ref, 3, {}}, 0);
+    b.run.filled({entry, Side::Buy, 3, 4, {}, 3, 17});
+    account.look(7, 0);
+    account.look(1, 0);
+    b.run.update_open_excursions();
+
+    // The open lot carries money per unit in current units. The closed
+    // lot carries the amount in account currency.
+    constexpr double per_unit = 3.0 * 0.1;
+    constexpr double open_pct = per_unit * (3.0 / 0.1) / 12.0 * 100.0;
+    constexpr double closed_pct = per_unit * 3.0 / 12.0 * 100.0;
+    assert(b.host.open_trade_max_runup_percent(0) == open_pct);
+    assert(b.host.open_trade_max_drawdown_percent(0) == open_pct);
+    const auto close = b.call(Note::Close, "lot", "");
+    account.booked({17, 3, 4, false, close.ref, 3, {{17, 3}}}, 0);
+    b.run.filled({close, Side::Sell, 3, 4, {{17, 3}}});
+    assert(b.host.closed_trade_max_runup_percent(0) == closed_pct);
+    assert(b.host.closed_trade_max_drawdown_percent(0) == closed_pct);
+}
+
+void negative_entry_cost_percentages() {
+    Book b(CommissionType::PERCENT, 0, false);
+    b.run.settle({b.call(Note::Entry, "short", ""), Side::Sell, 2, -8, {}, 2, 17});
+    b.host.check_open_ratios();
+    b.run.settle({b.call(Note::Close, "short", ""), Side::Buy, 2, -10, {{17, 2}}});
+    b.host.check_closed_ratios();
+}
+
+void fifo_slices_keep_ticket_and_profit_precision() {
+    constexpr double fee = 1.0 + 0x1p-34;
+    constexpr double rate = 1.0 + 0x1p-36;
+    Book b(CommissionType::CASH_PER_ORDER, fee, false);
+    b.run.rate = rate;
+    b.run.settle({b.call(Note::Entry, "older", ""), Side::Buy, 4, -8, {}, 4, 17});
+    b.run.settle({b.call(Note::Entry, "younger", ""), Side::Buy, 2, -8, {}, 2, 23});
+
+    // The younger child's ticket closes half the older lot. The next
+    // ticket closes the other half and the entire younger lot.
+    const auto exit = b.call(Note::Exit, "all", "");
+    b.run.children = {{exit, Side::Sell, 2, -7, {{23, 2}}},
+                      {exit, Side::Sell, 4, -7, {{17, 4}}}};
+    b.run.children[0].owner = 23;
+    b.run.children[1].owner = 17;
+    for (const auto ticket : {17, 17, 23}) {
+        order_machine::Account::Closed cut{};
+        cut.lot = ticket;
+        cut.steps = 2;
+        b.run.rows.push_back(cut);
+    }
+    b.run.child_rows = b.run.rows.size();
+    const bool booked = b.run.book_children();
+    assert(booked);
+    b.position(0, 0, 0, 3, 4);
+    const auto first = b.host.closed_trade(0);
+    const auto second = b.host.closed_trade(1);
+    const auto last = b.host.closed_trade(2);
+    assert(first.commission == fee * 1.5);
+    assert(second.commission == fee);
+    assert(last.commission == fee * 1.5);
+    assert(first.pnl == 2 * rate - first.commission);
+    assert(second.pnl == 2 * rate - second.commission);
+    assert(last.pnl == 2 * rate - last.commission);
+    assert(first.pnl_pct == 0.0);
 }
 
 void selected_lots_and_turn() {
@@ -283,6 +391,10 @@ int main() {
     exit_names_younger_lot(false);
     exit_names_younger_lot(true);
     one_taken_lot_closes_two_trades();
+    weighted_price_after_partial_close();
+    excursion_percent_at_a_constant_rate();
+    negative_entry_cost_percentages();
+    fifo_slices_keep_ticket_and_profit_precision();
     selected_lots_and_turn();
     one_exit_over_three_lots();
     one_fee_across_a_turn(false);
