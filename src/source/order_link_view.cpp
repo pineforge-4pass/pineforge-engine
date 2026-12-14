@@ -148,17 +148,25 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
 
     for (const auto& lot : state.lots) {
         for (const auto& exit : lot.exits) {
-            if (exit.asleep) continue;
+            // Only a declared order has a note, even while waiting for its lot below.
+            if (exit.asleep || !exit.call.ref) continue;
             const auto* cover = covering(state, lot, exit);
-            for (const auto& work : exit.work) {
-                if (!work.steps) continue;
+            const auto claim = [&](Steps units) {
                 auto row = describe(exit.call);
                 row.from_entry = lot.id;
                 if (cover) request(row, *cover);
                 row.buy = lot.steps < 0;
-                row.units = work.steps * step;
+                row.units = units * step;
                 row.plan = exit.plan * step;
                 row.basis = lot.size * step;
+                return row;
+            };
+            // Show the grant once if none of its legs has a place yet.
+            // A leg reduced to zero still exists and must not reappear.
+            if (exit.work.empty() && exit.made > 0 && !emit(claim(exit.made))) return count;
+            for (const auto& work : exit.work) {
+                if (!work.steps) continue;
+                auto row = claim(work.steps);
                 const auto& leg = exit.legs[work.leg];
                 row.comment = run.texts[work.text];
                 Levels levels;
@@ -179,7 +187,7 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
         }
     }
     for (const auto& cover : state.cover) {
-        if (!cover.waiting) continue;
+        if (!cover.waiting || !cover.call.ref) continue;
         auto row = describe(cover.call);
         request(row, cover);
         Levels levels;

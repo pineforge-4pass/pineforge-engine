@@ -104,6 +104,14 @@ void admit_strategy_order_levels(const pine::orders::Settings& settings, Prices 
     admit_scaled(order.stop, value_field::order_stop_price, level(order.side, Price::Stop));
 }
 
+// Read the original terms: a declared distance can have no usable price.
+// A trailing offset alone does not declare a start.
+bool declares_leg(const OrderLink::Exit& call) {
+    return !std::isnan(call.limit) || !std::isnan(call.stop)
+        || !std::isnan(call.profit) || !std::isnan(call.loss)
+        || !std::isnan(call.trail_price) || !std::isnan(call.trail_points);
+}
+
 double check_trail_distances(const OrderLink::Exit& call, const pine::orders::Settings& settings) {
     const double tick = settings.tick;
     const auto distance = [tick](double ticks) { return ticks * tick; };
@@ -246,6 +254,8 @@ void OrderLink::exit(const Exit& call) {
     if (run.machine.lots().empty() && run.machine.orders().empty()) return;
     run.require_live_id(call.id);
     const double trail_points = check_trail_distances(call, run.settings);
+    // A reservation alone has no order note. Zero is reserved at run start.
+    const auto ref = declares_leg(call) ? run.note(Run::Note::Exit, call.id, call.comment) : 0;
     const auto leg_text = [&](const std::optional<std::string>& leg) {
         return run.text(leg && !leg->empty() ? *leg
                         : !call.comment.empty() ? call.comment
@@ -256,7 +266,7 @@ void OrderLink::exit(const Exit& call) {
         call.limit, call.stop, call.trail_price,
         call.profit, call.loss, trail_points, call.trail_offset, call.group,
         leg_text(call.comment_profit), leg_text(call.comment_loss), leg_text(call.comment_trailing),
-        run.note(Run::Note::Exit, call.id, call.comment)};
+        ref};
     pine::orders::exit(run.machine, run.settings, exit_call);
 }
 
