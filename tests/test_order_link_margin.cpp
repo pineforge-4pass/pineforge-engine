@@ -23,88 +23,17 @@ twice	close	3	capital=781039.5242319996;long=1;short=1;slippage=0;fee=percent 0;
 constexpr int closes = 10;
 constexpr std::array<int, 8> equity_bars{0, 1, 2, 3, 4, 5, 6, 9};
 
-struct Holding {
-    std::string id;
-    machine::Steps steps;
-    double price;
-};
-
-struct MoneyProgram : Program {
-    Words seen;
-    std::vector<Holding> held;
+struct MoneyProgram : AccountProgram {
     std::optional<double> last_open;
     order_words::MoneySettings money;
     std::map<order_words::Moment, Calls> schedule;
     order_words::UnitScale scale{quantity_step};
-
-    void account(const std::string& text) {
-        std::map<std::string, std::string> settings;
-        for (const auto& item : split(text, ';')) {
-            const auto parts = split(item, '=');
-            if (parts.size() != 2) invalid("one value per account field", item);
-            if (parts[1].empty()) recording_fault("the recorded account field has no value", item);
-            if (!settings.emplace(parts[0], parts[1]).second)
-                recording_fault("the recording repeats an account field", item);
-        }
-        const auto get = [&](const std::string& key) -> const std::string& {
-            const auto found = settings.find(key);
-            if (found == settings.end()) recording_fault("the account lacks " + key, text);
-            return found->second;
-        };
-        config.initial_capital = signed_number(get("capital"));
-        config.margin_long = 100 * number<double>(get("long"));
-        config.margin_short = 100 * number<double>(get("short"));
-        config.slippage = number<int>(get("slippage"));
-        quantity_step = number<double>(get("step"));
-        price_tick = number<double>(get("tick"));
-        point_value = number<double>(get("point"));
-        if (!quantity_step || !price_tick || !point_value)
-            recording_fault("the recorded step, tick or point value is zero", text);
-        scale = order_words::UnitScale(quantity_step);
-        const auto fee = words(get("fee"));
-        if (fee.size() != 2) invalid("commission kind and amount", get("fee"));
-        using pineforge::CommissionType;
-        CommissionType type;
-        if (fee[0] == "percent") type = CommissionType::PERCENT;
-        else if (fee[0] == "unit") type = CommissionType::CASH_PER_CONTRACT;
-        else if (fee[0] == "order") type = CommissionType::CASH_PER_ORDER;
-        else throw NotPlayed("unknown commission kind: " + fee[0]);
-        config.commission_type = static_cast<int>(type);
-        config.commission_value = number<double>(fee[1]);
-        if (settings.size() != 8) invalid("eight account fields", text);
-    }
 
     std::string trade_units(double quantity) const {
         // Keep a nonfinite result visible to the comparison. Rounding it
         // to a whole step could turn it into an ordinary position.
         if (!std::isfinite(quantity)) return value(quantity);
         return scale.units(std::llround(std::abs(quantity) / quantity_step));
-    }
-
-    void before(const std::string& ids, const std::string& lots) {
-        if (ids != "-") {
-            for (const auto& id : split(ids, ',')) {
-                if (id.empty()) recording_fault("the recording has an empty earlier id", ids);
-                seen.push_back(lot_id(id));
-            }
-        }
-        if (lots == "-") return;
-        for (const auto& lot : split(lots, ',')) {
-            const auto pair = split(lot, ':');
-            if (pair.size() != 2 || pair[0].empty()) invalid("id:signed units@tick", lot);
-            const auto trade = split(pair[1], '@');
-            if (trade.size() != 2 || trade[0].find_first_of("+-") != 0)
-                invalid("signed units@tick", lot);
-            const double units = signed_number(trade[0]);
-            if (!pineforge::order_action::on_quantity_grid(units, quantity_step))
-                invalid("nonzero holding on the quantity step", lot);
-            const auto steps = std::llround(units / quantity_step);
-            if (!held.empty() && (steps > 0) != (held.front().steps > 0))
-                recording_fault("the recording carries lots on both sides", lots);
-            const auto id = lot_id(pair[0]);
-            if (std::find(seen.begin(), seen.end(), id) == seen.end()) seen.push_back(id);
-            held.push_back({id, steps, number<double>(trade[1]) * price_tick});
-        }
     }
 
     void calls(const std::string& text) {
@@ -149,7 +78,8 @@ struct MoneyProgram : Program {
     }
 
     explicit MoneyProgram(const Words& row) {
-        account(row[3]);
+        if (account(row[3]).size() != 8) invalid("eight account fields", row[3]);
+        scale = order_words::UnitScale(quantity_step);
         config.pyramiding = number<int>(row[4]);
         if (row[5] != "yes" && row[5] != "no") invalid("yes or no", row[5]);
         config.process_orders_on_close = row[5] == "yes";
@@ -178,61 +108,13 @@ struct MoneyProgram : Program {
     }
 };
 
-class MoneyPlayer final : public FillPlayer {
+class MoneyPlayer final : public AccountPlayer {
     const MoneyProgram& p_;
     std::array<std::size_t, closes> ordinal_{};
     std::vector<Fill> closing_fills_;
 
-    // At the first calculation the close is already the current price.
-    // Restore prior ids without trades, and carry the lots into all three
-    // books at their booked prices. No new order, admission or entry fee.
-    void restore_holdings(const Bar& bar) {
-        auto& active = source::OrderLinkTest::active(link_);
-        auto orders = active.machine.state();
-        auto money = active.account.state();
-        orders.seen = p_.seen;
-        for (const auto& lot : p_.held) {
-            const auto ticket = ++orders.tail;
-            const auto opening = ++active.last_opening;
-            const auto size = std::abs(lot.steps);
-            const double units = lot.steps * p_.quantity_step;
-            const pineforge::execution::Fill fill{lot.price, lot.id, {}, opening, 0.0};
-            const auto result = settle_native_execution_at(
-                pineforge::order_action::Transact{units}, fill,
-                {bar.timestamp, 0, std::nullopt, active.rate});
-            if (result.status != pineforge::execution::Status::Applied ||
-                result.opened_lot_incarnation != opening || result.closed_units != 0)
-                throw NotPlayed("expected carried lot " + lot.id + " " + value(units) +
-                                ", got " + value(result.opened_units) + " opened");
-            orders.lots.push_back({ticket, lot.id, 0, lot.steps, size, lot.price, {}, {}});
-            money.lots.push_back({ticket, lot.steps, lot.price, 0});
-            active.held[ticket] = {opening, size, active.entry_lots.size()};
-            active.entry_lots.push_back(ticket);
-            active.openings[ticket] = opening;
-        }
-        active.machine.restore(std::move(orders));
-        active.account.restore(std::move(money));
-        active.machine.start();
-        const auto actual = native_open_lots(bar.close);
-        if (actual.size() != p_.held.size())
-            throw NotPlayed("expected " + std::to_string(p_.held.size()) + " carried lots, got " +
-                            std::to_string(actual.size()));
-        for (std::size_t i = 0; i < actual.size(); ++i) {
-            const auto& a = actual[i];
-            const auto& lot = p_.held[i];
-            const auto units = lot.steps * p_.quantity_step;
-            if (a.entry_label != lot.id || a.entry_price != lot.price ||
-                a.signed_units != units || a.entry_commission != 0)
-                throw NotPlayed("expected " + lot.id + ":" + value(units) + "@" +
-                                value(lot.price) + " fee 0, got " + a.entry_label + ":" +
-                                value(a.signed_units) + "@" + value(a.entry_price) +
-                                " fee " + value(a.entry_commission));
-        }
-    }
-
     void calculation(std::size_t index, const Bar& bar) override {
-        if (!index) restore_holdings(bar);
-        FillPlayer::calculation(index, bar);
+        AccountPlayer::calculation(index, bar);
         const auto& run = source::OrderLinkTest::active(link_);
         const double units = signed_position_size();
         const double balance = current_equity() + open_profit(run.here);
@@ -255,7 +137,7 @@ class MoneyPlayer final : public FillPlayer {
     }
 
 public:
-    explicit MoneyPlayer(const MoneyProgram& p) : FillPlayer(p), p_(p) {
+    explicit MoneyPlayer(const MoneyProgram& p) : AccountPlayer(p), p_(p) {
         ordinal_.front() = p.money.first - 1;
     }
     std::array<double, closes> position{}, equity{};

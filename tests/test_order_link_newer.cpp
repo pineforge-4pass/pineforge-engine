@@ -9,6 +9,7 @@
 
 namespace {
 using namespace order_link_replay;
+namespace machine = pineforge::order_machine;
 
 const Table tables[] = {
 #include "order_link_newer.inc"
@@ -20,15 +21,21 @@ const Table tables[] = {
 #include "order_link_lim_e.inc"
 };
 
-constexpr double scale = 1000;
 constexpr int bar_count = 10;
 constexpr std::int64_t chart_interval = 30 * 60'000;
 constexpr std::int64_t lower_interval = 5 * 60'000;
 constexpr std::size_t inputs_per_setup_bar = chart_interval / lower_interval;
 
-// Prices on the chart are decimal quotes. Distances, including the
-// offset behind a trail's best price, reach the host as counts of ticks.
-void prices(Call& call, const std::string& text) {
+// Chart tables give thousandths of a point. Account tables give tick
+// counts, except for raw quotes which are already in points. Keep the
+// chart's decimal division: the raw prices decide the nearer extreme.
+struct Quote {
+    double points, divisor;
+    double operator()(double n) const { return n * points / divisor; }
+};
+
+// Distances, including the offset behind a trail, remain tick counts.
+void prices(Call& call, const std::string& text, Quote quote) {
     const bool exit = call.kind == Kind::Exit;
     for (const auto& term : split(text, '+')) {
         const auto pair = split(term, '=');
@@ -39,11 +46,11 @@ void prices(Call& call, const std::string& text) {
             if (!std::isnan(field)) invalid("one value for " + key, text);
             field = amount;
         };
-        if (key == "lim") set(call.limit, n / scale);
-        else if (key == "stp") set(call.stop, n / scale);
+        if (key == "lim") set(call.limit, quote(n));
+        else if (key == "stp") set(call.stop, quote(n));
         else if (exit && key == "profit") set(call.profit, n);
         else if (exit && key == "loss") set(call.loss, n);
-        else if (exit && key == "start") set(call.trail_price, n / scale);
+        else if (exit && key == "start") set(call.trail_price, quote(n));
         else if (exit && key == "start_ticks") set(call.trail_points, n);
         else if (exit && key == "offset") set(call.offset, n);
         else invalid("price or distance", term);
@@ -52,46 +59,114 @@ void prices(Call& call, const std::string& text) {
     if (trail != std::isfinite(call.offset)) invalid("trail start and offset", text);
 }
 
-Bar read_bar(const std::string& text, std::int64_t time) {
+Bar read_bar(const std::string& text, std::int64_t time, Quote price) {
     const auto b = split(text, ',');
     if (b.size() != 4) invalid("open,high,low,close", text);
-    const auto quote = [&](int j) { return number<std::int64_t>(b[j]) / scale; };
+    const auto quote = [&](int j) { return price(number<double>(b[j])); };
     return {quote(0), quote(1), quote(2), quote(3), 1, time};
 }
 
-Program read_program(const Words& row) {
-    if (row[4] != "FIFO" && row[4] != "ANY") throw NotPlayed("unknown close rule: " + row[4]);
-    if (row[12] != "next open" && row[12] != "close")
-        throw NotPlayed("unknown fill time: " + row[12]);
-    Program p;
+struct ChartProgram : AccountProgram {
+    std::vector<std::vector<Calls>> calculations;
+    std::size_t first_calculation = 1;
+    // The chart recorder samples a window; the account recorder samples
+    // every calculation, starting at the first closing list.
+    std::size_t first_sample = 0, past_samples = 0;
+    Words clearing;
+
+    bool records(int bar, const std::string& name) const {
+        const auto index = static_cast<std::size_t>(bar);
+        if (first_sample && index >= past_samples) return false;
+        if (index + 1 != calculations.size()) return true;
+        return std::find(clearing.begin(), clearing.end(), name) == clearing.end();
+    }
+
+    double units(std::int64_t steps) const {
+        return static_cast<double>(steps * pineforge::order_action::decimal_amount(quantity_step));
+    }
+
+    const Calls& list(std::size_t bar, std::size_t calculation) const {
+        static const Calls empty;
+        const auto& lists = calculations[bar];
+        if (first_sample && bar == 8) return lists.front();
+        return calculation <= lists.size() ? lists[calculation - 1] : empty;
+    }
+};
+
+Calls read_calls(Reader& reader, const std::string& list, Quote price) {
+    const auto quote = [&](Call& c, const std::string& text) { prices(c, text, price); };
+    Calls calls;
+    std::istringstream input(list);
+    std::string token;
+    while (input >> token) {
+        if (token == "-") continue;
+        const auto at = token.find('=');
+        if (!at || at == std::string::npos) invalid("name=call", token);
+        calls.push_back(reader.parse(token.substr(at + 1), token.substr(0, at), quote, true));
+    }
+    return calls;
+}
+
+ChartProgram read_program(const Row& row) {
+    const auto& rule = row["close rule"];
+    const auto when = row.has("orders trade") ? row["orders trade"] : "next open";
+    if (rule != "FIFO" && rule != "ANY") throw NotPlayed("unknown close rule: " + rule);
+    if (when != "next open" && when != "close") throw NotPlayed("unknown fill time: " + when);
+    ChartProgram p;
     p.config.initial_capital = 1e12;
-    p.config.pyramiding = number<int>(row[3]);
-    p.config.close_entries_rule_any = row[4] == "ANY";
-    p.config.process_orders_on_close = row[12] == "close";
-    if (row.size() == 14) p.config.backtest_fill_limits_assumption = number<int>(row[13]);
-    for (auto id : words(row[5])) {
-        if (id.empty()) invalid("earlier id", row[5]);
-        // In strategy.close_0 the underscore is part of the id.
-        const auto end = std::min(id.size(), id.find("strategy.close_"));
-        std::replace(id.begin(), id.begin() + end, '_', ' ');
-        p.remember(id);
+    p.config.pyramiding = number<int>(row["cap"]);
+    p.config.close_entries_rule_any = rule == "ANY";
+    p.config.process_orders_on_close = when == "close";
+    if (row.has("required ticks"))
+        p.config.backtest_fill_limits_assumption = number<int>(row["required ticks"]);
+    const auto lists = split(row["calls"], '|');
+    const auto bars = words(row["bars"]);
+    if (bars.empty() || lists.size() != bars.size()) invalid("one call list per bar", row["calls"]);
+    const auto& ids = row["ids before"];
+    if (row.has("account")) {
+        const auto settings = p.account(row["account"]);
+        if (settings.count("call")) p.next_call = number<machine::Ticket>(settings.at("call"));
+        if (settings.size() != 8 + settings.count("call"))
+            invalid("eight account fields and optional call", row["account"]);
+        p.before(ids, row["lots before"]);
+        const auto& after = row["after fills"];
+        if (after != "yes" && after != "no") invalid("yes or no", after);
+        p.config.calc_on_order_fills = after == "yes";
+        p.past_samples = bars.size();
+    } else {
+        if (bars.size() != bar_count) invalid("ten bars", row["bars"]);
+        if (row.has("positions")) {
+            p.before(ids, "-");
+            p.config.calc_on_order_fills = true;
+            p.first_sample = 3;
+            p.past_samples = 9;
+        } else {
+            for (auto id : words(ids)) {
+                if (id.empty()) invalid("earlier id", ids);
+                // In strategy.close_0 the underscore is part of the id.
+                const auto end = std::min(id.size(), id.find("strategy.close_"));
+                std::replace(id.begin(), id.begin() + end, '_', ' ');
+                p.remember(id);
+            }
+        }
     }
     p.start = p.script.size();
-    const auto lists = split(row[6], '|');
-    const auto bars = words(row[7]);
-    if (lists.size() != bar_count) invalid("ten call lists", row[6]);
-    if (bars.size() != bar_count) invalid("ten bars", row[7]);
-    const bool magnified = row[7].find('/') != std::string::npos;
+    const auto raw = row.has("raw bars") ? words(row["raw bars"]) : Words{};
+    if (!raw.empty() && raw.size() != bars.size()) invalid("one raw quote per bar", row["raw bars"]);
+    const bool magnified = row["bars"].find('/') != std::string::npos;
     const auto spacing = magnified ? chart_interval : interval;
+    const Quote price = row.has("account") ? Quote{p.price_tick, 1} : Quote{1, 1000};
     Reader reader{};
-    for (int i = 0; i < bar_count; ++i) {
-        auto time = 1'735'689'600'000LL + i * spacing;
+    for (std::size_t i = 0; i < bars.size(); ++i) {
+        auto time = 1'735'689'600'000LL + static_cast<std::int64_t>(i) * spacing;
         if (!magnified) {
-            p.bars.push_back(read_bar(bars[i], time));
+            const bool quoted = !raw.empty() && raw[i] != "?" && raw[i] != "-";
+            p.bars.push_back(quoted ? read_bar(raw[i], time, {1, 1})
+                                    : read_bar(bars[i], time, price));
         } else {
             const auto first = p.lower.size();
             for (const auto& part : split(bars[i], '/')) {
-                p.lower.push_back(read_bar(part, time));
+                p.lower.push_back(read_bar(part, time, price));
                 time += lower_interval;
             }
             auto& chart = p.bars.emplace_back(p.lower[first]);
@@ -102,14 +177,24 @@ Program read_program(const Words& row) {
                 chart.volume += p.lower[j].volume;
             }
         }
-        auto list = lists[i];
-        if (!list.empty() && list.front() == ' ') list.erase(0, 1);
-        if (!list.empty() && list.back() == ' ') list.pop_back();
-        auto& calls = p.script.emplace_back();
-        for (const auto& token : words(list)) {
-            const auto at = token.find('=');
-            if (!at || at == std::string::npos) invalid("name=call", token);
-            calls.push_back(reader.parse(token.substr(at + 1), token.substr(0, at), prices, true));
+        auto& closing = p.script.emplace_back();
+        auto& rounds = p.calculations.emplace_back();
+        if (!p.past_samples || (p.first_sample && i <= p.first_sample)) {
+            closing = read_calls(reader, lists[i], price);
+        } else {
+            const auto parts = split(lists[i], ';');
+            // Earlier slots of the first bar belong to the preceding program.
+            if (!i) p.first_calculation = parts.size();
+            for (std::size_t k = 0; k < parts.size(); ++k)
+                rounds.push_back(!i && k + 1 < parts.size() ? Calls{} : read_calls(reader, parts[k], price));
+            // In the last list after cancellation the recorder uses
+            // single letters for markers, not bar.calculation.call.
+            if (i + 1 == bars.size() && i && !p.first_sample) {
+                const auto& previous = p.calculations[i - 1].back();
+                if (!previous.empty() && previous.back().kind == Kind::CancelAll)
+                    for (const auto& call : rounds.back())
+                        if (call.name.size() == 1) p.clearing.push_back(call.name);
+            }
         }
     }
     p.last_line = reader.last_line;
@@ -124,22 +209,78 @@ Program read_program(const Words& row) {
     return p;
 }
 
+struct Position {
+    std::size_t bar, calculation;
+    double units;
+
+    bool operator==(const Position& other) const {
+        return bar == other.bar && calculation == other.calculation && units == other.units;
+    }
+};
+
+std::string describe(const Position& p) {
+    return std::to_string(p.bar) + "." + std::to_string(p.calculation) + ":" + value(p.units);
+}
+
+class ChartPlayer final : public AccountPlayer {
+    const ChartProgram& p_;
+
+    void calculation(std::size_t index, const Bar& bar) override {
+        AccountPlayer::calculation(index, bar);
+        if (index < p_.start) return;
+        const auto i = index - p_.start;
+        const auto k = calculation_number() + (i ? 0 : p_.first_calculation - 1);
+        if (i >= p_.first_sample && i < p_.past_samples) {
+            const auto steps = std::llround(signed_position_size() / p_.quantity_step);
+            positions.push_back({i, k, p_.units(steps)});
+        }
+        for (const auto& call : p_.list(i, k)) send(call);
+    }
+
+    const Calls& commands(std::size_t index) const override {
+        static const Calls empty;
+        return source::OrderLinkTest::active(link_).closing ? Player::commands(index) : empty;
+    }
+
+public:
+    explicit ChartPlayer(const ChartProgram& p) : AccountPlayer(p), p_(p) {}
+    std::vector<Position> positions;
+
+    machine::Account starting_account() const {
+        const auto& run = source::OrderLinkTest::active(link_);
+        return {run.market, run.terms};
+    }
+};
+
 struct Tape {
     std::vector<Fill> fills;
     double position = 0;
     bool either = false;
-
-    bool matches(const Tape& other) const {
-        return fills == other.fills && std::abs(position - other.position) < 1e-9;
-    }
+    std::vector<Position> positions{};
 };
 
-Tape read_tape(const Words& row) {
-    if (row[10] != "-" && row[10] != "either order") invalid("note", row[10]);
+bool same_fill(const Fill& a, const Fill& b) {
+    return a.bar == b.bar && a.name == b.name && a.units == b.units && a.ticks == b.ticks &&
+           a.kind == b.kind;
+}
+
+Tape read_tape(const ChartProgram& p, const Row& row) {
+    const auto& note = row["note"];
+    if (note != "-" && note != "either order") invalid("note", note);
     Tape tape;
-    tape.either = row[10] == "either order";
-    tape.fills = read_fills(row[8], bar_count);
-    tape.position = signed_number(row[9]);
+    tape.either = note == "either order";
+    tape.fills = read_fills(row["fills"], static_cast<int>(p.calculations.size()));
+    if (row.has("positions")) {
+        for (const auto& token : words(row["positions"])) {
+            const auto pair = split(token, ':');
+            const auto when = split(pair.front(), '.');
+            if (when.size() != 2 || pair.size() != 2) invalid("bar.calculation:units", token);
+            tape.positions.push_back({number<std::size_t>(when[0]), number<std::size_t>(when[1]),
+                                      signed_number(pair[1])});
+        }
+    } else {
+        tape.position = signed_number(row["position at the end"]);
+    }
     return tape;
 }
 
@@ -176,7 +317,7 @@ public:
 };
 
 // Check whether a complete tape follows the bar rules for one choice
-// of lowering orders. Work in ticks and hundredths of a unit. Orders
+// of lowering orders. Work in ticks and whole quantity steps. Orders
 // collected at a point keep their own leg even if their lot disappears.
 class AllowedTape {
     using Units = std::int64_t;
@@ -187,6 +328,7 @@ class AllowedTape {
         Units size, left;
         double entry;
         Words spent{};
+        machine::Ticket ticket = 0;
     };
     struct BookLot {
         std::string id;
@@ -211,6 +353,7 @@ class AllowedTape {
         bool asleep = false, fresh = false, taken = false, withdrawn = false;
         double start = omitted, peak = omitted;
         int since = 0, turn = 0;
+        double ceiling = std::numeric_limits<double>::infinity();
     };
     struct Cover {
         const Call* call;
@@ -223,9 +366,13 @@ class AllowedTape {
     };
     struct Mismatch {};
 
-    const Program& p_;
+    const ChartProgram& p_;
     const Tape& tape_;
     Lowerings& choices_;
+    machine::Account account_;
+    const double scale;
+    machine::Due margin_{};
+    const Call forced_{Kind::Order, "Margin", {}};
     Words seen_;
     std::deque<Lot> lots_;
     std::deque<Order> orders_;
@@ -234,7 +381,8 @@ class AllowedTape {
     std::vector<Cover> cover_;
     std::vector<Due> later_;
     int bar_ = 0, age_ = 0, turn_ = 0;
-    std::size_t filled_ = 0;
+    std::size_t filled_ = 0, sampled_ = 0, calculation_ = 0;
+    bool traded_ = false, jump_ = false;
     Units position_ = 0;
     double here_ = 0;
     enum class Visit { Jump, OnTheWay, End };
@@ -251,9 +399,11 @@ class AllowedTape {
     static bool same(double a, double b) {
         return a == b || (std::isnan(a) && std::isnan(b));
     }
-    static Units size(const Call& c, Units have) {
-        if (std::isfinite(c.qty)) return std::llround(c.qty / step);
-        if (std::isfinite(c.percent)) return have * static_cast<int>(c.percent) / 100;
+    Units size(const Call& c, Units have) const {
+        if (std::isfinite(c.qty))
+            return pineforge::order_action::whole_steps(c.qty, p_.quantity_step).value();
+        if (std::isfinite(c.percent))
+            return std::max<Units>(1, have * static_cast<int>(c.percent) / 100);
         return have;
     }
     static std::string key(const Call& c) {
@@ -309,7 +459,8 @@ class AllowedTape {
         for (bool first : {true, false}) {
             for (auto& item : book_) {
                 const bool target = own ? item.lot == own : by_id && item.id == id;
-                if (target != first || item.units * change >= 0) continue;
+                if (target != first || !item.units || !change || (item.units > 0) == (change > 0))
+                    continue;
                 const auto cut = std::min(std::abs(item.units), std::abs(change));
                 const auto delta = change < 0 ? -cut : cut;
                 item.units += delta;
@@ -336,9 +487,18 @@ class AllowedTape {
         const bool repeat = old && old->call->kind == c.kind && same_group(*old->call, c);
         const bool correction = repeat && old->bar == bar_ && market &&
             kind(*old->call) == Price::Market && old->call->group == c.group;
-        if (c.kind == Kind::Entry) {
-            qty += std::max<Units>(0, -side * projected());
-            if (!correction && side * projected() > 0 &&
+        double ceiling = std::numeric_limits<double>::infinity();
+        if (!close(c)) {
+            const bool entry = c.kind == Kind::Entry;
+            const auto own = qty;
+            if (entry) qty += std::max<Units>(0, -side * projected());
+            const Price price{kind(c), kind(c) == Price::Limit ? c.limit : c.stop, c.limit};
+            const auto answer = account_.asked({entry, side > 0 ? machine::Side::Buy : machine::Side::Sell,
+                                                own, qty, price, position_, here_ * p_.price_tick});
+            if (answer.refused && repeat && kind(*old->call) == kind(c)) return;
+            ceiling = answer.highest;
+            qty = answer.units;
+            if (entry && !correction && side * projected() > 0 &&
                 static_cast<int>(book_.size()) >= p_.config.pyramiding) qty = 0;
         }
         if (market && qty) {
@@ -351,6 +511,7 @@ class AllowedTape {
             old->side = side;
             old->target = target;
             old->bar = bar_;
+            old->ceiling = ceiling;
             return;
         }
         if (old) {
@@ -365,6 +526,7 @@ class AllowedTape {
         o.target = target;
         o.side = side;
         o.units = qty;
+        o.ceiling = ceiling;
         o.bar = bar_;
         const auto leg = kind(c) == Price::StopLimit ? Price::Stop : kind(c);
         const auto price = leg == Price::Limit ? c.limit : c.stop;
@@ -527,7 +689,7 @@ class AllowedTape {
         if (x.peak == here_) {
             // A raw quote and a best price stored as tick * count can
             // differ by the last bit, but only at a look by all trails.
-            if (!all || x.side * (here_ / scale - here_ * tick) >= 0) return false;
+            if (!all || x.side * (here_ / scale - here_ * p_.price_tick) >= 0) return false;
         } else if (x.side * (here_ - (std::isfinite(x.peak) ? x.peak : x.start)) > 0) {
             return false;
         }
@@ -587,9 +749,9 @@ class AllowedTape {
         }
     }
 
-    void open(const Order& o, Units rest, double price) {
+    void open(const Order& o, Units rest, double ticks) {
         if (std::find(seen_.begin(), seen_.end(), o.key) == seen_.end()) seen_.push_back(o.key);
-        lots_.push_back({o.key, o.side, rest, rest, price});
+        lots_.push_back({o.key, o.side, rest, rest, ticks, {}, lots_.size() + 1});
         reset_book();
         // Named claims before global ones; within each, closes first.
         for (bool named : {true, false}) {
@@ -617,15 +779,24 @@ class AllowedTape {
                           order_words::kind(due.leg.kind);
         const bool at_limit = due.leg.kind == Price::Limit && visit_ != Visit::Jump &&
                               here_ == trigger(o, due.leg);
-        const Fill row{bar_, o.call->name, o.side * qty * step, at_limit ? due.leg.level : here_, type};
-        if (filled_ == tape_.fills.size() || !(row == tape_.fills[filled_])) throw Mismatch{};
-        ++filled_;
+        const auto slip = due.leg.kind == Price::Limit ? 0 : o.side * p_.config.slippage;
+        const Fill row{bar_, o.call->name, p_.units(o.side * qty),
+                       (at_limit ? due.leg.level : here_) + slip, type};
+        const auto price = row.ticks * p_.price_tick;
         const bool standing = erase(active_, [&](Order* x) { return x == &o; });
+        if (price > o.ceiling && (jump_ || due.leg.kind == Price::Stop)) return;
+        if (p_.records(bar_, o.call->name)) {
+            if (filled_ == tape_.fills.size() || !same_fill(row, tape_.fills[filled_]))
+                throw Mismatch{};
+            ++filled_;
+        }
+        traded_ = true;
         const bool own_live = standing && o.units && !o.asleep && !o.fresh;
         group_fill(o, qty);
 
         auto rest = qty;
         std::vector<Lot*> hit;
+        std::vector<machine::Taken> taken;
         for (bool first : {true, false}) {
             for (auto& lot : lots_) {
                 const bool target = o.lot ? o.lot == &lot : close(*o.call) && lot.id == o.target;
@@ -634,9 +805,15 @@ class AllowedTape {
                 lot.left -= cut;
                 rest -= cut;
                 hit.push_back(&lot);
+                taken.push_back({lot.ticket, cut});
                 if (!lot.left)
                     erase(cover_, [&](const Cover& x) { return scope(*x.call) == lot.id; });
             }
+        }
+        if (!taken.empty()) {
+            margin_ = account_.booked({taken.front().lot, o.side * (rest - qty), price, false,
+                                       0, qty, std::move(taken)}, margin_.steps);
+            if (margin_.sent) reset_book();
         }
         for (auto* lot : hit) {
             if (o.lot) lot->spent.push_back(o.key);
@@ -649,7 +826,11 @@ class AllowedTape {
         position_ += o.side * qty;
         if (prior && (!position_ || (position_ > 0) != (prior > 0)))
             erase(cover_, [](const Cover& x) { return !x.waiting; });
-        if (rest) open(o, rest, row.ticks);
+        if (rest) {
+            open(o, rest, row.ticks);
+            margin_ = account_.booked({lots_.back().ticket, o.side * rest, price, true, 0,
+                                       qty, {}}, margin_.steps);
+        }
     }
 
     static bool earlier(const Due& a, const Due& b) { return a.rank < b.rank; }
@@ -677,10 +858,11 @@ class AllowedTape {
         }
     }
 
-    void drain() {
+    void drain(bool immediate = false) {
         std::vector<Due> turn;
         for (;;) {
             for (auto* o : active_) {
+                if (immediate && !o->call->immediate) continue;
                 if (!o->lot && kind(*o->call) == Price::StopLimit) {
                     auto& leg = o->legs.front();
                     if (leg.kind == Price::Stop && o->side * (here_ - leg.level) >= 0)
@@ -692,7 +874,8 @@ class AllowedTape {
             turn.insert(turn.end(), later_.begin(), later_.end());
             later_.clear();
             if (turn.empty()) {
-                for (auto* o : active_) collect(o, true, turn);
+                for (auto* o : active_)
+                    if (!immediate || o->call->immediate) collect(o, true, turn);
                 if (turn.empty()) return;
                 const auto next = *std::min_element(turn.begin(), turn.end(), earlier);
                 turn.clear();
@@ -715,13 +898,53 @@ class AllowedTape {
         }
     }
 
+    void look() {
+        margin_ = account_.look(here_ * p_.price_tick, std::min(margin_.steps, std::abs(position_)));
+        if (!margin_.sent) return;
+        reset_book();
+        for (auto& lot : lots_) if (lot.left) sleep(&lot);
+    }
+
+    void liquidation(bool alone = false) {
+        if (!margin_.steps) return;
+        auto& order = orders_.emplace_back();
+        order.call = &forced_;
+        order.side = position_ > 0 ? -1 : 1;
+        order.units = margin_.steps;
+        order.ceiling = margin_.highest.value_or(order.ceiling);
+        const Due due{&order, {Price::Market, omitted, order.units, ++age_},
+                      {order.side > 0 ? 0 : 2, 0, age_}};
+        margin_ = {};
+        if (alone) fill(due);
+        else later_.push_back(due);
+    }
+
+    void calculate(bool closing) {
+        if (!closing && !(p_.config.calc_on_order_fills && traded_)) return;
+        traded_ = false;
+        const auto bar = static_cast<std::size_t>(bar_);
+        ++calculation_;
+        if (bar >= p_.first_sample && bar < p_.past_samples) {
+            const Position reading{bar, calculation_, p_.units(position_)};
+            if (sampled_ == tape_.positions.size() || !(tape_.positions[sampled_++] == reading))
+                throw Mismatch{};
+        }
+        reset_book();
+        for (const auto& call : p_.list(bar, calculation_)) send(call);
+        if (closing)
+            for (const auto& call : p_.script[p_.start + bar]) send(call);
+    }
+
     void point(double price, Visit visit) {
         here_ = price;
         visit_ = visit;
         drain();
         if (trails()) drain();
+        if (visit != Visit::OnTheWay) look();
     }
     void move(double end) {
+        liquidation();
+        drain();
         do {
             auto next = end;
             const auto consider = [&](double level) {
@@ -737,79 +960,266 @@ class AllowedTape {
         } while (here_ != end);
     }
 
-    void walk(const Bar& b) {
+    void walk(const Bar& b, bool last) {
         const bool low_first = b.open - b.low <= b.high - b.open;
+        jump_ = true;
+        liquidation();
         point(std::round(b.open * scale), Visit::Jump);
+        jump_ = false;
+        calculate(false);
         move(std::round((low_first ? b.low : b.high) * scale));
+        calculate(false);
         move(std::round((low_first ? b.high : b.low) * scale));
+        calculate(false);
         move(std::round(b.close * scale));
+        calculate(last);
     }
 
     bool matches() {
         try {
             auto next = p_.start * inputs_per_setup_bar;
-            for (; bar_ < bar_count; ++bar_) {
+            for (; bar_ < static_cast<int>(p_.calculations.size()); ++bar_) {
                 const auto i = p_.start + bar_;
-                if (p_.lower.empty()) {
-                    walk(p_.bars[i]);
+                calculation_ = bar_ ? 0 : p_.first_calculation - 1;
+                const auto end = p_.bars[i].timestamp + chart_interval;
+                if (!bar_ && p_.past_samples && !p_.first_sample) {
+                    while (next < p_.lower.size() && p_.lower[next].timestamp < end) ++next;
+                    here_ = std::round(p_.bars[i].close * scale);
+                    calculate(true);
+                } else if (p_.lower.empty()) {
+                    walk(p_.bars[i], true);
                 } else {
-                    const auto end = p_.bars[i].timestamp + chart_interval;
-                    while (next < p_.lower.size() && p_.lower[next].timestamp < end)
-                        walk(p_.lower[next++]);
+                    while (next < p_.lower.size() && p_.lower[next].timestamp < end) {
+                        const auto& part = p_.lower[next++];
+                        walk(part, next == p_.lower.size() || p_.lower[next].timestamp >= end);
+                    }
                 }
-                reset_book();
-                for (const auto& call : p_.script[i]) send(call);
+                liquidation(true);
+                drain(true);
+                look();
                 trails();
-                if (p_.config.process_orders_on_close) point(here_, Visit::Jump);
+                if (p_.config.process_orders_on_close) {
+                    liquidation();
+                    point(here_, Visit::Jump);
+                }
+                traded_ = false;
             }
-            return filled_ == tape_.fills.size() && std::abs(position_ * step - tape_.position) < 1e-9;
+            return filled_ == tape_.fills.size() && sampled_ == tape_.positions.size() &&
+                   (p_.past_samples || p_.units(position_) == tape_.position);
         } catch (const Mismatch&) {
             return false;
         }
     }
 
-    AllowedTape(const Program& p, const Tape& tape, Lowerings& choices)
-        : p_(p), tape_(tape), choices_(choices) {
+    AllowedTape(const ChartProgram& p, const Tape& tape, Lowerings& choices,
+                const machine::Account& account)
+        : p_(p), tape_(tape), choices_(choices), account_(account), scale(1 / p.price_tick),
+          seen_(p.seen) {
         for (std::size_t i = 0; i < p.start; i += 2) seen_.push_back(p.script[i].front().id);
+        auto money = account_.state();
+        for (const auto& lot : p.held) {
+            const auto size = std::abs(lot.steps);
+            lots_.push_back({lot.id, lot.steps > 0 ? 1 : -1, size, size,
+                             std::round(lot.price * scale), {}, lots_.size() + 1});
+            money.lots.push_back({lots_.back().ticket, lot.steps, lot.price, 0});
+            position_ += lot.steps;
+        }
+        account_.restore(std::move(money));
     }
 
 public:
-    static bool accepts(const Program& p, const Tape& tape) {
+    static bool accepts(const ChartProgram& p, const Tape& tape, const machine::Account& account) {
         Lowerings choices;
         do {
-            if (AllowedTape(p, tape, choices).matches()) return true;
+            if (AllowedTape(p, tape, choices, account).matches()) return true;
         } while (choices.next());
         return false;
     }
 };
 
-Difference compare(const Program& p, FillPlayer& host, const Tape& expected) {
-    const Tape actual{host.fills(), host.live_position_size()};
-    if (expected.matches(actual)) return {};
-    if (expected.either && AllowedTape::accepts(p, expected) && AllowedTape::accepts(p, actual))
-        return {};
-    auto diff = first_fill(expected.fills, actual.fills);
-    if (!diff.column.empty()) return diff;
-    return {"position at the end", value(expected.position), value(actual.position)};
+Difference compare(const ChartProgram& p, ChartPlayer& host, const Tape& expected) {
+    Tape actual{host.fills(), host.live_position_size(), false, std::move(host.positions)};
+    // The chart recorder stops before the last bar. An account records
+    // through the last calculation but omits its own clearing orders.
+    auto& fills = actual.fills;
+    fills.erase(std::remove_if(fills.begin(), fills.end(), [&](const Fill& f) {
+        return !p.records(f.bar, f.name);
+    }), fills.end());
+    for (auto& fill : fills) {
+        fill.ticks = std::round(fill.ticks);
+        fill.units = p.units(std::llround(fill.units / p.quantity_step));
+    }
+    auto diff = first_fill(expected.fills, fills, "fill", same_fill);
+    if (diff.column.empty()) {
+        if (p.past_samples) return first_fill(expected.positions, actual.positions, "position");
+        actual.position = p.units(std::llround(actual.position / p.quantity_step));
+        if (expected.position == actual.position) return {};
+        diff = {"position at the end", value(expected.position), value(actual.position)};
+    }
+    if (expected.either) {
+        const auto account = host.starting_account();
+        if (AllowedTape::accepts(p, expected, account) && AllowedTape::accepts(p, actual, account))
+            return {};
+    }
+    return diff;
 }
 
 struct Fills {
-    using Host = FillPlayer;
+    using Host = ChartPlayer;
     static constexpr bool has_close_rule = true;
-    static constexpr Header header{
-        "set\ttest\tn\tcap\tclose rule\tids before\tcalls\tbars\tfills\tposition at the end"
-        "\tnote\tdecides", "orders trade", "next open", "", "required ticks"};
-    static Program program(const Words& row) { return read_program(row); }
-    static Tape recording(const Program&, const Words& row) { return read_tape(row); }
+    struct Columns {
+        const char* read(const Words& names) const {
+            const Row header{names, names};
+            if (!header.has("positions")) {
+                static constexpr Header fixed{
+                    "set\ttest\tn\tcap\tclose rule\tids before\tcalls\tbars\tfills\tposition at the end"
+                    "\tnote\tdecides", "orders trade", "next open", "", "required ticks"};
+                return fixed.read(names);
+            }
+            const auto require = [&](const std::string& field) {
+                if (std::count(names.begin(), names.end(), field) != 1)
+                    invalid("one column for " + field, order_words::join(names, "\t"));
+            };
+            for (const auto* field : {"set", "n", "cap", "close rule", "ids before",
+                                      "calls", "bars", "fills", "note", "decides"})
+                require(field);
+            require("orders trade");
+            require("positions");
+            if (header.has("account"))
+                for (const auto* field : {"after fills", "lots before", "raw bars"})
+                    require(field);
+            return nullptr;
+        }
+    };
+    static constexpr Columns header{};
+    static ChartProgram program(const Row& row) { return read_program(row); }
+    static Tape recording(const ChartProgram& p, const Row& row) { return read_tape(p, row); }
 
-    static void pair(Pairs& pairs, const Words& row, const std::string& verdict) {
-        Words setup{row[3], row[5], row[6], row[7]};
-        setup.insert(setup.end(), row.begin() + 12, row.end());
-        pairs.add(std::move(setup), row[4], row, verdict);
+    static void pair(Pairs& pairs, const Row& row, const std::string& verdict) {
+        Words setup{row["cap"], row["ids before"], row["calls"], row["bars"]};
+        setup.push_back(row.has("orders trade") ? row["orders trade"] : "next open");
+        if (row.has("required ticks")) setup.push_back(row["required ticks"]);
+        pairs.add(std::move(setup), row["close rule"], row, verdict);
     }
 };
+
+// Use the same stream reader as the embedded programs. Check its printed
+// totals as well as the result, including a deliberate wrong reading.
+const std::string account_columns =
+    "n\tset\tcap\tclose rule\torders trade\tafter fills\taccount\tlots before\tids before\t"
+    "calls\tbars\traw bars\tfills\tpositions\tnote\tdecides\n";
+
+bool reads_as(const std::string& rows, const std::string& expected, bool equal = true,
+              const std::string& columns = account_columns) {
+    std::istringstream input(columns + rows);
+    std::ostringstream output;
+    auto* previous = std::cout.rdbuf(output.rdbuf());
+    const bool result = table<Fills>(input, "sample", true);
+    std::cout.rdbuf(previous);
+    if (result == equal && output.str().find("sample: programs read " + expected + "\n") !=
+                           std::string::npos) return true;
+    std::cerr << "Expected " << expected << ", result " << equal << "; got result " << result
+              << '\n' << output.str();
+    return false;
+}
+
+const std::string terms =
+    "capital=500;long=0.5;short=1;fee=percent 0;slippage=0;tick=1;step=1;point=1";
+const std::string both_equal =
+    "2, played 2, equal 2, different 0, not played 0, open 0, positions only 0";
+
+// The rule was recorded; the prices here are our own.
+bool chart_readings() {
+    const std::string columns =
+        "n\tset\tcap\tclose rule\torders trade\tids before\tcalls\tbars\tfills\tpositions\tnote\tdecides\n";
+    const std::string setup =
+        "\tplain\t2\tFIFO\tnext open\t-\t- | - | - | enter=order:U:buy:2:mkt | "
+        "- ; leave=close_all! | - | - | again=order:U:buy:1:mkt | -=cancel_all | -\t"
+        "51000,51000,51000,51000 52000,52000,52000,52000 53000,53000,53000,53000 "
+        "54000,54000,54000,54000 55000,58000,54000,57000 56000,56000,56000,56000 "
+        "57000,57000,57000,57000 58000,58000,58000,58000 59000,60000,58000,59000 "
+        "61000,61000,61000,61000\t4:enter:+2@55000:mkt 4:leave:-2@57000:mkt "
+        "8:again:+1@59000:mkt\t3.1:0 4.1:2 4.2:2 5.1:0 6.1:0 7.1:0 8.1:1";
+    return reads_as("a" + setup + " 8.2:1\t-\t-\n" "b" + setup + "\t-\t-\n",
+                    "2, played 2, equal 1, different 1, not played 0, open 0, positions only 1",
+                    false, columns);
+}
+
+// The rule was recorded; the prices here are our own.
+bool margin_readings() {
+    const std::string setup =
+        ";long=0.5;short=1;fee=unit 0;slippage=0;tick=1;step=1;point=1;call=17\t-\t-\t"
+        "buy=order:L:buy:2:mkt | -\t100,100,100,100 68,68,68,68\t-\t0:buy:+2@100:mkt";
+    return reads_as(
+        "a\tcash\t2\tFIFO\tclose\tno\tcapital=105" + setup +
+        " 1:Margin:-1@68:mkt\t0.1:0 1.1:1\t-\tfunds\n"
+        "b\tcash\t2\tFIFO\tclose\tno\tcapital=145" + setup +
+        "\t0.1:0 1.1:2\t-\tfunds\n"
+        "c\tcash\t2\tFIFO\tclose\tno\t" + terms +
+        "\t-\t-\t-=cancel_all | 1.1.1=order:L:buy:1:mkt\t36,36,36,36 38,38,38,38\t-\t"
+        "1:1.1.1:+1@38:mkt\t0.1:0 1.1:0\t-\t-\n",
+        "3, played 3, equal 3, different 0, not played 0, open 0, positions only 0");
+}
+
+// The rule was recorded; the prices here are our own.
+bool carried_readings() {
+    const std::string setup =
+        "\tU:-2@44,V:-1@42\tV,U\t- ; cover=close:U:all:line1! | flat=close_all!\t"
+        "41,41,41,41 39,39,39,39\t-\t0:cover:+2@41:mkt 1:flat:+1@39:mkt\t0.2:-3 1.1:";
+    return reads_as(
+        "a\tlots\t2\tANY\tnext open\tyes\t" + terms + setup + "-1\t-\tcut\n"
+        "b\tlots\t2\tANY\tnext open\tyes\t" + terms + setup + "0\t-\tcut\n",
+        "2, played 2, equal 1, different 1, not played 0, open 0, positions only 1\n"
+        "sample decides cut: programs 2, equal 1, different 1", false);
+}
+
+// The rule was recorded; the prices here are our own.
+bool raw_readings() {
+    const std::string setup = "\tpath\t2\tFIFO\tnext open\tno\t" + terms +
+        "\t-\t-\tup=order:U:buy:2:stp=83:cancel=P down=order:D:sell:2:stp=77:cancel=P | -\t"
+        "80,80,80,80 80,83,77,80\t";
+    return reads_as(
+        "a" + setup + "? 80.25,83,77,80\t1:up:+2@83:stp\t0.1:0 1.1:2\t-\t-\n"
+        "b" + setup + "-\t1:down:-2@77:stp\t0.1:0 1.1:-2\t-\t-\n", both_equal);
+}
+
+// The rule was recorded; the prices here are our own.
+bool lowering_readings() {
+    const std::string setup = "\tgroup\t3\tANY\tnext open\tno\t" + terms +
+        "\tU:+1@31,V:+4@31,W:+4@31\tU,V,W\t"
+        "first=exit:I:U:all:sell:lim=32:reduce=P left=exit:J:V:all:sell:lim=32:reduce=P "
+        "right=exit:K:W:all:sell:lim=32:reduce=P | -\t31,31,31,31 32,32,32,32\t-\t"
+        "1:first:-1@32:lim 1:";
+    return reads_as(
+        "a" + setup + "left:-3@32:lim\t0.1:9 1.1:5\teither order\t-\n"
+        "b" + setup + "right:-3@32:lim\t0.1:9 1.1:5\teither order\t-\n"
+        "c" + setup + "right:-2@32:lim\t0.1:9 1.1:5\teither order\t-\n",
+        "3, played 3, equal 2, different 1, not played 0, open 0, positions only 0", false);
+}
+
+// The rule was recorded; the prices here are our own.
+bool open_readings() {
+    const std::string setup = "\tsteps\t2\tFIFO\tnext open\tyes\t" + terms +
+        "\t-\t-\tin=order:U:buy:2:mkt | - ; out=close_all!\t"
+        "53,53,53,53 54,57,52,55\t-\t1:in:+2@54:mkt 1:out:-2@55:mkt\t0.1:0 1.1:2 1.2:";
+    return reads_as(
+        "a" + setup + "2\t-\t-\n"
+        "b" + setup + "0\topen\t-\n"
+        "c\tsteps\t2\tFIFO\tnext open\tyes\t" + terms +
+        "\t-\t-\tin=unknown | -\t53,53,53,53 54,57,52,55\t-\t-\t0.1:0 1.1:0\t-\t-\n",
+        "3, played 1, equal 1, different 1, not played 1, open 1, positions only 0\n"
+        "FAIL sample: 1 not compared exceeds ceiling 0\n"
+        "table sample: 3 programs, 1 equal, 1 different, 1 not compared (open recording: 1)", false);
+}
 } // namespace
 
 int main() {
-    return order_link_replay::replay<Fills>(tables, "PINEFORGE_ORDER_PROGRAMS_NEWER");
+    bool good = chart_readings();
+    good &= margin_readings();
+    good &= carried_readings();
+    good &= raw_readings();
+    good &= lowering_readings();
+    good &= open_readings();
+    const int result = order_link_replay::replay<Fills>(tables, "PINEFORGE_ORDER_PROGRAMS_NEWER");
+    return good ? result : 1;
 }
