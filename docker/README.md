@@ -248,16 +248,21 @@ The launcher observes the engine's own exit status. The engine step returns
 completed; 1 means a failed run, harness fault or report that could not be
 written whole; 2 means argparse refused the command line or explicit request
 validation failed. The module describes failures and incomplete publication
-at `docker/run_json.py:117` and `docker/run_json.py:136`; `main()` describes
-its status contract at `docker/run_json.py:5477` and propagates typed failure
-statuses at `docker/run_json.py:5495` and `docker/run_json.py:5504`.
-The argparse error exits 2 at `docker/run_json.py:4739`; explicit sink-option
-refusals also use 2 at `docker/run_json.py:6218`. The standalone `csv2bin`
-refusal returns 2 at `docker/run_json.py:5463`, but the entrypoint never
-selects that subcommand. `_host_main()` returns 1 on report-channel setup
-failure at `docker/run_json.py:8896`, propagates the run status at
-`docker/run_json.py:8929`, and the process exits through
-`sys.exit(_host_main())` at `docker/run_json.py:9889`.
+at `docker/run_json.py:117` and `docker/run_json.py:136`. `main()` documents
+the exit codes at `docker/run_json.py:5544-5552` and returns
+`failure.exit_status` at `docker/run_json.py:5566` or `typed.exit_status`
+at `docker/run_json.py:5575`.
+
+The argument parser calls `self.exit()` with status 2 at `docker/run_json.py:4810`.
+An out-of-range `--report-sink-fd` also sets `exit_status` to 2 at
+`docker/run_json.py:6289`. The standalone `csv2bin` subcommand returns 2 on
+`BarsError` or `RunFailure` (`docker/run_json.py:5531-5534`), but the
+entrypoint never selects it.
+
+If report-channel setup fails, `_host_main()` writes to `stderr` and returns
+1 (`docker/run_json.py:8964-8967`). Otherwise it returns the run's `status`
+at `docker/run_json.py:9000`. The process exits through `sys.exit(_host_main())`
+at `docker/run_json.py:9960`.
 
 Statuses 3 (compile or bind failure) and 5 (transpile failure) are
 build-phase-only; the engine step never returns them. Status 4 is only the
