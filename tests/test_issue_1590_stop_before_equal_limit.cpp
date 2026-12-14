@@ -34,7 +34,7 @@ bool check(double held, double incoming, double level, Bar touch,
     Collision host(held, incoming, level);
     const bool done = host.completed({flat(0, 100), flat(1, 100), touch});
     const auto& fills = host.fills;
-    // Derived from recorded rules 4, 13, 15, 16 (order model v5); reading pending
+    // Derived from recorded rules 4, 13, 15, 16 (machine play)
     if (!done || fills.size() != expected.size() + 1 || host.trade_count() != 1) {
         std::cerr << "NOT COMPARED held " << held << " stop " << incoming << '@' << level
                   << ": completed " << done << "/1 error '" << host.last_error() << "'/'' last bar "
@@ -42,7 +42,7 @@ bool check(double held, double incoming, double level, Bar touch,
                   << " closed trades " << host.trade_count() << "/1\n";
         return false;
     }
-    // Derived from recorded rules 3, 13, 16 (order model v5); reading pending
+    // Derived from recorded rules 3, 13, 16 (machine play)
     const auto& seed = fills.front();
     if (seed.id != "held" || seed.bar != 1 || seed.price != 100 || seed.opened != held) {
         std::cerr << "NOT COMPARED seed " << seed.id << ' ' << seed.opened << " at "
@@ -50,7 +50,7 @@ bool check(double held, double incoming, double level, Bar touch,
         return false;
     }
     // The final position alone cannot distinguish the two possible orders of an add and exit.
-    // Derived from recorded rules 1, 13, 15, 16 (order model v5); reading pending
+    // Derived from recorded rules 1, 13, 15, 16 (machine play)
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto& a = fills[i + 1];
         const auto& e = expected[i];
@@ -62,7 +62,7 @@ bool check(double held, double incoming, double level, Bar touch,
             return false;
         }
     }
-    // Derived from recorded rules 9, 13, 15, 16 (order model v5); reading pending
+    // Derived from recorded rules 9, 13, 15, 16 (machine play)
     const auto trade = host.get_trade(0);
     if (trade.entry_id != "held" || trade.qty != std::abs(held) || trade.exit_id != closer
         || trade.exit_bar_index != 2 || trade.exit_price != level || host.live_position_size() != incoming) {
@@ -77,14 +77,14 @@ bool check(double held, double incoming, double level, Bar touch,
 } // namespace
 
 int main() {
-    // Derived from recorded rules 1, 4, 13, 15, 16 (order model v5); reading pending
+    // Derived from recorded rules 1, 4, 13, 15, 16 (machine play)
     // A sell stop precedes even a buy limit; buy-first applies within a collection.
     bool ok = check(-3, -2, 95, bar(2, 100, 101, 94, 96),
                     {{"stop", 0, -2}, {"limit", 3, 0}}, "limit");
-    // Derived from recorded rules 1, 4, 13, 15, 16 (order model v5); reading pending
+    // Derived from recorded rules 1, 4, 13, 15, 16 (machine play)
     ok &= check(3, 2, 105, bar(2, 100, 106, 99, 104),
                 {{"stop", 0, 2}, {"limit", 3, 0}}, "limit");
-    // Derived from recorded rules 4, 9, 13, 15, 16 (order model v5); reading pending
+    // Derived from recorded rules 4, 9, 13, 15, 16 (machine play)
     // At an equal open the reversing stop consumes the lot before the limit is collected.
     ok &= check(3, -2, 100, flat(2, 100), {{"stop", 3, -2}}, "stop");
     return ok ? 0 : 1;

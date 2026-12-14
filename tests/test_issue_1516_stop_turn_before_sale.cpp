@@ -45,7 +45,7 @@ bool check(double capital, double margin) {
     };
     Turn host(capital, margin);
     host.run(bars, 4, "15", "15");
-    // Derived from recorded rules 2, 3, 15, 21, 23 (order model v5); reading pending
+    // Derived from recorded rules 2, 3, 15, 21, 23 (machine play)
     if (!host.last_error().empty() || host.trade_count() != 2 || host.positions.size() != 2
         || host.quantities.size() != 3) {
         std::cerr << "NOT COMPARED margin " << margin << ": error '" << host.last_error()
@@ -53,7 +53,7 @@ bool check(double capital, double margin) {
                   << host.positions.size() << "/2 fills " << host.quantities.size() << "/3\n";
         return false;
     }
-    // Derived from recorded rules 4, 13, 15, 16, 21 (order model v5); reading pending
+    // Derived from recorded rules 4, 13, 15, 16, 21 (machine play)
     if (host.quantities != std::vector<double>{3, 6, 1}) {
         std::cerr << "FAIL margin " << margin << ": gross fills " << host.quantities[0] << ' '
                   << host.quantities[1] << ' ' << host.quantities[2] << " expected 3 6 1\n";
@@ -61,7 +61,7 @@ bool check(double capital, double margin) {
     }
     const auto cover = host.get_trade(0);
     const auto sale = host.get_trade(1);
-    // Derived from recorded rules 4, 13, 15, 16, 19, 20 (order model v5); reading pending
+    // Derived from recorded rules 4, 13, 15, 16, 19, 20 (machine play)
     // The six-unit buy at 104 covers all three and opens three before the high's reply.
     if (cover.is_long || cover.entry_id != "short" || cover.entry_bar_index != 1
         || cover.entry_price != 100 || cover.qty != 3 || cover.exit_id != "buy"
@@ -72,7 +72,7 @@ bool check(double capital, double margin) {
                   << " position " << host.positions[0] << " expected short 3 from 1@100 -> buy 3@104 position 3\n";
         return false;
     }
-    // Derived from recorded rules 2, 3, 17, 21, 23 (order model v5); reading pending
+    // Derived from recorded rules 2, 3, 17, 21, 23 (machine play)
     if (!sale.is_long || sale.entry_id != "buy" || sale.entry_bar_index != 3
         || sale.entry_price != 104 || sale.qty != 1 || sale.exit_comment != "Margin call"
         || sale.exit_bar_index != 3 || sale.exit_price != 110 || host.positions[1] != 2
@@ -89,11 +89,11 @@ bool check(double capital, double margin) {
 } // namespace
 
 int main() {
-    // Derived from recorded rules 17, 19, 20, 21 (order model v5); reading pending
+    // Derived from recorded rules 17, 19, 20, 21 (machine play)
     // 3160 funds 3120. Posting the short's 120 loss leaves an 80 deficit
     // at both the stop and the high. Less than one contract calls for one.
     bool ok = check(3160, 100);
-    // Derived from recorded rules 2, 17, 21 (order model v5); reading pending
+    // Derived from recorded rules 2, 17, 21 (machine play)
     // 1620 funds 1560. At 104 equity is 1500, short by 60. At 110 it is
     // 1680 against 1650: only the earlier lot look can explain this sale.
     ok &= check(1620, 50);

@@ -65,7 +65,7 @@ bool check(double distance, Bar crossing, const std::array<Fill, 3>& expected, d
     StopPair host(distance);
     host.run(minutes.data(), static_cast<int>(minutes.size()), "1", "15", true);
     const auto& fills = host.fills;
-    // Derived from recorded rules 4, 6, 13, 15, 16 (order model v5); reading pending
+    // Derived from recorded rules 4, 6, 13, 15, 16 (machine play)
     if (!host.last_error().empty() || host.last != 2 || fills.size() != expected.size()
         || host.trade_count() != 1) {
         std::cerr << "NOT COMPARED d=" << distance << " open=" << crossing.open
@@ -99,24 +99,24 @@ bool check(double distance, Bar crossing, const std::array<Fill, 3>& expected, d
 } // namespace
 
 int main() {
-    // Derived from recorded rules 1, 4, 6, 13, 15, 16, 17, 18 (order model v5); reading pending
+    // Derived from recorded rules 1, 4, 6, 13, 15, 16, 17, 18 (machine play)
     // The slipped seed loses 2.50 by placement. Each stop spends 30% of
     // 1997.50 = 599.25. At 105 and 109 that buys 5.50 and 5.25 in quarters.
     // Both carry 2.50; only the first to trade needs it to cover the seed.
     bool ok = check(4, {100, 112, 100, 112, 1, 0},
                     {{{"held", 1, 99, 0, -2.5}, {"near", 2, 105, 2.5, 5.5},
                       {"far", 2, 109, 0, 7.75}}}, 13.25);
-    // Derived from recorded rules 1, 4, 6, 13, 18 (order model v5); reading pending
+    // Derived from recorded rules 1, 4, 6, 13, 18 (machine play)
     // Jump through both: the harder stop wins but neither resizes at 113.
     ok &= check(4, {112, 112, 112, 112, 1, 0},
                 {{{"held", 1, 99, 0, -2.5}, {"far", 2, 113, 2.5, 5.25},
                   {"near", 2, 113, 0, 8}}}, 13.25);
-    // Derived from recorded rules 1, 4, 6, 13, 15, 16, 17, 18 (order model v5); reading pending
+    // Derived from recorded rules 1, 4, 6, 13, 15, 16, 17, 18 (machine play)
     // On the sell side 599.25 at 95 and 91 gives 6.25 and 6.50.
     ok &= check(-4, {100, 100, 88, 88, 1, 0},
                 {{{"held", 1, 101, 0, 2.5}, {"near", 2, 95, 2.5, -6.25},
                   {"far", 2, 91, 0, -9}}}, -15.25);
-    // Derived from recorded rules 1, 4, 6, 13, 18 (order model v5); reading pending
+    // Derived from recorded rules 1, 4, 6, 13, 18 (machine play)
     ok &= check(-4, {88, 88, 88, 88, 1, 0},
                 {{{"held", 1, 101, 0, 2.5}, {"far", 2, 87, 2.5, -6.5},
                   {"near", 2, 87, 0, -8.75}}}, -15.25);

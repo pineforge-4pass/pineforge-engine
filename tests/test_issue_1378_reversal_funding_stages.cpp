@@ -55,7 +55,7 @@ bool check(double qty, double limit, double open, int queued,
     };
     Reversal host(qty, limit);
     host.run(bars, 3, "15", "15");
-    // Derived from recorded rules 4, 15, 16, 19, 20 (order model v5); reading pending
+    // Derived from recorded rules 4, 15, 16, 19, 20 (machine play)
     // One seed, then each executed turn closes exactly one trade.
     if (!host.last_error().empty() || host.fills.size() != expected.size()
         || host.closed_trade_count() != expected.size() - 1) {
@@ -77,7 +77,7 @@ bool check(double qty, double limit, double open, int queued,
             return false;
         }
     }
-    // Derived from recorded rules 19, 20 (order model v5); reading pending
+    // Derived from recorded rules 19, 20 (machine play)
     if (host.queued != queued || host.remaining != 0 || host.live_position_size() != position) {
         std::cerr << "FAIL qty " << qty << " limit " << limit << " open " << open
                   << ": pending at call/after open " << host.queued << '/' << host.remaining
@@ -90,22 +90,22 @@ bool check(double qty, double limit, double open, int queued,
 } // namespace
 
 int main() {
-    // Derived from recorded rules 4, 13, 16 (order model v5); reading pending
+    // Derived from recorded rules 4, 13, 16 (machine play)
     const Fill held{"held", 1, 100, 0, 2};
     // Same outcome as the TradingView capture described in #1378 C1 (an oversized
     // market turn closes under the reversal name without opening a short);
     // these values are synthetic, not from that capture.
-    // Derived from recorded rules 4, 15, 19, 20 (order model v5); reading pending
+    // Derived from recorded rules 4, 15, 19, 20 (machine play)
     // 5 * 100 * 5 > 2100. The remaining two-unit sale has no price ceiling.
     bool ok = check(5, omitted, 106, 1, {held, {"turn", 2, 106, 2, 0}}, 0);
-    // Derived from recorded rules 19, 20 (order model v5); reading pending
+    // Derived from recorded rules 19, 20 (machine play)
     // For four units the ceiling is 2100 / 5 / 4 = 105. The quote fails.
     ok &= check(4, 106, 106, 0, {held}, 2);
-    // Derived from recorded rules 13, 19, 20 (order model v5); reading pending
+    // Derived from recorded rules 13, 19, 20 (machine play)
     // A 105 quote passes. The gap fails even though marking the long at
     // 106 would raise equity to 2160, more than the 2120 needed there.
     ok &= check(4, 105, 106, 1, {held}, 2);
-    // Derived from recorded rules 4, 13, 15, 16, 19, 20 (order model v5); reading pending
+    // Derived from recorded rules 4, 13, 15, 16, 19, 20 (machine play)
     // Equality at both tests admits the whole six-unit sale.
     ok &= check(4, 105, 105, 1, {held, {"turn", 2, 105, 2, -4}}, -4);
     return ok ? 0 : 1;
