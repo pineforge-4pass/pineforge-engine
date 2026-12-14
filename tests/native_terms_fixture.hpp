@@ -1,6 +1,8 @@
 #pragma once
 
 #include "native_current_fixture.hpp"
+// Read before the access words change below: it brings standard headers in.
+#include <pineforge/order_money.hpp>
 
 // The A-T13 control needs to force the otherwise impossible post-binding
 // NoChange branch without adding a product test hook.  The consumer layout is
