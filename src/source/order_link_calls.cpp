@@ -258,13 +258,10 @@ void OrderLink::close_all(const std::string& comment) {
     pine::orders::close_all(run.machine, run.settings, run.moment(), call);
 }
 
-bool OrderLink::has_open_lot_or_waiting_order() const {
-    return !run_->machine.lots().empty() || !run_->machine.orders().empty();
-}
-
 void OrderLink::exit(const Exit& call) {
     auto& run = *run_;
     if (!run.machine.has_exit_target({call.from_entry})) return;
+    require_order_id(call.id, "strategy.exit", "RE10130");
     run.require_live_id(call.id);
     const double trail_points = check_trail_distances(call, run.settings);
     // A reservation alone has no order note. Zero is reserved at run start.

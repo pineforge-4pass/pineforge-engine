@@ -137,9 +137,6 @@ void PineStrategyHost::send_exit(
         const std::string& comment, double qty, const std::string& oca_name,
         double profit_ticks, double loss_ticks, const std::optional<std::string>& comment_profit,
         const std::optional<std::string>& comment_loss, const std::optional<std::string>& comment_trailing) {
-    // Rule 9: Pine ignores the call before validating its id if there is no target.
-    if (!link_.has_open_lot_or_waiting_order()) return;
-    require_order_id(id, "strategy.exit", "RE10130");
     link_.exit({id, from_entry, qty, qty_percent, limit_price, stop_price, trail_price,
                 profit_ticks, loss_ticks, trail_points, trail_offset, oca_name, comment,
                 comment_profit, comment_loss, comment_trailing});
