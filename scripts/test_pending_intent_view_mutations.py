@@ -38,14 +38,11 @@ class ProjectionCoverage(unittest.TestCase):
         result, diagnostic = self.check()
         self.assertIsNotNone(result, diagnostic)
         self.assertEqual(result["mirror"], 406)
-        # expectation corrected: 404 -> 85 and 2 -> 321, because the link
-        # no longer projects placement and lifecycle receipts. The checker
-        # counts the leading writes of chained assignments as dynamic.
-        # Derived from the rule; the old value had no TradingView reading.
-        self.assertEqual(result["dynamic"], 85)
-        # expectation corrected: 321 -> 319, because the cap rule accounts
-        # for two constant fields that were counted as missing facts.
-        self.assertEqual(result["debt"], 319)
+        # expectation corrected: 85 -> 94 and 319 -> 310, because the standing
+        # order supplies all ten cancellation fields. The checker already
+        # counted the consumed amount as dynamic at the head of a chained write.
+        self.assertEqual(result["dynamic"], 94)
+        self.assertEqual(result["debt"], 310)
         self.assertEqual(result["rule_constants"], 2)
 
     def test_arbitrary_field_cannot_be_folded_to_zero(self):
