@@ -5,9 +5,9 @@
 
 namespace adapter_inputs {
 struct Units { friend auto member(Units); };
-struct Shape { friend auto member(Shape); };
+struct Quotient { friend auto member(Quotient); };
 template struct Access<Units, &Adapter::default_sizing_units>;
-template struct Access<Shape, &Adapter::default_sizing_shape>;
+template struct Access<Quotient, &Adapter::default_sizing_quotient>;
 
 struct SizingHost final : pineforge::source::PineStrategyHost {
     pineforge::source::PineStrategyConfig config;
@@ -44,7 +44,7 @@ struct SizingHost final : pineforge::source::PineStrategyHost {
         config.default_qty_value = 0.0;
         adapter_.set_configuration(config);
         input.fx = 1.0;
-        require(!(adapter_.*member(Shape{}))(input), "zero cash still has a sizing basis");
+        require(!(adapter_.*member(Quotient{}))(input), "zero cash still has a sizing quotient");
         compare("no placement basis", place(10, 1), no_basis);
         compare("no negative query basis", default_entry_qty(-10), signed_basis);
 
@@ -52,8 +52,8 @@ struct SizingHost final : pineforge::source::PineStrategyHost {
         config.default_qty_value = std::numeric_limits<double>::min();
         adapter_.set_configuration(config);
         input.price = 0x1p54;
-        const auto shape = (adapter_.*member(Shape{}))(input);
-        require(shape && !native_sized_units(*shape, input.price, input.equity, input.fx),
+        require(config.default_qty_value > 0.0 && input.price > 0.0 &&
+                !(adapter_.*member(Quotient{}))(input),
                 "positive basis did not reach an absent native quotient");
         compare("no placement quotient", place(input.price, 1), no_quotient);
         compare("no negative query quotient", default_entry_qty(-input.price), signed_quotient);
