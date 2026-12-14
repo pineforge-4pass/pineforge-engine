@@ -1269,9 +1269,6 @@ private:
     static PineStrategyConfig apply_overrides(PineStrategyConfig,
                                               const StrategyOverrides&);
     void count_broker_fill();
-    native_order::Group execution_group(const std::string& name, int type, bool exit) const {
-        return adapter_.group_for(name, type, 0, exit);
-    }
     void scheduler_prepare_script_run(PineScheduler::InputView,
                                       bool static_eligible, int expected_script_bars,
                                       bool script_bar_geometry);

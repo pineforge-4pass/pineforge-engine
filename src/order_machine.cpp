@@ -1260,7 +1260,7 @@ Fill Machine::fill(const Turn& due, Round& round) {
     }
     // Each turn takes the whole working order, even when it spends several lots.
     Fill result{order.call, order.side, order.steps, price, {}, 0, 0, due.owner, due.leg,
-                order.margin, false, order.place, 0, working};
+                order.margin, false, order.place, 0, working, 0, order.team};
     bool stands = false;
     Ticket named_owner = 0;
     if (due.exit) {

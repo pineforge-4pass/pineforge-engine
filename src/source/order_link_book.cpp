@@ -102,10 +102,10 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     case Price::Stop: request.trigger = native_order::Stop{price.level}; break;
     }
     request.fill_priority = native_order::fill_point_priority(request.trigger, buy);
-    const auto& group = fill.call.group;
-    if (group.kind != order_machine::Group::None) {
-        const int type = group.kind == order_machine::Group::Cancel ? 1 : 2;
-        request.group = host.execution_group(group.name, type, kind == Note::Exit);
+    if (fill.team) {
+        const auto effect = fill.call.group.kind == order_machine::Group::Cancel
+            ? native_order::GroupEffect::Cancel : native_order::GroupEffect::Reduce;
+        request.group = native_order::Member{fill.team, static_cast<std::int64_t>(fill.place), effect};
     }
     event.cycle_before = host.position_cycle_seq_;
     // A queued exit can outlive its owner. Bind only a reduction which

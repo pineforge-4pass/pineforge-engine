@@ -261,6 +261,7 @@ struct Fill {
     Steps left = 0; // steps still working at this place
     Price price_order = {}; // working price before execution
     Ticket general_cover = 0; // V9: shared by children of the same all-lot instruction
+    Ticket team = 0; // group at collection, even if its name has since been reused
 };
 
 struct Outcome {

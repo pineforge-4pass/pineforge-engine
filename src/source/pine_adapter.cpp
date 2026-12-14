@@ -1558,27 +1558,6 @@ double PineExecutionAdapter::default_sizing_units(const PineSizingSnapshot& sizi
     return quotient ? default_sizing_lot_floor(*quotient) : 0.0;
 }
 
-
-native_order::Group PineExecutionAdapter::group_for(const std::string& name, int type,
-                                                     std::int64_t cohort,
-                                                     bool exit_family) const {
-    if (name.empty() || type == 0) return native_order::NoGroup{};
-    // Key an OCA group by name, effect type (cancel vs reduce, #1182), and
-    // family (entry vs exit, #1201) so an entry and an exit sharing oca_name
-    // stay apart while two entries or two exits of the same name and type
-    // still share a group.
-    const auto effect = type == 1
-        ? native_order::GroupEffect::Cancel
-        : native_order::GroupEffect::Reduce;
-    const char tag[3] = {
-        '\0',
-        type == 1 ? '\x01' : '\x02',
-        exit_family ? '\x02' : '\x01',
-    };
-    const auto group = fnv_append(fnv_string(name), tag, sizeof(tag));
-    return native_order::Member{group == 0 ? 1 : group, cohort, effect};
-}
-
 namespace detail {
 namespace {
 // Process-wide, not thread_local: a strategy module is dlopen'd, and every

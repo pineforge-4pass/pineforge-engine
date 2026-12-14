@@ -2110,8 +2110,6 @@ private:
     // Cash basis and fee reserve for the default quantity query.
     std::optional<native_order::Sized> default_sizing_shape(
         const PineSizingSnapshot&) const;
-    native_order::Group group_for(const std::string&, int, std::int64_t = 0,
-                                  bool exit_family = false) const;
     PineSizingSnapshot sizing_snapshot() const;
     std::uint64_t key_for(const SourceId&, const SourceId& = {}) const noexcept;
     void refresh_pending_view() noexcept;
