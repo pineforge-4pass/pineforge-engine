@@ -453,9 +453,9 @@
     },
     "test_pine_cap_boundary": {
       "baseAssertions": 142,
-      "reason": "the first entry spends the configured limit; the reversing entry closes the first lot, so the later close adds no fill; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
+      "reason": "The reversing entry closes the first lot, so the later close adds no fill. Under rule 22 the daily cap stays spent through limit changes. One forced close settles three lots and the next day starts with no slots spent.",
       "twin": "test_pine_cap_boundary_l4a.cpp",
-      "twinAssertionSha256": "1987707023e6315b255c58b39afff8209e2d0eed181f541c3771204e3a2f48d7",
+      "twinAssertionSha256": "b5f0aabfe74b35b159a95c9a7b9ff1346d48def1dea0c85731c30858ff6fae43",
       "twinAssertions": 142
     },
     "test_pooc_coof_reversal_gross_admission": {

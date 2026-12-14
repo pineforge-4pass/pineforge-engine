@@ -246,6 +246,8 @@ void test_stream_tick_margin_checkpoint() {
     CHECK(near(host.position(), -10.0));
     const TradeTick adverse{120000, 1, 105.0, 1.0};
     CHECK(host.stream_push_tick(adverse));
+    // Kept at the earlier value: no TradingView reading yet.
+    // PROBE P-LiveMargin: is the call filled before the next live print?
     CHECK(host.trade_count() == 1);
     if (host.trade_count() == 1) {
         CHECK(host.row(0).exit_id == "__margin_call__");
