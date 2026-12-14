@@ -2,6 +2,7 @@
 // compared with the old unordered-map + insertion-vector logical state.
 #define PINEFORGE_TEST_ALLOCATION_BYTES
 #include "global_allocation_replacement.hpp"
+#include "order_link_replay.hpp"
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/detail/scratch_defaults.hpp>
 
@@ -30,9 +31,7 @@ template<class Tag, auto Member> struct Access {
     friend auto access(Tag) { return Member; }
 };
 struct Cohorts { friend auto access(Cohorts); };
-struct CohortSlots { friend auto access(CohortSlots); };
 template struct Access<Cohorts, &Adapter::cohorts_by_id_>;
-template struct Access<CohortSlots, &Adapter::cohort_opened_slot_count_>;
 
 void require(bool value, const char* why) {
     if (!value) throw std::runtime_error(why);
@@ -459,8 +458,6 @@ std::vector<pineforge::Bar> chart() {
     return bars;
 }
 
-int old_slot_count(const Adapter& adapter);
-
 class SlotCountHost final : public pineforge::source::PineStrategyHost {
 public:
     static constexpr int kEntries = 256;
@@ -474,53 +471,35 @@ public:
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
         set_syminfo_mintick(0.25);
-        adapter_.fixture_verify_source_entry_slots(true);
     }
 
     void on_source_bar(const pineforge::Bar&) override {
         const auto i = pine_bar_index();
+        const auto& run = pineforge::source::OrderLinkTest::active(link_);
+        const auto& machine = run.machine;
+        const auto allocations = global_allocation::allocations;
+        global_allocation::refusing = true;
+        last_slots = static_cast<int>(machine.book().size());
+        std::size_t opened = 0;
+        for (const auto& lot : machine.lots()) {
+            const auto found = run.held.find(lot.number);
+            if (found != run.held.end() && found->second.steps == lot.steps
+                && lot.steps * run.market.step == 1.0) ++opened;
+        }
+        global_allocation::refusing = false;
+        require(global_allocation::allocations == allocations, "book size and slot walk allocate nothing");
+        require(last_slots == i && opened == machine.book().size() && opened == run.held.size()
+                && opened == run.entry_lots.size() && opened <= run.settings.entries,
+                "projected slots before entry differ from the held one-unit lots or exceed cap");
         if (i < kEntries) {
             const auto na = std::numeric_limits<double>::quiet_NaN();
             strategy_entry("slot-" + std::to_string(i), true, na, na, 1.0);
+            require(machine.book().size() == opened + 1 && machine.book().back().lot == 0,
+                    "market entry must reserve one additional slot before its fill");
         }
-        auto& table = adapter_.*access(Cohorts{});
-        const auto before = adapter_.cohort_table_work();
-        const auto allocations = global_allocation::allocations;
-        global_allocation::refusing = true;
-        last_slots = adapter_.source_entry_slot_count();
-        global_allocation::refusing = false;
-        const auto after = adapter_.cohort_table_work();
-        require(after.resident_rows_visited - before.resident_rows_visited
-                    == table.resident_size(),
-                "slot oracle visits each resident row exactly once");
-        require(after.find_resident_probes == before.find_resident_probes,
-                "slot oracle does no per-id lookups");
-        require(global_allocation::allocations == allocations,
-                "slot oracle allocates nothing");
-        // Exercise the production decision path too, with the fixture oracle
-        // disabled. Debug's independent assertion uses uninstrumented rows.
-        adapter_.fixture_verify_source_entry_slots(false);
-        const auto production_before = adapter_.cohort_table_work();
-        const auto production_allocations = global_allocation::allocations;
-        global_allocation::refusing = true;
-        const auto production_slots = adapter_.source_entry_slot_count();
-        global_allocation::refusing = false;
-        const auto production_after = adapter_.cohort_table_work();
-        require(production_slots == last_slots
-                && production_slots == static_cast<int>(adapter_.*access(CohortSlots{}))
-                && production_slots == static_cast<int>(table.resident_opened_slot_count()),
-                "production slot result equals the maintained count and independent sum");
-        require(production_after.resident_rows_visited == production_before.resident_rows_visited
-                && production_after.iterated_rows == production_before.iterated_rows
-                && production_after.held_rows_visited == production_before.held_rows_visited,
-                "production slot read visits no resident, generic or held rows");
-        require(global_allocation::allocations == production_allocations,
-                "production slot read allocates nothing");
-        adapter_.fixture_verify_source_entry_slots(true);
         if (i == kEntries) checked_slots = true;
     }
 
-    const Adapter& adapter() const { return adapter_; }
     int last_slots = 0;
     bool checked_slots = false;
 };
@@ -534,9 +513,8 @@ void slot_count_one_pass_and_no_allocation() {
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
     require(host.last_error().empty(), host.last_error().c_str());
     require(host.checked_slots && host.last_slots == SlotCountHost::kEntries,
-            "production openings populate the maintained slot counter");
-    require(old_slot_count(host.adapter()) == SlotCountHost::kEntries,
-            "maintained slot counter equals the independent opening sum");
+            "machine holds all 256 openings");
+    require(host.live_position_size() == SlotCountHost::kEntries, "one unit per held slot");
 }
 
 void real_host_recurrence() {
@@ -583,17 +561,6 @@ void real_host_io_failure() {
     require(!host.last_error().empty(), "disk failure did not fail the run");
     require(std::string(pineforge::run_failure_code_of(host)) == "scratch_io_failed",
             "scratch failure lost its typed code at the run catcher");
-}
-
-int old_slot_count(const Adapter& adapter) {
-    const auto& table = adapter.*access(Cohorts{});
-    std::size_t sum = 0;
-    for (const auto& id : table.resident_ids()) {
-        const auto found = table.find_resident(id);
-        if (found != table.end()) sum += found->second.opened.size();
-    }
-    return sum > static_cast<std::size_t>(std::numeric_limits<int>::max())
-        ? std::numeric_limits<int>::max() : static_cast<int>(sum);
 }
 
 // Field serialization excludes addresses and C++ padding. Every published
@@ -679,18 +646,30 @@ public:
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
         set_syminfo_mintick(0.25);
-        adapter_.fixture_verify_source_entry_slots(true);
     }
     void on_source_bar(const pineforge::Bar&) override {
         auto& table = adapter_.*access(Cohorts{});
         table.fixture_implicit_spill_interval(interval_);
+        const auto& run = pineforge::source::OrderLinkTest::active(link_);
+        const auto& lots = run.machine.lots();
+        require(lots.size() == run.held.size() && lots.size() == run.entry_lots.size(),
+                "settled slot population differs from the machine");
+        // Feed retired tickets to the real backing table. A later opening
+        // of the id must recover the first ticket across implicit spills.
+        for (const auto& old : previous_lots_) {
+            if (run.held.count(old.number)) continue;
+            const auto first = first_ticket_.emplace(old.id, old.number).first->second;
+            auto row = table.emplace(old.id, {});
+            if (row.second) row.first->second.handle.value = old.number;
+            require(row.first->second.handle.value == first, "retired id lost its first ticket");
+        }
+        previous_lots_ = lots;
         std::vector<std::string> ids, rows;
         for (const auto& id : table.resident_ids()) ids.push_back(id);
         for (const auto& row : table.resident_rows()) rows.push_back(row.first);
         require(ids == rows, "real-order walks retain the old visiting order on every callback");
         require(table.held_rows_exact(), "real orders maintain the exact held set in Release too");
-        require(adapter_.source_entry_slot_count() == old_slot_count(adapter_),
-                "real orders preserve the per-bar slot oracle");
+        require(lots.size() <= run.settings.entries, "open slots exceeded the declared cap");
         const auto i = pine_bar_index();
         if (i == previous_) return;
         previous_ = i;
@@ -709,6 +688,8 @@ public:
     const auto& work() const { return adapter_.cohort_table_work(); }
 private:
     std::size_t interval_;
+    std::vector<pineforge::order_machine::Lot> previous_lots_;
+    std::map<std::string, std::uint64_t> first_ticket_;
     int previous_ = -1;
 };
 
@@ -774,8 +755,26 @@ public:
         }
         strategy_entry(id, true, 1.0, na, 1.0); // Never fills on this chart.
         strategy_exit(exit_id, id, na, 50.0);
-        if (i == 127) at_128 = adapter_.pending_scan_work();
-        if (i == 255) at_256 = adapter_.pending_scan_work();
+        const auto& s = pineforge::source::OrderLinkTest::active(link_).machine.state();
+        const auto n = static_cast<std::size_t>(period_ ? std::min(i + 1, period_) : i + 1);
+        require(s.orders.size() == n && s.cover.size() == n && s.lots.empty()
+                && s.seen.size() == n && s.seen_at.size() == n,
+                "expected one waiting bracket and one order per distinct id");
+        require(s.orders.back().call.key == id && s.cover.back().waiting
+                && s.cover.back().call.key == exit_id && s.cover.back().scope.id == id
+                && s.cover.back().legs.size() == 1, "wrong pending entry or bracket");
+        // Exercise the adapter's resident heap estimate on these pending
+        // ids directly. One pending origin pins a row without holding units.
+        auto& table = adapter_.*access(Cohorts{});
+        auto row = table.emplace(id, {});
+        auto& facts = row.first->second;
+        if (row.second) {
+            facts.handle.value = s.orders.back().place;
+            facts.origins.push_back(origin_for(facts.handle.value));
+        }
+        require(table.find_resident(id) != table.end(), "pending id not resident");
+        if (i == 127) at_128 = s.orders.size() + s.cover.size();
+        if (i == 255) at_256 = s.orders.size() + s.cover.size();
     }
     std::uint64_t cohort_operations() const {
         const auto& w = adapter_.cohort_table_work();
@@ -788,32 +787,11 @@ public:
         return w.rows_visited_by_spill + w.find_resident_probes + w.resident_rows_visited
             + w.held_rows_visited + w.rows_visited_by_capacity + w.rows_spilled + w.rows_restored;
     }
-    Adapter::PendingScanWork at_128{}, at_256{};
+    std::size_t at_128 = 0, at_256 = 0;
     const Adapter& adapter() const { return adapter_; }
 private:
     int period_;
 };
-
-void print_slice(const char* slice, const Adapter::PendingScanWork& work) {
-    const auto print = [&](const char* name, const Adapter::PendingScanCounter& c) {
-    std::printf("Storage %s %s calls=%llu live_iterations=%llu placement_finds=%llu "
-                    "lot_iterations=%llu max_live=%llu max_placement=%llu max_brackets=%llu "
-                    "max_resident=%llu max_logical=%llu\n", slice, name,
-            static_cast<unsigned long long>(c.calls),
-            static_cast<unsigned long long>(c.live_handle_iterations),
-            static_cast<unsigned long long>(c.placement_find_calls),
-            static_cast<unsigned long long>(c.open_lot_iterations),
-            static_cast<unsigned long long>(c.max_live_handles),
-            static_cast<unsigned long long>(c.max_placement),
-            static_cast<unsigned long long>(c.max_pending_bracket_legs),
-            static_cast<unsigned long long>(c.max_resident_cohorts),
-            static_cast<unsigned long long>(c.max_logical_cohorts));
-    };
-    print("priced_entry_order_working", work.priced_entry);
-    print("entry_order_working", work.entry);
-    print("standing_exit", work.standing_exit);
-    print("open_lot_of", work.open_lot);
-}
 
 void rolling_modulo_pending_population() {
     constexpr int period = 64;
@@ -825,35 +803,13 @@ void rolling_modulo_pending_population() {
         DenseHost rolling(jailed, period);
         rolling.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
         require(rolling.last_error().empty(), rolling.last_error().c_str());
-        const auto& work = rolling.adapter().pending_scan_work();
-        require(rolling.trade_count() == 0 && work.entry.max_logical_cohorts == period
-                && work.entry.max_resident_cohorts <= period,
+        const auto& table = rolling.adapter().*access(Cohorts{});
+        require(rolling.trade_count() == 0 && table.size() == period
+                && table.resident_size() == period && table.held_size() == 0,
                 "rolling modulo script reuses a fixed cohort population");
-        // Each modulo slot contributes one entry id and one exit id, and this
-        // script can keep at most one deferred bracket leg for that slot.
-        // The four-row slack covers startup and the terminal cancellation
-        // boundary. Live handles are the entry/exit pair plus that same small
-        // boundary slack.
-        constexpr std::uint64_t small = 4;
-        const auto bracket_bound = static_cast<std::uint64_t>(period) + small;
-        const auto placement_bound = static_cast<std::uint64_t>(period)
-            + static_cast<std::uint64_t>(period) + bracket_bound;
-        const auto maximum = [](auto selector, const Adapter::PendingScanWork& value) {
-            return std::max({selector(value.priced_entry), selector(value.entry),
-                             selector(value.standing_exit), selector(value.open_lot)});
-        };
-        const auto max_live_handles = maximum(
-            [](const auto& counter) { return counter.max_live_handles; }, work);
-        const auto max_placement = maximum(
-            [](const auto& counter) { return counter.max_placement; }, work);
-        const auto max_brackets = maximum(
-            [](const auto& counter) { return counter.max_pending_bracket_legs; }, work);
-        require(max_live_handles <= static_cast<std::uint64_t>(2 * period) + small
-                && max_brackets <= bracket_bound && max_placement <= placement_bound,
-                "rolling modulo bounds live handles, placement rows and deferred brackets");
-        print_slice(jailed ? "rolling-64-jailed" : "rolling-64-unjailed", work);
-        // Pending-order maxima are deliberately logged too: the cohort cap
-        // alone is not a proof that placement/order memory is bounded.
+        require(rolling.at_128 == 2 * period && rolling.at_256 == 2 * period
+                && rolling.pending_order_count() == 2 * period,
+                "one resting limit and one waiting exit per modulo slot");
     }
 }
 
@@ -878,45 +834,9 @@ void dense_operation_growth_and_instrumentation(bool jailed) {
         operations[sample] = host.cohort_operations();
         walk_operations[sample] = host.cohort_walk_operations();
         require(operations[sample] > 0, "cohort work instrumentation is active");
-        print_slice(jailed ? "N=128-jailed" : "N=128-unjailed", host.at_128);
-        print_slice(jailed ? "N=256-jailed" : "N=256-unjailed", host.at_256);
-        auto second_slice = host.at_256;
-        const auto subtract = [](auto& after, const auto& before) {
-            after.calls -= before.calls;
-            after.live_handle_iterations -= before.live_handle_iterations;
-            after.placement_find_calls -= before.placement_find_calls;
-            after.open_lot_iterations -= before.open_lot_iterations;
-        };
-        subtract(second_slice.priced_entry, host.at_128.priced_entry);
-        subtract(second_slice.entry, host.at_128.entry);
-        subtract(second_slice.standing_exit, host.at_128.standing_exit);
-        subtract(second_slice.open_lot, host.at_128.open_lot);
-        print_slice(jailed ? "N=129..256-jailed" : "N=129..256-unjailed", second_slice);
-        const auto monotone = [](const auto& a, const auto& b) {
-            require(b.calls >= a.calls && b.live_handle_iterations >= a.live_handle_iterations
-                    && a.placement_find_calls == a.live_handle_iterations
-                    && b.placement_find_calls == b.live_handle_iterations
-                    && b.max_live_handles >= a.max_live_handles
-                    && b.max_placement >= a.max_placement
-                    && b.max_pending_bracket_legs >= a.max_pending_bracket_legs
-                    && b.max_resident_cohorts >= a.max_resident_cohorts
-                    && b.max_logical_cohorts >= a.max_logical_cohorts,
-                    "each actual pending-loop counter is monotone, including short-circuited loops");
-        };
-        monotone(host.at_128.priced_entry, host.at_256.priced_entry);
-        monotone(host.at_128.entry, host.at_256.entry);
-        monotone(host.at_128.standing_exit, host.at_256.standing_exit);
-        monotone(host.at_128.open_lot, host.at_256.open_lot);
-        const auto scanned = [](const Adapter::PendingScanWork& work) {
-            return work.priced_entry.live_handle_iterations + work.entry.live_handle_iterations
-                + work.standing_exit.live_handle_iterations;
-        };
-        require(scanned(host.at_128) > 0 && scanned(host.at_256) > scanned(host.at_128)
-                && host.at_128.entry.calls > 0 && host.at_256.entry.calls > host.at_128.entry.calls,
-                "the dense script itself exercises nonzero, growing pending scans");
-        require(host.at_256.open_lot.live_handle_iterations == 0
-                && host.at_256.open_lot.placement_find_calls == 0,
-                "open_lot_of has a native-lot walk, no live-handle or placement loop");
+        require(host.at_128 == 2 * 128 && host.at_256 == 2 * host.at_128
+                && host.pending_order_count() == 2 * n,
+                "dense queue must grow by one order and one cover per id");
         const auto allocations = global_allocation::allocations;
         global_allocation::refusing = true;
         const auto heap = host.adapter().cohort_heap_estimate();

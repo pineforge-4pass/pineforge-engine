@@ -49,6 +49,7 @@
 #include <pineforge/native_c_api.h>
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include "order_link_replay.hpp"
 
 #ifndef PINEFORGE_V19E_HARVEST
 #include "../src/source/pine_placement_retention.hpp"
@@ -392,7 +393,8 @@ public:
     }
 
     std::vector<std::uint64_t> transcript;
-    long carried_bindings = 0;
+    bool inspect_reissues = false;
+    long repriced = 0, kept = 0;
     long commands = 0;
     using Stops = std::vector<std::pair<double, double>>; // price and working units
     using Liquidations = std::vector<std::tuple<int, double, double>>; // bar, price, units
@@ -489,8 +491,6 @@ private:
             if (row.ordinal > event_cursor_) event_cursor_ = row.ordinal;
             if (!row.command) continue;
             fold_command(f, *row.command);
-            if (const auto* replaced = std::get_if<native_order::ReplacedEvent>(&*row.command))
-                carried_bindings += replaced->successor_definition->kept_binding.has_value();
         }
         observe_tail(f);
         return f.h;
@@ -692,6 +692,44 @@ private:
     // levels (the oca-multi-bracket shape), a percent bracket, legs issued
     // while the parent is flat, pyramiding adds, bracket cancels, closes and
     // an occasional reversal.
+    void bracket(const char* id, const char* from, double limit, double stop, const char* group) {
+        const auto& machine = source::OrderLinkTest::active(link_).machine;
+        const auto before = machine.state().tail;
+        std::vector<order_machine::Lot> lots;
+        if (inspect_reissues) lots = machine.lots();
+        strategy_exit(id, from, limit, stop, kNa, kNa, kNa, 100.0, {}, 1.0, group);
+        if (!inspect_reissues) return;
+        for (const auto& lot : lots) {
+            if (lot.id != from) continue;
+            for (const auto& old : lot.exits) {
+                if (old.call.key != id || old.asleep) continue;
+                const auto& now = machine.lots();
+                const auto owner = std::find_if(now.begin(), now.end(),
+                    [&](const auto& l) { return l.number == lot.number; });
+                CHECK(owner != now.end());
+                if (owner == now.end()) continue;
+                const auto& exits = owner->exits;
+                const auto next = std::find_if(exits.begin(), exits.end(),
+                    [&](const auto& x) { return x.number == old.number; });
+                CHECK(next != exits.end());
+                if (next == exits.end()) continue;
+                CHECK(next->call.key == id && next->work.size() == 2);
+                for (const auto& prev : old.work) {
+                    for (const auto& leg : next->work) {
+                        if (prev.kind != leg.kind || !prev.steps || !leg.steps) continue;
+                        if (prev.level == leg.level && prev.steps == leg.steps) {
+                            CHECK(leg.place == prev.place);
+                            ++kept;
+                        } else {
+                            CHECK(leg.place > before);
+                            ++repriced;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     void brackets(const Bar& bar) {
         const double position = live_position_size();
         if (position == 0.0 && rng_.percent(15)) {
@@ -717,13 +755,11 @@ private:
             const double wide = ticks(rng_.between(12, 24));
             if (rng_.percent(85)) {
                 ++commands;
-                strategy_exit("X_A", from, entry + sign * tight, entry - sign * tight, kNa, kNa,
-                              kNa, 100.0, {}, 1.0, "GRP_A");
+                bracket("X_A", from, entry + sign * tight, entry - sign * tight, "GRP_A");
             }
             if (rng_.percent(85)) {
                 ++commands;
-                strategy_exit("X_B", from, entry + sign * wide, entry - sign * wide, kNa, kNa,
-                              kNa, 100.0, {}, 1.0, "GRP_B");
+                bracket("X_B", from, entry + sign * wide, entry - sign * wide, "GRP_B");
             }
             if (rng_.percent(20)) {
                 ++commands;
@@ -871,7 +907,7 @@ private:
 struct Outcome {
     std::vector<std::uint64_t> transcript;
     std::uint64_t digest = 0;
-    long carried_bindings = 0;
+    long repriced = 0, kept = 0;
     long commands = 0;
     int trades = 0;
     std::size_t retained = 0;
@@ -884,11 +920,12 @@ struct Outcome {
     double position = 0.0;
 };
 
-Outcome run_script(const Config& config) {
+Outcome run_script(const Config& config, bool inspect_reissues = false) {
 #ifndef PINEFORGE_V19E_HARVEST
     const std::uint64_t erased_before = source::detail::retired_rows_erased();
 #endif
     ScriptHost host(config);
+    host.inspect_reissues = inspect_reissues;
     const std::vector<Bar> bars = make_tape(config);
     if (config.magnifier) {
         host.run(bars.data(), static_cast<int>(bars.size()), "", "", true, 4,
@@ -899,7 +936,8 @@ Outcome run_script(const Config& config) {
     Outcome out;
     out.digest = host.finish();
     out.transcript = host.transcript;
-    out.carried_bindings = host.carried_bindings;
+    out.repriced = host.repriced;
+    out.kept = host.kept;
     out.commands = host.commands;
     out.trades = host.trade_count();
     out.retained = host.retained_rows();
@@ -944,25 +982,26 @@ std::vector<Config> configurations() {
 } // namespace
 
 #ifndef PINEFORGE_V19E_HARVEST
-// Read the binding on the replacement itself. The main battery pins the
-// complete transcript, including every CloseBoundEvent and its ordinal.
+// Rule 11b: a reissued leg stays on its lot; only changed terms lose priority.
 int reissue_binding_main() {
     const auto battery = configurations();
     long commands = 0;
     long trades = 0;
-    long bindings = 0;
+    long repriced = 0, kept = 0;
     int carrying_configurations = 0;
     for (const Config& config : battery) {
-        const Outcome carried = run_script(config);
-        if (carried.carried_bindings) ++carrying_configurations;
+        const Outcome carried = run_script(config, true);
+        if (carried.repriced) ++carrying_configurations;
         commands += carried.commands;
         trades += carried.trades;
-        bindings += carried.carried_bindings;
+        repriced += carried.repriced;
+        kept += carried.kept;
     }
     CHECK(carrying_configurations > 10);
+    CHECK(kept > 0 && trades > 0);
     std::printf("test_adapter_reissue_binding: %zu configurations, %ld commands, %ld trades; "
-                "%ld bindings carried in %d configurations; %d checks, %d failures\n",
-                battery.size(), commands, trades, bindings, carrying_configurations,
+                "%ld places kept, %ld replaced in %d configurations; %d checks, %d failures\n",
+                battery.size(), commands, trades, kept, repriced, carrying_configurations,
                 checks, failures);
     return failures == 0 ? 0 : 1;
 }

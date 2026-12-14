@@ -140,6 +140,7 @@
 
 #include "../src/native_execution_consumer.hpp"
 #include "ratio_timing.hpp"
+#include "order_link_replay.hpp"
 
 #include <sys/resource.h>
 
@@ -228,6 +229,19 @@ public:
             // twenty bars, closed ten bars later. Recording is off for this
             // timing row; historical hash replay is a different operation.
             const auto id = "spaced-" + std::to_string(i / 20);
+            const auto& run = source::OrderLinkTest::active(link_);
+            const auto& s = run.machine.state();
+            const bool held = i % 20 >= 1 && i % 20 <= 10;
+            CHECK(s.lots.size() == static_cast<std::size_t>(held));
+            CHECK(run.held.size() == s.lots.size() && run.entry_lots.size() == s.lots.size());
+            CHECK(s.seen.size() == static_cast<std::size_t>((i + 19) / 20));
+            CHECK(s.seen_at.size() == s.seen.size());
+            if (held && !s.lots.empty()) {
+                CHECK(s.lots.front().id == id && s.lots.front().steps * run.market.step == 1.0);
+                CHECK(s.seen_at.at(id) == static_cast<std::size_t>(i / 20));
+            }
+            held_bars += s.lots.size();
+            distinct_ids = s.seen.size();
             if (i % 20 == 0) strategy_entry(id, true, kNa, kNa, 1.0);
             if (i % 20 == 10) strategy_close(id);
             return;
@@ -310,10 +324,7 @@ public:
 
     std::size_t retained_rows() const { return (adapter_.*access(PlacementTag{})).size(); }
     std::size_t recorded_rows() const { return broker_state_hashes_.size(); }
-    std::uint64_t held_visits() const { return adapter_.cohort_table_work().held_rows_visited; }
-    std::uint64_t resident_visits() const {
-        return adapter_.cohort_table_work().resident_rows_visited;
-    }
+    std::uint64_t held_bars = 0, distinct_ids = 0;
     // The origins the kernel's cohort rosters still hold (R5 lane V19-FIX).
     std::size_t roster_members() const {
         std::size_t members = 0;
@@ -333,7 +344,7 @@ struct Leg {
     std::size_t rows = 0;
     std::size_t recorded = 0;
     std::size_t roster = 0;
-    std::uint64_t held_visits = 0, resident_visits = 0;
+    std::uint64_t held_bars = 0, distinct_ids = 0;
 };
 
 Leg replay(Workload workload, const std::vector<Bar>& bars, bool recording = true) {
@@ -346,8 +357,8 @@ Leg replay(Workload workload, const std::vector<Bar>& bars, bool recording = tru
     leg.rows = host.retained_rows();
     leg.recorded = host.recorded_rows();
     leg.roster = host.roster_members();
-    leg.held_visits = host.held_visits();
-    leg.resident_visits = host.resident_visits();
+    leg.held_bars = host.held_bars;
+    leg.distinct_ids = host.distinct_ids;
     CHECK(host.last_error().empty());
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
     // Recording mode read the hash once per script bar.
@@ -454,15 +465,17 @@ void cost_and_rows_are_live(Workload workload, const char* name, bool recording 
         CHECK(large.trades >= 2 * bars - 1);
     }
     if (workload == Workload::SpacedIds) {
-        std::printf("CR347 spaced held_visits=%llu/%llu resident_visits=%llu/%llu\n",
-            static_cast<unsigned long long>(small.held_visits),
-            static_cast<unsigned long long>(large.held_visits),
-            static_cast<unsigned long long>(small.resident_visits),
-            static_cast<unsigned long long>(large.resident_visits));
+        std::printf("CR347 spaced held_bars=%llu/%llu distinct_ids=%llu/%llu\n",
+            static_cast<unsigned long long>(small.held_bars),
+            static_cast<unsigned long long>(large.held_bars),
+            static_cast<unsigned long long>(small.distinct_ids),
+            static_cast<unsigned long long>(large.distinct_ids));
         CHECK(small.trades == bars / 20);
         CHECK(large.trades == bars * 4 / 20);
-        CHECK(small.held_visits > 0 && large.held_visits >= small.held_visits);
-        CHECK(small.resident_visits == 0 && large.resident_visits == 0);
+        CHECK(small.distinct_ids == static_cast<std::size_t>(bars / 20));
+        CHECK(large.distinct_ids == 4 * small.distinct_ids);
+        CHECK(small.held_bars == 10 * small.distinct_ids);
+        CHECK(large.held_bars == 10 * large.distinct_ids);
     }
     // Memory: what the adapter retains does not grow with the run, and
     // neither do the kernel's rosters.

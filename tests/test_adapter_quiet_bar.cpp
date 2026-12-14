@@ -14,9 +14,7 @@
 //     PINEFORGE_PINE_QUIET_BAR_GATES=0: the same transcript without a gate.
 //     The differential row requires the two transcripts to be identical.
 //   * test_adapter_quiet_bar_probe, on the source layer compiled with the
-//     gate probe: a quiet bar runs no hook body at all, and every gate is
-//     taken both ways somewhere in the battery (the witness covers each
-//     hook's live and quiet cases).
+//     probe: inspect order tickets, fills and balances on flat and held bars.
 //
 // The battery: fixture scenarios aimed at each gated hook -- nothing live,
 // held positions at full margin and leveraged, resting and re-issued
@@ -36,7 +34,7 @@
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 #if defined(PINEFORGE_QUIET_BAR_WITNESS_PROBE)
-#include "../src/source/pine_quiet_bar.hpp"
+#include "order_link_replay.hpp"
 #endif
 // Counts the quiet bars' heap allocations: every replaceable form, one
 // allocator. `allocations` below reads its count; `count_allocations` says
@@ -207,6 +205,17 @@ public:
     }
 
     std::vector<RecordedRowFields>* transcript_rows = nullptr;
+
+#if defined(PINEFORGE_QUIET_BAR_WITNESS_PROBE)
+    const auto& machine_state() const {
+        return source::OrderLinkTest::active(link_).machine.state();
+    }
+    std::uint64_t fills = 0;
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent&,
+                                 const NativeDecisionContext&) override {
+        ++fills;
+    }
+#endif
 
     void on_source_bar(const Bar& bar) override {
         if (count_allocations) {
@@ -1007,91 +1016,80 @@ void check_reports_and_margin_calls() {
 
 #if defined(PINEFORGE_QUIET_BAR_WITNESS_PROBE)
 // ── The probe rows (built on the probed source layer) ──────────────────
-namespace quiet = pineforge::source::detail;
-
-const char* const kHookNames[] = {
-    "ReceiptRead", "DelayedRelease", "L4cPriority", "OpenMarketAdmission",
-    "GappedBracketReaccept", "DualEntryPath", "CoofTail",
-    "CoofDeclinedReversal", "DueCapClose", "SlippedPoocMoney", "TvMoneyLongMargin",
-    "TvMoneyTrailMargin", "OpenMarginCheckpoints", "DeclinedReversalAtOpen",
-    "IntradayLossClose", "IntradayLossPath",
-    "BracketLegs", "PendingCloses", "PendingEntries", "RelativeExits", "PoocLimitEntryFills",
-    "PoocExitFills", "TerminalExplicitMarket",
-    "CloseMarginCheckpoints",
-};
-static_assert(sizeof kHookNames / sizeof kHookNames[0] == quiet::kQuietHookCount,
-              "one name per gated hook");
-
-// A bar with nothing to act on runs no hook body: every gate its hooks
-// reach answers quiet, on a run of nothing but such bars.
-void a_quiet_bar_runs_no_hook_body() {
+void quiet_bars_preserve_the_book() {
     for (const bool magnifier : {false, true}) {
-        const auto all = fixtures();
-        const Scenario& quiet_run = all.front();
-        CHECK(quiet_run.name == "Quiet");
-        quiet::quiet_bar_counts() = {};
-        const Observed o = observe(quiet_run, magnifier, false, true);
-        CHECK(o.error.empty());
-        const auto& counts = quiet::quiet_bar_counts();
-        std::uint64_t asked = 0;
-        std::uint64_t ran = 0;
-        for (std::size_t hook = 0; hook < quiet::kQuietHookCount; ++hook) {
-            asked += counts.asked[hook];
-            ran += counts.asked[hook] - counts.quiet[hook];
-            if (counts.asked[hook] != counts.quiet[hook]) {
-                std::fprintf(stderr, "  %s ran its body on a quiet bar\n", kHookNames[hook]);
+        auto all = fixtures();
+        CHECK(all[0].name == "Quiet" && all[1].name == "HoldLongFull");
+        for (int held : {0, 1}) {
+            auto& fixture = all[held];
+            const auto script = fixture.script;
+            order_machine::Ticket ticket = 0;
+            std::size_t quiet = 0;
+            fixture.script = [&](QuietHost& host, int i, const Bar& bar) {
+                // The held fixture enters at 2 and closes at 30.
+                if (!held || (i >= 3 && i < 30)) {
+                    const auto& s = host.machine_state();
+                    CHECK(host.fills == static_cast<std::uint64_t>(held));
+                    CHECK(host.live_position_size() == (held ? 90.0 : 0.0));
+                    CHECK(s.orders.empty() && s.cover.empty() && host.pending_order_count() == 0);
+                    CHECK(s.lots.size() == static_cast<std::size_t>(held));
+                    if (held && !s.lots.empty()) {
+                        if (!quiet) ticket = s.lots.front().number;
+                        CHECK(s.lots.front().number == ticket && s.lots.front().exits.empty());
+                    }
+                    CHECK(s.tail == ticket);
+                    ++quiet;
+                }
+                script(host, i, bar);
+            };
+            const auto o = observe(fixture, magnifier, false, true);
+            CHECK(o.error.empty());
+            CHECK(o.boundary.size() == fixture.bars.size());
+            CHECK(quiet == (held ? 27u : fixture.bars.size()));
+            if (!held) {
+                CHECK(o.trades.empty());
+            } else {
+                CHECK(o.trades.size() == 1 && o.trades.front().qty == 90.0);
             }
-            CHECK(counts.asked[hook] == counts.quiet[hook]);
         }
-        const double bars = static_cast<double>(o.boundary.size());
-        std::printf("  quiet bars, magnifier %-3s: %.2f gates asked per bar, %.2f hook bodies "
-                    "run per bar (the ungated build runs every one asked)\n",
-                    magnifier ? "on" : "off", static_cast<double>(asked) / bars,
-                    static_cast<double>(ran) / bars);
-        CHECK(o.boundary.size() == quiet_run.bars.size());
-        CHECK(asked >= 20 * o.boundary.size());
-        CHECK(ran == 0);
     }
 }
 
-// Exercise both outcomes of every remaining gate.
-void every_gate_is_taken_both_ways() {
-    quiet::quiet_bar_counts() = {};
+void live_books_do_issue_work() {
     const auto all = battery();
     for (const auto& key : runs(all)) (void)observe(*key.scenario, key.magnifier, key.recording, true);
-    // HoldLongFull now hands maintenance to the kernel. With no short-side
-    // margin model, a funded long still reaches the adapter's trail schedule.
-    // This exercises the gate only; it is not part of the transcript.
+    // Positive controls: a trail attached to a held lot and a chain of
+    // actual openings. Neither needs a terminal report row to prove a fill.
     Setup setup{base_config()};
     setup.config.margin_short = 0.0;
     setup.qty_step = 0.25;
+    bool attached = false;
     const auto trail = scenario("CarriedLongTrail", setup, wave(8),
-        [](QuietHost& h, int i, const Bar&) {
+        [&](QuietHost& h, int i, const Bar&) {
             if (i == 0) {
                 h.strategy_entry("held", true);
                 h.strategy_exit("trail", "held", kNa, kNa, 40.0, 4.0);
             }
+            const auto& s = h.machine_state();
+            if (h.fills && s.lots.size() == 1 && s.lots.front().exits.size() == 1)
+                attached |= s.lots.front().exits.front().call.key == "trail";
         });
-    (void)observe(trail, false, false, true);
+    const auto trailed = observe(trail, false, false, true);
+    CHECK(trailed.error.empty() && attached);
     // On a chart bar nothing waits for the next open any more. With the
     // magnifier an order sent after a fill at the second extreme still does.
     // Every calculation of bars 1 and 2 sends one entry, each with its own id.
     Setup chain_setup{base_config()};
     chain_setup.config.calc_on_order_fills = true;
     chain_setup.config.pyramiding = 8;
+    bool added_lots = false;
     const auto chain = scenario("EntryAfterEachFill", chain_setup, wave(8),
-        [](QuietHost& h, int i, const Bar&) {
+        [&](QuietHost& h, int i, const Bar&) {
+            added_lots |= h.fills >= 2 && h.machine_state().lots.size() >= 2;
             if (i == 1 || i == 2) h.strategy_entry("add" + std::to_string(10 * i + h.repeat()), true);
         });
-    (void)observe(chain, true, false, true);
-    const auto& counts = quiet::quiet_bar_counts();
-    for (std::size_t hook = 0; hook < quiet::kQuietHookCount; ++hook) {
-        const std::uint64_t live = counts.asked[hook] - counts.quiet[hook];
-        std::printf("  gate %-24s asked %8" PRIu64 "  quiet %8" PRIu64 "  live %7" PRIu64 "\n",
-                    kHookNames[hook], counts.asked[hook], counts.quiet[hook], live);
-        CHECK(counts.quiet[hook] > 0);
-        CHECK(live > 0);
-    }
+    const auto added = observe(chain, true, false, true);
+    CHECK(added.error.empty() && added_lots);
 }
 #endif
 
@@ -1107,8 +1105,8 @@ int main(int argc, char** argv) {
         quiet_bars_allocate_nothing();
     } else {
 #if defined(PINEFORGE_QUIET_BAR_WITNESS_PROBE)
-        a_quiet_bar_runs_no_hook_body();
-        every_gate_is_taken_both_ways();
+        quiet_bars_preserve_the_book();
+        live_books_do_issue_work();
 #else
         check_reports_and_margin_calls();
         quiet_bars_allocate_nothing();

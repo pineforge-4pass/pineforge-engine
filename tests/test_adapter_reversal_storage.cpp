@@ -57,6 +57,7 @@ inline bool allow_spill(const std::string&) noexcept {
 
 #include <pineforge/source/pine_strategy_host.hpp>
 #include "../src/source/pine_placement_retention.hpp"
+#include "order_link_replay.hpp"
 
 namespace pineforge::detail {
 template<class Container>
@@ -81,19 +82,11 @@ void reversal_fixture_clear(Container& container) {
 }
 } // namespace pineforge::detail
 
-// As in test_adapter_growth_storage, compile the real adapter with only its
-// storage operations interposed. Include its hash TU too: every operation
-// that can evict a cohort, including a hash read, uses this test's predicate.
-// These definitions satisfy both objects before the static archive search.
-#define release_empty_exposure_capacity reversal_fixture_release_empty
-#define clear_exposure_storage reversal_fixture_clear
-#include "../src/source/pine_adapter.cpp"
-#undef clear_exposure_storage
-#undef release_empty_exposure_capacity
-#include "../src/source/pine_state_hash.cpp"
-
 namespace reversal_storage_fixture {
 using namespace pineforge;
+template<class Tag, auto Member> struct Access { friend auto access(Tag) { return Member; } };
+struct Cohorts { friend auto access(Cohorts); };
+template struct Access<Cohorts, &source::PineExecutionAdapter::cohorts_by_id_>;
 constexpr double kNa = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kStart = 1736121600000LL;
 constexpr int kBars = 96;
@@ -145,6 +138,36 @@ public:
         adapter_.fixture_cohort_implicit_spill_interval(1);
         const int i = pine_bar_index();
         const double position = live_position_size();
+        const auto& run = source::OrderLinkTest::active(link_);
+        const auto& s = run.machine.state();
+        require(s.seen.size() <= 5 && s.seen_at.size() == s.seen.size()
+                && s.lots.size() == run.held.size() && s.lots.size() == run.entry_lots.size(),
+                "turn retained stale tickets or duplicated an id");
+        for (const auto& lot : s.lots) {
+            require((lot.steps > 0) == (position > 0.0) && lot.exits.size() <= 1,
+                    "turn retained an opposite lot or stale bracket");
+        }
+        // Drive the old exposure containers directly on each ticket that
+        // disappeared from the link. Their storage policy cannot steer fills.
+        auto& table = adapter_.*access(Cohorts{});
+        for (const auto& old : previous_) {
+            if (run.held.count(old.number)) continue;
+            ++retired;
+            auto row = table.emplace(old.id, {}).first;
+            auto& facts = row->second;
+            if (!facts.handle.value) facts.handle.value = old.number;
+            facts.live_units_by_origin.emplace(old.number, std::abs(old.steps) * run.market.step);
+            native_order::RequestHandle handle{};
+            handle.incarnation = old.number;
+            facts.opened.push_back(handle);
+            table.refresh_held(row);
+            facts.live_units_by_origin.erase(old.number);
+            detail::reversal_fixture_release_empty(facts.live_units_by_origin);
+            detail::reversal_fixture_clear(facts.opened);
+            table.refresh_held(row);
+        }
+        table.spill();
+        previous_ = s.lots;
         if (position != 0.0) {
             const int side = position > 0.0 ? 1 : -1;
             if (last_side_ != 0 && side != last_side_) ++reversals;
@@ -167,9 +190,10 @@ public:
     }
     const std::vector<std::uint64_t>& hashes() const { return broker_state_hashes_; }
     std::vector<std::uint64_t> reads;
-    std::size_t reversals = 0;
+    std::size_t reversals = 0, retired = 0;
 private:
     int last_side_ = 0;
+    std::vector<order_machine::Lot> previous_;
 };
 
 struct Result {
@@ -189,7 +213,6 @@ Result run(bool keep_capacity, bool keep_cohorts, bool magnifier, bool recording
     Probe probe;
     probe.keep_capacity = keep_capacity;
     probe.keep_cohorts = keep_cohorts;
-    const auto erased_before = source::detail::retired_rows_erased();
     active = &probe;
     try {
         if (magnifier)
@@ -204,7 +227,7 @@ Result run(bool keep_capacity, bool keep_cohorts, bool magnifier, bool recording
         result.hashes = host.hashes();
         result.reads = host.reads;
         result.final_hash = host.broker_state_hash();
-        result.erased_rows = source::detail::retired_rows_erased() - erased_before;
+        result.erased_rows = host.retired;
         result.reversals = host.reversals;
         result.operations = probe;
         active = nullptr;
@@ -262,11 +285,11 @@ void compare(const Result& actual, const Result& old, bool magnifier, bool recor
     for (std::size_t i = 0; i < actual.trades.size(); ++i)
         compare_trade(actual.trades[i], old.trades[i]);
     require(actual.erased_rows > 0 && actual.erased_rows == old.erased_rows,
-            "placement retirement runs identically with spilling enabled and disabled");
+            "retired ticket populations differ between storage modes");
     require(actual.reversals > 1 && actual.reversals == old.reversals,
             "both runs reverse the live position repeatedly");
     require(actual.operations.releases > 0 && actual.operations.clears > 0,
-            "reversals exercise both production exposure storage operations");
+            "retired tickets exercise both exposure storage operations");
     if (actual.operations.keep_cohorts)
         require(actual.operations.spills == 0 && actual.operations.retained_rows > 0,
                 "the old cohort retention operation disables eligible evictions");

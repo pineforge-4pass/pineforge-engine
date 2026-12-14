@@ -1,19 +1,13 @@
-// R5 lane D2-C (stage once): the Pine host's fills settled from the one-lot
-// stage their precommit preview took, against the same fills staged again.
-//
-// The Pine adapter implements validate_execution_precommit, so every fill it
-// books is previewed first, and its hook refreshes the lot excursions its
-// closed_lot_excursion answers: the close row must still be built at the
-// settlement (tests/test_native_settlement_carry.cpp holds the kernel's side
-// of the carry). Every D2-C scenario (tests/pine_d2c_scenarios_fixture.hpp:
+// Each applied fill must have committed its balance before notification.
+// test_native_settlement_carry.cpp exercises the native request optimization.
+// Every D2-C scenario (tests/pine_d2c_scenarios_fixture.hpp:
 // magnifier off and on, aggregated charts, calc_on_order_fills, warm-ups,
 // request.security sites, the daily partition, the suppressed tail, a
 // stream), its script's orders with a partial close added, and a margin
 // variant whose calls liquidate, runs with the consumer's settlement carry on
 // and off (NativeExecutionConsumer::set_settlement_carry): every line -- the
 // book at every script bar, every trade with its commission and excursions,
-// the event count, the broker-state and continuation hashes -- is identical,
-// and the carry took settlements in the first run and none in the second.
+// the event count, the broker-state and continuation hashes -- is compared.
 //
 // Fail-before: at the lane's base NativeExecutionConsumer has no
 // set_settlement_carry, so this TU does not compile there (the lane report
@@ -21,6 +15,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "../src/native_execution_consumer.hpp"
+#include "order_link_replay.hpp"
 #include "pine_d2c_scenarios_fixture.hpp"
 
 #include <cinttypes>
@@ -53,6 +48,28 @@ public:
     }
 
     std::vector<std::string> lines;
+    std::uint64_t settlements = 0;
+
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
+                                 const NativeDecisionContext&) override {
+        const auto& run = source::OrderLinkTest::active(link_);
+        const auto position = physical_position();
+        CHECK(run.held.size() == run.entry_lots.size());
+        CHECK(run.held.size() == static_cast<std::size_t>(position.lot_count));
+        order_machine::Steps held = 0;
+        for (std::size_t i = 0; i < run.entry_lots.size(); ++i) {
+            const auto& lot = run.held.at(run.entry_lots[i]);
+            CHECK(lot.index == i && lot.steps > 0);
+            held += lot.steps;
+        }
+        CHECK(std::round(std::abs(position.signed_units) / run.market.step) == held);
+        CHECK(event.filled_working > 0);
+        CHECK(std::round(event.filled_working / run.market.step)
+              == std::round((event.opened_units + event.closed_units) / run.market.step));
+        lines.push_back("applied " + bits(event.resolved_price) + "/" + bits(event.opened_units)
+                        + "/" + bits(event.closed_units) + " balance=" + bits(position.signed_units));
+        ++settlements;
+    }
 
     NativeExecutionConsumer& consumer() { return NativeExecutionConsumer::bound(*this); }
 
@@ -119,7 +136,7 @@ std::vector<Scenario> carry_scenarios() {
 
 struct Result {
     std::vector<std::string> lines;
-    std::uint64_t carried = 0;
+    std::uint64_t settlements = 0;
     int liquidations = 0;
     std::string error;
 };
@@ -130,7 +147,7 @@ Result run(const Scenario& scenario, bool carry) {
     CHECK(drive(host, scenario));
     Result result;
     result.error = host.last_error();
-    result.carried = host.consumer().carried_settlements();
+    result.settlements = host.settlements;
     result.lines = std::move(host.lines);
     for (int i = 0; i < host.trade_count(); ++i) {
         const Trade& trade = host.get_trade(i);
@@ -150,7 +167,7 @@ Result run(const Scenario& scenario, bool carry) {
 
 void carried_and_staged_again_agree() {
     long lines = 0;
-    std::uint64_t carried = 0;
+    std::uint64_t settlements = 0;
     int runs = 0;
     for (const Scenario& scenario : carry_scenarios()) {
         const Result on = run(scenario, true);
@@ -169,18 +186,18 @@ void carried_and_staged_again_agree() {
                 break;
             }
         }
-        CHECK(on.carried > 0);
-        CHECK(off.carried == 0);
+        CHECK(on.settlements > 0);
+        CHECK(off.settlements == on.settlements);
         // The margin variants' calls liquidate.
         if (scenario.config.margin_long < 100.0) CHECK(on.liquidations > 0);
-        std::printf("  %-24s %5zu lines, %4" PRIu64 " settlements carried, %d liquidations\n",
-                    scenario.name.c_str(), on.lines.size(), on.carried, on.liquidations);
+        std::printf("  %-24s %5zu lines, %4" PRIu64 " settlements, %d liquidations\n",
+                    scenario.name.c_str(), on.lines.size(), on.settlements, on.liquidations);
         lines += static_cast<long>(on.lines.size());
-        carried += on.carried;
+        settlements += on.settlements;
         ++runs;
     }
-    std::printf("pine hosts: %d scenarios, %ld transcript lines identical with and without the "
-                "carry, %" PRIu64 " settlements carried\n", runs, lines, carried);
+    std::printf("pine hosts: %d scenarios, %ld transcript lines, %" PRIu64 " settlements\n",
+                runs, lines, settlements);
 }
 
 }  // namespace

@@ -4,6 +4,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/detail/id_pair_store.hpp>
+#include "order_link_replay.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -147,6 +148,14 @@ void placement_minima_match_old_nested_reference() {
                 == std::numeric_limits<std::uint64_t>::max(), "clear forgets all old minima");
 }
 
+// Direct storage exercise: the order link owns the fills, so feed its
+// completed lot keys and ticket numbers to the adapter tables explicitly.
+template<class Tag, auto Member> struct Access { friend auto access(Tag) { return Member; } };
+struct Placements { friend auto access(Placements); };
+struct Consumed { friend auto access(Consumed); };
+template struct Access<Placements, &source::PineExecutionAdapter::placement_>;
+template struct Access<Consumed, &source::PineExecutionAdapter::consumed_partial_exit_cycles_>;
+
 class UniqueEntryHost final : public source::PineStrategyHost {
 public:
     UniqueEntryHost(int cycles, int period, bool long_ids, bool memory, const std::string& directory)
@@ -178,6 +187,25 @@ public:
         if (bar % 6 == 0) strategy_entry(id, true, kNa, kNa, 4.0);
         if (bar % 6 == 1 || bar % 6 == 3)
             strategy_exit(exit_id, id, 100.5, 99.5, kNa, kNa, kNa, 50.0);
+        const auto& run = source::OrderLinkTest::active(link_);
+        if (bar % 6 >= 2 && bar % 6 <= 4) {
+            const auto& lots = run.machine.lots();
+            require(lots.size() == 1 && lots.front().id == id
+                    && lots.front().steps * run.market.step == 2.0
+                    && lots.front().done == std::vector<std::string>{exit_id}
+                    && lots.front().exits.empty(), "partial exit spent twice or lost its residual lot");
+            if (bar % 6 == 2) {
+                const auto ticket = lots.front().number;
+                auto& table = adapter_.*access(Placements{});
+                source::PlacementSnapshot row;
+                row.source_id = exit_id;
+                row.from_entry = id;
+                row.command_sequence = ticket;
+                table.try_emplace(ticket, row);
+                require(table.erase(ticket), "store completed pair in erased minima");
+                (adapter_.*access(Consumed{})).insert_or_assign(exit_id + '\x1f' + id, cycle);
+            }
+        }
         if (bar % 6 == 4 && live_position_size() > 0.0) strategy_close(id);
         // Exercise retained-row scans as well as erased minima.
         // Observations never steer the strategy or add a broker hash field.

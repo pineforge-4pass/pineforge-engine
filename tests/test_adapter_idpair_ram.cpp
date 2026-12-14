@@ -3,6 +3,7 @@
 // binder also throws "bounded IdPair scratch binding is not installed".
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/detail/scratch_slab.hpp>
+#include "order_link_replay.hpp"
 
 #include <algorithm>
 #include <array>
@@ -81,6 +82,12 @@ ScratchManifest envelope() {
     return result;
 }
 
+template<class Tag, auto Member> struct PairAccess { friend auto member(Tag) { return Member; } };
+struct PairRows { friend auto member(PairRows); };
+struct PairCycles { friend auto member(PairCycles); };
+template struct PairAccess<PairRows, &source::PineExecutionAdapter::placement_>;
+template struct PairAccess<PairCycles, &source::PineExecutionAdapter::consumed_partial_exit_cycles_>;
+
 class MultiEntryHost final : public source::PineStrategyHost {
 public:
     explicit MultiEntryHost(std::shared_ptr<ScratchSlab> slab) : slab_(std::move(slab)) {
@@ -119,7 +126,6 @@ public:
                 strategy_exit("half-" + a, a, 100.5, 99.5, kNa, kNa, kNa, 50.0);
             if (index % 10 == 3 || index % 10 == 5)
                 strategy_exit("half-" + b, b, 100.5, 99.5, kNa, kNa, kNa, 50.0);
-            if (index % 10 == 6) strategy_close_all();
         }
         if (index == 2 && slab_) {
             // This callback precedes the first partial fill. Make all c
@@ -131,6 +137,40 @@ public:
             units_before_partial = live_position_size();
             trades_before_partial = trade_count();
         }
+        // These stores no longer participate in order decisions. Preflight
+        // them directly before the next price, then publish only a spent key.
+        const auto& run = source::OrderLinkTest::active(link_);
+        const int phase = index % 10;
+        if (cycle < 12 && phase >= 2 && phase <= 6) {
+            const auto& lots = run.machine.lots();
+            require(lots.size() == 2, "expected two lots through both half exits");
+            for (const auto& lot : lots) {
+                const int placed = lot.id.front() == 'A' ? 2 : 3;
+                const auto exit = "half-" + lot.id;
+                auto& consumed = adapter_.*member(PairCycles{});
+                if (phase == placed) {
+                    require(lot.exits.size() == 1 && lot.exits.front().call.key == exit,
+                            "missing initial half bracket");
+                    consumed.preflight_joined_single(exit, '\x1f', lot.id);
+                }
+                if (phase <= placed) continue;
+                require(lot.steps * run.market.step == 2.0 && lot.exits.empty()
+                        && lot.done == std::vector<std::string>{exit},
+                        "half exit lost its balance or reissued on a spent lot");
+                if (phase != placed + 1) continue;
+                consumed.insert_or_assign(exit + '\x1f' + lot.id, cycle);
+                source::PlacementSnapshot row;
+                row.source_id = exit;
+                row.from_entry = lot.id;
+                row.command_sequence = lot.number;
+                auto& table = adapter_.*member(PairRows{});
+                table.try_emplace(lot.number, row);
+                require(table.erase(lot.number), "retire the filled pair in the minima store");
+            }
+        }
+        // ANY places a market exit on each remaining lot. Inspect the
+        // completed brackets before those new closing legs are attached.
+        if (cycle < 12 && phase == 6) strategy_close_all();
         reads.push_back(leaves(adapter_));
     }
     Leaves final_leaves() const { return leaves(adapter_); }
@@ -184,8 +224,8 @@ void identity() {
         }
         require(partial, "real partial bracket fills exercised");
         const auto a = disk.final_leaves(), b = ram.final_leaves();
-        require(a.consumed_keys == 6 && a.erased_rows > 0 && a == b && disk.reads == ram.reads,
-                "consumed-cycle leaf and erasure-point digest match at every observation and final state");
+        require(a.consumed_keys == 6 && a.erased_rows == 24 && a == b && disk.reads == ram.reads,
+                "six keys, two erasures per cycle and disk/RAM leaves at each observation");
         require(!disk.hashes().empty() && disk.hashes() == ram.hashes()
                 && disk.broker_state_hash() == ram.broker_state_hash(), "whole broker hashes remain identical");
         require(disk.auxiliary_disk_bytes() > 0 && ram.auxiliary_disk_bytes() == 0,

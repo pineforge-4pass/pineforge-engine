@@ -2,6 +2,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "../src/source/pine_placement_retention.hpp"
+#include "order_link_replay.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -16,17 +17,6 @@ namespace {
 using namespace pineforge;
 namespace ps = pineforge::source;
 
-template<class Tag, typename Tag::type Member>
-struct PrivateAccess {
-    friend typename Tag::type access(Tag) { return Member; }
-};
-
-struct PlacementTag {
-    using type = ps::PlacementTable ps::PineExecutionAdapter::*;
-    friend type access(PlacementTag);
-};
-template struct PrivateAccess<PlacementTag, &ps::PineExecutionAdapter::placement_>;
-
 int checks = 0;
 int failures = 0;
 #define CHECK(condition) do {                                                  \
@@ -40,12 +30,6 @@ int failures = 0;
 constexpr double kNa = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kStart = 1736121600000LL;
 
-bool exit_family(ps::PineOrderFamily family) {
-    return family == ps::PineOrderFamily::ExitLimit
-        || family == ps::PineOrderFamily::ExitStop
-        || family == ps::PineOrderFamily::ExitTrail;
-}
-
 enum class Pattern { Moving, RecancelMoving, RecancelSame, PartialOriginClose,
                      MarginKeep, MarginCancel, MarginReprice, PartialOriginCycleEnd };
 
@@ -56,6 +40,7 @@ bool margin_pattern(Pattern pattern) {
 
 struct Outcome {
     std::vector<std::uint64_t> observations;
+    std::vector<std::uint64_t> machine_hashes;
     std::vector<double> positions;
     std::vector<std::size_t> origin_rows_at_bar;
     std::vector<Trade> trades;
@@ -136,6 +121,9 @@ public:
             f.d(stop); f.d(limit); f.d(trail);
         }
         out.observations.push_back(f.h);
+        BrokerStateHashSink machine;
+        link_.hash_state(machine);
+        out.machine_hashes.push_back(machine.h);
         // Count the growing site itself, independent of the other L19 terms
         // (admission, unfolded ids, receipts, chart/curve/trade storage).
         const std::size_t rows = origin_rows();
@@ -147,10 +135,17 @@ public:
 
     std::size_t origin_rows() const {
         std::size_t count = 0;
-        for (const auto& row : adapter_.*access(PlacementTag{})) {
-            if (exit_family(row.second.family)
-                && row.second.bracket_origin.incarnation != 0
-                && row.second.legs.target().incarnation != 0) ++count;
+        const auto& s = ps::OrderLinkTest::active(link_).machine.state();
+        if (pattern_ == Pattern::Moving) CHECK(s.cover.size() <= 1);
+        for (const auto& lot : s.lots) {
+            if (pattern_ == Pattern::Moving) CHECK(lot.exits.size() <= 1);
+            for (const auto& exit : lot.exits) {
+                if (pattern_ == Pattern::Moving) {
+                    CHECK(exit.call.key == "X" && lot.id == "L");
+                    CHECK(exit.legs.size() == 2 && exit.work.size() == 2);
+                }
+                count += exit.work.size();
+            }
         }
         return count;
     }
@@ -241,6 +236,7 @@ void same_public_result(const Outcome& erased, const Outcome& retained) {
     CHECK(erased.error.empty());
     CHECK(retained.error.empty());
     CHECK(erased.observations == retained.observations);
+    CHECK(!erased.machine_hashes.empty() && erased.machine_hashes == retained.machine_hashes);
     CHECK(trade_digest(erased.trades) == trade_digest(retained.trades));
     CHECK(erased.open == retained.open);
     CHECK(erased.equity == retained.equity);
@@ -259,11 +255,9 @@ void k1_is_bounded_while_the_origin_is_open() {
             CHECK(small.error.empty());
             CHECK(large.open == 4.0);
             CHECK(large.exit_calls >= 360);
-            CHECK(large.peak_origin_rows > 0);
-            // A stop + limit per open origin; allow the just-retired pair
-            // between its callback and the next bar-open sweep.
-            CHECK(large.peak_origin_rows <= 4);
-            CHECK(large.peak_origin_rows <= small.peak_origin_rows + 2);
+            // Repricing replaces both prices in place on the sole lot.
+            CHECK(small.peak_origin_rows == 2 && large.peak_origin_rows == 2);
+            CHECK(large.final_origin_rows == 2);
         }
     }
 }

@@ -1,7 +1,6 @@
 // Measure retirement through ordinary strategy commands and the public run.
-// Prices and quantities below have exact integer money oracles. Work counts
-// pin unchanged quiet work independently of retained history and run length.
-#include <pineforge/source/pine_strategy_host.hpp>
+// Count the live book per bar separately from completed exits and id history.
+#include "order_link_replay.hpp"
 
 #include <cinttypes>
 #include <cstdint>
@@ -14,33 +13,12 @@
 
 namespace {
 using namespace pineforge;
-using Adapter = source::PineExecutionAdapter;
-using Work = Adapter::RetirementWork;
-using Population = Adapter::RetirementPopulation;
+using order_machine::Ticket;
 constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t start_ms = INT64_C(1736121600000);
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
-}
-
-#define RETIREMENT_COUNTS(visit) \
-    visit(placement_sweeps) visit(prefix_sweeps) visit(row_visits) \
-    visit(pin_rows) visit(gate_rows) visit(candidate_rows) visit(final_rows) \
-    visit(pin_comparisons) visit(peer_visits) visit(held_comparisons) visit(k3_pairs) \
-    visit(root_visits) visit(family_visits) visit(cohort_rows) visit(certificate_rows) visit(fronts_tested) \
-    visit(missing_fronts) visit(missing_fronts_pinned) visit(rows_erased) \
-    visit(origins_retired) visit(placement_slots) visit(backing_rows_restored) \
-    visit(backing_rows_spilled) visit(spill_rows_visited)
-
-Work difference(const Work& after, const Work& before) {
-    Work result;
-#define SUBTRACT(field) \
-    require(after.field >= before.field, "retirement counter moved backwards"); \
-    result.field = after.field - before.field;
-    RETIREMENT_COUNTS(SUBTRACT)
-#undef SUBTRACT
-    return result;
 }
 
 enum class Shape { RetiredBrackets, MissingFront, Churn };
@@ -55,8 +33,8 @@ const char* name(Shape shape) {
 }
 
 struct Sample {
-    Work work{};
-    Population population{};
+    Ticket lot = 0, tail = 0;
+    std::size_t covers = 0, done = 0, names = 0;
     double units = 0.0, profit = 0.0;
     int trades = 0;
 };
@@ -87,8 +65,39 @@ public:
     int quiet_end() const { return bars_ - 3; }
 
     Sample sample() const {
-        return {adapter_.retirement_work(), adapter_.retirement_population(),
+        const auto& s = source::OrderLinkTest::active(link_).machine.state();
+        return {s.lots.empty() ? 0 : s.lots.front().number, s.tail,
+                s.cover.size(), s.lots.empty() ? 0 : s.lots.front().done.size(), s.seen.size(),
                 live_position_size(), net_profit(), trade_count()};
+    }
+
+    Ticket successor = 0;
+    std::uint64_t live_rows = 0;
+
+    void inspect(int i) {
+        const auto& run = source::OrderLinkTest::active(link_);
+        const auto& s = run.machine.state();
+        require(s.lots.size() == 1 && s.book.size() == 1 && run.held.size() == 1
+                && s.orders.empty(), "expected one held lot and no queued order");
+        const auto& lot = s.lots.front();
+        require(lot.number == begin_quiet.lot && s.book.front().lot == lot.number
+                && s.book.front().steps == lot.steps && lot.steps * run.market.step == 1.0
+                && run.held.count(lot.number) == 1, "residual lot changed");
+        live_rows += s.lots.size() + s.book.size();
+        if (shape_ == Shape::Churn) {
+            require(s.cover.size() == 1 && s.cover.front().legs.size() == 2
+                    && lot.exits.size() == 1 && lot.done.empty() && pending_order_count() == 2,
+                    "churn accumulated or lost a bracket");
+            const auto& exit = lot.exits.front();
+            require(exit.call.key == "moving" && exit.legs.size() == 2 && exit.work.size() == 2
+                    && exit.work[0].kind == order_machine::Price::Limit && exit.work[0].level == 120.0
+                    && exit.work[1].kind == order_machine::Price::Stop
+                    && exit.work[1].level == 80.0 + ((i - 1) % 2),
+                    "prior bar's replacement did not leave the two requested prices");
+        } else {
+            require(lot.exits.empty() && pending_order_count() == 0 && s.tail == begin_quiet.tail,
+                    "quiet bar created a ticket or left working exits");
+        }
     }
 
     void on_source_bar(const Bar&) override {
@@ -97,6 +106,7 @@ public:
             begin_quiet = sample();
             saw_begin = true;
         }
+        if (i >= quiet_begin() && i <= quiet_end()) inspect(i);
         if (i == quiet_end()) {
             end_quiet = sample();
             saw_end = true;
@@ -124,11 +134,18 @@ public:
                 if (i % 4 == 2) strategy_close(id);
             }
             // The first limit cannot fill. Replacing it creates a successor
-            // that fills at 100, while the cohort retains its canonical root.
+            // that fills at 100. Only the replacement may own the lot.
             if (i == 4 * history_)
                 strategy_entry("successor", true, 50.0, missing, 1.0);
-            if (i == 4 * history_ + 1)
+            if (i == 4 * history_ + 1) {
+                const auto& queue = source::OrderLinkTest::active(link_).machine.orders();
+                require(queue.size() == 1 && queue.front().price.level == 50.0, "missing first limit");
+                const Ticket first = queue.front().place;
                 strategy_entry("successor", true, 100.0, missing, 1.0);
+                require(queue.size() == 1 && queue.front().place > first
+                        && queue.front().price.level == 100.0, "limit did not replace its predecessor");
+                successor = queue.front().place;
+            }
         } else {
             if (i == 0) strategy_entry("position", true, missing, missing, 1.0);
             if (i > 0) {
@@ -158,36 +175,11 @@ std::vector<Bar> feed(Shape shape, int count) {
 
 void print_phase(Shape shape, const char* phase, int n, int history, bool recording,
                  int bars, const Sample& before, const Sample& after) {
-    const auto work = difference(after.work, before.work);
-    const auto& p = after.population;
     std::printf("PF_RETIREMENT_WORK shape=%s phase=%s recording=%d N=%d "
-                "m=%" PRIu64 " R=%" PRIu64 " C=%" PRIu64
-                " row_visits=%" PRIu64 " pin_comparisons=%" PRIu64
-                " peer_visits=%" PRIu64 " cohort_rows=%" PRIu64
-                " fronts_tested=%" PRIu64 " rows_erased=%" PRIu64
-                " bars=%d history=%d m0=%" PRIu64 " R0=%" PRIu64 " C0=%" PRIu64,
-                name(shape), phase, recording ? 1 : 0, n, p.m, p.R, p.C,
-                work.row_visits, work.pin_comparisons, work.peer_visits,
-                work.cohort_rows, work.fronts_tested, work.rows_erased, bars, history,
-                before.population.m, before.population.R, before.population.C);
-    std::printf(" pin_rows=%" PRIu64 " gate_rows=%" PRIu64
-                " candidate_rows=%" PRIu64 " final_rows=%" PRIu64
-                " held_comparisons=%" PRIu64 " k3_pairs=%" PRIu64
-                " root_visits=%" PRIu64 " family_visits=%" PRIu64 " certificate_rows=%" PRIu64
-                " missing_fronts=%" PRIu64 " missing_fronts_pinned=%" PRIu64
-                " origins_retired=%" PRIu64 " placement_slots=%" PRIu64
-                " backing_rows_restored=%" PRIu64 " backing_rows_spilled=%" PRIu64
-                " spill_rows_visited=%" PRIu64
-                " placement_sweeps=%" PRIu64 " prefix_sweeps=%" PRIu64
-                " live=%" PRIu64 " pending=%" PRIu64 " owners=%" PRIu64 " opened=%" PRIu64
-                " retired_exit_rows=%" PRIu64 "\n",
-                work.pin_rows, work.gate_rows, work.candidate_rows, work.final_rows,
-                work.held_comparisons, work.k3_pairs, work.root_visits, work.family_visits,
-                work.certificate_rows,
-                work.missing_fronts, work.missing_fronts_pinned, work.origins_retired,
-                work.placement_slots, work.backing_rows_restored, work.backing_rows_spilled,
-                work.spill_rows_visited, work.placement_sweeps, work.prefix_sweeps,
-                p.live, p.pending, p.owners, p.opened, p.retired_exit_rows);
+                "bars=%d history=%d lot=%" PRIu64 " new_tickets=%" PRIu64
+                " covers=%zu done=%zu names=%zu\n",
+                name(shape), phase, recording ? 1 : 0, n, bars, history,
+                after.lot, after.tail - before.tail, after.covers, after.done, after.names);
     std::fflush(stdout);
 }
 
@@ -244,49 +236,24 @@ QuietRate run_shape(Shape shape, int n, int history, bool recording) {
     require(targets == (shape == Shape::RetiredBrackets ? history : 0),
             "retirement fixture did not fill exactly its target brackets");
 
-    const auto quiet = difference(host.end_quiet.work, host.begin_quiet.work);
-    const auto& begin = host.begin_quiet.population;
-    const auto& end = host.end_quiet.population;
-    if (shape != Shape::Churn) {
-        require(begin.live == 0 && begin.pending == 0 && begin.owners == 0
-                && begin.opened == 1 && begin.m == 1,
-                "quiet retirement fixture has extra live or pending references");
-        require(begin.m == end.m && begin.R == end.R && begin.C == end.C
-                && begin.live == end.live && begin.pending == end.pending
-                && begin.owners == end.owners && begin.opened == end.opened,
-                "quiet retirement population changed");
-    }
+    const auto& begin = host.begin_quiet;
+    const auto& end = host.end_quiet;
+    require(begin.names == end.names && begin.covers == end.covers && begin.done == end.done,
+            "id, cover or completed exit population changed");
     if (shape == Shape::RetiredBrackets) {
-        require(begin.retired_exit_rows >= static_cast<std::uint64_t>(history)
-                && end.retired_exit_rows == begin.retired_exit_rows,
-                "retired bracket fixture did not retain nonlive exit rows");
-        // Setup must observe real scans before unchanged bars can skip them.
-        require(host.begin_quiet.work.row_visits > 0 && host.begin_quiet.work.pin_rows > 0,
-                "retired bracket scan counters are zero");
-        require(host.begin_quiet.work.gate_rows > 0,
-                "retired bracket gate scan counter is zero");
-        // The retention inputs do not change in this window. At most two
-        // reference rows per bar may be visited, regardless of retained exits.
-        const auto quiet_bars = static_cast<std::uint64_t>(
-            host.quiet_end() - host.quiet_begin());
-        require(quiet.row_visits <= 2 * quiet_bars,
-                "quiet retirement row visits exceeded two per bar");
+        require(begin.done == static_cast<std::size_t>(history) && begin.names == 1,
+                "each target must finish once on the residual lot");
     } else if (shape == Shape::MissingFront) {
-        require(begin.C == static_cast<std::uint64_t>(history + 1)
-                && host.begin_quiet.work.origins_retired > 0,
-                "cohort fixture did not retire completed cohort prefixes");
-        require(quiet.missing_fronts > 0 && quiet.missing_fronts_pinned > 0,
-                "cohort fixture did not keep a missing placement front pinned");
-        require(quiet.cohort_rows > 0 && quiet.fronts_tested > 0,
-                "cohort fallback counters are zero");
+        require(begin.names == static_cast<std::size_t>(history + 1)
+                && begin.lot == host.successor && !begin.done && !begin.covers,
+                "expected only the replacement ticket after historical closes");
     } else {
-        require(quiet.row_visits > 0 && quiet.peer_visits > 0 && quiet.k3_pairs > 0
-                && quiet.rows_erased > 0,
-                "per bar bracket churn did not visit peers and erase retired rows");
+        require(end.tail > begin.tail, "churn did not issue fresh tickets");
     }
-    require(terminal.work.rows_erased > 0, "retirement fixture erased no placement rows");
-    return {quiet.row_visits, static_cast<std::uint64_t>(
-        host.quiet_end() - host.quiet_begin())};
+    require(!terminal.lot && !terminal.covers && host.pending_order_count() == 0,
+            "final close left a lot or order behind");
+    return {host.live_rows, static_cast<std::uint64_t>(
+        host.quiet_end() - host.quiet_begin() + 1)};
 }
 
 enum class Change { Publication, Withdrawal, Pending };
@@ -315,18 +282,20 @@ public:
         if (i == 1)
             strategy_exit("target", "position", 110.0, 90.0, missing, missing,
                           missing, 100.0, {}, 1.0, "target");
+        const auto& run = source::OrderLinkTest::active(link_);
+        const auto& s = run.machine.state();
         if (i == 8) {
-            const auto p = adapter_.retirement_population();
             require(live_position_size() == 3.0 && net_profit() == 10.0
-                    && p.retired_exit_rows >= 2 && p.live == 0 && p.pending == 0,
+                    && s.lots.size() == 1 && s.lots.front().exits.empty()
+                    && s.lots.front().done == std::vector<std::string>{"target"}
+                    && s.cover.size() == 1 && pending_order_count() == 0,
                     "retention change fixture did not establish its retained bracket");
-            before_ = adapter_.retirement_work();
+            lot_ = s.lots.front().number;
+            before_ = s.tail;
         }
         if (i == 9)
-            require(adapter_.retirement_work().placement_sweeps == before_.placement_sweeps,
-                    "unchanged bracket did not reuse its retirement certificate");
+            require(s.tail == before_ && s.orders.empty(), "quiet bracket issued work");
         if (i == 10) {
-            before_ = adapter_.retirement_work();
             if (change_ == Change::Publication) {
                 // One unit closes at the same 100 basis; the original lot and
                 // its incarnation still hold the other two units.
@@ -338,33 +307,41 @@ public:
             }
         }
         if (i == 11) {
-            const auto& work = adapter_.retirement_work();
-            require(work.placement_sweeps > before_.placement_sweeps,
-                    "changed placement or lifecycle bypassed the retirement sweep");
+            require(s.lots.size() == 1 && s.lots.front().number == lot_
+                    && s.lots.front().done == std::vector<std::string>{"target"}
+                    && s.lots.front().exits.empty()
+                    && s.cover.size() == (change_ == Change::Withdrawal ? 0u : 1u),
+                    "change lost the spent target or left a withdrawn cover");
+            if (change_ == Change::Pending) {
+                require(s.orders.size() == 1 && s.orders.front().call.key == "waiting"
+                        && s.orders.front().steps * run.market.step == 1.0, "missing waiting unit");
+                before_ = s.orders.front().place;
+            } else {
+                require(s.orders.empty(), "unexpected work after withdrawal or fill");
+            }
             require(live_position_size() == (change_ == Change::Publication ? 2.0 : 3.0),
                     "retention change fixture changed the wrong quantity");
             saw_change = true;
         }
         if (i == 13 && change_ == Change::Publication) {
-            require(adapter_.retirement_work().rows_erased > before_.rows_erased,
-                    "retired order did not expire after its placement bar");
+            require(s.tail > before_ && s.orders.empty() && s.lots.size() == 1
+                    && s.lots.front().number == lot_ && s.lots.front().steps * run.market.step == 2.0,
+                    "partial order did not retire against its original lot");
             saw_age = true;
         }
         if (change_ == Change::Pending) {
-            if (i == 14) {
-                before_ = adapter_.retirement_work();
-                strategy_order("waiting", false, 2.0, 120.0);
+            if (i == 14) strategy_order("waiting", false, 2.0, 120.0);
+            if (i == 15) {
+                require(s.orders.size() == 1 && s.orders.front().place > before_
+                        && s.orders.front().steps * run.market.step == 2.0,
+                        "resized pending order did not replace its ticket");
+                before_ = s.orders.front().place;
             }
-            if (i == 15)
-                require(adapter_.retirement_work().placement_sweeps > before_.placement_sweeps,
-                        "pending replacement bypassed the retirement sweep");
-            if (i == 17) before_ = adapter_.retirement_work();
             if (i == 20) {
-                const auto quiet = difference(adapter_.retirement_work(), before_);
                 require(pending_order_count() > 0 && live_position_size() == 3.0,
                         "pending retention fixture lost its resting request");
-                require(quiet.row_visits <= 2 * 3 && quiet.placement_sweeps == 0,
-                        "stable pending references prevented retirement certificate reuse");
+                require(s.orders.size() == 1 && s.orders.front().place == before_
+                        && s.tail == before_, "resting order acquired a new ticket");
                 saw_stable_pending = true;
             }
         }
@@ -374,7 +351,7 @@ public:
 
 private:
     Change change_;
-    Work before_{};
+    Ticket before_ = 0, lot_ = 0;
 };
 
 void run_retention_changes() {
@@ -435,35 +412,37 @@ public:
             strategy_entry("waiting", true, 90.0, missing, 1.0);
         }
         if (i == 9) strategy_exit("protected", "joining", 120.0, 80.0);
+        const auto& s = source::OrderLinkTest::active(link_).machine.state();
         if (i == 11) {
-            population_ = adapter_.retirement_population();
-            require(population_.live == 4 && population_.pending == 0
-                    && population_.opened == 1 && live_position_size() == 3.0,
+            require(s.orders.size() == 2 && s.orders[0].call.key == "joining"
+                    && s.orders[1].call.key == "waiting" && s.cover.size() == 2
+                    && s.cover.back().waiting && s.cover.back().scope.id == "joining"
+                    && s.cover.back().legs.size() == 2
+                    && s.lots.size() == 1 && live_position_size() == 3.0,
                     "retention binding fixture did not establish its pending entry and exits");
-            before_ = adapter_.retirement_work();
+            joining_ = s.orders[0].place;
+            waiting_ = s.orders[1].place;
         }
         if (i == 12)
-            require(adapter_.retirement_work().placement_sweeps == before_.placement_sweeps
-                    && live_position_size() == 4.0,
-                    "retention binding fixture did not fill inside an unchanged opening");
+            require(s.lots.size() == 2 && s.lots.back().number == joining_
+                    && live_position_size() == 4.0, "joining limit did not open its lot");
         if (i == 13) {
-            const auto p = adapter_.retirement_population();
-            // One live entry becomes an opened lot under the same handle.
-            // Its sibling retains the shared placement-bar pin. No placement
-            // is added or erased; the existing exits change binding metadata.
-            require(p.live == 3 && p.opened == 2 && p.pending == 0
-                    && p.R + p.live == population_.R + population_.live,
-                    "retention binding fixture changed placement membership");
-            require(adapter_.retirement_work().placement_sweeps > before_.placement_sweeps,
-                    "retention metadata change bypassed the retirement sweep");
+            require(s.orders.size() == 1 && s.orders.front().place == waiting_
+                    && s.lots.size() == 2 && s.lots.back().number == joining_
+                    && s.lots.back().exits.size() == 1 && s.cover.size() == 2
+                    && !s.cover.back().waiting && pending_order_count() == 3,
+                    "expected waiting sibling and two bound prices");
+            const auto& exit = s.lots.back().exits.front();
+            require(exit.call.key == "protected" && exit.work.size() == 2
+                    && exit.work[0].level == 120.0 && exit.work[1].level == 80.0,
+                    "joining lot did not inherit the waiting bracket");
             saw_binding = true;
         }
         if (i == 24) strategy_cancel_all();
         if (i == 25) strategy_close_all();
     }
 private:
-    Work before_{};
-    Population population_{};
+    Ticket joining_ = 0, waiting_ = 0;
 };
 
 void run_retention_binding() {
@@ -491,7 +470,6 @@ void run_retention_binding() {
     require(units == 5.0 && profit == 15.0,
             "retention binding trades disagree with the hand money oracle");
 }
-#undef RETIREMENT_COUNTS
 } // namespace
 
 int main(int argc, char** argv) {
@@ -529,7 +507,7 @@ int main(int argc, char** argv) {
                         const auto quiet = run_shape(Shape::RetiredBrackets, n, history, recording);
                         if (!reference.bars) reference = quiet;
                         require(quiet.rows * reference.bars == reference.rows * quiet.bars,
-                                "quiet retirement row visits per bar changed with history or run length");
+                                "live rows per quiet bar changed with history or run length");
                     }
                     if (missing_front) run_shape(Shape::MissingFront, n, history, recording);
                 }
