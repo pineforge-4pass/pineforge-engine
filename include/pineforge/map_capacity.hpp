@@ -12,10 +12,18 @@ namespace pineforge {
 class MapCapacityError : public coded<std::runtime_error> {
 public:
     MapCapacityError(std::uint64_t maximum, std::uint64_t current, std::int64_t bar);
+    static constexpr DiagnosticCode diagnostic = DiagnosticCode::capacity;
+    // Published v1 exception payload.
     static constexpr const char* code = "RE10070";
     const std::uint64_t maxSize;
     const std::uint64_t currSize;
     const std::int64_t bar_index;
+
+    RunFailureValue numeric_failure() const {
+        return make_numeric_run_failure(RunFailureCode::pine_map_capacity_exceeded,
+            {{"code", diagnostic}, {"maxSize", maxSize}, {"currSize", currSize},
+             {"bar_index", bar_index}});
+    }
 };
 
 namespace detail {

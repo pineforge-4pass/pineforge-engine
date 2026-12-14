@@ -183,14 +183,13 @@ inline const Rec& drawing_missing_record() noexcept {
     return missing;
 }
 
-// The Pine kind of a drawing record (pine_na_reference's object), known from
-// the record type at the call and never read from the script.
+// The object code comes from the record type, never from the script.
 template <class Rec>
-constexpr const char* drawing_object_name() noexcept {
-    if constexpr (std::is_same_v<Rec, LineRec>) return "line";
-    else if constexpr (std::is_same_v<Rec, BoxRec>) return "box";
-    else if constexpr (std::is_same_v<Rec, LabelRec>) return "label";
-    else if constexpr (std::is_same_v<Rec, LinefillRec>) return "linefill";
+constexpr DiagnosticCode drawing_object_code() noexcept {
+    if constexpr (std::is_same_v<Rec, LineRec>) return DiagnosticCode::segment_object;
+    else if constexpr (std::is_same_v<Rec, BoxRec>) return DiagnosticCode::rectangle;
+    else if constexpr (std::is_same_v<Rec, LabelRec>) return DiagnosticCode::annotation;
+    else if constexpr (std::is_same_v<Rec, LinefillRec>) return DiagnosticCode::region;
     else static_assert(!std::is_same_v<Rec, Rec>, "name the drawing kind of this record");
 }
 
@@ -198,13 +197,13 @@ constexpr const char* drawing_object_name() noexcept {
 // always was (the same English): a na handle is pine_na_reference, a bad
 // argument pine_invalid_argument. Out of line and cold, so the accessors that
 // check stay as small as they were.
-[[noreturn, gnu::noinline, gnu::cold]] inline void drawing_na_error(const char* object,
+[[noreturn, gnu::noinline, gnu::cold]] inline void drawing_na_error(DiagnosticCode object,
                                                                    const char* what) {
     throw coded<pine_drawing_error>(RunFailureCode::pine_na_reference,
                                     {{"object", object}}, what);
 }
 [[noreturn, gnu::noinline, gnu::cold]] inline void drawing_argument_error(
-        const char* function, const char* argument, const char* rule, const char* what) {
+        DiagnosticCode function, const char* argument, DiagnosticCode rule, const char* what) {
     throw coded<pine_drawing_error>(
         RunFailureCode::pine_invalid_argument,
         {{"function", function}, {"argument", argument}, {"rule", rule}}, what);
@@ -741,7 +740,7 @@ class DrawingArena {
 
     const Rec& bound_read(int32_t id) const {
         if (id < 0 || !bound_ || static_cast<std::int64_t>(id) >= bound_->next_id)
-            detail::drawing_na_error(detail::drawing_object_name<Rec>(),
+            detail::drawing_na_error(detail::drawing_object_code<Rec>(),
                                      "drawing access on na handle");
         const std::int32_t slot = bound_->slot_for(id);
         if (slot < 0) return detail::drawing_missing_record<Rec>();
@@ -761,7 +760,7 @@ class DrawingArena {
     template <class Edit>
     void bound_edit(int32_t id, Edit&& edit) {
         if (id < 0 || !bound_ || static_cast<std::int64_t>(id) >= bound_->next_id)
-            detail::drawing_na_error(detail::drawing_object_name<Rec>(),
+            detail::drawing_na_error(detail::drawing_object_code<Rec>(),
                                      "drawing access on na handle");
         const std::int32_t slot = bound_->slot_for(id);
         if (slot < 0) return; // stale builtins are typed no-ops
@@ -905,7 +904,7 @@ public:
                                           "slot drawing creation requires try_alloc");
         if (static_cast<std::int64_t>(recs_.size()) >= kIdExclusive) {
             if constexpr (detail::is_builtin_drawing_record_v<Rec>)
-                detail::drawing_id_exhausted_error(detail::drawing_object_name<Rec>());
+                detail::drawing_id_exhausted_error(detail::reference_name(detail::drawing_object_code<Rec>()));
             else
                 detail::drawing_id_exhausted_error("generic");
         }
@@ -1007,7 +1006,7 @@ public:
         if constexpr (detail::is_builtin_drawing_record_v<Rec>) {
             if (bound_config_) {
                 if (id < 0 || !bound_ || static_cast<std::int64_t>(id) >= bound_->next_id)
-                    detail::drawing_na_error(detail::drawing_object_name<Rec>(),
+                    detail::drawing_na_error(detail::drawing_object_code<Rec>(),
                                              "drawing access on na handle");
                 if (bound_->slot_for(id) < 0) {
                     stale_sink_.reset();
@@ -1040,13 +1039,13 @@ public:
 template <class Rec, class Handle>
 inline Rec& pf_require_live(DrawingArena<Rec>& a, Handle h) {
     if (h.id < 0 || h.id >= a.size())
-        detail::drawing_na_error(detail::drawing_object_name<Rec>(), "drawing access on na handle");
+        detail::drawing_na_error(detail::drawing_object_code<Rec>(), "drawing access on na handle");
     return a.at(h.id);
 }
 template <class Rec, class Handle>
 inline const Rec& pf_require_live(const DrawingArena<Rec>& a, Handle h) {
     if (h.id < 0 || h.id >= a.size())
-        detail::drawing_na_error(detail::drawing_object_name<Rec>(), "drawing access on na handle");
+        detail::drawing_na_error(detail::drawing_object_code<Rec>(), "drawing access on na handle");
     return a.at(h.id);
 }
 
@@ -1072,7 +1071,7 @@ struct DrawingBuiltinAccess {
     template <class Rec, class Handle>
     static const Rec& read(const DrawingArena<Rec>& a, Handle h) {
         if (h.id < 0 || h.id >= a.size())
-            drawing_na_error(drawing_object_name<Rec>(), "drawing access on na handle");
+            drawing_na_error(drawing_object_code<Rec>(), "drawing access on na handle");
         if (missing(a, h)) return drawing_missing_record<Rec>();
         if (a.bound_config_) return a.bound_read(h.id);
         const Rec& r = a.recs_.read(static_cast<std::uint32_t>(h.id));
@@ -1082,7 +1081,7 @@ struct DrawingBuiltinAccess {
     template <class Rec, class Handle, class Edit>
     static void edit(DrawingArena<Rec>& a, Handle h, Edit&& apply) {
         if (h.id < 0 || h.id >= a.size())
-            drawing_na_error(drawing_object_name<Rec>(), "drawing access on na handle");
+            drawing_na_error(drawing_object_code<Rec>(), "drawing access on na handle");
         if (missing(a, h)) return;
         if (a.bound_config_) {
             a.bound_edit(h.id, std::forward<Edit>(apply));
@@ -1110,7 +1109,7 @@ inline Handle drawing_builtin_allocate(DrawingArena<Rec>& arena, Rec&& record) {
     case DrawingAllocationStatus::drawing_slot_bound_exceeded:
         return Handle{};
     case DrawingAllocationStatus::pine_drawing_id_exhausted:
-        drawing_id_exhausted_error(drawing_object_name<Rec>());
+        drawing_id_exhausted_error(reference_name(drawing_object_code<Rec>()));
     }
     std::terminate();
 }
@@ -1167,8 +1166,9 @@ inline double pf_line_get_price(DrawingArena<LineRec>& a, Line h, int64_t x) {
     const LineRec& r = detail::DrawingBuiltinAccess::read(a, h);
     if (detail::DrawingBuiltinAccess::missing(a, h)) return na<double>();
     if (r.xloc == XLoc::bar_time)                 // TV errors on bar_time lines
-        detail::drawing_argument_error("line.get_price", "xloc", "requires_xloc_bar_index",
-                                       "line.get_price requires xloc.bar_index");
+        detail::drawing_argument_error(DiagnosticCode::interpolate, "xloc",
+                                       DiagnosticCode::index_required,
+                                       "line interpolation requires index coordinates");
     if (r.x1 == r.x2) return na<double>();              // degenerate vertical -> na (matches TV)
     return r.y1 + (r.y2 - r.y1) / (double)(r.x2 - r.x1) * (double)(x - r.x1); // infinite line, ignores extend
 }

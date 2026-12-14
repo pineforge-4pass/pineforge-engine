@@ -142,6 +142,7 @@
 // ---------------------------------------------------------------------------
 
 #include <pineforge/run_failure_codes.hpp>
+#include <pineforge/diagnostic_code.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -187,7 +188,8 @@ enum class RunFailureArgKind : std::uint8_t {
     vocab,
     integer,
     number,
-    pine_source,
+    source_text,
+    pine_source = source_text,  // Published name for the same argument kind.
     symbol,
     timeframe,
     // The kinds below are appended, so every earlier kind keeps its value.
@@ -204,10 +206,9 @@ enum class RunFailureArgKind : std::uint8_t {
 /// One typed argument as a raise site spells it. `name` is a literal; a text
 /// value is copied.
 struct RunFailureArg {
-    // boolean and null_value are appended, so the earlier values keep theirs. A
-    // boolean is held in `integer` (0 or 1) and serializes as true or false; a
-    // null_value holds nothing and serializes as null. Neither is ever a string.
-    enum class Type : std::uint8_t { text, integer, number, boolean, null_value };
+    // Diagnostic identifiers use the integer storage but have a separate
+    // kind. A caller passing a count cannot supply a token by accident.
+    enum class Type : std::uint8_t { text, integer, number, boolean, null_value, diagnostic };
     const char* name = "";
     Type type = Type::text;
     std::string text;
@@ -219,6 +220,8 @@ struct RunFailureArg {
     RunFailureArg(const char* arg_name, const char* value);
     RunFailureArg(const char* arg_name, std::string value)
         : name(arg_name), text(std::move(value)) {}
+    RunFailureArg(const char* arg_name, DiagnosticCode value)
+        : name(arg_name), type(Type::diagnostic), integer(static_cast<std::uint16_t>(value)) {}
     // A JSON null, spelled with the literal nullptr. A `const char*` variable
     // that happens to be null still reads as the empty text, as it always did.
     RunFailureArg(const char* arg_name, std::nullptr_t)
@@ -263,6 +266,10 @@ struct RunFailureValue {
 /// violation yields engine_invariant without arguments. Allocation failure
 /// yields out_of_memory.
 RunFailureValue make_run_failure(RunFailureCode code, const RunFailureArgs& args) noexcept;
+
+/// Emit registered vocabulary as numeric identifiers. Open strings,
+/// source snippets and quantities keep their declared types.
+RunFailureValue make_numeric_run_failure(RunFailureCode code, const RunFailureArgs& args) noexcept;
 
 enum class RunFailureValidationStatus { accepted, unknown_code, invalid_args, unavailable };
 

@@ -59,12 +59,61 @@ const RegistryCode* registry_row(RunFailureCode code) noexcept {
     return &kRegistryCodes[index];
 }
 
+// Numeric alternatives to the named arguments of the public catalog.
+// Slots are relative to a field's vocabulary, not the packing offset of
+// the registry slice. Identifiers have no closed vocabulary.
+struct Domain {
+    RunFailureCode failure;
+    std::string_view field;
+    DiagnosticCode first;
+    DiagnosticCode last;
+    unsigned start = 0;
+};
+
+template<class Match>
+DiagnosticCode diagnostic_for(RunFailureCode failure, std::string_view field,
+                              Match match) noexcept {
+    using F = RunFailureCode;
+    using D = DiagnosticCode;
+    static constexpr Domain domains[] = {
+        {F::currency_conversion_rate_unavailable, "function", D::to_account, D::exchange_rate},
+        {F::no_data_request, "function", D::fundamentals, D::rate_feed},
+        {F::other_symbol_request, "function", D::series, D::finer_series},
+        {F::pine_array_error, "collection", D::sequence, D::grid},
+        {F::pine_array_error, "method", D::create, D::remove_front},
+        {F::pine_array_error, "reason", D::history_write, D::history_write, 4},
+        {F::pine_invalid_argument, "argument", D::kind, D::kind},
+        {F::pine_invalid_argument, "function", D::interpolate, D::interpolate},
+        {F::pine_invalid_argument, "function", D::pivot_levels, D::pivot_levels},
+        {F::pine_invalid_argument, "rule", D::missing_value, D::missing_value, 1},
+        {F::pine_invalid_argument, "rule", D::index_required, D::index_required, 4},
+        {F::pine_matrix_error, "function", D::grid_create, D::grid_resize},
+        {F::pine_na_reference, "object", D::sequence, D::record},
+        {F::pine_runtime_limit, "limit", D::pair_count, D::shape_count},
+        {F::pine_timezone_error, "function", D::open_time, D::clock_format},
+        {F::request_timeframe_unsupported, "api", D::series, D::finer_series},
+        {F::request_unsupported, "reason", D::finer_flags, D::nested_transform},
+        {F::run_mode_unsupported, "feature", D::historical_ticks, D::historical_ticks, 11},
+        {F::run_options_rejected, "option", D::historical_ticks, D::historical_ticks, 11},
+        {F::run_request_invalid, "option", D::metadata, D::metadata, 6},
+        {F::symbol_feeds_refused, "reason", D::metadata_shape, D::invalid_grid, 10},
+        {F::pine_map_capacity_exceeded, "code", D::capacity, D::capacity},
+    };
+    for (const auto& domain : domains) {
+        if (failure != domain.failure || field != domain.field) continue;
+        const auto id = match(domain);
+        if (id >= static_cast<unsigned>(domain.first) &&
+            id <= static_cast<unsigned>(domain.last)) return static_cast<D>(id);
+    }
+    return D::none;
+}
+
 bool text_kind(RunFailureArgKind kind) noexcept {
     switch (kind) {
     case RunFailureArgKind::identifier:
     case RunFailureArgKind::keyword:
     case RunFailureArgKind::vocab:
-    case RunFailureArgKind::pine_source:
+    case RunFailureArgKind::source_text:
     case RunFailureArgKind::symbol:
     case RunFailureArgKind::timeframe:
     case RunFailureArgKind::string:
@@ -94,6 +143,8 @@ bool canonical_u64_decimal(const std::string& text) noexcept {
 // type value this build does not know are refused.
 bool scalar_value_ok(const RunFailureArg& arg) noexcept {
     switch (arg.type) {
+    case RunFailureArg::Type::diagnostic:
+        return false;
     case RunFailureArg::Type::text:
     case RunFailureArg::Type::integer:
     case RunFailureArg::Type::null_value:
@@ -151,7 +202,8 @@ std::shared_ptr<const std::string> own_json(std::string&& text) {
 // No fallback codes here: an empty result means invalid arguments, while
 // inability to validate/canonicalize propagates to each public API's policy.
 std::optional<RunFailureValue> validate_and_canonicalize(
-    RunFailureCode code, const RegistryCode& row, const RunFailureArgs& args) {
+    RunFailureCode code, const RegistryCode& row, const RunFailureArgs& args,
+    bool numeric = false) {
     if (args.empty()) {
         for (std::uint16_t a = 0; a < row.arg_count; ++a) {
             if (!kRegistryArgs[row.first_arg + a].optional) return std::nullopt;
@@ -160,7 +212,12 @@ std::optional<RunFailureValue> validate_and_canonicalize(
     }
     // Each raised arg must be declared once, of its declared kind, a vocab
     // value from its closed list; every required arg must be raised.
-    std::vector<std::pair<const RegistryArg*, const RunFailureArg*>> matched;
+    struct Match {
+        const RegistryArg* declaration;
+        const RunFailureArg* argument;
+        DiagnosticCode diagnostic = DiagnosticCode::none;
+    };
+    std::vector<Match> matched;
     matched.reserve(args.size());
     for (const RunFailureArg& arg : args) {
         const RegistryArg* declared = nullptr;
@@ -173,7 +230,17 @@ std::optional<RunFailureValue> validate_and_canonicalize(
         }
         if (declared == nullptr) return std::nullopt;
         for (const auto& seen : matched) {
-            if (seen.first == declared) return std::nullopt;
+            if (seen.declaration == declared) return std::nullopt;
+        }
+        DiagnosticCode diagnostic = DiagnosticCode::none;
+        if (arg.type == RunFailureArg::Type::diagnostic) {
+            if ((declared->kind != RunFailureArgKind::identifier &&
+                 declared->kind != RunFailureArgKind::vocab) ||
+                diagnostic_for(code, declared->name, [&](const Domain&) {
+                    return arg.integer;
+                }) == DiagnosticCode::none) return std::nullopt;
+            matched.push_back({declared, &arg});
+            continue;
         }
         switch (declared->kind) {
         case RunFailureArgKind::integer:
@@ -222,6 +289,11 @@ std::optional<RunFailureValue> validate_and_canonicalize(
             for (std::uint16_t v = 0; v < declared->value_count; ++v) {
                 if (string_equals(kRegistryValues[declared->first_value + v], arg.text)) {
                     known = true;
+                    if (numeric) {
+                        diagnostic = diagnostic_for(code, declared->name, [v](const Domain& domain) {
+                            return static_cast<unsigned>(domain.first) + v - domain.start;
+                        });
+                    }
                     break;
                 }
             }
@@ -234,29 +306,30 @@ std::optional<RunFailureValue> validate_and_canonicalize(
             }
             break;
         }
-        matched.emplace_back(declared, &arg);
+        matched.push_back({declared, &arg, diagnostic});
     }
     for (std::uint16_t a = 0; a < row.arg_count; ++a) {
         const RegistryArg* declared = &kRegistryArgs[row.first_arg + a];
         if (declared->optional) continue;
         const bool raised = std::any_of(matched.begin(), matched.end(),
-            [&](const auto& seen) { return seen.first == declared; });
+            [&](const auto& seen) { return seen.declaration == declared; });
         if (!raised) return std::nullopt;
     }
     // Canonical: keys in byte order (the registry lists them sorted, so
     // registry order is key order), no whitespace.
     std::sort(matched.begin(), matched.end(), [](const auto& l, const auto& r) {
-        return std::string(l.first->name) < std::string(r.first->name);
+        return std::string(l.declaration->name) < std::string(r.declaration->name);
     });
     std::string json;
     json.push_back('{');
     bool first = true;
-    for (const auto& [declared, arg] : matched) {
+    for (const auto& [declared, arg, diagnostic] : matched) {
         if (!first) json.push_back(',');
         first = false;
         append_json_string(json, declared->name);
         json.push_back(':');
         switch (arg->type) {
+        case RunFailureArg::Type::diagnostic:
         case RunFailureArg::Type::integer:
             json += std::to_string(arg->integer);
             break;
@@ -264,7 +337,10 @@ std::optional<RunFailureValue> validate_and_canonicalize(
             if (!append_json_number(json, arg->number)) return std::nullopt;
             break;
         case RunFailureArg::Type::text:
-            append_json_string(json, arg->text);
+            if (diagnostic != DiagnosticCode::none)
+                json += std::to_string(static_cast<unsigned>(diagnostic));
+            else
+                append_json_string(json, arg->text);
             break;
         case RunFailureArg::Type::boolean:
             if (arg->integer != 0) {
@@ -285,20 +361,39 @@ std::optional<RunFailureValue> validate_and_canonicalize(
 
 }  // namespace
 
+const char* detail::reference_name(DiagnosticCode code) noexcept {
+    constexpr auto row = kRegistryCodes[static_cast<unsigned>(RunFailureCode::pine_na_reference)];
+    constexpr auto objects = kRegistryArgs[row.first_arg];
+    constexpr auto first = static_cast<unsigned>(DiagnosticCode::sequence);
+    constexpr auto last = static_cast<unsigned>(DiagnosticCode::record);
+    static_assert(row.arg_count == 1 && objects.value_count == last - first + 1);
+    const auto index = static_cast<unsigned>(code) - first;
+    return index < objects.value_count ? kRegistryValues[objects.first_value + index] : "";
+}
+
 RunFailureArg::RunFailureArg(const char* arg_name, const char* value)
     : name(arg_name), text(value ? value : "") {}
 
-RunFailureValue make_run_failure(RunFailureCode code, const RunFailureArgs& args) noexcept {
+static RunFailureValue make_failure(RunFailureCode code, const RunFailureArgs& args,
+                                    bool numeric) noexcept {
     try {
         const RegistryCode* row = registry_row(code);
         if (row == nullptr) return invariant();
-        auto value = validate_and_canonicalize(code, *row, args);
+        auto value = validate_and_canonicalize(code, *row, args, numeric);
         return value ? std::move(*value) : invariant();
     } catch (const std::bad_alloc&) {
         return RunFailureValue{RunFailureCode::out_of_memory, nullptr};
     } catch (...) {
         return invariant();
     }
+}
+
+RunFailureValue make_run_failure(RunFailureCode code, const RunFailureArgs& args) noexcept {
+    return make_failure(code, args, false);
+}
+
+RunFailureValue make_numeric_run_failure(RunFailureCode code, const RunFailureArgs& args) noexcept {
+    return make_failure(code, args, true);
 }
 
 RunFailureValidation validate_run_failure_name(

@@ -1,4 +1,5 @@
 #include <pineforge/native_calendar.hpp>
+#include <pineforge/detail/diagnostic_input.hpp>
 #include <pineforge/run_failure.hpp>
 
 #include "native_calendar_memo.hpp"
@@ -1692,19 +1693,21 @@ std::optional<Timeframe> parse_timeframe(std::string_view text) {
     for (char c : text) {
         if (std::isspace(static_cast<unsigned char>(c))) return std::nullopt;
     }
-    char suffix = 0;
+    auto suffix = DiagnosticCode::minutes;
     std::string_view digits = text;
     const char last = text.back();
-    if (last == 'S' || last == 'D' || last == 'W' || last == 'M') {
-        suffix = last;
+    const auto code = pineforge::detail::input_code(last);
+    if (code == DiagnosticCode::seconds || code == DiagnosticCode::daily ||
+        code == DiagnosticCode::weekly || code == DiagnosticCode::monthly) {
+        suffix = code;
         digits = text.substr(0, text.size() - 1);
     } else if (last < '0' || last > '9') {
         return std::nullopt;
     }
     int count = 1;
     if (digits.empty()) {
-        if (suffix == 'S') return std::nullopt;
-        if (suffix == 0) return std::nullopt;
+        if (suffix == DiagnosticCode::seconds || suffix == DiagnosticCode::minutes)
+            return std::nullopt;
         count = 1;
     } else {
         if (digits[0] == '0') return std::nullopt;
@@ -1720,23 +1723,25 @@ std::optional<Timeframe> parse_timeframe(std::string_view text) {
         if (n < 1) return std::nullopt;
         count = static_cast<int>(n);
     }
-    TimeframeUnit unit = TimeframeUnit::Minute;
+    TimeframeUnit unit;
     switch (suffix) {
-    case 'S':
+    case DiagnosticCode::seconds:
         unit = TimeframeUnit::Second;
         break;
-    case 'D':
+    case DiagnosticCode::daily:
         unit = TimeframeUnit::Day;
         break;
-    case 'W':
+    case DiagnosticCode::weekly:
         unit = TimeframeUnit::Week;
         break;
-    case 'M':
+    case DiagnosticCode::monthly:
         unit = TimeframeUnit::Month;
         break;
-    default:
+    case DiagnosticCode::minutes:
         unit = TimeframeUnit::Minute;
         break;
+    default:
+        return std::nullopt;
     }
     if (unit == TimeframeUnit::Second || unit == TimeframeUnit::Minute) {
         int64_t dummy = 0;
@@ -1855,7 +1860,7 @@ std::optional<SessionCalendar> parse_session(std::string_view session, std::stri
     std::string body = literal;
     trim(body);
     std::uint8_t day_mask = 0xFE;
-    if (body.empty() || body == "24x7") {
+    if (body.empty() || pineforge::detail::input_code(body) == DiagnosticCode::full_day) {
         return SessionCalendar(std::move(tz), std::move(literal), {}, day_mask, 0, true);
     }
     const auto colon = body.rfind(':');
@@ -1869,7 +1874,7 @@ std::optional<SessionCalendar> parse_session(std::string_view session, std::stri
         body = body.substr(0, colon);
         trim(body);
     }
-    if (body.empty() || body == "24x7") {
+    if (body.empty() || pineforge::detail::input_code(body) == DiagnosticCode::full_day) {
         return SessionCalendar(std::move(tz), std::move(literal), {}, day_mask, 0, true);
     }
     std::vector<SessionWindow> windows;

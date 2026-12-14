@@ -115,13 +115,13 @@ int internal::tf_to_clock_seconds(const std::string& tf) {  // Months use the ca
     if (tf.empty()) return 0;
 
     // Check for trailing letter
-    char last = tf.back();
+    const auto last = detail::input_code(tf.back());
 
-    if (last == 'M') {
+    if (last == DiagnosticCode::monthly) {
         return -1;  // calendar-based (monthly)
     }
 
-    if (last == 'D') {
+    if (last == DiagnosticCode::daily) {
         // "D" or "1D" or "2D" etc.
         if (tf.size() == 1) return 86400;
         int n = timeframe_count(tf.substr(0, tf.size() - 1));
@@ -132,7 +132,7 @@ int internal::tf_to_clock_seconds(const std::string& tf) {  // Months use the ca
         return timeframe_seconds(n, 86400, tf);
     }
 
-    if (last == 'W') {
+    if (last == DiagnosticCode::weekly) {
         // "W" or "1W" etc.
         if (tf.size() == 1) return 604800;
         int n = timeframe_count(tf.substr(0, tf.size() - 1));
@@ -141,7 +141,7 @@ int internal::tf_to_clock_seconds(const std::string& tf) {  // Months use the ca
         return timeframe_seconds(n, 604800, tf);
     }
 
-    if (last == 'S') {
+    if (last == DiagnosticCode::seconds) {
         // Pine sub-minute literals: "15S", "30S", etc. Bare "S" has no
         // canonical meaning in Pine; reject by returning 0 so callers
         // treat it as a parse failure.
@@ -182,10 +182,10 @@ int tf_ratio(const std::string& input_tf, const std::string& target_tf) {
 
 CalendarPeriod calendar_period_for(const std::string& tf) {
     if (tf.empty()) return CalendarPeriod::NONE;
-    char last = tf.back();
-    if (last == 'M') return CalendarPeriod::MONTH;
-    if (last == 'W') return CalendarPeriod::WEEK;
-    if (last == 'D') return CalendarPeriod::DAY;
+    const auto last = detail::input_code(tf.back());
+    if (last == DiagnosticCode::monthly) return CalendarPeriod::MONTH;
+    if (last == DiagnosticCode::weekly) return CalendarPeriod::WEEK;
+    if (last == DiagnosticCode::daily) return CalendarPeriod::DAY;
     // Numeric (minutes): not calendar-based in the sense of boundary detection,
     // but for aggregation purposes we don't use CALENDAR mode for minute TFs.
     return CalendarPeriod::NONE;

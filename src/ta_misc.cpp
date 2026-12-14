@@ -8,6 +8,7 @@
  */
 
 #include <pineforge/ta.hpp>
+#include <pineforge/detail/diagnostic_input.hpp>
 #include <pineforge/na.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/ta_compare_band.hpp>
@@ -385,13 +386,14 @@ std::vector<double> pivot_point_levels(const std::string& method,
     std::vector<double> out(11, na<double>());
     out[0] = P;
 
-    if (method == "Traditional") {
+    const auto code = pineforge::detail::input_code(method);
+    if (code == DiagnosticCode::standard_levels) {
         // The anchored form's formulas, operation by operation.
         pivot_levels_of(PivotLevelsType::Traditional, na<double>(), high, low, close,
                         na<double>(), out.data());
         return out;
     }
-    if (method == "Fibonacci") {
+    if (code == DiagnosticCode::ratio_levels) {
         double range = high - low;
         double S1 = P - 0.382 * range;
         double S2 = P - 0.618 * range;
@@ -404,7 +406,7 @@ std::vector<double> pivot_point_levels(const std::string& method,
         out[5] = R3; out[6] = S3;
         return out;
     }
-    if (method == "Woodie") {
+    if (code == DiagnosticCode::weighted_levels) {
         P = (high + low + 2.0 * close) / 4.0;
         out[0] = P;
         double S1 = 2.0 * P - high;
@@ -421,7 +423,7 @@ std::vector<double> pivot_point_levels(const std::string& method,
         out[7] = R4; out[8] = S4;
         return out;
     }
-    if (method == "Classic") {
+    if (code == DiagnosticCode::range_levels) {
         double S1 = 2.0 * P - high;
         double R1 = 2.0 * P - low;
         double S2 = P - (high - low);
@@ -436,7 +438,7 @@ std::vector<double> pivot_point_levels(const std::string& method,
         out[7] = R4; out[8] = S4;
         return out;
     }
-    if (method == "DM") {
+    if (code == DiagnosticCode::directional_levels) {
         double x;
         if (close == high)       x = high + 2.0 * low + close;
         else if (close == low)   x = 2.0 * high + low + close;
@@ -448,7 +450,7 @@ std::vector<double> pivot_point_levels(const std::string& method,
         out[1] = R1; out[2] = S1;
         return out;
     }
-    if (method == "Camarilla") {
+    if (code == DiagnosticCode::close_levels) {
         double r = high - low;
         double S1 = close - r * 1.1 / 12.0;
         double S2 = close - r * 1.1 / 6.0;
@@ -562,15 +564,19 @@ void pivot_levels_of(PivotLevelsType type, double o, double h, double l, double 
 } // namespace
 
 PivotLevelsType pivot_levels_type(const std::string& name) {
-    if (name == "Traditional") return PivotLevelsType::Traditional;
-    if (name == "Fibonacci") return PivotLevelsType::Fibonacci;
-    if (name == "Woodie") return PivotLevelsType::Woodie;
-    if (name == "Classic") return PivotLevelsType::Classic;
-    if (name == "DM") return PivotLevelsType::DM;
-    if (name == "Camarilla") return PivotLevelsType::Camarilla;
+    switch (pineforge::detail::input_code(name)) {
+    case DiagnosticCode::standard_levels: return PivotLevelsType::Traditional;
+    case DiagnosticCode::ratio_levels: return PivotLevelsType::Fibonacci;
+    case DiagnosticCode::weighted_levels: return PivotLevelsType::Woodie;
+    case DiagnosticCode::range_levels: return PivotLevelsType::Classic;
+    case DiagnosticCode::directional_levels: return PivotLevelsType::DM;
+    case DiagnosticCode::close_levels: return PivotLevelsType::Camarilla;
+    default: break;
+    }
     throw coded<std::invalid_argument>(
         RunFailureCode::pine_invalid_argument,
-        {{"function", "ta.pivot_point_levels"}, {"argument", "type"}, {"rule", "unknown_option"}},
+        {{"function", DiagnosticCode::pivot_levels}, {"argument", DiagnosticCode::kind},
+         {"rule", "unknown_option"}},
         "pivot point levels: unknown type '" + name + "'");
 }
 
@@ -592,7 +598,7 @@ std::vector<double> PivotPointLevels::compute(PivotLevelsType type, bool anchor,
     if (developing && type == PivotLevelsType::Woodie) {
         throw coded<std::runtime_error>(
             RunFailureCode::pine_invalid_argument,
-            {{"function", "ta.pivot_point_levels"}, {"argument", "developing"},
+            {{"function", DiagnosticCode::pivot_levels}, {"argument", "developing"},
              {"rule", "unsupported_combination"}},
             "pivot point levels: the Woodie type has no developing levels (a Woodie "
             "period's levels need the open of the period after it)");

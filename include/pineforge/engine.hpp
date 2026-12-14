@@ -52,6 +52,7 @@
 #include <pineforge/report_pages.hpp>
 #include <pineforge/metrics_fold.hpp>
 #include <pineforge/report_sink_writer.hpp>
+#include <pineforge/detail/diagnostic_input.hpp>
 #include <pineforge/detail/scratch_slab.hpp>
 #include <pineforge/runtime_context.hpp>
 #include <pineforge/run_failure.hpp>
@@ -2546,24 +2547,28 @@ public:
     // members (ticker / tickerid / currency / basecurrency / description /
     // volumetype / type). Unknown keys and empty values are ignored; returns
     // true when a field was set.
-    // A range with its own grid has its own first/last bars. "session_legs"
-    // can also mark other ranges separately. Risk counters use each range.
+    // A range with its own grid has its own first/last bars. The session
+    // mode can mark other ranges separately. Risk counters use each range.
     bool set_syminfo_string(const std::string& key, const std::string& value) {
         guard_native_mutation("set_syminfo_string");
         if (value.empty()) return false;
-        if (key == "type") { syminfo_.type = value; return true; }
-        if (key == "ticker") { syminfo_.ticker = value; return true; }
-        if (key == "tickerid") { syminfo_.tickerid = value; return true; }
-        if (key == "currency") { syminfo_.currency = value; return true; }
-        if (key == "basecurrency") { syminfo_.basecurrency = value; return true; }
-        if (key == "description") { syminfo_.description = value; return true; }
-        if (key == "volumetype") { syminfo_.volumetype = value; return true; }
-        if (key == "session_legs") {
-            if (value != "leg" && value != "day") return false;
-            set_syminfo_metadata(key, value == "leg" ? 1.0 : 0.0);
+        using Code = DiagnosticCode;
+        switch (detail::input_code(key)) {
+        case Code::kind: syminfo_.type = value; return true;
+        case Code::symbol_name: syminfo_.ticker = value; return true;
+        case Code::symbol_id: syminfo_.tickerid = value; return true;
+        case Code::denomination: syminfo_.currency = value; return true;
+        case Code::base_denomination: syminfo_.basecurrency = value; return true;
+        case Code::summary: syminfo_.description = value; return true;
+        case Code::quantity_kind: syminfo_.volumetype = value; return true;
+        case Code::session_mode: {
+            const auto mode = detail::input_code(value);
+            if (mode != Code::per_range && mode != Code::per_date) return false;
+            set_syminfo_metadata(key, mode == Code::per_range ? 1.0 : 0.0);
             return true;
         }
-        return false;
+        default: return false;
+        }
     }
     // Runtime syminfo injection (by design — the engine stores no instrument
     // metadata of its own; the harness supplies it per run). mintick drives the

@@ -1,4 +1,5 @@
 #include <pineforge/str_utils.hpp>
+#include <pineforge/detail/diagnostic_input.hpp>
 #include <pineforge/run_failure.hpp>
 #include "str_utils_internal.hpp"
 #include "timezone.hpp"
@@ -142,15 +143,27 @@ std::string decimal_text(double value, int min_fraction, int max_fraction,
 
 std::string pattern_text(double value, const std::string& pattern);
 
+DiagnosticCode format_code(const std::string& text) {
+    return detail::input_code(text);
+}
+
+DiagnosticCode format_code(const ScriptString& text) {
+    char bytes[detail::max_input_token];
+    if (text.size() > sizeof(bytes)) return DiagnosticCode::none;
+    const auto count = text.read(0, bytes, sizeof(bytes));
+    return detail::input_code(std::string_view(bytes, count));
+}
+
 // A `{i,number,<style>}` placeholder's style: none (three grouped decimals),
 // integer, percent, currency, or a decimal pattern.
 std::string number_style_text(double value, const std::string& style) {
     if (is_na(value)) return decimal_text(value, 0, 0, false);
     const std::string fmt = trim_blanks(style);
     if (fmt.empty()) return decimal_text(value, 0, 3, true);
-    if (fmt == "integer") return decimal_text(value, 0, 0, true);
-    if (fmt == "percent") return decimal_text(value, 0, 0, true, 2) + "%";
-    if (fmt == "currency") {
+    const auto code = format_code(fmt);
+    if (code == DiagnosticCode::whole) return decimal_text(value, 0, 0, true);
+    if (code == DiagnosticCode::percentage) return decimal_text(value, 0, 0, true, 2) + "%";
+    if (code == DiagnosticCode::denomination) {
         const std::string digits = decimal_text(value, 2, 2, true);
         return digits[0] == '-' ? "-$" + digits.substr(1) : "$" + digits;
     }
@@ -363,13 +376,14 @@ NumberText number_style_text(double value, const ScriptString& style) {
     if (is_na(value)) return script_decimal_text(value, 0, 0, false);
     const auto fmt = trim_blanks(style);
     if (fmt.empty()) return script_decimal_text(value, 0, 3, true);
-    if (fmt == "integer") return script_decimal_text(value, 0, 0, true);
-    if (fmt == "percent") {
+    const auto code = format_code(fmt);
+    if (code == DiagnosticCode::whole) return script_decimal_text(value, 0, 0, true);
+    if (code == DiagnosticCode::percentage) {
         auto result = script_decimal_text(value, 0, 0, true, 2);
         result.append('%');
         return result;
     }
-    if (fmt == "currency") {
+    if (code == DiagnosticCode::denomination) {
         auto result = script_decimal_text(value, 2, 2, true);
         const auto at = result.data[0] == '-' ? std::size_t{1} : std::size_t{0};
         std::memmove(result.data.data() + at + 1, result.data.data() + at, result.size - at);
@@ -457,7 +471,7 @@ Text format_values(const Text& fmt, const Args& args) {
             const Index second_comma = inside.find(',', first_comma + 1);
             const Text type = trim_blanks(inside.substr(
                 first_comma + 1, second_comma - first_comma - 1));
-            if (type == "number") {
+            if (format_code(type) == DiagnosticCode::numeric) {
                 const Text style = second_comma == Text::npos
                     ? Text{} : inside.substr(second_comma + 1);
                 if constexpr (std::is_same_v<Text, ScriptString>) {
@@ -490,27 +504,42 @@ ScriptString script_str_format_values(const ScriptString& fmt,
 ScriptString script_str_format(const ScriptString& fmt, const std::vector<ScriptString>& args) {
     return format_values(fmt, TextArgs<ScriptString>{args});
 }
+
+static std::string tick_text(double value, double mintick) {
+    int decimals = 0;
+    double mt = mintick;
+    while (mt < 1.0 - 1e-10 && decimals < 15) {
+        mt *= 10.0;
+        ++decimals;
+    }
+    double rounded = std::round(value / mintick) * mintick;
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(decimals) << rounded;
+    return oss.str();
+}
+
 ScriptString str_tostring(detail::o1::Store& store, double value,
                           const ScriptString& mode, double mintick) {
     if (is_na(value) || mode.empty()) {
         const auto rendered = script_decimal_text(value, 0, 10, false);
         return ScriptString(store, rendered.view());
     }
-    if (mode == "mintick" && mintick > 0) {
+    const auto code = format_code(mode);
+    if (code == DiagnosticCode::price_grid && mintick > 0) {
         // Keep the legacy stream's locale and binary tick-rounding behavior
         // at this explicit bounded numeric boundary.
-        return ScriptString(store, str_tostring(value, "mintick", mintick));
+        return ScriptString(store, tick_text(value, mintick));
     }
-    if (mode == "mintick") {
+    if (code == DiagnosticCode::price_grid) {
         const auto rendered = script_decimal_text(value, 0, 10, false);
         return ScriptString(store, rendered.view());
     }
-    if (mode == "percent") {
+    if (code == DiagnosticCode::percentage) {
         auto rendered = script_decimal_text(value, 0, 2, false);
         rendered.append('%');
         return ScriptString(store, rendered.view());
     }
-    if (mode == "volume") {
+    if (code == DiagnosticCode::scaled) {
         const double magnitude = std::fabs(value);
         int shift = 0;
         char unit = '\0';
@@ -540,17 +569,23 @@ static_assert(std::is_nothrow_copy_constructible_v<decltype(time_format_storage_
 std::string time_format_tokens(std::string fmt) {
     // Preserve the mapping order, including interactions with raw % directives.
     constexpr struct {
-        const char* token;
-        const char* specifier;
+        DiagnosticCode token;
+        std::size_t width;
+        std::string_view specifier;
     } mappings[] = {
-        {"yyyy", "%Y"}, {"MM", "%m"}, {"dd", "%d"},
-        {"HH", "%H"}, {"mm", "%M"}, {"ss", "%S"}
+        {DiagnosticCode::year_digits, 4, "%Y"}, {DiagnosticCode::month_digits, 2, "%m"},
+        {DiagnosticCode::date_digits, 2, "%d"}, {DiagnosticCode::hour_digits, 2, "%H"},
+        {DiagnosticCode::minute_digits, 2, "%M"}, {DiagnosticCode::second_digits, 2, "%S"}
     };
     for (const auto& mapping : mappings) {
         size_t pos = 0;
-        while ((pos = fmt.find(mapping.token, pos)) != std::string::npos) {
-            fmt.replace(pos, std::strlen(mapping.token), mapping.specifier);
-            pos += std::strlen(mapping.specifier);
+        while (fmt.size() - pos >= mapping.width) {
+            if (detail::input_code(std::string_view(fmt).substr(pos, mapping.width)) != mapping.token) {
+                ++pos;
+                continue;
+            }
+            fmt.replace(pos, mapping.width, mapping.specifier);
+            pos += mapping.specifier.size();
         }
     }
     return fmt;
@@ -809,25 +844,16 @@ std::string str_tostring(double value,
                               const std::string& format_mode,
                               double mintick) {
     if (is_na(value) || format_mode.empty()) return decimal_text(value, 0, 10, false);
-    if (format_mode == "mintick" && mintick > 0.0) {
-        // Determine decimal places from mintick
-        int decimals = 0;
-        double mt = mintick;
-        while (mt < 1.0 - 1e-10 && decimals < 15) {
-            mt *= 10.0;
-            ++decimals;
-        }
-        double rounded = std::round(value / mintick) * mintick;
-        std::ostringstream oss;
-        oss << std::fixed << std::setprecision(decimals) << rounded;
-        return oss.str();
+    const auto code = format_code(format_mode);
+    if (code == DiagnosticCode::price_grid && mintick > 0.0) {
+        return tick_text(value, mintick);
     }
 
-    if (format_mode == "percent") {
+    if (code == DiagnosticCode::percentage) {
         return decimal_text(value, 0, 2, false) + "%";
     }
 
-    if (format_mode == "volume") {
+    if (code == DiagnosticCode::scaled) {
         // The unit only chooses the shift; the digits are the value's own.
         const double magnitude = std::fabs(value);
         int decimal_shift = 0;
@@ -840,7 +866,7 @@ std::string str_tostring(double value,
     }
 
     // A mintick request without a positive tick also uses the default.
-    if (format_mode == "mintick") {
+    if (code == DiagnosticCode::price_grid) {
         return decimal_text(value, 0, 10, false);
     }
     return pattern_text(value, format_mode);

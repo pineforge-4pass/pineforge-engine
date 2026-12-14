@@ -8,6 +8,7 @@
 #include <utility>
 #include "bar.hpp"
 #include <pineforge/detail/feed_projection.hpp>
+#include <pineforge/detail/diagnostic_input.hpp>
 #include <pineforge/owned_storage.hpp>
 #include <pineforge/run_failure.hpp>
 
@@ -74,19 +75,22 @@ inline bool tf_is_intraday(const std::string& tf) {
 }
 
 inline bool tf_is_daily(const std::string& tf) {
-    return tf.find('D') != std::string::npos || internal::tf_to_clock_seconds(tf) == kSecPerDay;
+    for (char c : tf) if (detail::input_code(c) == DiagnosticCode::daily) return true;
+    return internal::tf_to_clock_seconds(tf) == kSecPerDay;
 }
 
 inline bool tf_is_weekly(const std::string& tf) {
-    return tf.find('W') != std::string::npos;
+    for (char c : tf) if (detail::input_code(c) == DiagnosticCode::weekly) return true;
+    return false;
 }
 
 inline bool tf_is_monthly(const std::string& tf) {
-    return !tf.empty() && tf.back() == 'M';
+    return !tf.empty() && detail::input_code(tf.back()) == DiagnosticCode::monthly;
 }
 
 inline bool tf_is_seconds(const std::string& tf) {
-    return tf.find('S') != std::string::npos;
+    for (char c : tf) if (detail::input_code(c) == DiagnosticCode::seconds) return true;
+    return false;
 }
 
 /// Check for a timeframe change; zero in either argument denotes an unknown timestamp.
@@ -670,10 +674,14 @@ public:
 
     NativeCloseConfirmation native_period_confirmation(
             const std::string& target, const std::string& input, bool confirmed) const {
+        const auto daily = [](const std::string& text) {
+            const auto code = detail::input_code(text);
+            return code == DiagnosticCode::daily || code == DiagnosticCode::one_day;
+        };
         return {
             confirmed && mode_ == Mode::CALENDAR
-                && (cal_period_ != CalendarPeriod::DAY || target == "D" || target == "1D"),
-            input == "D" || input == "1D"
+                && (cal_period_ != CalendarPeriod::DAY || daily(target)),
+            daily(input)
         };
     }
     bool requires_native_period_close(const NativeCloseConfirmation& c) const {
