@@ -23,8 +23,29 @@ double highest(double free, double rate, Steps steps, const Market& market) {
     return order_action::price_budget(free, steps * market.step, rate, market.step);
 }
 
-double result(double entry, double price, double units, const Terms& terms, double rate) {
-    return (price - entry) * units * terms.point_value * rate; // Derived, not measured: the grouping of the tick count, the tick and the point value has no TradingView reading.
+struct BookMark {
+    Steps position;
+    double open, fees;
+
+    double equity(double closed) const { return closed + (open - fees); }
+};
+
+// Rule 17: accumulate the booked tick products in fill order, then divide
+// once. Summing lot profits instead can move equity across a funding tie.
+BookMark weighted_mark(const std::vector<Account::Lot>& lots, const Market& market,
+                       const Terms& terms, double fx, double price) {
+    Steps position = 0;
+    double entries = 0, fees = 0;
+    for (const auto& lot : lots) {
+        position += lot.steps;
+        entries += std::abs(lot.steps) * market.step * lot.price;
+        fees += lot.fee;
+    }
+    if (!position) return {0, 0, fees};
+    const double units = position * market.step;
+    const double average = entries / std::abs(units);
+    const double open = (price - average) * units * terms.point_value * fx;
+    return {position, open, fees};
 }
 
 // The fee is that of the whole fill. Each trade bears its share of it.
@@ -41,15 +62,9 @@ double commission(const Terms& terms, const Market& market, double rate, double 
 Due assess(const std::vector<Account::Lot>& lots, const Market& market, const Terms& terms,
            double fx, double price, Steps waiting, double closed, double paid,
            const Account::ObserveEquity& observe = {}) {
-    Steps position = 0;
-    double entries = 0, fees = 0;
-    for (const auto& lot : lots) {
-        position += lot.steps;
-        entries += std::abs(lot.steps) * market.step * lot.price;
-        fees += lot.fee;
-    }
-    const Steps held = std::abs(position);
-    const double rate = margin(terms, fx, position); // Derived, not measured: other margin rates.
+    const auto book = weighted_mark(lots, market, terms, fx, price);
+    const Steps held = std::abs(book.position);
+    const double rate = margin(terms, fx, book.position); // Derived, not measured: other margin rates.
     // Even the cut of the last lot can leave a call waiting. A lot's
     // exit carries no ceiling; only a single FIFO order gets one.
     const auto ceiling = [&](double equity) -> std::optional<double> {
@@ -58,18 +73,14 @@ Due assess(const std::vector<Account::Lot>& lots, const Market& market, const Te
     };
     if (!rate && !observe) return {waiting, ceiling(0)};
 
-    // The booked prices and the mark are tick products. Average in fill
-    // order before taking the move: adding lot profits can break a tie.
-    const double units = held * market.step;
     // The last cut removes the open result before its gain or loss posts.
     // A flat book contributes zero units but still has an equity reading.
-    const double average = entries / std::max(units, market.step);
-    const double open = result(average, price, position * market.step, terms, fx); // Derived, not measured: other point values and currency rates.
-    const double equity = closed + (open - fees) - paid;
+    const double equity = book.equity(closed) - paid;
     if (observe) observe(equity);
     if (!held || !rate) return {waiting, ceiling(0)};
     // At a cent per tick the requirement divides the total tick count
     // by 100, even though the mark above multiplies by 0.01.
+    const double units = held * market.step;
     const double ticks = std::floor(price / market.tick + 0.5);
     const double ticks_per_point = 1 / market.tick; // Derived, not measured: other tick sizes.
     const double need = money_round(units * ticks / ticks_per_point * rate); // Derived, not measured: the grouping of the tick count, the tick and the point value has no TradingView reading.
@@ -86,23 +97,15 @@ Due assess(const std::vector<Account::Lot>& lots, const Market& market, const Te
 } // namespace
 
 double Account::equity(double price) const {
-    price = mark(price, market_);
-    // At the call each lot contributes its own result and paid fee.
-    double open = 0;
-    for (const auto& lot : state_.lots)
-        open += result(lot.price, price, lot.steps * market_.step, terms_, rate_) - lot.fee;
-    return closed_equity() + open;
+    const auto book = weighted_mark(state_.lots, market_, terms_, rate_, mark(price, market_));
+    return book.equity(closed_equity());
 }
 
 std::optional<double> Account::liquidation_price() const {
     // Solve assess's need = equity before rounding. Only closed trades
     // contribute fees to the level; the look itself also charges open fees.
-    Steps position = 0;
-    double open_at_zero = 0;
-    for (const auto& lot : state_.lots) {
-        position += lot.steps;
-        open_at_zero += result(lot.price, 0, lot.steps * market_.step, terms_, rate_);
-    }
+    const auto at_zero = weighted_mark(state_.lots, market_, terms_, rate_, 0);
+    const Steps position = at_zero.position;
     const double rate = margin(terms_, rate_, position);
     if (!position || !(rate > 0) || !std::isfinite(rate)) return std::nullopt;
 
@@ -110,7 +113,7 @@ std::optional<double> Account::liquidation_price() const {
     const double point = terms_.point_value * rate_;
     const double slope = rate - (position > 0 ? point : -point);
     if (slope == 0) return std::nullopt;
-    const double level = (closed_equity() + open_at_zero)
+    const double level = (closed_equity() + at_zero.open)
         / (std::abs(position) * market_.step * slope);
     if (!std::isfinite(level)) return std::nullopt;
     return level;
