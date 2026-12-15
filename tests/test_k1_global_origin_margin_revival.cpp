@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -28,9 +29,9 @@ constexpr double kNa = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kStart = 1736121600000LL;
 
 struct Leg {
-    int targets = 0;
+    using Targets = std::vector<std::pair<double, double>>;
+    Targets targets;
     std::uint64_t origin = 0;
-    double qty = 0.0;
 };
 
 struct Outcome {
@@ -66,23 +67,17 @@ public:
     void on_source_bar(const Bar&) override {
         observe();
         const int i = pine_bar_index();
-        // Arm global X in R's open cycle, before declaring the empty-ID
-        // parent on a DIFFERENT signal bar. Its Applied callback binds X
-        // without the same-bar re-arm that could replace the original target.
-        if (i == 0) strategy_entry("R", false, kNa, kNa, 40.0);
+        // Arm X before the unnamed entry. Later lots must inherit the stop
+        // without another exit call.
+        if (i == 0) strategy_entry("R", false, kNa, kNa, 32.0);
         if (i == 1)
-            strategy_exit("X", "", kNa, 105.0, kNa, kNa, kNa, 100.0, {}, 40.0);
-        if (i == 2) strategy_entry("", false, kNa, kNa, 40.0);
+            strategy_exit("X", "", kNa, 128.0, kNa, kNa, kNa, 100.0, {}, 32.0);
+        if (i == 2) strategy_entry("", false, kNa, kNa, 32.0);
         if (i == 3) {
-            // R is FIFO's older lot. The ordinary close fills at bar 4's
-            // 100 open; consume_closed_trade_rows removes R's opened slot.
-            strategy_close("R", "Release anchor", 40.0);
+            // Closing the oldest lot at the next open makes room for S.
+            strategy_close("R", "Release anchor", 32.0);
         }
-        // The measured immediate-close version consumed R's units but kept
-        // its opened slot, so S hit the cap of two. Continuous quantities do
-        // not enable the ledger-count override. With the ordinary close's
-        // normal trade drain, only the parent is counted here; S fills on 5.
-        if (i == 4) strategy_entry("S", false, kNa, kNa, 40.0);
+        if (i == 4) strategy_entry("S", false, kNa, kNa, 32.0);
         if (i == 8) {
             strategy_entry("L", true);
             strategy_close("S", "Reverse to Long");
@@ -112,9 +107,8 @@ public:
             if (lot.entry_label.empty()) leg.origin = lot.entry_incarnation;
         link_.standing_orders([&](const auto& row) {
             if (row.id == "X") {
-                CHECK(row.stop == 105 && row.units == 40 && row.buy);
-                ++leg.targets;
-                leg.qty += row.units;
+                CHECK(row.stop == 128.0 && row.units == 32.0 && row.buy);
+                leg.targets.emplace_back(row.stop, row.units);
             }
             return true;
         });
@@ -148,20 +142,20 @@ std::vector<Bar> tape() {
         bars.push_back({o, h, l, c, 1.0,
             kStart + static_cast<std::int64_t>(bars.size()) * 86400000LL});
     };
-    add(100.0, 100.2, 99.8, 100.0); // 0: submit R
-    add(100.0, 100.2, 99.8, 100.0); // 1: R fills; arm origin-free global X
-    add(100.0, 100.2, 99.8, 100.0); // 2: submit the later empty-ID parent
-    add(100.0, 100.2, 99.8, 100.0); // 3: parent fills, binds X; close R only
-    add(100.0, 100.2, 99.8, 100.0); // 4: R closes; its slot drains; submit S
-    add(100.0, 100.2, 99.8, 100.0); // 5: S fills; observe both lots before X
-    add(100.0, 105.2, 99.8, 105.0); // 6: both remaining lots reach the global stop
-    add(105.0, 105.2, 104.8, 105.0); // 7: flat
-    add(105.0, 105.2, 104.8, 105.0); // 8: ask for a long
-    add(160.0, 160.2, 159.8, 160.0); // 9: the gap puts it beyond the budget
-    add(160.0, 160.2, 159.8, 160.0);
-    add(160.0, 175.0, 159.8, 175.0);
-    add(175.0, 175.0, 175.0, 175.0);
-    add(175.0, 175.0, 175.0, 175.0);
+    add(120.0, 120.5, 119.5, 120.0); // 0: submit R
+    add(120.0, 120.5, 119.5, 120.0); // 1: R fills; arm global X
+    add(120.0, 120.5, 119.5, 120.0); // 2: submit the unnamed entry
+    add(120.0, 120.5, 119.5, 120.0); // 3: it fills; close R only
+    add(120.0, 120.5, 119.5, 120.0); // 4: R closes; submit S
+    add(120.0, 120.5, 119.5, 120.0); // 5: S fills; observe both stops
+    add(120.0, 129.0, 119.0, 128.0); // 6: both lots reach the stop
+    add(128.0, 128.5, 127.5, 128.0); // 7: flat
+    add(128.0, 128.5, 127.5, 128.0); // 8: ask for a long
+    add(192.0, 192.5, 191.5, 192.0); // 9: the gap puts it beyond the budget
+    add(192.0, 192.5, 191.5, 192.0);
+    add(192.0, 224.0, 191.5, 224.0);
+    add(224.0, 224.0, 224.0, 224.0);
+    add(224.0, 224.0, 224.0, 224.0);
     return bars;
 }
 
@@ -199,28 +193,25 @@ void check_path(const Outcome& out) {
     if (out.positions.size() != 14 || out.exposure.size() != 14
         || out.cycles.size() != 14 || out.legs.size() != 14) return;
 
-    // Measured base binding: R opens on 1; X is origin-free on 2; the empty
-    // parent fills on 3. The ordinary close now removes R at bar 4's open.
-    CHECK(out.positions[0] == 0.0 && out.positions[1] == -40.0);
-    CHECK(out.positions[2] == -40.0 && out.exposure[2] == 0.0);
-    CHECK(out.legs[2].targets == 1 && out.legs[2].origin == 0);
-    CHECK(out.positions[3] == -80.0 && out.exposure[3] == 40.0);
-    CHECK(out.legs[3].targets == 2 && out.legs[3].origin != 0);
-    CHECK(out.positions[4] == -40.0 && out.exposure[4] == 40.0);
-    // After the normal trade drain, S is admitted on 4 and fills at 100 on 5.
-    // This quiet bar MUST show two lots before X closes its FIFO parent on 6.
-    CHECK(out.positions[5] == -80.0 && out.exposure[5] == 40.0);
-    CHECK(out.legs[5].targets == 2 && out.legs[5].origin == out.legs[3].origin);
-    CHECK(out.legs[5].qty == 80);
-    // Recorded (V mixed.tsv:15192): rule 9 gives both lots the global stop, closing all 80 at 105.
+    // X covers R first, then also covers the unnamed entry.
+    CHECK(out.positions[0] == 0.0 && out.positions[1] == -32.0);
+    CHECK(out.positions[2] == -32.0 && out.exposure[2] == 0.0);
+    CHECK(out.legs[2].targets.size() == 1 && out.legs[2].origin == 0);
+    CHECK(out.positions[3] == -64.0 && out.exposure[3] == 32.0);
+    CHECK(out.legs[3].targets.size() == 2 && out.legs[3].origin != 0);
+    CHECK(out.positions[4] == -32.0 && out.exposure[4] == 32.0);
+    // After R closes, the unnamed entry and S each have their own stop.
+    CHECK(out.positions[5] == -64.0 && out.exposure[5] == 32.0);
+    CHECK(out.legs[5].origin == out.legs[3].origin);
+    CHECK((out.legs[5].targets == Leg::Targets{{128.0, 32.0}, {128.0, 32.0}}));
     CHECK(out.positions[7] == 0.0 && out.exposure[7] == 0.0);
     CHECK(out.cycles[2] != 0 && out.cycles[2] == out.cycles[5]);
     CHECK(out.cycles[5] == out.cycles[7]);
-    CHECK(out.legs[7].targets == 0);
-    // Derived, not measured: the funds rule rejects the long sized at 105 when the open is 160.
+    CHECK(out.legs[7].targets.empty());
+    // The gap makes the long sized at the previous close unaffordable.
     CHECK(out.positions[10] == 0.0);
     CHECK(out.cycles[7] == out.cycles[10]);
-    CHECK(out.legs[10].targets == 0 && out.legs[13].targets == 0);
+    CHECK(out.legs[10].targets.empty() && out.legs[13].targets.empty());
 
     int through_x = 0;
     int margins = 0;
@@ -228,51 +219,42 @@ void check_path(const Outcome& out) {
     for (const auto& trade : out.trades) {
         if (trade.close_cause == execution::CloseCause::Liquidation) {
             ++margins;
-            // At 175: equity 9800 - 40*75 = 6800; maintenance 7000.
-            // The retained engine's 4x shortfall slice is 4*200/175 = 32/7.
+            // If S survived to 224, equity would be 9744 - 32 * 104 = 6416.
+            // Maintenance of 7168 would leave a shortfall of 752.
             CHECK(trade.entry_id == "S" && trade.entry_bar_index == 5);
-            // Back to main's value: no TradingView reading says otherwise; without a declared quantity step a call is not rounded.
-            CHECK(trade.qty == 32.0 / 7.0);
+            CHECK(trade.qty == 4.0 * 752.0 / 224.0);
         } else if (trade.exit_id == "X") {
             ++through_x;
-            CHECK(trade.entry_price == 100.0);
+            CHECK(trade.entry_price == 120.0);
             if (through_x == 1) {
-                // Bound parent opens on bar 3 and X closes it at 105 on bar 6.
                 CHECK(trade.entry_id.empty() && trade.entry_bar_index == 3);
                 CHECK(trade.entry_incarnation == out.legs[3].origin);
-                CHECK(trade.exit_bar_index == 6 && trade.exit_price == 105.0);
-                CHECK(trade.qty == 40.0);
+                CHECK(trade.exit_bar_index == 6 && trade.exit_price == 128.0);
+                CHECK(trade.qty == 32.0);
             } else {
-                // Recorded (V mixed.tsv:15192): The second stop belongs to the later short.
                 CHECK(trade.entry_id == "S" && trade.entry_bar_index == 5);
                 CHECK(trade.entry_incarnation != out.legs[3].origin);
-                // Recorded (V mixed.tsv:15192): rule 9 puts the same 105 stop on S before bar 6 reaches it.
-                CHECK(trade.exit_bar_index == 6 && trade.exit_price == 105.0);
-                // Derived, not measured: rule 10 gives the stop all 40 units before any margin cut.
-                CHECK(trade.qty == 40.0);
+                CHECK(trade.exit_bar_index == 6 && trade.exit_price == 128.0);
+                CHECK(trade.qty == 32.0);
             }
         } else {
             ++anchor_closes;
-            // R opened on bar 1; the ordinary close uses bar 4's 100 open.
             CHECK(trade.entry_id == "R" && trade.entry_bar_index == 1);
-            CHECK(trade.exit_bar_index == 4 && trade.qty == 40.0);
-            CHECK(trade.entry_price == 100.0 && trade.exit_price == 100.0);
+            CHECK(trade.exit_bar_index == 4 && trade.qty == 32.0);
+            CHECK(trade.entry_price == 120.0 && trade.exit_price == 120.0);
             CHECK(trade.pnl == 0.0);
         }
     }
-    // Derived, not measured (rule 21 The margin call: no units held, nothing to cut; probe K1R-5, read by 16:15): The position stays flat after both stops and no margin call trades.
+    // Both stops fill before the later rise can trigger a margin call.
     CHECK(out.positions[7] == 0.0 && out.positions[10] == 0.0);
     CHECK(margins == 0);
-    // Derived, not measured: rule 9 closes both lots before the rise to 175 can cause a margin call.
     CHECK(through_x == 2 && margins == 0 && anchor_closes == 1);
-    // Derived, not measured: the anchor close and both rule 9 stops give three trades.
     CHECK(out.trades.size() == 3);
     CHECK(out.open == 0.0);
-    // Derived, not measured: R breaks even and the two rule 9 stops each lose 40 × (105 - 100).
-    CHECK(out.equity == 10000.0 - 2.0 * 40.0 * 5.0);
+    CHECK(out.equity == 10000.0 - 2.0 * 32.0 * (128.0 - 120.0));
 }
 
-void global_original_revives_on_the_base_and_lane() {
+void global_stop_closes_both_lots_before_margin_call() {
     for (bool magnifier : {false, true}) for (bool recording : {false, true}) {
         const auto retained = run(true, magnifier, recording);
         const auto erased = run(false, magnifier, recording);
@@ -282,7 +264,7 @@ void global_original_revives_on_the_base_and_lane() {
         CHECK(trade_digest(erased.trades) == trade_digest(retained.trades));
         CHECK(erased.open == retained.open);
         CHECK(erased.equity == retained.equity);
-        std::printf("G2 magnifier=%d recording=%d: trades=%zu/%zu, "
+        std::printf("magnifier=%d recording=%d: trades=%zu/%zu, "
                     "open=%.17g/%.17g equity=%.17g/%.17g\n",
                     magnifier ? 1 : 0, recording ? 1 : 0,
                     retained.trades.size(), erased.trades.size(), retained.open, erased.open,
@@ -292,7 +274,7 @@ void global_original_revives_on_the_base_and_lane() {
 } // namespace
 
 int main() {
-    global_original_revives_on_the_base_and_lane();
+    global_stop_closes_both_lots_before_margin_call();
     std::printf("test_k1_global_origin_margin_revival: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

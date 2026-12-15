@@ -1188,10 +1188,6 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     }
     // The chart walk supplies each calculation. The script
     // owns its checkpoint and the storage of values that survive it.
-    if (config.calc_on_order_fills) {
-        spec.calculation = NativeCalculationTrigger::BarCloseAndFills;
-        spec.max_recalculations_per_point = 1U << 20;
-    }
     if (config.calc_on_every_history_tick) {
         if (args.is_stream)
             throw coded<std::runtime_error>(RunFailureCode::run_mode_unsupported,
@@ -1240,6 +1236,9 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         spec.calculation = NativeCalculationTrigger::EveryModeledPoint;
         spec.max_recalculations_per_point = 0;
         spec.exact_waypoint_execution = true;
+    } else if (config.calc_on_order_fills) {
+        spec.calculation = NativeCalculationTrigger::BarCloseAndFills;
+        spec.max_recalculations_per_point = kCoofLoopGuard;
     }
     // Pine's request_abort surface reports a cooperative cancellation through
     // status, not through last_error(). Native-only hosts retain Error.

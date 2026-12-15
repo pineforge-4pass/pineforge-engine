@@ -76,6 +76,12 @@ inline constexpr char kMaxDrawdownComment[] = "Close Position (Max Drawdown)";
 inline constexpr char kFillCapCommentPrefix[] =
     "Close Position (Max number of filled orders";
 
+// TradingView's calc_on_order_fills cascade guard. It is a Pine literal, not a
+// kernel default: project() hands it to the generic cadence as
+// NativeRunSpec::max_recalculations_per_point, and the adapter's own first-open
+// execution chain keeps refusing at the same count.
+inline constexpr std::uint32_t kCoofLoopGuard = 1U << 20;
+
 enum class PineVaripStorage : std::uint8_t { Unknown, OutsideStore, StoreBacked };
 
 struct PineStrategyConfig {

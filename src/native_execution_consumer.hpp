@@ -376,14 +376,6 @@ public:
     double calculation_price(double chart_price) const noexcept {
         return published_point_ ? published_point_->price : chart_price;
     }
-    // A host walking its own prices supplies one reply at the end of a
-    // stretch, even when several executions settled on the way there.
-    bool begin_fill_calculation() noexcept {
-        open_point_epoch();
-        const bool admitted = claim_recalculation();
-        recalculations_ += admitted;
-        return admitted;
-    }
     // A calculation can share an execution's callback. Present its decision
     // to host reads without changing the anchor commands execute against.
     class CalculationScope {
@@ -1075,10 +1067,9 @@ private:
     void drain_applied_notifications(BacktestEngine& engine,
                                      std::optional<double>* pending_look = nullptr) {
         if (notification_head_ < applied_notifications_.size() || !point_guards_)
-            drain_queued_notifications(engine, pending_look, calculation_trigger());
+            drain_queued_notifications(engine, pending_look);
     }
-    void drain_queued_notifications(BacktestEngine& engine, std::optional<double>* pending_look,
-                                    NativeCalculationTrigger trigger);
+    void drain_queued_notifications(BacktestEngine& engine, std::optional<double>* pending_look);
     void finish_fill_print(BacktestEngine& engine);
     void invoke_print_end(BacktestEngine& engine, const NativeCurrentPointView& point);
     void invoke_applied_callback(BacktestEngine& engine, const AppliedNotification& notification);
@@ -1720,7 +1711,8 @@ private:
         const auto* spec = spec_ptr();
         return spec ? spec->calculation : NativeCalculationTrigger::BarClose;
     }
-    static bool recalculates_on_fills(NativeCalculationTrigger trigger) noexcept {
+    bool recalculates_on_fills() const noexcept {
+        const auto trigger = calculation_trigger();
         return trigger == NativeCalculationTrigger::BarCloseAndFills
             || trigger == NativeCalculationTrigger::EveryModeledPoint;
     }
