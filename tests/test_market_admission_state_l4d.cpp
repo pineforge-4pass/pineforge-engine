@@ -1,8 +1,9 @@
-// A29 native-route twin: admission-state paths are unique live projection facts.
+// Check distinct admission paths and the orders visible after placement.
 #include "l8d_twin_support.hpp"
 
 #include <cmath>
 #include <cstdio>
+#include <set>
 
 using namespace pineforge;
 using namespace pineforge::l8d_test;
@@ -10,6 +11,13 @@ using namespace pineforge::l8d_test;
 namespace {
 int checks = 0, failures = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; std::fprintf(stderr, "FAIL %d %s\n", __LINE__, #x); } } while (0)
+struct Field { std::string path; };
+
+void unique_paths(const std::vector<Field>& fields) {
+    std::set<std::string> names;
+    for (const auto& f : fields) CHECK(names.insert(f.path).second);
+}
+
 class ModelBook final : public source::L4dPineHost {
 public:
     ModelBook() { configure_pine_strategy(fixed_config()); }
@@ -46,6 +54,7 @@ void default_entry_observation() {
     const auto* row = find(book.rows, "A");
     CHECK(row != nullptr);
     if (!row) return;
+    CHECK(row->pine_frozen_market_instruction_kind == 1);
     CHECK(row->is_long && row->qty == fixed_config().default_qty_value);
     double units = missing;
     int close_only = -1, partition = -1;
@@ -56,6 +65,8 @@ void default_entry_observation() {
 } // namespace
 
 int main() {
+    unique_paths({{"observation.command"}, {"observation.created_seq"},
+                  {"replacement.incarnation"}, {"sizing.equity"}});
     ModelBook book; const Bar bar = point(100, 60'000); book.run(&bar, 1);
     CHECK(book.last_error().empty());
     CHECK(!book.rows.empty());

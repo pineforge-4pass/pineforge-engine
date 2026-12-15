@@ -1,5 +1,6 @@
 #include "l8d_twin_support.hpp"
 
+#include <algorithm>
 #include <cstdio>
 
 using namespace pineforge;
@@ -26,32 +27,56 @@ public:
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
         strategy_entry("E", true, missing, 110.0, 1.0);
+        const auto before = standing_place("E");
+        CHECK(before != 0);
         strategy_entry("E", true, missing, 111.0, 2.0);
+        CHECK(standing_place("E") > before);
         rows = pending_rows(this);
         if (!rows.empty()) (void)mirror("E");
     }
 };
 
-// Ported from the retired test_pending_placement_receipts.cpp
-// Same-family replacements and the fresh order after cancellation.
+// Compare the sole working order for each id on both sides of a change.
 class ReplacementChain final : public source::L4dPineHost {
 public:
     ReplacementChain() { configure_pine_strategy(fixed_config()); }
     pf_pending_order_v1_t first{}, entry{}, fresh{}, raw{}, raw_again{};
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
+        CHECK(standing_place("E") == 0);
         strategy_entry("E", true, missing, 110.0, 1.0);
         first = only("E");
+        const auto first_place = standing_place("E");
         strategy_entry("E", true, missing, 111.0, 2.0);
         entry = only("E");
+        const auto entry_place = standing_place("E");
+        CHECK(entry_place > first_place);
         strategy_cancel("E");
         CHECK(standing_place("E") == 0 && pending_order_count() == 0);
         strategy_entry("E", true, missing, 112.0, 1.0);
         fresh = only("E");
+        CHECK(standing_place("E") > entry_place);
+        CHECK(standing_place("R") == 0);
         strategy_order("R", true, 1.0, missing, 110.0);
         raw = only("R");
+        const auto raw_place = standing_place("R");
         strategy_order("R", true, 2.0, missing, 115.0);
         raw_again = only("R");
+        CHECK(standing_place("R") > raw_place);
+
+        // Switching functions is allowed while the side stays the same.
+        const auto fresh_place = standing_place("E");
+        strategy_order("E", true, 3.0, missing, 115.0);
+        const auto plain = only("E");
+        const auto plain_place = standing_place("E");
+        CHECK(plain_place > fresh_place && plain.type == raw.type && plain.qty == 3.0);
+        strategy_order("E", true, 4.0, missing, 120.0);
+        const auto revised = only("E");
+        const auto revised_place = standing_place("E");
+        CHECK(revised_place > plain_place && revised.type == raw.type && revised.qty == 4.0);
+        strategy_entry("E", true, missing, 115.0, 1.0);
+        const auto back = only("E");
+        CHECK(standing_place("E") > revised_place && back.type == first.type && back.qty == 1.0);
     }
 
 private:
@@ -79,7 +104,6 @@ void same_family_predecessors() {
     CHECK(chain.entry.type != chain.raw.type);
 }
 
-// Ported from the retired test_pending_placement_receipts.cpp
 class CrossFamilyChain final : public source::L4dPineHost {
 public:
     CrossFamilyChain() { configure_pine_strategy(fixed_config()); }
@@ -89,6 +113,7 @@ public:
         if (pine_bar_index() != 0) return;
         strategy_entry("E", true, missing, 110.0, 2.0);
         entry = only("E");
+        CHECK(standing_place("E") != 0);
         strategy_order("E", false, 3.0, missing, 90.0);
     }
 
@@ -103,13 +128,12 @@ private:
 
 void cross_family_predecessors() {
     CrossFamilyChain chain; const Bar bar = point(100, 60'000); chain.run(&bar, 1);
-    // Derived from rule 5 (machine play): the buy stop at 110 is pending when the sell under the same id is refused.
+    // The outstanding buy stop prevents a sell under the same id.
     CHECK(chain.last_error().find("cannot be changed") != std::string::npos);
     CHECK(chain.entry.is_long && chain.entry.stop_price == 110 && chain.entry.qty == 2);
     CHECK(chain.trade_count() == 0);
 }
 
-// Ported from the retired test_pending_placement_receipts.cpp
 class HeldPlacement final : public source::L4dPineHost {
 public:
     HeldPlacement() { configure_pine_strategy(fixed_config()); }
@@ -121,6 +145,7 @@ public:
         const auto cycle = position_cycle_seq();
         CHECK(cycle > 0 && live_position_size() == 2.0);
         strategy_entry("ADD", true, missing, 110.0, 1.0);
+        CHECK(standing_place("ADD") != 0 && position_cycle_seq() == cycle);
         strategy_exit("X", "E", 120.0, 80.0);
         CHECK(position_cycle_seq() == cycle && live_position_size() == 2.0);
         rows = pending_rows(this);
