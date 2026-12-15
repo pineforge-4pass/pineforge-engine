@@ -601,6 +601,7 @@ static void test_MM_scope_predicates_do_not_pair_or_gross_gate() {
         bool issued = false;
 
         explicit P(Mode m) : mode(m) {
+            qty_step_ = 0.0001;
             if (mode == Mode::DEFAULT_QTY) default_qty_value_ = 5.5;
             if (mode == Mode::POOC) process_orders_on_close_ = true;
             if (mode == Mode::COOF) calc_on_order_fills_ = true;
@@ -703,9 +704,8 @@ static void test_MM_scope_predicates_do_not_pair_or_gross_gate() {
     CHECK(slippage.queued == 1 && slippage.metadata_clean);
     // Recorded: a zero sell sends nothing; the buy takes its own size.
     CHECK(zero_qty.queued == 1 && zero_qty.metadata_clean);
-    // pyramiding 1 is not excluded: TradingView costs the later call's own
-    // quantity plus the pending market's there too and drops it past the
-    // equity (lab tv w6-f10h-pair-gross-pyramiding1, lane W6-ENG-FILL-ORDER).
+    // At pyramiding 1 the buy still includes the waiting sell. Its cost
+    // of (5.5 + 5.5) x 100 exceeds equity, so the buy is refused.
     CHECK(non_p2.queued == 1 && non_p2.metadata_clean);
     // Recorded: at half margin with doubled sizes only the sell is admitted.
     CHECK(custom_margin.queued == 1 && custom_margin.metadata_clean);
