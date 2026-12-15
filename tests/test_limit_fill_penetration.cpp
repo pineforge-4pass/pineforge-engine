@@ -273,14 +273,10 @@ void test_boundary_gap_open_through_limit() {
 }
 
 void test_boundary_bar_magnifier_on() {
-    // derived: the ordinary bar rule does not establish the magnifier result.
-    std::printf("BOUNDARY [TradingView not read; this change leaves it as it was]: "
-                "bar magnifier on\n");
     const double limit = 2357.29;
     const double away = limit + 2.0;
-    // 1m input bars aggregated to 2m script bars with bar magnifier enabled.
-    // Script bar 0 (input 0..1) places buy limit; script bar 1 (input 2..3)
-    // touches exact limit (k = 0 < N = 3) and must still fill under magnifier.
+    // Derived from rule 1 and rule 13: the smaller bar touches the
+    // limit but never trades three ticks below it.
     const std::vector<Bar> bars = {
         away_bar(0, away, k1m),
         away_bar(1, away, k1m),
@@ -292,11 +288,9 @@ void test_boundary_bar_magnifier_on() {
     LimitPenetrationProbe host(3, true, limit, kNaN, 1);
     host.run(bars.data(), static_cast<int>(bars.size()),
              "1", "2", true, 4, MagnifierDistribution::ENDPOINTS);
-    CHECK(host.trade_count() == 1);
-    if (host.trade_count() == 1) {
-        CHECK(host.get_trade(0).entry_bar_index == 1);
-        CHECK(near(host.get_trade(0).entry_price, limit));
-    }
+    CHECK(host.last_run_status() == 0 && host.last_error().empty());
+    CHECK(host.trade_count() == 0);
+    CHECK(host.live_position_size() == 0.0);
 }
 
 void test_boundary_stop_limit_orders() {
@@ -519,7 +513,6 @@ void test_boundary_second_same_level_limit() {
 }
 
 void test_quantized_penetration_and_off_grid_level() {
-    // expectation corrected: 1 -> 0 fills at settings 1 and 3, because neither extreme passes its rounded limit.
     std::puts("measured on TradingView with owned scripts on 2026-12-03: rounded away from the market, then the setting applies as for an on-grid limit");
     const auto no_fill = [](LimitPenetrationProbe& probe) {
         return probe.last_run_status() == 0 && probe.trade_count() == 0
@@ -780,7 +773,8 @@ void test_boundary_unread_limit_paths() {
             }
         }
     }
-    // expectation corrected: at N = 3 the fill 2357.27 -> 2357.29, because the setting applies to the open; the fill count is a TradingView reading (2026-12-02), the price after the intrabar reach is derived
+    // TradingView reading (2026-12-02): fill count at the open.
+    // The price on the later crossing is derived from rule 13.
     std::printf("Open two ticks beyond with three required\n");
     {
         // Buy: at N = 3 the low qualifies, so the fill moves from 2357.27 to 2357.29.
@@ -910,7 +904,7 @@ void test_f5_intrabar_active_matrix() {
     run_bare(make_lower_spec("f5-lower-nonempty-k0", owned_lower),
              touch_bars, true);
 
-    // 4. Magnifier on / synthesized path (bare kernel + Pine adapter): k = 0 fills.
+    // 4. The native synthesized path uses a touch.
     {
         NativeRunSpec s = make_bare_spec("f5-synth-k0", 3u);
         IntrabarPath::synthesized synth;
@@ -923,24 +917,24 @@ void test_f5_intrabar_active_matrix() {
         run_bare(s, touch_bars, true);
     }
     {
-        const std::vector<Bar> synth_bars = {
+        // The same touch on a Pine chart leaves the order waiting.
+        const std::vector<Bar> chart_bars = {
             away_bar(0, away),
             probe_bar(1, away, limit, true, 0),
             away_bar(2, away),
             away_bar(3, away),
         };
         LimitPenetrationProbe host(3, true, limit, kNaN, 1);
-        host.run(synth_bars.data(), static_cast<int>(synth_bars.size()),
+        host.run(chart_bars.data(), static_cast<int>(chart_bars.size()),
                  "15", "15", true, 4, MagnifierDistribution::ENDPOINTS);
-        CHECK(host.trade_count() == 1);
-        if (host.trade_count() == 1) {
-            CHECK(host.get_trade(0).entry_bar_index == 1);
-            CHECK(near(host.get_trade(0).entry_price, limit));
-        }
+        CHECK(host.last_run_status() == 0 && host.last_error().empty());
+        CHECK(host.trade_count() == 0);
+        CHECK(host.live_position_size() == 0.0);
+        CHECK(host.pending_order_count() == 1);
     }
 
-    // 5. Pine adapter 1m -> 2m with bar_magnifier off + non-default samples (inert empty
-    // lower_tf) vs on (non-empty borrowed lower_path): off holds penetration, on fills at k = 0.
+    // 5. Rule 1 keeps the same limit trigger on smaller bars. Input 2
+    // only touches; input 4 reaches the required distance on chart bar 2.
     {
         const std::vector<Bar> bars = {
             away_bar(0, away, k1m),
@@ -962,12 +956,13 @@ void test_f5_intrabar_active_matrix() {
             CHECK(off_host.get_trade(0).entry_bar_index == 2);
             CHECK(near(off_host.get_trade(0).entry_price, limit));
         }
-        LimitPenetrationProbe on_host(3, true, limit, kNaN, 1);
+        LimitPenetrationProbe on_host(3, true, limit, kNaN, 3);
         on_host.run(bars.data(), static_cast<int>(bars.size()),
                     "1", "2", true, 4, MagnifierDistribution::ENDPOINTS);
+        CHECK(on_host.last_run_status() == 0 && on_host.last_error().empty());
         CHECK(on_host.trade_count() == 1);
         if (on_host.trade_count() == 1) {
-            CHECK(on_host.get_trade(0).entry_bar_index == 1);
+            CHECK(on_host.get_trade(0).entry_bar_index == 2);
             CHECK(near(on_host.get_trade(0).entry_price, limit));
         }
     }
@@ -1322,7 +1317,7 @@ public:
 
 void test_d6_ignore_penetration_round_trip() {
     std::printf("test_d6_ignore_penetration_round_trip (D6)\n");
-    // expectation corrected: at N = 1 the profit leg fills -> stays open, because the setting applies to the relative strategy.exit profit leg (derived: the TradingView reading of 2026-12-02 covers absolute limit= exits only)
+    // Derived from rule 13. The 2026-12-02 reading covers absolute limits only.
     // 1a. N = 1, pyramiding 2: long E1 + global strategy.exit(profit=100, loss=200)
     // + later buy-stop add E2; bar 2 touches 101.00 (k = 0 < N = 1).
     // Only N = 0 fills the profit leg on bar 2 at 101.00.
@@ -1348,7 +1343,6 @@ void test_d6_ignore_penetration_round_trip() {
         CHECK(near(main_n0.live_position_size(), 0.0));
         CHECK(near(fix_n1.live_position_size(), 1.0));
     }
-    // expectation corrected: at N = 1 the profit leg of E1 fills -> stays open, because the setting applies to the relative strategy.exit profit leg (derived: the TradingView reading of 2026-12-02 covers absolute limit= exits only)
     // 1b. N = 1, pyramiding 3: two open longs (E1 @ 100.00, E2 @ 100.50) + global
     // strategy.exit(profit=100, loss=200) creating per-entry legs + later buy-stop
     // add E3; bar 3 touches E1's profit leg 101.00 (k = 0 < N = 1).
@@ -1587,7 +1581,7 @@ void test_d7_off_grid_entry_limit_warns_once_per_run() {
     const std::string expected =
         "pineforge: warning: backtest_fill_limits_assumption=1 ignored for "
         "off-grid strategy.entry limit (using touch fill)";
-    // expectation corrected: 1 -> 0 warnings, 2 -> 1 trades, because only the first rounded limit is passed by a tick.
+    // Only the first rounded limit is crossed by a tick.
     {
         TwoOffGridEntryLimitsProbe host(1);
         const std::string err = capture_stderr([&] {
@@ -1732,8 +1726,8 @@ void test_intrabar_and_stop_limit_penetration_warnings() {
         CHECK(count_occurrences(err, "backtest_fill_limits_assumption") == 0u);
     }
 
-    // (a) Magnifier run (lower-timeframe intrabar path) at N = 3: warns once
-    // across two resting entry limits and keeps the N = 0 fill price.
+    // The first limit is touched, the second is never reached. Neither
+    // gets a fill or a warning that the distance was ignored.
     {
         TwoPathPenetrationProbe host(3, limit, kNaN, 2355.00, kNaN, 1);
         const std::string err = capture_stderr([&] {
@@ -1741,16 +1735,14 @@ void test_intrabar_and_stop_limit_penetration_warnings() {
                      "1", "2", true, 4, MagnifierDistribution::ENDPOINTS);
         });
         CHECK(host.last_run_status() == 0);
-        CHECK(host.trade_count() == 1);
-        if (host.trade_count() == 1) {
-            CHECK(host.get_trade(0).entry_bar_index == 1);
-            CHECK(near(host.get_trade(0).entry_price, mag_n0_price));
-        }
-        CHECK(count_occurrences(err, expected_intrabar) == 1u);
+        CHECK(host.last_error().empty());
+        CHECK(host.trade_count() == 0);
+        CHECK(host.live_position_size() == 0.0);
+        CHECK(count_occurrences(err, expected_intrabar) == 0u);
         CHECK(count_occurrences(err, "stop-limit path") == 0u);
     }
 
-    // (a') Synthesized intrabar path at N = 3 also warns once and keeps the N = 0 fill.
+    // Chart bars alone: the same touch fills only at zero distance.
     {
         const std::vector<Bar> synth_bars = {
             away_bar(0, away),
@@ -1765,6 +1757,10 @@ void test_intrabar_and_stop_limit_penetration_warnings() {
         });
         CHECK(host_n0.last_run_status() == 0);
         CHECK(host_n0.trade_count() == 1);
+        if (host_n0.trade_count() == 1) {
+            CHECK(host_n0.get_trade(0).entry_bar_index == 1);
+            CHECK(host_n0.get_trade(0).entry_price == limit);
+        }
         CHECK(count_occurrences(err_n0, "intrabar path") == 0u);
 
         LimitPenetrationProbe host_n3(3, true, limit, kNaN, 1);
@@ -1773,12 +1769,10 @@ void test_intrabar_and_stop_limit_penetration_warnings() {
                         "15", "15", true, 4, MagnifierDistribution::ENDPOINTS);
         });
         CHECK(host_n3.last_run_status() == 0);
-        CHECK(host_n3.trade_count() == 1);
-        if (host_n0.trade_count() == 1 && host_n3.trade_count() == 1) {
-            CHECK(host_n3.get_trade(0).entry_bar_index == host_n0.get_trade(0).entry_bar_index);
-            CHECK(near(host_n3.get_trade(0).entry_price, host_n0.get_trade(0).entry_price));
-        }
-        CHECK(count_occurrences(err_n3, expected_intrabar) == 1u);
+        CHECK(host_n3.last_error().empty());
+        CHECK(host_n3.trade_count() == 0);
+        CHECK(host_n3.live_position_size() == 0.0);
+        CHECK(count_occurrences(err_n3, expected_intrabar) == 0u);
     }
 
     // expectation corrected: TradingView applies the setting to the activated stop-limit (TradingView reading, 2026-12-02)
@@ -1803,8 +1797,10 @@ void test_intrabar_and_stop_limit_penetration_warnings() {
                      "1", "2", true, 4, MagnifierDistribution::ENDPOINTS);
         });
         CHECK(host.last_run_status() == 0);
-        CHECK(host.trade_count() == 1);
-        CHECK(count_occurrences(err, expected_intrabar) == 1u);
+        CHECK(host.last_error().empty());
+        CHECK(host.trade_count() == 0);
+        CHECK(host.live_position_size() == 0.0);
+        CHECK(count_occurrences(err, expected_intrabar) == 0u);
     }
     // expectation corrected: TradingView applies the setting to the activated stop-limit (TradingView reading, 2026-12-02)
     {

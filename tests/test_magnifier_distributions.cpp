@@ -137,12 +137,10 @@ static void test_each_distribution_engages_magnifier() {
                     (long long)r.magnifier_ticks,
                     r.magnifier_enabled);
         CHECK(r.magnifier_enabled == 1);
-        // expectation corrected: 30 sub-bars and 120 ticks -> 0 and 0, because chart corners are not synthesized samples.
-        // Derived from src/native_execution_consumer.cpp:10508; the old value had no TradingView reading.
+        // The chart's own corners are not synthetic samples.
         CHECK(r.magnifier_sub_bars == 0);
         CHECK(r.magnifier_ticks == 0);
-        // expectation corrected: differing trades -> one exit at 95, because every walk crosses the stop on the falling leg.
-        // Derived from src/order_run.cpp:46; the old value had no TradingView reading.
+        // Derived from rule 1: the falling leg crosses the stop.
         CHECK(r.n_trades == 1 && r.exit_price == 95.0);
     }
 }
@@ -159,8 +157,7 @@ static void test_volume_weighted_engages_magnifier() {
                 (long long)r.magnifier_ticks,
                 r.magnifier_enabled);
     CHECK(r.magnifier_enabled == 1);
-    // expectation corrected: positive sub-bars -> 0, because volume cannot create smaller bars.
-    // Derived from src/native_execution_consumer.cpp:10508; the old value had no TradingView reading.
+    // Volume alone supplies no smaller bars.
     CHECK(r.magnifier_sub_bars == 0 && r.magnifier_ticks == 0);
     CHECK(r.n_trades == 1);
     CHECK(r.exit_price == 95.0);

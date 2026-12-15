@@ -49,8 +49,6 @@ static void test_tf_to_seconds() {
     CHECK(tf_to_seconds("W")   == 604800);
     CHECK(tf_to_seconds("1W")  == 604800);
     CHECK(tf_to_seconds("1S")  == 1);
-    // expectation corrected: -1 -> kNominalSecondsPerMonth, because the
-    // conversion reports a nominal duration for a month.
     const double one_month = tf_to_seconds("1M");
     CHECK(std::isfinite(one_month) && one_month > 0 && one_month == kNominalSecondsPerMonth);
     CHECK(tf_to_seconds("M")   == kNominalSecondsPerMonth);

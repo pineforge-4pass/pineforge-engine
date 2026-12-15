@@ -507,7 +507,7 @@ void test_statement_time_limit_changes_preserve_spent_day() {
                   {100,100,100,100,50,day+86400000}};
     engine.run(bars, 7);
     const int limits[] = {3,3,3,0,-2,5,5};
-    // expectation corrected: 3 -> 0, because the new day starts before E6 is placed.
+    // The new day starts before E6 is placed.
     // Derived from rule 22 (machine play); no TradingView reading
     const int slots[] = {0,1,2,3,3,3,0};
     for (int i = 0; i < 7; ++i) {
@@ -515,10 +515,10 @@ void test_statement_time_limit_changes_preserve_spent_day() {
         CHECK(engine.slots_before[i] == slots[i]);
     }
     CHECK(engine.trade_count() == 3);
-    // expectation corrected: 7 -> 5, because E0, E1 and E2 share one forced close, then E6 fills.
+    // E0, E1 and E2 share one forced close, then E6 fills.
     // Derived from rule 22 (machine play); no TradingView reading
     CHECK(engine.fills() == 5);
-    // expectation corrected: 3 -> 1, because changing the limit cannot reopen the spent day.
+    // Changing the limit cannot reopen the spent day.
     // Derived from rule 22 (machine play); no TradingView reading
     CHECK(engine.position() == 1);
     CHECK(engine.slots() == 1);

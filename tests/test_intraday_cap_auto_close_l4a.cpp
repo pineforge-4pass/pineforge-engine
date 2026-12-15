@@ -923,7 +923,7 @@ void test_intervening_fill_expires_pooc_close_inheritance(bool starts_long) {
     CHECK(cap_closes == 1);
     CHECK(saw_inheritor);
     CHECK(std::fabs(strat.position_size()) < 1e-9);
-    // expectation corrected: 3 -> 4, because the forced close also fills.
+    // The forced close is a fill too.
     CHECK(strat.broker_fills() == 4);
 }
 
@@ -1163,7 +1163,7 @@ void test_pooc_close_count_covers_stream_realtime() {
             CHECK(strat.trade_count() == 1);
             CHECK(std::fabs(strat.position_size()) < 1e-9);
             if (strat.trade_count() == 1) CHECK(strat.get_trade(0).exit_price == 102.0);
-            // expectation corrected: 0 -> 2 without a limit, because both orders still fill.
+            // Both orders fill even without a limit.
             CHECK(strat.broker_fills() == 2);
             CHECK(strat.stream_end(false));
         }

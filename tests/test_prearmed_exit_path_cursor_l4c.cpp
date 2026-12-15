@@ -320,15 +320,13 @@ static void check_fresh_parent_cell(Cell cell, bool is_long,
     probe.run(bars, 4);
 
     CHECK(probe.last_error().empty());
-    // expectation corrected: 2 -> 1 for an exit called with no parent,
-    // because it cannot wait for an entry that has not been sent yet.
+    // A new exit cannot wait for an entry that has not been sent.
     const bool covered = variant != BookVariant::FreshChild;
     const bool extra = variant == BookVariant::InterleavedThird
         || variant == BookVariant::MultipleChildren;
     CHECK(probe.pending_book_size_on_reissue == 1 + covered + extra);
     const double signed_open_qty = is_long ? 1.0 : -1.0;
-    // expectation corrected: +/-1 -> 0 for a stop reached after entry,
-    // because the close calculation sees both fills on the path.
+    // A stop reached after entry leaves both fills visible at the close.
     const double expected_visible_qty = covered && !pre_entry_touch ? 0.0 : signed_open_qty;
     CHECK(near(probe.position_seen_on_trigger_bar, expected_visible_qty));
     if (!covered) {
