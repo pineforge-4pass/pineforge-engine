@@ -54,6 +54,76 @@ class TwinParity(unittest.TestCase):
             root=root, inventory=inventory, ledger=ledger,
             base_reader=lambda _: base, names=["test_case"])
 
+    def test_fixture_refresh_follows_the_cited_assertion(self) -> None:
+        revision = "a" * 40
+        case = "tests/test_case_l4d.cpp"
+        identity = "tests/test_pending_order_identity_l4d.cpp"
+        key = "tests/test_pending_order_identity.cpp:93-463"
+        before = "void test() {\n    CHECK(other);\n    CHECK(kept);\n    CHECK(moved);\n}\n"
+        current = before.replace("    CHECK(moved);", "\n\n\n    CHECK(moved);")
+        root, inventory, ledger = self.fixture(
+            current,
+            f"| tests/test_case.cpp:1 | CHECK(a) | hidden | {case}:3 kept; {case}:4 moved |\n"
+            f"\n{checker.RANGE_TABLE_HEADING}\n"
+            f"| {key} | 97 CHECKs | old group | hidden | {identity}:2 gone; {identity}:3 twice |\n")
+        (root / identity).write_text(
+            "void test() {\n\n\n    REQUIRE(extra);\n    REQUIRE(twice);\n    REQUIRE(twice);\n}\n")
+        inventory.write_text('{"removed": []}')
+        ledger.write_text(f"Evidence for base `{revision}`.\n\n" + ledger.read_text())
+        git_output = {
+            ("rev-parse", checker.BASE + "^{tree}"): "0" * 40,
+            ("show", f"{revision}:{case}"): before,
+            ("show", f"{revision}:{identity}"): (
+                "void test() {\n    REQUIRE(gone);\n    REQUIRE(twice);\n}\n"),
+        }
+        written_inventory = root / "tests/twin_parity_inventory.json"
+        written_ledger = root / "tests/twin_parity_ledger.md"
+        outputs = (written_inventory, written_ledger, root / "tests/twin_parity_base.json")
+
+        def refresh(source_inventory: Path, source_ledger: Path) -> tuple[int, str]:
+            argv = ["fixture_tool", "--inventory", str(source_inventory),
+                    "--ledger", str(source_ledger)]
+            errors = io.StringIO()
+            fake_git = mock.Mock(side_effect=lambda *args: git_output[args])
+            with mock.patch.object(fixture_tool, "ROOT", root), \
+                    mock.patch.object(fixture_tool, "git", fake_git), \
+                    mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(errors):
+                status = fixture_tool.main()
+            return status, errors.getvalue()
+
+        status, errors = refresh(inventory, ledger)
+        written = written_ledger.read_text()
+        for citation in (f"{case}:3 kept", f"{case}:7 moved",
+                         f"{identity}:2 gone", f"{identity}:3 twice"):
+            with self.subTest(citation=citation):
+                self.assertIn(citation, written)
+        self.assertEqual(written.count(key), 1)
+        self.assertNotIn("old group", written)
+        self.assertNotEqual(status, 0)
+        self.assertIn(f"{identity}:2: 0 matches at HEAD for REQUIRE(gone)", errors)
+        self.assertIn(f"{identity}:3: 2 matches at HEAD for REQUIRE(twice)", errors)
+        self.assertNotIn(case, errors)
+        first = [path.read_bytes() for path in outputs]
+        self.assertEqual(refresh(written_inventory, written_ledger), (status, errors))
+        self.assertEqual([path.read_bytes() for path in outputs], first)
+
+    def test_refresh_repairs_a_doubled_range_using_the_manifest_base(self) -> None:
+        revision = "b" * 40
+        identity = "tests/test_pending_order_identity_l4d.cpp"
+        key = "tests/test_pending_order_identity.cpp:93-463"
+        root, _, ledger = self.fixture(
+            BASE, f"\n{checker.RANGE_TABLE_HEADING}\n"
+            f"| {key} | 97 CHECKs | group | hidden | {identity}:1 original |\n"
+            f"| {key} | 97 CHECKs | group | hidden | {identity}:2 appended |\n")
+        (root / identity).write_text("\nREQUIRE(other);\nREQUIRE(place);\nREQUIRE(fill);\n")
+        (root / "tests/twin_parity_base.json").write_text(json.dumps({"base": revision}))
+        with mock.patch.object(fixture_tool, "ROOT", root), \
+                mock.patch.object(fixture_tool, "git", return_value="REQUIRE(place);\n") as git:
+            written = fixture_tool.refresh_ledger(ledger.read_text())
+        git.assert_called_once_with("show", f"{revision}:{identity}")
+        self.assertEqual(written.count(key), 1)
+        self.assertIn(f"{identity}:3 original", written)
+
     def test_fixture_refresh_keeps_every_observable_rewrite(self) -> None:
         root, inventory, ledger = self.fixture(BASE, "")
         names = [f"test_invented_rewrite_{index:02d}" for index in range(1, 24)]

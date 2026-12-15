@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 import check_twin_parity as parity
 from check_private_fixture_reads import is_removed, load_removed
@@ -24,32 +26,65 @@ def git(*args: str) -> str:
     return result.stdout
 
 
-def assertion_lines(path: Path) -> list[int]:
-    return [row.line for row in parity.extract_assertions(
-        path.read_text(), path.relative_to(ROOT).as_posix(), root=ROOT)]
+def assertion_lines(path: Path, revision: str | None = None) -> dict[int, list[str]]:
+    relative = path.relative_to(ROOT).as_posix()
+    source = git("show", f"{revision}:{relative}") if revision else path.read_text()
+    # A citation belongs to this file alone. In particular, never mix a
+    # historical source with headers from the current checkout.
+    by_line: dict[int, list[str]] = {}
+    for row in parity._extract_assertions_from(source, relative, None, set()):
+        by_line.setdefault(row.line, []).append(row.text)
+    return by_line
 
 
-def rewrite_covering_lines(section: str) -> str:
+def covering_revision(preamble: str) -> str:
+    marker = re.search(r"\bbase\s+`([^`\s]+)`", preamble)
+    if marker:
+        return marker[1]
+    manifest = ROOT / "tests/twin_parity_base.json"
+    if manifest.is_file():
+        return json.loads(manifest.read_text()).get("base", parity.BASE)
+    return parity.BASE
+
+
+def rewrite_covering_lines(section: str, revision: str | None = None,
+                           errors: list[str] | None = None) -> str:
+    revision = revision or covering_revision(section)
+    problems = errors if errors is not None else []
     private_paths = load_removed(ROOT)
-    counters: dict[str, int] = {}
-    cache: dict[str, list[int]] = {}
+    assertions = lru_cache(maxsize=None)(assertion_lines)
     pattern = re.compile(
-        r"(?P<path>tests/(?:[\w-]+/)*test_[A-Za-z0-9_]+_l[4-9][A-Za-z0-9_]*\.cpp):\d+")
+        r"(?P<path>tests/(?:[\w-]+/)*test_[A-Za-z0-9_]+_l[4-9][A-Za-z0-9_]*\.cpp):"
+        r"(?P<line>\d+)")
 
     def replace(match: re.Match[str]) -> str:
-        relative = match["path"]
-        lines = cache.setdefault(relative, assertion_lines(ROOT / relative))
-        if not lines:
-            raise SystemExit("covering twin has no assertions: " + relative)
-        index = counters.get(relative, 0)
-        counters[relative] = index + 1
-        return relative + ":" + str(lines[index % len(lines)])
+        path = ROOT / match["path"]
+        line = int(match["line"])
+        current = assertions(path)
+        if line in current:
+            return match[0]
+        try:
+            old = assertions(path, revision).get(line, [])
+        except SystemExit as error:
+            problems.append(f"{match[0]}: cannot read {revision}: {error}")
+            return match[0]
+        if len(old) != 1:
+            problems.append(f"{match[0]}: {len(old)} assertions at {revision}: {'; '.join(old)}")
+            return match[0]
+        matches = [number for number, texts in current.items() for text in texts
+                   if text == old[0]]
+        if len(matches) == 1:
+            return f"{match['path']}:{matches[0]}"
+        problems.append(f"{match[0]}: {len(matches)} matches at HEAD for {old[0]}")
+        return match[0]
 
     lines = []
     for line in section.splitlines(keepends=True):
         if not any(is_removed(match["path"], *private_paths) for match in pattern.finditer(line)):
             line = pattern.sub(replace, line)
         lines.append(line)
+    if errors is None and problems:
+        raise SystemExit("\n".join(problems))
     return "".join(lines)
 
 
@@ -101,7 +136,39 @@ def serialize_inventory(inventory: dict) -> str:
     return json.dumps(inventory, indent=2, sort_keys=True) + "\n"
 
 
-def refresh_ledger(ledger: str) -> str:
+def refresh_identity_row(section: str) -> str:
+    location = "tests/test_pending_order_identity.cpp:93-463"
+    prefix = (
+        f"| {location} | 97 CHECKs | "
+        "retired pending-owner/OCA mutation matrix | the base drives the deleted "
+        "PendingOrder book and private matcher directly; the switched twin uses "
+        "real source commands and observes request incarnations, OCA identity, "
+        "trade rows and live lots | ")
+    # The original evidence precedes any copy appended by an earlier refresh.
+    lines = []
+    found = False
+    for line in section.splitlines():
+        row = parity.TABLE_ROW.match(line.strip())
+        cells = parity.split_markdown_cells(row["body"]) if row else []
+        if len(cells) != 5 or cells[0] != location:
+            lines.append(line)
+        elif not found:
+            lines.append(prefix + cells[-1] + " |")
+            found = True
+    if found:
+        return "\n".join(lines)
+
+    identity_twin = ROOT / "tests/test_pending_order_identity_l4d.cpp"
+    identity_lines = list(assertion_lines(identity_twin))
+    if len(identity_lines) < 3:
+        raise SystemExit("pending-order identity twin lacks public assertions")
+    return section.rstrip() + "\n" + prefix + (
+        f"tests/test_pending_order_identity_l4d.cpp:{identity_lines[0]} public request identity; "
+        f"tests/test_pending_order_identity_l4d.cpp:{identity_lines[1]} public incarnation; "
+        f"tests/test_pending_order_identity_l4d.cpp:{identity_lines[2]} public cohort identity |")
+
+
+def refresh_ledger(ledger: str, errors: list[str] | None = None) -> str:
     start = ledger.find(parity.APPENDIX_HEADING)
     if start < 0:
         raise SystemExit("source ledger lacks Appendix 5")
@@ -112,25 +179,11 @@ def refresh_ledger(ledger: str) -> str:
         end = len(parity.APPENDIX_HEADING) + following.start()
         section = section[:end]
         ending = ledger[start + len(section.rstrip()):]
-    section = rewrite_covering_lines(section)
-    identity_twin = ROOT / "tests/test_pending_order_identity_l4d.cpp"
-    identity_lines = assertion_lines(identity_twin)
-    if len(identity_lines) < 3:
-        raise SystemExit("pending-order identity twin lacks public assertions")
-    identity_row = (
-        "| tests/test_pending_order_identity.cpp:93-463 | 97 CHECKs | "
-        "retired pending-owner/OCA mutation matrix | the base drives the deleted "
-        "PendingOrder book and private matcher directly; the switched twin uses "
-        "real source commands and observes request incarnations, OCA identity, "
-        "trade rows and live lots | "
-        f"tests/test_pending_order_identity_l4d.cpp:{identity_lines[0]} public request identity; "
-        f"tests/test_pending_order_identity_l4d.cpp:{identity_lines[1]} public incarnation; "
-        f"tests/test_pending_order_identity_l4d.cpp:{identity_lines[2]} public cohort identity |\n")
-    if identity_row not in section:
-        section = section.rstrip() + "\n" + identity_row
+    revision = covering_revision(ledger[:start])
+    section = rewrite_covering_lines(refresh_identity_row(section), revision, errors)
     preamble = (
         "# R4-D twin-parity ledger (repo-local CI fixture)\n\n"
-        "Extracted from the root-approved deletion ledger for base `" + parity.BASE
+        "Extracted from the root-approved deletion ledger for base `" + revision
         + "`. This file is consumed directly by CI; it has no campaign-path dependency.\n\n")
     return preamble + section.rstrip() + ending
 
@@ -192,10 +245,14 @@ def main() -> int:
         "assertionSyntax": "CHECK*/REQUIRE*/EXPECT*/assert; definitions excluded",
         "tests": tests,
     }
-    ledger = refresh_ledger(args.ledger.read_text())
+    errors: list[str] = []
+    ledger = refresh_ledger(args.ledger.read_text(), errors)
     (ROOT / "tests/twin_parity_inventory.json").write_text(serialize_inventory(inventory))
     base_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     (ROOT / "tests/twin_parity_ledger.md").write_text(ledger)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
     print("wrote repo-local twin parity fixtures for", len(names), "tests")
     return 0
 

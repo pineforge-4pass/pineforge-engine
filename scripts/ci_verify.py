@@ -626,7 +626,8 @@ SANITIZER_FLAG = '-fsanitize=address,undefined'
 #   `matrix.add_col on empty matrix: use add_row first`: the message is gone
 #   `ta.pivot_point_levels`: only a source comment still names it
 ADR_RULED_IDENTIFIERS_MIN = 193
-ADR_RULED_TEXTS_MIN = 57
+# 60: ADR-0001 lists three more ruled texts.
+ADR_RULED_TEXTS_MIN = 60
 # PR-only registration floors: the complete CTest populations of the three
 # excluded profiles at public C surface update, counted with ctest -N on the integrated tree --
 # 653/653/662 at 91d65ad6 (close-quantity and adapter update) plus six public C surface rows (frozen C header +1,
