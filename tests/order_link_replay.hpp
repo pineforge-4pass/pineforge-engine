@@ -566,25 +566,42 @@ inline std::vector<Fill> read_fills(const std::string& text, int bars) {
     return fills;
 }
 
-// An entry's incarnation names a queue place. The link counts a fill
-// after settling all its parts, so every close and the possible opening
-// of a turn see the same next broker number while they are booked.
+// An entry is observed during settlement. The applied event arrives
+// after the link counts the fill, so all its closes share the number
+// already assigned to the opening part of a turn.
 class FillPlayer : public Player {
     std::uint64_t prior_events_ = 0;
     mutable std::vector<std::uint64_t> entries_, closes_;
+    mutable std::size_t settled_rows_ = 0;
+
+    void on_native_applied_event(const pineforge::native_order::ExecutionAppliedEvent& event,
+                                 const pineforge::NativeDecisionContext&) override {
+        if (!stream_observe_actions_) return;
+        closes_.insert(closes_.end(), event.closed_trade_count, broker_fill_event_seq_);
+        settled_rows_ = event.first_trade_index + event.closed_trade_count;
+    }
+
+    // A standalone open after the batch has no event journal. Read the
+    // link's settled count before each new fill and at the final read.
+    // Marking open lots can ask for excursions too, but adds no rows.
+    void collect_standalone_closes() const {
+        if (!stream_observe_actions_ || native_state().kind != pineforge::NativeLifecycleKind::Completed)
+            return;
+        const auto closed = source::OrderLinkTest::active(link_).closed;
+        closes_.insert(closes_.end(), closed - settled_rows_, broker_fill_event_seq_);
+        settled_rows_ = closed;
+    }
 
     void source_stream_entry_comment(const pineforge::PyramidEntry& lot,
                                      std::string& text) const override {
         Player::source_stream_entry_comment(lot, text);
+        collect_standalone_closes();
         entries_.push_back(broker_fill_event_seq_ + 1);
     }
 
-    bool owns_lot_excursions() const noexcept override { return true; }
     pineforge::ClosedLotExcursion closed_lot_excursion(
             const pineforge::ClosedLotExcursionFacts&) const override {
-        // The terminal report marks open lots after the link ends the bar.
-        if (stream_observe_actions_ && link_.started())
-            closes_.push_back(broker_fill_event_seq_ + 1);
+        collect_standalone_closes();
         // The link writes the account's excursions after settlement.
         return {};
     }
@@ -604,6 +621,7 @@ protected:
     void calculation(std::size_t index, const Bar&) override {
         if (index != program().start || calculation_number() != 1) return;
         prior_events_ = broker_fill_event_seq_;
+        settled_rows_ = closed_trade_count();
         stream_observe_actions_ = true;
     }
 
@@ -611,6 +629,7 @@ public:
     using Player::Player;
 
     std::vector<Fill> fills() const {
+        collect_standalone_closes();
         const auto& p = program();
         std::vector<Fill> result;
         auto serial = prior_events_;
