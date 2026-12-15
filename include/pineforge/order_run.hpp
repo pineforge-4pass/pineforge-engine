@@ -39,11 +39,10 @@ public:
 //   - A move from an opening or either extreme starts with a round here
 //     for the new orders and any waiting margin call. An opening shared
 //     by the chart and its first smaller bar is one such point.
-//   - A separate chart open or a smaller close before a jump can
-//     calculate but has no second round. Its orders first trade at
-//     the next opening or the chart close, at the new price.
-//   - A smaller close shared with the chart close gets just the
-//     closing calculation.
+//   - A separate chart open or a smaller close before another opening
+//     can calculate but has no second round until that opening.
+//   - The final smaller close is on the way to the chart print. It
+//     fills orders, then the chart quote supplies the closing halt.
 //     At the print itself: the margin call and the immediate closes in
 //     queue order, another look, the trails and, with orders on close, all
 //     others and one more look. Then Host::passed() once more. What is left
@@ -63,6 +62,7 @@ public:
     void jump(double price, NativePathPhase next = NativePathPhase::None);
     void open(double price);
     void move(double price, NativePathPhase destination = NativePathPhase::None);
+    void through(double price); // finish the last smaller leg without a halt
     void close(double price);  // a move to the bar's closing print
     void jump_to_close(double price);  // a jump to the bar's closing print
 
@@ -89,6 +89,7 @@ private:
     Kept kept_;
 
     void deliver(const std::vector<Fill>& fills);
+    double approach(double price);
     void advance(double price, bool high_or_low);
     void point(double price, bool closing);
     void closing_print(double price);

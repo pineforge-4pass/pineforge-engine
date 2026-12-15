@@ -379,7 +379,7 @@ struct Machine::Round {
     double price; // the tick for orders
     double chart; // the print for trails
     From from = From::NextPoint;
-    std::optional<double> limit_shift = {}; // required distance on a move, absent on a jump
+    std::optional<double> limit_shift = {}; // depth before the closing calculation
     Visit visit = Visit::Point;
     Ticket after = 0;
     std::optional<double> before_start = {}; // origin of a move that visited its last tick
@@ -1571,7 +1571,9 @@ std::vector<Fill> Machine::halt(double price, Visit visit, double previous,
     Round round{mark(price), price, From::NextPoint, shift, visit};
     round.arrive(previous, state_.here);
     begin_tick(price);
-    if (!shift) take_call(round.later);
+    // Rule 1: only the opening takes the call carried from a prior
+    // halt. A closing jump leaves it available to the calculation.
+    if (visit == Visit::Opening) take_call(round.turn);
     std::vector<Fill> fills;
     while (steps(round, fills)) second(round, fills);
     return fills;
@@ -1605,7 +1607,8 @@ std::vector<Fill> Machine::on_close() {
     std::vector<Fill> fills;
     second(round, fills);
     made_here(round, fills);
-    if (trails(round)) drain(round, fills);
+    // Rule 3c: the final look moves stops for the next opening.
+    trails(round);
     look(round.price);
     return fills;
 }
@@ -1686,7 +1689,10 @@ std::vector<Fill> Machine::rounds(Round& round, double through) {
             if (due.exit) round.collected.emplace(due.exit, true);
             else erase_if(state_.orders, [&](const Order& o) { return o.place == due.order.place; });
         }
-        const auto buy = [](const Turn& due) { return due.order.side == Side::Buy; };
+        const auto buy = [&](const Turn& due) {
+            return (round.visit == Visit::Opening && due.order.margin)
+                || due.order.side == Side::Buy;
+        };
         auto end = std::stable_partition(turn.begin(), turn.end(), buy);
         if (end == turn.begin()) end = turn.end();
         for (auto it = turn.begin(); it != end; ++it) {

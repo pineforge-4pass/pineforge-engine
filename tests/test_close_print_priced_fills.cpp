@@ -8,8 +8,7 @@
 namespace {
 using namespace r4_test;
 
-// The closing print after the calculation matches market orders only. A
-// priced order keeps its trigger there and works from the next bar on. The
+// The closing print after the calculation takes every reached order. The
 // first bar supplies a best price for a trail. The second calculation places
 // the order under test at a close of 50. The third bar stands at 49.75.
 template<class Place>
@@ -89,11 +88,11 @@ int main() {
     int errors = 0;
     // Derived, not measured: the print after the calculation takes the market order.
     errors += !check("market", buy(no::Market{}), true);
-    // Derived, not measured: the close has passed every level below, yet each
-    // order first trades at the next open.
-    errors += !check("buy stop", buy(no::Stop{49.5}), false);
-    errors += !check("buy limit", buy(no::Limit{51}), false);
-    errors += !check("buy stop-limit", buy(no::StopLimit{49.5, 50.5}), false);
-    errors += !check("sell trail", tighten, false);
+    // "With orders on the close a second round follows at this price;"
+    // All four prices are reached in the round after the calculation.
+    errors += !check("buy stop", buy(no::Stop{49.5}), true);
+    errors += !check("buy limit", buy(no::Limit{51}), true);
+    errors += !check("buy stop-limit", buy(no::StopLimit{49.5, 50.5}), true);
+    errors += !check("sell trail", tighten, true);
     return errors != 0;
 }

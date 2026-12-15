@@ -352,9 +352,7 @@ void test_every_modeled_point_confirmed() {
              MagnifierDistribution::ENDPOINTS);
     CHECK(host.last_error().empty());
 
-    // Four modeled points per confirmed bar (opening, low leg, high leg,
-    // close leg) and then the bar's own calculation, whose partial is gone
-    // because the host already holds the complete bar.
+    // A native host receives each modeled point and its own closing call.
     const std::vector<std::string> want = {
         "tick t=0 bar.c=101.0000 partial=100.0000/100.0000/100.0000/100.0000 v=0.0000",
         "tick t=0 bar.c=101.0000 partial=100.0000/100.0000/99.0000/99.0000 v=0.0000",
@@ -391,8 +389,6 @@ void test_every_modeled_point_intrabar() {
              MagnifierDistribution::ENDPOINTS);
     CHECK(host.last_error().empty());
 
-    // Two three-minute script bars, three retained sub-bars each, four
-    // sampled points per sub-bar: 24 Tick recalculations and 6 sub-bar hooks.
     CHECK(host.ticks == 24);
     CHECK(host.native_recalculation_count() == 24);
     CHECK(host.sub_bars == 6);
@@ -413,13 +409,14 @@ void test_every_modeled_point_intrabar() {
     CHECK(got == head);
     // Each script bar's calculation still happens exactly once, after its
     // last sub-bar, with no partial of its own.
+    CHECK(host.log.size() == 32);
+    if (host.log.size() != 32) return;
     CHECK(host.log[14] == "sub t=120000 idx=2 partial=100.0000/104.0000/99.0000/103.0000 v=33.0000");
     CHECK(host.log[15] == "close t=180000 bar.c=103.0000 partial=none");
-    CHECK(host.log.size() == 32);
     CHECK(host.log[31] == "close t=360000 bar.c=106.0000 partial=none");
 }
 
-// Each list of requests is placed in one post-match Tick, in order. Observe
+// Each list of requests is placed in one post-match decision, in order. Observe
 // the book both on entry to the body and immediately after submission.
 class WaypointHost : public NativeStrategyHost {
 public:
@@ -497,8 +494,12 @@ void test_later_market_destination() {
             DestinationHost host;
             host.placements.resize(8);
             for (std::size_t i = 0; i < host.placements.size(); ++i) {
-                if (i != 5)
-                    host.placements[i].push_back({order_action::Transact{1}, std::to_string(i), ""});
+                if (i == 5) continue;
+                native_order::Request request{order_action::Transact{1}, std::to_string(i), ""};
+                const auto next = static_cast<int>(i + 1);
+                request.destination = native_order::PathPoint{
+                    next / (lower ? 8 : 4), lower ? next / 4 % 2 : 0, next % 4};
+                host.placements[i].push_back(request);
             }
             host.walk(spec, bars);
             std::vector<NativeDriverPoint> drivers;
@@ -575,6 +576,7 @@ void test_priced_crossing_before_endpoint_market() {
         host.placements = {{}, {{native_order::Reduce{ScopeFraction{0.5}}, "half", ""},
                                 {order_action::Transact{4}, "cross", "", crossing}},
                                {{order_action::Transact{1}, "gap", "", missed}}};
+        host.placements[1][0].destination = PathPoint{0, 0, 2};
         host.walk(spec, bars);
         CHECK(host.endpoint_admissions == 1);
         CHECK((host.positions == std::vector<double>{0, 0, 2, 2, 3, 3, 3, 3}));
@@ -608,6 +610,7 @@ void test_marketable_at_birth_fills_at_placement_quote() {
         WaypointHost host;
         host.placements = {{}, {{order_action::Transact{1}, "priced", "", trigger},
                                 {order_action::Transact{1}, "market", ""}}};
+        host.placements[1][1].destination = native_order::PathPoint{0, 0, 2};
         host.walk(spec, bars);
         CHECK((host.positions == std::vector<double>{0, 0, 2, 2, 2, 2, 2, 2}));
         CHECK((host.visible_fills == std::vector<std::size_t>{0, 0, 2, 2, 2, 2, 2, 2}));

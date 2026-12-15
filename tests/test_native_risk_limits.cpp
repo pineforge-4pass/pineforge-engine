@@ -435,6 +435,65 @@ void opening_mark_does_not_evaluate_the_loss_threshold() {
     CHECK(!host.last_error().empty());
 }
 
+// "Mark at the opening quote after the first round of fills and their fees have settled."
+void opening_fees_set_the_baseline() {
+    auto s = risk_spec("fees-at-open");
+    s.fee_value = 3;
+    s.risk.emplace().max_intraday_loss = loss(5);
+    RiskHost host;
+    host.beginning = [](Host& b) {
+        put(b, tx(1, "first"));
+        put(b, tx(1, "second"));
+    };
+    drive(host, s, hourly({100, 100, 97}));
+    REQUIRE(host.ledger.size() == 3);
+    CHECK(host.ledger[0].day_open_equity == 99994);
+    CHECK(!host.ledger[1].blocked);
+    const auto fired = risk_events(host);
+    REQUIRE(fired.size() == 1);
+    CHECK(fired[0].cursor.point.interval_index == 2);
+    CHECK(fired[0].observed == 6);
+}
+
+// "a day loses if the equity at its end, open profit included, is below that of the day before; a day that doesn't sets the count back."
+void daily_mark_is_not_the_slipped_sale() {
+    auto s = risk_spec("daily-mark");
+    s.price_tick = 1;
+    s.slippage_ticks = 2;
+    s.risk.emplace().max_consecutive_loss_days = 2;
+    RiskHost host;
+    host.rule = [](RiskHost& h, int i) {
+        if (i == 0) put(h, tx(2));
+        if (i == 2) put(h, reduce(1));
+    };
+    drive(host, s, {flat_bar(T, 88), flat_bar(T + kHour, 100),
+                    flat_bar(T + kDay, 101), flat_bar(T + 2*kDay, 100),
+                    flat_bar(T + 3*kDay, 100)});
+    REQUIRE(host.ledger.size() == 5);
+    REQUIRE(host.rows().size() == 1);
+    CHECK(host.rows()[0].exit_price == 99);
+    CHECK(host.ledger[3].consecutive_loss_days == 0);
+    CHECK(host.ledger[4].consecutive_loss_days == 1);
+}
+
+// "Mark at the opening quote after the first round of fills and their fees have settled."
+void child_open_does_not_reset_the_day() {
+    auto s = risk_spec("child-open");
+    s.risk.emplace().max_intraday_loss = loss(5);
+    IntrabarPath::lower_tf lower;
+    lower.tf = "30";
+    lower.bars = {{110, 110, 105, 105, 3, T}};
+    s.intrabar.value = lower;
+    RiskHost host;
+    host.beginning = [](Host& h) {
+        put(h, tx(1));
+        put(h, {no::Transact{1}, "second", "", no::Stop{105}});
+    };
+    drive(host, s, {{100, 110, 100, 105, 3, T}});
+    CHECK(risk_events(host).empty());
+    CHECK(host.native_risk_state().day_open_equity == s.initial_capital);
+}
+
 // ------------------------------------------------------------------- 4
 // FlattenAndBlock: the breach closes the book with exactly one
 // kernel-originated Flatten at the point it was measured at, and then blocks.
@@ -471,8 +530,6 @@ void flatten_and_block_issues_one_kernel_flatten() {
     CHECK(flattens[0] == 2);
     for (const auto& row : events<no::ExecutionAppliedEvent>(host)) {
         if (row.request().label != kRiskLabel) continue;
-        // Booked at the bar-open price the breach was measured at, for the
-        // whole book: the 100 of bar 0 plus bar 1's admitted 1-unit probe.
         near(row.resolved_price, 88.0);
         near(row.closed_units, 101.0);
     }
@@ -828,15 +885,6 @@ void fills_per_day_counts_and_resets() {
 }
 
 // ------------------------------------------------------------------ 7b
-// The close calculation is the third evaluation point. Bar 1 OPENS at the
-// running peak and closes 12 lower, so the drawdown does not exist at its
-// open and does exist at its close:
-//   bar 1 open  @ 100 : equity 100000, drawdown    0  (limit 1000: nothing)
-//   bar 1 close @  88 : equity  98800, drawdown 1200  (>= 1000: breach)
-// The probe the host submits in that same calculation is matched after it,
-// so it is the very next opening — and it is refused. Nothing is refused
-// earlier: the ledger the host itself reads at that calculation, before the
-// close evaluation, is still open.
 void drawdown_at_close_blocks_the_same_point() {
     auto s = risk_spec("l9-close-point");
     NativeRiskLimits limits;
@@ -859,18 +907,12 @@ void drawdown_at_close_blocks_the_same_point() {
     CHECK(fired[0].kind == no::RiskLimitKind::MaxDrawdown);
     near(fired[0].limit, 1000.0);
     near(fired[0].observed, 1200.0);
-    // Measured at bar 1, not bar 2: the close of the bar the drawdown
-    // appeared in.
     CHECK(fired[0].cursor.point.interval_index == 1);
-    // The entry of bar 0 was admitted; the probe of bar 1, matched after that
-    // same calculation, is the first opening the block refuses.
     CHECK(filled_bars(host, "enter") == std::vector<int>{0});
     CHECK(filled_bars(host, "probe").empty());
     CHECK(refused_bars(host, no::MatchRejectReason::RiskLimit)
           == (std::vector<int>{1, 2}));
     near(host.physical_position().signed_units, 100.0);
-    // And no earlier: at bar 1's own calculation — before the close
-    // evaluation — the ledger the host reads is still open.
     REQUIRE(host.ledger.size() == 3);
     CHECK(!host.ledger[0].blocked);
     CHECK(!host.ledger[1].blocked);
@@ -1125,6 +1167,9 @@ void twin_of_adapter_risk_halts() {
 }  // namespace
 
 int main() {
+    test("closing equity uses the quote", daily_mark_is_not_the_slipped_sale);
+    test("opening basis is set once", child_open_does_not_reset_the_day);
+    test("fees in the opening baseline", opening_fees_set_the_baseline);
     test("neutral-without-risk", neutral_without_risk);
     test("drawdown", drawdown_absolute_and_percent);
     test("intraday-loss", intraday_loss_absolute_and_percent);

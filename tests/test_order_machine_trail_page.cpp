@@ -116,6 +116,25 @@ void closing_start() {
     require(!w.machine.next(13, 11), "closing start stopped twice");
 }
 
+// "All trails look (rule 12). Their stops move, nothing trades."
+// The new lot starts its trail at the booking tick. The last look
+// moves the stop up to that tick, after the last round of fills.
+void stop_moved_by_last_look() {
+    Walk w({false, false, true});
+    w.script = [&] {
+        w.machine.order({"lot", "lot"}, Side::Buy, 1);
+        w.trail(9, 0.125);
+    };
+    w.run.open(10);
+    w.run.close(10.25);
+    require(w.fills.size() == 1 && w.fills.front().price == 10
+            && w.exit().trail.best == 10.25 && w.exit().work.at(0).level == 10
+            && w.balances.back() == 1, "a final look traded the moved stop");
+    w.run.open(8);
+    require(w.fills.size() == 2 && w.fills.back().call.key == "trail"
+            && w.fills.back().price == 8, "the next opening missed the stop");
+}
+
 // Point 5. With its stop spent, the new lot needs the actual print.
 void later_print() {
     Walk w({}, {1, 0.01});
@@ -502,6 +521,7 @@ int main() {
     const struct { const char* name; void (*run)(); } rows[] = {
         {"return to start", return_to_start}, {"surviving start", surviving_start},
         {"opening start", opening_start}, {"closing start", closing_start},
+        {"stop moved by last look", stop_moved_by_last_look},
         {"later print", later_print}, {"shared call", shared_call},
         {"closing claim", closing_claim}, {"calculated start", calculated_start},
         {"opening claim", opening_claim},

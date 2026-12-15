@@ -726,14 +726,6 @@ void PineScheduler::trade(double price, const NativeDecisionContext& context,
     link.open(price);
 }
 
-namespace {
-// A lower row with no trades and no price movement is one discrete print.
-bool single_print(const Bar& bar) noexcept {
-    return bar.volume == 0.0 && bar.high == bar.open && bar.low == bar.open
-        && bar.close == bar.open;
-}
-}  // namespace
-
 OrderLink::ChartBar PineScheduler::chart_path(const Bar& bar, const NativeDecisionContext& context,
                                               const PineStrategyHost& host) const {
     const auto stamp = chart_stamp(bar.timestamp, context.sub_bar_open_ms, context, host);
@@ -830,30 +822,6 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
     if (link.started()) {
         link.run_->source_time_ms = context.coordinate.source_price_time_ms;
         link.close_bar(bar.close, calculate);
-    } else if (const Bar* last = lower_path_bar_at(host, context);
-               last && host.native_aggregates_input_bars()) {
-        // The lower path already includes any separate chart prints. Walk
-        // its rows in order: consecutive openings can have the same price.
-        auto stamp = chart_stamp(bar.timestamp, context.sub_bar_open_ms, context, host);
-        stamp.piece_count = static_cast<std::size_t>(context.sub_count);
-        link.start(bar.open, stamp);
-        const OrderLink::Calculate at_close = [&](const OrderLink::Piece&, bool closing) {
-            // A crossing row can extend beyond the chart's own range.
-            calculate({bar.open, bar.high, bar.low, bar.close}, closing);
-        };
-        auto& run = *link.run_;
-        const Bar* begin = last - context.sub_index;
-        for (auto* part = begin; part <= last; ++part) {
-            const auto index = static_cast<std::size_t>(part - begin);
-            run.source_time_ms = part->timestamp;
-            run.source_index = static_cast<int>(index);
-            if (single_print(*part)) {
-                if (part != last || part->close != bar.close) link.open(part->open, calculate);
-            } else {
-                link.walk_piece(*part, index, bar.close, calculate, at_close);
-            }
-        }
-        if (link.started()) link.jump_to_close(bar.close, at_close);
     } else {
         link.bar(chart_path(bar, context, host), calculate);
     }

@@ -23,6 +23,30 @@ using Steps = std::int64_t;   // whole quantity steps
 using Ticket = std::uint64_t; // a queue place or the number of a lot or an exit
 enum class Side { Buy, Sell };
 
+// Rule 12a: tick = minmove / pricescale. A declared move determines
+// the denominator too, provided it reproduces the instrument's tick.
+inline double price_scale(double tick, double declared, double move) {
+    const auto whole = [](double x) { return std::isfinite(x) && x >= 1 && x == std::round(x); };
+    if (whole(declared)) {
+        if (std::round(tick * declared) / declared == tick) return declared;
+        // Cancelling common decimal zeros can change the last bit of a product.
+        if (whole(move)) {
+            double count = move, scale = declared;
+            for (;;) {
+                if (tick == count / scale || tick == count * (1.0 / scale)) return declared;
+                if (std::fmod(count, 10) != 0 || std::fmod(scale, 10) != 0) break;
+                count /= 10;
+                scale /= 10;
+            }
+        }
+    }
+    if (whole(move) && tick > 0) {
+        const double scale = std::round(move / tick);
+        if (whole(scale) && move / scale == tick) return scale;
+    }
+    return 0;
+}
+
 struct Price {
     enum Kind { Market, Stop, Limit, StopLimit, Trail } kind = Market;
     double level = 0;
@@ -422,7 +446,7 @@ protected:
 
 private:
     friend class Run;
-    enum class Visit { Point, OnTheWay, Extreme, Calculation };
+    enum class Visit { Point, OnTheWay, Extreme, Calculation, Opening };
     struct Turn;
     struct Round;
     struct Withdrawals;

@@ -1030,8 +1030,7 @@ void smaller_bars(Side side, bool smaller) {
     }
 }
 
-// Recorded: mga:546 for the return leg; imr1, ily1, iks, ilu1 for chart prints.
-// The smaller close gets the same look, pass and calculation before either jump.
+// "At every other price on the way there's only a round of fills."
 void smaller_close(Side side) {
     for (bool more : {true, false}) {
         Funds funds({});
@@ -1041,20 +1040,38 @@ void smaller_close(Side side) {
         b.open(0);
         b.move(-2);
         b.move(7);
-        b.move(3);
-        require(b.passes == std::vector<double>{0, -2, 7, 3}, "pass at the smaller close");
-        require(funds.looks == std::vector<double>{b.price(0), b.price(-2), b.price(7), b.price(3)},
-                "look at the smaller close");
         if (more) {
+            b.move(3);
+            require(b.passes == std::vector<double>{0, -2, 7, 3}, "pass at the smaller close");
+            require(funds.looks == std::vector<double>{b.price(0), b.price(-2), b.price(7), b.price(3)},
+                    "look at the smaller close");
             b.open(5);
             b.expect(__LINE__, {{"lot", 4, 1}, calc(3, 1, 1)});
         } else {
+            // "What trades after the closing calculation brings none."
+            b.run.through(b.price(3));
+            b.expect(__LINE__, {{"lot", 4, 1}});
+            require(b.passes == std::vector<double>{0, -2, 7}, "the return leg only fills");
+            require(funds.looks == std::vector<double>{b.price(0), b.price(-2), b.price(7)},
+                    "no account look before the chart jump");
             b.run.jump_to_close(b.price(5));
-            // expectation corrected: close at 5 -> calculate at 3 then close at 5, because the return fill earns a calculation before the jump.
-            // Derived from rules 1 and 2; the old value had no TradingView reading.
-            b.expect(__LINE__, {{"lot", 4, 1}, calc(3, 1, 1), closing(5, 1, 1)});
+            b.expect(__LINE__, {{"lot", 4, 1}, closing(5, 1, 1)});
+            require(funds.looks == std::vector<double>{b.price(0), b.price(-2), b.price(7),
+                                                       b.price(5), b.price(5)},
+                    "the chart price supplies both closing looks");
         }
     }
+
+    // Recorded on TradingView (2026-12-15): a jump to the chart close pays the close even at exact depth.
+    Bar jump(side, {}, nullptr, 2);
+    jump.machine.start();
+    jump.machine.order(call("limit"), side, 1, {Price::Limit, jump.price(0)});
+    jump.open(5);
+    jump.move(1);
+    jump.move(6);
+    jump.run.through(jump.price(2));
+    jump.run.jump_to_close(jump.price(-2));
+    jump.expect(__LINE__, {{"limit", -2, 1}, closing(-2, 1, 1)});
 
     Bar ticks(side, {true, true});
     ticks.open(0);

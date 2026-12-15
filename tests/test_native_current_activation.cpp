@@ -93,7 +93,7 @@ void current_activation(bool prepared, bool buy, NativePriceGrid grid,
     CHECK(host.notified.empty());
 }
 
-void ordinary_confirmed_close_stays_refused(bool prepared) {
+void confirmed_close_arms_without_filling(bool prepared) {
     no::WorkingRequestCore core({"ordinary-close", 1});
     std::uint64_t incarnation = 1, ordinal = 1;
     auto request = tx(1);
@@ -107,23 +107,123 @@ void ordinary_confirmed_close_stays_refused(bool prepared) {
     cursor.point.path_phase = NativePathPhase::Close;
     cursor.point.completion = NativeCompletionKind::Confirmed;
     const auto size = core.history().size();
-    const auto next = ordinal;
+    // "A stop-limit whose stop is reached becomes a limit at the back of the queue, each time the round collects."
+    // Rule 13: the stop is reached, but its buy limit is below the close.
     const no::ActivateStopLimit hit{cursor, 100};
     if (prepared) {
-        const auto result = core.prepare_trigger(*accepted.handle, hit,
+        auto result = core.prepare_trigger(*accepted.handle, hit,
             no::DriverEligibilityClass::ConfirmedAfterCalculationClose, ordinal);
-        REQUIRE(std::holds_alternative<no::NoChange>(result));
-        CHECK(std::get<no::NoChange>(result).reason == no::NoChangeReason::NotEligible);
+        REQUIRE(std::holds_alternative<no::PreparedMutation>(result));
+        const auto installed = core.install_mutation(std::get<no::PreparedMutation>(std::move(result)));
+        REQUIRE(std::holds_alternative<no::Installed>(installed));
     } else {
         const auto result = core.apply_trigger(*accepted.handle, hit,
             no::DriverEligibilityClass::ConfirmedAfterCalculationClose, ordinal);
-        REQUIRE(std::holds_alternative<no::NoChange>(result));
-        CHECK(std::get<no::NoChange>(result).reason == no::NoChangeReason::NotEligible);
+        REQUIRE(std::holds_alternative<no::Installed>(result));
     }
-    CHECK(core.history().size() == size);
-    CHECK(ordinal == next);
-    CHECK(std::holds_alternative<no::StopLimitPending>(
+    CHECK(core.history().size() == size + 1);
+    CHECK(std::holds_alternative<no::ActivatedEvent>(core.history().back()));
+    CHECK(std::holds_alternative<no::StopLimitLive>(
         core.find_live(*accepted.handle)->trigger_state));
+}
+
+// "A stop-limit whose stop is reached becomes a limit at the back of the queue, each time the round collects."
+void activation_joins_the_limit_queue(bool prepared, bool standing) {
+    ActivationHost host;
+    host.consumer().set_direct_mutation(!prepared);
+    const auto place_limit = [standing](Host& h) {
+        auto request = tx(1, standing ? "standing" : "later");
+        request.trigger = no::Limit{99};
+        request.fill_priority = no::fill_point_priority(request.trigger, true);
+        if (standing) request.call_ordinal = 1001;
+        put(h, request);
+    };
+    host.beginning = [=](Host& h) {
+        auto request = tx(1, "armed");
+        request.trigger = no::StopLimit{100, 99};
+        request.fill_priority = no::fill_point_priority(request.trigger, true);
+        if (standing) request.call_ordinal = 1000;
+        put(h, request);
+        if (standing) place_limit(h);
+    };
+    host.calculation = [=](Host& h) {
+        if (h.calculations != 1) return;
+        REQUIRE(events<no::ActivatedEvent>(h).size() == 1);
+        if (!standing) place_limit(h);
+    };
+    run(host, spec("limit-queue"), {100, 99});
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2);
+    CHECK(fills.front().request().label == (standing ? "standing" : "armed"));
+    CHECK(fills.back().request().label == (standing ? "armed" : "later"));
+    CHECK(fills[standing ? 1 : 0].request().call_ordinal == (standing ? 1000u : 0u));
+}
+
+// "The buys fill, one after the other, then the sells."
+void collect_before_trading(bool prepared) {
+    ActivationHost host;
+    host.consumer().set_direct_mutation(!prepared);
+    host.beginning = [](Host& h) {
+        auto sell = tx(-1, "sell");
+        sell.fill_priority = no::fill_point_priority(sell.trigger, false);
+        put(h, sell);
+        auto buy = tx(1, "easy");
+        buy.trigger = no::Stop{98};
+        buy.fill_priority = no::fill_point_priority(buy.trigger, true);
+        put(h, buy);
+        buy.label = "hard";
+        buy.trigger = no::Stop{99};
+        put(h, buy);
+        buy.label = "limit";
+        buy.trigger = no::StopLimit{100, 100};
+        buy.fill_priority = no::fill_point_priority(buy.trigger, true);
+        put(h, buy);
+        auto first = tx(1, "buy");
+        first.fill_priority = no::fill_point_priority(first.trigger, true);
+        put(h, first);
+    };
+    run(host, spec("collect-first"), {100});
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 5);
+    const auto activations = events<no::ActivatedEvent>(host);
+    REQUIRE(activations.size() == 3);
+    CHECK(activations.front().kind == no::ActivationKind::StopLimit);
+    CHECK(activations.front().ordinal < fills.front().ordinal);
+    const char* order[] = {"buy", "hard", "easy", "sell", "limit"};
+    for (std::size_t i = 0; i < fills.size(); ++i) {
+        CHECK(fills[i].request().label == order[i]);
+        CHECK(fills[i].resolved_price == 100 && fills[i].filled_working == 1);
+    }
+}
+
+// "When nothing is left, ONE limit that's reached fills, buys first, then the one that's harder to reach, then the queue, with the units it has now; and everything starts again."
+void queue_uses_one_clock(bool prepared) {
+    ActivationHost host;
+    host.set_syminfo_metadata("pricescale", 1);
+    host.consumer().set_direct_mutation(!prepared);
+    host.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        auto r = tx(1, "first");
+        r.trigger = no::Limit{10.8};
+        r.group = no::Member{1, 1, no::GroupEffect::Cancel};
+        put(h, r);
+        r.label = "second";
+        r.trigger = no::Limit{10.2};
+        r.group = no::Member{1, 2, no::GroupEffect::Cancel};
+        r.call_ordinal = 1;
+        put(h, r);
+    };
+    auto setup = spec("equal-levels");
+    setup.price_tick = 1;
+    run(host, setup, {12, 10.6, 10});
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 1);
+    CHECK(fills[0].request().label == "first");
+    CHECK(fills[0].cursor.point.interval_index == 2);
+    CHECK(fills[0].resolved_price == 10);
 }
 
 void quantized_reachedness(bool prepared, bool buy, NativePriceGrid grid,
@@ -134,9 +234,7 @@ void quantized_reachedness(bool prepared, bool buy, NativePriceGrid grid,
     settings.price_grid = grid;
     settings.grid_rounding = rounding;
     const double sign = buy ? 1 : -1;
-    // Raw C=100+sign*.006 misses stop=100+sign*.01 by .004.
-    // Half-up reaches the next tick after .005; directional reaches it
-    // after leaving 100. Only the trigger-quantizing mode may activate.
+    // Only the trigger grid rounds the unscaled path.
     const double quote = 100 + sign*settings.price_tick*0.6;
     const double stop = (100/settings.price_tick + sign)*settings.price_tick;
     host.calculation = [&](Host& base) {
@@ -195,6 +293,7 @@ void bound_levels(bool prepared, bool buy) {
 
 int main() {
     for (const bool prepared : {false, true}) {
+        test("equal levels use acceptance order", [&] { queue_uses_one_clock(prepared); });
         for (const bool buy : {false, true})
             test("bound close uses its opening's side", [&] { bound_levels(prepared, buy); });
         for (const bool buy : {false, true})
@@ -208,8 +307,17 @@ int main() {
                         quantized_reachedness(prepared, buy, grid, rounding);
                     });
                 }
-        test("ordinary confirmed close refuses activation", [&] {
-            ordinary_confirmed_close_stays_refused(prepared);
+        test("confirmed close arms a stop-limit above its limit", [&] {
+            confirmed_close_arms_without_filling(prepared);
+        });
+        test("a standing limit precedes the armed limit", [&] {
+            activation_joins_the_limit_queue(prepared, true);
+        });
+        test("an armed limit precedes a later limit", [&] {
+            activation_joins_the_limit_queue(prepared, false);
+        });
+        test("collect before trading", [&] {
+            collect_before_trading(prepared);
         });
     }
     return failures ? 1 : 0;

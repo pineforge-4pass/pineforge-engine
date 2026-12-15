@@ -600,8 +600,8 @@ struct Request {
     } fill_priority{};
     /// When present, the trigger first participates at this point of the walk.
     std::optional<PathPoint> destination{};
-    /// The order in which requests were sent. At one level within a rank the
-    /// lower number comes first. Equal numbers use the queue.
+    /// Order among host calls at the same time, rank and level. Equal
+    /// numbers use the queue. Activation never rewrites this number.
     std::uint64_t call_ordinal = 0;
 };
 
@@ -912,7 +912,7 @@ struct RequestDefinition {
     /// is held in this order (WorkingRequestCore::live). 0, as every accepted
     /// request and replace successor has it, means the handle's incarnation,
     /// the number its command took; a re-price that kept the handle
-    /// (ReplaceOptions::keep_handle) sets the number it took instead. Read it
+    /// (ReplaceOptions::keep_handle) or an armed limit takes a new place. Read it
     /// through LiveRequest::priority. Appended after `root`, like it.
     uint64_t priority = 0;
     /// The book binding a replace carried forward (ReplaceOptions::
@@ -937,6 +937,8 @@ struct LiveRequest {
     std::optional<double> sizing_units;   // SizeTime::AtAcceptance
     std::optional<double> sizing_scope;   // ScopeBasis::AtAcceptance
     std::optional<double> sizing_price;   // SizePrice::Signal / SignalOnTick
+    // The price the money and units at placement can carry, across fills.
+    std::optional<double> price_limit;
 
     const RequestHandle& handle() const noexcept { return definition->handle; }
     const Request& request() const noexcept { return definition->request; }
@@ -945,7 +947,7 @@ struct LiveRequest {
         return definition->predecessor;
     }
     /// Its place in the queue (RequestDefinition::priority): the handle's
-    /// incarnation, unless a re-price kept the handle and took a later number.
+    /// incarnation, unless a re-price or activation took a later number.
     uint64_t priority() const noexcept {
         return definition->priority != 0 ? definition->priority : definition->handle.incarnation;
     }
@@ -1653,6 +1655,7 @@ struct CommandContext {
     /// RejectedEvent / ReplaceRejectedEvent; negative bar index means unset.
     int decision_bar_index = -1;
     std::optional<int64_t> decision_event_time_ms;
+    std::optional<double> price_limit;
 };
 
 struct EvaluationContext {
@@ -2471,6 +2474,17 @@ private:
     friend void stage_limit_penetration_policy(const WorkingRequestCore&,
                                               LimitPenetrationPolicy);
 
+    // A path transition uses the same delivery context as evaluation.
+    // An explicit opening grant is independent of that context.
+    Preparation<PreparedMutation> prepare_matched_trigger(
+        const RequestHandle&, const TriggerTransition&, const EvaluationContext&,
+        uint64_t&, const ActivationGrid&, bool open_activation_grant,
+        std::optional<double> working_level = {});
+    Preparation<Installed> apply_matched_trigger(
+        const RequestHandle&, const TriggerTransition&, const EvaluationContext&,
+        uint64_t&, const ActivationGrid&, bool open_activation_grant,
+        std::optional<double> working_level = {});
+
     static void require_identity(const RunIdentity& identity);
     static void require_grid(std::optional<double> quantity_grid);
     static void require_distinct_counters(uint64_t& next_order_incarnation,
@@ -2507,10 +2521,10 @@ private:
                                ChainIds* ids,
                                double* total);
     ReceiptLookup receipt_lookup(const EventId& cause, const RequestHandle& recipient,
-                                 GroupEffect effect, const ExecutionAppliedEvent& fill) const;
+                                 GroupEffect effect, const ExecutionAppliedEvent* fill) const;
     bool authenticate_receipt_outcome(const CommandEvent& event, const EventId& cause,
                                       const RequestHandle& recipient, GroupEffect effect,
-                                      const ExecutionAppliedEvent& fill) const;
+                                      const ExecutionAppliedEvent* fill) const;
     /// The first retained group-effect key whose cause is above `retired`
     /// (the end of the keys when none): the base retire_history moves to. Reads
     /// the external log, so it may throw; apply_receipt_base cannot.

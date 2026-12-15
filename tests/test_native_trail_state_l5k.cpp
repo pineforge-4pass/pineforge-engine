@@ -102,9 +102,43 @@ void trail_start_near_tick() {
           == start(99.000005, Side::Sell, 0.03, 100));
 }
 
+// "All trails look at every halt (2c) and at the close once more after the calls."
+// The order at 105 is a crossing, not a look. The trail starts at
+// 103 and improves when the walk reaches the high.
+void callback_trail_waits_for_a_halt() {
+    Host host;
+    no::RequestHandle trail;
+    std::optional<NativeTrailState> crossing;
+    std::optional<NativeTrailState> close;
+    host.beginning = [](Host& h) {
+        put(h, {no::Transact{1}, "first", "", no::Stop{102}});
+        put(h, {no::Transact{1}, "later", "", no::Stop{105}});
+    };
+    host.notification = [&](Host& h, const no::ExecutionAppliedEvent& fill) {
+        if (fill.request().label == "first") {
+            auto order = reduce(1, "trailing");
+            order.owner = no::BindOpening{fill.handle(), fill.cycle_after};
+            order.trigger = no::Trail{20, 103};
+            trail = put(h, order);
+        } else {
+            crossing = h.trail_state(trail);
+        }
+    };
+    host.calculation = [&](Host& h) { close = h.trail_state(trail); };
+    REQUIRE(host.configure_native(spec("trail-at-halt")).status == NativeSetupStatus::Applied);
+    const Bar bar{100, 110, 99, 108, 1, T};
+    host.run(&bar, 1);
+    completed(host);
+    REQUIRE(crossing && crossing->activated);
+    CHECK(crossing->best_price == 103 && crossing->current_level == 83);
+    REQUIRE(close && close->activated);
+    CHECK(close->best_price == 110 && close->current_level == 90);
+}
+
 }  // namespace
 
 int main() {
+    test("callback trail waits for a halt", callback_trail_waits_for_a_halt);
     test("trail state at open and after retrace",
          observes_activation_best_level_and_ordinal);
     test("trail starts within and beyond the tick allowance", trail_start_near_tick);

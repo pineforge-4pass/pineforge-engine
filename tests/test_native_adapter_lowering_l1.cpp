@@ -677,23 +677,14 @@ void distribution_samples_witness() {
         IntrabarPath::SampleEligibility::ContinuousSegments,
         MagnifierDistribution::UNIFORM, &continuous));
 
-    struct Expected {
-        MagnifierDistribution distribution;
-        bool fills;
-    };
-    const Expected expected[] = {
-        {MagnifierDistribution::UNIFORM, false},
-        {MagnifierDistribution::COSINE, true},
-        {MagnifierDistribution::TRIANGLE, false},
-        {MagnifierDistribution::ENDPOINTS, true},
-        {MagnifierDistribution::FRONT_LOADED, false},
-        {MagnifierDistribution::BACK_LOADED, false},
-    };
-    for (const auto& row : expected) {
+    for (auto distribution : {MagnifierDistribution::UNIFORM, MagnifierDistribution::COSINE,
+                              MagnifierDistribution::TRIANGLE, MagnifierDistribution::ENDPOINTS,
+                              MagnifierDistribution::FRONT_LOADED, MagnifierDistribution::BACK_LOADED}) {
         NativeDecisionContext context{};
         CHECK(coarse_stop_fills_with(
             IntrabarPath::SampleEligibility::DistributionSamples,
-            row.distribution, &context) == row.fills);
+            distribution, &context) == (distribution == MagnifierDistribution::COSINE
+                                        || distribution == MagnifierDistribution::ENDPOINTS));
         CHECK(context.driver_statistics.intrabar_path_enabled);
         CHECK(context.driver_statistics.sub_bars_per_script_bar == 1);
         CHECK(context.driver_statistics.samples_per_sub_bar == 4);
@@ -732,21 +723,13 @@ bool coarse_stop_fills_synthesized(MagnifierDistribution distribution,
 }
 
 void synthesized_distribution_samples_witness() {
-    struct Expected {
-        MagnifierDistribution distribution;
-        bool fills;
-    };
-    const Expected expected[] = {
-        {MagnifierDistribution::UNIFORM, false},
-        {MagnifierDistribution::COSINE, true},
-        {MagnifierDistribution::TRIANGLE, false},
-        {MagnifierDistribution::ENDPOINTS, true},
-        {MagnifierDistribution::FRONT_LOADED, false},
-        {MagnifierDistribution::BACK_LOADED, false},
-    };
-    for (const auto& row : expected) {
+    for (auto distribution : {MagnifierDistribution::UNIFORM, MagnifierDistribution::COSINE,
+                              MagnifierDistribution::TRIANGLE, MagnifierDistribution::ENDPOINTS,
+                              MagnifierDistribution::FRONT_LOADED, MagnifierDistribution::BACK_LOADED}) {
         NativeDecisionContext context{};
-        CHECK(coarse_stop_fills_synthesized(row.distribution, &context) == row.fills);
+        CHECK(coarse_stop_fills_synthesized(distribution, &context)
+              == (distribution == MagnifierDistribution::COSINE
+                  || distribution == MagnifierDistribution::ENDPOINTS));
         CHECK(context.driver_statistics.intrabar_path_enabled);
         CHECK(context.driver_statistics.sub_bars_per_script_bar == 1);
         CHECK(context.driver_statistics.samples_per_sub_bar == 4);

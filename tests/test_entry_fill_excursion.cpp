@@ -146,6 +146,53 @@ bool check(const char* name, int side, Entry entry, Exit exit, const Bar& first,
     return ok;
 }
 
+// "What it sends trades by the same second rounds."
+// The low has a second round even when no fill preceded its calculation.
+bool market_at_the_low(bool exact) {
+    struct AtLow : NativeStrategyHost {
+        std::vector<double> prices;
+        std::vector<NativeCalculationReason> reasons;
+        void on_native_run_begin() override {
+            collect_fill_stretches(NativeExecutionConsumer::bound(*this));
+        }
+        void on_native_recalculate(const Bar&, const NativeDecisionContext& ctx,
+                                   NativeCalculationReason reason,
+                                   const no::ExecutionAppliedEvent*) override {
+            reasons.push_back(reason);
+            if (reason == NativeCalculationReason::Tick
+                && ctx.coordinate.path_phase == NativePathPhase::Low)
+                (void)submit({no::Transact{2}, "entry", ""});
+        }
+        void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+        void on_native_applied(const no::ExecutionAppliedEvent& fill,
+                               const NativeDecisionContext&) override {
+            prices.push_back(fill.resolved_price);
+        }
+    } host;
+    const Bar bar{32, 34, 31, 33, 1, start};
+    auto config = setup();
+    config.calculation = NativeCalculationTrigger::EveryModeledPoint;
+    config.exact_waypoint_execution = exact;
+    if (host.configure_native(config).status != NativeSetupStatus::Applied) {
+        std::cerr << "stretch collection NOT COMPARED: setup refused, expected applied\n";
+        return false;
+    }
+    host.run(&bar, 1);
+    if (host.native_state().kind != NativeLifecycleKind::Completed || host.prices.size() != 1) {
+        std::cerr << "stretch collection NOT COMPARED: expected completed with 1 fill, got "
+                  << host.prices.size() << " fills and '" << host.last_error() << "'\n";
+        return false;
+    }
+    // The buy pays one half-point of slippage on the low of 31.
+    using Reason = NativeCalculationReason;
+    const std::vector<Reason> expected{Reason::Tick, Reason::Tick, Reason::Tick, Reason::BarClose};
+    if (host.reasons == expected && host.prices[0] == 31.5
+        && host.physical_position().signed_units == 2) return true;
+    std::cerr << "stretch collection FAIL: expected 2 at 31.5, got "
+              << host.physical_position().signed_units << " at " << host.prices[0] << '\n';
+    return false;
+}
+
 class Reversal final : public NativeStrategyHost {
 public:
     explicit Reversal(int side) : side_(side) {}
@@ -302,6 +349,7 @@ bool fees(const char* name, int side, NativeFeeKind kind, FeePath path,
 
 int main() {
     int failed = 0;
+    for (bool exact : {false, true}) failed += !market_at_the_low(exact);
     for (int side : {1, -1}) {
         // Prices are ticks from the entry level, positive in the direction
         // of the trade. The fill is one tick above the level in these units.

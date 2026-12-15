@@ -176,10 +176,8 @@ private:
     // During Calculate, so_far.close gives the price. Equal prices can
     // still belong to different points of the chart walk.
     NativePathPhase calculation_phase() const;
-    // A shared last close ends the bar. A separate chart print still
-    // needs its own source row and a jump after the last piece.
-    void walk_piece(const Bar& piece, std::size_t index, double chart_close,
-                    const Calculate& calculate, const Calculate& at_close);
+    // The final return leg ends on the way to the chart print.
+    void walk_piece(const Bar& piece, std::size_t index, const Calculate& calculate);
     void finish_bar();
     struct Run; // src/source/order_link_run.hpp
     PineStrategyHost& host_;

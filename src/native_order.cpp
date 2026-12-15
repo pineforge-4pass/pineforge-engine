@@ -545,12 +545,12 @@ TriggerState trigger_state_from(const Trigger& trigger) {
 // Rule 12a: the stop and limit face opposite ways, including on a close.
 void place_trigger(Trigger& trigger, bool buy, double tick) {
     if (auto* limit = std::get_if<Limit>(&trigger)) {
-        limit->price = NativeExecutionConsumer::executable_level(limit->price, tick, !buy);
+        limit->price = native_matching::grid_round_directional(limit->price, tick, !buy);
     } else if (auto* stop = std::get_if<Stop>(&trigger)) {
-        stop->price = NativeExecutionConsumer::executable_level(stop->price, tick, buy);
+        stop->price = native_matching::grid_round_directional(stop->price, tick, buy);
     } else if (auto* pair = std::get_if<StopLimit>(&trigger)) {
-        pair->stop = NativeExecutionConsumer::executable_level(pair->stop, tick, buy);
-        pair->limit = NativeExecutionConsumer::executable_level(pair->limit, tick, !buy);
+        pair->stop = native_matching::grid_round_directional(pair->stop, tick, buy);
+        pair->limit = native_matching::grid_round_directional(pair->limit, tick, !buy);
     }
 }
 
@@ -876,11 +876,10 @@ bool driver_class_matches_cursor(DriverEligibilityClass driver,
         case NativePriceProvenance::ModeledOHLCOpen:
             return driver == DriverEligibilityClass::ConfirmedOpen;
         case NativePriceProvenance::ModeledOHLCClose:
-            return driver == DriverEligibilityClass::ConfirmedExcursion
-                || driver == DriverEligibilityClass::ConfirmedAfterCalculationClose;
+            return driver == DriverEligibilityClass::ConfirmedExcursion;
         case NativePriceProvenance::PartialFinalized:
         case NativePriceProvenance::Calculation:
-            return driver == DriverEligibilityClass::ConfirmedAfterCalculationClose;
+            return false; // the calculation itself is not a matching point
         case NativePriceProvenance::CurrentExecution:
             return driver == DriverEligibilityClass::CurrentExecution;
     }
@@ -890,6 +889,15 @@ bool driver_class_matches_cursor(DriverEligibilityClass driver,
 const MatchCursor& transition_cursor(const TriggerTransition& transition) noexcept {
     return std::visit([](const auto& payload) -> const MatchCursor& { return payload.cursor; },
                       transition);
+}
+
+// Rule 13: activation puts a new limit at the back of the queue. Keep
+// the acceptance event's definition intact and the new place with the
+// working order, even after the activation leaves the journal.
+DefinitionRef activated_definition(const LiveRequest& live, uint64_t priority) {
+    auto armed = std::make_shared<RequestDefinition>(*live.definition);
+    armed->priority = priority;
+    return armed;
 }
 
 // The activation grid as the matcher spells it. A default ActivationGrid is
@@ -914,8 +922,6 @@ bool stop_price_reached(bool is_buy, double level, double reached,
 }
 
 bool same_p_continuation(const LiveRequest& live, const MatchCursor& cursor) noexcept {
-    if (cursor.point.ordinal == 0) return false;
-    if (cursor.point.effective_time_ms < live.birth().decision_time_lower_bound) return false;
     auto same = [&](const MatchCursor& cause) noexcept {
         return cause.point.ordinal == cursor.point.ordinal;
     };
@@ -939,30 +945,63 @@ bool pre_open_delivery_cursor(const MatchCursor& cursor) noexcept {
             && cursor.point.provenance == NativePriceProvenance::ObservedPrint);
 }
 
-// A grant admits the request to this discrete delivery. It satisfies
-// the ordinal part of the birth test, never the decision time bound.
-bool open_grant_birth_ok(const LiveRequest& live, const MatchCursor& cursor,
-                         bool open_activation_grant) noexcept {
-    // An explicit destination can be the very open at which a fill
-    // created this request. The walk already checks the sub-bar.
-    const auto& target = live.request().destination;
-    const bool at_open = target && target->interval_index == cursor.point.interval_index
-        && target->slot == 0 && cursor.point.path_phase == NativePathPhase::Open;
-    return (at_open || (open_activation_grant && pre_open_delivery_cursor(cursor)))
-        && cursor.point.effective_time_ms >= live.birth().decision_time_lower_bound;
-}
+bool same_point_allowance(const Allowance& allowance, uint64_t point) noexcept;
 
-bool trigger_cursor_eligible(const LiveRequest& live, const MatchCursor& cursor,
-                             bool open_activation_grant) noexcept {
-    if (point_eligible(live.birth(), cursor.point.ordinal, cursor.point.effective_time_ms)) {
+// A grant belongs to the point the driver is delivering.
+bool cursor_birth_eligible(const LiveRequest& live, const MatchCursor& cursor,
+                           bool activation_grant, bool delivery = false) noexcept {
+    const auto& point = cursor.point;
+    const auto& birth = live.birth();
+    if (point_eligible(birth, point.ordinal, point.effective_time_ms)) return true;
+    if (!point.ordinal || point.effective_time_ms < birth.decision_time_lower_bound) return false;
+    if (same_p_continuation(live, cursor) || same_point_allowance(live.allowance, point.ordinal))
         return true;
+    if (pre_open_delivery_cursor(cursor)) {
+        const auto& destination = live.request().destination;
+        const bool here = destination && point.path_phase == NativePathPhase::Open
+            && destination->interval_index == point.interval_index && destination->slot == 0;
+        return here || activation_grant
+            || (delivery
+                && std::holds_alternative<Market>(live.request().trigger)
+                && std::holds_alternative<ImmediateRemaining>(live.request().capacity));
     }
-    return same_p_continuation(live, cursor)
-        || open_grant_birth_ok(live, cursor, open_activation_grant);
+    // A callback on a continuous leg may use only its remaining stretch.
+    return delivery && birth.acceptance_ordinal > point.ordinal
+        && point.path_phase != NativePathPhase::None
+        && (point.provenance == NativePriceProvenance::Confirmed
+            || point.provenance == NativePriceProvenance::ModeledOHLCClose);
 }
 
 const ExecutionAppliedEvent* as_applied(const CommandEvent& event) noexcept {
     return std::get_if<ExecutionAppliedEvent>(&event);
+}
+
+// Group kind and name identify one group. A cohort cannot affect itself.
+bool group_recipient(const Member& source, const Request& request) {
+    const auto* other = std::get_if<Member>(&request.group);
+    return other && other->effect == source.effect && other->group == source.group
+        && other->cohort != source.cohort;
+}
+
+// A failed price check ends a cancel group without trading any units.
+struct GroupCause {
+    const DefinitionRef& definition;
+    const MatchCursor& cursor;
+    std::uint64_t ordinal;
+    const ExecutionAppliedEvent* fill;
+
+    const RequestHandle& handle() const noexcept { return definition->handle; }
+};
+
+std::optional<GroupCause> group_cause(const CommandEvent& event) {
+    if (const auto* fill = as_applied(event))
+        return GroupCause{fill->definition, fill->cursor, fill->ordinal, fill};
+    const auto* rejected = std::get_if<MatchRejectedEvent>(&event);
+    if (!rejected || rejected->reason != MatchRejectReason::InitialMargin || !rejected->definition)
+        return std::nullopt;
+    const auto* member = std::get_if<Member>(&rejected->request().group);
+    if (!member || member->effect != GroupEffect::Cancel) return std::nullopt;
+    return GroupCause{rejected->definition, rejected->cursor, rejected->ordinal, nullptr};
 }
 
 // A trail offset is a finite price distance. Zero is the "ride the best"
@@ -1860,6 +1899,7 @@ template <class Ar> void archive_io(Ar& ar, LiveRequest& item) {
     ar(item.definition); ar(item.remaining); ar(item.authority); ar(item.trigger_state);
     ar(item.allowance); ar(item.pending);
     ar(item.sizing_units); ar(item.sizing_scope); ar(item.sizing_price);
+    ar(item.price_limit);
 }
 template <class Ar> void archive_io(Ar& ar, AcceptedEvent& item) {
     ar(item.ordinal); ar(item.definition); ar(item.surface);
@@ -3725,7 +3765,7 @@ bool WorkingRequestCore::authenticate_receipt_outcome(const CommandEvent& event,
                                                       const EventId& cause,
                                                       const RequestHandle& recipient,
                                                       GroupEffect effect,
-                                                      const ExecutionAppliedEvent& fill) const {
+                                                      const ExecutionAppliedEvent* fill) const {
     if (const auto* reduced = std::get_if<ReservationReducedEvent>(&event)) {
         return effect == GroupEffect::Reduce && reduced->cause == cause
             && reduced->recipient == recipient && reduced->effect == GroupEffect::Reduce
@@ -3743,7 +3783,7 @@ bool WorkingRequestCore::authenticate_receipt_outcome(const CommandEvent& event,
         if (effect != GroupEffect::Reduce) return false;
         if (std::holds_alternative<RemainingProjectionFlattenAll>(cancelled->unexecuted))
             return as_flatten(cancelled->request().intent) != nullptr;
-        return opposite_group_sides(fill, cancelled->request(), cancelled->prior_authority);
+        return fill && opposite_group_sides(*fill, cancelled->request(), cancelled->prior_authority);
     }
     return false;
 }
@@ -3937,7 +3977,7 @@ GroupEffectReceipt WorkingRequestCore::group_effect_receipt(std::size_t index) c
 // log by position, and both handles of a key are the core's own run.
 WorkingRequestCore::ReceiptLookup WorkingRequestCore::receipt_lookup(
         const EventId& cause, const RequestHandle& recipient, GroupEffect effect,
-        const ExecutionAppliedEvent& fill) const {
+        const ExecutionAppliedEvent* fill) const {
     assert(cause.ordinal > retired_through_ && "native group receipt lookup is below the window");
     const uint64_t base = group_effect_receipt_base();
     const uint64_t count = group_effect_receipt_count();
@@ -4253,6 +4293,7 @@ std::optional<RequestRejectReason> WorkingRequestCore::validate_request(
         if (!on_optional_grid(transact->signed_units, context.quantity_grid)) {
             return RequestRejectReason::OffGrid;
         }
+        if (!context.sizing_admissible) return RequestRejectReason::PlacementAdmission;
     } else if (reverse_to) {
         if (!finite_nonzero(reverse_to->signed_units)) return RequestRejectReason::InvalidQuantity;
         if (!on_optional_grid(reverse_to->signed_units, context.quantity_grid)) {
@@ -4531,6 +4572,7 @@ LiveRequest WorkingRequestCore::make_live(const std::shared_ptr<RequestDefinitio
                                           const CommandContext& context, EventId accepted) const {
     LiveRequest live;
     live.definition = definition;
+    live.price_limit = context.price_limit;
     const Request& request = live.request();
     live.trigger_state = trigger_state_from(request.trigger);
     live.allowance = AllowanceUnset{};
@@ -4633,8 +4675,7 @@ LiveRequest WorkingRequestCore::make_live(const std::shared_ptr<RequestDefinitio
             live.remaining = RemainingFlattenAll{};
         }
     }
-    // Use the same side as matching. For a still unbound order the matcher
-    // gets the side and hence the grid threshold from the later binding.
+    // Only the host's explicit trigger grid can project an unscaled order.
     if (const auto buy = working_is_buy_on(request.intent, live.authority))
         place_trigger(definition->request.trigger, *buy, instance_->trigger_tick);
     return live;
@@ -4644,26 +4685,22 @@ namespace {
 bool permits_driver(const Trigger& trigger, const TriggerState& state,
                     DriverEligibilityClass driver_class, bool existing_matching_bit,
                     RequestOrigin origin) noexcept {
-    const bool market = std::holds_alternative<Market>(trigger)
-            && !std::holds_alternative<StopActive>(state)
-            && !std::holds_alternative<TrailActive>(state);
+    const bool market = std::holds_alternative<Market>(trigger);
     switch (driver_class) {
-        case DriverEligibilityClass::ObservedPrint:
-            return market ? existing_matching_bit : true;
         case DriverEligibilityClass::CarriedOpen:
             if (market) return existing_matching_bit;
             // A carried quote can settle a broker's maintenance stop
             // but is not a new traded price for a host's stop.
             return std::holds_alternative<Limit>(trigger)
                 || (origin == RequestOrigin::KernelLiquidation && std::holds_alternative<Stop>(trigger));
+        case DriverEligibilityClass::ObservedPrint:
         case DriverEligibilityClass::TickAfterCalculation:
-            if (market) return existing_matching_bit;
-            return true;
         case DriverEligibilityClass::ConfirmedOpen:
         case DriverEligibilityClass::ConfirmedExcursion:
-            return !market || existing_matching_bit;
         case DriverEligibilityClass::ConfirmedAfterCalculationClose:
-            return market ? existing_matching_bit : false;
+            // The driver names market turns. Priced orders use the
+            // crossing search on every leg and in both rounds.
+            return !market || existing_matching_bit;
         case DriverEligibilityClass::CurrentExecution:
             // Only the consumer's guarded target command supplies this bit.
             if (std::holds_alternative<StopLimit>(trigger)
@@ -4710,33 +4747,8 @@ EligibilityFacts WorkingRequestCore::eligibility_facts(
     facts.authority = &live.authority;
     facts.waiting = std::holds_alternative<Wait>(live.authority);
     facts.needs_close_bind = std::holds_alternative<UnboundBookClose>(live.authority);
-    const uint64_t point = context.cursor.point.ordinal;
-    const bool evaluated_at_point = [&] {
-        if (const auto* units = std::get_if<AllowanceUnits>(&live.allowance)) {
-            return units->point_ordinal == point;
-        }
-        if (const auto* all = std::get_if<AllowanceAllScope>(&live.allowance)) {
-            return all->point_ordinal == point;
-        }
-        if (const auto* deferred = std::get_if<AllowanceDeferred>(&live.allowance)) {
-            return deferred->point_ordinal == point;
-        }
-        return false;
-    }();
-    const bool pre_open_delivery = context.pre_open_birth_eligible
-        && std::holds_alternative<Market>(live.request().trigger)
-        && std::holds_alternative<ImmediateRemaining>(live.request().capacity)
-        && pre_open_delivery_cursor(context.cursor);
-    const bool remaining_path_delivery = context.pre_open_birth_eligible
-        && context.cursor.point.path_phase != NativePathPhase::None
-        && context.cursor.point.path_phase != NativePathPhase::Open;
-    facts.birth_ok = point_eligible(live.birth(), context.cursor.point.ordinal,
-                                    context.cursor.point.effective_time_ms)
-        || (evaluated_at_point
-            && context.cursor.point.effective_time_ms >= live.birth().decision_time_lower_bound)
-        || ((pre_open_delivery || remaining_path_delivery)
-            && context.cursor.point.effective_time_ms >= live.birth().decision_time_lower_bound)
-        || open_grant_birth_ok(live, context.cursor, open_activation_grant);
+    facts.birth_ok = cursor_birth_eligible(live, context.cursor, open_activation_grant,
+                                           context.pre_open_birth_eligible);
     if (facts.waiting) {
         facts.driver_ok = false;
         facts.ready_to_match = false;
@@ -4867,19 +4879,18 @@ void WorkingRequestCore::visit_group_recipients(
     uint64_t source_ordinal = 0;
     {
         const CommandEvent* event = event_at(applied);
-        const auto* payload = event ? as_applied(*event) : nullptr;
+        const auto payload = event ? group_cause(*event) : std::nullopt;
         if (!payload || !payload->definition) return;
         const auto* found = std::get_if<Member>(&payload->definition->request.group);
         if (!found) return;
-        if (found->effect == GroupEffect::Cancel && !payload->terminal) return;
-        if (found->effect == GroupEffect::Reduce && !(payload->filled_working > 0.0)) return;
+        if (found->effect == GroupEffect::Cancel && payload->fill && !payload->fill->terminal) return;
+        if (found->effect == GroupEffect::Reduce && !(payload->fill->filled_working > 0.0)) return;
         member = *found;
         source = payload->handle();
         source_ordinal = payload->ordinal;
     }
     visit_book([&](const LiveRequest& live) {
-        const auto* other = std::get_if<Member>(&live.request().group);
-        if (!other || other->group != member.group || other->cohort == member.cohort) return true;
+        if (!group_recipient(member, live.request())) return true;
         if (live.handle() == source) return true;
         if (live.birth().acceptance_ordinal >= source_ordinal) return true;
         // In queue order, as the book holds them (waiting_children).
@@ -5971,6 +5982,18 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_trigger(
         std::optional<Side> cohort_side,
         const ActivationGrid& activation_grid,
         bool open_activation_grant) {
+    const EvaluationContext context{transition_cursor(transition), driver_class, false, false, cohort_side};
+    return prepare_matched_trigger(target, transition, context, next_timeline_ordinal,
+                                   activation_grid, open_activation_grant);
+}
+
+Preparation<PreparedMutation> WorkingRequestCore::prepare_matched_trigger(
+        const RequestHandle& target, const TriggerTransition& transition,
+        const EvaluationContext& context, uint64_t& next_timeline_ordinal,
+        const ActivationGrid& activation_grid, bool open_activation_grant,
+        std::optional<double> working_level) {
+    const auto driver_class = context.driver_class;
+    const auto cohort_side = context.cohort_side;
     require_identity(identity_);
     std::size_t live_index = 0;
     if (classify(target, &live_index) != TargetKind::Live) {
@@ -5982,7 +6005,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_trigger(
         return NoChange{NoChangeReason::NotEligible};
     }
     const MatchCursor& cursor = transition_cursor(transition);
-    if (!trigger_cursor_eligible(updated, cursor, open_activation_grant)
+    if (!cursor_birth_eligible(updated, cursor, open_activation_grant, context.pre_open_birth_eligible)
         && !same_point_allowance(updated.allowance, cursor.point.ordinal)) {
         return NoChange{NoChangeReason::NotEligible};
     }
@@ -6011,6 +6034,11 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_trigger(
         }
         ActivatedEvent activated;
         activated.ordinal = ordinal;
+        if (kind == ActivationKind::StopLimit) {
+            plan.incarnation_used = usable_incarnation(last_incarnation_ + 1);
+            plan.consume_incarnation = true;
+            updated.definition = activated_definition(updated, plan.incarnation_used);
+        }
         activated.definition = updated.definition;
         activated.kind = kind;
         activated.before = updated.trigger_state;
@@ -6019,7 +6047,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_trigger(
         activated.cursor = cursor;
         updated.trigger_state = after;
         plan.events.emplace_back(std::move(activated));
-        plan.live_change = kLiveUpdate;
+        plan.live_change = kind == ActivationKind::StopLimit ? kLiveErasePush : kLiveUpdate;
         plan.live_index = live_index;
         plan.live_row = std::move(updated);
         return finish_mutation(std::move(plan));
@@ -6045,16 +6073,16 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_trigger(
         }
         // The arm threshold is reached from the favourable side: a sell trail
         // arms at or above it, a buy trail at or below (le == is_buy).
-        if (trail->arm_price
-            && !stop_price_reached(!is_buy, *trail->arm_price, begin->reached_price, grid)) {
+        const auto arm = working_level ? working_level : trail->arm_price;
+        if (arm && !stop_price_reached(!is_buy, *arm, begin->reached_price, grid)) {
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
         // The print the arm happened at is the arm's quantized print: the
         // arm level's ladder point on a crossing, the print's tick otherwise
         // (the print itself without a grid, already checked above).
-        const double arm_print = trail->arm_price
-            ? native_matching::grid_reached_print(begin->reached_price, *trail->arm_price,
+        const double arm_print = arm
+            ? native_matching::grid_reached_print(begin->reached_price, *arm,
                                                   /*le=*/is_buy, grid)
             : native_matching::grid_best_print(begin->reached_price, is_buy, grid);
         // The best the trail starts riding is that print, floored by the
@@ -6176,6 +6204,18 @@ Preparation<Installed> WorkingRequestCore::apply_trigger(
         std::optional<Side> cohort_side,
         const ActivationGrid& activation_grid,
         bool open_activation_grant) {
+    const EvaluationContext context{transition_cursor(transition), driver_class, false, false, cohort_side};
+    return apply_matched_trigger(target, transition, context, next_timeline_ordinal,
+                                 activation_grid, open_activation_grant);
+}
+
+Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
+        const RequestHandle& target, const TriggerTransition& transition,
+        const EvaluationContext& context, uint64_t& next_timeline_ordinal,
+        const ActivationGrid& activation_grid, bool open_activation_grant,
+        std::optional<double> working_level) {
+    const auto driver_class = context.driver_class;
+    const auto cohort_side = context.cohort_side;
     require_identity(identity_);
     std::size_t live_index = 0;
     if (classify(target, &live_index) != TargetKind::Live) {
@@ -6187,7 +6227,7 @@ Preparation<Installed> WorkingRequestCore::apply_trigger(
         return NoChange{NoChangeReason::NotEligible};
     }
     const MatchCursor& cursor = transition_cursor(transition);
-    if (!trigger_cursor_eligible(live, cursor, open_activation_grant)
+    if (!cursor_birth_eligible(live, cursor, open_activation_grant, context.pre_open_birth_eligible)
         && !same_point_allowance(live.allowance, cursor.point.ordinal)) {
         return NoChange{NoChangeReason::NotEligible};
     }
@@ -6210,7 +6250,12 @@ Preparation<Installed> WorkingRequestCore::apply_trigger(
         }
         ActivatedEvent activated;
         activated.ordinal = ordinal;
-        activated.definition = live.definition;
+        auto definition = live.definition;
+        if (kind == ActivationKind::StopLimit) {
+            definition = activated_definition(live, usable_incarnation(last_incarnation_ + 1));
+            reserve_n(repriced_, 1);
+        }
+        activated.definition = definition;
         activated.kind = kind;
         activated.before = live.trigger_state;
         activated.after = after;
@@ -6219,7 +6264,15 @@ Preparation<Installed> WorkingRequestCore::apply_trigger(
         seal_direct(1, false, false, false);
         const std::size_t first = history_end();
         append_direct(std::move(activated), false);
+        live.definition = std::move(definition);
         live.trigger_state = after;
+        if (kind == ActivationKind::StopLimit) {
+            last_incarnation_ = live.priority();
+            if (book_spill_) book_spill_->replacing(live_index, live.priority());
+            note_repriced(live.handle().incarnation, live.priority());
+            const auto at_row = live_.begin() + static_cast<std::ptrdiff_t>(live_index);
+            std::rotate(at_row, at_row + 1, live_.end());
+        }
         return Installed{finish_direct(first)};
     };
 
@@ -6241,13 +6294,13 @@ Preparation<Installed> WorkingRequestCore::apply_trigger(
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
         }
-        if (trail->arm_price
-            && !stop_price_reached(!is_buy, *trail->arm_price, begin->reached_price, grid)) {
+        const auto arm = working_level ? working_level : trail->arm_price;
+        if (arm && !stop_price_reached(!is_buy, *arm, begin->reached_price, grid)) {
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
-        const double arm_print = trail->arm_price
-            ? native_matching::grid_reached_print(begin->reached_price, *trail->arm_price,
+        const double arm_print = arm
+            ? native_matching::grid_reached_print(begin->reached_price, *arm,
                                                   /*le=*/is_buy, grid)
             : native_matching::grid_best_print(begin->reached_price, is_buy, grid);
         double best = arm_print;
@@ -6976,18 +7029,8 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
         || std::holds_alternative<UnboundBookClose>(live.authority)) {
         return NoChange{NoChangeReason::NotEligible};
     }
-    const bool birth_ok = point_eligible(live.birth(), proposal.cursor.point.ordinal,
-                                         proposal.cursor.point.effective_time_ms)
-        || (same_point_allowance(live.allowance, proposal.cursor.point.ordinal)
-            && proposal.cursor.point.effective_time_ms
-                >= live.birth().decision_time_lower_bound)
-        || (proposal.pre_open_birth_eligible
-            && std::holds_alternative<Market>(live.request().trigger)
-            && std::holds_alternative<ImmediateRemaining>(live.request().capacity)
-            && pre_open_delivery_cursor(proposal.cursor)
-            && proposal.cursor.point.effective_time_ms >= live.birth().decision_time_lower_bound)
-        || open_grant_birth_ok(live, proposal.cursor, open_activation_grant);
-    if (!birth_ok) {
+    if (!cursor_birth_eligible(live, proposal.cursor, open_activation_grant,
+                               proposal.pre_open_birth_eligible)) {
         return NoChange{NoChangeReason::NotEligible};
     }
     if (!fillable_state(live.trigger_state)) return NoChange{NoChangeReason::NotEligible};
@@ -7371,19 +7414,19 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
     // may evict the cached page this event would otherwise be read from.
     std::optional<CommandEvent> cause;
     if (const CommandEvent* found = event_at(applied)) cause = *found;
-    const auto* payload = cause ? as_applied(*cause) : nullptr;
+    const auto payload = cause ? group_cause(*cause) : std::nullopt;
     if (!payload || !payload->definition) {
         return PreparationError{CoreFailure::InvalidCause, applied, recipient};
     }
     const auto* member = std::get_if<Member>(&payload->definition->request.group);
     if (!member) return NoChange{NoChangeReason::NoTransition};
-    if (member->effect == GroupEffect::Cancel && !payload->terminal) {
+    if (member->effect == GroupEffect::Cancel && payload->fill && !payload->fill->terminal) {
         return NoChange{NoChangeReason::NoTransition};
     }
-    if (member->effect == GroupEffect::Reduce && !(payload->filled_working > 0.0)) {
+    if (member->effect == GroupEffect::Reduce && !(payload->fill->filled_working > 0.0)) {
         return NoChange{NoChangeReason::NoTransition};
     }
-    const ReceiptLookup lookup = receipt_lookup(applied, recipient, member->effect, *payload);
+    const ReceiptLookup lookup = receipt_lookup(applied, recipient, member->effect, payload->fill);
     if (lookup == ReceiptLookup::Present) return NoChange{NoChangeReason::AlreadyApplied};
     if (lookup == ReceiptLookup::Conflict) {
         return PreparationError{CoreFailure::ConflictingReceipt, applied, recipient};
@@ -7400,8 +7443,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
         return NoChange{NoChangeReason::NotWorking};
     }
     const LiveRequest& live = live_[live_index];
-    const auto* other = std::get_if<Member>(&live.request().group);
-    if (!other || other->group != member->group || other->cohort == member->cohort
+    if (!group_recipient(*member, live.request())
         || live.birth().acceptance_ordinal >= payload->ordinal) {
         return PreparationError{CoreFailure::InvalidCause, applied, recipient};
     }
@@ -7414,7 +7456,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
 
     if (member->effect == GroupEffect::Cancel
         || std::holds_alternative<RemainingFlattenAll>(live.remaining)
-        || opposite_group_sides(*payload, live.request(), live.authority)) {
+        || opposite_group_sides(*payload->fill, live.request(), live.authority)) {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
         plan.events.emplace_back(make_cancelled(
                 ordinal, live, CancelReason::Group, applied,
@@ -7429,7 +7471,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
         || std::holds_alternative<RemainingDeferred>(live.remaining)
         || std::holds_alternative<NoTarget>(live.remaining)) {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        auto event = deferred_reduction_event(live, applied, ordinal, payload->filled_working,
+        auto event = deferred_reduction_event(live, applied, ordinal, payload->fill->filled_working,
                                               instance_->quantity_step);
         if (!event) return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
         LiveRequest updated = live;
@@ -7443,7 +7485,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
     }
 
     const double before_q = working_units(live.remaining);
-    const auto balance = balance_after(before_q, payload->filled_working, instance_->quantity_step);
+    const auto balance = balance_after(before_q, payload->fill->filled_working, instance_->quantity_step);
     if (!balance) {
         return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
     }
@@ -7454,7 +7496,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
     reduced.cause = applied;
     reduced.recipient = recipient;
     reduced.effect = GroupEffect::Reduce;
-    reduced.requested_delta = payload->filled_working;
+    reduced.requested_delta = payload->fill->filled_working;
     reduced.actual_deduction = balance->deducted;
     reduced.before = remaining_tail(live.remaining, before_q);
     const auto tail = remaining_tail(live.remaining, balance->left, balance->deducted, instance_->quantity_step);
@@ -7492,19 +7534,19 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
     // Copied for the same reason as in prepare_group_effect.
     std::optional<CommandEvent> cause;
     if (const CommandEvent* found = event_at(applied)) cause = *found;
-    const auto* payload = cause ? as_applied(*cause) : nullptr;
+    const auto payload = cause ? group_cause(*cause) : std::nullopt;
     if (!payload || !payload->definition) {
         return PreparationError{CoreFailure::InvalidCause, applied, recipient};
     }
     const auto* member = std::get_if<Member>(&payload->definition->request.group);
     if (!member) return NoChange{NoChangeReason::NoTransition};
-    if (member->effect == GroupEffect::Cancel && !payload->terminal) {
+    if (member->effect == GroupEffect::Cancel && payload->fill && !payload->fill->terminal) {
         return NoChange{NoChangeReason::NoTransition};
     }
-    if (member->effect == GroupEffect::Reduce && !(payload->filled_working > 0.0)) {
+    if (member->effect == GroupEffect::Reduce && !(payload->fill->filled_working > 0.0)) {
         return NoChange{NoChangeReason::NoTransition};
     }
-    const ReceiptLookup lookup = receipt_lookup(applied, recipient, member->effect, *payload);
+    const ReceiptLookup lookup = receipt_lookup(applied, recipient, member->effect, payload->fill);
     if (lookup == ReceiptLookup::Present) return NoChange{NoChangeReason::AlreadyApplied};
     if (lookup == ReceiptLookup::Conflict) {
         return PreparationError{CoreFailure::ConflictingReceipt, applied, recipient};
@@ -7519,14 +7561,13 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
         return NoChange{NoChangeReason::NotWorking};
     }
     LiveRequest& live = live_[live_index];
-    const auto* other = std::get_if<Member>(&live.request().group);
-    if (!other || other->group != member->group || other->cohort == member->cohort
+    if (!group_recipient(*member, live.request())
         || live.birth().acceptance_ordinal >= payload->ordinal) {
         return PreparationError{CoreFailure::InvalidCause, applied, recipient};
     }
     begin_direct();
     const GroupEffect effect = member->effect;
-    const double filled_working = payload->filled_working;
+    const double filled_working = payload->fill ? payload->fill->filled_working : 0.0;
     // commit's receipt, after the events and the row change.
     auto receipt = [&](uint64_t outcome) {
         receipt_store_->log.push(ReceiptRec{applied.ordinal, recipient.incarnation, outcome,
@@ -7544,7 +7585,7 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
 
     if (effect == GroupEffect::Cancel
         || std::holds_alternative<RemainingFlattenAll>(live.remaining)
-        || opposite_group_sides(*payload, live.request(), live.authority)) {
+        || opposite_group_sides(*payload->fill, live.request(), live.authority)) {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
         return end_with_receipt(make_cancelled(
                 ordinal, live, CancelReason::Group, applied,

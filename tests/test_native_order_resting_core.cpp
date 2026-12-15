@@ -1055,6 +1055,36 @@ void reduce_to_flatten_receipt_replay() {
     CHECK(ord == next);
 }
 
+void trigger_reuses_the_evaluated_point() {
+    for (bool direct : {false, true}) {
+        WorkingRequestCore core(kRun);
+        uint64_t inc = 1, ord = 1;
+        Request request{Transact{1.0}, "stop", ""};
+        request.trigger = Stop{100.0};
+        const auto earlier_point = ord++;
+        const auto accepted = core.submit(request, 1000, inc, ord);
+        const auto context = print_ctx(ord++);
+        commit_mutation(core, core.prepare_evaluation(*accepted.handle, context, flat_book(), ord), ord);
+        // Reuse the allowance's ordinal with a price from before the decision.
+        ActivateStop hit{context.cursor, 101.0};
+        hit.cursor.point.effective_time_ms = 999;
+        if (direct) {
+            CHECK(std::holds_alternative<Installed>(core.apply_trigger(
+                *accepted.handle, hit, context.driver_class, ord)));
+        } else {
+            commit_mutation(core, core.prepare_trigger(*accepted.handle, hit, context.driver_class, ord), ord);
+        }
+        CHECK(std::holds_alternative<pineforge::native_order::StopActive>(
+            core.find_live(*accepted.handle)->trigger_state));
+        // An opening grant cannot authorize an earlier high.
+        auto high = print_ctx(earlier_point);
+        high.cursor.point.path_phase = pineforge::NativePathPhase::High;
+        high.cursor.point.provenance = pineforge::NativePriceProvenance::Confirmed;
+        high.driver_class = DriverEligibilityClass::ConfirmedExcursion;
+        CHECK(!core.eligibility_facts(*core.find_live(*accepted.handle), high, true).birth_ok);
+    }
+}
+
 void explicit_trigger_driver_and_favorable_arm() {
     using pineforge::NativeCompletionKind;
     using pineforge::NativePriceProvenance;
@@ -1075,8 +1105,8 @@ void explicit_trigger_driver_and_favorable_arm() {
         const ActivateStop valid_hit{context.cursor, 101.0};
         auto bar_aftercalc = core.prepare_trigger(*accepted.handle, valid_hit,
                 DriverEligibilityClass::ConfirmedAfterCalculationClose, ord);
-        CHECK(std::holds_alternative<NoChange>(bar_aftercalc));
-        CHECK(std::get<NoChange>(bar_aftercalc).reason == NoChangeReason::NotEligible);
+        // "With orders on the close a second round follows at this price;"
+        CHECK(std::holds_alternative<PreparedMutation>(bar_aftercalc));
         auto contradictory = core.prepare_trigger(*accepted.handle, valid_hit,
                 DriverEligibilityClass::ObservedPrint, ord);
         CHECK(std::holds_alternative<NoChange>(contradictory));
@@ -1145,6 +1175,7 @@ int main() {
     review_failure_before_witnesses();
     chronological_pending_receipts();
     reduce_to_flatten_receipt_replay();
+    trigger_reuses_the_evaluated_point();
     explicit_trigger_driver_and_favorable_arm();
     std::printf("native order resting core: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

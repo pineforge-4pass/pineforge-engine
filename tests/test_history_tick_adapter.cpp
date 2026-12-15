@@ -451,7 +451,41 @@ void magnifier_coverage_rows() {
            {37 * m, 52 * m, 37 * m, 8, 32, "aligned open"}});
 }
 
+// "One calculation at every halt of rule 1, whether something has filled or not, and no extra one after a fill."
+void closing_jump_and_flat_open() {
+    std::vector<Bar> minutes;
+    for (int i = 0; i < 15; ++i) minutes.push_back({50, 51, 49, 50, 1, i * 60000});
+    for (int i : {12, 13}) minutes[i] = {53.2, 53.2, 53.2, 53.2, 0, i * 60000};
+    for (double close : {53.2, 53.0}) {
+        minutes[14] = {53.2, 57, 53, close, 1, 14 * 60000};
+        Client jump(history_config());
+        jump.walk(minutes, "1", "15", true);
+        CHECK(jump.last_error().empty());
+        const std::size_t count = close == 53.2 ? 28 : 29;
+        if (!expect_count("closing jump", jump.reads.size(), count)) continue;
+        CHECK(jump.reads[23].quote == 50);
+        CHECK(jump.reads[24].quote == 53.2 && jump.reads[25].quote == 53.2);
+        CHECK(jump.reads[26].quote == 53.2);
+        CHECK(jump.reads[27].quote == 53.2);
+        CHECK(jump.reads.back().quote == close && jump.reads.back().last);
+        if (expect_count("closing bar", jump.history_tick_coverage().size(), 1))
+            CHECK(jump.history_tick_coverage().front().actual_points == static_cast<int>(count));
+    }
+
+    for (int i : {12, 13, 14}) minutes[i] = {58, 58, 58, 58, 0, i * 60000};
+    Client flat(history_config());
+    flat.walk(minutes, "1", "15", true);
+    CHECK(flat.last_error().empty());
+    if (expect_count("flat last child", flat.reads.size(), 28)) {
+        CHECK(flat.reads[23].quote == 50);
+        CHECK(flat.reads[24].quote == 58 && !flat.reads[24].last);
+        CHECK(flat.reads[25].quote == 58 && flat.reads[26].quote == 58);
+        CHECK(flat.reads[27].quote == 58 && flat.reads[27].last);
+    }
+}
+
 void magnifier_ownership() {
+    closing_jump_and_flat_open();
     std::vector<Bar> minutes;
     for (int i = 0; i < 60; ++i) {
         const double o = 100 + 2 * i;
@@ -464,17 +498,19 @@ void magnifier_ownership() {
     PineExecutionAdapter projector;
     const auto value = projector.project(history_config(), {}, args);
     const auto* lower = value.intrabar.lower();
-    CHECK(lower && lower->bars.size() == 34);
-    if (lower && lower->bars.size() == 34) {
+    // Recorded on TradingView (2026-12-15): a smaller bar belongs to the chart bar in which it ends.
+    CHECK(lower && lower->bars.size() == 30);
+    if (lower && lower->bars.size() == 30) {
         for (int phase : {0, 1}) {
-            const auto& straddler = lower->bars[phase * 17 + 9];
-            CHECK(straddler.timestamp == minutes[phase * 30 + 15].timestamp + 1);
+            const auto& straddler = lower->bars[phase * 15 + 7];
+            CHECK(straddler.timestamp == minutes[phase * 30 + 15].timestamp);
             CHECK(straddler.open == minutes[phase * 30 + 14].open);
             CHECK(straddler.close == minutes[phase * 30 + 15].close);
         }
     }
     client.walk(minutes, "1", "15", true);
     CHECK(client.last_error().empty());
+    // "on the way; a jump, if the last smaller bar closes elsewhere"
     CHECK(client.reads.size() == 124);
     const auto& coverage = client.history_tick_coverage();
     CHECK(coverage.size() == 4);
@@ -515,11 +551,11 @@ void flat_intrabar_inside_chart_bar() {
     CHECK(row.reason.empty() && client.last_error().empty());
     CHECK(row.path_kind == "retained lower" && !row.missing_from_ms && !row.missing_to_ms);
     CHECK(row.required_slots == 7 && row.actual_slots == 7);
-    // derived from the rule; the old value had no TradingView reading
-    // expectation corrected: 26 -> 25, because the chart close shares the last pair's close.
-    CHECK(row.required_points == 25 && row.actual_points == 25 && row.bodies == 25);
-    if (!expect_count("history ticks with a flat intrabar", client.reads.size(), 25)) return;
-    CHECK(client.reads[8].quote == 20 && client.reads[9].quote == 10);
+    // "An extreme is a price for the trails also when the bar opened at that very price."
+    CHECK(row.required_points == 28 && row.actual_points == 28 && row.bodies == 28);
+    if (!expect_count("history ticks with a flat intrabar", client.reads.size(), 28)) return;
+    for (int i = 8; i < 12; ++i) CHECK(client.reads[i].quote == 20);
+    CHECK(client.reads[12].quote == 10);
 }
 
 void resting_stop_across_quiet_minutes() {
@@ -607,11 +643,8 @@ void incomplete_or_unmeasured_window() {
         const auto& row = coverage.front();
         if (seventeen_minutes || flat) {
             const int slots = seventeen_minutes ? 8 : 6;
-            // derived from the rule; the old value had no TradingView reading
-            // expectation corrected: 33 -> 32, because the 17-minute chart close matches the last slot's close.
-            const int points = seventeen_minutes
-                ? 32  // Eight slots give four prints each.
-                : 21; // Five slots give four prints each, and the flat slot gives one.
+            // "One calculation at every halt of rule 1, whether something has filled or not, and no extra one after a fill."
+            const int points = 4 * slots;
             const char* name = seventeen_minutes ? "17-minute chart" : "one-minute chart with a flat intrabar";
             if (row.bodies)
                 std::fprintf(stdout, "%s bodies: %d\n", name, *row.bodies);

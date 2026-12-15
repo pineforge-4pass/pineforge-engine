@@ -40,19 +40,6 @@ bool aggregates_input(std::int64_t input_ms, std::int64_t slot_ms) noexcept {
     return input_ms > 0 && (slot_ms == 0 || input_ms < slot_ms);
 }
 
-Bar one_price(double price, std::int64_t timestamp) noexcept {
-    Bar bar{};
-    bar.open = bar.high = bar.low = bar.close = price;
-    bar.volume = 0.0;
-    bar.timestamp = timestamp;
-    return bar;
-}
-
-// A chart boundary print shares the adjacent execution when their prices match.
-bool separate_print(double chart_price, double adjacent_price) noexcept {
-    return chart_price != adjacent_price;
-}
-
 // A parent interval owns a child bar's entire OHLC at its last traded instant.
 auto lower_owner(const cal::SessionCalendar& calendar, const cal::Timeframe& parent,
                  const cal::NativeInterval& slot, cal::SessionDayMemo& memo) {
@@ -138,7 +125,7 @@ std::string tradingview_intrabar_timeframe(std::string_view chart_tf) {
 std::vector<HistoryTickCoverage> history_tick_window(
         const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
         const std::string& session, const std::string& timezone, bool magnified) {
-    // A traded bar has four halts even at one price. A print has one.
+    // Equal boundary quotes share their history observation.
     constexpr int points_per_bar = 4;
     HistoryTickCoverage prototype;
     prototype.session = session;
@@ -296,21 +283,13 @@ std::vector<HistoryTickCoverage> history_tick_window(
         const bool usable_feed = lower->is_calendar() ? supplied : source_ms <= required_ms;
         row.required_slots = row.actual_slots = 0;
         row.required_points = row.actual_points = 0;
-        const Bar* last_owned_input = nullptr;
+        const Bar* last_owned = nullptr;
         while (slot && slot->eligible_open_ms < end) {
             const auto lo = slot->eligible_open_ms, hi = slot->last_traded_close_ms;
             if (hi <= lo) break;
             const auto owner = lower_owner(*calendar, *chart, *slot, memo);
             if (!owner) break;
-            if (owner->open_ms != b->open_ms) {
-                // The next chart owns this slot. This chart closes at its
-                // last trade, which can precede several empty slots.
-                const bool closing_print = !last_owned_input
-                    || separate_print((next - 1)->close, last_owned_input->close);
-                row.required_points += closing_print;
-                if (usable_feed) row.actual_points += closing_print;
-                break;
-            }
+            if (owner->open_ms != b->open_ms) break;
             if (!usable_feed) {
                 ++row.required_slots;
                 row.required_points += points_per_bar;
@@ -327,32 +306,27 @@ std::vector<HistoryTickCoverage> history_tick_window(
                     ++row.required_slots;
                     // A crossing may contain only the earlier trade. The
                     // chart itself opens at its first trade after the edge.
-                    if (part < chart_first) {
-                        row.available_from_ms = part->timestamp;
-                        const bool leading_print = separate_print(chart_first->open, part->open);
-                        row.required_points += leading_print;
-                        row.actual_points += leading_print;
-                    }
-                    // A slot is one print only when the whole span stayed
-                    // at its opening price and nothing traded.
-                    const int points = std::all_of(part, past, [&](const Bar& bar) {
-                        return bar.volume == 0.0 && bar.open == part->open && bar.high == part->open
-                            && bar.low == part->open && bar.close == part->open;
-                    }) ? 1 : points_per_bar;
+                    if (start < chart_first) row.available_from_ms = start->timestamp;
+                    const int points = points_per_bar
+                        + (row.required_slots == 1 && chart_first->open != part->open);
                     row.required_points += points;
                     // Only a fixed clock has a grid in milliseconds.
                     if (std::all_of(part, past, [&](const Bar& bar) {
                             return !source_ms || (bar.timestamp - from) % source_ms == 0;
                         })) {
-                        last_owned_input = past - 1;
                         ++row.actual_slots;
                         row.actual_points += points;
+                        last_owned = past - 1;
                     }
                     part = past;
                 }
             }
             if (hi >= end) break;
             slot = cal::interval_containing(*calendar, *lower, slot->next_input_open_ms, memo);
+        }
+        if (last_owned && last_owned->close != (next - 1)->close) {
+            ++row.required_points;
+            ++row.actual_points;
         }
         if (!usable_feed) {
             row.path_kind = source_ms == chart_ms ? "chart OHLC only" : "unavailable";
@@ -463,7 +437,7 @@ std::vector<Bar> tradingview_magnifier_bars(const Bar* bars, int n,
     }
 
     std::vector<Bar> path;
-    path.reserve(slots.size() + 2 * charts.size());
+    path.reserve(slots.size());
     std::size_t slot = 0;
     for (const auto& bar : charts) {
         // An intrabar owned by a chart bar the input never reaches has no
@@ -472,15 +446,7 @@ std::vector<Bar> tradingview_magnifier_bars(const Bar* bars, int n,
         const std::size_t owned_begin = slot;
         while (slot < slots.size() && slots[slot].owner == bar.key) ++slot;
         if (owned_begin == slot) continue;  // the kernel walks the chart bar's own OHLC
-        const Bar& chart_first = bars[bar.first];
-        const Bar& chart_last = bars[bar.last];
-        std::int64_t floor = chart_first.timestamp;
-        if (slots[owned_begin].first < bar.first
-            && separate_print(chart_first.open, bars[slots[owned_begin].first].open)) {
-            // A distinct chart open trades before the straddler's open.
-            path.push_back(one_price(chart_first.open, floor));
-            ++floor;
-        }
+        std::int64_t floor = bars[bar.first].timestamp;
         for (std::size_t s = owned_begin; s < slot; ++s) {
             const Span& span = slots[s];
             Bar intrabar = bars[span.first];
@@ -493,10 +459,6 @@ std::vector<Bar> tradingview_magnifier_bars(const Bar* bars, int n,
             intrabar.timestamp = std::max(bars[span.first].timestamp, floor);
             floor = intrabar.timestamp + 1;
             path.push_back(intrabar);
-        }
-        if (slots[slot - 1].last < bar.last && separate_print(chart_last.close, path.back().close)) {
-            // A distinct chart close trades after the last owned slot.
-            path.push_back(one_price(chart_last.close, std::max(chart_last.timestamp, floor)));
         }
     }
     return path;
@@ -601,7 +563,7 @@ class MagnifierPathSource final : public NativeLowerPathSource {
         Spans charts, slots;
         std::optional<Span> chart, slot;
         std::int64_t floor = 0;
-        bool active = false, opening = false, closing = false;
+        bool active = false;
         explicit Cursor(const MagnifierPathSource* value)
             : source(value), charts(value, false), slots(value, true), slot(slots.next()) {}
 
@@ -612,32 +574,14 @@ class MagnifierPathSource final : public NativeLowerPathSource {
                 while (slot && slot->owner < chart->key) slot = slots.next();
                 // No owned slot: the kernel walks this chart bar's own OHLC.
                 if (!slot || slot->owner != chart->key) continue;
-                const Bar& first = source->input_[chart->first];
-                floor = first.timestamp;
-                opening = slot->first < chart->first && separate_print(first.open, slot->value.open);
-                closing = false;
+                floor = source->input_[chart->first].timestamp;
                 active = true;
             }
-            if (opening) {
-                out = one_price(source->input_[chart->first].open, floor);
-                floor = after_stamp(floor);
-                opening = false;
-            } else if (closing) {
-                const Bar& last = source->input_[chart->last];
-                out = one_price(last.close, std::max(last.timestamp, floor));
-                active = false;
-            } else {
-                out = slot->value;
-                out.timestamp = std::max(out.timestamp, floor);
-                floor = after_stamp(out.timestamp);
-                const int last = slot->last;
-                slot = slots.next();
-                if (!slot || slot->owner != chart->key) {
-                    closing = last < chart->last
-                        && separate_print(source->input_[chart->last].close, out.close);
-                    if (!closing) active = false;
-                }
-            }
+            out = slot->value;
+            out.timestamp = std::max(out.timestamp, floor);
+            floor = after_stamp(out.timestamp);
+            slot = slots.next();
+            active = slot && slot->owner == chart->key;
             return true;
         }
     };

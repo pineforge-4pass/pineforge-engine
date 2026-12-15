@@ -261,12 +261,10 @@ void defaults_are_byte_identical() {
 }
 
 // ------------------------------------------------------------------- 2
-// MG-A. 20 @ 100 with a 10.0 cash entry fee, maintenance 0.5, mark 95:
+// 20 @ 100 with a 10.0 cash entry fee, maintenance 0.48, mark 95:
 //   marked equity           = 1000 + 20*(95-100) - 10 = 890
 //   before the open fee     = 900
-//   required                = 20 * 95 * 0.5           = 950
-//   restore (MarkedEquity)  = 60 / 47.5 = 1.263157894736842
-//   restore (BeforeOpenFee) = 50 / 47.5 = 1.0526315789473684
+//   required                = 20 * 95 * 0.48          = 912
 void equity_basis_changes_the_restore() {
     struct Case { const char* key; NativeMarginEquityBasis basis; double equity; double units; };
     const Case cases[] = {
@@ -314,6 +312,17 @@ void equity_basis_changes_the_restore() {
         near(host.margin_calls[0].equity,
              host.native_marked_equity(95.0)
                  + (row.basis == NativeMarginEquityBasis::MarkedEquity ? 0.0 : remaining_fee));
+
+        // Recorded on TradingView (2026-12-15): the open fee reduces the equity at the look.
+        // "If something is missing, the call is for `4 × floor(missing / (price × rate) / step)` steps; if that is zero, for one whole unit."
+        s.quantity_grid = .01;
+        HookHost stepped;
+        stepped.open_units = 20;
+        drive(stepped, s, tape());
+        const auto cuts = liquidations(stepped);
+        REQUIRE(cuts.size() == 1);
+        CHECK(cuts.front().closed_units ==
+              (row.basis == NativeMarginEquityBasis::MarkedEquity ? 1.92 : 1.04));
     }
 }
 

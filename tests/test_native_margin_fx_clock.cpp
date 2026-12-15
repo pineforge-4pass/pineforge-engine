@@ -208,7 +208,7 @@ void applied_check_converts_at_its_own_fill() {
     const auto rolls = host.offered(NativeMarginCheckKind::FxRoll);
     REQUIRE(rolls.size() == 1);
     CHECK(rolls[0].point.cursor.point.effective_time_ms == T + 2 * kMinute);
-    // Each chart bar keeps its opening rate, so the roll waits for bar 2.
+    // "a rate that changes inside a bar counts from the next chart open."
     CHECK(rolls[0].point.cursor.point.path_phase == NativePathPhase::Open);
     const auto roll_views = host.measured(NativeMarginCheckKind::FxRoll);
     REQUIRE(roll_views.size() == 1);
@@ -378,6 +378,7 @@ void every_kind_converts_at_its_own_cursor() {
         for (std::size_t i = 0; i < host.views.size(); ++i) {
             const auto& view = host.views[i];
             const double held = std::abs(view.position.signed_units);
+            // "a rate that changes inside a bar counts from the next chart open."
             const double fx = host.rate_at(view.cursor.point.open_ms);
             near(view.required, held * view.mark * fx * 0.5);
             CHECK(view.equity == host.accessor_equity[i]);

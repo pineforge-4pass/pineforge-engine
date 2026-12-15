@@ -1182,7 +1182,8 @@ def check_texts(files):
                  'f.u(static_cast<uint64_t>(value.first_match));',
                  'if (value.scope != native_order::NativeArmScope::OwnerLot) {',
                  'f.u(static_cast<uint64_t>(value.scope));',
-                 '&& !armed_after_print_here(*live));',
+                 'const bool include_current = !armed_after_print_here(*live)\n'
+                 '                && (!continuous || !delivered || (at_destination && !born_at_endpoint));',
                  'bool hidden_until_armed(const native_order::LiveRequest& live) noexcept {',
                  'if (hidden_until_armed(live)) continue;'):
         if fold not in consumer_src:
@@ -1190,7 +1191,13 @@ def check_texts(files):
     for token in ('lower->sample_eligibility',
                   'IntrabarPath::SampleEligibility::DistributionSamples',
                   'const auto* synthesized = spec ? spec->intrabar.synthesized_path() : nullptr;',
-                  'if (distribution_samples || sample_index == 0)',
+                  'const bool opening = sample_index == 0;',
+                  'if (distribution_samples || opening) {\n'
+                  '                note_partial_point(base.open_ms, price, 0.0);',
+                  'if (distribution_samples || opening) {\n'
+                  '                match_discrete(engine, point, print_margin_check(opening));\n'
+                  '            } else {\n'
+                  '                match_segment(engine, point, previous, reply);',
                   'driver_statistics_.sample_ticks_processed',
                   'bool execution_terms_grid_representable(',
                   'bool path_uses_high_first(',

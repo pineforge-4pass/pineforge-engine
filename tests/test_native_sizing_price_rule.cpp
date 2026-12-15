@@ -154,9 +154,7 @@ void the_signal_price_carries_the_run_slippage_on_the_requests_side() {
         CHECK(bits(std::abs(applied.opened_units)) == bits(5000.0 / expected_price));
     }
 
-    // Without a declared price grid the signal price is the unrounded
-    // slippage-adjusted decision price: the rule names no source language and
-    // adds no rounding of its own.
+    // The signal uses the unrounded decision when the grid is off.
     auto ungridded = spec("l3b-price-ungridded");
     ungridded.initial_capital = 100000.0;
     ungridded.price_tick = tick;
@@ -259,6 +257,216 @@ void the_acceptance_quantity_reaches_the_host_in_one_pass() {
     CHECK(bits(*seen) == bits(5000.0 / nearest_tick(2517.70, 0.01)));
     CHECK(bits(overridden.opened_units) == bits(std::floor(*seen)));
     CHECK(bits(overridden.opened_units) != bits(*seen));
+}
+
+// "Pending orders neither take nor free a place."
+// Only the unit cap constrains the resulting book at the fill.
+void lot_and_unit_caps_use_their_own_clocks() {
+    for (bool lots : {true, false}) {
+    auto setup = spec("placed-orders");
+    if (lots) setup.max_open_lots = 1;
+    else setup.max_abs_units = 1;
+    setup.quantity_grid = 1;
+    Host host;
+    host.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        for (int i : {1, 2}) {
+            auto request = sized_open(no::CashValue{102}, no::Side::Long, no::SizeTime::AtAcceptance,
+                                      no::SizePrice::Signal, i == 1 ? "earlier" : "later");
+            request.trigger = no::Stop{100.0 + i};
+            put(h, request);
+        }
+    };
+    run(host, setup, {100, 103});
+    completed(host);
+    CHECK(host.lots().size() == (lots ? 2u : 1u));
+    CHECK(host.physical_position().signed_units == (lots ? 2 : 1));
+    const auto refused = events<no::MatchRejectedEvent>(host);
+    REQUIRE(refused.size() == (lots ? 0u : 1u));
+    if (!lots) CHECK(refused[0].reason == no::MatchRejectReason::MaxAbsUnits);
+    }
+}
+
+// "The price is the one the order would get if the market went straight to it from where the calculation stands: a market order's is that price plus slippage; a stop's the further of that price and its level, plus slippage; a limit's the better of that price and its level, without."
+void order_price_and_equity_mark() {
+    auto s = spec("limit-money");
+    s.price_tick = 1;
+    s.slippage_ticks = 1;
+    s.quantity_grid = 1;
+    Host limit;
+    limit.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        auto r = sized_open(no::CashValue{9800}, no::Side::Long, no::SizeTime::AtAcceptance,
+                            no::SizePrice::Signal, "limit");
+        r.trigger = no::Limit{98};
+        put(h, r);
+    };
+    run(limit, s, {100.4, 98});
+    completed(limit);
+    CHECK(limit.physical_position().signed_units == 100);
+    s.initial_capital = 560;
+    Host expensive;
+    auto& margin = s.margin.emplace();
+    margin.initial_long = .5;
+    margin.initial_short = 1;
+    expensive.calculation = [](Host& h) {
+        if (h.calculations == 1) apply(h, put(h, tx(10)));
+        else CHECK(h.submit(sized_open(no::CashValue{79}, no::Side::Short, no::SizeTime::AtAcceptance,
+                                     no::SizePrice::Signal, "cut")).reason ==
+                   no::RequestRejectReason::PlacementAdmission);
+    };
+    run(expensive, s, {99, 80});
+    completed(expensive);
+    CHECK(expensive.physical_position().signed_units == 10);
+}
+
+// "At an open, and for a stop at its price with slippage, the price test runs again at the booked price, with the money and the units of the call."
+void a_working_opening_keeps_its_budget() {
+    auto s = spec("opening-budget");
+    s.initial_margin_fraction = 1;
+    s.quantity_grid = 1;
+    // Both orders have 110 at the call. Booking the first at 100
+    // cannot consume the second order's allowance on the gap to 105.
+    s.initial_capital = 110;
+    Host gap;
+    gap.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        put(h, tx(1));
+        put(h, {no::Transact{1}, "second", "", no::Stop{104}});
+    };
+    run(gap, s, {100, 105});
+    completed(gap);
+    CHECK(gap.physical_position().signed_units == 2);
+    CHECK(events<no::MatchRejectedEvent>(gap).empty());
+}
+
+// "At an open, and for a stop at its price with slippage, the price test runs again at the booked price, with the money and the units of the call."
+void each_slice_uses_the_original_price_ceiling() {
+    for (bool direct : {false, true}) {
+        auto s = spec("opening-slices");
+        s.initial_capital = 200;
+        s.initial_margin_fraction = 1;
+        s.quantity_grid = 1;
+        s.close_execution = NativeCloseExecution::NextEligiblePoint;
+        Host host;
+        NativeExecutionConsumer::bound(host).set_direct_mutation(direct);
+        host.calculation = [](Host& h) {
+            if (h.calculations != 1) return;
+            auto order = tx(2);
+            order.capacity = no::PointBudget{1};
+            put(h, order);
+        };
+        run(host, s, {100, 80, 105});
+        completed(host);
+        // 200 / 2 = 100, even after the first unit bought at 80.
+        CHECK(host.physical_position().signed_units == 1);
+        const auto denied = events<no::MatchRejectedEvent>(host);
+        REQUIRE(denied.size() == 1);
+        CHECK(denied[0].reason == no::MatchRejectReason::InitialMargin);
+        CHECK(denied[0].cursor.point.interval_index == 2);
+    }
+}
+
+// "If the test fails, nothing fills, the order is gone, its cancel group with it, and the exits it had put to sleep stay asleep."
+void a_cut_keeps_its_price_budget() {
+    auto s = spec("cut-gap");
+    s.initial_capital = 500;
+    s.initial_margin_fraction = .5;
+    s.quantity_grid = 1;
+    for (bool direct : {false, true}) {
+        Host host;
+        NativeExecutionConsumer::bound(host).set_direct_mutation(direct);
+        host.calculation = [](Host& h) {
+            if (h.calculations == 1) apply(h, put(h, tx(10)));
+            if (h.calculations != 2) return;
+            auto cut = tx(-5, "cut");
+            cut.trigger = no::Limit{120};
+            cut.group = no::Member{1, 1, no::GroupEffect::Cancel};
+            put(h, cut);
+            cut.label = "sibling";
+            cut.trigger = no::Stop{75};
+            cut.group = no::Member{1, 2, no::GroupEffect::Cancel};
+            put(h, cut);
+            // "A group has a name and a kind, cancel or reduce; the same name with the other kind is another group."
+            cut.label = "separate";
+            cut.group = no::Member{1, 3, no::GroupEffect::Reduce};
+            put(h, cut);
+        };
+        // At 80 the five remaining units have 300 / .5 / 5 = 120.
+        run(host, s, {100, 80, 130, 75});
+        completed(host);
+        CHECK(host.physical_position().signed_units == 5);
+        const auto fills = events<no::ExecutionAppliedEvent>(host);
+        REQUIRE(fills.size() == 2);
+        CHECK(fills.back().request().label == "separate" && fills.back().resolved_price == 75);
+        const auto rejected = events<no::MatchRejectedEvent>(host);
+        REQUIRE(rejected.size() == 1);
+        CHECK(rejected[0].reason == no::MatchRejectReason::InitialMargin);
+        const auto removed = events<no::CancelledEvent>(host);
+        REQUIRE(removed.size() == 1);
+        CHECK(removed[0].reason == no::CancelReason::Group);
+        CHECK(removed[0].request().label == "sibling");
+        CHECK(removed[0].cause && removed[0].cause->ordinal == rejected[0].ordinal);
+    }
+}
+
+// "But if it lies hardly past a tick, it stands on that tick."
+void a_stop_sizes_at_its_working_tick() {
+    auto s = gridded("working-stop", 1);
+    s.quantity_grid = 1;
+    Host buy;
+    buy.set_syminfo_metadata("pricescale", 1);
+    buy.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        auto r = sized_open(no::CashValue{1060}, no::Side::Long, no::SizeTime::AtAcceptance,
+                            no::SizePrice::Signal, "buy");
+        r.trigger = no::Stop{105.2};
+        put(h, r);
+    };
+    run(buy, s, {100, 105.3, 106});
+    completed(buy);
+    const auto fills = events<no::ExecutionAppliedEvent>(buy);
+    REQUIRE(fills.size() == 1);
+    CHECK(fills[0].interval_index() == 2 && fills[0].resolved_price == 106);
+    CHECK(fills[0].opened_units == 10);
+
+    Host sell;
+    sell.set_syminfo_metadata("pricescale", 1);
+    s.slippage_ticks = 1;
+    sell.calculation = [](Host& h) {
+        auto r = sized_open(no::CashValue{100}, no::Side::Short, no::SizeTime::AtAcceptance,
+                            no::SizePrice::Signal, "sell");
+        r.trigger = no::Stop{.4};
+        (void)h.submit(r);
+    };
+    run(sell, s, {3});
+    // "If the price from a is 0, the order makes no fill; below 0 the call raises RE10024."
+    CHECK(sell.last_error().find("RE10024") != std::string::npos);
+    CHECK(sell.physical_position().signed_units == 0);
+}
+
+// "An order that only cuts the position: units = what it leaves; money = E; the rate of the position's side."
+void price_test_uses_the_remaining_position() {
+    auto setup = spec("cut-at-call");
+    setup.initial_capital = 500;
+    setup.initial_margin_fraction = .5;
+    Host host;
+    host.calculation = [](Host& h) {
+        if (h.calculations == 1) {
+            apply(h, put(h, tx(10)));
+            return;
+        }
+        // At 80 equity is 300. Nine units require 360, seven require 280.
+        const auto cut = [&](double cash) {
+            return h.submit(sized_open(no::CashValue{cash}, no::Side::Short, no::SizeTime::AtAcceptance,
+                                       no::SizePrice::Resolved, "reduce"));
+        };
+        CHECK(cut(80).reason == no::RequestRejectReason::PlacementAdmission);
+        CHECK(cut(240).status == no::SubmitStatus::Accepted);
+    };
+    run(host, setup, {100, 80});
+    completed(host);
+    CHECK(host.physical_position().signed_units == 7);
 }
 
 void the_acceptance_quantity_is_an_admission_input_at_placement() {
@@ -556,6 +764,13 @@ void the_defaults_leave_every_established_resolution_alone() {
 }  // namespace
 
 int main() {
+    test("order price and equity mark", order_price_and_equity_mark);
+    test("a working opening keeps its budget", a_working_opening_keeps_its_budget);
+    test("partial fills share the original ceiling", each_slice_uses_the_original_price_ceiling);
+    test("a cut keeps its price budget", a_cut_keeps_its_price_budget);
+    test("a stop sizes at its working tick", a_stop_sizes_at_its_working_tick);
+    test("lot and unit caps use their own clocks", lot_and_unit_caps_use_their_own_clocks);
+    test("remaining position price test", price_test_uses_the_remaining_position);
     test("the signal rule sizes against the expected fill price",
          the_signal_rule_sizes_against_the_expected_fill_price);
     test("the signal price carries the run slippage",

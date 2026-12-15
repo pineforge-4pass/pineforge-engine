@@ -120,10 +120,9 @@ void session_walk(int open) {
         return;
     }
     const auto& rows = reader.history_tick_coverage();
-    // expectation corrected: 2 * (32 + 36) -> 2 * (29 + 33), because seven or eight
-    // smaller bars have four halts each, plus one chart halt (rules 1 and 24).
+    // "One calculation at every halt of rule 1, whether something has filled or not, and no extra one after a fill."
     if (!count("measured (N1) chart rows", rows.size(), 5)
-        || !count("measured (N1) bodies", reader.reads.size(), 2 * (29 + 33))) return;
+        || !count("history bodies", reader.reads.size(), 2 * (29 + 33))) return;
     const bool compare_fills = count("measured (N1) fills", reader.fills.size(), reader.reads.size());
     std::size_t index = 0;
     for (int chart = 0; chart < 4; ++chart) {
@@ -134,8 +133,6 @@ void session_walk(int open) {
         if (chart % 2) points.push_back({bars[begin].open, true});
         for (int i = begin - chart % 2; i + 1 < end; i += 2)
             pair(points, bars[i], bars[i + 1]);
-        // expectation corrected: 4 -> 1, because only the closing calculation
-        // runs at a distinct chart close (rules 1 and 24).
         if (chart % 2 == 0) points.push_back({bars[end - 1].close, true});
         const auto& row = rows[chart];
         CHECK(row.reason.empty() && row.required_input_clock == "1m");
@@ -188,8 +185,7 @@ void unmeasured_edges() {
         CHECK(rows[0].available_from_ms == quarter * minute);
         CHECK(rows[0].required_slots == 8 && rows[0].actual_slots == 8);
         CHECK(rows[0].required_points == 32 && rows[0].actual_points == 32);
-        // expectation corrected: 32 -> 29, because seven smaller bars precede
-        // one distinct closing halt (rules 1 and 24).
+        // "on the way; a jump, if the last smaller bar closes elsewhere"
         CHECK(rows[1].reason.empty() && rows[1].actual_points == 29);
     }
     // Derived: the last bar of an odd-length leg owns its clipped last group.
@@ -200,7 +196,8 @@ void unmeasured_edges() {
         CHECK(rows.back().reason.empty() && rows.back().actual_slots == 8 && rows.back().actual_points == 32);
         const auto path = tradingview_magnifier_bars(bars.data(), static_cast<int>(bars.size()),
                                                      "1", "15", session, "UTC");
-        if (count("derived clipped path", path.size(), 8 + 9 + 8)) {
+        // Recorded on TradingView (2026-12-15): a smaller bar belongs to the chart bar in which it ends.
+        if (count("derived clipped path", path.size(), 7 + 8 + 8)) {
             const auto& last = path.back();
             CHECK(last.timestamp == bars.back().timestamp && last.volume == bars.back().volume);
             CHECK(last.open == bars.back().open && last.close == bars.back().close);

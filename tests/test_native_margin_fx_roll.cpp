@@ -157,8 +157,7 @@ void rate_step_breaches_with_prices_unchanged() {
     // rate changed." Both use "the worst positive price still ahead for the side held".
     const auto rolls = host.offered(NativeMarginCheckKind::FxRoll);
     REQUIRE(rolls.size() == 1);
-    // The chart bar's opening rate holds through its close.
-    // Bar 2 is the first to open at 2.5.
+    // "a rate that changes inside a bar counts from the next chart open."
     CHECK(rolls[0].cursor.point.open_ms == T + 2 * kMinute);
     CHECK(rolls[0].cursor.point.effective_time_ms == T + 2 * kMinute);
     CHECK(rolls[0].cursor.point.path_phase == NativePathPhase::Open);
@@ -216,7 +215,7 @@ void rate_step_breaches_with_prices_unchanged() {
 
     // Every earlier bar still uses 1.0.
     for (const auto& view : host.views) {
-        if (view.cursor.point.ordinal < rolls[0].cursor.point.ordinal
+        if (view.cursor.point.open_ms < rolls[0].cursor.point.open_ms
             && view.position.signed_units != 0.0) {
             near(view.required, 500.0);
         }
@@ -289,6 +288,7 @@ void rolled_level_cannot_trade_on_the_previous_segment() {
 
     const auto rolls = host.offered(NativeMarginCheckKind::FxRoll);
     REQUIRE(rolls.size() == 1);
+    // "a rate that changes inside a bar counts from the next chart open."
     CHECK(rolls[0].cursor.point.path_phase == NativePathPhase::Open);
     // Native contract: "the worst positive price still ahead for the side held".
     CHECK(rolls[0].mark == 99.0);
@@ -299,6 +299,7 @@ void rolled_level_cannot_trade_on_the_previous_segment() {
     // Native contract: "Flatten closes the whole position" and
     // "a point already past it (a gapped open) books that print".
     // All prices on the new bar are 99: (99 - 100) * 10 * 2 = -20.
+    CHECK(host.rows()[0].qty == 10);
     near(host.rows()[0].exit_price, 99.0);
     near(host.rows()[0].pnl, -20.0);
 
@@ -313,6 +314,30 @@ void rolled_level_cannot_trade_on_the_previous_segment() {
     REQUIRE(late.rows().size() == 1);
     near(late.rows()[0].exit_price, 99.0);
     near(late.rows()[0].pnl, -20.0);           // (99 - 100) * 10 * 2.0
+    // Both runs explicitly request the entire position.
+    CHECK(host.rows()[0].qty == late.rows()[0].qty);
+    // "a rate that changes inside a bar counts from the next chart open."
+    CHECK(host.rows()[0].exit_price == late.rows()[0].exit_price);
+    CHECK(host.rows()[0].pnl == late.rows()[0].pnl);
+
+    // Recorded on TradingView (2026-12-15): a shortage below a step takes one whole unit.
+    // At the first quote using rate two, 990 - 980 is less than
+    // one unit of maintenance. The minimum call leaves nine.
+    auto counted = spec;
+    counted.identity = {"shortage-at-opening", 1};
+    counted.quantity_grid = 1;
+    counted.margin = model(NativeLiquidationSizing::ShortfallMultiple);
+    counted.margin->shortfall_multiple = 4;
+    RollHost by_step;
+    by_step.open_units = 10;
+    run_bars(by_step, counted, curve, bars);
+    REQUIRE(by_step.margin_calls.size() == 1);
+    CHECK(by_step.margin_calls[0].cursor.point.open_ms == T + 2 * kMinute);
+    CHECK(by_step.margin_calls[0].position_after == 9);
+    REQUIRE(by_step.rows().size() == 1);
+    CHECK(by_step.rows()[0].qty == 1);
+    CHECK(by_step.rows()[0].exit_price == 99);
+    CHECK(by_step.rows()[0].pnl == -2);
 }
 
 // ── 4. No curve, or a curve that never steps the rate: no such point ─────
@@ -423,9 +448,9 @@ void calculation_only_is_not_offered_the_roll() {
     run_bars(host, spec, curve, bars);
     CHECK(host.offered(NativeMarginCheckKind::FxRoll).empty());
     REQUIRE(host.margin_calls.size() == 1);
+    // "With orders on the close a second round follows at this price;"
     CHECK(host.margin_calls[0].cursor.point.open_ms == T + 2 * kMinute);
-    CHECK(host.margin_calls[0].cursor.point.provenance == NativePriceProvenance::CurrentExecution
-          || host.margin_calls[0].cursor.point.path_phase == NativePathPhase::None);
+    CHECK(host.margin_calls[0].cursor.point.provenance == NativePriceProvenance::AfterCalculationClose);
     near(host.margin_calls[0].units, 2.0);
 }
 
@@ -455,10 +480,12 @@ void roll_inside_a_lower_timeframe_walk() {
 
     const auto rolls = host.offered(NativeMarginCheckKind::FxRoll);
     REQUIRE(rolls.size() == 1);
-    // A rate change inside a chart bar counts from the next chart open.
+    // "a rate that changes inside a bar counts from the next chart open."
     // The one-minute step at T+4m therefore takes effect at T+6m.
     CHECK(rolls[0].cursor.point.open_ms == T + 6 * kMinute);
     CHECK(rolls[0].cursor.point.effective_time_ms == T + 6 * kMinute);
+    for (const auto& view : host.measured(NativeMarginCheckKind::IntrabarSample))
+        if (view.cursor.point.open_ms == T + 3 * kMinute) near(view.required, 500.0);
     // Native contract: "the point's own price without modeled waypoints".
     CHECK(rolls[0].mark == 100.0);
     REQUIRE(host.margin_calls.size() == 1);

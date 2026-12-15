@@ -150,8 +150,9 @@ void unequal_prints() {
     Reader reader;
     if (!reader.walk(bars)) return;
 
-    // Unequal boundary prints, measured on TradingView with owned scripts.
+    // "the chart bar's open, if its first smaller bar opens at another price (the chart's own prices, not rounded)"
     check_row(reader, odd, 8, 33, "odd unequal open executions");
+    // "on the way; a jump, if the last smaller bar closes elsewhere"
     check_row(reader, 0, 7, 29, "session open with unequal close executions");
 
     // Equal prices within a pair, measured on TradingView with owned scripts.

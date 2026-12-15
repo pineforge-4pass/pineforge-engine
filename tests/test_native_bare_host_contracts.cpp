@@ -808,8 +808,7 @@ void host_command_keeps_the_presented_clock() {
     CHECK(std::abs(host.equity_before - 1148.5) < 1e-9);
     CHECK(host.clock_after == host.clock_before);
     CHECK(host.fx_after == host.fx_before);
-    // Commission converts once at the paying bar's opening rate.
-    // Bar 2 opens at rate 1, so the fee on 110 is 0.11.
+    // "A commission turns once, at the rate of the bar it is paid in."
     bool found = false;
     for (const NativeOpenLot& lot : host.native_open_lots(110.0)) {
         if (lot.entry_label != "mkt") continue;

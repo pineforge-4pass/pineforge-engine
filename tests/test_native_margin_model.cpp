@@ -304,26 +304,64 @@ void per_side_initial_margin() {
         auto s = margin_spec(units > 0 ? "l4-init-long" : "l4-init-short");
         s.margin = model(0.5, 2.0, std::nullopt);
         MarginHost host;
-        host.open_units = units;
+        // “The price in a and b is the one where the calculation stands.”
+        // At the call ten units require 500 on one side and 2000 on the other.
+        host.calculation = [units](Host& h) {
+            if (h.calculations != 1) return;
+            const auto result = h.submit(tx(units, "entry"));
+            if (units > 0) CHECK(result.status == no::SubmitStatus::Accepted);
+            else CHECK(!result.handle && result.reason == no::RequestRejectReason::PlacementAdmission);
+        };
         drive(host, s, twin_tape());
         const auto fills = events<no::ExecutionAppliedEvent>(host);
-        const auto rejects = events<no::MatchRejectedEvent>(host);
+        CHECK(events<no::MatchRejectedEvent>(host).empty());
         if (units > 0) {
             CHECK(fills.size() == 1);
-            CHECK(rejects.empty());
             near(host.physical_position().signed_units, 10.0);
         } else {
             CHECK(fills.empty());
-            CHECK(!rejects.empty());
-            if (!rejects.empty()) {
-                CHECK(rejects[0].reason == no::MatchRejectReason::InitialMargin);
-            }
             near(host.physical_position().signed_units, 0.0);
         }
     }
 }
 
 // ------------------------------------------------------------------- 3
+// "A later look that finds nothing missing leaves a waiting call as it is; one that finds something missing counts it anew."
+void a_rounded_requirement_is_covered() {
+    auto s = margin_spec("covered-to-ten-digits");
+    s.margin = model(.5, .5, std::nextafter(.5, 1.));
+    s.margin->check = NativeLiquidationCheck::PathAdverseExtremeMark;
+    MarginHost host;
+    host.open_units = 20;
+    drive(host, s, {ohlc(0, 100, 100, 100, 100), ohlc(1, 100, 100, 100, 100)});
+    CHECK(host.sizer_views.empty());
+    CHECK(host.margin_calls.empty());
+    CHECK(host.physical_position().signed_units == 20);
+}
+
+// "If something is missing, the call is for `4 × floor(missing / (price × rate) / step)` steps; if that is zero, for one whole unit."
+// Recorded on TradingView (2026-12-15): a shortage below a step sells one whole unit.
+void count_steps_before_multiplying() {
+    // (300 - 295) / 50 = .1. With step .3 the minimum is three steps.
+    struct Row { double capital, step, expected; };
+    for (const Row row : {Row{220, 1, 4}, Row{275, 1, 1}, Row{295, 1, 1},
+                          Row{295, .3, 3 * .3}}) {
+        auto s = margin_spec("shortage-in-steps");
+        s.quantity_grid = row.step;
+        s.initial_capital = row.capital;
+        s.margin = model(.25, .25, .5, NativeLiquidationSizing::ShortfallMultiple, 4);
+        s.margin->check = NativeLiquidationCheck::CalculationOnly;
+        MarginHost host;
+        host.open_units = 6;
+        drive(host, s, {ohlc(0, 100, 100, 100, 100), ohlc(1, 100, 100, 100, 100)});
+        const auto fills = liquidations(host);
+        CHECK(fills.size() == 1);
+        if (fills.size() != 1) continue;
+        CHECK(fills.front().closed_units == row.expected);
+        CHECK(host.physical_position().signed_units == 6 - row.expected);
+    }
+}
+
 void maintenance_breach_sizes_by_policy() {
     // 20 @ 100, capital 1000, maintenance 0.5.
     //   L        = (1000 - 20*100) / (20 * (0.5 - 1))            = 100
@@ -575,7 +613,8 @@ void calculation_only_never_fills_mid_path() {
         //   restore    = 40 / (96 * 0.5) = 0.8333333333333334
         near(rows[0].resolved_price, 96.0);
         near(rows[0].closed_units, 40.0 / 48.0);
-        CHECK(rows[0].cursor.point.provenance == NativePriceProvenance::CurrentExecution);
+        // "With orders on the close a second round follows at this price;"
+        CHECK(rows[0].cursor.point.provenance == NativePriceProvenance::AfterCalculationClose);
     }
     // Nothing rested: no kernel request was ever cancelled or left working.
     for (const auto& row : host.native_events(0)) {
@@ -588,6 +627,23 @@ void calculation_only_never_fills_mid_path() {
 }
 
 // ------------------------------------------------------------------- 9
+// "Otherwise the orders wait for the next open, also a margin call that the account sends only now."
+void late_shortage_waits_for_open() {
+    auto s = margin_spec("late-shortage");
+    s.close_execution = NativeCloseExecution::NextEligiblePoint;
+    s.margin = model(.5, .5, .5, NativeLiquidationSizing::Flatten);
+    s.margin->check = NativeLiquidationCheck::CalculationOnly;
+    MarginHost host;
+    host.open_units = 20;
+    drive(host, s, {ohlc(0, 100, 100, 100, 100), ohlc(1, 100, 101, 95, 96),
+                    ohlc(2, 98, 98, 98, 98)});
+    const auto fills = liquidations(host);
+    REQUIRE(fills.size() == 1);
+    CHECK(fills[0].cursor.point.path_phase == NativePathPhase::Open);
+    CHECK(fills[0].cursor.point.interval_index == 2);
+    CHECK(fills[0].resolved_price == 98);
+}
+
 void mutually_exclusive_configuration() {
     auto s = margin_spec("l4-conflict");
     s.initial_margin_fraction = 0.5;
@@ -816,6 +872,9 @@ void twin_of_adapter_margin_call() {
 }  // namespace
 
 int main() {
+    test("count steps before multiplying", count_steps_before_multiplying);
+    test("rounded requirement", a_rounded_requirement_is_covered);
+    test("late shortage", late_shortage_waits_for_open);
     test("neutral-without-margin", neutral_without_margin);
     test("neutral-rich-population", neutral_rich_population);
     test("per-side-initial-margin", per_side_initial_margin);

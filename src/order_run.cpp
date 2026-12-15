@@ -27,7 +27,7 @@ void Run::point(double price, bool closing) {
 }
 
 void Run::open(double price) {
-    deliver(machine_.halt(price, Machine::Visit::Point, machine_.state().here, {}));
+    deliver(machine_.halt(price, Machine::Visit::Opening, machine_.state().here, {}));
     point(price, false);
 }
 
@@ -42,15 +42,31 @@ void Run::reply(NativePathPhase next) {
     host_.leaving(next);
 }
 
-void Run::advance(double price, bool high_or_low) {
+double Run::approach(double price) {
     const double here = machine_.state().here;
 
-    // A start at the very end of a move precedes the chart print.
     const double end = machine_.mark(price);
     while (const auto level = machine_.next(machine_.state().here, price)) {
-        if (*level == end && !machine_.start_at(end)) break;
+        if (*level == end) break;
         deliver(machine_.between(*level));
     }
+    return here;
+}
+
+void Run::through(double price) {
+    reply(NativePathPhase::Close);
+    approach(price);
+    deliver(machine_.between(machine_.mark(price)));
+    // Compare boundary observations in the chart's own prices.
+    machine_.state_.here = price;
+}
+
+void Run::advance(double price, bool high_or_low) {
+    const double here = approach(price);
+    // A start at the very end of a move precedes the chart print.
+    const double end = machine_.mark(price);
+    if (machine_.mark(here) != end && machine_.start_at(end))
+        deliver(machine_.between(end));
     const auto visit = high_or_low ? Machine::Visit::Extreme : Machine::Visit::Point;
     deliver(machine_.halt(price, visit, here, machine_.market_.through));
 }
@@ -76,7 +92,9 @@ void Run::close_after_reply(double price) {
 }
 
 void Run::jump_to_close(double price) {
-    deliver(machine_.halt(price, Machine::Visit::Point, machine_.state().here, {}));
+    const double last = machine_.state().here;
+    if (when_.every_point && last != price) point(last, false);
+    deliver(machine_.halt(price, Machine::Visit::Point, last, {}));
     closing_print(price);
 }
 

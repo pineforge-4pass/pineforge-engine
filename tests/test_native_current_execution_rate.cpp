@@ -183,9 +183,9 @@ void the_execution_converts_at_its_cursor_and_presents_nothing() {
     // even when the decision floor puts the fill at the next boundary.
     CHECK(host.hook_calls >= 1);
     CHECK(host.hook_clock == kT0 + 2 * kMinute);
+    // "A commission turns once, at the rate of the bar it is paid in."
     CHECK(host.hook_fx == 1.0);
     CHECK(host.hook_fx_instant == kT0 + 2 * kMinute);
-    // At the opening rate the new unit costs 110 × 0.1% in fees.
     CHECK(host.clock_after == host.clock_before);
     CHECK(host.fx_after == 1.0);
     CHECK(std::abs(host.equity_before - 1148.5) < 1e-9);
@@ -232,7 +232,8 @@ void a_current_close_books_its_row_at_the_execution_rate() {
     CHECK(host.trades_.size() == 1);
     if (host.trades_.size() != 1) return;
     const Trade& row = host.trades_[0];
-    // Both bars opened at rate 1: gross 150, entry fee 1.5, exit fee 1.65.
+    // "A commission turns once, at the rate of the bar it is paid in."
+    // "The run-up is net of the entry commission and never below zero; the drawdown includes the entry commission."
     const double exit_fee = 110.0 * 15.0 * (0.1 / 100.0);
     const double pnl = (110.0 - 100.0) * 15.0 - (1.5 + exit_fee);
     std::printf("  current close: exit at %+lld min @%.2f, pnl %.9f (want %.9f), commission"

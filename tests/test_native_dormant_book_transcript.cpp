@@ -1257,8 +1257,8 @@ using DriverCounts = std::array<std::array<std::uint64_t, 2>, 7>;
 
 // Independent oracle for trigger_permits_driver, separate from the derived
 // dormant guard: limits only on carried opens; all priced triggers on
-// observed prints, ticks, confirmed opens and excursion points; none after
-// a confirmed calculation; current activation alone admits a pending stop-limit.
+// observed prints, ticks, confirmed opens, excursions and closing rounds.
+// A targeted current activation alone admits a pending stop-limit there.
 // Ordinary current evaluation still excludes it; StopLimitLive stays excluded.
 inline bool base_priced_permission(no::DriverEligibilityClass driver, bool limit,
                                   bool current_pending_stop_limit = false) {
@@ -1267,11 +1267,11 @@ inline bool base_priced_permission(no::DriverEligibilityClass driver, bool limit
     case no::DriverEligibilityClass::TickAfterCalculation:
     case no::DriverEligibilityClass::ConfirmedOpen:
     case no::DriverEligibilityClass::ConfirmedExcursion:
+    case no::DriverEligibilityClass::ConfirmedAfterCalculationClose:
+        // "With orders on the close a second round follows at this price;"
         return true;
     case no::DriverEligibilityClass::CarriedOpen:
         return limit;
-    case no::DriverEligibilityClass::ConfirmedAfterCalculationClose:
-        return false;
     case no::DriverEligibilityClass::CurrentExecution:
         return current_pending_stop_limit;
     }

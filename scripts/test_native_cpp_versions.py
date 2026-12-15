@@ -297,7 +297,7 @@ class NativeVersions(unittest.TestCase):
             ('f.u(static_cast<uint64_t>(value.first_match));', ''),
             ('if (value.scope != native_order::NativeArmScope::OwnerLot) {', 'if (true) {'),
             ('f.u(static_cast<uint64_t>(value.scope));', ''),
-            ('&& !armed_after_print_here(*live));', ');'),
+            ('!armed_after_print_here(*live)\n                && ', ''),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[10], before, after)
@@ -388,6 +388,12 @@ class NativeVersions(unittest.TestCase):
         self.reject(FILES[10],
                     'IntrabarPath::SampleEligibility::DistributionSamples',
                     'IntrabarPath::SampleEligibility::ContinuousSegments')
+        self.reject(FILES[10], 'const bool opening = sample_index == 0;',
+                    'const bool opening = distribution_samples || sample_index == 0;')
+        self.reject(FILES[10], 'if (distribution_samples || opening) {\n                note_partial_point(',
+                    'if (opening) {\n                note_partial_point(')
+        self.reject(FILES[10], 'if (distribution_samples || opening) {\n                match_discrete(',
+                    'if (opening) {\n                match_discrete(')
         self.reject(FILES[10], 'driver_statistics_.sample_ticks_processed',
                     'driver_statistics_.removed_sample_ticks_processed')
         self.reject(FILES[10], 'f.b(staged_ingress_fx_);', '')

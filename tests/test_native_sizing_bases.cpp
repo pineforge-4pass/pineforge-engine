@@ -259,19 +259,16 @@ void the_grid_floor_never_lands_above_the_quotient() {
     CHECK(no::quantity_on_grid(applied.opened_units, 1.0));
     CHECK(host.lots().size() == 1);
 
-    // A quotient inside the engine's on-grid tolerance keeps its own binary64
-    // representation instead of being knocked a whole step down: one ulp below
-    // three units is still three units, bit for bit.
+    // "r(money) divided by price × point value, then cut down to whole steps by its decimal digits: a quotient that lies on a step is a whole one."
+    // Admission to the grid does not give the quotient another step.
     const double near_three = std::nextafter(3.0, 0.0);
     CHECK(no::quantity_on_grid(near_three, 1.0));
-    TermsHost tolerant;
-    const auto tolerated = open_once(
-        tolerant, setup,
+    TermsHost below;
+    const auto cut = open_once(
+        below, setup,
         sized_open(no::CashValue{near_three * 100.0}), {100.0});
-    scenario = "grid floor keeps a within-tolerance quotient";
-    CHECK(bits(tolerated.opened_units) == bits(near_three * 100.0 / 100.0));
-    CHECK(tolerated.opened_units > 2.0);
-    CHECK(tolerated.opened_units < 3.0);
+    scenario = "round cash before counting steps";
+    CHECK(cut.opened_units == 3.0);
 
     // A quotient at or above one step is never refused for being off the grid.
     for (const double cash : {100.0, 199.0, 250.0, 299.9999, 1000.0}) {

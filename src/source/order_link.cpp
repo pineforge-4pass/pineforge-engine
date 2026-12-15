@@ -17,32 +17,6 @@ namespace {
 
 constexpr double undeclared_step = 0.0001;
 
-// A whole move can be quoted as a quotient or a count times a price
-// step. Cancelling common decimal zeros preserves the exact fraction
-// but can change the last bit of the product.
-bool whole_tick(double tick, double scale, double move) {
-    if (!std::isfinite(move) || move < 1 || move != std::trunc(move)) return false;
-    for (;;) {
-        if (tick == move / scale || tick == move * (1.0 / scale)) return true;
-        if (std::fmod(move, 10) != 0 || std::fmod(scale, 10) != 0) return false;
-        move /= 10;
-        scale /= 10;
-    }
-}
-
-// Rule 12a: tick = minmove / pricescale. A declared move determines
-// the denominator too, provided it reproduces the instrument's tick.
-double declared_scale(double tick, double declared, double move) {
-    if (std::isfinite(declared) && declared >= 1 && declared == std::round(declared)
-        && std::round(tick * declared) / declared == tick)
-        return declared;
-    if (std::isfinite(move) && move >= 1 && move == std::round(move) && tick > 0) {
-        const double scale = std::round(move / tick);
-        if (std::isfinite(scale) && scale >= 1 && move / scale == tick) return scale;
-    }
-    return 0;
-}
-
 std::size_t rank_id(const std::string& id, std::size_t count, std::size_t younger) {
     std::uint32_t hash = 0;
     for (unsigned char c : id) hash = 31U * hash + c;
@@ -107,19 +81,17 @@ void OrderLink::begin() {
 OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config)
     : Run(owner, config, [&] {
         const double tick = owner.syminfo_.mintick;
-        const double scale = owner.get_syminfo_metadata("pricescale");
+        const double declared = owner.get_syminfo_metadata("pricescale");
         const double move = owner.get_syminfo_metadata("minmove");
-        const bool fits = std::isfinite(scale) && scale >= 1 && scale == std::trunc(scale)
-                       && whole_tick(tick, scale, move);
-        const auto spacing = internal::LevelSpacing::for_tick(
-            tick, fits ? scale : declared_scale(tick, scale, move));
+        const double scale = order_machine::price_scale(tick, declared, move);
+        const auto spacing = internal::LevelSpacing::for_tick(tick, scale);
         Pricing result{{owner.qty_step_ > 0 ? owner.qty_step_ : undeclared_step, tick,
                         config.slippage * tick, config.backtest_fill_limits_assumption * tick}, {}};
         if (spacing.unit > 0) {
             result.market.slack = spacing.slack;
             result.market.unit = spacing.unit;
         }
-        if (fits)
+        if (scale > 0 && scale == declared && move >= 1 && move == std::round(tick * scale))
             result.declared = order_machine::PriceSteps{
                 spacing.unit, move, internal::LevelSpacing::band_points / scale};
         return result;
@@ -209,13 +181,11 @@ void OrderLink::jump_to_close(double price, const Calculate& calculate) {
 
 const Bar* OrderLink::first_source_bar(const NativeDecisionContext& context, const Bar* fallback) const {
     // At the chart callback the driver names the last source row.
-    // Its span includes the boundary prints omitted from chart pieces.
     const Bar* last = host_.scheduler_.lower_path_bar_at(host_, context);
     return last ? last - context.sub_index : fallback;
 }
 
-void OrderLink::walk_piece(const Bar& piece, std::size_t index, double chart_close,
-                           const Calculate& calculate, const Calculate& at_close) {
+void OrderLink::walk_piece(const Bar& piece, std::size_t index, const Calculate& calculate) {
     const bool high_first = detail::run_consumer(host_).path_high_first(piece);
     {
         auto& run = *run_;
@@ -229,55 +199,45 @@ void OrderLink::walk_piece(const Bar& piece, std::size_t index, double chart_clo
     // Equal prices still have distinct destinations on the walk.
     move(high_first ? piece.low : piece.high, calculate,
          high_first ? NativePathPhase::Low : NativePathPhase::High);
-    // Equal closes share a calculation. Otherwise the jump takes any
-    // orders from the smaller close to the chart print.
-    if (index + 1 == run_->bar.piece_count && piece.close == chart_close)
-        return close_bar(chart_close, at_close);
-    move(piece.close, calculate, NativePathPhase::Close);
+    if (index + 1 < run_->bar.piece_count)
+        move(piece.close, calculate, NativePathPhase::Close);
 }
 
 void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
     const auto& driver = detail::run_consumer(host_);
     const auto* point = driver.current_point();
     const Bar* first = point ? first_source_bar(point->decision, nullptr) : nullptr;
-    // The scheduler has already separated the chart prints from the
-    // smaller bars. Each print still has a source row for its fills.
-    const auto count = bar.pieces.size();
-    std::size_t offset = 0, last = 0;
-    if (first) {
-        offset = first->open != bar.pieces.front().open;
-        last = static_cast<std::size_t>(point->decision.sub_index);
-    }
-    const auto use_source = [&](std::size_t i) {
-        if (first) {
-            run_->source_time_ms = first[i].timestamp;
-            run_->source_index = static_cast<int>(i);
-        }
+    // The feed contains only owned pieces. The chart supplies its own
+    // boundary prices, independent of when the script calculates.
+    const auto count = first ? static_cast<std::size_t>(point->decision.sub_index) + 1
+                             : bar.pieces.size();
+    const auto piece_at = [&](std::size_t i) -> Bar {
+        if (first) return first[i];
+        const auto& part = bar.pieces[i];
+        return {part.open, part.high, part.low, part.close, 0.0, bar.time_ms};
     };
     // A smaller bar can straddle two charts. The running range ends
     // with the chart's own prices, not the union of the smaller bars.
-    const Calculate at_close = [&](const Piece&, bool closing) {
-        calculate({bar.open, bar.high, bar.low, bar.close}, closing);
+    const Calculate at_close = [&](const Piece& so_far, bool closing) {
+        calculate(closing ? Piece{bar.open, bar.high, bar.low, bar.close} : so_far, closing);
     };
 
     start(bar.open, {bar.time_ms, bar.index, bar.day, count});
     // Compare the prints before rounding. A separate chart open takes
     // waiting orders, then the first piece opens with what the look
     // and the calculation at the chart open sent.
-    if (bar.open != bar.pieces.front().open) {
-        use_source(0);
-        open(bar.open, calculate);
-    }
+    if (bar.open != piece_at(0).open) open(bar.open, calculate);
     for (std::size_t i = 0; i < count; ++i) {
-        const auto& piece = bar.pieces[i];
-        use_source(offset + i);
-        walk_piece({piece.open, piece.high, piece.low, piece.close, 0.0, run_->source_time_ms},
-                   i, bar.close, calculate, at_close);
+        const Bar piece = piece_at(i);
+        run_->source_time_ms = piece.timestamp;
+        run_->source_index = first ? static_cast<int>(i) : 0;
+        walk_piece(piece, i, calculate);
     }
-    if (started()) {
-        use_source(last);
-        jump_to_close(bar.close, at_close);
-    }
+    const double last = piece_at(count - 1).close;
+    if (last == bar.close) return close_bar(last, at_close);
+    run_->destination = last;
+    run_->walk.through(last);
+    jump_to_close(bar.close, at_close);
 }
 
 void OrderLink::finish_bar() {
