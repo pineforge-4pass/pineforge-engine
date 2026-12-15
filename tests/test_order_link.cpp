@@ -250,13 +250,16 @@ void quarter_tick_stops(int d) {
         {0.25, 100, 0.0000005, 100,    true},
         {0.25,   4, 0.0001,    100,    true},
         {0.25,   8, 0.0001,    100,    true},
-        // Without a declaration two decimal places give scale 100.
-        {0.25,   0, 0.0001,    100.25, false},
+        // Without a pair the quarter tick is one step, with scale four.
+        {0.25,   0, 0.0001,    100,    true},
     };
     for (const auto& row : rows) {
         Strategy s;
         s.set_syminfo_mintick(row.tick);
-        if (row.scale) s.set_syminfo_metadata("pricescale", row.scale);
+        if (row.scale) {
+            s.set_syminfo_metadata("pricescale", row.scale);
+            s.set_syminfo_metadata("minmove", row.tick * row.scale);
+        }
         s.begin();
         s.play(flat(0, touch - d), [&](const Piece&, bool) {
             s.enter("stop", d, 1, none, touch + d * row.past);
@@ -610,8 +613,7 @@ void undeclared_step(int d) {
     s.begin();
     s.play(flat(0, 40), [&](const Piece&, bool) { s.enter("cut", d, 0.50007); });
     s.play(flat(1, 40));
-    // 5,000.7 steps of 0.0001: the order trades 5,000 of them.
-    check("whole steps", true, std::abs(s.signed_position_size() - d * 0.5) < 1e-9);
+    check("whole steps", d * 50'007'000 * order_action::quantity_unit, s.signed_position_size());
     s.link.end();
 }
 
@@ -640,12 +642,29 @@ void undeclared_step_quotes(int d) {
         Host host(kind, size, d > 0);
         host.run(bars, 2, "1", "1");
         check("completed", std::string{}, host.last_error());
-        // The quote reads back the decimal; the book reports the step product.
-        check("shown units", steps / 10000.0, host.shown);
-        check("filled units", d * steps * 0.0001, host.live_position_size());
+        check("shown units", steps * order_action::quantity_unit, host.shown);
+        check("filled units", d * steps * order_action::quantity_unit, host.live_position_size());
     };
-    compare(QtyType::CASH, 1, 3333);
-    compare(QtyType::FIXED, 0.50007, 5000);
+    compare(QtyType::CASH, 1, 33'333'333);
+    compare(QtyType::FIXED, 0.50007, 50'007'000);
+}
+
+void no_symbol_grid(int) {
+    struct Host final : source::PineStrategyHost {
+        Host() { configure_pine_strategy({}); }
+        void on_source_bar(const Bar&) override {
+            if (pine_bar_index() == 0)
+                strategy_entry("in", true, none, none, 7.75 * order_action::quantity_unit);
+        }
+    } host;
+    const double print = 1.0 + 0.75 * order_action::quantity_unit;
+    const Bar bars[] = {{1, 1, 1, 1, 1, 60000}, {print, print, print, print, 1, 120000}};
+    host.run(bars, 2, "1", "1");
+    if (!check("NOT COMPARED: run", std::string{}, host.last_error())) return;
+    const auto lots = host.native_open_lots(print);
+    if (!check("NOT COMPARED: open lot", 1u, lots.size())) return;
+    check("opening price", 1.0 + order_action::quantity_unit, lots.front().entry_price);
+    check("opening size", 7 * order_action::quantity_unit, host.live_position_size());
 }
 
 void bracket(int d, bool tie) {
@@ -751,6 +770,48 @@ void calculations(int d) {
         check("from low", 31, lots[2].entry_price);
         check("from high", 36, lots[3].entry_price);
     }
+    s.link.end();
+}
+
+void tick_only_stop(int d) {
+    Strategy s;
+    s.set_syminfo_mintick(0.25);
+    s.begin();
+    // The excess is 0.002 ticks, within 0.01 / 4.
+    s.play(flat(0, 40), [&](const Piece&, bool) {
+        s.enter("stop", d, 1, none, 40 + d * 0.2505);
+    });
+    const double expected = 40 + d * 0.25;
+    const auto& orders = source::OrderLinkTest::orders(s.link);
+    if (check("NOT COMPARED: pending stop", 1u, orders.size()))
+        check("stop level", expected, orders.front().price.level);
+
+    // Both extremes reach the adjacent tick on the first bar.
+    s.play(bar(1, 40, 40.2, 39.8, 40));
+    s.play(bar(2, 40, 40.5, 39.5, 40));
+    const auto lots = s.native_open_lots(40);
+    if (check("NOT COMPARED: filled stop", 1u, lots.size())) {
+        check("trigger bar", 1, lots.front().entry_bar_index);
+        check("stop fill", expected, lots.front().entry_price);
+    }
+    s.link.end();
+}
+
+void tick_only_exit(int) {
+    Strategy s;
+    constexpr double tick = 0.3;
+    s.set_syminfo_mintick(tick);
+    s.begin();
+    s.play(flat(0, 0.6), [&](const Piece&, bool) { s.enter("lot", -1, 1); });
+    s.play(flat(1, 0.6), [&](const Piece&, bool) {
+        auto exit = whole_exit("out", "lot");
+        // The second count must still see three ticks.
+        exit.stop = 3 * tick + 0.0005;
+        s.link.exit(exit);
+    });
+    s.play(bar(2, 0.6, 1.2, 0.6, 1.2));
+    if (check("NOT COMPARED: closed lot", 1u, s.closed_trade_count()))
+        check("exit stop fill", 3 * tick, s.closed_trade(0).exit_price);
     s.link.end();
 }
 
@@ -1549,11 +1610,14 @@ int main() {
     run("hash before a general exit", hash_before_general_exit, 1);
     run("exit leg text admission", [](int) { exit_leg_text_admission(); }, 1);
     run("declared band edge", declared_band_edge, 1);
+    run("exit with tick alone", tick_only_exit, 1);
     run("refused plain recall", refused_plain_recall, 1);
     run("refused group member", refused_group_member, 1);
     run("symbol step ends with run", symbol_step_ends_with_run, 1);
+    run("no symbol grid", no_symbol_grid, 1);
     for (int d : {1, -1}) {
         run("market and reuse", market_and_reuse, d);
+        run("stop with tick alone", tick_only_stop, d);
         run("resting orders", resting_orders, d);
         run("quarter tick stops", quarter_tick_stops, d);
         run("close call keys", close_call_keys, d);

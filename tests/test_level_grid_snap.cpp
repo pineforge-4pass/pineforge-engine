@@ -196,6 +196,8 @@ void test_level_on_price_grid() {
     CHECK(f.grid(2008.0 * 0.01) == 20.08);          // k*mintick residue -> the literal double
     CHECK(std::isnan(f.grid(kNaN)));
     Probe es(0.25);
+    es.set_syminfo_metadata("pricescale", 100);
+    es.set_syminfo_metadata("minmove", 25);
     CHECK(es.decimals() == 2);                      // pricescale 100, not 1/0.25
     CHECK(es.grid(8192.75 + 5e-7) == 8192.75);      // lvl-q-lim-5e-7 IN
     CHECK(es.grid(8192.75 + 1e-6) == 8192.75 + 1e-6);   // lvl-q-lim-1e-6 OUT
@@ -317,6 +319,8 @@ void test_es_band_is_price_not_ticks() {
     // just outside the 0.01 / 100^2 = 1e-6 price band.
     for (double d : {0.0, 5e-7}) {
         Probe eng(0.25, 1.0);
+        eng.set_syminfo_metadata("pricescale", 100);
+        eng.set_syminfo_metadata("minmove", 25);
         eng.script = "L...";
         eng.exit_limit_ = 8192.75 + d;
         auto bars = series({kQuarterSignal, kQuarterEntry, kQuarterTouch, kQuarterBeyond});
@@ -325,6 +329,8 @@ void test_es_band_is_price_not_ticks() {
     }
     for (double d : {1e-6, 1e-5, 2.5e-5, 5e-5}) {
         Probe eng(0.25, 1.0);
+        eng.set_syminfo_metadata("pricescale", 100);
+        eng.set_syminfo_metadata("minmove", 25);
         eng.script = "L...";
         eng.exit_limit_ = 8192.75 + d;
         auto bars = series({kQuarterSignal, kQuarterEntry, kQuarterTouch, kQuarterBeyond});

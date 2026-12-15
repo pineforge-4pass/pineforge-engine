@@ -841,7 +841,6 @@ void invalid_values() {
         const char* args;
     };
     const NumericCase rows[] = {
-        {strategy_set_syminfo_mintick, 0.0, "price tick", "0", "{\"field\":\"price_tick\"}"},
         {strategy_set_syminfo_mintick, -0.01, "price tick", "-0.01", "{\"field\":\"price_tick\"}"},
         {strategy_set_syminfo_mintick, std::numeric_limits<double>::quiet_NaN(),
          "price tick", "nan", "{\"field\":\"price_tick\"}"},
@@ -882,6 +881,17 @@ void invalid_values() {
 }
 
 void valid_values_and_null() {
+    {
+        native_module::Module<Host> host;
+        const auto strategy = handle(host);
+        configure(strategy);
+        strategy_set_syminfo_mintick(strategy, 0.0);
+        Report report;
+        run(host, report);
+        CHECK(strategy_last_run_status(strategy) == 0);
+        const auto state = host.native_state();
+        CHECK(state.spec && state.spec->price_tick == order_action::quantity_unit);
+    }
     const double ticks[] = {0.00001, 0.25, 1.0};
     const double points[] = {0.5, 1.0, 50.0};
     for (int mode : {0, 1, 2}) {
@@ -964,14 +974,14 @@ void replacement_numeric_refusal_sequence() {
         "{\"input\":\"path_order\",\"reason\":\"invalid_enum_option\"}");
     expect_no_sequence_report(row, host, first);
 
-    strategy_set_syminfo_mintick(strategy, 0.0);
+    strategy_set_syminfo_mintick(strategy, -1.0);
     expect_sequence_refusal(row, host, "symbol_metadata_rejected",
-        "Error before the first bar: price tick must be positive, got 0.000000",
+        "Error before the first bar: price tick must be positive, got -1.000000",
         "{\"field\":\"price_tick\"}");
     Report second;
     run(host, second);
     expect_sequence_refusal(row, host, "symbol_metadata_rejected",
-        "Error before the first bar: price tick must be positive, got 0.000000",
+        "Error before the first bar: price tick must be positive, got -1.000000",
         "{\"field\":\"price_tick\"}");
     expect_no_sequence_report(row, host, second);
     CHECK_SEQUENCE(row, host, host.callbacks == 0);
@@ -1045,7 +1055,7 @@ void first_cause_sequence_controls() {
         const auto strategy = handle(host);
         configure(strategy);
         strategy_set_path_order(strategy, 3);
-        strategy_set_syminfo_mintick(strategy, 0.0);
+        strategy_set_syminfo_mintick(strategy, -1.0);
         expect_sequence_refusal(row, host, "setting_rejected",
             "Error before the first bar: path_order must be 0, 1 or 2, got 3",
             "{\"input\":\"path_order\",\"reason\":\"invalid_enum_option\"}");

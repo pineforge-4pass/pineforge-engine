@@ -119,7 +119,8 @@ double nearest_tick(double value, double tick) {
 
 double floor_quantity_grid(double units, double grid) {
     if (!std::isfinite(units) || units <= 0.0) return 0.0;
-    if (!(grid > 0.0) || !std::isfinite(grid)) return units;
+    if (!(grid > 0.0) || !std::isfinite(grid))
+        return std::floor(units / order_action::quantity_unit) * order_action::quantity_unit;
     const double floored = std::floor(units / grid + 1e-6) * grid;
     return floored < units ? floored : units;
 }
@@ -149,7 +150,7 @@ struct Account {
     double capital = 10000.0;
     double point_value = 1.0;
     double mintick = 0.01;
-    double qty_step = 0.0;          // 0 = no quantity grid
+    double qty_step = 0.0;          // Zero leaves the step unspecified.
     double fee_percent = 0.0;       // TradingView commission_value, in PERCENT
     int slippage = 0;               // TradingView slippage, in ticks
 };
@@ -1311,7 +1312,8 @@ void cash_and_percent_declared_step_long_and_short() {
                 CHECK(std::fabs(adapter_units - row.expected_floored) <= 1e-12);
             } else {
                 CHECK(adapter_units > row.expected_floored + 1e-5);
-                CHECK(std::fabs(adapter_units - row.cash_budget / row.close) <= 1e-9);
+                const double steps = std::floor(row.cash_budget / row.close / order_action::quantity_unit);
+                CHECK(adapter_units == steps * order_action::quantity_unit);
             }
             std::printf("  [step %-28s %-5s] adapter=%.17g core=%.17g\n",
                         row.name, is_long ? "long" : "short", adapter_units, core.units);

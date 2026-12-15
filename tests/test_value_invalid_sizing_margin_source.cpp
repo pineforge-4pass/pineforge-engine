@@ -325,8 +325,7 @@ void nonpositive_margin_price_test() {
     }
 }
 
-// With no declared step, fills are reported in multiples of 0.0001.
-constexpr double last_step_below_three = 29'999 * 0.0001;
+constexpr double last_step_below_three = 299'999'999 * order_action::quantity_unit;
 
 void finite_boundary_sized_vs_explicit() {
     row = "source_finite_boundary_sized_vs_explicit";

@@ -37,9 +37,9 @@ void check_budget(double units, double budget, double unit_cost, double step) {
     const double tolerance = 1e-9 * std::max(1.0, std::abs(budget));
     const double spent = units * unit_cost;
     assert(spent <= budget + tolerance);
-    // Derived from the general path (no special case); no TradingView reading
-    const double grid = step > 0.0 ? step : 0.0001;
-    assert(std::abs(units / grid - std::round(units / grid)) < 1e-8);
+    const double grid = step > 0.0 ? step : order_action::quantity_unit;
+    const double count = std::round(units / grid);
+    assert(std::abs(units - count * grid) <= std::numeric_limits<double>::epsilon() * units);
     assert((units + grid) * unit_cost > budget - tolerance);
 }
 

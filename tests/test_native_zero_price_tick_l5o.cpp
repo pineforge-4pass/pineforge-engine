@@ -1,6 +1,5 @@
-// A38 pure-native witness: a zero PriceTick is an unquantized run.  The same
-// stop and tape retain their raw level at tick zero and snap at a positive
-// tick through the generic BacktestEngine price helpers.
+// A missing tick counts the opening print in machine units. An explicit
+// tick still controls the host's directional stop.
 #include <pineforge/native_host.hpp>
 
 #include "../src/native_matching.hpp"
@@ -114,9 +113,20 @@ std::uint64_t run_case(double tick, double expected_fill) {
 
     const auto configured_hash = host.native_continuation_hash();
 
-    const Bar tape{100.0, 100.125, 99.625, 99.75, 1.0, kTime};
+    const double open = 100.0 + 1.75 * order_action::quantity_unit;
+    const Bar tape{open, 100.125, 99.625, 99.75, 1.0, kTime};
     host.run(&tape, 1);
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
+    if (tick == 0.0) {
+        const auto* spec = host.native_state().spec;
+        CHECK(spec && spec->price_tick == order_action::quantity_unit);
+        CHECK(spec && spec->quantity_grid == order_action::quantity_unit);
+        const auto opening = fills_for(host, host.opening);
+        CHECK(opening.size() == 1);
+        const double expected = 100.0 + 2 * order_action::quantity_unit;
+        CHECK(host.nearest(open) == expected);
+        if (opening.size() == 1) CHECK(opening[0].resolved_price == expected);
+    }
     CHECK(host.nearest(kRawStop) == (tick == 0.0 ? kRawStop : 100.0));
     CHECK(host.level(kRawStop) == kRawStop);
     const auto fills = fills_for(host, host.stop);
@@ -133,17 +143,17 @@ std::uint64_t run_case(double tick, double expected_fill) {
 }  // namespace
 
 int main() {
-    const auto raw_hash = run_case(0.0, kRawStop);
+    const auto unit_hash = run_case(0.0, kRawStop);
     const auto snapped_hash = run_case(0.25, 99.75);
-    CHECK(raw_hash != snapped_hash);
+    CHECK(unit_hash != snapped_hash);
 
     Host negative_zero;
     const auto negative_setup = negative_zero.configure_native(specification(-0.0));
     CHECK(negative_setup.status == NativeSetupStatus::Applied);
     CHECK(negative_setup.validation.ok());
     if (negative_setup.status == NativeSetupStatus::Applied) {
-        CHECK(std::signbit(negative_zero.native_state().spec->price_tick));
-        CHECK(raw_hash != negative_zero.native_continuation_hash());
+        CHECK(negative_zero.native_state().spec->price_tick == order_action::quantity_unit);
+        CHECK(unit_hash == negative_zero.native_continuation_hash());
     }
 
     auto negative = specification(-0.25);

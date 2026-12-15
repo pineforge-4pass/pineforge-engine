@@ -1495,6 +1495,15 @@ class LotGridError(ValueError):
     run_failure_args = "{}"
 
 
+_PRICE_GRID_KEYS = ("pricescale", "minmove")
+_SYMBOL_STRINGS = ("ticker", "tickerid", "currency", "basecurrency",
+                   "description", "volumetype", "session_legs")
+SYMBOL_RUNTIME_KEYS = frozenset({
+    "timezone", "session", "type", "mintick", "pointvalue", "syminfo_metadata",
+    "qty_step", "mincontract", *_PRICE_GRID_KEYS, *_SYMBOL_STRINGS,
+})
+
+
 def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
                       default_chart_tz: str = "", env=None) -> tuple[Path, dict]:
     """Resolve per-probe ``inputs.json`` metadata into the OHLCV path and the
@@ -1648,9 +1657,13 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
                                 or _DEFAULT_MAGNIFIER_SAMPLES)
     except (TypeError, ValueError):
         magnifier_samples = _DEFAULT_MAGNIFIER_SAMPLES
-    syminfo_metadata = runtime_overrides.get("syminfo_metadata")
-    if not isinstance(syminfo_metadata, dict):
-        syminfo_metadata = None
+    nested = runtime_overrides.get("syminfo_metadata")
+    if not isinstance(nested, dict):
+        nested = {}
+    # Keep explicit metadata when a field is also supplied flat.
+    syminfo_metadata = {key: runtime_overrides[key] for key in _PRICE_GRID_KEYS
+                        if runtime_overrides.get(key) is not None}
+    syminfo_metadata.update(nested)
 
     def _num(v):
         try:
@@ -1670,7 +1683,6 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
             raise LotGridError(f"runtime_overrides.{name} must be a positive finite number")
         return float(value)
 
-    nested = syminfo_metadata or {}
     flat_minimum = _lot(runtime_overrides.get("mincontract"), "mincontract")
     nested_minimum = _lot(nested.get("mincontract"), "syminfo_metadata.mincontract")
     flat_step = _lot(runtime_overrides.get("qty_step"), "qty_step")
@@ -1689,12 +1701,10 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
         qty_step = lane_step
     for key, value in (("qty_step", qty_step), ("mincontract", minimum)):
         if value is not None:
-            syminfo_metadata = dict(syminfo_metadata or {})
             syminfo_metadata[key] = value
     calendar = _session_calendar_metadata(os.environ if env is None else env,
                                           runtime_overrides.get("tickerid"))
     if calendar:
-        syminfo_metadata = dict(syminfo_metadata or {})
         syminfo_metadata.update(calendar)
 
     fx_series = None
@@ -1729,11 +1739,10 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
         syminfo_type=str(runtime_overrides.get("type") or "") or None,
         syminfo_strings={
             k: str(runtime_overrides.get(k))
-            for k in ("ticker", "tickerid", "currency", "basecurrency",
-                      "description", "volumetype", "session_legs")
+            for k in _SYMBOL_STRINGS
             if runtime_overrides.get(k)
         } or None,
-        syminfo_metadata=syminfo_metadata,
+        syminfo_metadata=syminfo_metadata or None,
         syminfo_mintick=_num(runtime_overrides.get("mintick")),
         syminfo_pointvalue=_num(runtime_overrides.get("pointvalue")),
         account_currency_fx_series=fx_series,
@@ -4281,7 +4290,7 @@ def _trim_ohlcv_csv(ohlcv_path: Path, start_ms: int | None, end_ms: int | None) 
     ``[start_ms, end_ms]`` (either bound optional, both inclusive) to a
     temporary file and return its path; None when neither bound is set.
     The ctypes runner applies the same bounds in _load_bars; the container
-    runner needs an already-trimmed CSV (M8 — feed the same trimmed feed
+    runner needs an already-trimmed CSV (feed the same trimmed feed
     downstream). The caller unlinks the file."""
     if start_ms is None and end_ms is None:
         return None
@@ -5232,46 +5241,8 @@ def _declared_magnifier_plan(params: dict, chart_ohlcv: Path, run_kwargs: dict,
         detail += f"; declared report-only native chart quote sha256 {quote_sha} at {_fmt_utc_ms(terminal.timestamp)}"
     return MagnifierPlan("declared", detail, feed, magnified)
 
-# --- docker runner (pineforge-release image) ---------------------------
-
-def _run_via_docker(strategy_dir: Path, ohlcv_path: Path, params: dict,
-                    run_kwargs: dict, trade_start_ms, image, *,
-                    strict_metadata: bool = False,
-                    metadata_warning_state: dict | None = None) -> dict:
-    """Run the COMMITTED generated.cpp through the pineforge-release container and
-    return a report dict shaped like Strategy.run / _report_to_dict, so the
-    host-side emit-window filter + write_engine_trades_csv work UNCHANGED.
-
-    Mirrors Strategy.run's engine setup exactly: inputs filter, strategy_overrides,
-    input_tf/script_tf, magnifier (incl. the VOLUME_WEIGHTED->ENDPOINTS+vw mapping),
-    trade_start_time, chart_timezone, syminfo. ohlcv_start_ms / ohlcv_end_ms are
-    applied by pre-trimming the CSV fed to the container (the ctypes path trims
-    in _load_bars).
-    NEVER re-transpiles .pine (uses the committed cpp, no codegen variance)."""
-    import pf_release_run as _rel
-    if run_kwargs.get("account_currency_fx_series") is not None:
-        raise RuntimeError(
-            "--runner docker does not support timestamped account-currency FX; "
-            "use the ctypes runner with a freshly built strategy library")
-    generated_cpp = strategy_dir / "generated.cpp"
-    if not generated_cpp.exists():
-        raise FileNotFoundError(f"generated.cpp not found for --runner docker: {generated_cpp}")
-
-    # ohlcv_start_ms / ohlcv_end_ms: ctypes trims bars in _load_bars; the
-    # container needs an already-trimmed CSV (M8 — feed the same trimmed
-    # feed downstream). The end bound, when main() set one
-    # (_apply_range_end_regime), keeps the last bar TradingView included.
-    tmp_ohlcv = _trim_ohlcv_csv(ohlcv_path, run_kwargs.get("ohlcv_start_ms"),
-                                run_kwargs.get("ohlcv_end_ms"))
-    ohlcv_for_image = tmp_ohlcv if tmp_ohlcv is not None else ohlcv_path
-
-    # Magnifier dist/vw: mirror Strategy.run. 'VOLUME_WEIGHTED' is not a geometric
-    # distribution — fall back to ENDPOINTS for the t-grid AND toggle vw.
-    dist = str(run_kwargs.get("magnifier_distribution") or _DEFAULT_MAGNIFIER_GRID)
-    vw = bool(run_kwargs.get("magnifier_volume_weighted")) or dist.upper() == "VOLUME_WEIGHTED"
-    if dist.upper() == "VOLUME_WEIGHTED":
-        dist = _DEFAULT_MAGNIFIER_GRID
-
+def runner_syminfo(run_kwargs: dict) -> dict:
+    """Encode the direct runner's symbol settings for --syminfo."""
     # Keep the validated lot fields in the form older images understand.
     # Other numeric names may coincide with catalog fields (e.g. "mintick").
     # Preserve their order: raw warm-up settings after a series origin win.
@@ -5313,6 +5284,50 @@ def _run_via_docker(strategy_dir: Path, ohlcv_path: Path, params: dict,
         syminfo["mintick"] = run_kwargs["syminfo_mintick"]
     if run_kwargs.get("syminfo_pointvalue") is not None:
         syminfo["pointvalue"] = run_kwargs["syminfo_pointvalue"]
+    return syminfo
+
+
+# --- docker runner (pineforge-release image) ---------------------------
+
+def _run_via_docker(strategy_dir: Path, ohlcv_path: Path, params: dict,
+                    run_kwargs: dict, trade_start_ms, image, *,
+                    strict_metadata: bool = False,
+                    metadata_warning_state: dict | None = None) -> dict:
+    """Run the COMMITTED generated.cpp through the pineforge-release container and
+    return a report dict shaped like Strategy.run / _report_to_dict, so the
+    host-side emit-window filter + write_engine_trades_csv work UNCHANGED.
+
+    Mirrors Strategy.run's engine setup exactly: inputs filter, strategy_overrides,
+    input_tf/script_tf, magnifier (incl. the VOLUME_WEIGHTED->ENDPOINTS+vw mapping),
+    trade_start_time, chart_timezone, syminfo. ohlcv_start_ms / ohlcv_end_ms are
+    applied by pre-trimming the CSV fed to the container (the ctypes path trims
+    in _load_bars).
+    NEVER re-transpiles .pine (uses the committed cpp, no codegen variance)."""
+    import pf_release_run as _rel
+    if run_kwargs.get("account_currency_fx_series") is not None:
+        raise RuntimeError(
+            "--runner docker does not support timestamped account-currency FX; "
+            "use the ctypes runner with a freshly built strategy library")
+    generated_cpp = strategy_dir / "generated.cpp"
+    if not generated_cpp.exists():
+        raise FileNotFoundError(f"generated.cpp not found for --runner docker: {generated_cpp}")
+
+    # ohlcv_start_ms / ohlcv_end_ms: ctypes trims bars in _load_bars; the
+    # container needs an already-trimmed CSV (feed the same trimmed
+    # feed downstream). The end bound, when main() set one
+    # (_apply_range_end_regime), keeps the last bar TradingView included.
+    tmp_ohlcv = _trim_ohlcv_csv(ohlcv_path, run_kwargs.get("ohlcv_start_ms"),
+                                run_kwargs.get("ohlcv_end_ms"))
+    ohlcv_for_image = tmp_ohlcv if tmp_ohlcv is not None else ohlcv_path
+
+    # Magnifier dist/vw: mirror Strategy.run. 'VOLUME_WEIGHTED' is not a geometric
+    # distribution — fall back to ENDPOINTS for the t-grid AND toggle vw.
+    dist = str(run_kwargs.get("magnifier_distribution") or _DEFAULT_MAGNIFIER_GRID)
+    vw = bool(run_kwargs.get("magnifier_volume_weighted")) or dist.upper() == "VOLUME_WEIGHTED"
+    if dist.upper() == "VOLUME_WEIGHTED":
+        dist = _DEFAULT_MAGNIFIER_GRID
+
+    syminfo = runner_syminfo(run_kwargs)
 
     # Match Strategy.run's wire text. run_json.py requires string or numeric
     # values here and passes these strings through to the generated setter.
@@ -5511,36 +5526,6 @@ def main() -> int:
         return _main_run(args, resources)
 
 
-# TradingView's minimum contract size for each ticker ID.
-_CORPUS_MINCONTRACTS = {
-    "BINANCE:ETHUSDT.P": 0.0001,
-    "BINANCE:BTCUSDT": 0.00001,
-    "OANDA:EURUSD": 0.01,
-    "OANDA:XAUUSD": 0.01,
-    "NASDAQ:AAPL": 1.0,
-    "NYSE:F": 1.0,
-    "NSE:NIFTY": 1.0,
-    "CME_MINI:ES1!": 1.0,
-    "CME_MINI:NQ1!": 1.0,
-}
-
-
-def _declare_corpus_mincontract(ohlcv_path: Path, run_kwargs: dict) -> None:
-    metadata = run_kwargs["syminfo_metadata"] or {}
-    if metadata.get("qty_step") is not None or metadata.get("mincontract") is not None:
-        return
-    strings = run_kwargs["syminfo_strings"] or {}
-    tickerid = strings.get("tickerid")
-    if tickerid is None and strings.get("ticker") in (None, "ETHUSDT.P"):
-        # The standard corpus feeds are all from BINANCE:ETHUSDT.P.
-        if ohlcv_path in (DERIVED_15M.resolve(), DERIVED_15M_WINDOW.resolve(),
-                          _derive_corpus_feeds.SOURCE_1M.resolve()):
-            tickerid = "BINANCE:ETHUSDT.P"
-    minimum = _CORPUS_MINCONTRACTS.get(tickerid)
-    if minimum is not None:
-        run_kwargs["syminfo_metadata"] = {**metadata, "mincontract": minimum}
-
-
 def _corpus_parity_magnifier_feed(chart_ohlcv: Path, overrides, env) -> str:
     """The magnifier feed of a corpus parity run (``PINEFORGE_CORPUS_PARITY``
     = 1) that names none: the committed 1m feed, when the chart is one of the
@@ -5625,8 +5610,6 @@ def _main_run(args, resources) -> int:
     ohlcv_path, run_kwargs = inputs_run_kwargs(
         params, strategy_dir, args.ohlcv.resolve(),
         default_chart_tz=args.chart_tz or "")
-    if os.environ.get("PINEFORGE_CORPUS_PARITY") == "1":
-        _declare_corpus_mincontract(ohlcv_path, run_kwargs)
     # Lane XSYM-D: the probe's pinned request data, when the case runner
     # pinned any (PINEFORGE_REQUESTS_ROOT). Unset or no manifest: nothing.
     try:

@@ -600,15 +600,10 @@ struct SymInfo {
     std::string session = "24x7";
     std::string volumetype = "base";
     std::string description = "";
-    double mintick = 0.01; // Declared price increment for the entire run.
+    double mintick = 0.0; // Zero leaves the increment for the run to supply.
     double pointvalue = 1.0;
-    // Per-instrument quantity step (syminfo.* "qty_step", the smallest tradable
-    // lot increment, e.g. 0.0004 for BINANCE:ETHUSDT.P). A declared qty_step, or
-    // a finite mincontract > 0 while no qty_step is declared, sets the grid.
-    // 0 = disabled (the engine default): no quantization, corpus instruments
-    // stay byte-identical. A host that sizes in lots declares it as the run
-    // spec's quantity_grid, where admission requires on-grid units and the
-    // kernel's liquidation floors an off-grid slice onto it.
+    // A declared quantity step takes precedence over a minimum contract.
+    // Zero leaves the run to use the machine unit.
     double qty_step = 0.0;
     // Optional bands for rounding prices without changing the declared tick.
     PriceTickTable tick_table;
@@ -743,12 +738,7 @@ protected:
     int slippage_ = 0;              // slippage in ticks
     // Preserve the live reader's member offsets after removing the tick copy.
     alignas(double) std::byte stream_layout_padding_[sizeof(double)]{};
-    // Per-instrument lot-size step (the instrument's quantity increment).
-    // 0 = disabled (default; corpus no-op). Fed via the syminfo_metadata channel
-    // ("qty_step", or a finite "mincontract" > 0 while no qty_step is declared)
-    // or the SymInfo struct on the explicit run() path. The kernel's own readers
-    // are the apply_*qty_step floors below; a host that sizes in lots declares
-    // the step as the run spec's quantity_grid (the source host projects it).
+    // Quantity declaration from metadata or the current run's symbol.
     double qty_step_ = 0.0;
     // Account-currency FX multiplier for every quote->account money path:
     // equity is denominated in the account currency and a position's notional
@@ -830,6 +820,11 @@ protected:
     double get_syminfo_metadata(const std::string& key) const {
         auto it = syminfo_metadata_.find(key);
         return it != syminfo_metadata_.end() ? it->second : na<double>();
+    }
+
+    order_machine::RunGrid symbol_grid(double tick, double step) const {
+        return order_machine::fill_run_grid(tick, step, get_syminfo_metadata("pricescale"),
+                                            get_syminfo_metadata("minmove"));
     }
 
     // --- Runtime state ---
@@ -1229,38 +1224,15 @@ protected:
     double tick_grid_price(double price) const {
         return internal::nearest_grid_price(price, price_tick_at(price));
     }
-    // A level on the instrument's PRICE GRID: multiples of 1 / pricescale,
-    // pricescale = 10^(the tick's decimals). A level within
-    // kLevelGridBandPoints / pricescale^2 of a grid price IS that grid
-    // price, materialized as k / pricescale — the double the decimal literal
-    // parses to, bit-for-bit equal to tick_grid_price's output — which
-    // absorbs the residue a level computed as avg_price +/- k * mintick
-    // carries (9.99 + 0.05 = 10.040000000000001); a level outside the band
-    // is returned untouched. A binary tick (1/128 = 0.0078125) resolves to a
-    // 7-decimal grid whose band is 1e-16: effectively untouched; a tick with
-    // no short decimal expansion has no grid and is untouched.
-    //
-    // No production code calls level_on_price_grid. It stays because the
-    // twin-parity-frozen test_level_grid_snap_l4d pins it. Calibration
-    // record (round 8 family T, 40 `lab tv` sensor tapes on NYSE:F /
-    // CME_MINI:ES1! / OANDA:EURUSD 15m, 2026-09-05): the band is 1e-6 on a
-    // 2-decimal symbol (tick 0.01; synthetic 25.040001 IS 25.04, inclusive;
-    // 25.0400011 is not and fills at 25.05), same on ES1! (tick 0.25, pricescale 100) and
-    // 1e-12 on EURUSD (pricescale 1e5); comparing the raw level against the
-    // tick-quantized bar instead cost 148 of the 179 exit-time mismatches of
-    // the F@15 lane.
-    static constexpr double kLevelGridBandPoints = internal::LevelSpacing::band_points;
+    // The tick's decimal places describe its spelling, never its grid.
     int price_grid_decimals() const {
-        return internal::LevelSpacing::decimals(syminfo_.mintick);
+        if (!internal::PriceGrid{syminfo_.mintick}.active()) return -1;
+        const int places = std::max(0, -order_action::SizeDecimal(syminfo_.mintick).power);
+        return places <= 10 ? places : -1;
     }
     double level_on_price_grid(double level) const {
-        const int n = price_grid_decimals();
-        double pricescale = 1.0;
-        for (int i = 0; i < n; ++i) pricescale *= 10.0;
-        // This grid counts price steps, not whole ticks. No decimal
-        // scale means no price step, just as for an absent tick.
-        const internal::PriceGrid points{n < 0 ? 0.0 : 1.0 / pricescale};
-        return points.nearby(level, kLevelGridBandPoints / pricescale);
+        const auto grid = symbol_grid(syminfo_.mintick, qty_step_);
+        return grid.prices.grid(grid.tick).nearby(level, internal::PriceGrid::band_points / grid.prices.scale);
     }
     // --- Commission helper ---
     // PERCENT commission is a % of the order's notional value. The notional
@@ -2573,11 +2545,10 @@ public:
     // futures $-per-point multiplier applied to every money path (realized
     // PnL + excursions, open profit / equity, percent/cash sizing, percent
     // commission notionals, margin check — see tests/test_pointvalue.cpp).
-    // Both default to crypto/equity values (0.01 / 1.0) and only matter when the
-    // harness sets a non-default instrument.
+    // Zero clears the declared tick.
     void set_syminfo_mintick(double m) {
         guard_native_mutation("set_syminfo_mintick");
-        if (!(m > 0.0))
+        if (!(m >= 0.0))
             throw coded<std::invalid_argument>(RunFailureCode::symbol_metadata_rejected,
                 {{"field", "price_tick"}},
                 "price tick must be positive, got " + std::to_string(m));

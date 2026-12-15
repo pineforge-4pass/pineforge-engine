@@ -468,11 +468,11 @@ int main() {
     // Derived from version 5 rule 1; the earlier phase was not measured.
     const std::vector<Bar> rise{flat(100), {100, 104, 100, 100, 1, 0}};
     ok &= check("high", {1000}, {{0, -20, 100}}, rise, {{1, Phase::High, 8, 104}}, -12, 1);
-    // expectation corrected: 4 * (120 / 52) -> 92304 steps, because
-    // the fallback grid is .0001 (derived from rule 21b, not measured).
-    constexpr int cut = 4 * 23076;
+    // The deficit buys 230,769,230 whole machine units before the multiple.
+    constexpr int cut = 4 * 230'769'230;
     ok &= check("undeclared step", {1000, 50, 0, 0, 0}, {{0, -20, 100}}, rise,
-                {{1, Phase::High, cut * .0001, 104}}, (cut - 200000) * .0001, 1);
+                {{1, Phase::High, cut * order_action::quantity_unit, 104}},
+                (cut - 2'000'000'000) * order_action::quantity_unit, 1);
 
     // Derived from the rule: neither deficit buys a quarter of a unit.
     // One whole unit is taken, limited to the position still held.

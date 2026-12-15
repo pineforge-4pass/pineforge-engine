@@ -15,10 +15,6 @@
 namespace pineforge::source {
 namespace {
 
-// Host default, used only when the symbol info gives no step; no TradingView reading
-// (every TradingView symbol declares a step).
-constexpr double undeclared_step = 0.0001;
-
 std::size_t rank_id(const std::string& id, std::size_t count, std::size_t younger) {
     std::uint32_t hash = 0;
     for (unsigned char c : id) hash = 31U * hash + c;
@@ -83,21 +79,10 @@ const pine::orders::Settings& OrderLink::sizing_settings() const {
 
 OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config)
     : Run(owner, config, [&] {
-        const double tick = owner.syminfo_.mintick;
-        const double declared = owner.get_syminfo_metadata("pricescale");
-        const double move = owner.get_syminfo_metadata("minmove");
-        const double scale = order_machine::price_scale(tick, declared, move);
-        const auto spacing = internal::LevelSpacing::for_tick(tick, scale);
-        Pricing result{{owner.qty_step_ > 0 ? owner.qty_step_ : undeclared_step, tick,
-                        config.slippage * tick, config.backtest_fill_limits_assumption * tick}, {}};
-        result.market.unit = spacing.unit;
-        if (scale > 0) {
-            // A scale alone is accepted only when this whole move reproduces the tick.
-            const double count = order_machine::whole_price_count(move)
-                ? move : std::round(tick * scale);
-            result.declared = order_machine::PriceSteps{spacing.unit, count, scale};
-        }
-        return result;
+        const auto grid = owner.symbol_grid(owner.syminfo_.mintick, owner.qty_step_);
+        return Pricing{{grid.step, grid.tick, config.slippage * grid.tick,
+                        config.backtest_fill_limits_assumption * grid.tick, grid.prices.unit},
+                       grid.prices};
     }()) {}
 
 OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, Pricing pricing)

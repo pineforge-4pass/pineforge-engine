@@ -135,9 +135,8 @@ int main() {
         {"long", true, 0.05, 1.25, 1.20, 1.10, 24},
         // Here the tick product rounds below the step product, missing a buy stop.
         {"short below stop", false, 0.15, 1.65, 1.80, 2.10, 12},
-        // The price step determines which side of the band the stop occupies.
-        // 125 price steps per tick determine the scale even without a quoted denominator.
-        {"declared move", true, 0.125, 1.50, 1.25 - 1e-6, 1.00, 9, 1000, "minmove", 125},
+        // A move without a scale leaves the tick as one step.
+        {"declared move", true, 0.125, 1.50, 1.25 - 1e-6, 1.00, 10, 8, "minmove", 125},
     };
     bool ok = true;
     for (const auto& walk : walks) {

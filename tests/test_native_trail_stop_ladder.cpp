@@ -310,13 +310,13 @@ void e_fractional_levels_use_the_declared_tick() {
 
     Case no_ladder = sell_case(false);
     no_ladder.price_tick = 0.0;
-    no_ladder.offset_ticks.reset();   // a tick spelling needs a positive tick
+    no_ladder.offset_ticks.reset();
     no_ladder.offset_price = kTicks * 0.01;
     const auto unticked = run_batch("e16-no-tick", no_ladder);
     report("no price tick declared", unticked);
     exactly(unticked.best, kBest);
-    exactly(unticked.level, kBest - kTicks * 0.01);
-    CHECK(unticked.level != kStop);
+    // The subtraction lies below the exact stop, so the sell uses the unit below it.
+    exactly(unticked.level, 1'138'999'999 * pineforge::order_action::quantity_unit);
 }
 
 }  // namespace

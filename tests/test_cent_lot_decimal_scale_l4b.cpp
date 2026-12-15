@@ -36,9 +36,8 @@ void test_recorded_quantities(){
     CHECK(ordered_units(std::nextafter(grid,INFINITY),0.01)==grid);
     for(double step:{0.0,0.00001,0.0001,0.02,0.1,1.0}){
         const double x=8595.809999999998;
-        const double effective_step = step > 0 ? step : 0.0001;
-        // derived from the rule; the old value had no TradingView reading
-        const double expected = step == 0 ? 85958099 * 0.0001
+        const double effective_step = step > 0 ? step : order_action::quantity_unit;
+        const double expected = step == 0 ? 859'580'999'999 * order_action::quantity_unit
                                           : std::min(std::floor(x / step) * step, x);
         CHECK(ordered_units(x, effective_step) == expected);
     }

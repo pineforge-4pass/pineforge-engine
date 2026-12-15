@@ -27,7 +27,7 @@ public:
         configure_pine_strategy(config);
         set_syminfo_mintick(.01);
         set_syminfo_pointvalue(1);
-        // The ledger case uses the connection's default step of 0.0001.
+        // The ledger counts in machine units without a declared lot size.
         if (close != Close::Ledger) set_syminfo_metadata("qty_step", step);
     }
 
@@ -60,14 +60,17 @@ public:
             bars[i] = {10, 10, 10, 10, 1, (i + 1) * 60'000LL};
         run(bars, count, "1", "1");
         const bool all = close_ == Close::All;
+        const auto units = [](int parts) {
+            return parts * 10'000 * order_action::quantity_unit;
+        };
         const int rows = 1 + lots + (all ? 0 : 1);
         if (last_run_status() || !last_error().empty() || script_bars_processed() != count
-            || open_ != lots || first_ != step || before_ != 10161 * step || trade_count() != rows) {
+            || open_ != lots || first_ != units(1) || before_ != units(10161) || trade_count() != rows) {
             std::fprintf(stderr, "%s NOT COMPARED: status %d/0 error '%s'/'' bars %lld/%d "
                          "lots %d/%d first %.17g/%.17g held %.17g/%.17g trades %d/%d\n",
                          name, last_run_status(), last_error().c_str(),
                          static_cast<long long>(script_bars_processed()), count, open_, lots,
-                         first_, step, before_, 10161 * step, trade_count(), rows);
+                         first_, units(1), before_, units(10161), trade_count(), rows);
             return false;
         }
         const int delay = close_ == Close::Ledger ? 0 : 1;
@@ -77,7 +80,7 @@ public:
         const auto row = [&](int i, const char* entry, int from, const char* exit, int to, int taken) {
             const auto t = get_trade(i);
             if (t.is_long && t.entry_id == entry && t.entry_bar_index == from
-                && t.exit_id == exit && t.exit_bar_index == to && t.qty == taken * step
+                && t.exit_id == exit && t.exit_bar_index == to && t.qty == units(taken)
                 && t.entry_price == 10 && t.exit_price == 10) {
                 // Count the verified steps of the close, excluding cut and reduce.
                 if (t.exit_id == label) closed += taken;
@@ -86,7 +89,7 @@ public:
             std::fprintf(stderr, "%s FAIL: trade %d long %d/1 entry %s/%s bar %d/%d "
                          "exit %s/%s bar %d/%d units %.17g/%.17g prices %.17g/10 %.17g/10\n",
                          name, i, int(t.is_long), t.entry_id.c_str(), entry, t.entry_bar_index,
-                         from, t.exit_id.c_str(), exit, t.exit_bar_index, to, t.qty, taken * step,
+                         from, t.exit_id.c_str(), exit, t.exit_bar_index, to, t.qty, units(taken),
                          t.entry_price, t.exit_price);
             return false;
         };

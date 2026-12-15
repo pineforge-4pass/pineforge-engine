@@ -331,8 +331,7 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
             _unsupported(name)
     if _strategy.load_probe_requests(case.directory) is not None:
         _unsupported("probe_requests")
-    supported_runtime = {
-        "timezone", "session", "mintick", "pointvalue", "syminfo_metadata",
+    supported_runtime = _strategy.SYMBOL_RUNTIME_KEYS | {
         "bar_magnifier", "magnifier_samples", "magnifier_distribution",
         "magnifier_volume_weighted",
     }
@@ -455,18 +454,11 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
     exclusive = served_range is not None and _strategy._tv_tape_has_exclusive_range_end(
         case.directory, params)
 
-    syminfo = {}
-    for key in ("timezone", "session", "mintick", "pointvalue"):
-        value = kwargs.get("syminfo_" + key)
-        if value is not None:
-            syminfo[key] = value
-    for key, value in (kwargs.get("syminfo_metadata") or {}).items():
-        if key != "mincontract":
-            _unsupported("runtime_overrides.syminfo_metadata." + key)
-        syminfo[key] = value
+    syminfo = _strategy.runner_syminfo(kwargs)
     if syminfo:
         syminfo_path = directory / "syminfo.json"
-        syminfo_path.write_bytes(_json_bytes(syminfo))
+        # The engine applies numeric metadata in the order supplied.
+        syminfo_path.write_text(json.dumps(syminfo, allow_nan=False), encoding="utf-8")
         syminfo_path.chmod(0o444)
         _remember(hashes, syminfo_path)
         argv += ["--syminfo", str(syminfo_path)]

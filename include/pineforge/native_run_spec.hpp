@@ -111,12 +111,9 @@ enum class NativeOpenBarView : std::uint32_t {
     OpenOnly = 1,
 };
 
-/// A generic instrument price grid. The kernel otherwise treats price_tick as
-/// the slippage multiplier only, so an unset grid leaves every booked price
-/// exactly as the path presented it. QuantizeFills books the fill on the tick
-/// ladder; QuantizeFillsAndTriggers additionally tests a resting trigger
-/// against the tick-quantized path. Source-language tick quirks are not
-/// spelled here: they remain source-layer policy on top of None.
+/// QuantizeFills books on the price ladder. QuantizeFillsAndTriggers
+/// also tests resting triggers on that ladder. With neither a tick nor
+/// a mode, both use the machine unit.
 enum class NativePriceGrid : std::uint32_t {
     None = 0,
     QuantizeFills = 1,
@@ -623,7 +620,7 @@ inline constexpr std::uint32_t kNativeDefaultRecalculationsPerPoint = 8;
 /// applied at begin. This aggregate owns no host phase, consumed-run counter,
 /// parsed-calendar authority, physical account, or C transport presence mask.
 /// Empty required strings and zero capital/value/FX defaults make an incomplete
-/// value invalid; price_tick == 0 explicitly selects unquantized prices. No
+/// value invalid; a missing price or quantity step uses the machine unit. No
 /// timezone/timeframe/instrument facts are inferred.
 struct NativeRunSpec {
     native_order::RunIdentity identity;
@@ -654,16 +651,14 @@ struct NativeRunSpec {
     double initial_capital = 0.0;
     double point_value = 0.0;
     double account_fx = 0.0;    // One positive scalar, not a timestamped FX series.
-    double price_tick = 0.0;       // Finite, nonnegative; zero means unquantized prices.
-    std::uint32_t slippage_ticks = 0; // <= INT_MAX; raw +/- ticks*tick, no snap.
-    /// Opt-in instrument grid. None keeps unquantized prices; both quantizing
-    /// modes require price_tick > 0 and round before slippage.
+    double price_tick = 0.0;       // Finite, nonnegative; zero leaves the tick unspecified.
+    std::uint32_t slippage_ticks = 0; // <= INT_MAX; applied after rounding.
     NativePriceGrid price_grid = NativePriceGrid::None;
     NativeGridRounding grid_rounding = NativeGridRounding::HalfUp;
     NativeFeeKind fee_kind = NativeFeeKind::Percent;
     double fee_value = 0.0;     // A percent for Percent (0.1 charges 0.1 % of the
                                // absolute account notional), else cash per unit/execution.
-    std::optional<double> quantity_grid; // Positive; admission only, no resize.
+    std::optional<double> quantity_grid; // Positive when declared; otherwise one machine unit.
     NativeCloseExecution close_execution = NativeCloseExecution::NextEligiblePoint;
     NativeAbortReporting abort_reporting = NativeAbortReporting::Error;
     std::optional<double> max_abs_units; // Positive resulting-book opening cap.
@@ -936,12 +931,8 @@ struct NativeRunSpecValidation {
 /// converted into typed failure facts; the supplied spec is never changed.
 NativeRunSpecValidation validate_native_run_spec(const NativeRunSpec& spec) noexcept;
 
-/// Validate the WHOLE value first, then canonicalize its admitted numeric
-/// negative zero (fee_value) to positive zero. Failure preserves every input
-/// bit/string/optional. Positive-only fields cannot admit either zero sign;
-/// price_tick admits and preserves both zero signs, and absent optionals have no
-/// payload. Literal strings/numbers are never otherwise rewritten. There is no
-/// second validated/live configuration wrapper.
+/// Validate the whole value before filling missing steps and canonicalizing
+/// the fee's negative zero. Failure preserves every input bit/string/optional.
 /// Host usage: copy input into a candidate, normalize candidate, then stage
 /// that same spec atomically; own copy-allocation/lifecycle failure handling.
 NativeRunSpecValidation normalize_native_run_spec(NativeRunSpec& spec) noexcept;

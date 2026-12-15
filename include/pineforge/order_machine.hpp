@@ -1,5 +1,6 @@
 #pragma once
 
+#include <pineforge/order_action.hpp>
 #include <pineforge/price_grid.hpp>
 #include <pineforge/quantity_intent.hpp>
 
@@ -30,29 +31,6 @@ inline bool whole_price_count(double x) {
     return std::isfinite(x) && x >= 1 && x == std::round(x);
 }
 
-// The tick is minmove / pricescale. A declared move determines
-// the denominator too, provided it reproduces the instrument's tick.
-inline double price_scale(double tick, double declared, double move) {
-    if (whole_price_count(declared)) {
-        if (std::round(tick * declared) / declared == tick) return declared;
-        // Cancelling common decimal zeros can change the last bit of a product.
-        if (whole_price_count(move)) {
-            double count = move, scale = declared;
-            for (;;) {
-                if (tick == count / scale || tick == count * (1.0 / scale)) return declared;
-                if (std::fmod(count, 10) != 0 || std::fmod(scale, 10) != 0) break;
-                count /= 10;
-                scale /= 10;
-            }
-        }
-    }
-    if (whole_price_count(move) && tick > 0) {
-        const double scale = std::round(move / tick);
-        if (whole_price_count(scale) && move / scale == tick) return scale;
-    }
-    return 0;
-}
-
 // The size after any position limit, before conversion to the book count.
 struct StepCountOverflow : std::overflow_error {
     explicit StepCountOverflow(double amount)
@@ -81,6 +59,23 @@ struct PriceSteps {
         return {tick, unit, move, scale};
     }
 };
+
+struct RunGrid {
+    double tick;
+    double step;
+    PriceSteps prices;
+};
+
+// A pair specifies the tick by division. With only a tick, keep its exact
+// spelling as the price step. Missing increments use the book's own unit.
+inline RunGrid fill_run_grid(double tick, double step, double scale = 0, double move = 0) noexcept {
+    if (!(step > 0) || !std::isfinite(step)) step = order_action::quantity_unit;
+    if (whole_price_count(scale) && whole_price_count(move))
+        return {move / scale, step, {1.0 / scale, move, scale}};
+    if (!(tick > 0) || !std::isfinite(tick)) tick = order_action::quantity_unit;
+    // Taking the reciprocal twice can move the tick by one bit.
+    return {tick, step, {tick, 1, 1.0 / tick}};
+}
 
 // Compare the distance past the last tick with the band in price steps.
 // Subtracting the band before rounding can lose the last bit of a level

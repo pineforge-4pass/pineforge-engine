@@ -1,10 +1,8 @@
 """Compatibility checks for parity feed and lot selection."""
 
 import json
-import os
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import run_strategy as runner
 
@@ -31,10 +29,9 @@ class ParityDefaultsTests(unittest.TestCase):
         return {"PINEFORGE_CORPUS_PARITY": "1",
                 "PINEFORGE_CORPUS_DEFAULTS": json.dumps(self.catalog)}
 
-    def minimum(self, path, **strings):
-        kwargs = {"syminfo_metadata": None, "syminfo_strings": strings}
-        with patch.dict(os.environ, self.environment()):
-            runner._declare_corpus_mincontract(path, kwargs)
+    def minimum(self, path, **overrides):
+        _, kwargs = runner.inputs_run_kwargs(
+            {"runtime_overrides": overrides}, path.parent, path, env=self.environment())
         return (kwargs["syminfo_metadata"] or {}).get("mincontract")
 
     def test_bare_ticker_does_not_inherit_a_catalog_minimum(self):
@@ -44,9 +41,9 @@ class ParityDefaultsTests(unittest.TestCase):
     def test_arbitrary_chart_has_no_inferred_instrument(self):
         self.assertIsNone(self.minimum(self.chart))
 
-    def test_empty_catalog_keeps_the_source_minimum(self):
+    def test_source_has_no_implicit_minimum(self):
         self.catalog = {}
-        self.assertEqual(self.minimum(runner._derive_corpus_feeds.SOURCE_1M.resolve()), 0.0001)
+        self.assertIsNone(self.minimum(runner._derive_corpus_feeds.SOURCE_1M.resolve()))
 
     def test_catalog_cannot_reassign_the_chart_instrument(self):
         self.catalog["feeds"][str(self.chart)]["tickerid"] = "EX:OTHER"
@@ -69,9 +66,11 @@ class ParityDefaultsTests(unittest.TestCase):
         source = runner._corpus_parity_magnifier_feed(window, {}, self.environment())
         self.assertEqual(source, str(runner._derive_corpus_feeds.SOURCE_1M))
 
-    def test_empty_catalog_keeps_the_default_chart_minimum(self):
+    def test_default_chart_uses_only_a_declared_minimum(self):
         self.catalog = {}
-        self.assertEqual(self.minimum(runner.DERIVED_15M.resolve()), 0.0001)
+        chart = runner.DERIVED_15M.resolve()
+        self.assertIsNone(self.minimum(chart))
+        self.assertEqual(self.minimum(chart, mincontract=0.375), 0.375)
 
 
 if __name__ == "__main__":

@@ -397,8 +397,8 @@ void rounding_snaps_the_level() {
     }, 0.01, "l7b-rounding-cent");
 }
 
-// A rounding needs a positive tick at acceptance, exactly like a tick
-// spelling; an unknown rounding is refused rather than read as Raw.
+// A missing tick supplies a grid for rounding. An unknown rounding
+// is still refused rather than read as Raw.
 void rounding_is_validated_at_acceptance() {
     Host host;
     no::SubmitResult half_up, unknown, raw;
@@ -414,11 +414,9 @@ void rounding_is_validated_at_acceptance() {
         leg.anchor = no::FromOwnerFill{-0.1, false, no::NativeAnchorRounding::Raw};
         raw = base.submit(leg);
     };
-    // price_tick == 0 is the explicit unquantized run.
     run(host, bracket_spec("l7b-rounding-no-tick", 0.0), {100.0, 100.0});
-    CHECK(half_up.status == no::SubmitStatus::Rejected);
-    REQUIRE(half_up.reason.has_value());
-    CHECK(*half_up.reason == no::RequestRejectReason::InvalidTrigger);
+    CHECK(half_up.status == no::SubmitStatus::Accepted);
+    CHECK(!half_up.reason.has_value());
     CHECK(unknown.status == no::SubmitStatus::Rejected);
     REQUIRE(unknown.reason.has_value());
     CHECK(*unknown.reason == no::RequestRejectReason::InvalidTrigger);

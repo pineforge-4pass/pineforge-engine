@@ -1711,6 +1711,33 @@ class ServedRangeGateTests(unittest.TestCase):
                 finally:
                     work.chmod(0o755)
 
+    def test_jailed_command_uses_the_direct_price_grid(self) -> None:
+        import run_parity_jailed
+
+        grid = {"pricescale": 100, "minmove": 25}
+        for fields in (grid, {"syminfo_metadata": grid}):
+            with self.subTest(fields=fields), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                feed, _ = self._reference(d, {"runtime_overrides": {"mintick": 0.25, **fields}})
+                (d / "generated.cpp").touch()
+                (d / "strategy.so").touch()
+                work = d / "run"
+                work.mkdir()
+                case = run_parity_jailed._case_metadata(d)
+                try:
+                    request = run_parity_jailed._prepare(
+                        case, work, SimpleNamespace(run_json=d / "run_json.py"))
+                    path = Path(request.argv[request.argv.index("--syminfo") + 1])
+                    symbol = json.loads(path.read_text(encoding="utf-8"))
+                finally:
+                    work.chmod(0o755)
+                _, direct = run_strategy.inputs_run_kwargs(case.params, d, feed)
+                self.assertEqual(direct["syminfo_mintick"], 0.25)
+                self.assertEqual(symbol["mintick"], direct["syminfo_mintick"])
+                for key, value in grid.items():
+                    self.assertEqual(direct["syminfo_metadata"][key], value)
+                    self.assertEqual(symbol["syminfo_metadata"][key], value)
+
     # Harness guard, no TradingView side: refusal of a malformed record.
     def test_main_refuses_a_malformed_served_range_before_building_the_window(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

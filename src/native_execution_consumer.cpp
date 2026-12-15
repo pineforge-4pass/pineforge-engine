@@ -3295,6 +3295,7 @@ NativeSetupResult NativeExecutionConsumer::configure_spec(BacktestEngine& engine
         render(engine, "native run spec rejected");
         return result;
     }
+    candidate.price_tick = engine.symbol_grid(candidate.price_tick, *candidate.quantity_grid).tick;
     if (const auto* completed = std::get_if<NativeCompleted>(&state_)) {
         prior_spec = &completed->spec;
     }
@@ -4329,18 +4330,18 @@ private:
 };
 
 double NativeExecutionConsumer::declared_scale(const BacktestEngine& engine, double tick) const {
-    return order_machine::price_scale(
-        tick, engine.get_syminfo_metadata("pricescale"), engine.get_syminfo_metadata("minmove"));
+    const double scale = engine.get_syminfo_metadata("pricescale");
+    const double move = engine.get_syminfo_metadata("minmove");
+    if (!order_machine::whole_price_count(scale) && !order_machine::whole_price_count(move)) return 0;
+    return order_machine::fill_run_grid(tick, engine.qty_step_, scale, move).prices.scale;
 }
 
 double NativeExecutionConsumer::working_level(const BacktestEngine& engine, double level, bool above) const {
     const double tick = engine.price_tick_at(level);
     if (!(tick > 0) || !std::isfinite(level)) return level;
-    const double scale = declared_scale(engine, tick);
-    if (!(scale > 0)) return level;
-    const auto side = above ? order_machine::Side::Buy : order_machine::Side::Sell;
-    return order_machine::on_tick({order_machine::Price::Stop, level}, side, tick,
-        order_machine::PriceSteps{1.0 / scale, 0, scale}).level;
+    if (!(declared_scale(engine, tick) > 0)) return level;
+    const auto grid = engine.symbol_grid(tick, engine.qty_step_);
+    return grid.prices.grid(grid.tick).directional(level, above);
 }
 
 // Resolve each working level once, relative to the quote at

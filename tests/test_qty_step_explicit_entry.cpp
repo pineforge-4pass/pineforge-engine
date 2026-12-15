@@ -69,6 +69,10 @@ double decimal_floor(Decimal quotient, Decimal step) {
         / static_cast<double>(power10(places));
 }
 
+double machine_floor(double quantity) {
+    return std::floor(std::abs(quantity) / order_action::quantity_unit) * order_action::quantity_unit;
+}
+
 std::uint64_t bits(double value) {
     std::uint64_t out = 0;
     std::memcpy(&out, &value, sizeof out);
@@ -146,7 +150,7 @@ void check_explicit_entry(const char* row, double request, Decimal requested,
         const double expected = decimal_floor(requested, step);
         CHECK(bits(probe.last_trade_quantity()) == bits(expected));
     } else {
-        CHECK(bits(probe.last_trade_quantity()) == bits(request));
+        CHECK(bits(probe.last_trade_quantity()) == bits(machine_floor(request)));
     }
 }
 
@@ -182,7 +186,7 @@ void test_explicit_entry_path() {
                          3.3900000000000006, Decimal{33900000000000006LL, 16},
                          step);
 
-    // With no grid, expected is the original request with identical bits.
+    // Without a declaration the request is just below 339 million units.
     check_explicit_entry("below 3.39, zero step",
                          3.3899999999998727, Decimal{33899999999998727LL, 16},
                          step, false);
@@ -293,7 +297,7 @@ void test_explicit_order_decimal_boundary(const char* cancel_control_row = nullp
             const double step = row.has_grid ? decimal_value(row.step) : 0.0;
             // Integer decimal division is independent of both engine floors.
             const double expected = row.has_grid
-                ? decimal_floor(row.magnitude, row.step) : std::abs(row.request);
+                ? decimal_floor(row.magnitude, row.step) : machine_floor(row.request);
             ExplicitOrderProbe probe(row.request, step, is_long);
             probe.run(bars.data(), static_cast<int>(bars.size()));
             CHECK(probe.last_error().empty());
@@ -321,7 +325,7 @@ void test_explicit_order_decimal_boundary(const char* cancel_control_row = nullp
                         is_long ? "long" : "short", row.name);
             const double step = row.has_grid ? decimal_value(row.step) : 0.0;
             const double expected = row.has_grid
-                ? decimal_floor(row.magnitude, row.step) : std::abs(row.request);
+                ? decimal_floor(row.magnitude, row.step) : machine_floor(row.request);
             // A selected cancellation-only control also runs on the earlier
             // unfloored tree. Its quantities must equal either the independent
             // decimal floor or the raw input magnitude. The default matrix
@@ -419,9 +423,7 @@ void test_oca_cancel_floored_opposite_bound() {
     }
 }
 
-// #1181: pins cash and percent-of-equity lot flooring once a run declares
-// qty_step or mincontract on syminfo metadata (and the unfloored control when
-// neither key is declared).
+// Cash and percent sizing use the declared lot size or whole machine units.
 class CashPercentStepProbe final : public pineforge::source::PineStrategyHost {
 public:
     CashPercentStepProbe(QtyType qty_type, double qty_value, bool is_long,
@@ -524,7 +526,7 @@ void test_cash_and_percent_qty_step_floor() {
                 CHECK(std::fabs(trade.pnl - row.expected_pnl) <= 1e-6);
             } else {
                 CHECK(trade.qty > row.expected_qty + 1e-5);
-                CHECK(std::fabs(trade.qty - row.cash_budget / row.entry_price) <= 1e-9);
+                CHECK(trade.qty == machine_floor(row.cash_budget / row.entry_price));
             }
         }
     }

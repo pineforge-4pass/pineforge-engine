@@ -135,36 +135,4 @@ private:
     }
 };
 
-// Order placement uses the declared scale for all levels, including
-// trail starts. Only an absent declaration uses the order grid fallback.
-struct LevelSpacing {
-    static constexpr double band_points = PriceGrid::band_points;
-    double unit;
-
-    static int decimals(double tick) noexcept {
-        if (tick <= 0.0) return -1;
-        double scale = 1;
-        for (int n = 0; n <= 10; ++n) {
-            const double k = std::round(tick * scale);
-            if (k >= 1.0 && k / scale == tick) return n;
-            scale *= 10.0;
-        }
-        return -1;
-    }
-
-    static double inferred_scale(double tick) noexcept {
-        const int n = decimals(tick);
-        const double inverse = std::round(1.0 / tick);
-        if (inverse > 0 && 1.0 / inverse == tick && (n < 0 || n > 2))
-            return inverse;
-        return n < 0 ? 0 : std::pow(10.0, n);
-    }
-
-    static LevelSpacing for_tick(double tick, double declared) noexcept {
-        const double scale = declared > 0 ? declared : inferred_scale(tick);
-        if (!(scale > 0)) return {};
-        return {1.0 / scale};
-    }
-};
-
 } // namespace pineforge::internal

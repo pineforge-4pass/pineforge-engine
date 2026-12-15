@@ -348,12 +348,10 @@ PineStrategyConfig source::PineStrategyHost::apply_overrides(
 StagedConfiguration source::PineStrategyHost::staged_configuration() const {
     StagedConfiguration staged;
     staged.syminfo = syminfo_;
-    // Use the same quotient for working levels and the prices that reach them.
-    // Multiplying by the reciprocal can put a half tick on the other side.
-    const double scale = get_syminfo_metadata("pricescale");
-    const double move = get_syminfo_metadata("minmove");
-    if (order_machine::whole_price_count(scale) && order_machine::whole_price_count(move))
-        staged.syminfo.mintick = move / scale;
+    const auto grid = symbol_grid(syminfo_.mintick, qty_step_);
+    staged.syminfo.mintick = grid.tick;
+    staged.syminfo.qty_step = grid.step;
+    staged.quantity_grid = grid.step;
     staged.inputs = inputs_;
     staged.chart_timezone = chart_timezone_;
     if (!account_fx_identity_) {
@@ -361,7 +359,6 @@ StagedConfiguration source::PineStrategyHost::staged_configuration() const {
         staged.account_fx_effective_from_ms = account_currency_fx_timestamps_;
         staged.account_fx_per_quote = account_currency_fx_rates_;
     }
-    if (std::isfinite(qty_step_) && qty_step_ > 0.0) staged.quantity_grid = qty_step_;
     staged.instrument_feeds.reserve(symbol_feeds_.size());
     for (std::size_t i = 0; i < symbol_feeds_.size(); ++i) {
         const NativeInstrumentFeed& feed = installed_symbol_feed(i);

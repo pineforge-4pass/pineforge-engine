@@ -1037,10 +1037,10 @@ int margin_revival_main() {
         const bool replaced = variant == 1 || variant == 3;
         const bool standing = variant == 5 || variant == 6;
         const int expected = standing ? 2 : 1;
-        // At 116 the shortfall is 9280 - 8720. In steps of 0.0001,
-        // 560 / 116 gives 48275 whole steps, and the call takes four times that.
-        constexpr double called = 193100 * 0.0001;
-        constexpr double remaining = 606900 * 0.0001;
+        // The shortfall divided by the mark buys 482,758,620 whole units.
+        constexpr auto cut = 4LL * 482'758'620;
+        constexpr double called = cut * order_action::quantity_unit;
+        constexpr double remaining = (8'000'000'000LL - cut) * order_action::quantity_unit;
         const ScriptHost::Liquidations expected_call{{kMarginBar, 116.0, called}};
         for (const auto* run : {&erased, &kept}) {
             CHECK(run->liquidations == expected_call);
