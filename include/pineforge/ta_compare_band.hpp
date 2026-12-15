@@ -36,7 +36,7 @@ namespace pineforge {
 inline constexpr double kFloatCompareBand = 1e-10;
 
 inline bool float_band_eq(double a, double b) {
-    return std::isfinite(a) && std::isfinite(b) && std::fabs(a - b) <= kFloatCompareBand;
+    return std::fabs(a - b) <= kFloatCompareBand;
 }
 
 inline bool float_band_ne(double a, double b) {

@@ -231,6 +231,7 @@ double direct_mfi(const std::vector<double>& s, const std::vector<double>& v, st
             else if (pineforge::float_band_lt(s[j], s[j - 1])) lower += flow;
         }
         if (std::isnan(upper) || std::isnan(lower)) return NA;
+        // Recorded on TradingView (TA reading).
         if (lower == 0) return 100.0;
         return 100.0 - 100.0 / (1.0 + upper / lower);
     }
@@ -247,6 +248,7 @@ double direct_mfi(const std::vector<double>& s, const std::vector<double>& v, st
         pos_sum += pos;
         neg_sum += neg;
     }
+    // Recorded on TradingView (TA reading).
     if (neg_sum == 0) return 100.0;
     return 100.0 - 100.0 / (1.0 + pos_sum / neg_sum);
 }
@@ -285,6 +287,7 @@ double direct_rising(const std::vector<double>& s, std::size_t i, std::size_t n)
     const std::vector<double> window = present(s, i, n + 1);
     if (window.empty()) return 0.0;
     for (std::size_t k = 1; k < window.size(); ++k) {
+        // Recorded on TradingView (TA reading).
         if (window[k] <= window[k - 1]) return 0.0;
     }
     return 1.0;
@@ -294,6 +297,7 @@ double direct_falling(const std::vector<double>& s, std::size_t i, std::size_t n
     const std::vector<double> window = present(s, i, n + 1);
     if (window.empty()) return 0.0;
     for (std::size_t k = 1; k < window.size(); ++k) {
+        // Recorded on TradingView (TA reading).
         if (window[k] >= window[k - 1]) return 0.0;
     }
     return 1.0;
@@ -644,6 +648,7 @@ void held_stoch_on_missing_close() {
         pineforge::source::SeriesStoch series;
         for (std::size_t i = 0; i < t.bars(); ++i) {
             const bool gap = std::isnan(t.source[i]);
+            // Recorded on TradingView (TA reading).
             const double expected = direct_stoch(t, gap ? i - 1 : i, n);
             const auto read = [&](auto& object, const char* path, auto... extra) {
                 const auto high = t.high[i], low = t.low[i], src = t.source[i];

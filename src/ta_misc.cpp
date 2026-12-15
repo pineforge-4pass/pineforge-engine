@@ -25,6 +25,9 @@ namespace ta {
 
 namespace {
 
+double linreg_value(const OwnedDeque<double>&, int, double);
+double correlation_value(const OwnedDeque<double>&, const OwnedDeque<double>&, int);
+
 // The tolerant `<=` (ta_compare_band.hpp): the band that used to live
 // here is the engine-wide constant now that ta.dmi decides on it too.
 bool percentrank_less_equal(double lhs, double rhs) {
@@ -51,6 +54,11 @@ double Linreg::compute(double src, double offset) {
         buffer_.pop_front();
     }
 
+    return linreg_value(buffer_, length_, offset);
+}
+
+namespace {
+double linreg_value(const OwnedDeque<double>& buffer_, int length_, double offset) {
     int N = (int)buffer_.size();
     if (N < length_) {
         return na<double>();
@@ -78,6 +86,7 @@ double Linreg::compute(double src, double offset) {
     double intercept = (sum_y - slope * sum_x) / N;
     return intercept + slope * (N - 1 - offset);
 }
+}  // namespace
 
 // --- PercentRank ---
 
@@ -169,6 +178,12 @@ double Correlation::compute(double src1, double src2) {
     x_buffer_.push_back(src1);
     y_buffer_.push_back(src2);
     if ((int)x_buffer_.size() > length_) { x_buffer_.pop_front(); y_buffer_.pop_front(); }
+    return correlation_value(x_buffer_, y_buffer_, length_);
+}
+
+namespace {
+double correlation_value(const OwnedDeque<double>& x_buffer_, const OwnedDeque<double>& y_buffer_,
+                         int length_) {
     int n = (int)x_buffer_.size();
     if (n < length_) return na<double>();
     double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
@@ -182,6 +197,7 @@ double Correlation::compute(double src1, double src2) {
     if (den == 0) return 0.0;
     return (n * sxy - sx * sy) / den;
 }
+}  // namespace
 
 // ============================================================================
 // PercentileWindow
@@ -280,27 +296,7 @@ double PercentileLinearInterpolation::compute(double src, double percentage) {
 double Linreg::recompute(double src, double offset) {
     if (buffer_.empty()) return compute(src, offset);
     buffer_.back() = src;
-
-    int N = (int)buffer_.size();
-    if (N < length_) return na<double>();
-
-    double sum_x = 0.0, sum_y = 0.0, sum_xy = 0.0, sum_x2 = 0.0;
-    for (int i = 0; i < N; i++) {
-        double y = buffer_[i];
-        if (is_na(y)) return na<double>();
-        double x = (double)i;
-        sum_x += x;
-        sum_y += y;
-        sum_xy += x * y;
-        sum_x2 += x * x;
-    }
-
-    double denom = N * sum_x2 - sum_x * sum_x;
-    if (denom == 0.0) return sum_y / N;
-
-    double slope = (N * sum_xy - sum_x * sum_y) / denom;
-    double intercept = (sum_y - slope * sum_x) / N;
-    return intercept + slope * (N - 1 - offset);
+    return linreg_value(buffer_, length_, offset);
 }
 
 // --- PercentRank ---
@@ -339,19 +335,7 @@ double Correlation::recompute(double src1, double src2) {
     x_buffer_.back() = src1;
     y_buffer_.back() = src2;
 
-    int n = (int)x_buffer_.size();
-    if (n < length_) return na<double>();
-
-    double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
-    for (int i = 0; i < n; i++) {
-        sx += x_buffer_[i]; sy += y_buffer_[i];
-        sxx += x_buffer_[i] * x_buffer_[i];
-        syy += y_buffer_[i] * y_buffer_[i];
-        sxy += x_buffer_[i] * y_buffer_[i];
-    }
-    double den = std::sqrt((n * sxx - sx * sx) * (n * syy - sy * sy));
-    if (den == 0) return 0.0;
-    return (n * sxy - sx * sy) / den;
+    return correlation_value(x_buffer_, y_buffer_, length_);
 }
 
 // --- PercentileNearestRank ---

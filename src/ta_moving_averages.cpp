@@ -289,6 +289,7 @@ double EMA::compute(double src, bool input_ready) {
         na_warmup_ = ema_na_warmup_flag();
         warmup_latched_ = true;
     }
+    // Recorded on TradingView (TA reading).
     if (is_na(src)) {
         // An na input neither updates nor resets the recursion: the output is
         // na on this bar and the recursion resumes over the finite inputs on

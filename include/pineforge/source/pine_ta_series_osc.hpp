@@ -122,25 +122,10 @@ inline constexpr std::size_t kMaxHistorySlots =
 // function's name.
 inline std::uint64_t checked_length(double length, const char* function,
                                     std::int64_t maximum) {
-    if (!std::isfinite(length)) {
-        throw coded<std::runtime_error>(
-            RunFailureCode::pine_invalid_argument,
-            {{"function", function}, {"argument", "length"}, {"rule", "must_not_be_na"}},
-            run_error_bar_prefix() + "Invalid value of the 'length' argument in the '" +
-                function + "' function. It must not be na");
-    }
-    if (!(length >= 1.0)) {
-        // Truncated toward zero, saturating far outside any window.
-        const double truncated = std::trunc(length);
-        const long long shown = truncated < -1e15 ? static_cast<long long>(-1e15)
-                                                  : static_cast<long long>(truncated);
-        throw coded<std::runtime_error>(
-            RunFailureCode::pine_invalid_argument,
-            {{"function", function}, {"argument", "length"}, {"rule", "must_be_positive"}},
-            run_error_bar_prefix() + "Invalid value of the 'length' argument (" +
-                std::to_string(shown) + ") in the '" + function +
-                "' function. It must be > 0.");
-    }
+    // Only invalid periods need the shared diagnostic. Valid series
+    // periods retain their full unsigned range.
+    if (is_na(length) || length < 1.0)
+        simple_ta_length(length, function, "length");
     if (length >= 0x1p64) {
         constexpr auto last = std::numeric_limits<std::uint64_t>::max();
         if (maximum != 0) lookback_exceeded(last, maximum, length > 0x1p64);
@@ -306,6 +291,7 @@ private:
         const double hi = highest_.update_series(high, length, advance, true, "stoch").value;
         const double lo = lowest_.update_series(low, length, advance, false, "stoch").value;
         result_.begin_bar(advance);
+        // Recorded on TradingView (TA reading).
         return result_.finish(is_na(source), source, hi, lo);
     }
 

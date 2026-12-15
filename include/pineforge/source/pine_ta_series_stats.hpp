@@ -202,21 +202,13 @@ class SumWindow {
 public:
     explicit SumWindow(int length) : window_(length) {}
     double compute(double src) {
-        if (is_na(src)) {
-            window_.note_no_push();
-            return window_.seeded() ? window_.sum() : na<double>();
-        }
-        const double sum = window_.push(src);
-        return window_.seeded() ? sum : na<double>();
+        if (is_na(src)) window_.note_no_push();
+        else window_.push(src);
+        return window_.seeded() ? window_.sum() : na<double>();
     }
     double recompute(double src) {
-        if (is_na(src)) {
-            window_.unpush();
-            window_.note_no_push();
-            return window_.seeded() ? window_.sum() : na<double>();
-        }
-        const double sum = window_.repush(src);
-        return window_.seeded() ? sum : na<double>();
+        window_.unpush();
+        return compute(src);
     }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         window_.observe_owned_storage(out);

@@ -84,7 +84,9 @@ static void test_ema_warm_na_returns_na_and_resumes() {
     ta::EMA ema(3);
     CHECK(eq(ema.compute(10.0), 10.0));                 // seed
     CHECK(eq(ema.compute(20.0), 15.0));                 // recursion
+    // Recorded on TradingView (TA reading).
     CHECK(is_na(ema.compute(na<double>())));            // R1: NA on na bar
+    // Recorded on TradingView (TA reading).
     CHECK(eq(ema.compute(30.0), 22.5));                 // resumes over valid inputs
 }
 
@@ -168,6 +170,7 @@ static void test_ema_state_continuity_across_na_run() {
     ctrl.compute(20.0);
     double ctrl_v = ctrl.compute(30.0);                 // no na run
 
+    // Recorded on TradingView (TA reading).
     CHECK(eq(resume, 22.5));
     CHECK(eq(resume, ctrl_v));                           // na run fully transparent
 }

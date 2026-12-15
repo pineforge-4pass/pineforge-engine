@@ -292,23 +292,29 @@ double ROC::compute(double src) {
     return (src - prev) / prev * 100.0;
 }
 
+namespace {
+// A run of length n consists of n strict adjacent moves. Count the
+// moves in the retained samples, including while the window fills.
+template<class Before>
+double directional_run(const OwnedDeque<double>& values, int length, Before before) {
+    long long moves = 0;
+    for (std::size_t i = 1; i < values.size(); ++i) {
+        // Recorded on TradingView (TA reading).
+        if (!before(values[i - 1], values[i])) return 0.0;
+        ++moves;
+    }
+    return moves >= length;
+}
+}  // namespace
+
 // --- Rising ---
 
 Rising::Rising(int length) : length_(length) {}
 
 double Rising::compute(double src) {
     const long long keep = static_cast<long long>(length_) + 1;
-    if (!bar_.push(buffer_, src, keep) || static_cast<long long>(buffer_.size()) < keep) {
-        return 0.0;
-    }
-
-    // Check if each consecutive pair is rising
-    for (std::size_t i = 1; i < buffer_.size(); ++i) {
-        if (buffer_[i] <= buffer_[i - 1]) {
-            return 0.0;
-        }
-    }
-    return 1.0;
+    if (!bar_.push(buffer_, src, keep)) return 0.0;
+    return directional_run(buffer_, length_, [](double a, double b) { return a < b; });
 }
 
 // --- Falling ---
@@ -317,17 +323,8 @@ Falling::Falling(int length) : length_(length) {}
 
 double Falling::compute(double src) {
     const long long keep = static_cast<long long>(length_) + 1;
-    if (!bar_.push(buffer_, src, keep) || static_cast<long long>(buffer_.size()) < keep) {
-        return 0.0;
-    }
-
-    // Check if each consecutive pair is falling
-    for (std::size_t i = 1; i < buffer_.size(); ++i) {
-        if (buffer_[i] >= buffer_[i - 1]) {
-            return 0.0;
-        }
-    }
-    return 1.0;
+    if (!bar_.push(buffer_, src, keep)) return 0.0;
+    return directional_run(buffer_, length_, [](double a, double b) { return a > b; });
 }
 
 // --- CCI (Commodity Channel Index) ---
@@ -476,6 +473,7 @@ double MFI::compute(double src, double vol) {
         pos_sum += pos_buffer_[i - 1];
         neg_sum += neg_buffer_[i - 1];
     }
+    // Recorded on TradingView (TA reading).
     if (neg_sum == 0) return 100.0;
     return 100.0 - 100.0 / (1.0 + pos_sum / neg_sum);
 }

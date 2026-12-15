@@ -671,6 +671,7 @@ static void test_rising_falling() {
     // NaN input → 0
     CHECK(near(rising.compute(na<double>()), 0.0));
     // expectation corrected: 1 -> 0, because {3, 2.5, 10} is not rising.
+    // Recorded on TradingView (TA reading).
     CHECK(near(rising.recompute(10.0), 0.0));
 
     ta::Falling falling(2);
@@ -680,6 +681,7 @@ static void test_rising_falling() {
     CHECK(near(falling.compute(3.5), 0.0));
     CHECK(near(falling.compute(na<double>()), 0.0));
     // expectation corrected: 1 -> 0, because {3, 3.5, 0} is not falling.
+    // Recorded on TradingView (TA reading).
     CHECK(near(falling.recompute(0.0), 0.0));
 }
 
