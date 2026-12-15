@@ -37,10 +37,21 @@ inline constexpr const char* kNativeCalendarSemanticVersion = "native-calendar/v
 /// itself; CurrentExecution a synchronous execute_current. A host reads it off
 /// NativeDecisionContext::coordinate and never has to infer it.
 enum class NativePriceProvenance : std::uint8_t {
-#define PF_PRICE_TAG(name, byte, modeled) name = byte,
-    PF_NATIVE_PRICE_ORIGINS(PF_PRICE_TAG)
-#undef PF_PRICE_TAG
+    Confirmed = 0,
+    ObservedPrint = 1,
+    ModeledOHLCOpen = 2,
+    ModeledOHLCClose = 3,
+    CarriedOpen = 4,
+    AfterCalculationClose = 5,
+    PartialFinalized = 6,
+    Calculation = 7,
+    CurrentExecution = 8,
 };
+
+#define PF_CHECK_PRICE_TAG(name, byte, modeled) \
+    static_assert(static_cast<std::uint8_t>(NativePriceProvenance::name) == byte);
+PF_NATIVE_PRICE_ORIGINS(PF_CHECK_PRICE_TAG)
+#undef PF_CHECK_PRICE_TAG
 
 struct NativePriceOrigin {
     bool modeled;
