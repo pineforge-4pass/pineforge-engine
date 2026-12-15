@@ -350,6 +350,7 @@ void last_step(bool close_by_id) {
 }
 
 void close_surplus_and_limits() {
+    using Reason = pine::orders::Risk::Reason;
     Book b(CommissionType::PERCENT, 0, false);
     b.run.settle({b.call(Note::Entry, "seed", ""), Side::Buy, 1, 6, {}, 1, 6});
     b.run.settle({b.call(Note::Close, "seed", "return"), Side::Sell, 3, 7, {{6, 1}}, 2, 8});
@@ -358,15 +359,39 @@ void close_surplus_and_limits() {
     b.lot(0, 8, 2, "__close__seed", "return", 7, 2, 0);
 
     const char* loss = "Close Position (Max intraday Loss)";
-    b.run.settle({b.call(Note::Limit, "loss", loss), Side::Buy, 2, 8, {{8, 2}}});
+    const auto loss_close = b.run.close_for(Reason::LossPerDay).value();
+    b.run.notes.at(loss_close.ref).id = "loss";
+    b.run.settle({loss_close, Side::Buy, 2, 8, {{8, 2}}});
     b.position(0, 0, 0, 2, 3);
     b.row(1, "__close__seed", "return", 7, "", loss, 8, -2, 0, CloseCause::RiskLimit);
 
     const char* cap = "Close Position (Max number of filled orders in one day)";
     b.run.settle({b.call(Note::Order, "next", ""), Side::Buy, 1, 9, {}, 1, 12});
-    b.run.settle({b.call(Note::Limit, "cap", cap), Side::Sell, 1, 10, {{12, 1}}});
+    const auto cap_close = b.run.close_for(Reason::FillsPerDay).value();
+    b.run.notes.at(cap_close.ref).id = "cap";
+    b.run.settle({cap_close, Side::Sell, 1, 10, {{12, 1}}});
     b.position(0, 0, 0, 3, 5);
     b.row(2, "next", "", 9, "", cap, 10, 1, 0, CloseCause::FillCap);
+
+    const char* streak = "Close Position (Max consecutive loss days)";
+    b.run.settle({b.call(Note::Entry, "last", ""), Side::Buy, 1, 10, {}, 1, 15});
+    b.run.settle({b.run.close_for(Reason::LosingDays).value(), Side::Sell, 1, 9, {{15, 1}}});
+    b.row(3, "last", "", 10, "", streak, 9, 1, 0, CloseCause::Unspecified);
+}
+
+void drawdown_cause_follows_the_order() {
+    Book b(CommissionType::PERCENT, 0, false);
+    const auto entry = b.call(Note::Entry, "held", "");
+    const auto close = b.run.close_for(pine::orders::Risk::Reason::Drawdown).value();
+    b.run.settle({entry, Side::Buy, 1, 10, {}, 1, 17});
+    b.run.settle({close, Side::Sell, 1, 8, {{17, 1}}});
+    b.row(0, "held", "", 10, "", "Close Position (Max Drawdown)", 8, 1, 0, CloseCause::RiskLimit);
+
+    // Change only the displayed text of the same risk close.
+    b.run.notes.at(close.ref).comment = "Account limit";
+    b.run.settle({entry, Side::Buy, 1, 10, {}, 1, 23});
+    b.run.settle({close, Side::Sell, 1, 8, {{23, 1}}});
+    b.row(1, "held", "", 10, "", "Account limit", 8, 1, 0, CloseCause::RiskLimit);
 }
 
 // TradingView multiplies and divides even for one surviving lot. A reversal
@@ -473,5 +498,6 @@ int main() {
     last_step(false);
     last_step(true);
     close_surplus_and_limits();
+    drawdown_cause_follows_the_order();
     failed_part_ends_the_fill();
 }
