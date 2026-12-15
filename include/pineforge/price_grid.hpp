@@ -28,20 +28,23 @@ struct PriceGrid {
     double minmove() const noexcept { return std::round(tick / step()); }
 
     // Rule 12a: compare the difference in price steps before rounding.
-    double directional(double price, bool above, double slack) const noexcept {
-        if (!active()) return price;
-        return directional(price, above, minmove(), level_slack(tick, slack) / step());
+    double directional_ticks(double price, bool above, double move, double band) const noexcept {
+        const double direction = above ? 1 : -1;
+        const double y = direction * (price / step());
+        const double k = std::floor(y / move);
+        const double last = k * move;
+        const double ticks = y - last <= band ? k : k + 1;
+        return direction * ticks;
     }
 
     double directional(double price, bool above, double move, double band) const noexcept {
-        return project(price, [&](double points) {
-            const double direction = above ? 1 : -1;
-            const double y = direction * points;
-            const double k = std::floor(y / move);
-            const double last = k * move;
-            const double ticks = y - last <= band ? k : k + 1;
-            return direction * ticks * tick;
-        });
+        if (!active() || !std::isfinite(price)) return price;
+        return directional_ticks(price, above, move, band) * tick;
+    }
+
+    double directional(double price, bool above, double slack) const noexcept {
+        if (!active()) return price;
+        return directional(price, above, minmove(), level_slack(tick, slack) / step());
     }
 
     // Recognize an existing grid point without moving a price outside the band.

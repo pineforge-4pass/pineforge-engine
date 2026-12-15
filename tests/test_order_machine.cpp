@@ -3542,6 +3542,89 @@ void expect_invalid(const std::string& name, Run run) {
     throw std::runtime_error("accepted invalid " + name);
 }
 
+void missing_exit_levels() {
+    // A native host can supply a grid without a script.
+    struct Grid : Money {
+        Allowed asked(const Asked& request) override { return {request.units}; }
+        Due booked(const Booked&, Steps) override { return {}; }
+        Due look(double, Steps) override { return {}; }
+        ExitLevel exit_level() const override {
+            return [](double, PriceSteps, Price price, Side) {
+                expect(!std::isnan(price.level), "missing price reached the grid");
+                return price.level;
+            };
+        }
+    } grid;
+    const double none = std::numeric_limits<double>::quiet_NaN();
+    const auto check = [&](const char* name, std::vector<Leg> legs, Price::Kind kind,
+                           double open, double price, std::size_t text) {
+        Machine m({1, 1, 1}, lot_rank, &grid);
+        m.start();
+        m.order({"lot", "lot"}, Side::Buy, 1);
+        const auto exit = [&] { m.exit({"out", "out"}, {"lot"}, QuantityIntent::all(), legs); };
+        exit();
+        m.restore(m.snapshot());
+        const auto births = m.jump(10);
+        expect(!births.empty() && births.front().opened == 1, "NOT COMPARED: expected one opening");
+        if (kind == Price::Market) {
+            // Recorded on TradingView (2026-12-15): the missing limit
+            // takes the first open with slippage and its own comment.
+            expect(births.size() == 2 && births.back().price_order.kind == kind
+                   && births.back().price == price && m.sender(births.back()).text == text, name);
+            return;
+        }
+        expect(births.size() == 1 && m.held() == 1, name);
+        m.start();
+        exit();
+        const auto fills = m.jump(open);
+        expect(fills.size() == 1 && fills.front().price_order.kind == kind
+               && fills.front().price == price && m.sender(fills.front()).text == text, name);
+    };
+    // Recorded on TradingView (2026-12-15): a limit without a level
+    // trades at the open even when a stop is already crossed.
+    check("unpriced limit", {{Price::Stop, 11, false, 0, 2}, {Price::Limit, none, true, 0, 1}},
+          Price::Market, 10, 9, 1);
+    // Recorded on TradingView (2026-12-15): a stop without a level
+    // never trades and leaves a finite limit working.
+    check("unpriced stop", {{Price::Stop, none, true}, {Price::Limit, 12, false, 0, 1}},
+          Price::Limit, 12, 12, 1);
+    // Recorded on TradingView (2026-12-15): a trail without a start
+    // never runs; the fixed stop alone can trade.
+    check("unpriced start", {{Price::Trail, none, true}, {Price::Stop, 9, false, 0, 2}},
+          Price::Stop, 8, 7, 2);
+    // Recorded on TradingView (2026-12-15): a finite limit supplies
+    // the price when the profit distance has no level.
+    check("priced term", {{Price::Limit, none, true}, {Price::Limit, 12, false, 0, 1}},
+          Price::Limit, 12, 12, 1);
+
+    // Derived from the list order of exits; no TradingView reading of two such exits
+    const auto all = QuantityIntent::all();
+    const auto reserve_first = [&](Steps size, QuantityIntent claim) {
+        Machine m({1, 1}, lot_rank, &grid);
+        add_lot(m, Side::Buy, "lot", size);
+        m.exit({"A", "A"}, {"lot"}, claim, {});
+        return m;
+    };
+    const auto profit = [&](Machine& m) {
+        m.exit({"B", "B"}, {"lot"}, all, {{Price::Limit, none, true}});
+    };
+    auto full = reserve_first(1, all);
+    auto closing = full;
+    profit(full);
+    expect_fills(full.jump(100), {});
+    expect(full.held() == 1, "an unpriced profit took the first claim");
+
+    auto half = reserve_first(2, QuantityIntent::fraction(1, 2));
+    profit(half);
+    const auto rest = half.jump(100);
+    expect_fills(rest, {{"B", Side::Sell, 1, 100}});
+    expect(rest.front().price_order.kind == Price::Market && half.held() == 1,
+           "the remaining unit did not trade at the open");
+
+    closing.close({"C", "C"}, {"lot"}, all, true);
+    expect_fills(closing.jump(100), {{"C", Side::Sell, 1, 100}});
+}
+
 void caller_values() {
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const double inf = std::numeric_limits<double>::infinity();
@@ -4031,6 +4114,7 @@ bool calls_and_points() {
     }
     try {
         caller_values();
+        missing_exit_levels();
     } catch (const std::exception& error) {
         std::cout << "FAIL caller values: " << error.what() << '\n';
         good = false;

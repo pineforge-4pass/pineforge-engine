@@ -19,9 +19,11 @@ using Row = OrderLink::StandingOrder;
 struct Levels {
     std::array<std::optional<double>, Price::Trail + 1> price{}, ticks{};
 
-    void read(const Leg& leg, double tick) {
+    bool read(const Leg& leg, double tick) {
+        if (std::isnan(leg.level)) return false;
         if (leg.from_opening) ticks[leg.kind] = leg.level / tick;
         else price[leg.kind] = leg.level;
+        return true;
     }
 
     void give(Row& row, double second = Row::absent) const {
@@ -192,8 +194,8 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
         request(row, cover);
         Levels levels;
         for (const auto& leg : cover.legs) {
-            levels.read(leg, tick);
-            if (leg.kind == Price::Trail) row.trail_offset = leg.offset / tick;
+            if (levels.read(leg, tick) && leg.kind == Price::Trail)
+                row.trail_offset = leg.offset / tick;
         }
         levels.give(row);
         // An absolute start alone is known. When a distance also competes

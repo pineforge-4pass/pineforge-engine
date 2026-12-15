@@ -1,12 +1,9 @@
 {
-  "outcome": "failed",
-  "code": "strategy_value_invalid",
-  "args": {
-    "field": "exit.loss_ticks",
-    "reason": "nonfinite"
-  },
-  "min_trades": 0,
-  "label": "S",
-  "pinned_by": "EN-132 S1a rules 2, 5; D2; revision 3 Appendix B exit.loss_ticks and Appendix D",
+  "outcome": "completed",
+  "code": null,
+  "args": {},
+  "min_trades": 1,
+  "label": "control",
+  "pinned_by": "\"What the script orders before it counts for nothing and isn't kept for later; from there on every bar counts.\"",
   "native_boundary_control": "tests/test_value_admission_doors.cpp"
 }

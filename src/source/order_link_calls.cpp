@@ -80,22 +80,12 @@ double finite_amount(double value, double absent = pine::orders::none) {
     return std::isfinite(value) ? value : absent;
 }
 
-void numeric_overflow(const char* field) {
-    throw_strategy_value_invalid(field, StrategyValueReason::numeric_overflow);
-}
-
-struct RelativePrice {};
-
-void numeric_overflow(RelativePrice) {
-    engine_command_value_invalid_or_count("relative_price.level", EngineValueStage::relative_price,
-                                          EngineValueReason::numeric_overflow);
-}
-
 // Check the conversion, but keep the original input for the order library.
 // In particular, never send a rounded price back through the grid.
-template<class Field, class Scale>
-void admit_scaled(double value, Field field, Scale scale) {
-    if (std::isfinite(value) && !std::isfinite(scale(value))) numeric_overflow(field);
+template<class Scale>
+void admit_scaled(double value, const char* field, Scale scale) {
+    if (std::isfinite(value) && !std::isfinite(scale(value)))
+        throw_strategy_value_invalid(field, StrategyValueReason::numeric_overflow);
 }
 
 struct Prices {
@@ -125,22 +115,11 @@ bool declares_leg(const OrderLink::Exit& call) {
         || !std::isnan(call.trail_price) || !std::isnan(call.trail_points);
 }
 
-double admit_strategy_trail_points(double points, double tick) noexcept {
-    // Rule 12a: the raw product decides whether a start was given.
-    // Only the lot's start price goes on the tick, never the distance.
-    return std::isfinite(points * tick) ? points : pine::orders::none;
-}
-
-double check_trail_distances(const OrderLink::Exit& call, const pine::orders::Settings& settings) {
-    const double tick = settings.tick;
-    const double trail_points = admit_strategy_trail_points(call.trail_points, tick);
-    if (std::isfinite(trail_points) || !std::isnan(call.trail_price))
-        admit_scaled(pine::orders::trail_offset_ticks(call.trail_offset), RelativePrice{},
-                     [tick](double ticks) { return ticks * tick; });
-    return trail_points;
-}
-
 } // namespace
+
+order_machine::ExitLevel OrderLink::Run::exit_level() const {
+    return counted_exit_level;
+}
 
 void OrderLink::Run::require_live_id(const std::string& id) const {
     const auto& slab = host.scratch_tables_for_run();
@@ -273,7 +252,6 @@ void OrderLink::exit(const Exit& call) {
     if (!run.machine.has_exit_target({call.from_entry})) return;
     require_order_id(call.id, "strategy.exit", "RE10130");
     run.require_live_id(call.id);
-    const double trail_points = check_trail_distances(call, run.settings);
     // A reservation alone has no order note. Zero is reserved at run start.
     const auto ref = declares_leg(call) ? run.note(Run::Note::Exit, call.id, call.comment) : 0;
     // Recorded on TradingView (exit label reading).
@@ -287,7 +265,7 @@ void OrderLink::exit(const Exit& call) {
     const pine::orders::ExitCall exit_call{
         call.id, call.from_entry, finite_amount(call.qty), finite_amount(call.percent),
         call.limit, call.stop, call.trail_price,
-        call.profit, call.loss, trail_points, call.trail_offset, call.group,
+        call.profit, call.loss, call.trail_points, call.trail_offset, call.group,
         leg_text(call.comment_profit), leg_text(call.comment_loss), leg_text(call.comment_trailing),
         ref};
     submit_exit(run.machine, run.settings, exit_call);

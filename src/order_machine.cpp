@@ -110,8 +110,26 @@ std::uint32_t name_hash(const std::string& id) {
     return hash ^ (hash >> 16); // Rule 9 :91
 }
 
-bool at_market(const std::vector<Leg>& legs) {
+// Only a close takes its place before existing exit plans.
+bool is_close(const std::vector<Leg>& legs) {
     return legs.size() == 1 && legs.front().kind == Price::Market;
+}
+
+// Select the same leg for the book and at resolution.
+// A limit without a price is met at once, unless another term prices it.
+std::optional<std::size_t> market_leg(const std::vector<Leg>& legs) {
+    if (is_close(legs)) return 0;
+    std::optional<std::size_t> limit;
+    for (std::size_t i = 0; i < legs.size(); ++i) {
+        if (legs[i].kind != Price::Limit) continue;
+        if (!std::isnan(legs[i].level)) return {};
+        if (!limit) limit = i;
+    }
+    return limit;
+}
+
+bool at_market(const std::vector<Leg>& legs) {
+    return market_leg(legs).has_value();
 }
 
 bool working(const Working& work) {
@@ -136,18 +154,22 @@ double trail_print(double chart, double price, const Market& market) {
     return chart == count * grid.minmove() / scale ? price : chart;
 }
 
-// Rule 12a: compare before rounding. Only a strictly nearer level
-// replaces the one already supplied.
+// Only a strictly nearer level replaces the one already supplied.
 std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, double tick, PriceSteps grid,
-                             TrailState& trail, Steps wanted, Ticket& tail, std::optional<double> now) {
+                             ExitLevel project, TrailState& trail, Steps wanted, Ticket& tail,
+                             std::optional<double> now) {
     const auto side = exit_side(lot);
     TrailState next;
+    if (const auto due = market_leg(legs)) {
+        trail = next;
+        return {{Price::Market, 0, *due}};
+    }
     const auto level = [&](Price::Kind kind) {
         const int d = Price{kind}.reached_above(side) ? 1 : -1;
         Working p{kind, {}, 0};
         for (std::size_t i = 0; i < legs.size(); ++i) {
             const auto& leg = legs[i];
-            if (leg.kind != kind) continue;
+            if (leg.kind != kind || std::isnan(leg.level)) continue;
             if (kind == Price::Trail) {
                 (leg.from_opening ? next.distance : next.price) = leg.level;
                 next.offset = leg.offset;
@@ -158,11 +180,11 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, doubl
                 && !std::isfinite(value))
                 engine_command_value_invalid_or_count("relative_price.level",
                     EngineValueStage::relative_price, EngineValueReason::numeric_overflow);
-            if (!p.level || d * (value - *p.level) < 0)
-                p = {kind, value, i};
+            const double candidate = project ? project(tick, grid, {kind, value}, side) : value;
+            if (!p.level || d * (candidate - *p.level) < 0)
+                p = {kind, candidate, i};
         }
-        // A bound beyond all prints needs no tick. Only finite prices can be rounded.
-        if (p.level && std::isfinite(*p.level)) {
+        if (!project && p.level && std::isfinite(*p.level)) {
             const double rounded = on_tick({kind, *p.level}, side, tick, grid).level;
             if (legs[p.leg].from_opening && !std::isfinite(rounded))
                 engine_command_value_invalid_or_count("relative_price.level",
@@ -172,7 +194,6 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, doubl
         return p;
     };
     std::vector<Working> work;
-    if (at_market(legs)) work.push_back({Price::Market, 0, 0});
     if (auto limit = level(Price::Limit); limit.level) work.push_back(limit);
     auto stop = level(Price::Stop);
     const auto start = level(Price::Trail);
@@ -1027,7 +1048,8 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
     const auto now = !old.place || round.visit == Visit::Calculation
                    ? std::optional{at} : std::nullopt;
     auto next = old;
-    auto work = resolve(lot, legs, market_.tick, grid_, next, wanted, state_.tail, now);
+    auto work = resolve(lot, legs, market_.tick, grid_, money_ ? money_->exit_level() : nullptr,
+                        next, wanted, state_.tail, now);
     release_start(x.cover, old, next.place);
     x.trail = next;
     if (terms) attached(x.number, terms->number);
@@ -1130,8 +1152,8 @@ What Machine::attach(Lot& lot, const Cover& cover, Round& round, bool birth, Tic
         [replace](const Exit& x) { return x.number == replace; });
     const bool found = it != exits.end();
     if (!found) {
-        if (!birth && at_market(cover.legs))
-            it = std::find_if(exits.begin(), exits.end(), [](const Exit& x) { return !at_market(x.legs); });
+        if (!birth && is_close(cover.legs))
+            it = std::find_if(exits.begin(), exits.end(), [](const Exit& x) { return !is_close(x.legs); });
         it = exits.emplace(it);
         it->number = ++state_.tail;
     }
@@ -1178,10 +1200,10 @@ Outcome Machine::reserve_cover(Cover next, Ticket replace, const Targets& target
     Outcome result{What::Nothing, next.terms.key, 0, 0, Why::None, state_.here};
     if (!has_exit_target(next.scope)) return result;
     check_reduction(next.terms, next.wish);
+    const auto project = money_ ? money_->exit_level() : nullptr;
     for (const auto& leg : next.legs) {
         check(leg.kind != Price::StopLimit, "Leg::kind", "Market, Limit, Stop or Trail", leg.kind);
-        if (leg.kind != Price::Market && !(leg.from_opening && leg.level == Leg::passed))
-            check_finite("Leg::level", leg.level);
+        if (!project && leg.kind != Price::Market) check_finite("Leg::level", leg.level);
         if (leg.kind == Price::Trail && !std::isnan(leg.offset)) check_amount("Leg::offset", leg.offset);
     }
     const auto mine = ranked(next.scope);
@@ -1234,10 +1256,10 @@ void Machine::open(const Fill& fill, Round& round) {
     remember(lot.id);
     // At birth a play can spend the lot without putting its neighbours to sleep.
     for (bool general : {false, true}) {
-        for (bool market : {true, false}) {
+        for (bool close : {true, false}) {
             for (auto& c : state_.cover) {
                 if (c.scope.id.empty() != general || !c.scope.includes(lot.id)
-                    || at_market(c.legs) != market) continue;
+                    || is_close(c.legs) != close) continue;
                 c.waiting = false;
                 attach(lot, c, round, true);
             }

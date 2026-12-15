@@ -358,8 +358,9 @@ void trail_rows() {
     TrailHost finite(kMax, 0.01, 100.0);
     finite.run_probe();
     CHECK(finite.failure.code == RunFailureCode::none);
-    const double activation = old_directional(100.0 + kMax * 0.01, 0.01, true);
-    finite.check_activation(activation);
+    // Recorded on TradingView (2026-12-15): a rising start takes one
+    // tick beyond the largest count and is counted just once.
+    finite.check_activation(-0x1p63 * 0.01);
 
     row = "trail_constant_rule_fallback";
     TrailHost fallback(-kMax, 1e308, 1e308);

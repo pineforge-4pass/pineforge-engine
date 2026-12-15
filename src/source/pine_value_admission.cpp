@@ -101,25 +101,17 @@ void admit_strategy_close_token(const std::string& id, const std::string& commen
 void admit_strategy_close_all() noexcept {}
 
 void admit_strategy_exit(const std::string& id, const std::string& from_entry,
-                         double limit_price, double,
-                         double, double trail_offset, double trail_price,
+                         double, double, double, double, double,
                          double qty_percent, const std::string& comment, double,
-                         const std::string& oca_name, double profit_ticks, double loss_ticks,
+                         const std::string& oca_name, double, double,
                          const std::optional<std::string>& comment_profit,
                          const std::optional<std::string>& comment_loss,
                          const std::optional<std::string>& comment_trailing) {
     admit_text(id, value_field::exit_id);
     admit_text(from_entry, value_field::exit_from_entry);
-    // The order library reads both signs of infinite limits, stops and
-    // trail points. The other exit levels accept only positive infinity.
-    (void)limit_price;
-    if (trail_offset < 0) admit_level(trail_offset, value_field::exit_trail_offset);
-    if (trail_price < 0) admit_level(trail_price, value_field::exit_trail_price);
     admit_comment(comment, value_field::exit_comment);
     admit_exit_leg_comments(comment_profit, comment_loss, comment_trailing);
     admit_text(oca_name, value_field::exit_oca_name);
-    if (profit_ticks < 0) admit_level(profit_ticks, value_field::exit_profit_ticks);
-    if (loss_ticks < 0) admit_level(loss_ticks, value_field::exit_loss_ticks);
     if (std::isfinite(qty_percent) && qty_percent < 0)
         throw coded<std::runtime_error>(
             RunFailureCode::pine_invalid_argument,

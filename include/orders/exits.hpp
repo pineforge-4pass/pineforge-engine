@@ -10,10 +10,10 @@
 
 namespace pine::orders {
 
-// Clamp before scaling: even a very large negative count means no distance.
+// Recorded on TradingView (2026-12-15): trail_offset counts in whole ticks,
+// a fraction is dropped. A negative or missing one is zero.
 inline double trail_offset_ticks(double offset) {
-    if (offset == infinity) return none;
-    return std::isnan(offset) || offset < 0 ? 0 : std::floor(offset);
+    return std::floor(std::fmax(0.0, offset));
 }
 
 inline void exit(Desk& machine, const Settings& settings, const ExitCall& call,

@@ -118,10 +118,10 @@ struct Scope {
 };
 
 struct Leg {
-    // A distance behind every finite print, on either side of the lot.
-    static constexpr double passed = -std::numeric_limits<double>::infinity();
-
     Price::Kind kind = Price::Stop; // Market: a close on every lot of its scope
+    // With a host grid, NaN means a supplied term without a level.
+    // A price of the same kind takes precedence. An unpriced limit is
+    // met at once; an unpriced stop or trail start is never met.
     double level = 0; // Trail: activation on the winning side
     bool from_opening = false; // level is a distance from the lot's opening price
     double offset = 0; // Trail: distance behind the best price; NaN leaves the stop unpriced
@@ -344,6 +344,10 @@ struct Due {
     std::optional<Instruction> close = {}; // take the balance in place of any margin call
 };
 
+// A host can project each exit candidate onto its price grid once the
+// lot is known. Only present levels reach it, including unbounded ones.
+using ExitLevel = double (*)(double tick, PriceSteps grid, Price, Side);
+
 // The caller owns the account. Each look gets the steps still waiting
 // and returns what should wait in their place.
 class Money {
@@ -357,6 +361,9 @@ public:
     // Mark the position carried to a halt, before its first round trades.
     // Orders from the account still take their turn at look().
     virtual void arrive(double) {}
+    // Without a projection, require finite exit levels, compare raw
+    // levels and round the winner.
+    virtual ExitLevel exit_level() const { return nullptr; }
 };
 
 // Lots: one balance cannot tell how much of a particular id is left.
