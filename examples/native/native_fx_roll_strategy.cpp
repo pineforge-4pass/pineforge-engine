@@ -15,11 +15,11 @@
 // The requirement carries the rate -- required(P) = Q * P * fx * 10 % -- so the
 // step moves the account toward its maintenance line while no price moves.
 // The kernel therefore offers the step as a check point of its own, FxRoll,
-// immediately before the first driver point that converts at the new rate. A
-// curve point stamped at a bar's OPEN activates at the PREVIOUS bar's Close
-// coordinate, whose effective time is that same instant: bar 3's Close
-// segment, standing at its Low 212.90 with only the Close 213.00 left to walk,
-// so the mark (the most adverse price a long still reaches) is 212.90.
+// after the opening check and before matching at the new rate.
+// Each bar keeps the rate at its open. Bar 3 still uses 150 at its close,
+// even though that instant is also bar 4's open. The roll belongs to bar 4.
+// The position stays long between the opening check and the roll, so
+// both measure the requirement at the low still ahead of the position.
 //
 // The liquidation level is the price where the marked equity meets the
 // requirement. With K = 3,000,000 - 23,968.125 (the entry fee, paid at 150):
@@ -42,7 +42,9 @@
 #include <cmath>
 #include <cstdio>
 #include <iostream>
+#include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -82,7 +84,8 @@ public:
         int interval_index = -1;
     };
     mutable std::vector<Offered> offered;
-    mutable std::optional<pineforge::NativeMarginRequirementView> roll_view;
+    mutable std::map<std::pair<pineforge::NativeMarginCheckKind, int>,
+                     pineforge::NativeMarginRequirementView> requirements;
     std::optional<double> level_bar2;      // native_liquidation_price() at bar 2
     std::optional<double> level_bar4;      // ... and at bar 4, after the step
     std::optional<no::MarginCallEvent> margin_call;
@@ -113,11 +116,10 @@ private:
         return true;
     }
 
-    // The numbers the kernel is about to compare at the roll: both at the NEW
-    // rate. nullopt keeps the kernel's own.
+    // Keep the first comparison of each kind on each bar.
     std::optional<pineforge::NativeMarginDecision> resolve_margin_requirement(
             const pineforge::NativeMarginRequirementView& view) const override {
-        if (view.kind == pineforge::NativeMarginCheckKind::FxRoll && !roll_view) roll_view = view;
+        requirements.emplace(std::make_pair(view.kind, view.cursor.point.interval_index), view);
         return std::nullopt;
     }
 
@@ -167,7 +169,7 @@ const pineforge::Bar kBars[] = {
     {212.95, 213.10, 212.85, 213.02,  900.0, 0 * kQuarter},   // submit 750 shares
     {213.05, 213.20, 212.90, 213.10, 1200.0, 1 * kQuarter},   // filled at 213.05
     {213.10, 213.25, 212.95, 213.15,  900.0, 2 * kQuarter},   // the restating point
-    {213.15, 213.30, 212.90, 213.00,  900.0, 3 * kQuarter},   // its Close: the roll
+    {213.15, 213.30, 212.90, 213.00,  900.0, 3 * kQuarter},   // 150 through the close
     {213.00, 213.10, 212.75, 212.80, 1200.0, 4 * kQuarter},   // 160 from this open
     {212.60, 212.70, 208.40, 208.90, 3000.0, 5 * kQuarter},   // the crash
     {208.90, 209.20, 208.60, 209.00,  900.0, 6 * kQuarter},
@@ -215,24 +217,35 @@ int main() {
     std::printf("FxRoll points: %zu\n", rolls.size());
     assert(rolls.size() == 1);
     const auto& roll = rolls[0];
-    std::printf("  at t=%lld (bar 4's open), bar %d's %s: %g units in %zu lot, mark %.2f\n",
+    std::printf("  at t=%lld (bar 4's open), bar %d's %s: %g units in %zu lot\n",
                 static_cast<long long>(roll.time_ms), roll.interval_index,
-                roll.phase == pineforge::NativePathPhase::Close ? "Close" : "?",
-                roll.units, roll.lots, roll.mark);
-    assert(roll.time_ms == 4 * kQuarter && roll.interval_index == 3
-           && roll.phase == pineforge::NativePathPhase::Close);
-    assert(roll.units == kUnits && roll.lots == 1 && roll.mark == 212.90);
+                roll.phase == pineforge::NativePathPhase::Open ? "Open" : "?",
+                roll.units, roll.lots);
+    // Each chart bar keeps its opening rate. Bar 3 closes at 150,
+    // and bar 4 opens at 160 at the same instant.
+    assert(roll.time_ms == 4 * kQuarter && roll.interval_index == 4
+           && roll.phase == pineforge::NativePathPhase::Open);
+    assert(roll.units == kUnits && roll.lots == 1);
 
-    // The requirement view at the roll converts at the NEW rate:
-    //   equity   = K + (212.90 - 213.05) * 750 * 160 = K - 18,000
-    //   required = 750 * 212.90 * 160 * 10 %         = 2,554,800
-    // No breach yet: the step moved the line, it did not cross it.
-    assert(stepped.roll_view.has_value());
-    std::printf("  requirement at the roll: equity %.4f, required %.4f\n",
-                stepped.roll_view->equity, stepped.roll_view->required);
-    assert(near(stepped.roll_view->equity, kBase - 18000.0, 1e-6));
-    assert(near(stepped.roll_view->required, kUnits * 212.90 * 160.0 * kMaintenance, 1e-6));
-    assert(stepped.roll_view->equity > stepped.roll_view->required);
+    // Native contract: "equity on the model's own basis" and the
+    // "maintenance requirement of the whole position at `mark`".
+    const auto check = [](const pineforge::NativeMarginRequirementView& view,
+                          double mark, double fx) {
+        assert(view.mark == mark);
+        assert(near(view.equity, kBase + (mark - kEntryPrice) * kUnits * fx, 1e-6));
+        assert(near(view.required, kUnits * mark * fx * kMaintenance, 1e-6));
+        assert(view.equity > view.required);
+    };
+    using Kind = pineforge::NativeMarginCheckKind;
+    // Native contract: "the worst positive price still ahead for the side held".
+    check(stepped.requirements.at({Kind::BarOpen, 3}), kBars[3].low, 150.0);
+    // Native contract: both checks "use the same price for the same position":
+    // "the worst positive price still ahead for the side held".
+    const auto& opening = stepped.requirements.at({Kind::BarOpen, 4});
+    const auto& at_roll = stepped.requirements.at({Kind::FxRoll, 4});
+    check(opening, kBars[4].low, 160.0);
+    assert(roll.mark == opening.mark && at_roll.mark == opening.mark);
+    check(at_roll, opening.mark, 160.0);
 
     // The level moved with the rate.
     std::printf("liquidation level: bar 2 %.6f (hand %.6f at 150), bar 4 %.6f (hand %.6f at 160)\n",
@@ -273,9 +286,9 @@ int main() {
     assert(flat.physical_position().signed_units == kUnits);
 
     // The summary line, printed only once every check above has passed.
-    std::printf("FxRoll units=%g mark=%.2f  no-step FxRoll points: %zu, margin calls: %d  "
+    std::printf("FxRoll units=%g bar=%d  no-step FxRoll points: %zu, margin calls: %d  "
                 "closed trades: %d\n",
-                roll.units, roll.mark, rolls_of(flat).size(), flat.margin_call ? 1 : 0,
+                roll.units, roll.interval_index, rolls_of(flat).size(), flat.margin_call ? 1 : 0,
                 stepped.trade_count());
     return 0;
 }

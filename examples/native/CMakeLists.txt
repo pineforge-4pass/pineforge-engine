@@ -118,8 +118,9 @@ if(PINEFORGE_BUILD_TESTS)
     set(_pf_example_line_native_open_lots_strategy "closed trades: [1-9]")
     set(_pf_example_line_native_fee_reserve_strategy
         "reserve 46 shares, none 47  commission 2935.9500 / 2999.7750  closed trades: 1 per run")
+    # Native contract: "BarOpen comes first, then FxRoll if the opening rate changed."
     set(_pf_example_line_native_fx_roll_strategy
-        "FxRoll units=750 mark=212.90  no-step FxRoll points: 0, margin calls: 0  closed trades: 1")
+        "FxRoll units=750 bar=4  no-step FxRoll points: 0, margin calls: 0  closed trades: 1")
     set(_pf_example_line_native_broker_hash_strategy
         "per-bar rows 24/24 batch, 24/24 stream  extension moved 24/24  batch vs stream shared 0/24 rows, 24/24 broker half  closed trades: 4")
     foreach(example IN LISTS PINEFORGE_NATIVE_EXAMPLES PINEFORGE_NATIVE_C_EXAMPLES)

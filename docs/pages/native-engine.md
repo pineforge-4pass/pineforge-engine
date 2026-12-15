@@ -1270,40 +1270,18 @@ required(P) = Q × P × pv × fx × maintenance
 L           : equity(L) == required(L)
 ```
 
-`fx` is the rate of the CHECK POINT being taken, not of the bar the engine
-happens to be presenting: `account_currency_fx_at(cursor.point
-.effective_time_ms)`, what the declared `NativeFxCurve` has in force at that
-point's own instant, on the curve's own step semantics — a step is in force
-from its timestamp onward, and the run's scalar `account_fx` holds before the
-first one. It is the rate BOTH terms convert at, the requirement and the
-marked equity it is compared with, and the rate `L` is solved at; at every
-check kind (`BarOpen`, `AfterApplied`, `Calculation`, `FxRoll`,
-`IntrabarSample`), in batch and
-in stream alike. A run that declares no curve has one rate at every instant,
-so the rule is inert there by construction.
+`fx` is the account rate in force at the chart bar's open. The last curve
+point at or before that open supplies the rate, or `account_fx` before the
+first point. The bar keeps that rate through its closing print, even if the
+print shares a timestamp with the next open. Every check (`BarOpen`,
+`AfterApplied`, `Calculation`, `FxRoll`, `IntrabarSample`) uses it for
+equity, the requirement and the level `L`.
 
-The presented bar clock is a LATER instant whenever the walk has moved past
-the point being checked — an applied fill drained at its script bar's
-calculation is presented that bar's close coordinate while its cursor still
-stands on the opening print it filled on — and converting there calls a margin
-the account never owed (`tests/test_native_margin_fx_clock.cpp`). The rest of
-the kernel already converts at the cursor: a `Sized` request freezes its units
-at the acceptance coordinate's rate, and an execution term records its
-`active_fx` at its own cursor. A current execution does too: since the
-execution-rate and clock correction, `execute_current` converts at its cursor's rate, threaded through
-its terms facts, inspection, preview and settlement contexts, and it neither
-writes nor restores the engine's presented clock, so its own hooks and the
-host after it see the frame's clock. Its preview, `inspect_current_execution`,
-still converts at the presented clock's rate, so the preview and the
-execution disagree only when an FX step falls between the presented clock and
-the cursor. The host queries are the exception, and they
-are the rule restated: `native_liquidation_price()`, `native_open_lots(mark)`
-and `native_marked_equity(mark)` have no cursor of their own, so they answer at
-the rate of the instant the engine is presenting. So do the kernel's own
-run-end rows (`record_open_position_report_rows`): they convert at the rate of
-the run's last presented instant, while the shared producer they call,
-`append_open_position_report_rows`, converts at whatever rate its caller hands
-it — the Pine source layer hands it the rate of TradingView's range-end mark.
+The same opening quote applies to sizing, execution terms, preview,
+settlement, risk and account queries. A callback may present a later
+timestamp without moving the quote. The terminal row takes its date and
+rate from the open of the bar supplying the last close, even if that bar
+has not yet produced an equity point.
 
 Both sides are affine in `P`, so `L` is unique unless the slopes coincide —
 `maintenance == 1.0` on a LONG, where equity and requirement move together and
@@ -1320,8 +1298,8 @@ position has already paid. The two agree whenever no open entry paid one.
 
 **Arming (`PathAdverseExtreme`, the default).** At every script-bar open and
 after every applied fill, the kernel measures the requirement against the most
-adverse price the modeled script path still reaches — the same sizing mark a
-whole-bar broker check would use. At the open that is the rest of the bar.
+adverse positive price the modeled script path still reaches.
+At the open that is the rest of the bar.
 After a fill it is the rest of the segment the fill was matched on and the
 waypoints after it: a request matched at a driver point was reached on the
 segment into it, so a limit filled on its way down to the bar's low still
@@ -1393,33 +1371,21 @@ is accepted. A book that is flat or no longer breached withdraws it outright.
 at a script calculation point, against that bar's close. A breach there is
 liquidated immediately as a current execution. Nothing fills mid-path.
 
-**The FX roll (`NativeMarginCheckKind::FxRoll`).** `required(P)` carries the
-account rate, so under a declared `NativeFxCurve` an account can cross its
-maintenance line while every price stands still. A step of the curve is
-therefore a check point of its own: the first walked driver point the account
-converts at a different rate than the previous walked point, offered immediately
-before that point is matched. The walk has not moved yet — a discrete point is
-measured at its own price, a segment at its origin with its destination among
-the waypoints that remain — so the mark is the unchanged price and only the
-rate is new. From there it is an ordinary path check: the level is re-solved
-at the new rate and the reduction is rested, re-priced or withdrawn. A level
-the new rate moved *inside* the segment that remains is reached by that same
-segment and fills AT the level. A level already through the standing price is
-treated like any slice rested mid-path: it is not owed the print its birth
-segment has consumed and takes the next one. With the confirmed OHLC path, a
-curve point stamped at a script bar's open activates at the PREVIOUS bar's
-Close coordinate, whose effective time is that same instant — the roll the bar
-open used to see one point late, after the Close segment had run under the new
-rate against a level solved under the old one. A curve point that restates the
-running rate is not a step; a run without a curve has no such point; and
-`CalculationOnly`, which measures at its calculation alone, is not offered it
-— its next calculation already converts at the new rate. The detection reads
-the driver log and the immutable curve, so it adds no run state and moves no
-continuation identity (`tests/test_native_margin_fx_roll.cpp`). It is stated
-in the same cursor time every check is taken in — a point's rate is
-`account_currency_fx_at(its own effective time)` — so "the rate the next match
-will use differs from the one the last point used" and "each point converts at
-its own instant" are one rule, not a special case beside one.
+**The FX roll (`NativeMarginCheckKind::FxRoll`).** At a chart bar's open,
+`BarOpen` comes first, then `FxRoll` if the opening rate changed. Both
+come before matching and use the same price for the same position: the
+worst positive price still ahead for the side held, or the point's own
+price without modeled waypoints. A risk-limit close in between leaves
+`FxRoll` on a flat book.
+
+For example, a long at an open of 100 with a low of 97 still ahead is
+checked at 97 at both offers. If the low is zero and the close is 97,
+the zero waypoint is ignored. Each offer reports whether a liquidation
+rests at that moment. A stop armed by `BarOpen` is visible at `FxRoll`
+unless it filled or was withdrawn in between.
+
+A quote that repeats the current rate produces no roll. A run without a
+curve has no roll, and `CalculationOnly` checks only at calculation time.
 
 **The requirement hook.** At EVERY kernel check point, BEFORE the breach
 test, the host is offered the two numbers the kernel is about to compare:
@@ -1458,7 +1424,7 @@ struct NativeMarginCheckPoint {
     NativePhysicalPosition position;
     double mark;
     native_order::MatchCursor cursor;  // cursor.point.path_phase is the waypoint
-    bool liquidation_resting;          // a slice is live from an earlier point
+    bool liquidation_resting;          // a liquidation rests at the moment of the offer
 };
 virtual bool margin_check_allowed(const NativeMarginCheckPoint&) const;  // true
 ```
@@ -3859,12 +3825,9 @@ A curve declared through `configure_native_fx_curve` (C:
 `strategy_configure_native_fx_curve_v1`) is the run's **FX epoch**: immutable
 from Ready to the end of the run, refused with `WrongPhase` once the run is
 Running, and named by the continuation identity before the first warmup bar. A
-stream runs under it exactly as a batch does. The account converts at
-`account_currency_fx_at(effective time)` of each driver point, confirmed input
-reaches those points through the same `consume_confirmed_input` a batch uses,
-and so a stream of confirmed bars converts — and takes its
-`NativeMarginCheckKind::FxRoll` check points — exactly where a batch of the same
-bars does, whether a step lands in the warmup replay or in realtime
+stream of confirmed bars uses the same chart opening quotes as a batch.
+At a change of rate it offers `BarOpen` and then `NativeMarginCheckKind::FxRoll`
+before matching, whether the step lands in the warmup replay or in realtime
 (`tests/test_native_margin_fx_roll.cpp`, the stream twin: every offered check
 point, requirement, receipt, closed row and the book left behind, ordinal for
 ordinal). The last point's rate carries forward for as long as the stream
@@ -3878,22 +3841,9 @@ Two limits are permanent parts of that contract, not pending work:
   point — a rate that arrived mid-run would retroactively be a different run.
 - **Confirmed bars only.** Tick-driven input is refused on a stream that
   declares a curve (`"a declared native FX curve requires confirmed-bar stream
-  input"`; a refusal, not a failure — the stream keeps running). The reason is
-  the conversion clock, not the curve: an observation hook runs before its
-  print has moved the engine's presented clock, and a partially finalized slot
-  calculates at its own OPEN, behind prints it has already matched. Re-measured
-  with a step at T+90s: the T+100s and T+110s prints were observed with the
-  presented clock still standing at T+70s, so `active_account_currency_fx()`
-  answered the pre-step rate there. That clock is what every SCRIPT-VISIBLE
-  conversion reads — `open_trade_profit()`, `marked_equity()`, the equity
-  curve — which is what the refusal guards, and it is a different surface from
-  the margin model's own conversion: a check point converts at its cursor
-  ("Margin and liquidation", above) and would be correct on the tick route
-  too, but the money the script reads there would not be. Rather than convert one run
-  on two clocks, the tick route stays closed. Moving that clock changes what
-  the run's timestamp sinks (the stream state hash, trace rows) present on the
-  tick route, so it is a change of its own, with its own pins, and not a
-  condition this contract waits on.
+  input"`; the stream keeps running). On an observed opening print the tick
+  callback can trade after the opening check and before matching. That
+  input path cannot carry a declared curve.
 
 The series of the mutable setter ingress (`set_account_currency_fx_series`,
 the source providers' route) keeps its `stream_begin` refusal
@@ -4520,11 +4470,10 @@ so `pf_native_callbacks_v1` does not move.
 
 These are contract, not pending work.
 
-- **No broker-open FX epoch clock, and none is needed.** The declared
-  `NativeFxCurve` is the run's FX epoch, a step of it is the `FxRoll` margin
-  check point, and a confirmed-bar stream runs under it as a batch does
-  (@ref native_engine_stream_fx). Tick-driven input under a declared curve
-  stays refused, for the conversion-clock reason stated there.
+- **The FX curve is fixed at begin.** A confirmed-bar stream uses the
+  opening quote for each chart bar. A change of rate adds `FxRoll` after
+  `BarOpen` and before matching. Tick-driven input cannot use a declared
+  curve (@ref native_engine_stream_fx).
 - **The precommit verdict is not previewed.**
   `inspect_current_execution` reports typed terms outcomes — facts about the
   proposed terms. The C++ settlement validator runs on the physical attempt.

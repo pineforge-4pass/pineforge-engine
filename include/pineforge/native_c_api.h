@@ -930,19 +930,23 @@ typedef enum pf_native_calc_reason_e {
 /** Which kernel check point is about to test the maintenance requirement —
  *  `NativeMarginCheckKind` (L4b). These are the kernel's own points; a broker
  *  model that checks somewhere else is host policy, expressed by suppressing
- *  the points it does not share. */
+ *  the points it does not share.
+ *
+ *  At a chart bar's open, BAR_OPEN comes first, then FX_ROLL if the opening
+ *  rate changed. Both come before matching and use the same price for the
+ *  same position: the worst positive price still ahead for the side held,
+ *  or the point's own price without modeled waypoints. A risk-limit close
+ *  in between leaves FX_ROLL on a flat book.
+ *  On observed prints on_tick can also trade before matching, but declared
+ *  curves require confirmed bars. */
 typedef enum pf_native_margin_check_kind_e {
     PF_NATIVE_MARGIN_CHECK_BAR_OPEN      = 0, /**< The script bar's open. */
     PF_NATIVE_MARGIN_CHECK_AFTER_APPLIED = 1, /**< The re-arm after a point's fills. */
     PF_NATIVE_MARGIN_CHECK_CALCULATION   = 2, /**< A CalculationOnly model's calculation. */
-    PF_NATIVE_MARGIN_CHECK_FX_ROLL       = 3, /**< A step of the run's declared
-                                               *   #pf_native_fx_curve_v1: the first point
-                                               *   the account converts at a new rate,
-                                               *   offered immediately before that point is
-                                               *   matched. A run that declares no curve has
-                                               *   none, and a CalculationOnly model, which
-                                               *   measures at its calculation alone, is not
-                                               *   offered it. */
+    PF_NATIVE_MARGIN_CHECK_FX_ROLL       = 3, /**< The first chart open at a different rate
+                                               *   on the declared #pf_native_fx_curve_v1.
+                                               *   Not offered without a curve or under
+                                               *   CalculationOnly. */
     PF_NATIVE_MARGIN_CHECK_INTRABAR_SAMPLE = 4 /**< A delivered sample, after the
                                                *   script bar's first, of a
                                                *   #PF_NATIVE_INTRABAR_LOWER_TF path matched as
@@ -1847,7 +1851,9 @@ typedef struct pf_native_margin_view_v1 {
     uint32_t struct_size;   /**< sizeof(pf_native_margin_view_v1). */
     uint32_t version;       /**< PF_NATIVE_API_VERSION. */
     uint32_t kind;          /**< #pf_native_margin_check_kind_t. */
-    uint32_t liquidation_resting; /**< 0/1: a liquidation rests from an earlier point. */
+    uint32_t liquidation_resting; /**< 1 if a liquidation rests at the moment of the offer.
+                                   *   At FX_ROLL this includes one armed by BAR_OPEN
+                                   *   unless filled or withdrawn in between. */
     double   signed_units;  /**< The book being measured. */
     double   average_price;
     uint64_t lot_count;

@@ -20,7 +20,7 @@
  * less the entry share and an exit fee at the same rate, the excursions the
  * owner's range-end branch answers (the carried extremes against the mark)
  * converted at that rate. The host also observes the clock and rate while
- * the row is built. Section 2 checks the source files for clock writes.
+ * the row is built. Section 2 asks for a size across an intrabar rate step.
  */
 
 #include <algorithm>
@@ -199,27 +199,39 @@ std::string read_file(const std::string& path) {
 }
 #endif
 
-void sizing_uses_the_callers_clock(const std::string& adapter) {
-    // A rate selected by host type is invisible when the caller always has
-    // the same type. Inspect the functions doing the two account reads.
-    const auto reader = [&](const char* name) {
-        const auto at = adapter.find(name);
-        if (at == std::string::npos) return std::string{};
-        const auto first = adapter.rfind("\n}", at);
-        const auto last = adapter.find("\n}", at);
-        if (first == std::string::npos || last == std::string::npos) return std::string{};
-        return adapter.substr(first, last - first);
-    };
-    if (adapter.empty()) {
-        std::fprintf(stderr, "NOT COMPARED: expected nonempty adapter source, read 0 bytes\n");
-        return;
-    }
-    // No TradingView reading is possible: a script cannot supply a second FX rate for the equity mark; the native contract follows release 1.16.0.
-    const auto mark = reader("native_marked_equity(");
-    CHECK(!mark.empty() && mark.find("marked_equity_at(") == std::string::npos);
-    // No TradingView reading is possible: a script cannot detach the clock from its host; the native contract follows release 1.16.0.
-    const auto rate = reader("account_currency_fx_at(");
-    CHECK(!rate.empty() && rate.find("pine_view_of(") == std::string::npos);
+void sizing_uses_the_callers_clock() {
+    struct SizingHost final : Host {
+        std::vector<double> sizes;
+        SizingHost() {
+            source::PineStrategyConfig config;
+            config.initial_capital = 10000.0;
+            config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+            config.default_qty_value = 10.0;
+            config.commission_value = 0.0;
+            configure_pine_strategy(config);
+        }
+        void on_source_bar(const Bar& bar) override {
+            Host::on_source_bar(bar);
+            const auto floor = native_decision_floor();
+            const double equity = native_marked_equity(bar.close);
+            sizes.push_back(default_entry_qty(10.0));
+            CHECK(native_decision_floor() == floor);
+            CHECK(native_marked_equity(bar.close) == equity);
+        }
+    } host;
+    const Bar bars[] = {mk_bar(0, 100, 100, 100, 100),
+                        mk_bar(300000, 100, 120, 100, 120),
+                        mk_bar(600000, 120, 120, 120, 120)};
+    const std::int64_t times[] = {0, 450000};
+    const double rates[] = {1.0, 2.0};
+    CHECK(host.set_account_currency_fx_series(times, rates, 2));
+    host.run(bars, 3);
+    CHECK(host.last_error().empty());
+    // Ten units bought at 100 gain 200 in quote currency. At 120 the
+    // budget is 10% of 10,200 until the next open, then 10% of 10,400.
+    // The same rate prices each hypothetical unit at 10, then 20.
+    CHECK(host.physical_position().signed_units == 10.0);
+    CHECK(host.sizes == std::vector<double>({100.0, 102.0, 52.0}));
 }
 
 void the_source_layer_writes_no_clock() {
@@ -233,7 +245,6 @@ void the_source_layer_writes_no_clock() {
                              "market_admission.cpp"}) {
         const std::string text = read_file(dir + "/" + file);
         CHECK(!text.empty());
-        if (std::string(file) == "pine_adapter.cpp") sizing_uses_the_callers_clock(text);
         std::size_t at = 0;
         while ((at = text.find("current_bar_.timestamp =", at)) != std::string::npos) {
             ++writes;
@@ -260,6 +271,7 @@ void test(const char* name, void (*fn)()) {
 int main() {
     test("the range-end rows convert at the mark's rate",
          the_range_end_rows_convert_at_the_mark);
+    test("sizing uses the caller's clock", sizing_uses_the_callers_clock);
     test("the source layer writes no clock", the_source_layer_writes_no_clock);
     std::printf("R5 B-ADAPTER range-end FX: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

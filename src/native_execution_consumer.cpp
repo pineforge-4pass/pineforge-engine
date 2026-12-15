@@ -2439,7 +2439,6 @@ bool NativeExecutionConsumer::stage_account_currency_fx_series(
     if (candidate.effective_from_ms.empty()) {
         staged_fx_curve_.reset();
         staged_ingress_fx_ = false;
-        fx_time_column_ = &NativeCoordinate::effective_time_ms;
         return true;
     }
     try {
@@ -2447,7 +2446,6 @@ bool NativeExecutionConsumer::stage_account_currency_fx_series(
         replacement.emplace(std::move(candidate));
         staged_fx_curve_.swap(replacement);
         staged_ingress_fx_ = true;
-        fx_time_column_ = &NativeCoordinate::open_ms;
         return true;
     } catch (...) {
         return false;
@@ -4415,7 +4413,7 @@ native_order::CommandContext NativeExecutionConsumer::make_command_context(
                     // Size and admit at the opening rate of the interval
                     // that owns this decision, even at its closing print.
                     const double fx =
-                        engine.account_currency_fx_at(point->decision.coordinate.open_ms);
+                        engine.account_currency_fx_at(fx_time(point->decision.coordinate));
                     ctx.sizing_units = sized_basis_units(
                         *native_sized, price, engine.marked_equity_at(price, fx), fx, *spec);
                     // The frozen quantity is an admission input at placement,
@@ -4637,10 +4635,9 @@ bool NativeExecutionConsumer::margin_check_admitted(
     return host->margin_check_allowed(point);
 }
 
-// The most adverse price the modeled script path still reaches after `phase`,
-// including the cursor price itself so a point with no remaining waypoint
-// still has a finite mark. A run with an intrabar path has no whole-bar
-// waypoint model here: it re-evaluates at each delivered sample of a
+// Take the worst positive price from the cursor and the remaining waypoints.
+// With no such price, keep the cursor price. An intrabar path has no
+// whole-bar waypoints: it re-evaluates at each delivered sample of a
 // continuous path instead (NativeMarginCheckKind::IntrabarSample).
 double NativeExecutionConsumer::margin_sizing_price(
         bool short_side, NativePathPhase phase, double fallback) const noexcept {
@@ -4649,19 +4646,20 @@ double NativeExecutionConsumer::margin_sizing_price(
     if (phase == NativePathPhase::None || phase == NativePathPhase::Close) return fallback;
     const NativePathPhase first = margin_path_high_first_ ? NativePathPhase::High
                                                           : NativePathPhase::Low;
-    double adverse = fallback;
+    std::optional<double> adverse;
     const auto visit = [&](double price) {
         if (!std::isfinite(price) || !(price > 0.0)) return;
-        if (!std::isfinite(adverse) || (short_side ? price > adverse : price < adverse)) {
+        if (!adverse || (short_side ? price > *adverse : price < *adverse)) {
             adverse = price;
         }
     };
+    visit(fallback);
     if (phase == NativePathPhase::Open)
         visit(margin_path_high_first_ ? margin_path_bar_.high : margin_path_bar_.low);
     if (phase == NativePathPhase::Open || phase == first)
         visit(margin_path_high_first_ ? margin_path_bar_.low : margin_path_bar_.high);
     visit(margin_path_bar_.close);
-    return adverse;
+    return adverse.value_or(fallback);
 }
 
 NativePathPhase NativeExecutionConsumer::margin_segment_origin(
@@ -10854,7 +10852,8 @@ bool NativeExecutionConsumer::script_bucket_completions(
 // run left them, so enabling this cannot move a fill or a continuation.
 // The mark is the raw close rounded to its price tick with no
 // slippage: slippage models a market order's fill uncertainty, and this row is
-// a mark, not an order. The exit is dated on the script bar's own label.
+// a mark, not an order. The bar supplying the close supplies both the
+// row's date and the opening rate, even before its next calculation.
 void NativeExecutionConsumer::record_open_position_report_rows(BacktestEngine& engine) const {
     const auto* spec = spec_ptr();
     if (!spec || spec->report_policy != NativeReportPolicy::KernelRecorded
@@ -10862,11 +10861,10 @@ void NativeExecutionConsumer::record_open_position_report_rows(BacktestEngine& e
     engine.range_end_trades_.clear();
     if (engine.position_side_ == PositionSide::FLAT || engine.pyramid_entries_.empty()) return;
     if (!std::isfinite(engine.current_bar_.close)) return;
+    const auto open_ms = active_fx_time(engine.current_bar_.timestamp);
     (void)append_open_position_report_rows(
-        engine, engine.round_to_mintick(engine.current_bar_.close),
-        engine.last_equity_point() ? engine.last_equity_point()->time_ms
-                                   : engine.current_bar_.timestamp,
-        engine.bar_index_, engine.active_account_currency_fx());
+        engine, engine.round_to_mintick(engine.current_bar_.close), open_ms,
+        engine.bar_index_, engine.account_currency_fx_at(open_ms));
 }
 
 void NativeExecutionConsumer::deliver_aggregate_calculation(
@@ -14510,9 +14508,7 @@ NativeRiskState NativeExecutionConsumer::risk_state() const {
 
 std::optional<double> NativeExecutionConsumer::host_liquidation_price(
         const BacktestEngine& engine) const {
-    // A host query, not a check point: it has no cursor of its own, so it is
-    // answered at the instant the engine is presenting -- which is what a host
-    // asking "where is my level now" means.
+    // A host query shares the opening quote used for the margin check.
     return liquidation_level(engine, engine.active_account_currency_fx());
 }
 

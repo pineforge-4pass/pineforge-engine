@@ -4447,29 +4447,20 @@ static void check_auxiliary_feed(void) {
  * the C spelling of the kernel test's own acceptance row
  * (tests/test_native_margin_fx_roll.cpp), with the same hand arithmetic --
  * four flat bars at 100 and a long 10 opened at bar 1's open, under a curve
- * whose single step to 2.5 sits at bar 1's CLOSE coordinate:
+ * whose single step to 2.5 takes effect at bar 2's open:
  *
  *     equity(100, fx)   = 1000                       (no price ever moves)
  *     required(100, fx) = 10 * 100 * fx * 0.5        = 500 at 1.0, 1250 at 2.5
  *
- * Nothing moves after the entry -- no price, no position -- so the roll is
- * the only point that re-measures anything, and it is the point that
- * breaches. The liquidation level a long 10 solves to is 200 * (fx - 1) / fx:
+ * At bar 2's open both the opening check and the roll see the breach.
+ * The liquidation level a long 10 solves to is 200 * (fx - 1) / fx:
  * 0 at rate 1.0, which no price the run prints ever reaches, and 120 at 2.5,
- * which is already through the standing 100. That is MG9's whole claim. The
- * kernel rests the liquidation at the roll and takes it at the next opening
- * print, restoring the minimum: (1250 - 1000) / (100 * 2.5 * 0.5) = 2 units.
+ * which is already through the standing 100. The first segment after
+ * the open restores the minimum:
+ * (1250 - 1000) / (100 * 2.5 * 0.5) = 2 units.
  *
- * expectation corrected (R5 follow-up lane E3): FX_ROLL_STEP_MS 900000 ->
- * 600000, because P4 wrote this step one bar LATER than its scenario wanted,
- * to dodge a kernel defect it had just found -- 600000 is bar 1's close
- * coordinate, the clock the engine presents while the ENTRY fill's applied
- * check is drained, and the margin model converted there instead of at the
- * fill's own cursor (300000), so the entry itself breached at `required 1250`
- * and the roll never re-measured. E3 made every check point convert at its
- * own cursor, so the step belongs where the scenario meant it: the entry is
- * quiet at rate 1.0 and the roll at 600000 is what breaches. The C rows below
- * are unchanged, and `call_time_ms` is added to pin WHICH point called.
+ * The entry keeps the rate at bar 1's open even when its callback
+ * presents 600000. Bar 2 opens at that instant and uses the new rate.
  *
  * The second half reads the TICKET that slice is booked under. A C host has
  * no pf_trade_t::exit_id -- that struct is the codegen ABI's and grows only
@@ -4550,15 +4541,24 @@ static int fx_roll_on_check(void* user, const pf_native_margin_view_v1* at, int3
     } else {
         ++state->offered_unnamed;
     }
+    /* Native contract: "BAR_OPEN comes first, then FX_ROLL if the opening
+     * rate changed." The flag says what "rests at the moment of the offer". */
+    if (at->kind == PF_NATIVE_MARGIN_CHECK_BAR_OPEN
+        && at->cursor_effective_time_ms == FX_ROLL_STEP_MS) {
+        LCHECK(state, state->offered[PF_NATIVE_MARGIN_CHECK_FX_ROLL] == 0,
+               "the roll preceded the opening check");
+        LCHECK(state, at->liquidation_resting == 0u, "a stop rested before the step");
+    }
     if (at->kind == (uint32_t)PF_NATIVE_MARGIN_CHECK_FX_ROLL
         && at->struct_size == (uint32_t)sizeof(*at)
         && at->version == PF_NATIVE_API_VERSION
-        /* The head of the step's own segment: the rate moved, nothing else. */
+        && state->offered[PF_NATIVE_MARGIN_CHECK_BAR_OPEN] == 3
+        && at->liquidation_resting == 1u
         && at->cursor_effective_time_ms == (int64_t)FX_ROLL_STEP_MS
+        && at->cursor_path_phase == PF_NATIVE_PATH_PHASE_OPEN
         && at->cursor_t == 0.0
         && at->mark == FX_ROLL_MARK
-        && at->signed_units == FX_ROLL_UNITS
-        && at->liquidation_resting == 0u) {
+        && at->signed_units == FX_ROLL_UNITS) {
         ++state->roll_facts;
     }
     return PF_NATIVE_ANSWER_DEFAULT;
@@ -4698,7 +4698,7 @@ static void check_fx_roll_margin_point(void) {
           "the margin call was not made at the roll's own instant");
 
     /* R5 lane F4: the call's economics, as MarginCallEvent carries them to a
-     * C++ host. The kernel sold the 2-unit restore at the next opening print,
+     * C++ host. The kernel sold the 2-unit restore on the first segment at
      * 100, out of the long 10: the surviving 8 are marked at 100 against
      * equity 1000 -- nothing moved but the rate -- and require
      * 8 * 100 * 2.5 * 0.5 = 1000, which is exactly the minimum restored. */
@@ -4726,9 +4726,12 @@ static void check_fx_roll_margin_point(void) {
           "the surviving book's requirement is not the hand-derived 1000");
     CHECK(state.economics.cursor_effective_time_ms == state.call_time_ms,
           "the economics carry another cursor than the call row");
-    CHECK(state.economics.cursor_provenance == PF_NATIVE_PROVENANCE_MODELED_OHLC_OPEN
-              && state.economics.cursor_path_phase == PF_NATIVE_PATH_PHASE_OPEN,
-          "the call was not taken at the next opening print");
+    /* Native contract: "a point on its modeled path". The stop first
+     * qualifies after the open; AUTO visits "the low first otherwise"
+     * when the two distances tie. */
+    CHECK(state.economics.cursor_provenance == PF_NATIVE_PROVENANCE_CONFIRMED
+              && state.economics.cursor_path_phase == PF_NATIVE_PATH_PHASE_LOW,
+          "the call was not taken on the first segment");
     {
         /* The same row after the run, from the event history's ordinal; an
          * ordinal that is no margin call is the documented empty; a

@@ -18,6 +18,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace r4_test;
@@ -531,19 +532,9 @@ void twin_gridded_shortfall() {
 //   TradingView (the adapter) revalues at the broker open: 100*100*1.001 =
 //   10010 against 10000, restore 10/100.1 = 0.0999.. -> 0.0999 lots, 4x =
 //   0.3996, executed AT bar 2's open (100) before any resting order sees it.
-//   The kernel's FxRoll point, admitted with the same slice rule, is the first
-//   driver point that converts at the new rate, measured at the remaining
-//   path's adverse mark and rested there:
-//   - on the run shape the adapter projects (a FeedTolerant batch) that is bar
-//     2's open, marked at its low: 10 / (97*1.001) -> 0.1029, 4x = 0.4116 @ 97;
-//   - on a strict calendar a calculation's coordinate is the next bar's open,
-//     so the roll is bar 1's closing segment, marked at its close:
-//     10 / (99*1.001) -> 0.1009, 4x = 0.4036, rested at 99 -- measured a bar
-//     before TradingView's and filled when bar 2's path, gapped up to 100,
-//     comes back down through 99.
-// A different instant or a different mark, never TradingView's row: the
-// measured reason the adapter refuses the roll point by kind and keeps its
-// broker-open checkpoint (pine_adapter.cpp margin_check_allowed).
+//   The native host admits only the roll. At full maintenance the shortfall
+//   is 100 * 100 * 1.001 - 10000 = 10 at any mark. The host sizes at that
+//   mark and books the trigger price.
 struct TvFxRollHost final : Host {
     double qty_step = 0.0001;
     std::int64_t step_ms = 0;
@@ -554,12 +545,23 @@ struct TvFxRollHost final : Host {
         if (bars++ == 0) (void)put(*this, tx(100.0, "entry"));
     }
     bool margin_check_allowed(const NativeMarginCheckPoint& point) const override {
+        // Native contract: both checks use "the worst positive price still
+        // ahead for the side held". The 100 units entered before this open.
+        CHECK(point.cursor.point.open_ms != step_ms
+              || (point.kind != NativeMarginCheckKind::BarOpen
+                  && point.kind != NativeMarginCheckKind::FxRoll)
+              || (point.position.signed_units == 100.0 && point.mark == 97.0));
         return point.kind == NativeMarginCheckKind::FxRoll;
     }
     // TradingView's slice (MG-F) on the kernel's own numbers at the roll.
     std::optional<double> resolve_margin_call_units(
             const NativeMarginCallView& view) const override {
-        const double fx = view.cursor.point.effective_time_ms >= step_ms ? step_rate : 1.0;
+        // Native contract: "BarOpen comes first, then FxRoll if the opening rate changed."
+        CHECK(view.cursor.point.open_ms == step_ms);
+        CHECK(view.cursor.point.path_phase == NativePathPhase::Open);
+        // Native contract: "the worst positive price still ahead for the side held".
+        CHECK(view.mark == 97.0);
+        const double fx = view.cursor.point.open_ms >= step_ms ? step_rate : 1.0;
         const double unit_margin = view.mark * 1.0 * fx * 1.0;
         const double raw = (view.required - view.equity) / unit_margin;
         if (!(raw > 1e-10) || !std::isfinite(raw)) return 0.0;
@@ -603,22 +605,26 @@ void twin_fx_roll_broker_open() {
     CHECK(tv[0].price == 100.0);
     REQUIRE(adapter.row(0).exit_time == step_ms);
 
-    for (const bool tolerant : {true, false}) {
+    for (const auto& [tolerant, open] : {std::pair{true, 100.0}, std::pair{true, 0.0},
+                                         std::pair{false, 100.0}}) {
         TvFxRollHost kernel;
         kernel.step_ms = step_ms;
         kernel.step_rate = rates[1];
         auto spec = tv_spec(tolerant ? "MG-FX-tolerant" : "MG-FX-strict", config);
+        auto input = bars;
         if (tolerant) {
             // The shape PineExecutionAdapter::project() declares.
             spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
             spec.legacy_tolerance = NativeFeedTolerance::BatchStructuralBars;
+            // With either opening print the lowest positive price is the close.
+            input[2] = ohlc(2, open, 101.0, 0.0, 97.0);
         }
         REQUIRE(kernel.configure_native(spec).status == NativeSetupStatus::Applied);
         NativeFxCurve curve;
         curve.effective_from_ms = {stamps[0], stamps[1]};
         curve.account_per_quote = {rates[0], rates[1]};
         REQUIRE(kernel.configure_native_fx_curve(curve).status == NativeSetupStatus::Applied);
-        kernel.run(bars.data(), static_cast<int>(bars.size()));
+        kernel.run(input.data(), static_cast<int>(input.size()));
         CHECK(kernel.last_error().empty());
         const auto calls = liquidations(kernel);
         REQUIRE(calls.size() == 1);
@@ -626,15 +632,12 @@ void twin_fx_roll_broker_open() {
                     tolerant ? "adapter's run shape" : "strict calendar",
                     calls[0].closed_units, calls[0].resolved_price,
                     static_cast<long long>(calls[0].cursor.point.interval_index));
-        if (tolerant) {
-            CHECK(std::abs(calls[0].closed_units - 0.4116) < 1e-12);
-            CHECK(calls[0].resolved_price == 97.0);
-            CHECK(calls[0].cursor.point.interval_index == 2);
-        } else {
-            CHECK(std::abs(calls[0].closed_units - 0.4036) < 1e-12);
-            CHECK(calls[0].resolved_price == 99.0);
-            CHECK(calls[0].cursor.point.interval_index == 2);
-        }
+        // Native contract: both checks use "the worst positive price still
+        // ahead for the side held". This model "rests the reduction AT THAT MARK".
+        // The hook cuts 10 / (97 * 1.001) to 0.1029 and takes four times that.
+        CHECK(calls[0].resolved_price == 97.0);
+        CHECK(std::abs(calls[0].closed_units - 0.4116) < 1e-12);
+        CHECK(calls[0].cursor.point.interval_index == 2);
     }
 }
 

@@ -622,9 +622,7 @@ void continuation_read_is_linear_in_the_feed() {
     std::printf("  %d bars x%d over a lower-timeframe path: continuation read every bar %.4f s,"
                 " read once %.4f s, ratio %.2f (bound x20)\n", kScriptBars, repeats,
                 every_bar.seconds, once.seconds, ratio);
-    // expectation corrected: ratio < 3.0 -> ratio < 20.0, because K24 and K1
-    // made the read-once run about 11x cheaper while each read costs what it
-    // did (see above); the quadratic re-walk this guards against is 440x+.
+    // The bound separates repeated reads from a quadratic walk of the feed.
     CHECK(every_bar.seconds >= kMinLegSeconds);
     CHECK(once.seconds >= kMinLegSeconds);
     CHECK(ratio < 20.0);
@@ -743,9 +741,7 @@ void last_row_is_the_final_scalar() {
 // (the bar's close), so the command moved the host's clock by a bar, and with
 // an FX step in between it moved the account rate and marked_equity the host
 // reads inside the same callback (AUDIT3 probe_e21_preopen: +2 -> +3 min,
-// marked_equity(110) 1150 -> 1375). Fails at the base. The execution itself
-// still converts at its cursor: the new lot's fee is taken at the stepped rate
-// before and after.
+// marked_equity(110) 1150 -> 1375). The fee uses the bar's opening rate.
 struct PreOpenCommand final : NativeStrategyHost {
     int bars = 0;
     int opens = 0;
@@ -812,15 +808,14 @@ void host_command_keeps_the_presented_clock() {
     CHECK(std::abs(host.equity_before - 1148.5) < 1e-9);
     CHECK(host.clock_after == host.clock_before);
     CHECK(host.fx_after == host.fx_before);
-    // The execution converted at its own cursor: the 1-unit lot's 0.1 % fee on
-    // 110 is taken at the stepped rate, 0.11 x 2.5. Marked at the presented
-    // clock, the equity moved by exactly that fee (the new unit is flat at 110).
+    // Commission converts once at the paying bar's opening rate.
+    // Bar 2 opens at rate 1, so the fee on 110 is 0.11.
     bool found = false;
     for (const NativeOpenLot& lot : host.native_open_lots(110.0)) {
         if (lot.entry_label != "mkt") continue;
         found = true;
         CHECK(lot.entry_time_ms == kT0 + 3 * kMinute);
-        CHECK(std::abs(lot.entry_commission - 0.275) < 1e-12);
+        CHECK(std::abs(lot.entry_commission - 0.11) < 1e-12);
         CHECK(std::abs(host.equity_after - (host.equity_before - lot.entry_commission)) < 1e-9);
     }
     CHECK(found);

@@ -8,6 +8,7 @@ version number follows semantic versioning over the surfaces the
 ## Unreleased (1.16.0)
 
 - Pine risk limits now keep one count across windows joined by `U` in `session`. A comma starts a new risk day.
+- 2.0.0: Native accounts convert at the rate in force at each chart bar's open. Before matching, the opening margin check comes first, then the roll check, both at the same price for the same position.
 - 2.0.0: For a standing order, `strategy_pending_order_get` reports `NaN` in `frozen_default_qty`, `sizing_equity` and `sizing_price`.
 - Withdrawing a resting entry or order with `strategy.cancel` withdraws its whole cancel group, even on a later bar. In a reduce group, a fill lowers orders on its side by the filled units and cancels orders on the other side.
 - A second `strategy.cancel` of an entry that the same calculation already cancelled no longer changes how a later entry of that name and its waiting exit fill.

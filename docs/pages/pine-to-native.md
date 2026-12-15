@@ -444,7 +444,7 @@ liquidation level, and the ticket the forced close is booked under.
 | opening admission | C++ settlement validation | The kernel checks the C order's opening margin. | `native_margin_strategy.cpp` |
 | the host's own requirement | `resolve_margin_requirement` native_host.hpp:993 | `on_margin_requirement` native_c_api.h:2526 | `native_margin_strategy.cpp` |
 | which check points run at all | `margin_check_allowed` native_host.hpp:1005 | `on_margin_check` native_c_api.h:2535 | `native_margin_strategy.cpp` |
-| a step of the account FX curve, checked though no price moved | `NativeMarginCheckKind::FxRoll` native_host.hpp:573 | `PF_NATIVE_MARGIN_CHECK_FX_ROLL` native_c_api.h:932 | `native_fx_roll_strategy.cpp` |
+| a change in the opening rate, checked after the opening margin check and before matching | `NativeMarginCheckKind::FxRoll` | `PF_NATIVE_MARGIN_CHECK_FX_ROLL` | `native_fx_roll_strategy.cpp` |
 | a magnified bar's later samples, each checked where the path is (TradingView's bar magnifier) | `NativeMarginCheckKind::IntrabarSample` native_host.hpp:574 | `PF_NATIVE_MARGIN_CHECK_INTRABAR_SAMPLE` native_c_api.h:940 | `tests/test_native_margin_intrabar_samples.cpp` |
 | the host's own liquidation size | `resolve_margin_call_units` native_host.hpp:1012 | `on_margin_call_units` native_c_api.h:2542 | `native_margin_strategy.cpp` |
 | the liquidation event | `MarginCallEvent` native_order.hpp:1427 delivered to `on_native_margin_call` native_host.hpp:1018 | `on_margin_call` native_c_api.h:2490 | `native_margin_strategy.cpp` |

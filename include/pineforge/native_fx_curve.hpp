@@ -10,7 +10,7 @@ inline namespace native_fx_curve_v1 {
 /// An immutable account-currency FX curve: parallel arrays of effective-from
 /// timestamps in epoch milliseconds and the account-currency units per one unit of
 /// the symbol's quote currency. The latest point whose timestamp is at or before
-/// the current broker event is active, and NativeRunSpec::account_fx is the
+/// the chart bar's open applies throughout that bar. NativeRunSpec::account_fx is the
 /// fallback before the first point. Staged with
 /// NativeStrategyHost::configure_native_fx_curve while the host is Ready, it is
 /// the run's FX epoch for a batch and a confirmed-bar stream alike, and a step of

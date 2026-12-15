@@ -556,16 +556,17 @@ struct NativeMarginCallView {
 /// DistributionSamples) is not offered it -- a request armed at a discrete
 /// point is matched only at a later one -- and is checked at its first
 /// sample and after fills;
-/// Calculation is the script calculation of a CalculationOnly model; FxRoll is
-/// a step of the
-/// run's declared NativeFxCurve: the first driver point the account converts
-/// at a different rate than the point before it, offered immediately before
-/// that point is matched, with the price where the walk left it -- the
-/// requirement moved though no price did. A run that declares no curve has no
-/// such point, and a CalculationOnly model, which measures at its calculation
-/// alone, is not offered it. These are the kernel's own points: a broker model
-/// that checks somewhere else is a host policy, expressed by suppressing the
-/// points it does not share.
+/// Calculation is the script calculation of a CalculationOnly model.
+/// At a chart bar's open, BarOpen comes first, then FxRoll if the opening
+/// rate changed. Both come before matching and use the same price for the
+/// same position: the worst positive price still ahead for the side held,
+/// or the point's own price without modeled waypoints. A risk-limit close
+/// in between leaves FxRoll on a flat book.
+/// On observed prints on_native_tick can also trade before matching, but
+/// declared curves require confirmed bars.
+/// A run without a curve has no FxRoll, and a CalculationOnly model is not
+/// offered one. A host with its own schedule can suppress checks it does
+/// not need.
 enum class NativeMarginCheckKind : std::uint32_t {
     BarOpen = 0,
     AfterApplied = 1,
@@ -582,11 +583,8 @@ struct NativeMarginCheckPoint {
     NativePhysicalPosition position;
     double mark = 0.0;
     native_order::MatchCursor cursor;
-    /// Whether the model already holds a liquidation resting from an earlier
-    /// admitted point. A host that suppresses points -- and therefore owns
-    /// when a slice sized on a book that has since shrunk is re-sized -- needs
-    /// to tell "re-size the live slice" from "take a new one" apart. The
-    /// default host admits every point and never reads this.
+    /// True if a liquidation rests at the moment of the offer. At FxRoll
+    /// this includes one armed by BarOpen unless filled or withdrawn in between.
     bool liquidation_resting = false;
 };
 

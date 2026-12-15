@@ -1,25 +1,16 @@
 /*
  * test_native_margin_fx_clock.cpp — R5 follow-up lane E3: a margin check point
- * converts at ITS OWN cursor's instant, on the run's declared FX curve.
+ * converts at the open of its cursor's chart bar on the declared FX curve.
  *
  * Every term of the maintenance test is FX-bearing — the requirement
  * Q * P * pv * fx * m, the marked equity it is compared with, and the level
  * solved from the two — so the rate has to be the one the curve has in force
- * at the point being checked. BacktestEngine's own accessor converts at the
- * PRESENTED bar clock, which is a different instant whenever the walk has
- * moved on: an applied fill drained at its script bar's calculation is
- * presented that bar's close coordinate while its cursor still stands at the
- * opening print it filled on. Lane P4 hit exactly that writing the C fx-roll
- * scenario ("required 1250 at cursor time 300000, where the curve's own step
- * was at 600000") and moved its step one bar later to dodge it; lane N6
- * disclosed the same asymmetry on the tick route.
+ * when the checked bar opened. A callback may present a later instant:
+ * a fill at the open can be delivered at the next boundary. That does
+ * not change the rate used to value the open position.
  *
- * The rest of the kernel already converts at the cursor — a Sized request
- * freezes at `account_currency_fx_at(point->decision.coordinate
- * .effective_time_ms)`, an execution term records
- * `active_fx = account_currency_fx_at(cursor.point.effective_time_ms)` — so
- * this TU pins the margin model onto the same rule, for every check kind and
- * in batch and stream alike.
+ * A sized request, execution terms and the margin model all use the rate
+ * at the chart open, in batch and stream alike.
  *
  * R5 lane E21 holds the opening gate to the same rule (section 8): its
  * placement site, run when a Sized{SizeTime::AtAcceptance} is accepted, read
@@ -102,15 +93,13 @@ struct Offered {
 };
 
 struct ClockHost final : Host {
+    using BacktestEngine::equity_curve_;
     double open_units = 0.0;
     int bars = 0;
     std::vector<Offered> points;
     std::vector<NativeMarginRequirementView> views;
-    // Beside each measured view: BacktestEngine::marked_equity() at the same
-    // mark, read at the same moment — the engine's own accessor, converting at
-    // its presented clock — and that clock itself.
+    // The account accessor at the same mark as each requirement.
     std::vector<double> accessor_equity;
-    std::vector<std::int64_t> view_presented_ms;
     std::vector<no::MarginCallEvent> margin_calls;
 
     void on_native_bar(const Bar& bar, const NativeDecisionContext& context) override {
@@ -128,7 +117,6 @@ struct ClockHost final : Host {
             const NativeMarginRequirementView& view) const override {
         const_cast<ClockHost&>(*this).views.push_back(view);
         const_cast<ClockHost&>(*this).accessor_equity.push_back(marked_equity(view.mark));
-        const_cast<ClockHost&>(*this).view_presented_ms.push_back(current_bar_.timestamp);
         return std::nullopt;
     }
 
@@ -182,9 +170,8 @@ void stream_bars(Host& host, const NativeRunSpec& spec, const NativeFxCurve& cur
 // clock the engine is presenting when that fill's applied check is drained.
 //   at the cursor T+1m : required = 15 * 100 * 1.0 * 0.5 =  750 <= 1000, quiet
 //   at the clock T+2m  : required = 15 * 100 * 2.5 * 0.5 = 1875 >  1000, a call
-// The rate in force at T+1m is 1.0, so the fill is quiet and the FIRST point
-// that may see the step is the roll at T+2m, which is where the breach is
-// measured and the liquidation rested. (15 rather than 10 units on purpose: a
+// The rate in force at T+1m is 1.0, so the fill is quiet. Both the open
+// check and the roll at T+2m see the breach. (15 rather than 10 units: a
 // book exactly at the money solves level 0, which withdraws before the model
 // measures anything at all — see tests/test_native_margin_fx_roll.cpp §1.)
 void applied_check_converts_at_its_own_fill() {
@@ -221,7 +208,8 @@ void applied_check_converts_at_its_own_fill() {
     const auto rolls = host.offered(NativeMarginCheckKind::FxRoll);
     REQUIRE(rolls.size() == 1);
     CHECK(rolls[0].point.cursor.point.effective_time_ms == T + 2 * kMinute);
-    CHECK(rolls[0].point.cursor.point.path_phase == NativePathPhase::Close);
+    // Each chart bar keeps its opening rate, so the roll waits for bar 2.
+    CHECK(rolls[0].point.cursor.point.path_phase == NativePathPhase::Open);
     const auto roll_views = host.measured(NativeMarginCheckKind::FxRoll);
     REQUIRE(roll_views.size() == 1);
     near(roll_views[0].equity, 1000.0);
@@ -276,13 +264,88 @@ void both_terms_convert_at_the_cursor() {
     near(applied_views[0].mark, 90.0);
     near(applied_views[0].equity, 850.0);            // 1000 + (90 - 100) * 15 * 1.0
     near(applied_views[0].required, 675.0);          // 15 * 90 * 1.0 * 0.5
+    REQUIRE(!host.accessor_equity.empty());
+    CHECK(host.accessor_equity.front() == applied_views.front().equity);
     // No call was made at the entry's own bar.
     for (const auto& call : host.margin_calls) CHECK(call.cursor.point.effective_time_ms >= T + 2 * kMinute);
 }
 
+// The second two-minute bar opens at 100. A quote arriving in its
+// second minute must not change the loss on its close at 90.
+void the_close_uses_one_rate_for_the_account() {
+    ClockHost host;
+    host.open_units = 15.0;
+    const std::vector<Bar> bars = {calm(0), calm(1), calm(2), ohlc(3, 100, 100, 90, 90)};
+    auto spec = clock_spec("fx-clock-account", "2");
+    spec.margin = model();
+    spec.risk.emplace().max_drawdown = NativeLossLimit{200.0, false};
+    spec.report_policy = NativeReportPolicy::KernelRecorded;
+    spec.report_open_position_at_end = true;
+    std::vector<NativeOpenLot> lots;
+    double equity = 0.0;
+    std::optional<double> level;
+    host.calculation = [&](Host& h) {
+        lots = h.native_open_lots(90.0);
+        equity = h.native_marked_equity(90.0);
+        level = h.native_liquidation_price();
+    };
+    begin(host, spec, NativeFxCurve{{T + 3 * kMinute}, {2.5}});
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "2", false);
+    completed(host);
+    REQUIRE(host.calculations == 2);
+    REQUIRE(lots.size() == 1);
+    CHECK(lots.front().unrealized_pnl == -150.0);
+    CHECK(equity == 850.0);
+    REQUIRE(level.has_value());
+    near(*level, (1500.0 - 1000.0) / (15.0 * 0.5));
+    // A loss of 150 stays below 200. Converting at 2.5 would lose 375.
+    CHECK(!host.native_risk_state().blocked);
+    REQUIRE(!host.equity_curve_.empty());
+    const auto& point = host.equity_curve_.back();
+    CHECK(point.time_ms == T + 2 * kMinute);
+    CHECK(point.open_profit == -150.0);
+    CHECK(point.equity == 850.0);
+    REQUIRE(host.report_trade_count() == 1);
+    const auto row = host.get_report_trade(0);
+    CHECK(row.open_at_end && row.exit_time == point.time_ms);
+    CHECK(row.exit_price == 90.0);
+    CHECK(row.pnl == point.open_profit);
+}
+
+void the_terminal_quote_belongs_to_the_price_bar() {
+    // The last completed bar opens at +2 and closes at 110. Its equity
+    // point stays at +2. The last close of 120 belongs to the unfinished
+    // bar that opens at +4, after the quote doubles at +3.
+    const std::vector<Bar> bars = {calm(0), calm(1), calm(2),
+                                   ohlc(3, 100, 110, 100, 110), calm(4, 120)};
+    auto spec = clock_spec("fx-terminal-quote", "2");
+    spec.report_policy = NativeReportPolicy::KernelRecorded;
+    spec.report_open_position_at_end = true;
+    ClockHost host;
+    host.open_units = 10.0;
+    begin(host, spec, NativeFxCurve{{T + 3 * kMinute}, {2.0}});
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "2", false);
+    completed(host);
+    REQUIRE(host.calculations == 2);
+    REQUIRE(!host.equity_curve_.empty());
+    const auto& point = host.equity_curve_.back();
+    CHECK(point.time_ms == T + 2 * kMinute);
+    CHECK(point.open_profit == 100.0);
+    REQUIRE(host.report_trade_count() == 1);
+    const auto row = host.get_report_trade(0);
+    CHECK(row.open_at_end && row.exit_time == T + 4 * kMinute);
+    CHECK(row.exit_bar_index == 2);
+    CHECK(row.entry_price == 100.0 && row.qty == 10.0);
+    CHECK(row.exit_price == 120.0);
+    // Ten units at 100, point value 1, no fees. At the +4 opening
+    // rate the row earns (120 - 100) * 10 * 2 = 400.
+    CHECK(row.pnl / ((row.exit_price - row.entry_price) * row.qty) == 2.0);
+    CHECK(row.pnl == 400.0);
+}
+
 // ── 3. Every kind, on its own cursor ────────────────────────────────────
 // Whatever the kind, the requirement a view carries is the held book at the
-// view's own mark and the rate the curve has in force at the view's cursor.
+// view's own mark and the rate in force at the open of its bar.
 // A CalculationOnly model contributes the Calculation kind; the path model
 // contributes BarOpen, AfterApplied and FxRoll.
 void every_kind_converts_at_its_own_cursor() {
@@ -315,17 +378,9 @@ void every_kind_converts_at_its_own_cursor() {
         for (std::size_t i = 0; i < host.views.size(); ++i) {
             const auto& view = host.views[i];
             const double held = std::abs(view.position.signed_units);
-            const double fx = host.rate_at(view.cursor.point.effective_time_ms);
+            const double fx = host.rate_at(view.cursor.point.open_ms);
             near(view.required, held * view.mark * fx * 0.5);
-            // Wherever the presented clock's rate IS the cursor's, the
-            // rate-explicit equity is BacktestEngine::marked_equity()'s own
-            // number, bit for bit: the rule only ever moves a point whose two
-            // clocks disagree. Since E21 both sides are the one
-            // implementation, BacktestEngine::marked_equity_at, so this holds
-            // by construction; section 9 fails if a second spelling returns.
-            if (host.rate_at(host.view_presented_ms[i]) == fx) {
-                CHECK(view.equity == host.accessor_equity[i]);
-            }
+            CHECK(view.equity == host.accessor_equity[i]);
         }
     }
 }
@@ -345,7 +400,7 @@ void the_receipt_converts_at_the_fill_it_booked() {
     run_bars(host, spec, curve, bars);
     REQUIRE(host.margin_calls.size() == 1);
     const auto& call = host.margin_calls[0];
-    const double fx = host.rate_at(call.cursor.point.effective_time_ms);
+    const double fx = host.rate_at(call.cursor.point.open_ms);
     near(fx, 2.5);
     near(call.required, std::abs(call.position_after) * call.mark * fx * 0.5);
     near(call.equity, 1000.0);
@@ -846,7 +901,7 @@ void the_stream_gate_decides_what_the_batch_decides() {
 // ── 9. One marked equity, one implementation (R5 lane E21) ──────────────
 // BacktestEngine::marked_equity_at(price, fx) is the kernel's only spelling
 // of the account's marked equity: marked_equity(price) is that function at
-// the presented clock's rate, and the margin model's equity is that function
+// the chart's opening rate, and the margin model's equity is that function
 // at its check point's rate. With one implementation, the bit-for-bit pins in
 // sections 3 and 5 compare a function with itself wherever the two rates
 // agree, so they can no longer see a second implementation drifting. This
@@ -965,7 +1020,7 @@ void one_marked_equity_implementation() {
     CHECK(twins == 0);
     CHECK(declarations == 1);
 
-    // The accessor is the one implementation at the presented clock's rate,
+    // The accessor is the one implementation at the chart's opening rate,
     // and nothing else.
     const auto accessor = body_of(engine_execution,
                                   "double BacktestEngine::marked_equity(double price) const");
@@ -987,12 +1042,12 @@ void one_marked_equity_implementation() {
 // settlement inspection: the resulting notional and the quoted charges. So
 // the inspection takes the rate from its caller
 // (BacktestEngine::inspect_native_settlement_scoped_at) and reads no clock;
-// inspect_native_settlement_scoped() is that inspection at the presented
-// clock's rate, bit for bit. Percent fee 1 %, LONG 5 at 100 held, a
+// inspect_native_settlement_scoped() uses the opening rate of the fill's
+// bar. Percent fee 1 %, LONG 5 at 100 held, a
 // 14.5-unit opening inspected from the entry's applied callback, whose clock
 // (T+2m) stands on the curve's 3.0 while its point (T+1m) stood on 1.0:
 //   at 1.0 : notional 19.5 * 100 * 1.0 = 1950, ticket 100 * 14.5 * 1.0 * 1 % = 14.5
-//   at 3.0 : notional 5850, ticket 43.5 -- the clock's own inspection
+//   at 3.0 : notional 5850, ticket 43.5 when explicitly priced at T+2m
 struct InspectHost final : Host {
     int bars = 0;
     bool inspected = false;
@@ -1016,9 +1071,9 @@ struct InspectHost final : Host {
         fill.price = 100.0;
         const order_action::Transact opening{14.5};
         at_point = inspect_native_settlement_scoped_at(
-            opening, fill, ex::Book{}, account_currency_fx_at(context.coordinate.effective_time_ms));
+            opening, fill, ex::Book{}, account_currency_fx_at(context.coordinate.open_ms));
         at_clock_rate = inspect_native_settlement_scoped_at(
-            opening, fill, ex::Book{}, active_account_currency_fx());
+            opening, fill, ex::Book{}, account_currency_fx_at(presented_ms));
         at_clock = inspect_native_settlement_scoped(opening, fill, ex::Book{});
         presented_after_ms = current_bar_.timestamp;
     }
@@ -1042,16 +1097,16 @@ void the_inspection_converts_at_the_rate_it_is_given() {
     near(host.at_point.current_ticket, 14.5);
     near(host.at_clock_rate.resulting_abs_notional, 5850.0);
     near(host.at_clock_rate.current_ticket, 43.5);
-    // The clock's own inspection IS the rate-explicit one at the clock's rate.
-    CHECK(host.at_clock.status == host.at_clock_rate.status);
-    CHECK(host.at_clock.closed_units == host.at_clock_rate.closed_units);
-    CHECK(host.at_clock.opened_units == host.at_clock_rate.opened_units);
-    CHECK(host.at_clock.resulting_abs_units == host.at_clock_rate.resulting_abs_units);
-    CHECK(host.at_clock.resulting_lot_count == host.at_clock_rate.resulting_lot_count);
-    CHECK(host.at_clock.resulting_abs_notional == host.at_clock_rate.resulting_abs_notional);
-    CHECK(host.at_clock.current_ticket == host.at_clock_rate.current_ticket);
-    CHECK(host.at_clock.would_open == host.at_clock_rate.would_open);
-    CHECK(host.at_clock.incoming_short == host.at_clock_rate.incoming_short);
+    // Implicit inspection uses the same quote as the fill.
+    CHECK(host.at_clock.status == host.at_point.status);
+    CHECK(host.at_clock.closed_units == host.at_point.closed_units);
+    CHECK(host.at_clock.opened_units == host.at_point.opened_units);
+    CHECK(host.at_clock.resulting_abs_units == host.at_point.resulting_abs_units);
+    CHECK(host.at_clock.resulting_lot_count == host.at_point.resulting_lot_count);
+    CHECK(host.at_clock.resulting_abs_notional == host.at_point.resulting_abs_notional);
+    CHECK(host.at_clock.current_ticket == host.at_point.current_ticket);
+    CHECK(host.at_clock.would_open == host.at_point.would_open);
+    CHECK(host.at_clock.incoming_short == host.at_point.incoming_short);
     // Asking for a rate moves no clock.
     CHECK(host.presented_after_ms == host.presented_ms);
 }
@@ -1155,6 +1210,8 @@ void submitting_touches_no_clock() {
 int main() {
     test("applied check converts at its own fill", applied_check_converts_at_its_own_fill);
     test("both terms convert at the cursor", both_terms_convert_at_the_cursor);
+    test("one opening quote for the account at close", the_close_uses_one_rate_for_the_account);
+    test("terminal FX follows the price bar", the_terminal_quote_belongs_to_the_price_bar);
     test("every kind converts at its own cursor", every_kind_converts_at_its_own_cursor);
     test("the receipt converts at the fill it booked", the_receipt_converts_at_the_fill_it_booked);
     test("a run without a curve is untouched", a_run_without_a_curve_is_untouched);
