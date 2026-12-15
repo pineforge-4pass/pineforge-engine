@@ -205,7 +205,7 @@ static void test_deleted_line_is_missing() {
     CHECK(after.y1 == before.y1 && after.y2 == before.y2);
     CHECK(after.xloc == before.xloc && after.ext_l && after.ext_r);
     const Line copy = pf_line_copy(a, h);
-    // Recorded on TradingView (drawing reading).
+    // TradingView shows only the copy of the deleted line in line.all (reading rz2m01)
     CHECK(!is_na(copy) && a.alive(copy.id));
     CHECK(a.order().size() == 1 && a.order().front() == copy.id);
     CHECK(!a.alive(h.id));
@@ -361,7 +361,7 @@ static void test_box() {
     CHECK(after.top == before.top && after.bottom == before.bottom);
     CHECK(after.xloc == before.xloc && !after.alive);
     const Box copy = pf_box_copy(a, b);
-    // Recorded on TradingView (drawing reading).
+    // TradingView keeps the copy of a deleted box live and the original absent (reading rz2m02)
     CHECK(!is_na(copy) && a.alive(copy.id));
     CHECK(!a.alive(b.id));
     CHECK_NOTHROW(pf_box_delete(a, Box{}));
@@ -397,7 +397,7 @@ static void test_label() {
 
     const ChartPoint point{na<int64_t>(), 1759325400000LL, 5.0};
     const Label indexed = pf_label_new_pt(a, point, "t");
-    // Recorded on TradingView (drawing reading).
+    // TradingView returns x=na for a time-only point unless the label uses bar_time (reading rz2m03)
     CHECK(is_na(pf_label_get_x(a, indexed)));
     const Label timed = pf_label_new(a, pf_point_x(point, XLoc::bar_time), point.price,
                                      "t", XLoc::bar_time);
@@ -426,7 +426,7 @@ static void test_label() {
     CHECK(after.xloc == before.xloc && after.yloc == before.yloc);
     CHECK(after.text == before.text && !after.alive);
     const Label copy = pf_label_copy(a, l);
-    // Recorded on TradingView (drawing reading).
+    // TradingView keeps the copy of a deleted label live and the original absent (reading rz2m04)
     CHECK(!is_na(copy) && a.alive(copy.id));
     CHECK(!a.alive(l.id));
     CHECK(pf_label_get_x(a, cp) == 9);

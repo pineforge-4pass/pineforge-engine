@@ -320,7 +320,7 @@ void preparation_rows(const std::vector<pineforge::Bar>& minute,
 // carries the matrix call site's code rather than the logic_error fallback.
 void matrix_rows(const std::vector<pineforge::Bar>& minute) {
     Handle h(rfc::kMatrix);
-    // Derived from the rule; the old value had no TradingView reading.
+    // TradingView accepts [1] as the first column of an empty matrix on the first bar (reading rz2m15)
     expect_row("matrix_add_col_empty", h.run(minute, "1", "1"), {"", "", "", 0, 1});
     auto matrix = pineforge::PineGenericMatrix<int>::new_(0, 0, 0);
     matrix.add_col(0, std::vector<int>{1});

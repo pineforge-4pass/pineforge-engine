@@ -34,7 +34,7 @@ static void test_elements_count_and_empty() {
     assert(e0.elements_count() == 0);
 
     auto e1 = PineGenericMatrix<int>::new_(0, 5, 0);
-    // Derived from the rule; the old value had no TradingView reading.
+    // TradingView keeps all five columns when the matrix has zero rows (reading rz2m13)
     assert(e1.rows() == 0 && e1.columns() == 5);
 
     auto e2 = PineGenericMatrix<int>::new_(3, 0, 0);
@@ -307,7 +307,7 @@ static void check_empty_shape_and_first_column(const std::vector<T>& values) {
     auto alias = m;
     m.reshape(0, 0);
     m.add_col(0, values);
-    // Recorded on TradingView (matrix reading).
+    // TradingView makes a 2x1 matrix with both values of the first column in order (reading rz2m14)
     assert(m.rows() == 2 && m.columns() == 1);
     assert(m.col(0) == values);
     m.restore(saved);

@@ -187,7 +187,7 @@ void test_stale_geometry_is_typed() {
     check_no_throw([&] { pf_line_set_x1(lines, line, 99); },
                    "pf_line_set_x1(lines, line, 99)");
     const Line line_copy = pf_line_copy(lines, line);
-    // Recorded on TradingView (drawing reading).
+    // TradingView gives the only line slot to the copy of the deleted line (reading rz2m05)
     CHECK(!is_na(line_copy) && lines.alive(line_copy.id));
     CHECK(lines.occupied_slots() == 1 && !lines.alive(line.id));
 
@@ -207,7 +207,7 @@ void test_stale_geometry_is_typed() {
     check_no_throw([&] { pf_box_set_left(boxes, box, 99); },
                    "pf_box_set_left(boxes, box, 99)");
     const Box box_copy = pf_box_copy(boxes, box);
-    // Recorded on TradingView (drawing reading).
+    // TradingView gives the only box slot to the copy of the deleted box (reading rz2m06)
     CHECK(!is_na(box_copy) && boxes.alive(box_copy.id));
     CHECK(boxes.occupied_slots() == 1 && !boxes.alive(box.id));
 }

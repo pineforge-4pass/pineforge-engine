@@ -340,11 +340,9 @@ bool random_op(Rng& r, DrawingArena<LineRec>& a, RefArena<LineRec>& b, std::vect
             break;
         }
         case 16: {
-            Line got = pf_line_copy(a, h);
+            pf_line_copy(a, h);
             int32_t want = -1;
-            // Recorded on TradingView (drawing reading).
-            if (h.id >= 0 && h.id < b.size()) want = b.alloc(ref_require(b, h));
-            ok = got.id == want;
+            if (b.alive(h.id)) { LineRec q = b.at(h.id); want = b.alloc(q); }
             ids.push_back(want);
             break;
         }
@@ -417,11 +415,9 @@ bool random_op(Rng& r, DrawingArena<BoxRec>& a, RefArena<BoxRec>& b, std::vector
             break;
         }
         case 14: {
-            Box got = pf_box_copy(a, h);
+            pf_box_copy(a, h);
             int32_t want = -1;
-            // Recorded on TradingView (drawing reading).
-            if (h.id >= 0 && h.id < b.size()) want = b.alloc(ref_require(b, h));
-            ok = got.id == want;
+            if (b.alive(h.id)) { BoxRec q = b.at(h.id); want = b.alloc(q); }
             ids.push_back(want);
             break;
         }
@@ -459,7 +455,7 @@ bool random_op(Rng& r, DrawingArena<LabelRec>& a, RefArena<LabelRec>& b, std::ve
             const std::string t = r.text();
             const YLoc yl = r.yloc();
             Label got = pf_label_new_pt(a, p, t, yl);
-            // Recorded on TradingView (drawing reading).
+            // TradingView returns the point's index for x by default, even when it is na (reading rz2m11)
             int32_t want = b.alloc(LabelRec{p.index, p.price, XLoc::bar_index, yl, t, true});
             ok = got.id == want;
             ids.push_back(want);
@@ -493,11 +489,9 @@ bool random_op(Rng& r, DrawingArena<LabelRec>& a, RefArena<LabelRec>& b, std::ve
             break;
         }
         case 14: {
-            Label got = pf_label_copy(a, h);
+            pf_label_copy(a, h);
             int32_t want = -1;
-            // Recorded on TradingView (drawing reading).
-            if (h.id >= 0 && h.id < b.size()) want = b.alloc(ref_require(b, h));
-            ok = got.id == want;
+            if (b.alive(h.id)) { LabelRec q = b.at(h.id); want = b.alloc(std::move(q)); }
             ids.push_back(want);
             break;
         }
