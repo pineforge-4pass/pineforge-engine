@@ -42,7 +42,6 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
-#include <pineforge/compat/pine/market_admission.hpp>
 
 using namespace pineforge;
 using pineforge::source::PendingOrder;
@@ -119,8 +118,6 @@ struct Probe : public pineforge::source::PineStrategyHost {
     // places no order, so its flagged row never fills.
     size_t fillable_after_signal = 0;
     int candidates_after_signal = 0;
-    // over_pyramiding_cap_at_placement of the EARLIER entry call.
-    bool earlier_over_cap = false;
     double signed_position_after_fill = 0.0;
     int trades_after_fill = 0;
     std::string entry_ids_after_fill;
@@ -172,18 +169,15 @@ struct Probe : public pineforge::source::PineStrategyHost {
                     strategy_order("Raw", true, 1.0);
                     break;
             }
-            book_after_signal = pending_orders_.size();
-            uint64_t earliest = 0;
-            for (const PendingOrder& order : pending_orders_) {
+            const auto& book = pending_orders_;
+            book_after_signal = book.size();
+            // Rule 7: include every working close in the count.
+            for (const PendingOrder& order : book) {
                 if (!placement_at_entry_capacity(order)) ++fillable_after_signal;
-                if (compat::pine::awaits_default_review(order.market_admission)) {
-                    ++candidates_after_signal;
-                    if (earliest == 0 || order.incarnation < earliest) {
-                        earliest = order.incarnation;
-                        earlier_over_cap =
-                            placement_at_entry_capacity(order);
-                    }
-                }
+                const auto* transaction = order.pine_frozen_market_instruction.transaction();
+                if (order.type != OrderType::MARKET || !transaction ||
+                    !(transaction->transaction_units > 0)) continue;
+                ++candidates_after_signal;
             }
             return;
         }
@@ -222,15 +216,12 @@ static void test_live_short_declines_the_later_call() {
     // Derived, not measured: after Long the close of Short sizes to zero,
     // because a close takes at most what the projected position still shows
     // on its side. The new Short and the 10 shorts still held would cost
-    // 20 x 100 against 1000. Book expectation corrected: 2 -> 1.
+    // 20 x 100 against 1000.
     CHECK(probe.book_after_signal == 1);
     // Derived from the funds rule at the call, not measured: the Short is
     // refused at its call, so only the Long waits. The close of the short,
     // called after the Long, places nothing.
     CHECK(probe.candidates_after_signal == 1);
-    // The earlier "Long" opposes the live short, so it moves the broker and
-    // must be charged against the later "Short".
-    CHECK(probe.earlier_over_cap == false);
     // "Long" reverses the short and is the sole fill; the account ends LONG.
     CHECK(near(probe.signed_position_after_fill, 10.0));
     CHECK(probe.trades_after_fill == 1);
@@ -242,18 +233,16 @@ static void test_live_short_bare_pair_declines() {
     Probe probe(Seed::LiveShort, Shape::BareEntryPair);
     run_probe(probe);
     // Derived from the funds rule at the call, not measured on TradingView.
-    // Book expectation corrected: 2 -> 1, because Short costs (10 + 10) x 100
-    // against 1000 even without the separate closes.
+    // Rule 19b: Short costs (10 + 10) x 100 against 1000 even without
+    // the separate closes.
     CHECK(probe.book_after_signal == 1);
     CHECK(probe.candidates_after_signal == 1);
-    CHECK(probe.earlier_over_cap == false);
     CHECK(near(probe.signed_position_after_fill, 10.0));
     CHECK(probe.trades_after_fill == 1);
     CHECK(probe.entry_ids_after_fill == "[S:Short]");
 }
 
 static void test_live_long_admits_the_later_call() {
-    std::printf("-- live LONG: earlier call is over cap, later ADMITTED --\n");
     Probe probe(Seed::LiveLong, Shape::ClosePairIdiom);
     run_probe(probe);
     // Only the Short entry can fill. The earlier "Long" is over the pyramiding
@@ -261,11 +250,8 @@ static void test_live_long_admits_the_later_call() {
     // reversing "Short" and places nothing (derived from those rules; the old
     // value had no TradingView reading).
     CHECK(probe.fillable_after_signal == 1);
-    // Derived from the cap rule, not measured: the "Long" has no room beside
-    // the live long and is never placed, so only the "Short" waits and no
-    // waiting order is marked as over the cap.
+    // Rule 4: only the reversing entry waits.
     CHECK(probe.candidates_after_signal == 1);
-    CHECK(probe.earlier_over_cap == false);
     CHECK(near(probe.signed_position_after_fill, -10.0));
     CHECK(probe.trades_after_fill == 1);
     CHECK(probe.entry_ids_after_fill == "[L:Long]");
@@ -275,8 +261,6 @@ static void test_live_long_bare_pair_admits() {
     std::printf("-- live LONG + bare entry pair: later ADMITTED --\n");
     Probe probe(Seed::LiveLong, Shape::BareEntryPair);
     run_probe(probe);
-    // Derived from the cap rule, not measured: the "Long" is never placed.
-    CHECK(probe.earlier_over_cap == false);
     CHECK(near(probe.signed_position_after_fill, -10.0));
     CHECK(probe.trades_after_fill == 1);
     CHECK(probe.entry_ids_after_fill == "[L:Long]");

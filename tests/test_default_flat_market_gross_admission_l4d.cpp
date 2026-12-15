@@ -21,8 +21,7 @@
  *
  * These tests pin the production behavior and its deliberate non-target scope.
  *
- * Expectation corrected (lane W10-DIAG-UNKNOWN rule SAMEOPEN-REV,
- * tests/fixtures/same_open_reversal): TradingView refuses the later Short in
+ * TradingView refuses the later Short in
  * the exact-book controls with a third call (Long-1/Short-2/Long-3, a
  * replaced Short, a priced or raw third order, a third entry cancelled on the
  * bar; tape w10-sameopen-shapes-base), under a commission (w10-sameopen-pair-
@@ -42,8 +41,8 @@
 #include <string>
 
 #include <pineforge/bar.hpp>
-#include <pineforge/compat/pine/market_admission.hpp>
 #include <pineforge/engine.hpp>
+#include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 using namespace pineforge;
@@ -86,6 +85,9 @@ struct Snapshot {
     int trades = 0;
     std::string pending_book;
     std::string trade_book;
+    int candidates = 0;
+    size_t queued = 0;
+    int replacements = 0;
 };
 
 static void check_snapshot(const Snapshot& actual, double signed_position,
@@ -152,23 +154,41 @@ struct Probe : public pineforge::source::PineStrategyHost {
         return out.str();
     }
 
+    // Rule 18: q is the amount supplied at the call. The mirror's qty
+    // already includes sizing, even when the caller supplied no amount.
+    static std::string request(const pineforge::source::PineStrategyHost& host,
+                               int index, const PendingOrder& order) {
+        double opening = 0;
+        int close_only = 0, source = -1;
+        const int status = host.probe_fill_qty(index, kNaN, &opening, &close_only, &source);
+        if (status != 0)
+            return "NOT COMPARED: sizing source status " + std::to_string(status) + " expected 0";
+        return number(source == PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT ? kNaN : order.qty);
+    }
+
     Snapshot snapshot() const {
         Snapshot result;
         result.signed_position = signed_position_size();
         result.trades = trade_count();
         std::ostringstream orders;
         orders << "[";
-        for (size_t i = 0; i < pending_orders_.size(); ++i) {
+        const auto& book = pending_orders_;
+        result.queued = book.size();
+        for (size_t i = 0; i < book.size(); ++i) {
             if (i != 0) orders << ",";
-            const PendingOrder& order = pending_orders_[i];
+            const PendingOrder& order = book[i];
+            // Rule 4 and 5a: only entries with units stand after the calls.
+            const auto* transaction = order.pine_frozen_market_instruction.transaction();
+            result.candidates += order.type == OrderType::MARKET && transaction &&
+                                 transaction->transaction_units > 0;
+            result.replacements += order.replaced_order_incarnation != 0;
             orders << order.id << ":" << order_type_name(order.type)
                    << ":" << (order.is_long ? "L" : "S")
-                   << ":q=" << number(order.qty)
+                   << ":q=" << request(*this, static_cast<int>(i), order)
                    << ":l=" << number(order.legs.prices().limit_price)
                    << ":s=" << number(order.legs.prices().stop_price)
                    << ":o=" << (order.oca_name.empty() ? "-" : order.oca_name)
                    << "/" << order.oca_type
-                   << ":c=" << compat::pine::awaits_default_review(order.market_admission)
                    << ":r=" << (order.replaced_order_incarnation != 0);
         }
         orders << "]";
@@ -191,6 +211,13 @@ struct Probe : public pineforge::source::PineStrategyHost {
         return result;
     }
 
+    void capture_signal() {
+        after_signal = snapshot();
+        candidates_after_signal = after_signal.candidates;
+        queued_after_signal = after_signal.queued;
+        replacements_after_signal = after_signal.replacements;
+    }
+
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0 && !placed_) {
             placed_ = true;
@@ -201,6 +228,7 @@ struct Probe : public pineforge::source::PineStrategyHost {
                     break;
                 case Shape::SAME_ID:
                     strategy_entry("Same", true);
+                    capture_signal();
                     strategy_entry("Same", false);
                     break;
                 case Shape::SAME_DIRECTION:
@@ -240,16 +268,7 @@ struct Probe : public pineforge::source::PineStrategyHost {
                     strategy_cancel("Third");
                     break;
             }
-            queued_after_signal = pending_orders_.size();
-            for (const PendingOrder& order : pending_orders_) {
-                if (compat::pine::awaits_default_review(order.market_admission)) {
-                    ++candidates_after_signal;
-                }
-                if ((order.replaced_order_incarnation != 0)) {
-                    ++replacements_after_signal;
-                }
-            }
-            after_signal = snapshot();
+            capture_signal();
         }
         if (bar_index_ == 1) {
             after_fill = snapshot();
@@ -277,7 +296,7 @@ static void test_default_exact_pair_admission() {
     CHECK(probe.candidates_after_signal == 1);
     check_snapshot(
         probe.after_signal, 0.0, 0,
-        "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0]",
+        "[Long:M:L:q=na:l=na:s=na:o=-/0:r=0]",
         "[]");
     // Long fills its frozen quantity.
     check_snapshot(result, 10.0, 0, "[]", "[]");
@@ -297,25 +316,20 @@ static void test_exact_book_controls_remain_ordinary() {
     // the signal and after the fills.
     // The first buy takes the only entry slot. The opposite entry fails
     // the price check and a further buy entry has no slot.
-    const char* long_only = "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0]";
-    const char* first_only = "[Long-1:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0]";
+    const char* long_only = "[Long:M:L:q=na:l=na:s=na:o=-/0:r=0]";
+    const char* first_only = "[Long-1:M:L:q=na:l=na:s=na:o=-/0:r=0]";
     const Expected expected[] = {
-        // A failed price amendment with matching price fields keeps the
-        // original market order. TradingView rejects this use of one id.
-        {Shape::SAME_ID,
-         "[Same:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0]",
-         -10.0, 0, "[]", "[]"},
         {Shape::SAME_DIRECTION, first_only, 10.0, 0, "[]", "[]"},
         {Shape::THREE_CALLS, first_only, 10.0, 0, "[]", "[]"},
         {Shape::REPLACEMENT, long_only, 10.0, 0, "[]", "[]"},
-        // A market order belongs to no group, so this is the pair without one.
-        {Shape::OCA, long_only, 10.0, 0, "[]", "[]"},
+        // Rule 5b: the order retains the name but belongs to no group.
+        {Shape::OCA, "[Long:M:L:q=na:l=na:s=na:o=G/0:r=0]", 10.0, 0, "[]", "[]"},
         {Shape::PRICED_THIRD, long_only, 10.0, 0, "[]", "[]"},
         // The plain buy needs no entry slot. With only one default entry
         // waiting it trades at the same open and leaves no pending order.
         {Shape::RAW_THIRD,
-         "[Long:M:L:q=na:l=na:s=na:o=-/0:c=1:r=0,"
-         "Raw:R:L:q=1.0000:l=na:s=na:o=-/0:c=0:r=0]",
+         "[Long:M:L:q=na:l=na:s=na:o=-/0:r=0,"
+         "Raw:R:L:q=1.0000:l=na:s=na:o=-/0:r=0]",
          10.0, 0, "[]", "[]"},
         {Shape::CANCELED_THIRD, long_only, 10.0, 0, "[]", "[]"},
     };
@@ -330,13 +344,18 @@ static void test_exact_book_controls_remain_ordinary() {
     // Derived, not measured: count the working orders in the signal books.
     Probe same_id(Shape::SAME_ID);
     run_probe(same_id);
-    // expectation corrected: 0 -> 1, because the first market order survives.
+    // Recorded on TradingView: reversing a pending id stops at the call.
+    check_snapshot(same_id.after_signal, 0.0, 0,
+                   "[Same:M:L:q=na:l=na:s=na:o=-/0:r=0]", "[]");
     CHECK(same_id.queued_after_signal == 1);
     CHECK(same_id.replacements_after_signal == 0);
+    const std::string args = run_failure_args_of(same_id);
+    CHECK(same_id.last_run_status() == 1 && same_id.closed_trade_count() == 0 &&
+          args.find("\"argument\":\"RE10028\"") != std::string::npos);
 
     Probe three(Shape::THREE_CALLS);
     run_probe(three);
-    // Both counts: expectation corrected: 2 -> 1, because the slot is full.
+    // Rule 4: the first buy occupies the only slot.
     CHECK(three.queued_after_signal == 1);
     CHECK(three.candidates_after_signal == 1);
 
@@ -416,7 +435,6 @@ struct ConfigProbe : public pineforge::source::PineStrategyHost {
 
     ConfigControl control_;
     bool placed_ = false;
-    int candidates_after_signal = 0;
     Snapshot after_signal;
     Snapshot after_fill;
 
@@ -426,17 +444,17 @@ struct ConfigProbe : public pineforge::source::PineStrategyHost {
         result.trades = trade_count();
         std::ostringstream orders;
         orders << "[";
-        for (size_t i = 0; i < pending_orders_.size(); ++i) {
+        const auto& book = pending_orders_;
+        for (size_t i = 0; i < book.size(); ++i) {
             if (i != 0) orders << ",";
-            const PendingOrder& order = pending_orders_[i];
+            const PendingOrder& order = book[i];
             orders << order.id << ":" << Probe::order_type_name(order.type)
                    << ":" << (order.is_long ? "L" : "S")
-                   << ":q=" << Probe::number(order.qty)
+                   << ":q=" << Probe::request(*this, static_cast<int>(i), order)
                    << ":l=" << Probe::number(order.legs.prices().limit_price)
                    << ":s=" << Probe::number(order.legs.prices().stop_price)
                    << ":o=" << (order.oca_name.empty() ? "-" : order.oca_name)
                    << "/" << order.oca_type
-                   << ":c=" << compat::pine::awaits_default_review(order.market_admission)
                    << ":r=" << (order.replaced_order_incarnation != 0);
         }
         orders << "]";
@@ -467,11 +485,6 @@ struct ConfigProbe : public pineforge::source::PineStrategyHost {
             } else {
                 strategy_entry("Long", true);
                 strategy_entry("Short", false);
-            }
-            for (const PendingOrder& order : pending_orders_) {
-                if (compat::pine::awaits_default_review(order.market_admission)) {
-                    ++candidates_after_signal;
-                }
             }
             after_signal = snapshot();
         }
@@ -506,17 +519,17 @@ static void test_configuration_controls_and_explicit_ki65_stay_inert() {
     };
     // Derived, not measured: these signal books show the orders admitted
     // at the call. A turn must fit before any of the waiting orders fill.
-    const char* buy_only = "[Long:M:L:q=na:l=na:s=na:o=-/0:c=0:r=0]";
+    const char* buy_only = "[Long:M:L:q=na:l=na:s=na:o=-/0:r=0]";
     const char* both =
-        "[Long:M:L:q=na:l=na:s=na:o=-/0:c=0:r=0,"
-        "Short:M:S:q=na:l=na:s=na:o=-/0:c=0:r=0]";
+        "[Long:M:L:q=na:l=na:s=na:o=-/0:r=0,"
+        "Short:M:S:q=na:l=na:s=na:o=-/0:r=0]";
     const Expected expected[] = {
         // recorded (dfx1, report :81-88)
         {ConfigControl::DEFAULT_FIXED_5_5, buy_only, 5.5, 0, "[]"},
         // Recorded: with explicit sizes just over half the equity each,
         // the buy fills and the sell is refused at its call.
         {ConfigControl::EXPLICIT_KI65_5_5,
-         "[Long:M:L:q=5.5000:l=na:s=na:o=-/0:c=0:r=0]",
+         "[Long:M:L:q=5.5000:l=na:s=na:o=-/0:r=0]",
          5.5, 0, "[]"},
         // At half margin the two full equity sizes fit exactly. Slippage
         // and the direction restriction each leave a closing sell only.
@@ -536,7 +549,6 @@ static void test_configuration_controls_and_explicit_ki65_stay_inert() {
     for (const Expected& value : expected) {
         ConfigProbe probe(value.control);
         const Snapshot result = run_config(probe);
-        CHECK(probe.candidates_after_signal == 0);
         check_snapshot(probe.after_signal, 0.0, 0, value.signal_book, "[]");
         check_snapshot(result, value.fill_position, value.fill_trades,
                        "[]", value.trade_book);

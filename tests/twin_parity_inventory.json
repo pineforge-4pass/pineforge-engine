@@ -241,9 +241,9 @@
     },
     "test_default_flat_market_gross_admission": {
       "baseAssertions": 15,
-      "reason": "an opposite entry that would also close a waiting entry of the same calculation is judged at its call against the flat book, does not fit, and never waits; a refused order also withdraws the working order of its id, so the pending, candidate and replacement counts after the signal fall; derived from the rule, the old counts had no TradingView reading; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
+      "reason": "The opposite entry must cover the waiting buy at its call. Count standing entries and check the recorded RE10028 refusal when a pending id changes direction. The draft review bit and the control count went with the removed review state.",
       "twin": "test_default_flat_market_gross_admission_l4d.cpp",
-      "twinAssertionSha256": "1d763fa1a378d0a2a493f3e9d9955db532c51038c51652230cab8b1117292928",
+      "twinAssertionSha256": "c81e917673fef86eb7389172a3b1eaf6e27ab4015b92729af04de51b034b3766",
       "twinAssertions": 15
     },
     "test_default_pct_stop_sizing": {
@@ -383,10 +383,10 @@
     },
     "test_live_position_market_gross_admission": {
       "baseAssertions": 29,
-      "reason": "a close called after the reversing entry places nothing and an entry over the pyramiding cap places no order, so the twin counts two orders in the live-short book, one candidate in the same-direction control and only the fillable short in the live-long book; the base's counts had no TradingView reading; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
+      "reason": "With a short held, one order waits with or without the close calls. With a long held, only the reversing sell can fill. The checks count standing entries. The checks of the earliest draft and its cap bit, also for the bare pair with a long held, went with the removed review state.",
       "twin": "test_live_position_market_gross_admission_l4d.cpp",
-      "twinAssertionSha256": "d67aabb91b33f26865569ad3752ef31fa64186b72f8feb5efbbfa2eaae40958d",
-      "twinAssertions": 29
+      "twinAssertionSha256": "a084be14942cbed7e6564b60820f1b4c5b682e261bc6150132a796e2b54e2941",
+      "twinAssertions": 25
     },
     "test_live_state_hash": {
       "baseAssertions": 2,

@@ -1,9 +1,8 @@
 // Literal API/allocator tests. No feed, generated strategy or grader is run.
-#include <pineforge/compat/pine/market_admission.hpp>
+#include <pineforge/source/market_admission.hpp>
 // Fails the journal's allocations on demand: every replaceable form, one
 // allocator.
 #include "global_allocation_replacement.hpp"
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
@@ -196,39 +195,6 @@ void receipt_identity_and_chronology() {
     CHECK(draft.sizing_revision()->sequence == 103 && draft.sizing_revision()->cause_fill == 11);
 }
 
-void full_percentage_review() {
-    using namespace pineforge::compat::pine;
-    CommandObservation entry = *origin(1);
-    entry.buy = true;
-    entry.original_sizing = SizingObservation{1, 100, 100, 100, 1};
-    auto& c = entry.configuration;
-    c.default_quantity_type = 1;
-    c.pyramiding = 1;
-    c.default_quantity_value = c.long_margin = c.short_margin = 100.0;
-    const auto opening = [&] {
-        Draft draft;
-        draft.bind(std::make_shared<const CommandObservation>(entry));
-        return opening_qualification(draft);
-    };
-    CHECK(opening() && default_gross_scope(c));
-    c.default_quantity_value = std::nextafter(100.0, 0.0);
-    CHECK(!opening());
-    CHECK(!default_gross_scope(c));
-    c.default_quantity_value = 100.0;
-    for (bool buy : {false, true}) {
-        entry.buy = buy;
-        auto& margin = buy ? c.long_margin : c.short_margin;
-        margin = std::nextafter(100.0, 101.0);
-        CHECK(!opening());
-        CHECK(!default_gross_scope(c));
-        c.pyramiding = 2;
-        CHECK(!explicit_pair_scope(c));
-        margin = 100.0;
-        CHECK(explicit_pair_scope(c));
-        c.pyramiding = 1;
-    }
-}
-
 void named_batch_review() {
     Journal journal;
     const auto original_sequence = journal.next_sequence();
@@ -272,7 +238,6 @@ void named_batch_review() {
 int main() {
     sequence_ownership(); allocation_failure_and_retry(); capture_lifetimes();
     receipt_identity_and_chronology(); named_batch_review();
-    full_percentage_review();
     std::printf("admission causality: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
