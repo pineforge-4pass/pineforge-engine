@@ -569,7 +569,7 @@
     },
     "test_taro_price_gap_admission": {
       "baseAssertions": 48,
-      "reason": "The twin keeps its earlier checks for gap fills, margin calls and recalculation after fills, and with no declared minimum it now books one short of 8 whole units at the next open under rule 20 and closes it in full.",
+      "reason": "The twin keeps its earlier checks for gap fills, margin calls and recalculation after fills, and with no declared minimum it now books one short at the next open under rule 20 and closes it in full.",
       "twin": "test_taro_price_gap_admission_l4d.cpp",
       "twinAssertionSha256": "e4f9fee0e888b1a5b295332dcc69fa7bf09e520ddae0c5d89d5235632dfe486e",
       "twinAssertions": 57
