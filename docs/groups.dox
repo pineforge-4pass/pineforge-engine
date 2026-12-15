@@ -75,11 +75,9 @@
 /** @file source/pine_float_compare.hpp @ingroup pine_adapter */
 /** @file source/market_admission.hpp  @ingroup pine_adapter */
 /** @file compat/pine/exit_activation.hpp @ingroup pine_adapter */
-/** @file compat/pine/exit_lifecycle.hpp  @ingroup pine_adapter */
 /** @file compat/pine/intraday_cap.hpp    @ingroup pine_adapter */
 /** @file compat/pine/intraday_order_budget.hpp @ingroup pine_adapter */
 /** @file compat/pine/market_admission.hpp @ingroup pine_adapter */
 /** @file compat/pine/order_birth.hpp     @ingroup pine_adapter */
 /** @file compat/pine/order_priority.hpp  @ingroup pine_adapter */
-/** @file compat/pine/reservation_expansion.hpp @ingroup pine_adapter */
 /** @file compat/pine/trail_ticks.hpp     @ingroup pine_adapter */
