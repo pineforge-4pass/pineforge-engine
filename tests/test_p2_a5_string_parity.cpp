@@ -61,6 +61,8 @@ void bytes_and_numbers(a5_fixture::Session& session) {
             require(left.find(right) == lhs.find(rhs), "string find changed");
             const auto actual = str_split(left, right);
             const auto expected = str_split(lhs, rhs);
+            require(!rhs.empty() || (expected.size() == 1 && expected.front() == lhs),
+                    "empty separator must preserve the complete byte string");
             require(actual.size() == expected.size(), "split part count changed");
             for (std::size_t i = 0; i < expected.size(); ++i)
                 require(actual[i] == expected[i], "split part bytes changed");

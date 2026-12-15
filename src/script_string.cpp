@@ -1,6 +1,5 @@
 #include <pineforge/script_string.hpp>
 #include <pineforge/run_failure.hpp>
-#include "str_utils_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -338,29 +337,21 @@ std::string ScriptString::to_std_string() const {
 
 ScriptStringParts::iterator::iterator(const ScriptStringParts* owner, Size start)
     : owner_(owner), start_(start) {
-    if (start == ScriptString::npos) return;
-    if (!owner->separator_.empty())
-        position_ = owner->source_.find(owner->separator_, start);
-    else if (detail::has_split_units(owner->source_))
-        position_ = 0;
+    if (start != ScriptString::npos)
+        end_ = owner->separator_.empty() ? ScriptString::npos : owner->source_.find(owner->separator_, start);
 }
 ScriptString ScriptStringParts::iterator::operator*() const {
     if (!owner_ || start_ == ScriptString::npos) throw std::out_of_range("split iterator end");
-    const auto& source = owner_->source_;
-    if (position_ == ScriptString::npos) return source.substr(start_);
-    if (!owner_->separator_.empty()) return source.substr(start_, position_ - start_);
-    return detail::split_part(source, start_, detail::split_scalar(source, start_), position_);
+    return owner_->source_.substr(start_, end_ == ScriptString::npos ? end_ : end_ - start_);
 }
 ScriptStringParts::iterator& ScriptStringParts::iterator::operator++() {
     if (start_ == ScriptString::npos) throw std::out_of_range("split iterator end");
-    if (position_ == ScriptString::npos) return *this = owner_->end();
-    if (!owner_->separator_.empty())
-        return *this = iterator(owner_, position_ + owner_->separator_.size());
-    const auto scalar = detail::split_scalar(owner_->source_, start_);
-    if (++position_ < scalar.size()) return *this;
-    start_ += scalar.bytes;
-    position_ = 0;
-    if (start_ == owner_->source_.size()) *this = owner_->end();
+    if (end_ == ScriptString::npos) {
+        start_ = ScriptString::npos;
+    } else {
+        start_ = end_ + owner_->separator_.size();
+        end_ = owner_->source_.find(owner_->separator_, start_);
+    }
     return *this;
 }
 ScriptString::size_type ScriptStringParts::size() const {

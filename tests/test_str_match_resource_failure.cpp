@@ -41,7 +41,6 @@ constexpr MatchInput kLongMatch{
     "ignored prefix; payload=abcdefghijklmnopqrstuvwxyz0123456789; other=UNCHANGED",
     "(?:payload|other)=([a-z0-9]+);",
 };
-constexpr char kLongAnswer[] = "abcdefghijklmnopqrstuvwxyz0123456789";
 
 void check(bool condition, const char* message, std::size_t nth = 0) {
     if (condition) return;
@@ -136,10 +135,8 @@ void valid_pattern_controls() {
         const char* expected;
     } rows[] = {
         {"abc123def456", "[0-9]+", "123"},
-        // Recorded on TradingView (text reading).
         {"price: 42.5", "price: ([0-9.]+)", "42.5"},
         {"lowerCASE", "[A-Z]+", "CASE"},
-        // Recorded on TradingView (text reading).
         {"abc123", "^([a-z]+)([0-9]+)$", "abc"},
         {"letters only", "[0-9]+", ""},
         {"", "[0-9]+", ""},
@@ -277,7 +274,7 @@ public:
         } else {
             answer = pineforge::pine_str_match(source, pattern);
         }
-        answers_ok = answers_ok && answer == kLongAnswer;
+        answers_ok = answers_ok && answer == "abcdefghijklmnopqrstuvwxyz0123456789";
         // A swallowed match failure changes the closed-trade list: an empty
         // result on the first bar omits the entry, on the second its exit.
         if (!answer.empty() && calls == 1) {
@@ -516,7 +513,7 @@ int main() {
     try {
         match_allocation_sweep("simple_match_sweep", "abc123", "[0-9]+", "123");
         match_allocation_sweep("grouped_match_sweep", kLongMatch.source, kLongMatch.pattern,
-                               kLongAnswer);
+                               "abcdefghijklmnopqrstuvwxyz0123456789");
         construction_resource_limit();
         invalid_pattern_controls();
         valid_pattern_controls();

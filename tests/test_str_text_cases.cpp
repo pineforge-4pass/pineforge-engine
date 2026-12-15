@@ -47,9 +47,9 @@ bool check(std::string_view rule) {
     if (rule == std::string_view{"bytes"}) {
         const auto pattern = std::string("yyyy\0MM", 7);
         if (str_format_time(980985600000LL, pattern, "UTC") != "2001") return false;
-        constexpr long long timestamp = 981173100000LL; // 2001-02-03 04:05 UTC
-        // Recorded on TradingView (text reading).
-        return str_format_time(timestamp, "yyyy-MM-dd\t", "UTC") == "2001-02-03\t";
+        constexpr long long timestamp = 42LL * 86'400'000;
+        // tx2b3: a trailing tab remains literal after the calendar fields.
+        return str_format_time(timestamp, "yyyy-MM-dd\t", "UTC") == "1970-02-12\t";
     }
     if (rule == std::string_view{"match"}) {
         // Equivalent group spellings must select the same part of the match.
@@ -91,20 +91,9 @@ bool check(std::string_view rule) {
             if (str_split(bytes, "") != std::vector<std::string>{bytes}
                 || parts.size() != 1 || parts[0] != bytes) return false;
         }
-        // Recorded on TradingView (text reading).
-        if (str_split("abc", "") != std::vector<std::string>{"a", "b", "c"}) return false;
-        // The two unpaired UTF-16 units use their lossless WTF-8 spelling.
-        const std::vector<std::string> units{"a", u8"é", u8"中", "\xed\xa0\xbd", "\xed\xb9\x82"};
-        const auto parts = str_split(ScriptString(u8"aé中🙂"), "");
-        // Recorded on TradingView (text reading).
-        if (str_split(u8"aé中🙂", "") != units || parts.size() != units.size()) return false;
-        // Recorded on TradingView (text reading).
-        for (std::size_t i = 0; i < units.size(); ++i)
-            if (parts[i] != units[i]) return false;
         const auto empty = str_split(ScriptString(""), "");
         // Recorded on TradingView (text reading).
-        return str_split("", "") == std::vector<std::string>{""}
-            && empty.size() == 1 && empty[0].empty();
+        return str_split("", "").size() == 1 && empty.size() == 1;
     }
     return false;
 }

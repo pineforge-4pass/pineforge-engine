@@ -862,18 +862,11 @@ std::string str_match(const std::string& source,
 
 std::vector<std::string> str_split(const std::string& source,
                                         const std::string& separator) {
+    if (separator.empty()) {
+        return {source};
+    }
     std::vector<std::string> result;
     size_t start = 0;
-    if (separator.empty()) {
-        if (!detail::has_split_units(source)) return {source};
-        while (start < source.size()) {
-            const auto scalar = detail::split_scalar(source, start);
-            for (size_t i = 0; i < scalar.size(); ++i)
-                result.push_back(detail::split_part(source, start, scalar, i));
-            start += scalar.bytes;
-        }
-        return result;
-    }
     size_t pos;
     while ((pos = source.find(separator, start)) != std::string::npos) {
         result.push_back(source.substr(start, pos - start));

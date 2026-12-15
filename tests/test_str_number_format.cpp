@@ -230,7 +230,6 @@ void tape_rows() {
 void text_rows() {
     row("text_basic", str_format("{0} is {1}", {"Hello", "world"}), "Hello is world");
     row("text_repeated", str_format("{0} and {0}", {"X"}), "X and X");
-    // Recorded on TradingView (text reading).
     row("text_missing", str_format("{0}", {}), "{0}");
     row("text_quoted", str_format("'{0}' {0}", {"a"}), "{0} a");
     row("text_quote_pair", str_format("it''s {0}", {"a"}), "it's a");
@@ -262,7 +261,6 @@ void mintick_rows() {
     row("mintick_round_up", str_tostring(1.236, "mintick", 0.01), "1.24");
     row("mintick_quarter", str_tostring(0.3, "mintick", 0.25), "0.2");
     row("mintick_half", str_tostring(12345.678, "mintick", 0.5), "12345.5");
-    // Recorded on TradingView (text reading).
     row("mintick_negative", str_tostring(-2.345, "mintick", 0.01), "-2.35");
     row("mintick_negative_zero", str_tostring(-0.001, "mintick", 0.01), "-0.00");
     row("mintick_whole", str_tostring(1837.6, "mintick", 1.0), "1838");

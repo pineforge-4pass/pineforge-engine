@@ -78,8 +78,6 @@ std::string str_format_time(long long timestamp_ms,
 std::string str_match(const std::string& source,
                       const std::string& regex_pattern);
 
-// An empty separator yields one part per UTF-16 code unit (isolated
-// surrogates in WTF-8). Empty or undecodable input remains one part.
 std::vector<std::string> str_split(const std::string& source,
                                    const std::string& separator);
 
