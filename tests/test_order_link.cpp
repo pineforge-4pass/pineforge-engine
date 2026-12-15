@@ -270,6 +270,30 @@ void sized_calls(int d) {
     }
 }
 
+void unit_sizes(int d) {
+    pine::orders::Settings settings{0.5, 0.25, 1};
+    settings.size = 2.5;
+    const pine::orders::Moment moment{40, 10'000, 1, true};
+    const auto direction = d > 0 ? order_machine::Side::Buy : order_machine::Side::Sell;
+    check("explicit units", 1.25, pine::orders::own_units(settings, moment, direction, {}, 1.25));
+    check("declared units", settings.size, pine::orders::own_units(settings, moment, direction, {}, none));
+}
+
+void replace_plain_order(int d) {
+    Strategy s;
+    s.declaration().default_qty_value = 2.5;
+    s.begin();
+    s.play(flat(0, 40), [&](const Piece&, bool) {
+        s.link.order("A", d > 0, 40 - d, none, 1, {}, {}, 0);
+    });
+    s.play(flat(1, 40), [&](const Piece&, bool) {
+        s.link.order("A", d > 0, none, none, pine::orders::infinity, {}, {}, 0);
+    });
+    s.play(flat(2, 40));
+    check("replacement units", d * s.declaration().default_qty_value, s.signed_position_size());
+    s.link.end();
+}
+
 void undeclared_step(int d) {
     Strategy s;
     // The symbol's descriptive step is still present; the host has no grid.
@@ -1011,6 +1035,8 @@ int main() {
         run("exit of a younger lot", younger_exit, d);
         run("size kind of a call", sized_calls, d);
         run("sizing on a fine tick", sizing_uses_working_tick, d);
+        run("unit sizes before rounding", unit_sizes, d);
+        run("infinite quantity on a plain replacement", replace_plain_order, d);
         run("no declared step", undeclared_step, d);
         run("limit first", [](int dir) { bracket(dir, false); }, d);
         run("equal distances", [](int dir) { bracket(dir, true); }, d);

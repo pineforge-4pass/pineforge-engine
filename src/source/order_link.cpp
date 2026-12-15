@@ -545,6 +545,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
         f.u(lot.exits.size());
         for (const auto& exit : lot.exits) {
             f.u(exit.number); hash_call(exit.call); f.i(exit.plan); f.i(exit.made);
+            f.s(exit.scope.id);
             hash_legs(exit.legs);
             f.u(exit.work.size());
             for (const auto& work : exit.work) {

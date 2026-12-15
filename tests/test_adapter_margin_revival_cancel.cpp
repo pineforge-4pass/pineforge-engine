@@ -246,6 +246,7 @@ void the_revival_closes_through_a_live_dormant_exit() {
     check_rows(host, {
         {12.0, 10.39, 5, 2, 9, 30, "__margin_call__", "Margin call", -3.48},
         // Recorded on TradingView 2026-12-13: the stop has no comment, so it prints its id.
+        // Recorded on TradingView (exit label reading).
         {928.0, 10.39, 5, 2, 9, 30, "X", "X", -269.12},
     });
     CHECK(host.live_position_size() == 0.0);
@@ -294,6 +295,7 @@ void a_gapped_stop_parked_for_the_margin_call_closes_through_x() {
     check_rows(host, {
         {12.0, 10.39, 5, 2, 9, 30, "__margin_call__", "Margin call", -3.48},
         // Recorded on TradingView 2026-12-13: the stop has no comment, so it prints its id.
+        // Recorded on TradingView (exit label reading).
         {928.0, 10.39, 5, 2, 9, 30, "X", "X", -269.12},
     });
     CHECK(host.live_position_size() == 0.0);

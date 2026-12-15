@@ -14,6 +14,7 @@ namespace tail_curve_cache_sweep {
 namespace pd = pineforge::detail;
 namespace rs = pineforge::report_sink;
 using cache_sweep::require;
+using pineforge::execution::CloseCause;
 using Tail = pineforge::source::detail::PositionTailSpill;
 
 struct Directory {
@@ -55,6 +56,7 @@ inline cache_sweep::Result position_tail(cache_sweep::Setting setting) {
         row.entry_incarnation = i + 1;
         row.is_long = i % 3 != 0;
         row.exit_id = i % 2 ? pineforge::source::kMarginCallLabel : "ordinary";
+        row.close_cause = i % 2 ? CloseCause::Liquidation : CloseCause::Unspecified;
         spill.append(row);
         reference.push_back(std::move(row));
     }
@@ -72,7 +74,7 @@ inline cache_sweep::Result position_tail(cache_sweep::Setting setting) {
             && std::memcmp(&actual.qty, &expected.qty, sizeof(double)) == 0
             && actual.entry_incarnation == expected.entry_incarnation
             && actual.is_long == expected.is_long
-            && actual.margin_call == (expected.exit_id == pineforge::source::kMarginCallLabel)
+            && actual.margin_call == (expected.close_cause == CloseCause::Liquidation)
             && actual.entry_id_size == expected.entry_id.size()
             && spill.entry_id_equals(actual, expected.entry_id),
             "acceptance tail lost a complete field or identifier byte");

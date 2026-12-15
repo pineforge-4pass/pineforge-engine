@@ -665,6 +665,59 @@ void end_of_cover(Side side) {
     }
 }
 
+// Derived from rule 4, rule 5, rule 9, rule 10, rule 13, rule 15 and rule 16 (machine play); no TradingView reading
+void twin_cover(Side side) {
+    const double near = side == Side::Buy ? 105 : 95;
+    const double far = side == Side::Buy ? 110 : 90;
+    const auto all = QuantityIntent::all();
+    for (const std::string key : {"X", "Y"}) {
+        auto m = holding(side, 2);
+        m.order({"A", "A", 2}, side, 3);
+        m.exit({"X", "X", 4}, {}, all, {{Price::Limit, far}});
+        m.exit({key, key, 4}, {"A"}, all, {{Price::Limit, near}});
+        expect_fills(m.jump(100), {{"A", side, 3, 100}});
+        const auto& exits = m.lots().back().exits;
+        // Derived from rule 10 and rule 16 (machine play); no TradingView reading
+        expect(exits.size() == 2 && exits.back().made == 0, "expected a reserved lot");
+        expect_fills(m.jump(near), {{key, opposite(side), 3, near}});
+        add_lot(m, side, "B", 1);
+        expect(m.lots().front().exits.size() == 1, "lost the other lot's exit");
+        // Recorded on TradingView (COVER reading).
+        // A named fill ends its general twin's future cover even at zero units.
+        expect(m.lots().back().exits.empty() == (key == "X"), "wrong future cover after a whole lot");
+    }
+}
+
+// Derived from rule 4, rule 6, rule 9, rule 10, rule 13, rule 15 and rule 16 (machine play); no TradingView reading
+void surviving_named_exit(Side side) {
+    const double near = side == Side::Buy ? 105 : 95;
+    const double far = side == Side::Buy ? 110 : 90;
+    const auto all = QuantityIntent::all();
+    auto m = empty_machine();
+    m.start();
+    m.order({"A", "A", 2}, side, 1);
+    m.exit({"X", "X", 4}, {}, all, {{Price::Limit, far}});
+    m.exit({"X", "X", 4}, {"A"}, all, {{Price::Limit, near}});
+    const auto first = m.jump(100).at(0).lot;
+    const auto second = add_lot(m, side, "A", 1);
+    const auto other = add_lot(m, side, "H", 1);
+
+    // Taking the older A ends the named call, not its exit on the younger A.
+    m.order({"cut", "cut", 2}, opposite(side), 1);
+    expect_cut(m.jump(100).at(0), first, 1);
+    expect(m.cover().size() == 1 && m.cover().front().scope.id.empty(),
+           "a plain cut must leave general cover");
+    const auto named = m.jump(near);
+    expect_fills(named, {{"X", opposite(side), 1, near}});
+    expect_cut(named.front(), second, 1);
+
+    // The old general exit on H still trades. A new B must not inherit one.
+    add_lot(m, side, "B", 1);
+    const auto general = m.jump(far);
+    expect_fills(general, {{"X", opposite(side), 1, far}});
+    expect_cut(general.front(), other, 1);
+}
+
 // Recorded: each part spends its own lot, including when an
 // unrelated lot sits between two lots of the same name.
 void held_lots(Side side) {
@@ -3766,6 +3819,8 @@ bool calls_and_points() {
         {"second withdrawal", second_withdrawal},
         {"later lots", later_lots},
         {"end of cover", end_of_cover},
+        {"twin cover", twin_cover},
+        {"surviving named exit", surviving_named_exit},
         {"held lots", held_lots},
         {"market neighbours", market_neighbours},
         {"market priority", market_priority},

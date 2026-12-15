@@ -297,8 +297,8 @@
       "baseAssertions": 18,
       "reason": "private lifecycle drives are rewritten to source commands",
       "twin": "test_exit_leg_lifecycle_integration_l4c.cpp",
-      "twinAssertionSha256": "e4cfd67c460f38ab9510933ee061bcf34fe19476b85a2a435ea9390609b04a8a",
-      "twinAssertions": 18
+      "twinAssertionSha256": "ccdece22a11b3cc9319e89d032b7ac13ebe216d8fbadc4e2e4a0e16dd0ae2760",
+      "twinAssertions": 29
     },
     "test_exit_lifecycle_availability": {
       "baseAssertions": 25,
@@ -309,9 +309,9 @@
     },
     "test_exit_lifecycle_clock": {
       "baseAssertions": 43,
-      "reason": "fixture-owner clock reads are rewritten through the fixture facade",
+      "reason": "The fixture reads the clock through the facade. A later observation on the origin bar can improve the trail; only an earlier bar remains excluded.",
       "twin": "test_exit_lifecycle_clock_l4c.cpp",
-      "twinAssertionSha256": "b31e93843345a2c11025c20a7377bdc773952deae5f72cc4fe19b3dc33513a8a",
+      "twinAssertionSha256": "76d7e3e96f9e28a9201efc1253960d4512062f76d8cf010f257c1cb8cf0c06cc",
       "twinAssertions": 45
     },
     "test_exit_lifecycle_reflection": {
@@ -411,9 +411,9 @@
     },
     "test_margin_call": {
       "baseAssertions": 416,
-      "reason": "The public trades show four times the deficit in whole steps. A run with margin disabled has no liquidation price. The live print still has its own timing check.",
+      "reason": "Keep the immediate trade count at the adverse print. On the declared 0.0001 step, rule 21b cuts the deficit to whole steps before multiplying by four. A run with margin disabled has no liquidation price.",
       "twin": "test_margin_call_l4a.cpp",
-      "twinAssertionSha256": "82f648e19ad61d34ca7b5a7b83d35c8bfd49d6b24334ea3f9a8659b76d85a8b0",
+      "twinAssertionSha256": "340a3c846593ca88d2c9a4ebb689b161655effc089911a08203217a368803968",
       "twinAssertions": 56
     },
     "test_margin_call_1x_long_entry_fill": {
@@ -439,16 +439,16 @@
     },
     "test_percent_equity_affordability": {
       "baseAssertions": 42,
-      "reason": "the twin's checks were corrected with the second head's test updates (its expectation corrected lines give the reason), so they no longer match the base's; recorded with the fixture tool",
+      "reason": "Rule 20 admits 200 units at the close. Check the entry amount and the later four-unit cut under rule 21b separately. A reversal that cannot afford its fill keeps the held lot.",
       "twin": "test_percent_equity_affordability_l4b.cpp",
-      "twinAssertionSha256": "df8c4a2b5edb5e4f59d3768f07fa84c60dd233a6f6c6a9638b80e848ac157194",
-      "twinAssertions": 39
+      "twinAssertionSha256": "1f096fe7ebd787f542f97577f3275180f61444ca38318b40d62ad6282e8513d4",
+      "twinAssertions": 43
     },
     "test_percent_equity_open_entry_fee": {
       "baseAssertions": 23,
-      "reason": "owner sizing reads are rewritten to public fills and fee rows; its checks changed with the second head's test updates; count and digest refreshed with the fixture tool",
+      "reason": "Check the opening units on the standing limit after a partial close. Rule 18 cuts the fee-adjusted size to whole steps on the declared 0.0001 grid.",
       "twin": "test_percent_equity_open_entry_fee_l4b.cpp",
-      "twinAssertionSha256": "42b4c9d1e47215b00f36019d2ed955abf89e11b7cf1554bbc4017be73b59bdbb",
+      "twinAssertionSha256": "cbf8c6e70a9d8c9688f7ff2ff7c878b9b69e1d912da049d37b81beb56b39c6cb",
       "twinAssertions": 23
     },
     "test_pine_cap_boundary": {
@@ -511,7 +511,7 @@
       "baseAssertions": 139,
       "reason": "private reservation objects are rewritten to pending and trade projections",
       "twin": "test_reservation_expansion_l4c.cpp",
-      "twinAssertionSha256": "da4ff3cae857cdc4e5aa5022d7be17c14a0dbff81d1aadea17909a75d861ccc8",
+      "twinAssertionSha256": "41d2f0b8c82979133b50befaf2f52e5280eaf1ec055b08719e68008ae41481b0",
       "twinAssertions": 45
     },
     "test_reversal_admission_float_guard": {

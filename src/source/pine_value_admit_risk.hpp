@@ -22,6 +22,14 @@ inline void admit_pine_risk_max_intraday_loss(double value, bool /*percent*/) {
     if (std::isinf(value) && value < 0)
         throw_strategy_value_invalid(value_field::risk_max_intraday_loss,
                                      StrategyValueReason::nonfinite);
+    if (value <= 0)
+        throw coded<std::invalid_argument>(
+            RunFailureCode::pine_invalid_argument,
+            {{"function", "strategy.risk.max_intraday_loss"},
+             {"argument", "value"}, {"rule", "must_be_positive"}},
+            run_error_bar_prefix() +
+                "Invalid value of the 'value' argument in 'strategy.risk.max_intraday_loss'. "
+                "It must be > 0.");
 }
 
 inline void admit_pine_risk_max_position_size(double value) {
@@ -47,8 +55,10 @@ inline void admit_pine_risk_max_cons_loss_days(int count) {
 // through the existing typed failure path. Check all doubles before any write.
 inline void assert_admitted_pine_replay_risk_config(const PineReplayRiskConfig& snapshot) {
     admit_pine_risk_max_drawdown(snapshot.max_drawdown, snapshot.max_drawdown_percent);
-    admit_pine_risk_max_intraday_loss(snapshot.max_intraday_loss,
-                                     snapshot.max_intraday_loss_percent);
+    for (bool percent : {false, true}) {
+        if (const auto& amount = snapshot.intraday_loss.amounts[percent])
+            admit_pine_risk_max_intraday_loss(*amount, percent);
+    }
     admit_pine_risk_max_position_size(snapshot.max_position_size);
 }
 

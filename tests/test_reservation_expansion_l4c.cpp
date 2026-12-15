@@ -39,7 +39,7 @@ void generic_capture_contract() {
     CHECK(!expansion.population_open());
     CHECK(expansion.capture()->first_later_admission.has_value());
     CHECK(*expansion.capture()->first_later_admission == 51);
-    CHECK(!expansion.live_all(7, PositionSide::LONG));
+    CHECK(expansion.live_all(7, PositionSide::LONG)); // Derived from rule 9 (machine play); no TradingView reading
     qty = 10;
     expansion.grow(qty, 7, PositionSide::LONG, 10, 7, PositionSide::LONG, 14, 1e-9);
     CHECK(qty == 14);
@@ -103,11 +103,11 @@ public:
         if (bar_index_ == 1) {
             strategy_entry("A", true, nan(), nan(), 1);
             strategy_exit("X", "", 110, nan(), nan(), nan(), nan(), 100, "global");
-            rows = l4c_pending_orders();
+            rows = source_pending_view();
         }
     }
     static double nan() { return std::numeric_limits<double>::quiet_NaN(); }
-    std::vector<pineforge::source::L4cPendingOrder> rows;
+    std::vector<pineforge::source::FixtureIntentRow> rows;
 };
 
 void public_projection_contract() {
@@ -119,13 +119,13 @@ void public_projection_contract() {
     CHECK(!route.rows.empty());
     bool found = false;
     for (const auto& row : route.rows) {
-        if (row.id == "X") {
-            found = true;
-            CHECK(row.type == pineforge::source::L4cOrderType::EXIT);
-            CHECK(row.qty_percent == 100);
-            CHECK(row.reservation_expansion.present || std::isnan(row.qty));
-            CHECK(row.from_entry.empty());
-        }
+        if (row.id != "X") continue;
+        // Derived from the general path (no special case); no TradingView reading; probe P-LL-global-cover filed
+        CHECK(row.type == pineforge::source::FixtureIntentKind::EXIT);
+        CHECK(row.qty_percent == 100);
+        CHECK(row.qty == 1);  // Derived from rule 10 (machine play); no TradingView reading
+        CHECK(row.from_entry.empty());
+        found = true;
     }
     CHECK(found);
 }

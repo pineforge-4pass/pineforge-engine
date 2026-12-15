@@ -296,23 +296,30 @@ int main() try {
                     check("per-leg", leg, "", "TP", "SL", std::nullopt, text);
                     // The filled leg's comment takes precedence over the common one; measured on TradingView with owned scripts (2026-12-04).
                     check("precedence", leg, "X", "TP", "SL", std::nullopt, text);
-                    // In a TradingView reading, empty leg comments fall through to the common comment.
                     // expectation corrected: "" -> "X", because the general comment wins.
+                    // Recorded on TradingView (exit label reading).
                     check("precedence-empty", leg, "X", leg == Leg::Limit ? "" : "TP",
                           leg == Leg::Stop ? "" : "SL", std::nullopt, "X");
+                    // Recorded on TradingView (exit label reading).
                     check("empty-to-id", leg, "", "", "", std::nullopt, exit_id);
                     // With only a common comment, either leg prints it; measured on TradingView with owned scripts (2026-12-04).
+                    // Recorded on TradingView (exit label reading).
                     check("common", leg, "X", std::nullopt, std::nullopt, std::nullopt, "X");
                 }
                 // With only a profit comment, the stop prints the exit id; measured on TradingView with owned scripts (2026-12-04).
+                // Recorded on TradingView (exit label reading).
                 check("profit-only", Leg::Stop, "", "TP", std::nullopt, std::nullopt, exit_id);
                 // The trailing leg prints its own comment when it fills; measured on TradingView with owned scripts (2026-12-04).
                 check("trailing", Leg::Trail, "", std::nullopt, "SL", "TR", "TR");
                 // The trailing stop must never borrow the plain stop's comment.
+                // Recorded on TradingView (exit label reading).
                 check("precedence-empty", Leg::Trail, "X", std::nullopt, "SL", "", "X");
+                // Recorded on TradingView (exit label reading).
                 check("empty-to-id", Leg::Trail, "", std::nullopt, "SL", "", exit_id);
+                // Recorded on TradingView (exit label reading).
                 check("omitted-to-id", Leg::Trail, "", std::nullopt, "SL", std::nullopt, exit_id);
                 check("precedence", Leg::Trail, "X", std::nullopt, "SL", "TR", "TR");
+                // Recorded on TradingView (exit label reading).
                 check("common", Leg::Trail, "X", std::nullopt, "SL", std::nullopt, "X");
             }
         }

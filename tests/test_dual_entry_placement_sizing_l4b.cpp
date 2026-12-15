@@ -45,10 +45,11 @@
 #include <limits>
 
 #include <pineforge/engine.hpp>
+#include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include "order_link_replay.hpp"
 #include "oracle_fixture_config_shim.hpp"
 #include "l4b_pending_projection_shim.hpp"
-#include <pineforge/compat/pine/market_admission.hpp>
 #include <pineforge/bar.hpp>
 #include <pineforge/na.hpp>
 
@@ -110,6 +111,11 @@ struct PendingMarketProbeBase : public DualProbeBase {
         process_orders_on_close_ = false;
         calc_on_order_fills_ = false;
     }
+    double place(const char* id, bool buy, double units, const char* comment = "") {
+        return source::OrderLinkTest::entry_units(link_, id, [&] {
+            strategy_entry(id, buy, kNaN, kNaN, units, comment);
+        });
+    }
     size_t pending_count() const { return pending_orders_.size(); }
     bool pending_pair_metadata_clean() const {
         for (const PendingOrder& order : pending_orders_) {
@@ -130,8 +136,11 @@ struct PendingMarketProbeBase : public DualProbeBase {
         return false;
     }
     double logical_open_qty(const char* id) const {
-        auto it = id_unclosed_qty_.find(id);
-        return it == id_unclosed_qty_.end() ? 0.0 : it->second;
+        const auto& run = source::OrderLinkTest::active(link_);
+        order_machine::Steps steps = 0;
+        for (const auto& lot : run.machine.lots())
+            if (lot.id == id) steps += std::abs(lot.steps);
+        return steps * run.market.step;
     }
 };
 
@@ -330,12 +339,10 @@ static void test_MM_HSF_buy_first_exact_trade_decomposition() {
         double ledger_after_pair = 0.0;
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
-                strategy_entry("HSF-E1-S", false, kNaN, kNaN, 2.5, "HSF-E1-S");
-                strategy_entry("HSF-E2-L", true,  kNaN, kNaN, 2.5, "HSF-E2-L");
+                const double sell = place("HSF-E1-S", false, 2.5, "HSF-E1-S");
+                const double buy = place("HSF-E2-L", true, 2.5, "HSF-E2-L");
                 queued_after_signal = pending_orders_.size();
-                own_qty_preserved = pending_orders_.size() == 2
-                    && near(pending_orders_[0].qty, 2.5)
-                    && near(pending_orders_[1].qty, 2.5);
+                own_qty_preserved = near(sell, 2.5) && near(buy, 2.5);
             } else if (bar_index_ == 1) {
                 ledger_after_pair = logical_open_qty("HSF-E2-L");
                 strategy_close_all();
@@ -377,12 +384,10 @@ static void test_MM_HLF_gross_sell_transaction_mirror() {
         double ledger_after_pair = 0.0;
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
-                strategy_entry("HLF-E1-L", true,  kNaN, kNaN, 2.5, "HLF-E1-L");
-                strategy_entry("HLF-E2-S", false, kNaN, kNaN, 2.5, "HLF-E2-S");
+                const double buy = place("HLF-E1-L", true, 2.5, "HLF-E1-L");
+                const double sell = place("HLF-E2-S", false, 2.5, "HLF-E2-S");
                 queued_after_signal = pending_orders_.size();
-                own_qty_preserved = pending_orders_.size() == 2
-                    && near(pending_orders_[0].qty, 2.5)
-                    && near(pending_orders_[1].qty, 2.5);
+                own_qty_preserved = near(buy, 2.5) && near(sell, 2.5);
             } else if (bar_index_ == 1) {
                 ledger_after_pair = logical_open_qty("HLF-E2-S");
                 strategy_close_all();
@@ -434,7 +439,7 @@ static void test_MM_HSF_interleaved_brackets_keep_fill_iteration_stable() {
                 queued_after_signal = pending_orders_.size();
                 for (const PendingOrder& order : pending_orders_) {
                     if (order.type == OrderType::MARKET
-                        && compat::pine::awaits_pair_review(order.market_admission)) {
+                        && order.frozen_market_transaction_units > 0) {
                         ++candidate_market_orders;
                     }
                 }
@@ -621,7 +626,14 @@ static void test_MM_scope_predicates_do_not_pair_or_gross_gate() {
                     break;
                 case Mode::SAME_ID:
                     strategy_entry("SAME", false, kNaN, kNaN, 5.5);
-                    strategy_entry("SAME", true, kNaN, kNaN, 5.5);
+                    try {
+                        strategy_entry("SAME", true, kNaN, kNaN, 5.5);
+                    } catch (const std::exception& error) {
+                        // The direction error ends this calculation at the call.
+                        if (classify_run_failure(error).code == RunFailureCode::pine_invalid_argument)
+                            snapshot();
+                        throw;
+                    }
                     break;
                 case Mode::SAME_DIRECTION:
                     strategy_entry("DIR-1", true, kNaN, kNaN, 5.5);
@@ -783,11 +795,11 @@ static void test_MM_cancel_and_replacement_unpair_survivors() {
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
                 strategy_entry("CAN-S", false, kNaN, kNaN, 2.5);
-                strategy_entry("CAN-L", true, kNaN, kNaN, 2.5);
+                const double buy = place("CAN-L", true, 2.5);
                 strategy_cancel("CAN-S");
                 queued = pending_count();
                 survivor_clean = pending_pair_metadata_clean()
-                    && pending_has("CAN-L", true, 2.5);
+                    && near(buy, 2.5) && pending_has("CAN-L", true, 5.0);
             } else if (bar_index_ == 1) {
                 strategy_close_all();
             }
@@ -813,12 +825,13 @@ static void test_MM_cancel_and_replacement_unpair_survivors() {
         void on_source_bar(const Bar&) override {
             if (bar_index_ == 0) {
                 strategy_entry("REP-S", false, kNaN, kNaN, 2.5);
-                strategy_entry("REP-L", true, kNaN, kNaN, 2.5);
-                strategy_entry("REP-S", false, kNaN, kNaN, 5.5);
+                const double buy = place("REP-L", true, 2.5);
+                const double sell = place("REP-S", false, 5.5);
                 queued = pending_count();
                 both_clean = pending_pair_metadata_clean()
-                    && pending_has("REP-S", false, 5.5)
-                    && pending_has("REP-L", true, 2.5);
+                    && near(sell, 5.5) && near(buy, 2.5)
+                    && pending_has("REP-S", false, 8.0)
+                    && pending_has("REP-L", true, 5.0);
             } else if (bar_index_ == 1) {
                 position_after_fills = pos();
                 trades_after_fills = trade_count();

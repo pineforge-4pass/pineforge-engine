@@ -19,9 +19,8 @@ ExitActivationPolicy::ExitActivationPolicy(ExitPlacementEvidence evidence)
 }
 
 bool ExitActivationPolicy::holds_stop() const noexcept {
-    return evidence_ && !std::isnan(evidence_->stop_level)
-        && (evidence_->direction > 0 ? evidence_->cursor_price <= evidence_->stop_level
-                                     : evidence_->cursor_price >= evidence_->stop_level);
+    // Placement never defers a stop. The round collects every reached stop.
+    return false;
 }
 
 bool ExitActivationPolicy::holds_limit() const noexcept {

@@ -84,6 +84,7 @@ public:
 
     // The plain bracket comment differs from its loss comment. When the
     // latter is absent the general comment supplies the signal instead.
+    // Recorded on TradingView (exit label reading).
     void sell_stops(bool loss_comment, bool turn_first = false) {
         if (turn_first) strategy_entry("turn", false, na, below);
         if (loss_comment) {

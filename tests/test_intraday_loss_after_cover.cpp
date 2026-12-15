@@ -93,8 +93,11 @@ bool check(double cap, bool blocked) {
         return false;
     }
     const int count = host.report_trade_count();
-    // Under rule 22 the cover removes 99 * (100 - 80) of opening profit
-    // before its gain posts. 1,980 exceeds 1.5% of 101,979.01 but not 2%.
+    // The cover removes 99 * (100 - 80) of opening profit before its
+    // gain posts. The settled balance is above the opening equity.
+    // The drop of 1,980 exceeds 1.5% of 101,979.01 but not 2%.
+    // Kept at the earlier value: no TradingView reading yet.
+    // PROBE: At 1.5%, does the short wait until bar 4 after the cover on bar 2?
     if (blocked && count >= 2) {
         const Trade next = host.get_report_trade(1);
         if (!next.is_long && next.entry_bar_index == 2) {
@@ -116,6 +119,7 @@ bool check(double cap, bool blocked) {
     constexpr double equity = 100'000 + 99 * (100 - 76) - 99 * (100 + 76) * 0.0001;
     const double quote = blocked ? bars[3].close : bars[2].low;
     const double units = std::floor(0.10 * equity / (quote * 1.0001));
+    // Rule 18 sizes the short at the call price once its bar is known.
     if (next.is_long || next.entry_id != "Short" || next.entry_bar_index != entry
         || next.entry_price != price || next.qty != units) {
         std::fprintf(stderr, "FAIL next entry at cap %g: expected short id=Short %g bar %d@%g, "

@@ -207,7 +207,12 @@ void host_row(const LimitCase& limit, const ValueCase& value,
     // These six-bar runs were re-pinned without a reading for this fixture.
     const bool unbounded = value.value == std::numeric_limits<double>::infinity()
         && (limit.limit == Limit::IntradayLoss || (limit.limit == Limit::Drawdown && !percent));
-    const bool invalid = value.invalid && !unbounded;
+    // Recorded on TradingView (MIL reading).
+    // Neither cash nor percent allows a nonpositive daily loss.
+    // expectation corrected: accepted -> refused, because a daily loss must be positive.
+    const bool nonpositive = limit.limit == Limit::IntradayLoss
+        && std::isfinite(value.value) && value.value <= 0;
+    const bool invalid = (value.invalid && !unbounded) || nonpositive;
     bool reached = false;
     Fixture host([&](Fixture& self, const Bar& bar) {
         if (bar.timestamp != kT0) return;
@@ -231,7 +236,12 @@ void host_row(const LimitCase& limit, const ValueCase& value,
     const auto bars = tape();
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
     CHECK(reached);
-    if (invalid) {
+    if (nonpositive) {
+        CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
+        CHECK(std::strcmp(run_failure_code_of(host), "pine_invalid_argument") == 0);
+        CHECK(host.trade_count() == 0);
+        CHECK(host.callbacks.size() == 1);
+    } else if (invalid) {
         check_failed(host, limit.field);
         CHECK(host.callbacks.size() == 1);
     } else {

@@ -988,7 +988,6 @@ class BracketRoster {
     struct Parked {
         std::size_t at = 0;
         std::size_t count = 0;
-        std::uint64_t earliest = std::numeric_limits<std::uint64_t>::max();
         std::uint64_t last = 0;
         std::uint64_t digest = kDigestBasis;
         std::vector<std::uint8_t> bytes;
@@ -1080,16 +1079,6 @@ public:
         out.reserve(hot_.size());
         for (const auto& handle : *this) out.push_back(handle);
         return out;
-    }
-    bool precedes(const native_order::RequestHandle& opening) const noexcept {
-        if (opening.run == run_) {
-            if (settled_last_ && settled_last_ < opening.incarnation) return true;
-            for (const auto& run : parked_)
-                if (run.earliest < opening.incarnation) return true;
-        }
-        return std::any_of(hot_.begin(), hot_.end(), [&](const auto& member) {
-            return member.run == opening.run && member.incarnation < opening.incarnation;
-        });
     }
     // Snapshot the gaps before issuing any cancellation that can reenter.
     std::vector<std::pair<std::size_t, std::size_t>> settled_gaps() const {
@@ -1384,14 +1373,12 @@ private:
             if (!run.bytes.empty()) std::vector<std::uint8_t>().swap(run.bytes);
             run.last = incarnation;
         }
-        run.earliest = std::min(run.earliest, incarnation);
         ++run.count;
         run.digest = fold(run.digest, incarnation);
         ++parked_count_;
     }
     // Appends `from`'s members to `into`, in order.
     void join(Parked& into, const Parked& from) {
-        into.earliest = std::min(into.earliest, from.earliest);
         if (into.bytes.empty() || from.bytes.empty()) {
             if (!into.bytes.empty()) std::vector<std::uint8_t>().swap(into.bytes);
             into.digest = fold(fold(into.digest, from.count), from.digest);
@@ -2375,21 +2362,20 @@ private:
     PineStrategyHost* pine_view_of(NativeStrategyHost* host) const noexcept;
     // erase_retired_rows()'s working sets, kept so that a bar
     // that erases nothing allocates nothing once they have grown (a quiet bar
-    // must not allocate: tests/test_adapter_quiet_bar.cpp). Not state: every
-    // sweep empties the working sets first; only the derived memos described
-    // below survive a sweep.
+    // must not allocate: tests/test_adapter_quiet_bar.cpp). Not state:
+    // every sweep empties the working sets first.
     struct RetiredRowScratch {
         std::vector<std::uint64_t> roots;
         std::vector<std::uint64_t> askable_origins;
         std::vector<std::uint64_t> live_groups;
         std::vector<std::int32_t> source_bars;
+        // Preserve the scratch layout for existing hosts. The old exit
+        // lookup buffers stay empty; the sweep only fills doomed here.
         std::vector<std::pair<std::uint64_t, const PlacementSnapshot*>> candidates;
         std::vector<std::uint64_t> candidate_names;
         std::vector<std::uint64_t> first_reissues;
-        std::vector<const PlacementSnapshot*> origin_pins; // Rebuilt each sweep; not state.
+        std::vector<const PlacementSnapshot*> origin_pins;
         std::vector<std::uint64_t> doomed;
-        // K1 legs that supersession can release (incarnation,
-        // row, read-through high water, released flag); released incarnations sorted.
         struct HeldLeg {
             std::uint64_t incarnation = 0;
             const PlacementSnapshot* row = nullptr;
@@ -2398,16 +2384,7 @@ private:
         };
         std::vector<HeldLeg> held;
         std::vector<std::uint64_t> released;
-        // A memo that survives sweeps (clear() keeps it; a run begin empties
-        // it): per leg held at the last test, the table's high water it was
-        // found unsuperseded through. It answers what reading every row would:
-        // the fields the test reads never change once a row is placed, and a
-        // row that could supersede the leg is newer than every row it covers.
         std::vector<std::pair<std::uint64_t, std::uint64_t>> unsuperseded;
-        // K3's exact first-reissue lookup over immutable identity/age/stop
-        // fields. New candidates read all rows; unresolved old candidates
-        // read only rows above reissue_high_water. A pinned first witness
-        // needs no more reads. A run begin clears this derived memo.
         std::uint64_t reissue_high_water = 0;
         std::int64_t reissue_cycle = -1;
         std::vector<std::pair<std::uint64_t, std::uint64_t>> reissues;
@@ -2415,9 +2392,6 @@ private:
         std::vector<std::size_t> new_candidates;
         std::vector<std::size_t> known_candidates;
         std::vector<std::size_t> unresolved_candidates;
-        // Anchored legs may be remembered after newer incarnations. They
-        // are new peers too, even below the high water. Kept until a K3
-        // pass consumes them (quiet-bar returns must not discard them).
         std::vector<std::uint64_t> adopted_reissues;
         // Derived live-family counts stay in step with placements and live handles
         // at their shared writer; they add no lifecycle or hash state. Contiguous
@@ -2437,17 +2411,7 @@ private:
             askable_origins.clear();
             live_groups.clear();
             source_bars.clear();
-            candidates.clear();
-            candidate_names.clear();
-            first_reissues.clear();
-            origin_pins.clear();
             doomed.clear();
-            held.clear();
-            released.clear();
-            next_reissues.clear();
-            new_candidates.clear();
-            known_candidates.clear();
-            unresolved_candidates.clear();
         }
     };
     RetiredRowScratch retired_row_scratch_;

@@ -49,8 +49,7 @@ bool sale(double high, double limit, double units, std::size_t expected_open) {
         s.link.exit(exit);
     });
 
-    // The sale removes 10 of opening profit before the gain of 15
-    // posts. Only the lower cap blocks the low's entry.
+    // The sale removes 10 of opening profit before the gain of 15 posts.
     // With two units, the one sold earns 5
     // since the open and the other loses 14 at the low: net loss 9.
     s.link.bar({110, high, 96, 108, 2 * day, 1, 2}, [&](const Piece& point, bool) {
@@ -87,15 +86,48 @@ bool sale(double high, double limit, double units, std::size_t expected_open) {
     }
     return true;
 }
+
+// The same 10 of opening profit leaves the book, but the sale at 99
+// leaves a loss of 11 from the open of 110.
+bool flat_after_cut() {
+    Strategy s;
+    s.link.bar({100, 111, 99, 110, day, 0, 1}, [&](const Piece& point, bool closing) {
+        if (point.close == 100) {
+            s.link.most_loss_per_day(9.99, false);
+            s.link.entry("carry", true, none, none, 1, {}, {}, 0);
+        }
+        if (closing) s.link.order("cut", false, none, 99, 1, {}, {}, 0);
+    });
+    s.link.bar({110, 111, 96, 108, 2 * day, 1, 2}, [&](const Piece& point, bool) {
+        if (point.close == 96) s.link.entry("again", true, none, none, 1, {}, {}, 0);
+    });
+    s.link.end();
+    if (!s.closed_trade_count() || s.closed_trade(0).exit_id != "cut"
+        || s.closed_trade(0).exit_price != 99) {
+        std::cerr << "NOT COMPARED: expected cut at 99, got "
+                  << (s.closed_trade_count() ? s.closed_trade(0).exit_id : "no trade")
+                  << " at " << (s.closed_trade_count() ? s.closed_trade(0).exit_price : none) << '\n';
+        return false;
+    }
+    // Kept at the earlier value: no TradingView reading yet.
+    // PROBE: Does the entry at 96 trade after the stop leaves the account flat?
+    const auto open = s.native_open_lots(108);
+    if (s.closed_trade_count() == 1 && open.empty()) return true;
+    std::cerr << "FAIL expected one closed trade and no open lots, got "
+              << s.closed_trade_count() << " closed and " << open.size() << " open\n";
+    return false;
+}
 } // namespace
 
 int main() {
     bool ok = true;
     for (double high : {115.0, 116.0}) {
-        // re-pinned without a reading: 1 -> 0 open lots at 9.99, because the sale removes 10.
+        // Kept at the earlier value: no TradingView reading yet.
+        // PROBE: Does the entry at 96 trade after the sale at 115 with a 9.99 limit?
         ok &= sale(high, 9.99, 1, 0);
         ok &= sale(high, 10.01, 1, 1);
     }
     ok &= sale(115, 10.01, 2, 1);
+    ok &= flat_after_cut();
     return ok ? 0 : 1;
 }

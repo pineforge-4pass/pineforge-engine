@@ -25,16 +25,18 @@ public:
     const std::optional<ReservationExpansionCapture>& capture() const noexcept {
         return capture_;
     }
+    // This describes the captured roster only. Later admissions do
+    // not end the call's cover of the position (rule 9).
     bool population_open() const noexcept {
         return capture_ && !capture_->first_later_admission;
     }
     bool owns_exposure(std::int64_t cycle, PositionSide side) const noexcept;
     bool live_all(std::int64_t cycle, PositionSide side) const noexcept {
-        return population_open() && owns_exposure(cycle, side);
+        return owns_exposure(cycle, side);
     }
     void grow(double& qty, std::int64_t before_cycle, PositionSide before_side,
               double before_qty, std::int64_t after_cycle, PositionSide after_side,
-              double after_qty, double epsilon) const;
+              double after_qty, double /* legacy threshold */) const;
 private:
     std::optional<ReservationExpansionCapture> capture_;
 };

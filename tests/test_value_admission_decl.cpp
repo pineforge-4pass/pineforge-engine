@@ -4,6 +4,7 @@
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_adapter.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include "order_link_replay.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -32,6 +33,10 @@ const char* row = "setup";
 struct DeclarationHost final : PineStrategyHost {
     void on_source_bar(const Bar&) override {}
     const PineStrategyConfig& observed() const { return fixture_configuration(); }
+    order_machine::Terms account_terms() {
+        link_.begin();
+        return OrderLinkTest::active(link_).terms;
+    }
 };
 
 struct DeclarationField {
@@ -210,20 +215,20 @@ void test_nonpositive_margin_suppression_stays() {
             if (!configure_ok(host, config)) continue;
             check_config(host.observed(), config);
             CHECK(!project(host).margin.has_value());
+            const auto terms = host.account_terms();
+            CHECK(same_number(terms.long_margin, config.margin_long / 100.0));
+            CHECK(same_number(terms.short_margin, config.margin_short / 100.0));
         }
     }
-    row = "decl_positive_margins_model_present";
+    row = "decl_positive_margins_account_rates";
     DeclarationHost host;
     PineStrategyConfig config{};
     config.margin_long = 25.0;
     config.margin_short = 50.0;
     if (!configure_ok(host, config)) return;
-    const auto spec = project(host);
-    CHECK(spec.margin.has_value());
-    if (spec.margin) {
-        CHECK(spec.margin->maintenance_long == 0.25);
-        CHECK(spec.margin->maintenance_short == 0.5);
-    }
+    const auto terms = host.account_terms();
+    CHECK(terms.long_margin == 0.25);
+    CHECK(terms.short_margin == 0.5);
 }
 
 void test_override_sentinels_and_caller_infinity_stay() {

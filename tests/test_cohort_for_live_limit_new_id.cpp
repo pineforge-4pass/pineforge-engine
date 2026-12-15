@@ -20,6 +20,9 @@ struct OrderLinkTest {
     static const auto& orders(const OrderLink& link) {
         return link.run_->machine.orders();
     }
+    static bool has_cover(const OrderLink& link) {
+        return !link.run_->machine.cover().empty();
+    }
 };
 } // namespace pineforge::source
 
@@ -32,7 +35,7 @@ double entry_price(std::size_t index) {
     return 1.0 + 0.25 * index; // Even the last buy limit lies below every low.
 }
 
-class LiveLimitHost final : public pineforge::source::PineStrategyHost {
+class LiveLimitHost : public pineforge::source::PineStrategyHost {
 public:
     explicit LiveLimitHost(std::size_t limit) : limit_(limit) {
         pineforge::source::PineStrategyConfig config;
@@ -91,6 +94,37 @@ private:
     const std::size_t limit_;
 };
 
+void exit_without_a_target_at_limit() {
+    struct ExitHost final : LiveLimitHost {
+        ExitHost() : LiveLimitHost(1) {}
+        void on_source_bar(const pineforge::Bar& bar) override {
+            if (pine_bar_index() == 0) {
+                LiveLimitHost::on_source_bar(bar);
+                return;
+            }
+            setup_error = order_mismatch();
+            if (!setup_error.empty()) return;
+            attempted = true;
+            strategy_exit("X", "absent", 2100.0, std::numeric_limits<double>::quiet_NaN());
+        }
+        bool has_cover() const { return pineforge::source::OrderLinkTest::has_cover(link_); }
+    } host;
+    const pineforge::Bar bars[] = {
+        {2000, 2001, 1999, 2000, 1000, 86'400'000},
+        {2000, 2001, 1999, 2000, 1000, 86'460'000},
+    };
+    host.run(bars, 2, "1", "1");
+    if (!host.attempted)
+        throw std::runtime_error("NOT COMPARED: expected one exit attempt, got none: "
+                                 + host.setup_error + host.last_error());
+    if (!host.last_error().empty())
+        throw std::runtime_error("the exit with no target failed: " + host.last_error());
+    // Derived from rule 4, rule 5, rule 6, rule 9 and rule 13 (machine play); no TradingView reading
+    if (host.has_cover() || !host.order_mismatch().empty())
+        throw std::runtime_error("an unrelated exit must leave only the waiting entry: "
+                                 + host.last_error() + host.order_mismatch());
+}
+
 void check_limit(std::size_t limit, const std::string& printed_limit) {
     LiveLimitHost host(limit);
     std::vector<pineforge::Bar> bars(limit + 1);
@@ -130,6 +164,7 @@ void check_limit(std::size_t limit, const std::string& printed_limit) {
 
 int main() {
     try {
+        exit_without_a_target_at_limit();
         check_limit(4097, "4,097");
         check_limit(2, "2");
         std::puts("new order id at the live limit: OK");

@@ -30,9 +30,11 @@ bool ReservationExpansion::owns_exposure(std::int64_t cycle, PositionSide side) 
 void ReservationExpansion::grow(double& qty, std::int64_t before_cycle,
                                 PositionSide before_side, double before_qty,
                                 std::int64_t after_cycle, PositionSide after_side,
-                                double after_qty, double epsilon) const {
-    if (owns_exposure(before_cycle, before_side) && owns_exposure(after_cycle, after_side)
-        && std::isfinite(qty) && after_qty > before_qty + epsilon) {
+                                double after_qty, double) const {
+    // Rule 10: even the smallest positive addition has a claim. This
+    // projection totals the addition; the machine reserves on each lot.
+    if (live_all(before_cycle, before_side) && live_all(after_cycle, after_side)
+        && std::isfinite(qty) && after_qty > before_qty) {
         qty += after_qty - before_qty;
     }
 }

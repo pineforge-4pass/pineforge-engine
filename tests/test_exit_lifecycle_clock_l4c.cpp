@@ -36,14 +36,16 @@ void observation_windows() {
                           Domain::MagnifierFillRecalc, Domain::RawTicks}) {
         for (Fold fold : {Fold::Prefix, Fold::Continue}) {
             auto x = window(domain); const auto before = facts(x);
-            for (int64_t bar : {9, 10}) for (Phase phase : {Phase::Observation, Phase::AfterMargin}) {
-                const auto excluded = action(x, {2, bar, domain, phase}, Observe{999, 1, 1, fold});
+            for (Phase phase : {Phase::Observation, Phase::AfterMargin}) {
+                const auto excluded = action(x, {2, 9, domain, phase}, Observe{999, 1, 1, fold});
                 CHECK(x.apply(x.target(), excluded) == Result::InvalidAction);
                 CHECK(facts(x) == before);
             }
             CHECK(x.trail_best() == 104 && x.trail_prefix() == 104);
-            CHECK(!x.available(Leg::Trail, 10) && x.available(Leg::Trail, 11));
-            auto later = action(x, {2, 11, domain, Phase::Observation}, Observe{105, 99, 1, fold});
+            // Recorded on TradingView (SWXT reading).
+            // expectation corrected: blocked -> available, because a later halt on this bar counts.
+            CHECK(x.available(Leg::Trail, 10) && x.available(Leg::Trail, 11));
+            auto later = action(x, {2, 10, domain, Phase::Observation}, Observe{105, 99, 1, fold});
             CHECK(x.apply(x.target(), later) == Result::Applied);
             CHECK(x.trail_best() == 105 && x.trail_prefix() == 104);
             const auto updated = facts(x);

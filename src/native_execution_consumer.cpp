@@ -750,20 +750,24 @@ native_order::RequestHandle frozen_opening_at(const native_order::OpeningReadbac
 }
 
 // Two reduces share a scope when their authorities name the same physical
-// target. The keys are opaque request/cohort handles and position cycles,
-// never source identifiers. An unbound book close already names the book.
+// target. An unbound close names the position at this match. Like a
+// bound close it cannot reserve units across a flat or a turn (rule 15).
 bool same_reduction_scope(const native_order::Authority& left,
-                          const native_order::Authority& right) {
-    const auto book = [](const native_order::Authority& value) {
-        return std::holds_alternative<native_order::UnboundBookClose>(value)
-            || std::holds_alternative<native_order::BookClose>(value);
+                          const native_order::Authority& right,
+                          const native_order::PositionIdentity& position) {
+    const auto book = [&](const native_order::Authority& value)
+            -> std::optional<native_order::PositionNonflat> {
+        if (const auto* bound = std::get_if<native_order::BookClose>(&value))
+            return native_order::PositionNonflat{bound->cycle, bound->side};
+        if (std::holds_alternative<native_order::UnboundBookClose>(value)) {
+            if (const auto* current = std::get_if<native_order::PositionNonflat>(&position))
+                return *current;
+        }
+        return std::nullopt;
     };
-    if (book(left) || book(right)) {
-        if (!book(left) || !book(right)) return false;
-        const auto* a = std::get_if<native_order::BookClose>(&left);
-        const auto* b = std::get_if<native_order::BookClose>(&right);
-        if (a && b) return a->cycle == b->cycle && a->side == b->side;
-        return true;
+    if (const auto a = book(left)) {
+        const auto b = book(right);
+        return b && a->cycle == b->cycle && a->side == b->side;
     }
     if (left.index() != right.index()) return false;
     if (const auto* a = std::get_if<native_order::OpeningClose>(&left)) {
@@ -6608,12 +6612,13 @@ std::optional<double> NativeExecutionConsumer::unclaimed_units(
     // to the back of the queue. Never retain references into the spill ring.
     const auto accepted = live.handle().incarnation;
     const native_order::Authority authority = live.authority;
+    const auto position = read_position(*downcast_engine_);
     const double step = requests_.instance_->quantity_step;
     std::vector<std::pair<std::uint64_t, double>> plans;
     for (const auto& other : requests_.live()) {
         const auto place = other.handle().incarnation;
         if (place >= accepted) continue;
-        if (!same_reduction_scope(authority, other.authority)) continue;
+        if (!same_reduction_scope(authority, other.authority, position)) continue;
         if (const auto* units = std::get_if<native_order::RemainingUnits>(&other.remaining)) {
             plans.emplace_back(place, units->q);
         } else if (std::holds_alternative<native_order::RemainingFlattenAll>(other.remaining)) {

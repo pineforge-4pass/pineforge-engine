@@ -761,6 +761,67 @@ void a_pending_parent_defers_the_fraction_until_the_parent_fills() {
     CHECK(bits(host.lots().front().qty) == bits(5.0));
 }
 
+void book_claims_belong_to_one_position() {
+    struct ClaimHost : TermsHost {
+        double claimed(const no::RequestHandle& handle, std::int64_t cycle, no::Side side) {
+            auto& consumer = as_native_consumer(execution_consumer());
+            const auto* row = consumer.requests_.find_live(handle);
+            REQUIRE(row);
+            auto candidate = *row;
+            no::BookClose book;
+            book.cycle = cycle;
+            book.side = side;
+            candidate.authority = book;
+            const auto left = consumer.unclaimed_units(candidate, position_qty_, position_qty_);
+            REQUIRE(left);
+            return position_qty_ - *left;
+        }
+    } host;
+    host.calculation = [&](Host& h) {
+        (void)apply(h, put(h, tx(8.0)));
+        (void)put(h, resting_reduce(2.0, 1.0, "sibling"));
+        const auto target = put(h, fraction_close(0.5, no::ScopeClaim::NetOfSiblings));
+        // Derived from rule 10 and rule 15 (machine play); no TradingView reading
+        CHECK(host.claimed(target, h.cycle(), no::Side::Long) == 2.0);
+        CHECK(host.claimed(target, h.cycle() + 1, no::Side::Long) == 0.0);
+        CHECK(host.claimed(target, h.cycle(), no::Side::Short) == 0.0);
+    };
+    run(host, spec("book-claims"), {100.0});
+    completed(host);
+    CHECK(host.calculations == 1);
+}
+
+void waiting_fraction_at_acceptance() {
+    struct WaitingHost : TermsHost {
+        double frozen(const no::RequestHandle& child) {
+            auto& consumer = as_native_consumer(execution_consumer());
+            const auto* live = consumer.requests_.find_live(child);
+            REQUIRE(live && live->sizing_scope);
+            return *live->sizing_scope;
+        }
+    } host;
+    host.calculation = [&](Host& h) {
+        (void)apply(h, put(h, tx(8.0, "held")));
+        const auto parent = put(h, tx(4.0, "pending"));
+        for (auto scope : {no::NativeArmScope::OwnerLot, no::NativeArmScope::Book}) {
+            auto child = fraction_close(0.5, no::ScopeClaim::Gross, "half",
+                                        no::ScopeBasis::AtAcceptance);
+            no::WaitForApplied owner{parent};
+            owner.scope = scope;
+            child.owner = owner;
+            const auto handle = put(h, child);
+            // This is the native acceptance basis, not the eventual fill.
+            // Kept at the earlier value: no TradingView reading yet.
+            CHECK(host.frozen(handle) == 8.0);
+        }
+    };
+    auto setup = spec("waiting-fraction");
+    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    run(host, setup, {100.0});
+    completed(host);
+    CHECK(host.calculations == 1);
+}
+
 // --- 5. adapter neutrality --------------------------------------------------
 
 bool names_identifier(const std::string& text, const std::string& name) {
@@ -1024,6 +1085,8 @@ int main() {
     test("scope basis chooses when the scope is measured",
          the_scope_basis_chooses_when_the_scope_is_measured);
     test("pending bracket parent", a_pending_parent_defers_the_fraction_until_the_parent_fills);
+    test("book claims on one position", book_claims_belong_to_one_position);
+    test("waiting fraction at acceptance", waiting_fraction_at_acceptance);
     test("sizing preview is the acceptance arithmetic",
          the_sizing_preview_is_the_acceptance_arithmetic);
     test("codec exception is confined to payload_fields",

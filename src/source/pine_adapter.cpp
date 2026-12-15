@@ -127,24 +127,6 @@ CommentLookup comment_key(const PlacementSnapshot& row) {
 
 template<class Visit> void visit_bound_openings(const native_order::BindOpenings&, const Visit&);
 
-bool same_double_bits(double left, double right) noexcept {
-    std::uint64_t left_bits = 0;
-    std::uint64_t right_bits = 0;
-    std::memcpy(&left_bits, &left, sizeof(left_bits));
-    std::memcpy(&right_bits, &right, sizeof(right_bits));
-    return left_bits == right_bits;
-}
-
-
-// Every leg of an exit's lifecycle retired: the script withdrew the exit
-// (strategy.cancel / strategy.cancel_all, retire_cancelled_exits), a state no
-// suspension produces (Suspend retires at most the trail leg). No margin call
-// revives such an exit.
-bool withdrawn(const exit_legs::Lifecycle& legs) noexcept {
-    return legs.retired(exit_legs::Leg::Stop) && legs.retired(exit_legs::Leg::Limit)
-        && legs.retired(exit_legs::Leg::Trail);
-}
-
 native_order::CloseOrder lot_close_order(const PineStrategyConfig& config) noexcept {
     return config.close_entries_rule_any ? native_order::CloseOrder::OwnFirst
                                         : native_order::CloseOrder::OldestFirst;
@@ -157,12 +139,6 @@ std::uint64_t settled_bracket_hash(std::uint64_t key, const BracketRoster::Settl
     f.u(key); f.u(row.last); f.u(row.count); f.u(row.digest);
     return f.h;
 }
-
-// Temporary selections use positive scopes. A later cancellation or reissue
-// can still name an ended order, so its prefix belongs to the run. Keep only
-// the three scalar words; the run already owns the identity.
-constexpr std::uint64_t kSettledScope = 0;
-using SettledWords = std::array<std::uint64_t, 3>;
 
 bool finite_positive(double value) noexcept {
     return std::isfinite(value) && value > 0.0;
@@ -775,11 +751,7 @@ void PineExecutionAdapter::reset_for_run() {
     exit_scratch_ = nullptr;
     pine_view_host_ = nullptr;
     // Incarnations start over with the run.
-    retired_row_scratch_.unsuperseded.clear();
-    retired_row_scratch_.reissues.clear();
-    retired_row_scratch_.adopted_reissues.clear();
-    retired_row_scratch_.reissue_high_water = 0;
-    retired_row_scratch_.reissue_cycle = -1;
+    retired_row_scratch_.clear();
     retirement_gate_ = {};
     if (auto* index = adapter_lookup_index(bound_consumer(), this, run_counter_, false))
         index->clear();
@@ -1542,20 +1514,10 @@ std::uint64_t retired_rows_erased() noexcept { return rows_erased.load(std::memo
 // predecessor, lifecycle target, reservation owner, wait/bind owner); the
 // anchored relative legs and the parent being materialized; the short-seed
 // plans.
-// Pins, one per scan that reads rows of requests that are no longer live:
-//   K1 an unwithdrawn lifecycle for its owner: a suspended individual order
-//      or a cycle-wide leg whose exposure may return; askable origins also keep
-//      non-dormant rows and one dormant representative per family. Margin revival,
-//      reversal suspension and pair hold read lifecycles; exit() asks whether
-//      an opened origin's leg was consumed;
-//   K2 a current-cycle row naming a revival candidate as its predecessor,
-//   K3 the first later-bar current-cycle exit of the same family, source id
-//      and from-entry id with different stop bits: the revival's superseded
-//      test asks whether ANY such re-issue exists, and a row's family, ids, placement bar and stop
-//      never change, so the lowest-incarnation one answers for every later
-//      one (pinning them all kept two rows per exit per bar through a flat
-//      cycle that re-issues its exits every bar, each walked at every bar
-//      open);
+// Rule 9: the machine keeps the call, the lot's exits and what
+// has filled. A retired request cannot revive an exit. A pending command
+// which still needs a placement names it directly, like any other reader.
+// Other scans keep:
 //   K4 an immediate strategy.close placed on this bar or later
 //      (immediate_close_placed_on asks about the current bar);
 //   K5 an entry or raw order placed on the previous bar or later (the open
@@ -1565,34 +1527,6 @@ std::uint64_t retired_rows_erased() noexcept { return rows_erased.load(std::memo
 //   K8 an opening flat stop entry whose placement bar a live or queued entry
 //      shares, or placed on this bar or later (the flat dual-stop test of
 //      resolve_terms and on_applied).
-// K1 leaves a leg of an ended cycle bound to an origin that can never open
-// again: the revival never picks an ended cycle, and origin_leg_consumed only
-// asks about opened origins, so its lifecycle is read by nobody.
-//
-// Nor does K1 keep a dormant leg bound to an askable origin,
-// or an origin-free current-cycle leg, once the superseded test answers -- some
-// row of the cycle names it (or its target) as its predecessor, or a later-bar
-// exit of the same family and ids has a different stop. K2 and K3 keep one such row for as long
-// as the leg is a candidate, so a leg superseded now stays superseded for the
-// rest of its cycle: the revival never picks it again, and the suspension and
-// the pair hold only rewrite its own lifecycle, which nothing else reads. A
-// cycle that cancels and re-places its exits every bar at a moving level no
-// longer holds a row per bar.
-//
-// The cancelled-origin retirement: nor a leg the script withdrew (every leg retired, by
-// strategy.cancel or strategy.cancel_all whether it was live or dormant:
-// retire_cancelled_exits), whatever its cycle, unless it is bound to an
-// askable origin as its family's one representative. A withdrawn leg is no candidate
-// and K2/K3 keep nothing for it; it answers no consumed-leg question either
-// (origin_leg_consumed), so the script may place the exit again for the same
-// origin. Among the non-dormant rows of a binding -- origin, exit id,
-// from-entry and family -- the representative is therefore the newest
-// withdrawn lifecycle, which a later leg of that binding supersedes; among
-// its dormant rows it is the oldest (the origin pin). An origin so holds a
-// bounded number of withdrawn rows however often its exit is cancelled and
-// re-placed. A cycle that cancels and re-places an exit every bar at the same
-// level -- no re-issue at another stop supersedes it -- no longer holds a row
-// per bar either.
 //
 // V9: the machine records spent exit ids on each lot. Retiring a placement
 // does not decide whether that lot can receive another claim.
@@ -1613,7 +1547,6 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
     // Every live handle has a row; nothing beyond them means nothing retired.
     if (placement_.size() <= live_handles_.size()) { finish_phases(); return; }
     const int interval = context.coordinate.interval_index;
-    const std::int64_t cycle = NativeExecutionConsumer::last_opened_cycle(require_host());
     ++work.placement_sweeps;
     auto& sweep = retired_row_scratch_;
     sweep.clear();
@@ -1624,8 +1557,7 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
         return family == PineOrderFamily::ExitLimit || family == PineOrderFamily::ExitStop
             || family == PineOrderFamily::ExitTrail;
     };
-    // The origins a live leg or an opened entry answers for (K1, and the
-    // consumed-leg facts pruned below).
+    // The origins a live leg or an opened entry can still name.
     auto& askable_origins = sweep.askable_origins;
     for (const auto& handle : live_handles_) askable_origins.push_back(handle.incarnation);
     for (const auto& cohort : cohorts_by_id_.held_rows()) {
@@ -1635,48 +1567,7 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
     std::sort(askable_origins.begin(), askable_origins.end());
     askable_origins.erase(std::unique(askable_origins.begin(), askable_origins.end()),
                           askable_origins.end());
-    // One dormant origin pin per (origin, exit id, from-entry, family), in
-    // oldest incarnation order, withdrawn or not: the leg a declined pair
-    // held stays the origin's record of that binding while the origin is
-    // askable. Keep its lifecycle; do not replace it with a sticky bit.
-    auto& origin_pins = sweep.origin_pins;
-    placement_.visit_rows([&](std::uint64_t, const PlacementSnapshot& value) { ++work.row_visits; ++work.pin_rows; observe_retirement_expiry(value, interval);
-        if (!exit_family(value.family) || !value.legs.dormant()
-            || value.legs.target().incarnation == 0
-            || !contains(askable_origins, value.bracket_origin.incarnation)) return false;
-        const bool represented = std::any_of(origin_pins.begin(), origin_pins.end(),
-            [&](const PlacementSnapshot* pin) {
-                ++work.pin_comparisons; return pin->bracket_origin == value.bracket_origin && pin->family == value.family
-                    && pin->source_id == value.source_id && pin->from_entry == value.from_entry;
-            });
-        if (!represented) origin_pins.push_back(&value);
-        return false;
-    });
-    // A withdrawn leg answers no consumed-leg question and is never revived,
-    // so a later leg of its binding -- the same origin, exit id, from-entry
-    // and family -- leaves nothing to ask it: the origin keeps the newest
-    // withdrawn lifecycle of a binding, not one per cancel.
-    const auto superseded_withdrawal = [&](std::uint64_t incarnation,
-                                           const PlacementSnapshot& value) {
-        const PlacementTable& rows = placement_;
-        for (auto it = rows.upper_bound(incarnation); it != rows.end(); ++it) {
-            const PlacementSnapshot& peer = it->second; ++work.row_visits; ++work.peer_visits;
-            if (peer.legs.target().incarnation != 0 && peer.family == value.family
-                && peer.bracket_origin == value.bracket_origin
-                && peer.source_id == value.source_id && peer.from_entry == value.from_entry) return true;
-        }
-        return false;
-    };
-    const auto pinned_by_itself = [&](std::uint64_t incarnation, const PlacementSnapshot& value) {
-        // Global legs need no named exposure; an empty named cohort may reopen.
-        // Exposure at this sweep cannot decide what a later margin call reads.
-        // Supersession below still releases legs the revival can no longer use.
-        const bool askable = contains(askable_origins, value.bracket_origin.incarnation);
-        if (value.legs.target().incarnation != 0
-            && ((value.last_opening_at_placement() >= cycle && !withdrawn(value.legs))
-                || (askable && !value.legs.dormant()
-                    && (!withdrawn(value.legs) || !superseded_withdrawal(incarnation, value)))
-                || std::find_if(origin_pins.begin(), origin_pins.end(), [&](const auto* pin) { ++work.pin_comparisons; return pin == &value; }) != origin_pins.end())) return true;
+    const auto pinned_by_age = [&](const PlacementSnapshot& value) {
         // K4
         if (value.family == PineOrderFamily::Close && value.immediately
             && value.projection_created_bar >= interval) {
@@ -1686,99 +1577,23 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
         return (value.family == PineOrderFamily::Entry || value.family == PineOrderFamily::Order)
             && value.placement_script_open_ms >= last_broker_open_ms_;
     };
-    // An askable-origin leg, dormant or not, stays pinned for its cycle as
-    // v1.6.3's K1 pinned it: releasing a dormant one let the sweep erase its
-    // supersessor while K3 kept the released leg as a witness, and the margin
-    // revival then restored the superseded leg.
-    const auto held_by_cycle = [&](std::uint64_t incarnation, const PlacementSnapshot& value) {
-        return pinned_by_itself(incarnation, value) && value.last_opening_at_placement() == cycle
-            && exit_family(value.family) && !value.from_entry.empty()
-            && !withdrawn(value.legs)
-            && !contains(askable_origins, value.bracket_origin.incarnation);
-    };
-    auto& held = sweep.held;
     bool unpinned = false;
     // K5 ages in script-bar space even when a chart gathers finer input;
     // only the current and previous script bars keep their retired commands.
     auto askable_cursor = askable_origins.begin();
     placement_.visit_rows([&](std::uint64_t incarnation, const PlacementSnapshot& value) { ++work.row_visits; ++work.gate_rows;
-        const bool cycle_held = held_by_cycle(incarnation, value);
-        if (!cycle_held && pinned_by_itself(incarnation, value)) return false;
+        observe_retirement_expiry(value, interval);
+        if (unpinned || pinned_by_age(value)) return false;
         while (askable_cursor != askable_origins.end() && *askable_cursor < incarnation)
             ++askable_cursor;
         if (askable_cursor != askable_origins.end() && *askable_cursor == incarnation)
             return false;
-        if (cycle_held) {
-            held.push_back({incarnation, &value});
-            return false;
-        }
         unpinned = true;
-        return true;
+        return false; // later rows can still set the next expiry
     });
-    // The revival's exact superseded test, over retained rows. Supersessors
-    // are newer than their named leg/target, so start above the oldest name
-    // or the memo's previously read high water.
-    auto& released = sweep.released;
-    auto& memo = sweep.unsuperseded;
-    const auto release_superseded = [&] {
-        if (held.empty()) return;
-        const std::uint64_t top = placement_.high_water();
-        std::uint64_t scan_from = std::numeric_limits<std::uint64_t>::max();
-        std::size_t cursor = 0;
-        for (auto& leg : held) {
-            while (cursor < memo.size() && memo[cursor].first < leg.incarnation) ++cursor;
-            if (cursor < memo.size() && memo[cursor].first == leg.incarnation) {
-                leg.read_through = memo[cursor].second;
-            } else {
-                const std::uint64_t target = leg.row->legs.target().incarnation;
-                leg.read_through = std::min(leg.incarnation, target) - 1;
-            }
-            scan_from = std::min(scan_from, leg.read_through);
-        }
-        // Every leg was read through the high water, and no row has been
-        // placed since: nothing new to read, and the memo stands.
-        if (scan_from >= top) return;
-        const auto stop_bits = [](double value) {
-            std::uint64_t out = 0;
-            std::memcpy(&out, &value, sizeof(out));
-            return out;
-        };
-        const PlacementTable& rows = placement_;
-        for (auto it = rows.upper_bound(scan_from); it != rows.end(); ++it) {
-            const PlacementSnapshot& peer = it->second; ++work.row_visits; ++work.peer_visits;
-            if (peer.last_opening_at_placement() != cycle) continue;
-            const bool reissue = exit_family(peer.family);
-            const std::uint64_t named = peer.projection_predecessor;
-            if (named == 0 && !reissue) continue;
-            for (auto& leg : held) { ++work.held_comparisons;
-                if (leg.released || it->first <= leg.read_through) continue;
-                const PlacementSnapshot& own = *leg.row;
-                if (named != 0
-                    && (named == leg.incarnation || named == own.legs.target().incarnation)) {
-                    leg.released = true;
-                } else if (reissue && it->first > leg.incarnation && peer.family == own.family
-                           && peer.placement_script_open_ms > own.placement_script_open_ms
-                           && stop_bits(peer.exit_levels.stop) != stop_bits(own.exit_levels.stop)
-                           && peer.source_id == own.source_id
-                           && peer.from_entry == own.from_entry) {
-                    leg.released = true;
-                }
-            }
-        }
-        std::size_t kept = 0;
-        for (const auto& leg : held) kept += leg.released ? 0 : 1;
-        memo.resize(kept);
-        kept = 0;
-        for (const auto& leg : held) {
-            if (leg.released) released.push_back(leg.incarnation);
-            else memo[kept++] = {leg.incarnation, top};
-        }
-    };
-    // With every row walked, the held legs are all known.
-    if (!unpinned) release_superseded();
     // Quiet bars stop before gathering roots. Market-add marks still need
     // the full pass to prune them against the roots.
-    if (market_pyramid_adds_.empty() && !unpinned && released.empty()) { finish_phases(); return; }
+    if (market_pyramid_adds_.empty() && !unpinned) { finish_phases(); return; }
     // Only a host whose kernel can say what it still works erases a row.
     IExecutionConsumer* consumer = bound_consumer();
     if (!consumer) { finish_phases(); return; }
@@ -1788,7 +1603,7 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
     const auto root = [&](std::uint64_t incarnation) {
         ++work.root_visits; if (incarnation != 0) roots.push_back(incarnation);
     };
-    for (const auto& handle : live_handles_) root(handle.incarnation);
+    // Live handles and cohort openings are already in askable_origins.
     // A request the kernel still works may still be matched, filled or
     // refused, and every such event reads its row: the kernel liquidation the
     // adapter adopted on its first fill (on_applied) is one that is never a
@@ -1826,9 +1641,6 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
             }, command);
             return false;
         });
-    for (const auto& cohort : cohorts_by_id_.held_rows()) {
-        for (const auto& opening : cohort.second.opened) root(opening.incarnation);
-    }
     if (auto* pine = pine_view_of(host_)) {
         for (const auto& lot : pine->pyramid_entries_) root(lot.entry_incarnation);
     }
@@ -1902,8 +1714,7 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
     root(short_seed_long_candidate_.incarnation);
     std::sort(roots.begin(), roots.end());
     roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
-    // Live rows supply K7/K8; K1's unwithdrawn current-cycle lifecycles
-    // supply the K2/K3 revival candidates.
+    // Live rows supply the group and bar references for K7 and K8.
     for (const auto& handle : live_handles_) {
         const auto found = placement_.find(handle.incarnation);
         if (found == placement_.end()) continue;
@@ -1914,129 +1725,22 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
     }
     std::sort(live_groups.begin(), live_groups.end());
     std::sort(source_bars.begin(), source_bars.end());
-    auto& candidates = sweep.candidates;
-    auto& candidate_names = sweep.candidate_names;
-    // A partial pre-pass needs its held legs gathered alongside candidates.
-    if (unpinned) held.clear();
-    auto candidate_origin_cursor = askable_origins.begin();
-    placement_.visit_rows([&](std::uint64_t incarnation, const PlacementSnapshot& value) { ++work.row_visits; ++work.candidate_rows;
-        if (value.legs.target().incarnation == 0 || value.last_opening_at_placement() != cycle
-            || !exit_family(value.family) || value.from_entry.empty()
-            || withdrawn(value.legs)) {
-            return false;
-        }
-        if (unpinned) {
-            while (candidate_origin_cursor != askable_origins.end()
-                   && *candidate_origin_cursor < incarnation) ++candidate_origin_cursor;
-            const bool askable = candidate_origin_cursor != askable_origins.end()
-                && *candidate_origin_cursor == incarnation;
-            if (!askable && !contains(askable_origins, value.bracket_origin.incarnation))
-                held.push_back({incarnation, &value});
-        }
-        candidates.emplace_back(incarnation, &value);
-        return false;
-    });
-    if (unpinned) release_superseded();
-    // Only newly released askable-origin legs lose K2/K3; keep legacy certificates.
-    candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const auto& c) {
-        return !contains(roots, c.first) && contains(released, c.first)
-            && contains(askable_origins, c.second->bracket_origin.incarnation);
-    }), candidates.end());
-    for (const auto& c : candidates) {
-        candidate_names.push_back(c.first);
-        candidate_names.push_back(c.second->legs.target().incarnation);
-    }
-    std::sort(candidate_names.begin(), candidate_names.end());
-    // K3: preserve the first witness, but never repeat old-candidate x old-row
-    // comparisons. Identity, stop bits and placement time do not change.
-    // Rows appended since the last K3 pass can only add later witnesses.
-    auto& first_reissues = sweep.first_reissues;
-    auto& next_reissues = sweep.next_reissues;
-    if (sweep.reissue_cycle != cycle) {
-        sweep.reissues.clear();
-        sweep.reissue_high_water = 0;
-        sweep.reissue_cycle = cycle;
-    }
-    std::size_t prior = 0;
-    for (std::size_t index = 0; index < candidates.size(); ++index) {
-        const auto incarnation = candidates[index].first;
-        while (prior < sweep.reissues.size() && sweep.reissues[prior].first < incarnation) ++prior;
-        const bool known = prior < sweep.reissues.size()
-            && sweep.reissues[prior].first == incarnation
-            && (sweep.reissues[prior].second == 0
-                || placement_.contains(sweep.reissues[prior].second));
-        const auto witness = known ? sweep.reissues[prior].second : 0;
-        next_reissues.emplace_back(incarnation, witness);
-        if (!known) sweep.new_candidates.push_back(index);
-        else {
-            sweep.known_candidates.push_back(index);
-            if (witness == 0) sweep.unresolved_candidates.push_back(index);
-        }
-    }
-    const auto compare_reissue = [&](std::uint64_t incarnation, const PlacementSnapshot& value,
-                                     std::size_t index) {
-        ++work.k3_pairs; PINEFORGE_TAIL_WORK("k3_pairs", 1);
-        auto& witness = next_reissues[index].second;
-        const auto& c = candidates[index];
-        if (incarnation <= c.first || (witness != 0 && incarnation >= witness)) return;
-        const auto& q = *c.second;
-        if (q.family == value.family
-            && q.placement_script_open_ms < value.placement_script_open_ms
-            && !same_double_bits(q.exit_levels.stop, value.exit_levels.stop)
-            && q.source_id == value.source_id && q.from_entry == value.from_entry)
-            witness = incarnation;
-    };
-    if (!sweep.new_candidates.empty()) {
-        placement_.visit_rows([&](std::uint64_t incarnation, const PlacementSnapshot& value) { ++work.row_visits; ++work.peer_visits;
-            if (value.last_opening_at_placement() == cycle && exit_family(value.family))
-                for (const auto index : sweep.new_candidates) compare_reissue(incarnation, value, index);
-            return false;
-        });
-    }
-    if (!sweep.unresolved_candidates.empty()) {
-        const PlacementTable& rows = placement_;
-        for (auto it = rows.upper_bound(sweep.reissue_high_water); it != rows.end(); ++it) {
-            const auto& value = it->second; ++work.row_visits; ++work.peer_visits;
-            if (value.last_opening_at_placement() == cycle && exit_family(value.family))
-                for (const auto index : sweep.unresolved_candidates)
-                    compare_reissue(it->first, value, index);
-        }
-    }
-    for (const auto incarnation : sweep.adopted_reissues) {
-        const auto row = placement_.find(incarnation);
-        if (row == placement_.end() || row->second.last_opening_at_placement() != cycle
-            || !exit_family(row->second.family)) continue;
-        ++work.row_visits; ++work.peer_visits; for (const auto index : sweep.known_candidates)
-            compare_reissue(incarnation, row->second, index);
-    }
-    sweep.adopted_reissues.clear();
-    for (const auto& answer : next_reissues)
-        if (answer.second != 0) first_reissues.push_back(answer.second);
-    std::sort(first_reissues.begin(), first_reissues.end());
-    sweep.reissues.swap(next_reissues);
-    sweep.reissue_high_water = placement_.high_water();
-    PINEFORGE_RETIREMENT_OBSERVE(placement_, cycle, askable_origins, roots,
-                                candidates, first_reissues);
-
+    // Keep the comparison with the former full walk visible. No retired
+    // row supplies a revival candidate or a reissue to the machine.
+    PINEFORGE_RETIREMENT_OBSERVE(placement_, NativeExecutionConsumer::last_opened_cycle(require_host()),
+                                askable_origins, roots, sweep.candidates, sweep.first_reissues);
     auto& doomed = sweep.doomed;
+    auto candidate_origin_cursor = askable_origins.begin();
     auto root_cursor = roots.begin();
     placement_.visit_rows([&](std::uint64_t incarnation, const PlacementSnapshot& value) { ++work.row_visits; ++work.final_rows;
-        // K1 (but for the legs it releases), K4, K5; then the roots. A row
-        // either keeps is kept, so the cheaper test comes first.
-        if (pinned_by_itself(incarnation, value)
-            && (released.empty() || !contains(released, incarnation)))
-            return false;
+        if (pinned_by_age(value)) return false;
+        while (candidate_origin_cursor != askable_origins.end()
+               && *candidate_origin_cursor < incarnation) ++candidate_origin_cursor;
+        const bool askable = candidate_origin_cursor != askable_origins.end()
+            && *candidate_origin_cursor == incarnation;
+        if (askable) return false;
         while (root_cursor != roots.end() && *root_cursor < incarnation) ++root_cursor;
         if (root_cursor != roots.end() && *root_cursor == incarnation) return false;
-        if (value.last_opening_at_placement() == cycle) {
-            // K2
-            if (value.projection_predecessor != 0
-                && contains(candidate_names, value.projection_predecessor)) {
-                return false;
-            }
-            // K3
-            if (exit_family(value.family) && contains(first_reissues, incarnation)) return false;
-        }
         // K7
         if (value.family == PineOrderFamily::Entry && value.sequential_group != 0
             && value.sequential_rank != 0
@@ -2067,26 +1771,15 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
     finish_phases();
     // Only an open lot or working request can still ask for a market-add mark.
     for (auto mark = market_pyramid_adds_.begin(); mark != market_pyramid_adds_.end();) {
-        if (std::binary_search(roots.begin(), roots.end(), *mark)) ++mark;
+        if (contains(askable_origins, *mark) || contains(roots, *mark)) ++mark;
         else mark = market_pyramid_adds_.erase(mark);
     }
     if (doomed.empty()) return;
 
-    std::vector<std::uint64_t> expired;
     for (const auto incarnation : doomed) {
         const auto& value = placement_.at(incarnation);
-        // A cancelled, suspended order can still revive in its own position.
-        // Mark the end of its binding while the placement still names it.
-        if (!retain_rows && value.legs.dormant()
-            && value.cancellation.cause == PineCancellationCause::Explicit
-            && value.legs.target().owner != require_host().position_cycle_seq()
-            && !contains(askable_origins, value.bracket_origin.incarnation))
-            expired.push_back(incarnation);
-        // A leg of a bracket family stays its member (the bracket cancel still
-        // names it); the consumed-leg question it answered is kept as a fact.
-        // Only exit legs are ever members.
-        if (exit_family(value.family) && !value.legs.dormant()
-            && !withdrawn(value.legs)) {
+        // Rule 9: only taking units consumes an exit on its lot.
+        if (value.filled_exit && exit_family(value.family)) {
             const auto record = [&](BracketRoster& family) {
                 if (family.count(incarnation) == 0) return false;
                 family.record_consumed(static_cast<std::uint8_t>(value.family),
@@ -2112,11 +1805,6 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
     // them; it has no prefix to archive.
     for (auto family = bracket_families_.begin(); family != bracket_families_.end();) {
         ++work.family_visits; PINEFORGE_TAIL_WORK("settle_families", 1);
-        const auto& tail = family->second.working_tail();
-        const bool ended = !expired.empty() && !tail.empty()
-            && std::all_of(tail.begin(), tail.end(), [&](const auto& handle) {
-                return contains(expired, handle.incarnation);
-            });
         family->second.settle([&](std::uint64_t incarnation) {
             return contains(doomed, incarnation);
         });
@@ -2124,17 +1812,7 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
         family->second.prune_consumed([&](std::uint64_t origin) {
             return contains(askable_origins, origin);
         });
-        if (ended && family->second.wholly_settled()) {
-            const auto prefix = family->second.settled_record();
-            const SettledWords words{prefix.last, prefix.count, prefix.digest};
-            auto& scratch = detail::exit_scratch(*this);
-            detail::exit_scratch_edit(scratch, [&] {
-                detail::ScratchHandle handle = 0;
-                return scratch.store.put(detail::ExitScratchKey{kSettledScope, 0, family->first},
-                    detail::ExitScratchValue<SettledWords>::source(words), handle);
-            });
-            family = bracket_families_.erase(family);
-        } else if (kept_by_fill_facts && family->second.empty()) family = bracket_families_.erase(family);
+        if (kept_by_fill_facts && family->second.empty()) family = bracket_families_.erase(family);
         else ++family;
     }
     // The existing every-row-retained reference also keeps family records
@@ -4134,8 +3812,7 @@ void PineExecutionAdapter::erase_retired_rows(const NativeDecisionContext& conte
     // Refresh both buffers even after a removal, releasing obsolete capacity
     // while uncertified and warming the next refill before certification.
     capture_retirement_inputs(gate.current);
-    // A removal can expose a new representative. Do not certify its result
-    // until a later original sweep has proved there is no more work.
+    // Certify only a sweep which had no rows to remove.
     if (placement_.erased_rows() != erased || !retired_row_scratch_.doomed.empty()) return;
     if (!(gate.current == gate.saved)) return;
     gate.cycle = cycle;
@@ -4176,19 +3853,10 @@ std::array<std::uint64_t, 3> PineExecutionAdapter::retirement_validation_state()
     }
     BrokerStateHashSink witnesses;
     const auto& sweep = retired_row_scratch_;
-    for (const auto* names : {&sweep.roots, &sweep.askable_origins,
-                             &sweep.candidate_names, &sweep.first_reissues, &sweep.released}) {
+    for (const auto* names : {&sweep.roots, &sweep.askable_origins}) {
         witnesses.u(names->size());
         for (const auto value : *names) witnesses.u(value);
     }
-    witnesses.u(sweep.origin_pins.size());
-    for (const auto* pin : sweep.origin_pins)
-        witnesses.u(reinterpret_cast<std::uintptr_t>(pin));
-    for (const auto* memo : {&sweep.unsuperseded, &sweep.reissues}) {
-        witnesses.u(memo->size());
-        for (const auto& value : *memo) { witnesses.u(value.first); witnesses.u(value.second); }
-    }
-    witnesses.u(sweep.reissue_high_water); witnesses.i(sweep.reissue_cycle);
     pins ^= witnesses.h;
     for (const auto& entry : cohorts_by_id_.resident_rows()) {
         const auto& facts = entry.second;

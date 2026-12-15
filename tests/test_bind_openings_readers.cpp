@@ -32,6 +32,8 @@ struct Cohorts { friend auto access(Cohorts); };
 struct Gate { friend auto access(Gate); };
 struct Sweep { friend auto access(Sweep); };
 struct Prefix { friend auto access(Prefix); };
+struct Live { friend auto access(Live); };
+struct Families { friend auto access(Families); };
 template struct Access<Core, &pineforge::NativeExecutionConsumer::requests_>;
 template struct Access<Queue, &Adapter::pending_bracket_legs_>;
 template struct Access<Placements, &Adapter::placement_>;
@@ -39,6 +41,8 @@ template struct Access<Cohorts, &Adapter::cohorts_by_id_>;
 template struct Access<Gate, &Adapter::retirement_gate_>;
 template struct Access<Sweep, &Adapter::erase_retired_rows>;
 template struct Access<Prefix, &Adapter::retire_origin_prefixes>;
+template struct Access<Live, &Adapter::live_handles_>;
+template struct Access<Families, &Adapter::bracket_families_>;
 
 struct PineHost final : source::PineStrategyHost {
     void on_source_bar(const pineforge::Bar&) override {}
@@ -117,6 +121,43 @@ void source_readers(Checks& c, const no::Request& close, const no::RunIdentity& 
     c.check("origin 17 retained", first->second.origins.members().size(), 1);
     c.check("origin 41 retained", last->second.origins.members().size(), 1);
     c.check("unrelated origin 29 retained", other->second.origins.members().size(), 0);
+}
+
+bool retirement_records_fills() {
+    Checks c{"retired exits"};
+    PineHost host;
+    Adapter adapter(host);
+    const no::RunIdentity run{"retired-exits", 1};
+    (pineforge::NativeExecutionConsumer::bound(host).*access(Core{})).reset(run);
+    adapter.fixture_use_memory_auxiliary_tables();
+    const Handle origin{run, 1};
+    auto& placements = adapter.*access(Placements{});
+    source::PlacementSnapshot entry;
+    entry.family = source::PineOrderFamily::Entry;
+    c.require("origin", placements.try_emplace(1, entry).second, true);
+    (adapter.*access(Live{})).push_back(origin);
+    auto& families = adapter.*access(Families{});
+    auto& bracket = families[1];
+    const auto leg = [&](std::uint64_t id, source::PineOrderFamily kind, bool filled) {
+        source::PlacementSnapshot exit;
+        exit.family = kind;
+        exit.bracket_origin = origin;
+        exit.filled_exit = filled;
+        c.require("exit", placements.try_emplace(id, exit).second, true);
+        bracket.push_back({run, id});
+    };
+    leg(2, source::PineOrderFamily::ExitLimit, false);
+    leg(3, source::PineOrderFamily::ExitStop, true);
+    (adapter.*access(Sweep{}))(pineforge::NativeDecisionContext{});
+    // Derived from rule 9 (machine play); no TradingView reading
+    c.check("retained origin only", placements.size(), 1);
+    c.require("bracket for live origin", families.count(1), 1);
+    const auto& facts = families.at(1).consumed_facts();
+    c.require("only the fill consumed units", facts.size(), 1);
+    c.check("filled leg", facts.front().first,
+            static_cast<std::uint8_t>(source::PineOrderFamily::ExitStop));
+    c.check("lot of the fill", facts.front().second, origin.incarnation);
+    return c.ok;
 }
 
 bool compare(bool external) {
@@ -210,7 +251,8 @@ int main() {
     try {
         const bool inline_ok = compare(false);
         const bool external_ok = compare(true);
-        if (!inline_ok || !external_ok) return 1;
+        const bool fills_ok = retirement_records_fills();
+        if (!inline_ok || !external_ok || !fills_ok) return 1;
         std::cout << "PASS inline and external: C owner_n=2 owner_handle=17 cycle=7; "
                      "retirement counted and kept 17,41 and released 29\n";
         return 0;

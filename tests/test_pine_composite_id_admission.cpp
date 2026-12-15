@@ -204,6 +204,7 @@ void valid_trade(const std::string& entry, const std::string& exit,
     CHECK(trade.entry_id == entry);
     CHECK(trade.exit_id == exit);
     CHECK(trade.entry_comment == comment);
+    // Recorded on TradingView (exit label reading).
     CHECK(trade.exit_comment == expected_exit_comment);
     CHECK(trade.entry_time == kT0 + kMinute);
     CHECK(trade.exit_time == kT0 + 2 * kMinute);

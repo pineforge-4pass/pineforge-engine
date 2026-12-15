@@ -1088,6 +1088,7 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
         x.call = call;
         x.legs = legs;
         x.cover = terms->number;
+        x.scope = terms->scope;
     }
     x.work = std::move(work);
     x.made = units;
@@ -1256,7 +1257,6 @@ Fill Machine::fill(const Turn& due, Round& round) {
     Fill result{order.call, order.side, order.steps, price, {}, 0, 0, due.owner, due.leg,
                 order.margin, false, order.place, 0, working, 0, order.team};
     bool stands = false;
-    Ticket named_owner = 0;
     if (due.exit) {
         for (auto& lot : state_.lots) {
             if (lot.number != due.owner) continue;
@@ -1270,10 +1270,6 @@ Fill Machine::fill(const Turn& due, Round& round) {
                     break;
                 }
                 stands = round.collected.at(x.number) && !x.asleep && x.made > 0;
-                // The twins share a key. The cover ticket tells which one filled.
-                for (const auto& c : cover())
-                    if (c.number == x.cover && !c.scope.id.empty())
-                        named_owner = lot.number;
                 release_start(x.cover, x.trail);
                 return true;
             });
@@ -1306,12 +1302,12 @@ Fill Machine::fill(const Turn& due, Round& round) {
                 leave(x.call.group, std::exchange(x.team, 0), &round);
             }
             lot.exits.clear();
-            // Rule 9: closing its own lot ends the named exit's unnamed twin
-            // for future lots, regardless of the twin's working units.
+            // Rule 9: a named exit keeps its scope even after another
+            // fill ended the call. Only spending its own lot ends its twin.
             erase_if(state_.cover, [&](const Cover& c) {
-                return (!c.scope.id.empty() && c.scope.id == lot.id)
-                    || (lot.number == named_owner && c.scope.id.empty()
-                        && c.call.key == order.call.key);
+                if (!c.scope.id.empty()) return c.scope.id == lot.id;
+                return due.exit && due.owner == lot.number && !order.close->id.empty()
+                    && c.call.key == order.call.key && !queued(c);
             });
             return;
         }
@@ -1609,7 +1605,7 @@ void Machine::collect(const Lot& lot, const Exit& x, Round& round, bool limits, 
             continue;
         const Price price{p.kind, *p.level};
         if (!trigger(price, side, through).reached(side, round.price)) continue;
-        Order order{x.call, side, p.steps, price, {}, p.place, false};
+        Order order{x.call, side, p.steps, price, x.scope, p.place, false};
         // A cover lent by a queued order carries its fill reason.
         for (const auto& due : round.turn)
             if (due.order.place == x.cover) order.margin = due.order.margin;

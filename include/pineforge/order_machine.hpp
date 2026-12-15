@@ -164,6 +164,7 @@ struct Exit {
     bool asleep = false;
     Ticket team = 0; // only while a price stands with units
     Ticket cover = 0;
+    Scope scope; // an exit can outlive the call that supplied it (rule 9)
 };
 
 struct Lot {

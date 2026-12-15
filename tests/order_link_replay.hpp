@@ -36,6 +36,21 @@ struct OrderLinkTest {
         if (!link.run_) throw std::logic_error("expected an active order link, got none");
         return *link.run_;
     }
+
+    // Rule 4: only the opposite balance immediately before the call
+    // belongs to the closing part. A later call can change the book.
+    template<class Submit>
+    static double entry_units(const OrderLink& link, const std::string& id, Submit submit) {
+        const auto& run = active(link);
+        const auto before = run.machine.projected();
+        submit();
+        for (const auto& order : run.machine.orders()) {
+            if (order.call.key != id || order.price.kind != order_machine::Price::Market) continue;
+            const auto along = order.side == order_machine::Side::Buy ? before : -before;
+            return (order.steps + std::min<order_machine::Steps>(0, along)) * run.market.step;
+        }
+        return std::numeric_limits<double>::quiet_NaN();
+    }
 };
 } // namespace pineforge::source
 

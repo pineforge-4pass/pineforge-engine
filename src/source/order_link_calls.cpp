@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "order_link_run.hpp"
 #include "pine_value_admission.hpp"
+#include "pine_value_admit_risk.hpp"
 #include "../engine_value_invalid.hpp"
 
 #include <orders/closes.hpp>
@@ -220,12 +221,6 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
     run.require_live_id(id);
     const auto side = order_side(is_long);
     admit_strategy_order_levels(run.settings, {}, {side, limit, stop});
-    // Only a CANCEL call defaults an infinite order size, even without a group name.
-    // Other infinities have no executable units and end the previous order.
-    if (std::isinf(qty) && group_kind != 1) {
-        run.machine.refuse(id);
-        return;
-    }
     const pine::orders::OrderCall call{
         id, side, qty, limit, stop, order_group(group, group_kind),
         run.text(comment), run.note(Run::Note::Order, id, comment, sizing_source(qty))};
@@ -274,6 +269,7 @@ void OrderLink::exit(const Exit& call) {
     const double trail_points = check_trail_distances(call, run.settings);
     // A reservation alone has no order note. Zero is reserved at run start.
     const auto ref = declares_leg(call) ? run.note(Run::Note::Exit, call.id, call.comment) : 0;
+    // Recorded on TradingView (exit label reading).
     const auto leg_text = [&](const std::optional<std::string>& leg) {
         return run.text(leg && !leg->empty() ? *leg
                         : !call.comment.empty() ? call.comment
@@ -310,6 +306,7 @@ void OrderLink::most_units(double units) {
 }
 
 void OrderLink::most_loss_per_day(double loss, bool percent) {
+    admit_pine_risk_max_intraday_loss(loss, percent);
     run_->risk.limits.loss_per_day.amounts[percent] = finite_amount(loss);
 }
 

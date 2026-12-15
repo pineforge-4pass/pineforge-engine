@@ -100,6 +100,7 @@ public:
         default_qty_value_ = 10.0;
         margin_short_ = 100.0;
         process_orders_on_close_ = true;
+        qty_step_ = 0.0001;
         syminfo_mintick_ = 0.01;
     }
 
@@ -118,8 +119,7 @@ int margin_rows(const MarginHost& host) {
 
 void test_short_adverse_path() {
     // A short fills at 100. At the high the account lacks 100.
-    // The rule is recorded on TradingView.
-    // Cut the deficit to whole steps before multiplying by four.
+    // Recorded on TradingView (margin call reading).
     const std::vector<Bar> tape = {
         bar(1000, 100.0, 100.0, 99.0, 100.0),
         bar(2000, 100.0, 105.0, 99.5, 104.0),
@@ -235,8 +235,7 @@ void test_leveraged_long_adverse_low() {
 }
 
 void test_stream_tick_margin_checkpoint() {
-    // Read the account immediately after the adverse print. The timing of
-    // this live read is a separate expectation from the historical rule.
+    // Read the account immediately after the adverse print.
     const Bar warmup[] = {
         bar(0, 100.0, 100.0, 100.0, 100.0),
         bar(60000, 100.0, 100.0, 100.0, 100.0),
@@ -247,13 +246,16 @@ void test_stream_tick_margin_checkpoint() {
     const TradeTick adverse{120000, 1, 105.0, 1.0};
     CHECK(host.stream_push_tick(adverse));
     // Kept at the earlier value: no TradingView reading yet.
-    // PROBE P-LiveMargin: is the call filled before the next live print?
+    // PROBE P-LiveMargin: is the closed trade visible immediately after the print at 105?
     CHECK(host.trade_count() == 1);
     if (host.trade_count() == 1) {
         CHECK(host.row(0).exit_id == "__margin_call__");
         CHECK(host.row(0).exit_comment == "Margin call");
         CHECK(near(host.row(0).exit_price, 105.0));
-        CHECK(near(host.trade_size(0), 3.80952381, 1e-4));
+        // Derived from rule 17, rule 18 and rule 21 (machine play); no TradingView reading
+        // expectation corrected: 3.80952381 -> 3.8092, because the
+        // deficit buys 9,523 whole steps before the fourfold cut.
+        CHECK(host.trade_size(0) == 4 * 9523 * 0.0001);
     } else {
         std::fprintf(stderr, "NOT COMPARED adverse print: expected one trade, got %d\n",
                      host.trade_count());

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -59,10 +60,15 @@ public:
         if (bar_index_ == 1) {
             strategy_exit("X", "E", nan, 96.0);
             strategy_exit("X", "E", nan, 95.0);
-            pending = l4c_pending_orders();
+            // A standing stop has no placement incarnation. Read it before the next bar.
+            const auto& view = pending_intent_view();
+            const int count = view.size();
+            pending.resize(count);
+            for (int i = 0; i < count; ++i)
+                CHECK(view.copy_v1(i, &pending[i]) == 0);
         }
     }
-    std::vector<pineforge::source::L4cPendingOrder> pending;
+    std::vector<pf_pending_order_v1_t> pending;
 };
 
 void public_reissue_contract() {
@@ -73,11 +79,13 @@ void public_reissue_contract() {
     };
     route.run(bars, 3);
     CHECK(route.last_error().empty());
+    // Derived from the general path (no special case); no TradingView reading; probe P-LL-stop-reissue filed
     CHECK(route.pending.size() == 1);
     if (route.pending.size() == 1) {
-        CHECK(route.pending.front().id == "X" && route.pending.front().from_entry == "E");
-        CHECK(!route.pending.front().legs.pending_replacement());
-        CHECK(std::abs(route.pending.front().stop_price - 95.0) < 1e-9);
+        const auto& row = route.pending.front();
+        CHECK(std::string_view(row.id) == "X" && std::string_view(row.from_entry) == "E");
+        CHECK(!row.dormant_reissue_pending);
+        CHECK(std::abs(row.stop_price - 95.0) < 1e-9);
     }
     CHECK(route.trade_count() == 1);
     if (route.trade_count() == 1) {
@@ -85,10 +93,43 @@ void public_reissue_contract() {
         CHECK(std::abs(route.get_trade(0).exit_price - 95.0) < 1e-9);
     }
 }
+void replacement_prices_and_release() {
+    Lifecycle old;
+    old.attach(1, 1);
+    old.set_stop_price(95);
+    Lifecycle next;
+    next.attach(2, 1);
+    next.set_stop_price(90);
+    const Frame frame{1, 0, Domain::Ordinary, Phase::Observation};
+    const auto stage = StageReplacement{{1, old.definition(1), {frame, {}, 0}}};
+    CHECK(next.apply(next.target(), action(next, 1, 0, stage)) == Result::Applied);
+    // Recorded on TradingView (PBX reading). Staging alone does not suspend a leg.
+    CHECK(next.available(Leg::Trail, 0));
+
+    auto copy = next;
+    copy.fork(3, 1);
+    // Derived from rule 11 and rule 16 (machine play); no TradingView reading
+    CHECK(std::isnan(copy.original_stop()) && copy.prices().stop_price == 90);
+    CHECK(next.apply(next.target(), action(next, 2, 0, CancelDeferredActivation{}))
+          == Result::Applied);
+    // Derived from rule 8 and rule 11 (machine play); no TradingView reading
+    CHECK(std::isnan(next.original_stop()) && !next.pending_replacement());
+
+    CHECK(next.apply(next.target(), action(next, 3, 1,
+        Suspend{{Leg::Stop}, {}, {}, {Leg::Trail}})) == Result::Applied);
+    CHECK(next.apply(next.target(), action(next, 4, 1, stage)) == Result::Applied);
+    const Frame completed{5, 1, Domain::Ordinary, Phase::Observation};
+    CHECK(next.apply(next.target(), action(next, 5, 1,
+        CompleteBarrier{completed, next.release_barrier()})) == Result::Applied);
+    // Derived from rule 10 and rule 11 (machine play); no TradingView reading
+    CHECK(next.available(Leg::Stop, 1) && next.retired(Leg::Trail));
+    CHECK(next.generation(Leg::Limit) == 1);
+}
 } // namespace
 
 int main() {
     lifecycle_replacement_contract();
+    replacement_prices_and_release();
     public_reissue_contract();
     std::printf("exit lifecycle integration: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
