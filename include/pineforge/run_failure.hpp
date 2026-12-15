@@ -267,8 +267,8 @@ struct RunFailureValue {
 /// yields out_of_memory.
 RunFailureValue make_run_failure(RunFailureCode code, const RunFailureArgs& args) noexcept;
 
-/// Emit registered vocabulary as numeric identifiers. Open strings,
-/// source snippets and quantities keep their declared types.
+/// Accept numeric selectors with the same public argument names and
+/// declared JSON types as make_run_failure.
 RunFailureValue make_numeric_run_failure(RunFailureCode code, const RunFailureArgs& args) noexcept;
 
 enum class RunFailureValidationStatus { accepted, unknown_code, invalid_args, unavailable };

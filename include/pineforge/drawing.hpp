@@ -1227,7 +1227,7 @@ inline double pf_line_get_price(DrawingArena<LineRec>& a, Line h, int64_t x) {
     if (r.xloc == XLoc::bar_time)                 // TV errors on bar_time lines
         detail::drawing_argument_error(DiagnosticCode::interpolate, "xloc",
                                        DiagnosticCode::index_required,
-                                       "line interpolation requires index coordinates");
+                                       "line.get_price requires xloc.bar_index");
     if (r.x1 == r.x2) return na<double>();              // degenerate vertical -> na (matches TV)
     return r.y1 + (r.y2 - r.y1) / (double)(r.x2 - r.x1) * (double)(x - r.x1); // infinite line, ignores extend
 }
