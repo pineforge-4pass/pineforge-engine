@@ -244,14 +244,15 @@ bool quantity_at_call() {
     }
     for (const auto submit : {orders::entry, orders::order}) {
         const char* name = submit == orders::entry ? "strategy.entry" : "strategy.order";
-        const auto compare = [&](double step, double cash, double price, double qty, double expected_steps) {
+        const auto compare = [&](double step, double amount, double price, double qty, double expected_steps,
+                                 SizeKind kind = SizeKind::Cash, double equity = 10) {
             Settings settings{step, 1, 1};
-            settings.declare_size(SizeKind::Cash, cash);
+            settings.declare_size(kind, amount);
             auto book = desk(step);
             book.jump(price);
             book.start();
             try {
-                submit(book, settings, {price, 10, 1, true}, {"in", Side::Buy, qty});
+                submit(book, settings, {price, equity, 1, true}, {"in", Side::Buy, qty});
             } catch (const std::runtime_error& error) {
                 if (price < 0)
                     return check(name, negative_price_error(error) && book.orders().empty(), true);
@@ -274,6 +275,8 @@ bool quantity_at_call() {
         ok &= compare(1, 10, 2, orders::none, 5);
         ok &= compare(1, 10, 0, orders::none, 0);
         ok &= compare(1, 10, -2, orders::none, orders::none);
+        ok &= compare(1, 100, -2, orders::none, orders::none, SizeKind::PercentOfEquity, -1);
+        ok &= compare(1, 100, 2, orders::none, 0, SizeKind::PercentOfEquity, -1);
         // Recorded on TradingView (2026-12-15): a size below 0 after the cut to whole steps stops the script at the call.
         ok &= compare(1, 10, 1, -1, orders::none);
         ok &= compare(0.5, 10, 1, -0.5, orders::none);

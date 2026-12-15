@@ -61,8 +61,8 @@ inline int sign(double value) noexcept {
 template<class Convert>
 inline double money_quotient(const Settings& settings, double price, double equity,
                              double rate, Convert convert) {
-    if (settings.size_kind == SizeKind::PercentOfEquity && equity < 0) return 0.0;
     const double bare = pineforge::order_action::sizing_unit_value(price, settings.point_value, rate);
+    if (settings.size_kind == SizeKind::PercentOfEquity && equity < 0) return 0.0;
     // Cash is already the base amount. Multiplying it by 100 first
     // could overflow, and dividing a percentage first changes ties.
     const double budget = settings.size_kind == SizeKind::PercentOfEquity
