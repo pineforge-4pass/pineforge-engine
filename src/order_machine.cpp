@@ -837,10 +837,10 @@ std::vector<Outcome> Machine::replace(Ticket ticket, Quote next) {
 std::vector<Outcome> Machine::amend(Address target, Quote next) {
     const auto old = previous(target.place);
     check(old != state_.orders.end(), "ticket", "a working order", target.place);
-    // With calls stopped, a plain order cannot displace another plain order.
-    const bool stopped = next.why == Why::Money && !call_steps()
-        && std::holds_alternative<Order::Plain>(next.order.close) && target.owns(*old, next.order);
-    if (!stopped && !member(target, *old, next.order)) return replace(target.place, std::move(next));
+    // With no allowance and no granted units, new terms cannot replace
+    // the order. Ownership and the admission result decide what stays.
+    if (!member(target, *old, next.order) && (next.order.steps || call_steps()))
+        return replace(target.place, std::move(next));
     const Ticket continuing = next.order.steps ? target.place : 0;
     return submit(std::move(next), target, continuing);
 }
