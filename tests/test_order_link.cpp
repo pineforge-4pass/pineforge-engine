@@ -711,6 +711,22 @@ void sizing_uses_working_tick(int direction) {
 
 void exact_quotient_sizes() {
     using pine::orders::SizeKind;
+    run("sizing with the tick as the price step", [](int) {
+        constexpr double tick = 0x1p-30;
+        const pine::orders::Settings settings{1, tick, 1};
+        const pine::orders::Moment moment{1000 * tick, 1, 1, true};
+        const auto stop_price = [&](double level) {
+            return pine::orders::size_price(settings, moment, order_machine::Side::Buy,
+                                           {order_machine::Price::Stop, level});
+        };
+        // Derived from rule 12 (machine play); no TradingView reading
+        // At 1024 the next double is 2^-42 steps away, below 0.01 / 2^30.
+        check("next double", 1024 * tick, stop_price(std::nextafter(1024 * tick, 1.0)));
+        // The same distance test applies below a tick for a buy limit.
+        const auto limit = order_machine::Price{order_machine::Price::Limit, (999 - 0x1p-38) * tick};
+        check("limit just below", 999 * tick,
+              pine::orders::size_price(settings, moment, order_machine::Side::Buy, limit));
+    }, 1);
     struct Example {
         const char* name;
         double tick, price, equity;

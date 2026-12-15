@@ -14,7 +14,10 @@ namespace pine::orders {
 
 inline double size_price(const Settings& settings, const Moment& moment, om::Side side,
                          const om::Price& price) {
-    const auto levels = om::on_tick(price, side, settings.tick, settings.slack, settings.unit);
+    // Without a separate price step the tick itself is 1 / pricescale.
+    const double slack = settings.unit == 0
+        ? 0.01 * settings.tick * settings.tick : settings.slack;
+    const auto levels = om::on_tick(price, side, settings.tick, slack, settings.unit);
     const bool buy = side == om::Side::Buy;
     double mark = moment.price;
     if (levels.kind == om::Price::Stop || levels.kind == om::Price::StopLimit)
