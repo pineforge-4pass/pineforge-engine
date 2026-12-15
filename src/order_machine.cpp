@@ -580,7 +580,6 @@ void Machine::update(Due due, Steps direction, Steps available) {
     };
     if (due.highest) {
         send(due.steps, 0);
-        reset_book();
     } else {
         // One call spends one size across the lots in exit order.
         Steps left = due.steps;
@@ -593,9 +592,12 @@ void Machine::update(Due due, Steps direction, Steps available) {
 }
 
 void Machine::booked(const Booked& lot) {
-    // A look between cuts sees the side of the lots being booked,
-    // even when the fill has already spent the last one.
-    update(money_->booked(lot, waiting()), lot.steps);
+    // A fill can take the last lot before opening another. In between
+    // there is no book to cap a new order against. A covered fill also
+    // leaves the quantity of an earlier order alone.
+    const auto due = money_->booked(lot, waiting());
+    const Steps available = due.sent ? std::abs(held()) : 0;
+    update(due, lot.steps, available ? available : due.steps);
 }
 
 // Rule 21c. A shortage found while booking becomes an order only at
@@ -605,7 +607,13 @@ void Machine::number(Order& order, std::string& call_name) {
     if (call_name.empty()) {
         call_name = "Margin call " + std::to_string(state_.margin_calls++);
         order.call.lot_id = call_name;
-        if (!order.owner) return; // The single order already reset the book.
+        // Rule 21c: the first part issues the whole call. A shortage
+        // found while booking has not touched the book or the exits.
+        for (auto& lot : state_.lots) sleep_exits(lot);
+        if (!order.owner) {
+            reset_book();
+            return;
+        }
         // A new lot gets its own market exit until the first part trades (rule 21d).
         keep_cover({order.call, {}, QuantityIntent::all(), market_close(order.call),
                     false, order.place}, state_.cover.end());
@@ -621,7 +629,7 @@ void Machine::look(double price) {
     if (!money_) return;
     const Steps position = held();
     const Steps available = std::abs(position);
-    auto due = money_->look(mark(price), std::min(waiting(), available));
+    auto due = money_->look(mark(price), waiting());
     if (due.close) {
         account_close(std::move(*due.close));
         return; // The account close replaces any waiting or new margin call.
@@ -635,11 +643,9 @@ void Machine::look(double price) {
             number(order, call_name);
         }
     }
-    if (due.sent)
-        for (auto& lot : state_.lots) sleep_exits(lot);
 }
 
-// Order machine 4.4, rules 2d and 2f: send at the account look and
+// Rule 2d and rule 2f: send at the account look and
 // take the order in the second round, even with a calculation between.
 void Machine::account_close(Call call) {
     const auto position = held();
@@ -649,6 +655,7 @@ void Machine::account_close(Call call) {
     auto& order = state_.orders.back();
     order.call = std::move(call);
     order.close = Scope{};
+    reset_book();
     for (auto& lot : state_.lots) sleep_exits(lot);
 }
 

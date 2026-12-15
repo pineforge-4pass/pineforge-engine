@@ -499,6 +499,24 @@ void liquidation_remainder() {
     check(std::nullopt, below, 20.0 - below);
 }
 
+// Derived from rule 1 (machine play); no TradingView reading
+// The native broker supplies the stops and the host supplies their
+// size. A later crossing on the same leg must still receive its order.
+void successive_levels_on_one_leg() {
+    auto s = margin_spec("successive-levels");
+    s.initial_capital = 816;
+    s.margin = model(0.5, 0.5, 0.5);
+    MarginHost host;
+    host.open_units = 17;
+    host.sizer = [](MarginHost&, const NativeMarginCallView&) { return 1.0; };
+    drive(host, s, {ohlc(0, 96, 96, 96, 96), ohlc(1, 98, 99, 45, 98)});
+    REQUIRE(!host.sizer_views.empty());
+    std::size_t submitted = 0;
+    for (const auto& order : events<no::AcceptedEvent>(host))
+        if (order.definition->origin == no::RequestOrigin::KernelLiquidation) ++submitted;
+    CHECK(submitted == host.sizer_views.size());
+}
+
 // ------------------------------------------------------------------- 7
 void margin_call_follows_applied() {
     auto s = margin_spec("l4-order");
@@ -521,6 +539,22 @@ void margin_call_follows_applied() {
     CHECK(margin_at == applied_at + 1);
     CHECK(host.margin_calls[0].cursor == rows[0].cursor);
     CHECK(host.margin_calls[0].applied.ordinal == rows[0].ordinal);
+}
+
+// Derived from rule 21 (machine play); no TradingView reading
+// 20 * 100 * 0.50000000001 rounds to the available 1000.
+// A raw comparison would send a sale to the sizing hook.
+void rounded_requirement_at_equity() {
+    auto s = margin_spec("rounded-requirement");
+    s.margin = model(0.5, 0.5, 0.50000000001, NativeLiquidationSizing::Flatten);
+    s.margin->check = NativeLiquidationCheck::CalculationOnly;
+    MarginHost host;
+    host.open_units = 20;
+    const auto flat = ohlc(0, 100, 100, 100, 100);
+    drive(host, s, {flat, ohlc(1, 100, 100, 100, 100)});
+    REQUIRE(host.bars == 2);
+    CHECK(host.sizer_views.empty());
+    CHECK(host.physical_position().signed_units == 20);
 }
 
 // ------------------------------------------------------------------- 8
@@ -791,7 +825,9 @@ int main() {
     test("repriced-superseded", repriced_under_superseded);
     test("host-override", host_override_wins);
     test("liquidation-remainder", liquidation_remainder);
+    test("successive-levels", successive_levels_on_one_leg);
     test("margin-call-order", margin_call_follows_applied);
+    test("rounded-requirement", rounded_requirement_at_equity);
     test("calculation-only", calculation_only_never_fills_mid_path);
     test("configuration-conflict", mutually_exclusive_configuration);
     test("maintenance-only-model", maintenance_only_model);

@@ -119,20 +119,46 @@ inline TickQuote nearest_tick(double value, double tick, double signed_slippage)
     return {ticks * tick, (ticks + signed_slippage) * tick};
 }
 
-// The rate includes contract value, currency conversion and margin.
-// With a declared quantity step, round the available money in price units
-// before dividing by quantity. Compare the result through money_short.
+// Rule 19c and rule 21e use the same price limit. The quantity has already
+// been chosen; a step cannot change either money round.
 inline double price_budget(double equity, double units, double rate,
-                           std::optional<double> step) noexcept {
-    return step ? money_round(money_round(equity / rate) / units) : equity / rate / units;
+                           std::optional<double>) noexcept {
+    return money_round(money_round(equity / rate) / units);
 }
 
-// How far a need exceeds what is available, for every money test. With a
-// declared quantity step the amounts count to the last bit. Without one an
-// all-in size spends exactly the available money, so each side is rounded
-// once to ten digits and the division's own error cannot decide.
-inline double money_short(double available, double need, std::optional<double> step) noexcept {
-    return step ? need - available : money_round(need) - money_round(available);
+inline double money_short(double available, double need, std::optional<double>) noexcept {
+    return need - available;
+}
+
+// Rule 17: combine the cost of the lots in booking order and mark the
+// signed position once. Summing the separate gains can break a tie.
+struct PositionMark {
+    double cost = 0.0;
+    double fees = 0.0;
+
+    void add(double units, double entry, double fee) noexcept {
+        cost += units * entry;
+        fees += fee;
+    }
+
+    double open(double held, double price, double point_value, double fx) const noexcept {
+        if (held == 0.0) return -fees;
+        const double average = cost / std::abs(held);
+        return (price - average) * held * point_value * fx - fees;
+    }
+};
+
+// Rule 21a rounds the requirement, then the difference. The equity
+// itself is the same unrounded mark used at admission.
+inline double margin_shortfall(double required, double equity) noexcept {
+    return money_round(money_round(required) - equity);
+}
+
+// Rule 21b counts whole steps before multiplying. A shortage smaller
+// than one step calls for one whole unit, expressed in tradable steps.
+inline double margin_steps(double restore, double step, double multiple) noexcept {
+    const double steps = std::floor(restore / step);
+    return steps > 0.0 ? multiple * steps : std::max(1.0, std::round(1.0 / step));
 }
 
 inline bool price_fits(double equity, double units, double rate, double price,
@@ -494,38 +520,27 @@ struct MaintenanceTerms {
                      BookSteps::single(held, quantity_step.value_or(0.0)));
     }
 
-    double slice(double held, double mark, double point_value, double fx,
-                 double equity, std::optional<double> quantity_step, BookSteps book) const noexcept {
+    // The amount can wait through other fills. Only the order, when
+    // made, is limited to the book it will reduce.
+    double requested(double held, double mark, double point_value, double fx,
+                     double equity, std::optional<double> quantity_step) const noexcept {
         const double unit_value = mark * point_value * fx;
         if (!finite(unit_value) || !(unit_value > 0.0) || !finite(held) || !finite(equity))
             return 0.0;
-        // Use the contract value at the check, before execution costs,
-        // both for the requirement and for the margin each unit releases.
         const double required = std::abs(held) * mark * point_value * fx * rate;
-        // A shortcut with the same answer. Rounding to ten digits moves an
-        // amount of any size by at most half a step, five parts in ten billion
-        // of it, so the few roundings below cannot close a gap of one part in
-        // a million. An amount too small to scale rounds to no number, which
-        // is no call either. The requirement is never negative, so zero or
-        // negative equity always takes the long way.
-        if (required * 1.000001 < equity) return 0.0;
-        const double need = money_round(required);
-        const double shortfall = money_round(money_short(equity, need, quantity_step));
+        const double shortfall = margin_shortfall(required, equity);
         if (!(shortfall > 0.0)) return 0.0;
-        // No step means there is no cut and the amount stays undivided.
-        if (!quantity_step) return std::min(std::abs(held), multiple * (shortfall / (unit_value * rate)));
-        // Cut the restore to steps before applying the multiple.
         const double restore = shortfall / (unit_value * rate);
-        const double step = *quantity_step;
-        // The quotient is cut into steps as it is, with no allowance for
-        // the last bit: a shortage just below a whole step is that step less.
-        const double steps = std::floor(restore / step);
-        // Both the minimum and the cap are counts, before conversion to units.
-        const double count = steps > 0.0 ? multiple * steps : std::max(1.0, std::round(1.0 / step));
-        // A book off the grid is not rounded: a capped sale takes the actual
-        // book, including any residue of a previous split.
-        if (!(book.step() > 0.0)) return std::min(count * step, std::abs(held));
-        return std::min(count, book.count) * step;
+        if (!quantity_step) return multiple * restore;
+        return margin_steps(restore, *quantity_step, multiple) * *quantity_step;
+    }
+
+    double slice(double held, double mark, double point_value, double fx,
+                 double equity, std::optional<double> quantity_step, BookSteps book) const noexcept {
+        const double units = requested(held, mark, point_value, fx, equity, quantity_step);
+        if (units == 0.0) return 0.0;
+        const double available = book.step() > 0.0 ? book.count * book.step() : std::abs(held);
+        return std::min(available, units);
     }
 
     // Older callers can supply equity at a different mark. The execution

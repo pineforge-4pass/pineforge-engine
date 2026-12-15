@@ -23,8 +23,8 @@ double by_rounding(const Check& c) {
     if (!std::isfinite(unit_value) || !(unit_value > 0.0) || !std::isfinite(c.held)
         || !std::isfinite(c.equity)) return 0.0;
     const double need = order::money_round(std::abs(c.held) * c.mark * c.point_value * c.fx * c.rate);
-    const double shortfall = order::money_round(
-        c.step ? need - c.equity : order::money_round(need) - order::money_round(c.equity));
+    // Derived from rule 21 (machine play); no TradingView reading
+    const double shortfall = order::money_round(need - c.equity);
     if (!(shortfall > 0.0)) return 0.0;
     const double restore = shortfall / (unit_value * c.rate);
     if (!c.step) return std::min(std::abs(c.held), c.multiple * restore);
@@ -75,8 +75,8 @@ int main() {
     const double rates[] = {1.0, 0.5, 0.1, 0.02, 1.0 / 3.0};
 
     // Equity at the requirement, and above and below it by a share that
-    // shrinks from a half to one part in 1e16, passing the point where the
-    // check stops rounding.
+    // shrinks from a half to one part in 1e16, including the former
+    // shortcut boundary.
     for (int i = 0; i < 2'000'000; ++i) {
         Check c{rates[i % 5], 4.0, 0.0, 0.0, i % 3 ? 1.0 : 50.0, i % 7 ? 1.0 : 1.0 + fraction(), 0.0,
                 steps[i % 4]};

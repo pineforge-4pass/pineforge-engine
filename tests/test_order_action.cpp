@@ -156,6 +156,16 @@ void market_funds_at_call() {
     CHECK(admitted(4, 3) == 0);
 }
 
+// Derived from rule 19 and rule 21 (machine play); no TradingView reading
+// The price budget rounds twice. A quantity step changes which units
+// can be requested, never the comparison against the quoted price.
+void price_budget_at_the_limit() {
+    const double limit = 11.11111111;
+    CHECK(price_budget(100, 3, 3, std::nullopt) == limit);
+    CHECK(price_fits(100, 3, 3, limit, std::nullopt));
+    CHECK(!price_fits(100, 3, 3, std::nextafter(limit, Inf), std::nullopt));
+}
+
 void maintenance_shortfall_at_mark() {
     const MaintenanceTerms terms{0.5, 4};
     // One unit is worth 20 account units and releases 10 of margin.
@@ -176,6 +186,7 @@ void maintenance_shortfall_at_mark() {
 
 int main() {
     reductions(); transactions(); symmetric_laws(); market_funds_at_call();
+    price_budget_at_the_limit();
     maintenance_shortfall_at_mark();
     std::printf("order action planner: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

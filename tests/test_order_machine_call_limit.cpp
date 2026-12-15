@@ -3,6 +3,7 @@
 
 #include "order_words.hpp"
 
+#include <cmath>
 #include <exception>
 #include <iostream>
 #include <limits>
@@ -96,7 +97,7 @@ void short_gap_any() {
 
 // The rule is recorded on TradingView; the prices here are our own.
 void call_at_most_held() {
-    // Supply the raw shortfall. The built-in account already caps its answer.
+    // Supply the raw shortfall from a host account.
     struct Funds final : Money {
         Allowed asked(const Asked& call) override { return {call.units}; }
         Due booked(const Booked&, Steps waiting) override { return {waiting}; }
@@ -115,6 +116,60 @@ void call_at_most_held() {
     const auto call = m.margin_call(270);
     CHECK(call.size() == 1 && call[0].steps == 80 && !call[0].opened && !m.held());
 }
+
+// Derived from rule 21 (machine play); no TradingView reading
+// The shortage after a lot is a count, not yet
+// a sale. Eight units at 100 need 800 against 500, hence twelve.
+void count_before_issue() {
+    Account account({1, 1}, {500});
+    const auto due = account.booked({1, 8, 100, true, 0, 8, {}}, 0);
+    CHECK(due.sent && due.steps == 12);
+    CHECK(due.highest && std::isinf(*due.highest));
+}
+
+// Derived from rule 21 (machine play); no TradingView reading
+// A host can return the amount alone. It has supplied no price cap
+// and has not asked for separate exits on the individual lots.
+void amount_only() {
+    struct Funds final : Money {
+        Allowed asked(const Asked& call) override { return {call.units}; }
+        Due booked(const Booked&, Steps waiting) override { return {waiting}; }
+        Due look(double, Steps) override { return {2}; }
+    } funds;
+    Machine m({1, 1}, order_words::lot_rank, &funds);
+    m.jump(100);
+    m.start();
+    m.order({"first", "first"}, Side::Buy, 1);
+    m.order({"next", "next"}, Side::Buy, 1);
+    CHECK(m.jump(100).size() == 2);
+    m.look(100);
+    const auto call = m.margin_call(100);
+    CHECK(call.size() == 1 && !call.front().refused && call.front().steps == 2);
+    CHECK(!m.held());
+}
+// Derived from rule 17 and rule 21 (machine play); no TradingView reading
+// The second opening needs 1000 against 900. At 120 the two lots
+// have earned 400 and need only 1200. The first look at that halt
+// still issues the eight-unit call and puts both exits to sleep.
+void issue_after_recovery() {
+    for (const bool fifo : {true, false}) {
+        Account account({1, 1}, {900, 1, 0.5, 0.5, Terms::Percent, 0, fifo});
+        Machine m({1, 1}, order_words::lot_rank, &account);
+        m.jump(100);
+        m.start();
+        m.order({"a", "a"}, Side::Buy, 10);
+        m.order({"b", "b"}, Side::Buy, 10);
+        m.exit({"profit", "profit"}, {}, pineforge::QuantityIntent::all(), {{Price::Limit, 150}});
+        CHECK(m.jump(100).size() == 2 && m.held() == 20);
+        CHECK(m.state().margin_calls == 0 && m.orders().size() == 1);
+        CHECK(m.orders().front().steps == 8);
+        for (const auto& lot : m.lots()) CHECK(!lot.exits.at(0).asleep);
+        m.look(120);
+        CHECK(m.state().margin_calls == 1 && m.orders().front().steps == 8);
+        for (const auto& lot : m.lots()) CHECK(lot.exits.at(0).asleep);
+        CHECK(m.projected() == (fifo ? 20 : 12));
+    }
+}
 } // namespace
 
 int main() {
@@ -123,6 +178,9 @@ int main() {
         {"long gap FIFO", long_gap_fifo},
         {"short gap ANY", short_gap_any},
         {"call at most held", call_at_most_held},
+        {"count before issue", count_before_issue},
+        {"amount only", amount_only},
+        {"issue after recovery", issue_after_recovery},
     };
     bool good = true;
     for (const auto& test : cases) {

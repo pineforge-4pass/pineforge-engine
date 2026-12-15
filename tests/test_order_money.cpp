@@ -344,7 +344,9 @@ void between_lots(Side side) {
     // Next: the first result and its fees count. The second cut still owes its own.
     CHECK(waiting(d.m).steps == 1);
     CHECK(waiting(d.m).call.highest == (622 + 2 - 110 - 110.0 / 4 + 2 * 2 - 110) / (2 - 1));
-    CHECK(d.m.projected() == sign(side) * (6 - 4)); // the reset sees both cuts
+    // Derived from rule 21c (machine play); no TradingView reading
+    CHECK(d.m.projected() == sign(side) * 6);
+    CHECK(d.m.held() == sign(side) * (6 - 4));
     CHECK(d.account.equity(price) == 622 + 6 * 2 - 3 * 110);
     fills(d.m.margin_call(price), {{"", opposite(side), 1, price}});
     CHECK(d.m.held() == sign(side) * (6 - 4 - 1));
@@ -461,9 +463,11 @@ void call_between_trades(Side side) {
     // Opening: 1000 - 760 sends eight. After two: 800 - 720 sends one.
     // After four: 600 fits in 700, including the first half of the fee.
     CHECK(waiting(m).steps == 1 && waiting(m).call.highest == 700 / (6 - 1));
-    CHECK(m.projected() == m.held() && m.held() == sign(side) * 6);
+    // Derived from rule 21c (machine play); no TradingView reading
+    CHECK(m.projected() == sign(side) * 10 && m.held() == sign(side) * 6);
     CHECK(d.account.state().lots.size() == 1 && d.account.state().lots[0].steps == m.held());
     m.look(100);
+    CHECK(m.projected() == m.held());
     CHECK(waiting(m).steps == 1 && waiting(m).call.highest == 680 / (6 - 1));
     fills(m.margin_call(100), {{"", opposite(side), 1, 100}});
 }

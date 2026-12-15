@@ -323,7 +323,9 @@ struct Allowed {
 
 struct Due {
     Steps steps = 0; // zero clears the waiting call
-    std::optional<double> highest = 0; // absent for market exits on individual lots
+    // As for Allowed, an order with no stated price cap is unbounded.
+    // An absent value requests market exits on individual lots.
+    std::optional<double> highest = std::numeric_limits<double>::infinity();
     bool sent = false; // a new call, even if its size is the same
     std::optional<Call> close = {}; // take the balance in place of any margin call
 };

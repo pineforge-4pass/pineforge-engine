@@ -10,6 +10,8 @@ namespace {
 
 using order_action::money_round;
 
+constexpr double restore_multiple = 4.0; // Rule 21b, after cutting to whole steps.
+
 double mark(double price, const Market& market) {
     return order_action::nearest_tick(price, market.tick, 0).mark;
 }
@@ -63,8 +65,9 @@ Due assess(const std::vector<Account::Lot>& lots, const Market& market, const Te
            double fx, double price, Steps waiting, double closed, double paid,
            const Account::ObserveEquity& observe = {}) {
     const auto book = weighted_mark(lots, market, terms, fx, price);
-    const Steps held = std::abs(book.position);
-    const double rate = margin(terms, fx, book.position); // Derived, not measured: other margin rates.
+    const Steps position = book.position;
+    const Steps held = std::abs(position);
+    const double rate = margin(terms, fx, position);
     // Even the cut of the last lot can leave a call waiting. A lot's
     // exit carries no ceiling; only a single FIFO order gets one.
     const auto ceiling = [&](double equity) -> std::optional<double> {
@@ -78,17 +81,18 @@ Due assess(const std::vector<Account::Lot>& lots, const Market& market, const Te
     const double equity = book.equity(closed) - paid;
     if (observe) observe(equity);
     if (!held || !rate) return {waiting, ceiling(0)};
-    // At a cent per tick the requirement divides the total tick count
-    // by 100, even though the mark above multiplies by 0.01.
-    const double units = held * market.step;
-    const double ticks = std::floor(price / market.tick + 0.5);
-    const double ticks_per_point = 1 / market.tick; // Derived, not measured: other tick sizes.
-    const double need = money_round(units * ticks / ticks_per_point * rate); // Derived, not measured: the grouping of the tick count, the tick and the point value has no TradingView reading.
-    if (equity < need) {
-        const double missing = money_round(need - equity);
-        const double steps = std::floor(missing / (price * rate) / market.step); // Derived, not measured: the grouping of the tick count, the tick and the point value has no TradingView reading.
-        const double cut = steps ? 4 * steps : std::round(1 / market.step);
-        waiting = cut >= held ? held : static_cast<Steps>(cut);
+    // Rule 21a: price is already the tick product. Apply the point value
+    // after multiplying the units by that price, then the margin fraction.
+    const double fraction = position > 0 ? terms.long_margin : terms.short_margin;
+    const double required = held * market.step * price * terms.point_value * fx * fraction;
+    const double missing = order_action::margin_shortfall(required, equity);
+    if (missing > 0.0) {
+        const double steps = std::floor(missing / (price * rate) / market.step);
+        const double cut = steps ? restore_multiple * steps : std::round(1 / market.step);
+        // Rule 21c caps the order at issue. Only bound the conversion to
+        // the largest count the book can represent here.
+        constexpr Steps maximum = std::numeric_limits<Steps>::max();
+        waiting = cut >= static_cast<double>(maximum) ? maximum : static_cast<Steps>(cut);
         return {waiting, ceiling(equity), true};
     }
     return {waiting, ceiling(equity)};

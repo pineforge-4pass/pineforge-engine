@@ -1,5 +1,6 @@
 #include "../src/native_execution_consumer.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -31,14 +32,15 @@ class Book final : public NativeStrategyHost {
 public:
     using Script = void (*)(Book&, int);
 
-    Book(double capital, Script script, double fee = 0) : script_(script) {
+    Book(double capital, Script script, double fee = 0, double tick = 1) : script_(script) {
         spec_.identity = {"close-look", 1};
         spec_.input_tf = spec_.script_tf = "1";
         spec_.tickerid = "AAA:XXX";
         spec_.timezone = "UTC";
         spec_.session = "24x7";
         spec_.initial_capital = capital;
-        spec_.price_tick = spec_.point_value = spec_.account_fx = 1;
+        spec_.price_tick = tick;
+        spec_.point_value = spec_.account_fx = 1;
         spec_.quantity_grid = 1;
         spec_.fee_kind = NativeFeeKind::CashPerExecution;
         spec_.fee_value = fee;
@@ -82,10 +84,20 @@ public:
     }
 
     bool check(const char* name, std::vector<Bar> bars, const std::vector<Seen>& seen,
-               const std::vector<Fill>& fills) {
+               const std::vector<Fill>& fills, std::vector<Bar> minutes = {}) {
         name_ = name;
+        if (!minutes.empty()) {
+            spec_.input_tf = spec_.script_tf = "2";
+            IntrabarPath::lower_tf lower;
+            lower.tf = "1";
+            for (std::size_t i = 0; i < minutes.size(); ++i)
+                minutes[i].timestamp = (i + 2) * 60'000;
+            lower.bars = std::move(minutes);
+            spec_.intrabar.value = std::move(lower);
+        }
         int count = 0;
-        for (auto& bar : bars) bar.timestamp = ++count * 60'000;
+        const int period = spec_.intrabar.lower() ? 120'000 : 60'000;
+        for (auto& bar : bars) bar.timestamp = ++count * period;
         const auto setup = configure_native(spec_);
         if (setup.status != NativeSetupStatus::Applied) {
             std::fprintf(stderr, "%s NOT COMPARED: setup %d/%d\n", name, int(setup.status),
@@ -208,5 +220,47 @@ int main() {
     }).check("M6", {flat(100), {100, 104, 90, 100, 1, 0}}, {{0, 0}, {0, 2}}, {
         {1, high, 6, 101, "near"}, {1, high, 6, 102, "far"},
         {1, high, 0, 103, "take", {-6, -6}}});
+
+    // The first cut leaves nine longs needing 360 against 320. The
+    // remaining cut and the opening both find cover. At the halt the
+    // four units still due reduce the five shorts.
+    // Derived from rule 17 and rule 21 (machine play); no TradingView reading
+    ok &= Book(500, [](Book& b, int bar) {
+        if (bar == 0) {
+            b.send("first", 1);
+            b.send("next", 9);
+        }
+        if (bar == 1) b.send("turn", -15);
+    }).check("cut before turn", {flat(100), flat(100), {80, 82, 79, 80, 1, 0}},
+        {{0, 0}, {10, 0}, {-1, 3}}, {
+            {1, open, 1, 100, "first"}, {1, open, 9, 100, "next"},
+            {2, open, -5, 80, "turn", {-1, -9}},
+            {2, low, 0, 80, "Margin call", {4}}});
+
+    // Derived from rule 17 and rule 21 (machine play); no TradingView reading
+    // The first cut leaves one unit at .20. Its gain is zero, and the
+    // .11 from the first lot has not posted. Exactly .10 covers it;
+    // the next smaller balance counts one unit before the turn.
+    const auto turn = [](Book& b, int bar) {
+        if (bar == 0) b.send("first", 1);
+        if (bar == 1) b.send("next", 1);
+        if (bar == 2) b.send("turn", -3);
+    };
+    const std::vector<Bar> cents{flat(.09), flat(.09), flat(.20), flat(.20)};
+    std::vector<Fill> cuts{{1, open, 1, .09, "first"}, {2, open, 1, .20, "next"},
+                           {3, open, -1, .20, "turn", {-1, -1}}};
+    ok &= Book(.10, turn, 0, .01).check("remaining cost at cover", cents,
+        {{0, 0}, {1, 0}, {2, 0}, {-1, 2}}, cuts);
+    cuts.push_back({3, low, 0, .20, "Margin call", {1}});
+    ok &= Book(std::nextafter(.10, 0.0), turn, 0, .01).check("remaining cost below cover",
+        cents, {{0, 0}, {1, 0}, {2, 0}, {0, 3}}, cuts);
+
+    // The first minute closes at 100 with 50 missing. Its four units
+    // must trade at the next open before that price can resize the call.
+    // Derived from rule 1, rule 2 and rule 21 (machine play); no TradingView reading
+    ok &= Book(550, after_low).check("smaller close", {flat(100), {100, 111, 99, 104, 2, 0}},
+        {{0, 0}, {6, 1}}, {
+            {1, high, 10, 110, "late"}, {1, open, 0, 104, "Margin call", {-4}}},
+        {flat(100), flat(100), {100, 111, 99, 100, 1, 0}, flat(104)});
     return ok ? 0 : 1;
 }

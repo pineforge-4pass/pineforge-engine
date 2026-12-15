@@ -286,28 +286,7 @@ void BacktestEngine::record_close_trade(Trade trade) {
 
 void BacktestEngine::add_closed_profit(double trade_pnl) {
     auto sums = closed_profit_sums();
-    const double previous = trade_pnl > 0.0 ? sums.gains : sums.losses;
     sums.add(trade_pnl);
-    const double updated = trade_pnl > 0.0 ? sums.gains : sums.losses;
-    // Track the rounding of the addition that actually took place. The
-    // margin guard consumes this bound; it never adjusts the account value.
-    if (net_profit_sum_ == net_profit_roundoff_value_
-        && std::isfinite(previous) && std::isfinite(trade_pnl) && std::isfinite(updated)
-        && std::isfinite(net_profit_roundoff_bound_)) {
-        const double virtual_pnl = updated - previous;
-        const double residual = (previous - (updated - virtual_pnl)) + (trade_pnl - virtual_pnl);
-        if (std::isfinite(residual)) {
-            if (residual != 0.0) {
-                net_profit_roundoff_bound_ = std::nextafter(
-                    net_profit_roundoff_bound_ + std::abs(residual),
-                    std::numeric_limits<double>::infinity());
-            }
-        } else {
-            net_profit_roundoff_bound_ = std::numeric_limits<double>::infinity();
-        }
-    } else {
-        net_profit_roundoff_bound_ = std::numeric_limits<double>::infinity();
-    }
     set_closed_profit_sums(sums);
 }
 

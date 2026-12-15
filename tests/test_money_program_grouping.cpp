@@ -55,14 +55,33 @@ bool short_margin_tie() {
     return ok;
 }
 
-// Derived, not measured: the requirement rounds up from an exact half.
+// Derived from rule 17 and rule 19 (machine play); no TradingView reading
+// A buy of eight against four shorts leaves four.
+// The average entry puts equity exactly at four. Adding the two gains
+// separately puts it one double below the cost of the new position.
+bool average_at_call() {
+    Account account({1, 0.01}, {7.25});
+    account.booked({1, -1, 0.15, true, 0, 1, {}}, 0);
+    account.booked({2, -3, 0.20, true, 0, 3, {}}, 0);
+    const auto buy = account.asked({false, Side::Buy, 8, 8, {}, -4, 1});
+    return check("equity at call", account.equity(1), 4)
+        && check("buy across the tie", buy.units, 8);
+}
+
 bool margin_cut() {
     constexpr Steps held = 7'000'000'050;
     Account account({1, 0.01}, {2'030'000'015, 1, 1, 1, Terms::PerOrder, 29});
     account.booked({1, -held, 0.29, true, 0, held, {}}, 0);
-    // (held * 29) / 100 is 2,030,000,014.5. Multiplying by the
-    // marked price instead loses the half. The fee leaves 29 to cover.
-    return check("margin cut", account.look(0.29, 0).steps, 400);
+    // Derived from rule 21b (machine play); no TradingView reading
+    return check("margin cut", account.look(0.29, 0).steps, 4 * 96);
+}
+
+// Kept at the earlier value: no TradingView reading yet.
+// A one-unit fallback rounds to zero steps when a step is five units.
+bool coarse_quantity_step() {
+    Account account({5, 1}, {500, 1, 1, 1, Terms::PerOrder, 1});
+    account.booked({1, 1, 100, true, 0, 1, {}}, 0);
+    return check("one unit on a five-unit grid", account.look(100, 0).steps, 0);
 }
 
 double size(const Settings& settings, double price, double equity) {
@@ -91,7 +110,9 @@ int main() {
     bool ok = short_margin_high();
     ok &= realized_profit();
     ok &= short_margin_tie();
+    ok &= average_at_call();
     ok &= margin_cut();
+    ok &= coarse_quantity_step();
     ok &= percent_budget();
     ok &= per_order_fee();
     return ok ? 0 : 1;

@@ -843,14 +843,10 @@ protected:
 
     // --- Cached trade metrics (updated incrementally by record_close_trade) ---
     // Derived from the signed gross totals on every booking and amendment.
-    // Keep the cache and the margin guard's provenance in their layout slots.
     double net_profit_sum_ = 0.0;
-    // Bound on roundoff in additions to the two totals. Infinity means a
-    // narrower margin comparison cannot be justified from this history.
+    // These two slots remain in the engine layout and state digest.
+    // Margin reads the signed totals without a roundoff allowance.
     double net_profit_roundoff_bound_ = 0.0;
-    // The net value whose additions this bound tracked. Direct/synthetic or
-    // future restore writes without matching provenance cannot narrow the
-    // established margin comparison; the next trade makes them unbounded.
     double net_profit_roundoff_value_ = 0.0;
     double gross_profit_sum_ = 0.0;
     double gross_loss_sum_ = 0.0;

@@ -933,13 +933,14 @@ bool same_p_continuation(const LiveRequest& live, const MatchCursor& cursor) noe
     return false;
 }
 
-// The explicit open activation grant: a caller-scoped authorization that no
-// request, plan or token retains. It satisfies only the strict ordinal half of
-// the birth gate, as if the request had been born before this point, and only
-// at an Open cursor (or for a kernel margin liquidation armed at an observed
-// tick opening); the time half stands, so the point's effective time must not
-// precede the request's decision-time lower bound. Every other birth exception
-// stays as it was, and this adds one to them.
+bool pre_open_delivery_cursor(const MatchCursor& cursor) noexcept {
+    return cursor.point.path_phase == NativePathPhase::Open
+        || (cursor.point.path_phase == NativePathPhase::None
+            && cursor.point.provenance == NativePriceProvenance::ObservedPrint);
+}
+
+// A grant admits the request to this discrete delivery. It satisfies
+// the ordinal part of the birth test, never the decision time bound.
 bool open_grant_birth_ok(const LiveRequest& live, const MatchCursor& cursor,
                          bool open_activation_grant) noexcept {
     // An explicit destination can be the very open at which a fill
@@ -947,26 +948,8 @@ bool open_grant_birth_ok(const LiveRequest& live, const MatchCursor& cursor,
     const auto& target = live.request().destination;
     const bool at_open = target && target->interval_index == cursor.point.interval_index
         && target->slot == 0 && cursor.point.path_phase == NativePathPhase::Open;
-    return (open_activation_grant || at_open)
-        && (cursor.point.path_phase == NativePathPhase::Open
-            || (live.definition != nullptr
-                && live.definition->origin == RequestOrigin::KernelLiquidation
-                && cursor.point.provenance == NativePriceProvenance::ObservedPrint))
+    return (at_open || (open_activation_grant && pre_open_delivery_cursor(cursor)))
         && cursor.point.effective_time_ms >= live.birth().decision_time_lower_bound;
-}
-
-bool pre_open_delivery_cursor(const MatchCursor& cursor) noexcept {
-    return cursor.point.path_phase == NativePathPhase::Open
-        || (cursor.point.path_phase == NativePathPhase::None
-            && cursor.point.provenance == NativePriceProvenance::ObservedPrint);
-}
-
-bool kernel_liquidation_carried_stop(const LiveRequest& live,
-                                     DriverEligibilityClass driver_class) noexcept {
-    return driver_class == DriverEligibilityClass::CarriedOpen
-        && live.definition != nullptr
-        && live.definition->origin == RequestOrigin::KernelLiquidation
-        && std::holds_alternative<Stop>(live.request().trigger);
 }
 
 bool trigger_cursor_eligible(const LiveRequest& live, const MatchCursor& cursor,
@@ -4657,10 +4640,10 @@ LiveRequest WorkingRequestCore::make_live(const std::shared_ptr<RequestDefinitio
     return live;
 }
 
-bool WorkingRequestCore::trigger_permits_driver(const Trigger& trigger,
-                                                const TriggerState& state,
-                                                DriverEligibilityClass driver_class,
-                                                bool existing_matching_bit) const noexcept {
+namespace {
+bool permits_driver(const Trigger& trigger, const TriggerState& state,
+                    DriverEligibilityClass driver_class, bool existing_matching_bit,
+                    RequestOrigin origin) noexcept {
     const bool market = std::holds_alternative<Market>(trigger)
             && !std::holds_alternative<StopActive>(state)
             && !std::holds_alternative<TrailActive>(state);
@@ -4669,7 +4652,10 @@ bool WorkingRequestCore::trigger_permits_driver(const Trigger& trigger,
             return market ? existing_matching_bit : true;
         case DriverEligibilityClass::CarriedOpen:
             if (market) return existing_matching_bit;
-            return std::holds_alternative<Limit>(trigger);
+            // A carried quote can settle a broker's maintenance stop
+            // but is not a new traded price for a host's stop.
+            return std::holds_alternative<Limit>(trigger)
+                || (origin == RequestOrigin::KernelLiquidation && std::holds_alternative<Stop>(trigger));
         case DriverEligibilityClass::TickAfterCalculation:
             if (market) return existing_matching_bit;
             return true;
@@ -4687,6 +4673,20 @@ bool WorkingRequestCore::trigger_permits_driver(const Trigger& trigger,
                 && std::holds_alternative<MarketReady>(state) && existing_matching_bit;
     }
     return false;
+}
+
+bool permits_driver(const LiveRequest& live, DriverEligibilityClass driver_class,
+                    bool existing_matching_bit) noexcept {
+    return permits_driver(live.request().trigger, live.trigger_state, driver_class,
+                          existing_matching_bit, live.definition->origin);
+}
+} // namespace
+
+bool WorkingRequestCore::trigger_permits_driver(const Trigger& trigger,
+                                                const TriggerState& state,
+                                                DriverEligibilityClass driver_class,
+                                                bool existing_matching_bit) const noexcept {
+    return permits_driver(trigger, state, driver_class, existing_matching_bit, RequestOrigin::Host);
 }
 
 bool WorkingRequestCore::working_is_buy(const LiveRequest& live,
@@ -4743,9 +4743,7 @@ EligibilityFacts WorkingRequestCore::eligibility_facts(
         facts.is_buy = working_is_buy(live);
         return facts;
     }
-    facts.driver_ok = trigger_permits_driver(live.request().trigger, live.trigger_state,
-                                            context.driver_class, context.existing_matching_bit)
-        || kernel_liquidation_carried_stop(live, context.driver_class);
+    facts.driver_ok = permits_driver(live, context.driver_class, context.existing_matching_bit);
     if (context.driver_class == DriverEligibilityClass::CurrentExecution
         || context.cursor.point.provenance == NativePriceProvenance::CurrentExecution) {
         facts.driver_ok = facts.driver_ok && current_shape(live)
@@ -5989,11 +5987,9 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_trigger(
         return NoChange{NoChangeReason::NotEligible};
     }
     if (!driver_class_matches_cursor(driver_class, cursor)
-        || !(trigger_permits_driver(updated.request().trigger, updated.trigger_state,
-                                    driver_class,
-                                    driver_class == DriverEligibilityClass::CurrentExecution
-                                        && std::holds_alternative<ActivateStopLimit>(transition))
-             || kernel_liquidation_carried_stop(updated, driver_class))) {
+        || !permits_driver(updated, driver_class,
+                           driver_class == DriverEligibilityClass::CurrentExecution
+                               && std::holds_alternative<ActivateStopLimit>(transition))) {
         return NoChange{NoChangeReason::NotEligible};
     }
     const bool is_buy = working_is_buy(updated, cohort_side);
@@ -6196,11 +6192,9 @@ Preparation<Installed> WorkingRequestCore::apply_trigger(
         return NoChange{NoChangeReason::NotEligible};
     }
     if (!driver_class_matches_cursor(driver_class, cursor)
-        || !(trigger_permits_driver(live.request().trigger, live.trigger_state,
-                                    driver_class,
-                                    driver_class == DriverEligibilityClass::CurrentExecution
-                                        && std::holds_alternative<ActivateStopLimit>(transition))
-             || kernel_liquidation_carried_stop(live, driver_class))) {
+        || !permits_driver(live, driver_class,
+                           driver_class == DriverEligibilityClass::CurrentExecution
+                               && std::holds_alternative<ActivateStopLimit>(transition))) {
         return NoChange{NoChangeReason::NotEligible};
     }
     const bool is_buy = working_is_buy(live, cohort_side);
