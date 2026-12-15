@@ -1522,9 +1522,11 @@ def _session_rows(fields):
 
 
 def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
-                      default_chart_tz: str = "", env=None) -> tuple[Path, dict]:
+                      default_chart_tz: str = "", env=None, *,
+                      ohlcv_end_ms: int | None = None) -> tuple[Path, dict]:
     """Resolve per-probe ``inputs.json`` metadata into the OHLCV path and the
-    keyword arguments for :meth:`Strategy.run`.
+    keyword arguments for :meth:`Strategy.run`. A caller's ``ohlcv_end_ms``
+    takes precedence over the end in the inputs.
 
     This is the single source of truth for how harnesses honour
     ``ohlcv_csv`` / ``input_tf`` / ``script_tf`` / ``ohlcv_start_ms`` / ``ohlcv_end_ms`` /
@@ -1653,12 +1655,6 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
         chart_tz = str(params.get("chart_timezone") or "")
     else:
         chart_tz = default_chart_tz or ""
-    def feed_bound(key):
-        try:
-            return int(params[key]) if key in params else None
-        except (TypeError, ValueError):
-            return None
-
     runtime_overrides = params.get("runtime_overrides") or {}
     if not isinstance(runtime_overrides, dict):
         runtime_overrides = {}
@@ -1763,8 +1759,7 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
         account_currency_fx_source_sha256=fx_source_sha256,
         input_tf=str(params.get("input_tf") or "") or None,
         script_tf=str(params.get("script_tf") or "") or None,
-        ohlcv_start_ms=feed_bound("ohlcv_start_ms"),
-        ohlcv_end_ms=feed_bound("ohlcv_end_ms"),
+        ohlcv_start_ms=None,
         bar_magnifier=bool(runtime_overrides.get("bar_magnifier", False)),
         magnifier_samples=magnifier_samples,
         magnifier_distribution=str(runtime_overrides.get("magnifier_distribution")
@@ -1772,6 +1767,13 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
         magnifier_volume_weighted=bool(
             runtime_overrides.get("magnifier_volume_weighted", False)),
     )
+
+    def set_feed_bound(key, supplied=None):
+        with suppress(KeyError, TypeError, ValueError):
+            kwargs[key] = int(params[key]) if supplied is None else supplied
+
+    set_feed_bound("ohlcv_start_ms")
+    set_feed_bound("ohlcv_end_ms", ohlcv_end_ms)
     if aux_security_ohlcv_csv is not None:
         kwargs["aux_security_ohlcv_csv"] = aux_security_ohlcv_csv
         kwargs["aux_security_input_tf"] = aux_security_input_tf
@@ -4072,7 +4074,8 @@ def _tv_metrics_path(strategy_dir: Path, meta: dict, tv_path: Path | None = None
     if name:
         return strategy_dir / name
     if tv_path is None:
-        tv_path = strategy_dir / str(meta.get("tv_trades_csv", "tv_trades.csv"))
+        tv_path = Path(str(meta.get("tv_trades_csv", "tv_trades.csv")))
+        return strategy_dir / tv_path.parent / "metrics.json"
     return tv_path.parent / "metrics.json"
 
 

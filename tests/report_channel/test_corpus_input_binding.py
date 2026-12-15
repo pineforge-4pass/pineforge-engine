@@ -562,9 +562,19 @@ class CorpusInputBinding(unittest.TestCase):
         }
         if applied:
             report["applied_inputs"] = {"notes": "actually applied"}
+
+        def run(_feed, *, fingerprint_settings, **_kwargs):
+            kinds = {float: "float", int: "int", bool: "bool", str: "string"}
+            fingerprint_settings["overrides"] = [
+                {"name": name, "type": kinds[type(value)],
+                 "effective_value": binding._strategy_override_text(value)}
+                for name, value in binding.STRATEGY_SEED.items()
+            ]
+            return report
+
         strategy = SimpleNamespace(
             lib=SimpleNamespace(), declares_bar_magnifier=False,
-            run=mock.Mock(return_value=report),
+            run=mock.Mock(side_effect=run),
             corpus_inputs=mock.Mock(side_effect=AssertionError("no fresh-handle classification")))
         output = directory / "fingerprint.json"
         stdout, stderr = io.StringIO(), io.StringIO()

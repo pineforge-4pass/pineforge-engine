@@ -150,7 +150,8 @@ def prefix_of(name):
 def run_tape(fixtures, name, lib, strategy_class, inputs_run_kwargs, *args, **extra):
     tape = fixtures / name
     conf = json.loads((tape / "configuration.json").read_text())
-    bars, kwargs = inputs_run_kwargs(conf, tape, fixtures / conf["bars"])
+    bars, kwargs = inputs_run_kwargs(
+        conf, tape, fixtures / conf["bars"], ohlcv_end_ms=extra.pop("ohlcv_end_ms", None))
     result = strategy_class(lib, prefix_of(name), *args).run(bars, params=conf, **kwargs, **extra)
     if result.get("error"):
         raise AssertionError(f"{name}: run error {result['error']}")

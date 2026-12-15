@@ -223,11 +223,11 @@ def pair_hold_barrier(fixtures, lib, strategy_class, inputs_run_kwargs):
     assert "qty_step" not in conf["runtime_overrides"], (
         f"{name}: NOT COMPARED: expected no qty_step, got {conf['runtime_overrides']['qty_step']}")
     units = tv_order_units(tape / "tv_trades.csv", short_id)
-    bars, kwargs = inputs_run_kwargs(conf, tape, tape / "bars.csv")
+    bars, kwargs = inputs_run_kwargs(
+        conf, tape, tape / "bars.csv", ohlcv_end_ms=int(bar.timestamp() * 1000))
     prefix = "callback_lifecycle_" + re.sub(r"[^A-Za-z0-9_]", "_", name) + "__"
     result = strategy_class(lib, prefix).run(
-        bars, params=conf, dump_book=True,
-        ohlcv_end_ms=int(bar.timestamp() * 1000), **kwargs)
+        bars, params=conf, dump_book=True, **kwargs)
     book = result.get("pending_orders", [])
     # Derived from TradingView's fills and the order machine's rules; the old
     # value (one active long stop, both flags clear) had no TradingView reading.
