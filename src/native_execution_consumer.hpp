@@ -1042,7 +1042,8 @@ private:
         const BacktestEngine& engine, const native_order::Request& request) const;
     bool admit_placement_units(const BacktestEngine& engine, double signed_units,
                                double price, double fx) const;
-    bool check_lot_limit(const BacktestEngine& engine, const native_order::Request& request) const;
+    bool check_lot_limit(const BacktestEngine& engine, const native_order::Request& request,
+                         const native_order::RequestHandle* target = nullptr) const;
     std::optional<NativeCurrentExecutionResult> consume_matched_request(
         BacktestEngine& engine, const native_order::RequestHandle& handle,
         const native_order::EvaluationContext& evaluation, double raw_price,

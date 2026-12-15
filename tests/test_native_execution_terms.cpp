@@ -1477,10 +1477,10 @@ void a_t15_price_boundary_and_a_t16_flat_preview() {
         const auto open = put(h, tx(1, "would-open"));
         const auto before_terms = events<no::TermsResolvedEvent>(h).size();
         const auto open_result = h.execute_current(command(open));
-        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(open_result));
-        CHECK(std::get<no::MatchRejectedEvent>(open_result).reason
-              == no::MatchRejectReason::NonpositivePrice);
-        CHECK(events<no::TermsResolvedEvent>(h).size() == before_terms);
+        REQUIRE(std::holds_alternative<no::ExecutionAppliedEvent>(open_result));
+        const auto& fill = std::get<no::ExecutionAppliedEvent>(open_result);
+        CHECK(fill.resolved_price == 0 && fill.opened_units == 1);
+        CHECK(events<no::TermsResolvedEvent>(h).size() == before_terms + 1);
         reached = true;
     };
     run(current, spec("terms-current-price-boundary"), {100});
@@ -1494,10 +1494,11 @@ void a_t15_price_boundary_and_a_t16_flat_preview() {
     queued.beginning = [](Host& base) { put(static_cast<TermsHost&>(base), tx(1, "queued-zero")); };
     run(queued, spec("terms-queued-price-boundary"), {100});
     completed(queued);
-    const auto queued_rejection = last_event<no::MatchRejectedEvent>(queued);
-    REQUIRE(queued_rejection);
-    CHECK(queued_rejection->reason == no::MatchRejectReason::NonpositivePrice);
-    CHECK(events<no::TermsResolvedEvent>(queued).empty());
+    const auto queued_fill = last_event<no::ExecutionAppliedEvent>(queued);
+    REQUIRE(queued_fill);
+    CHECK(queued_fill->resolved_price == 0 && queued_fill->opened_units == 1);
+    CHECK(events<no::TermsResolvedEvent>(queued).size() == 1);
+    CHECK(events<no::MatchRejectedEvent>(queued).empty());
 
     TermsHost flat;
     bool called = false;

@@ -4437,7 +4437,6 @@ native_order::CommandContext NativeExecutionConsumer::make_command_context(
         }
         ctx.price_tick = spec->price_tick;
     }
-    ctx.sizing_admissible = ctx.sizing_admissible && check_lot_limit(engine, request);
     ctx.surface = surface;
     if (const auto* bind = std::get_if<native_order::BindOpening>(&request.owner)) {
         ctx.opening = read_opening(engine, bind->opening, bind->cycle);
@@ -7106,11 +7105,8 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
             }
             return terminal(native_order::MatchRejectReason::NonpositivePrice, nonidentity_attempt);
         }
-        // A quantity supplied in the call can trade at the calculated quote
-        // even when rounding or slippage takes it to zero or below. A price
-        // supplied by the host still has its own boundary before any receipt.
-        if (resolved_price <= 0.0 && (resolved_price != default_resolved_price
-                                      || !native_order::has_explicit_units(live->request().intent))) {
+        // A stated quantity can trade at any finite price.
+        if (resolved_price <= 0.0 && !native_order::has_explicit_units(live->request().intent)) {
             if (!current && !zero_units_terminal)
                 return terminal(native_order::MatchRejectReason::NonpositivePrice, nonidentity_attempt);
             if (current && !no_plan_terminal) {
@@ -13466,7 +13462,8 @@ native_order::SubmitResult NativeExecutionConsumer::submit_with_surface(
     place_levels(engine, request);
     try {
         CommandOpeningObservations external(*this, engine, request);
-        const auto ctx = make_command_context(engine, request, surface, external);
+        auto ctx = make_command_context(engine, request, surface, external);
+        ctx.sizing_admissible = ctx.sizing_admissible && check_lot_limit(engine, request);
         if (direct_mutation_) {
             ok = requests_.apply_submit(
                 request, ctx, engine.next_order_incarnation_, next_timeline_ordinal_);
@@ -13519,7 +13516,8 @@ native_order::ReplaceResult NativeExecutionConsumer::replace_with_surface(
     place_levels(engine, request);
     try {
         CommandOpeningObservations external(*this, engine, request);
-        const auto ctx = make_command_context(engine, request, surface, external);
+        auto ctx = make_command_context(engine, request, surface, external);
+        ctx.sizing_admissible = ctx.sizing_admissible && check_lot_limit(engine, request, &target);
         if (direct_mutation_) {
             ok = requests_.apply_replace(
                 target, request, ctx, engine.next_order_incarnation_, next_timeline_ordinal_,

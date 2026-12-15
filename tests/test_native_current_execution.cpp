@@ -1,4 +1,4 @@
-// R4-A literal current-execution acceptance. ABI caller programs are separate
+// Literal current-execution acceptance. ABI caller programs are separate
 // link-only fixtures; this executable deliberately exercises native behavior.
 #include "native_current_fixture.hpp"
 using namespace r4_test;
@@ -148,7 +148,7 @@ void ordinary_anchor() {
     };
     run(h,s,{100.04});completed(h);CHECK(h.notified.size()==3);
 }
-// "Everything counts in ticks, `floor(price / tick + 0.5)`, the fills too."
+// With a declared scale, fills use floor(price / tick + 0.5) ticks.
 void one_tick_basis() {
     for (auto grid : {NativePriceGrid::None, NativePriceGrid::QuantizeFills}) {
         Host h;
@@ -429,7 +429,7 @@ void failure_boundaries(int which) {
     // expectation corrected (which==2): the physical commit's notification was
     // not delivered, the end-of-callback projection check failing the run first
     // -> it is delivered, and the run fails at the pump's end (Input, ordinal 0),
-    // because v19 compares the projection per pump (V19-C). An in-callback
+    // because the projection is compared per pump. An in-callback
     // execution still compares first (which==0): its own precondition.
     if(which==2){CHECK(h.native_state().failure.code==NativeFailureCode::ProjectionMismatch);
         CHECK(h.native_state().failure.operation==NativeFailureOperation::Input);

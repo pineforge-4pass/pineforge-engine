@@ -312,12 +312,12 @@ void a_f7_candidate_timestamp_sink_pin() {
 
     TermsHost rejected;
     rejected.resolver = [](const NativeExecutionTermsFacts&) {
-        return no::ExecutionTerms{0.0, std::nullopt, no::OpeningShape::Transact};
+        return no::ExecutionTerms{0.0, 1.0, no::OpeningShape::Transact};
     };
     bool rejected_reached = false;
     rejected.calculation = [&](Host& base) {
         auto& h = static_cast<TermsHost&>(base);
-        const auto target = put(h, tx(1, "sink-rejected"));
+        const auto target = put(h, host_open(no::Side::Long, "sink-rejected"));
         const auto result = h.execute_current(command(target));
         REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(result));
         const auto& event = std::get<no::MatchRejectedEvent>(result);

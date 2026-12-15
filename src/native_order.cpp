@@ -1,4 +1,5 @@
 #include <pineforge/native_order.hpp>
+#include <pineforge/order_machine.hpp>
 #include <pineforge/detail/disk_id_table.hpp>
 #include <pineforge/detail/scratch_errors.hpp>
 #include <pineforge/detail/scratch_file.hpp>
@@ -8758,14 +8759,117 @@ NativeWorkingRequest reader_working_row(const native_order::LiveRequest& live) {
 }
 
 bool NativeExecutionConsumer::check_lot_limit(
-        const BacktestEngine& engine, const native_order::Request& request) const {
+        const BacktestEngine& engine, const native_order::Request& request,
+        const native_order::RequestHandle* target) const {
+    namespace no = native_order;
+    namespace om = order_machine;
     const auto* spec = spec_ptr();
-    if (!spec || !spec->max_open_lots || engine.position_side_ == PositionSide::FLAT)
-        return true;
-    const auto incoming = native_order::declared_side(request.intent);
-    const auto side = engine.position_side_ == PositionSide::SHORT
-        ? native_order::Side::Short : native_order::Side::Long;
-    return incoming != side || engine.pyramid_entries_.size() < *spec->max_open_lots;
+    const auto incoming = no::declared_side(request.intent);
+    if (!spec || !spec->max_open_lots || !incoming) return true;
+
+    const auto start = std::max(last_account_ordinal_,
+        current_frame_ ? current_frame_->acceptance_cutoff : last_driver_ordinal_);
+    const double step = spec->quantity_grid.value_or(order_action::quantity_unit);
+    const auto steps = [step](double units) {
+        return om::OrderSize{units, order_action::whole_steps(units, step)}.clipped();
+    };
+    const auto side = [](no::Side s) { return s == no::Side::Long ? om::Side::Buy : om::Side::Sell; };
+    const auto terms = [](const no::Request& order) {
+        om::Instruction result{order.label, order.label};
+        if (const auto* member = std::get_if<no::Member>(&order.group))
+            result.group.name = std::to_string(member->group);
+        return result;
+    };
+
+    // Feed this calculation's commands to the order machine in their
+    // original order. Only its book decides whether the next entry fits.
+    om::Machine machine({step, spec->price_tick},
+        [](const std::string&, std::size_t, std::size_t younger) { return younger; });
+    om::State held;
+    const bool short_book = engine.position_side_ == PositionSide::SHORT;
+    for (const auto& lot : engine.pyramid_entries_) {
+        const auto size = steps(lot.qty);
+        held.lots.push_back({lot.entry_incarnation, std::to_string(lot.entry_incarnation),
+                             short_book ? -size : size, size, lot.price, {}});
+    }
+    machine.restore(std::move(held));
+    machine.start();
+    std::map<std::uint64_t, om::Ticket> tickets;
+    const auto ticket = [&](std::uint64_t incarnation) {
+        const auto it = tickets.find(incarnation);
+        return it == tickets.end() ? om::Ticket{} : it->second;
+    };
+    const auto point = current_execution_point();
+    const auto play = [&](const no::DefinitionRef& definition, std::uint64_t previous) {
+        const auto& order = definition->request;
+        const auto place = ticket(previous);
+        tickets.erase(previous);
+        if (!std::holds_alternative<no::Market>(order.trigger)
+            || std::holds_alternative<no::WaitForApplied>(order.owner)
+            || std::holds_alternative<no::HostSized>(order.intent)) return;
+
+        om::Order next;
+        next.terms = terms(order);
+        if (const auto opening = no::declared_side(order.intent)) {
+            next.side = side(*opening);
+            next.close = om::Order::Entry{};
+            if (const auto* tx = std::get_if<no::Transact>(&order.intent)) {
+                if (point && !admit_placement_units(engine, tx->signed_units, point->price,
+                        engine.account_currency_fx_at(fx_time(point->decision.coordinate)))) return;
+                next.steps = steps(tx->signed_units);
+            } else if (const auto* turn = std::get_if<no::ReverseTo>(&order.intent)) {
+                next.steps = steps(turn->signed_units);
+            } else {
+                if (!point) return;
+                const auto& sized = std::get<no::Sized>(order.intent);
+                const double price = sizing_point_price(engine, *spec, sized, order.trigger, point->price);
+                const double fx = engine.account_currency_fx_at(fx_time(point->decision.coordinate));
+                const double mark = engine.round_to_mintick(point->price);
+                const auto units = sized_units_preview(sized, price, engine.marked_equity_at(mark, fx), fx);
+                if (!units || !no::quantity_on_grid(*units, step)) return;
+                next.steps = steps(*units);
+            }
+        } else {
+            // Use the definition at the call, even for an order whose
+            // handle has since retired. An owner has to have filled.
+            const double scope = placement_scope_units(engine, order).value_or(0.0);
+            double amount = scope;
+            if (const auto* cut = std::get_if<no::Reduce>(&order.intent)) {
+                if (const auto* units = std::get_if<no::ExplicitUnits>(&cut->size))
+                    amount = std::min(scope, units->units);
+                else if (const auto* fraction = std::get_if<no::ScopeFraction>(&cut->size))
+                    amount = scope * fraction->fraction;
+            }
+            om::Scope selected;
+            if (const auto* owner = std::get_if<no::BindOpening>(&order.owner))
+                selected.id = std::to_string(owner->opening.incarnation);
+            next.close = std::move(selected);
+            next.side = short_book ? om::Side::Buy : om::Side::Sell;
+            next.steps = std::min(steps(amount), std::abs(machine.projected()));
+        }
+        if (!next.steps) return;
+        auto result = place ? machine.amend(place, {std::move(next)})
+                            : machine.place({std::move(next)});
+        tickets[definition->handle.incarnation] = result.front().place;
+    };
+    visit_commands_after(start, [&](const no::CommandEvent& event) {
+        if (const auto* accepted = std::get_if<no::AcceptedEvent>(&event))
+            play(accepted->definition, 0);
+        else if (const auto* replaced = std::get_if<no::ReplacedEvent>(&event))
+            play(replaced->successor_definition, replaced->predecessor().incarnation);
+        else if (const auto* cancelled = std::get_if<no::CancelledEvent>(&event);
+                 cancelled && cancelled->reason == no::CancelReason::User) {
+            machine.start();
+            tickets.clear();
+        }
+        return false;
+    });
+    const auto previous = target ? ticket(target->incarnation) : om::Ticket{};
+    const auto price = std::holds_alternative<no::Market>(request.trigger)
+        ? om::Price::Market : om::Price::Limit;
+    const auto answer = machine.quote(terms(request), side(*incoming), 1, {price},
+                                      *spec->max_open_lots, previous);
+    return answer.why != om::Outcome::Why::EntryLimit;
 }
 
 detail::ScratchStatus NativeStrategyHost::visit_native_working_requests(
