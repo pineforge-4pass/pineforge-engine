@@ -2329,8 +2329,6 @@ private:
     std::uint64_t exit_rank_keys_digest_ = 1469598103934665603ULL;
     std::uint32_t exit_rank_peak_ = 0;
     std::uint32_t exit_rank_alt_peak_ = 0;
-    void require_tree_precommit(const NativePrecommitView&) const;
-    void require_exit_rank_key(const SourceId&) const;
     std::size_t exit_phase_final_ = 0;
     std::uint64_t exit_phase_digest_ = 1469598103934665603ULL;
     // The journal supplies the count, last sequence and digest at hash time.

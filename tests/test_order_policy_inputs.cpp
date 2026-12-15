@@ -6,10 +6,8 @@
 #include <string>
 
 namespace adapter_inputs {
-struct Precommit { friend auto member(Precommit); };
 struct Ranks { friend auto member(Ranks); };
 struct Trail { friend auto member(Trail); };
-template struct Access<Precommit, &Adapter::require_tree_precommit>;
 template struct Access<Ranks, &Adapter::exit_rank_keys_>;
 template struct Access<Trail, &Adapter::has_live_trail_policy>;
 
@@ -63,7 +61,6 @@ struct OpeningHost final : pineforge::source::PineStrategyHost {
             fill.account.would_open = opened > 0;
             fill.inspected_opened_units = opened;
             fill.inspected_closed_units = 1;
-            (adapter_.*member(Precommit{}))(fill);
             require(validate_execution_precommit(fill) == pineforge::NativePrecommitVerdict::Admit,
                     "a full rank table must not block a fill");
         };

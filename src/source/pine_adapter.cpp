@@ -1307,12 +1307,11 @@ std::uint64_t PineExecutionAdapter::key_for(const SourceId& left, const SourceId
     return source_key(left, right);
 }
 
-// TradingView sizes an order from flat at no more than 100 percent of equity
-// when both margins are off (measured without commission). Apply the cap to
-// the money, before taking any commission out of it.
+// Rule 18b: only a percentage default with both margins off has a ceiling.
 double PineExecutionAdapter::default_percent_of_equity() const noexcept {
     if (config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
         && margins_disabled()) {
+        // Rule 18b: cap the share of equity at 100% before reserving fees.
         return std::min(config_.default_qty_value, 100.0);
     }
     return config_.default_qty_value;
@@ -2017,11 +2016,7 @@ void PineExecutionAdapter::set_exit_phase(std::size_t trade_index, std::uint8_t 
 }
 
 
-// The account the binding rule's tapes run on: margin requirements off
-// (margin_long = margin_short = 0, Pine v5's default), so no margin call ever
-// acts on the exits the rule keeps. Every tape and its reference model run
-// there; with a margin requirement the rule is unpinned and the adapter
-// keeps its former course.
+// Rule 18b: a positive margin on either side keeps the requested percentage.
 bool PineExecutionAdapter::margins_disabled() const noexcept {
     return config_.margin_long == 0.0 && config_.margin_short == 0.0;
 }
@@ -3042,30 +3037,6 @@ void bind_id_pair_scratch_tables(source::PineExecutionAdapter& adapter,
 } // namespace pineforge::detail
 
 namespace pineforge::source {
-
-void PineExecutionAdapter::require_exit_rank_key(const SourceId& id) const {
-    // Preserve the 27/28 cutoff: an ignored 28th key needs no ticket, even
-    // when its string would exceed the admitted aggregate byte allowance.
-    if (exit_rank_keys_.size() > 26) return;
-    exit_rank_keys_.require_insert(id);
-}
-
-void PineExecutionAdapter::require_tree_precommit(const NativePrecommitView& view) const {
-    // The kernel calls PRECOMMIT only for an Applied-ready candidate, before
-    // financial effects. Capacity is a coded infrastructure exception, never
-    // a trading Refuse. This mirrors note_exit_rank_key's on_applied predicate.
-    if (!view.account.would_open || view.inspected_opened_units == 0.0) return;
-    const auto row = placement_.find(view.target.incarnation);
-    if (row != placement_.end()
-        && (row->second.family == PineOrderFamily::Entry
-            || row->second.family == PineOrderFamily::Order))
-        require_exit_rank_key(row->second.source_id);
-}
-
-} // namespace pineforge::source
-
-namespace pineforge::source {
-
 
 void PineExecutionAdapter::clear_live() noexcept {
     pending_write(live_handles_).clear();
