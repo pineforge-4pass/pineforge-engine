@@ -1873,29 +1873,29 @@ def test_installed_adapter_full_case_uses_installed_child_and_finalizer(tmp_path
 
 
 _STAGED_COMMIT = "0123456789abcdef0123456789abcdef01234567"
-_STAGED_FILES = (
+_SINGLE_FEED = ("ohlcv_TEST_1h.csv",)
+_ORIGINAL_FEEDS = (
     "ohlcv_ETH-USDT-USDT_15m.csv",
     "ohlcv_ETH-USDT-USDT_15m_window.csv",
 )
 
 
-def _staged_case_fixture(tmp_path):
+def _staged_case_fixture(tmp_path, feeds):
     case = _case_fixture(tmp_path)
     corpus = Path(tmp_path) / "corpus"
     derived = corpus / "data" / "derived"
     derived.mkdir(parents=True)
     contents = case.chart.read_bytes()
-    for name in _STAGED_FILES:
+    for name in feeds:
         (derived / name).write_bytes(contents)
     (derived / ".derive_corpus_feeds.version").write_bytes(
         b"v2:first-positive-volume-open\n")
-    window = derived / _STAGED_FILES[1]
+    case.chart = derived / feeds[-1]
     (case.case_dir / "inputs.json").write_text(
-        json.dumps({"ohlcv_csv": str(window)}), encoding="ascii")
-    case.chart = window
+        json.dumps({"ohlcv_csv": str(case.chart)}), encoding="ascii")
     hashes = {
         name: hashlib.sha256((derived / name).read_bytes()).hexdigest()
-        for name in _STAGED_FILES
+        for name in feeds
     }
     return case, corpus, derived, hashes
 
@@ -1930,7 +1930,7 @@ def _unstaged_case_fixture(tmp_path, ensure_derived):
         padded.append(",".join(fields))
     source.write_text("\n".join(padded) + "\n", encoding="ascii")
     ensure_derived(corpus_root=corpus, derived_workspace=derived)
-    chart = derived / _STAGED_FILES[0]
+    chart = derived / _ORIGINAL_FEEDS[0]
     (case.case_dir / "inputs.json").write_text(
         json.dumps({"ohlcv_csv": str(chart)}), encoding="ascii")
     case.chart = chart
@@ -2035,7 +2035,8 @@ def test_corpus_read_only_positive_control(tmp_path, monkeypatch, staged):
     installed, restore = _load_staged_adapter(parity, corpus, monkeypatch)
     try:
         if staged:
-            case, corpus, _derived, hashes = _staged_case_fixture(tmp_path)
+            case, corpus, _derived, hashes = _staged_case_fixture(
+                tmp_path, _ORIGINAL_FEEDS)
         else:
             case, corpus, _derived = _unstaged_case_fixture(
                 tmp_path, installed._strategy.ensure_derived)
@@ -2076,10 +2077,10 @@ def test_corpus_read_only_positive_control(tmp_path, monkeypatch, staged):
 
 
 def _staged_refusal(
-        tmp_path, monkeypatch, *, staged_derived, expected,
+        tmp_path, monkeypatch, *, feeds, staged_derived, expected,
         require_read_only_corpus=False, corpus_commit=_STAGED_COMMIT):
     parity, harness, _ = _installed_layout(tmp_path)
-    case, corpus, _derived, _hashes = _staged_case_fixture(tmp_path)
+    case, corpus, _derived, _hashes = _staged_case_fixture(tmp_path, feeds)
     output = _output_fixture(tmp_path, case.case_id, stale=True)
     before = _csv_snapshot(output)
     launcher = _StandInLauncher(tmp_path, case.case_id)
@@ -2104,10 +2105,11 @@ def _staged_refusal(
     return result
 
 
+@pytest.mark.parametrize("feeds", [_SINGLE_FEED, _ORIGINAL_FEEDS])
 def test_staged_derived_matching_hashes_runs_without_ensure_derived(
-        tmp_path, monkeypatch):
+        tmp_path, monkeypatch, feeds):
     parity, harness, _ = _installed_layout(tmp_path)
-    case, corpus, _derived, hashes = _staged_case_fixture(tmp_path)
+    case, corpus, _derived, hashes = _staged_case_fixture(tmp_path, feeds)
     output = _output_fixture(tmp_path, case.case_id, stale=False)
     launcher = _StandInLauncher(tmp_path, case.case_id)
     installed, restore = _load_staged_adapter(parity, corpus, monkeypatch)
@@ -2138,20 +2140,21 @@ def test_staged_derived_matching_hashes_runs_without_ensure_derived(
     assert not (corpus / "data" / "ohlcv_ETH-USDT-USDT_1m.csv").exists()
 
 
+@pytest.mark.parametrize("feeds", [_SINGLE_FEED, _ORIGINAL_FEEDS])
 def test_staged_derived_wrong_hash_refuses_without_publication(
-        tmp_path, monkeypatch):
+        tmp_path, monkeypatch, feeds):
     _staged_refusal(
-        tmp_path, monkeypatch,
-        staged_derived={name: "0" * 64 for name in _STAGED_FILES},
-        expected="staged derived feed differs: " + _STAGED_FILES[0],
+        tmp_path, monkeypatch, feeds=feeds,
+        staged_derived={name: "0" * 64 for name in feeds},
+        expected="staged derived feed differs: " + feeds[0],
     )
 
 
 def test_staged_derived_missing_file_refuses_without_publication(
         tmp_path, monkeypatch):
     parity, harness, _ = _installed_layout(tmp_path)
-    case, corpus, derived, hashes = _staged_case_fixture(tmp_path)
-    (derived / _STAGED_FILES[0]).unlink()
+    case, corpus, derived, hashes = _staged_case_fixture(tmp_path, _ORIGINAL_FEEDS)
+    (derived / _ORIGINAL_FEEDS[0]).unlink()
     output = _output_fixture(tmp_path, case.case_id, stale=True)
     before = _csv_snapshot(output)
     launcher = _StandInLauncher(tmp_path, case.case_id)
@@ -2172,17 +2175,17 @@ def test_staged_derived_missing_file_refuses_without_publication(
         restore()
     _assert_refused(result, output, before)
     assert result.failure_text == (
-        f"missing corpus input: {derived / _STAGED_FILES[0]}")
+        f"missing corpus input: {derived / _ORIGINAL_FEEDS[0]}")
     assert launcher.last is None
 
 
 def test_staged_derived_symlink_refuses_as_missing_input_without_publication(
         tmp_path, monkeypatch):
     parity, harness, _ = _installed_layout(tmp_path)
-    case, corpus, derived, hashes = _staged_case_fixture(tmp_path)
+    case, corpus, derived, hashes = _staged_case_fixture(tmp_path, _ORIGINAL_FEEDS)
     target = case.chart
-    (derived / _STAGED_FILES[0]).unlink()
-    (derived / _STAGED_FILES[0]).symlink_to(target)
+    (derived / _ORIGINAL_FEEDS[0]).unlink()
+    (derived / _ORIGINAL_FEEDS[0]).symlink_to(target)
     output = _output_fixture(tmp_path, case.case_id, stale=True)
     before = _csv_snapshot(output)
     launcher = _StandInLauncher(tmp_path, case.case_id)
@@ -2203,14 +2206,14 @@ def test_staged_derived_symlink_refuses_as_missing_input_without_publication(
         restore()
     _assert_refused(result, output, before)
     assert result.failure_text == (
-        f"missing corpus input: {derived / _STAGED_FILES[0]}")
+        f"missing corpus input: {derived / _ORIGINAL_FEEDS[0]}")
     assert launcher.last is None
 
 
 def test_staged_derived_wrong_stamp_refuses_without_publication(
         tmp_path, monkeypatch):
     parity, harness, _ = _installed_layout(tmp_path)
-    case, corpus, derived, hashes = _staged_case_fixture(tmp_path)
+    case, corpus, derived, hashes = _staged_case_fixture(tmp_path, _ORIGINAL_FEEDS)
     (derived / ".derive_corpus_feeds.version").write_bytes(b"old-rule\n")
     output = _output_fixture(tmp_path, case.case_id, stale=True)
     before = _csv_snapshot(output)
@@ -2235,11 +2238,12 @@ def test_staged_derived_wrong_stamp_refuses_without_publication(
     assert launcher.last is None
 
 
+@pytest.mark.parametrize("staged_derived", [{"../x.csv": "0" * 64}, {}])
 def test_staged_derived_bad_key_set_refuses_without_publication(
-        tmp_path, monkeypatch):
+        tmp_path, monkeypatch, staged_derived):
     _staged_refusal(
-        tmp_path, monkeypatch,
-        staged_derived={"unexpected.csv": "0" * 64},
+        tmp_path, monkeypatch, feeds=_SINGLE_FEED,
+        staged_derived=staged_derived,
         expected="unsupported case parameter: staged_derived",
     )
 
@@ -2248,11 +2252,8 @@ def test_staged_derived_writable_corpus_refuses_when_read_only_is_required(
         tmp_path, monkeypatch):
     corpus = Path(tmp_path) / "corpus"
     _staged_refusal(
-        tmp_path, monkeypatch,
-        staged_derived={
-            name: "0" * 64
-            for name in _STAGED_FILES
-        },
+        tmp_path, monkeypatch, feeds=_SINGLE_FEED,
+        staged_derived={name: "0" * 64 for name in _SINGLE_FEED},
         expected=f"corpus is not mounted read-only: {corpus.resolve()}",
         require_read_only_corpus=True,
     )
@@ -2262,11 +2263,8 @@ def test_staged_derived_writable_corpus_refuses_when_read_only_is_required(
 def test_staged_derived_invalid_commit_refuses_without_publication(
         tmp_path, monkeypatch):
     _staged_refusal(
-        tmp_path, monkeypatch,
-        staged_derived={
-            name: "0" * 64
-            for name in _STAGED_FILES
-        },
+        tmp_path, monkeypatch, feeds=_SINGLE_FEED,
+        staged_derived={name: "0" * 64 for name in _SINGLE_FEED},
         expected="unsupported case parameter: corpus_commit",
         corpus_commit="not-a-lowercase-40-hex-commit",
     )
@@ -2275,7 +2273,7 @@ def test_staged_derived_invalid_commit_refuses_without_publication(
 def test_staged_derived_rejects_corpus_root_that_differs_from_import_paths(
         tmp_path, monkeypatch):
     parity, harness, _ = _installed_layout(tmp_path)
-    case, corpus, _derived, hashes = _staged_case_fixture(tmp_path)
+    case, corpus, _derived, hashes = _staged_case_fixture(tmp_path, _SINGLE_FEED)
     wrong_root = Path(tmp_path) / "wrong-corpus"
     output = _output_fixture(tmp_path, case.case_id, stale=True)
     before = _csv_snapshot(output)
@@ -2302,7 +2300,7 @@ def test_staged_derived_rejects_corpus_root_that_differs_from_import_paths(
 
 def test_staged_derived_requires_corpus_root(tmp_path, monkeypatch):
     parity, harness, _ = _installed_layout(tmp_path)
-    case, _corpus, _derived, hashes = _staged_case_fixture(tmp_path)
+    case, _corpus, _derived, hashes = _staged_case_fixture(tmp_path, _SINGLE_FEED)
     output = _output_fixture(tmp_path, case.case_id, stale=True)
     before = _csv_snapshot(output)
     launcher = _StandInLauncher(tmp_path, case.case_id)

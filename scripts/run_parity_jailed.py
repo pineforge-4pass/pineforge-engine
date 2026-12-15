@@ -55,10 +55,6 @@ _FINALIZER = (None if _INITIAL_HARNESS_DIR is None
 MFD_CLOEXEC = 0x1
 MFD_ALLOW_SEALING = 0x2
 _ARENA_SEALS = 0x0004 | 0x0002 | 0x0001  # GROW | SHRINK | SEAL, still writable
-_STAGED_DERIVED_FILES = (
-    "ohlcv_ETH-USDT-USDT_15m.csv",
-    "ohlcv_ETH-USDT-USDT_15m_window.csv",
-)
 _DERIVATION_STAMP = b"v2:first-positive-volume-open\n"
 _SINK_REQUIRED = "refusing jailed parity: sink mode must be fd-on"
 _HARNESS_REQUIRED = (
@@ -126,18 +122,18 @@ def _validate_corpus_parameters(corpus_root, corpus_commit, staged_derived,
     if not isinstance(staged_derived, Mapping):
         _unsupported("staged_derived")
     try:
-        if set(staged_derived) != set(_STAGED_DERIVED_FILES):
-            _unsupported("staged_derived")
+        hashes = dict(staged_derived)
     except (TypeError, ValueError):
         _unsupported("staged_derived")
-    hashes = {}
-    for name in _STAGED_DERIVED_FILES:
-        digest = staged_derived[name]
-        if not _lower_hex(digest, 64):
+    if not hashes:
+        _unsupported("staged_derived")
+    for name, digest in hashes.items():
+        if (not isinstance(name, str) or name in ("", ".", "..")
+                or "/" in name or "\\" in name or "\0" in name
+                or not _lower_hex(digest, 64)):
             _unsupported("staged_derived")
-        hashes[name] = digest
     derived = root / "data" / "derived"
-    for name in _STAGED_DERIVED_FILES:
+    for name, expected in hashes.items():
         path = derived / name
         if path.is_symlink() or not path.is_file():
             raise _Refusal(f"missing corpus input: {path}")
@@ -145,7 +141,7 @@ def _validate_corpus_parameters(corpus_root, corpus_commit, staged_derived,
         with path.open("rb") as stream:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
-        if digest.hexdigest() != hashes[name]:
+        if digest.hexdigest() != expected:
             raise _Refusal(f"staged derived feed differs: {name}")
     stamp = derived / ".derive_corpus_feeds.version"
     try:
