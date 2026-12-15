@@ -1,4 +1,5 @@
 #include "../src/source/order_link_run.hpp"
+#include "../src/source/pine_value_admit_doors.hpp"
 
 #include <orders/sizes.hpp>
 #include <pineforge/run_failure.hpp>
@@ -226,38 +227,68 @@ OrderLink::Exit whole_exit(const char* id, const char* from_entry) {
     return exit;
 }
 
-void exit_leg_text_before_target() {
+void exit_leg_text_admission() {
     Strategy s;
     s.begin();
-    auto exit = whole_exit("out", "missing");
+    auto exit = whole_exit("out", "lot");
+    exit.limit = 52;
     exit.comment = "common";
     exit.comment_profit = "";
     exit.comment_trailing = "trail";
+    const std::string malformed("ok\0\x80", 4);
+    const auto expect_error = [](const char* name, auto action, const std::string& code,
+                                 const std::string& args) {
+        RunFailureValue failure;
+        try {
+            action();
+        } catch (const RunFailureInfo& error) {
+            failure = error.run_failure();
+        }
+        const auto result = failure.code == RunFailureCode::none
+            ? "accepted" : run_failure_code_name(failure.code);
+        if (check(name, code, result))
+            check(name, args, failure.args ? *failure.args : std::string{});
+    };
     int calls = 0;
     s.play(flat(0, 50), [&](const Piece&, bool) {
         ++calls;
-        // Empty, omitted and nonempty text are all valid without a matching lot.
-        s.link.exit(exit);
-        const auto reject = [&](const char* leg, auto member) {
-            auto bad = exit;
-            bad.*member = std::string("ok\0\x80", 4);
-            RunFailureValue failure;
-            try {
-                s.link.exit(bad);
-            } catch (const RunFailureInfo& error) {
-                failure = error.run_failure();
-            }
-            const auto result = failure.code == RunFailureCode::none
-                ? "accepted" : run_failure_code_name(failure.code);
-            if (check(leg, std::string("strategy_value_invalid"), result))
-                check(leg, R"({"field":"exit.comment","reason":"invalid_unicode"})",
-                      failure.args ? *failure.args : std::string{});
+        const auto admit = [](const OrderLink::Exit& call) {
+            source::admit_exit_leg_comments(call.comment_profit, call.comment_loss,
+                                            call.comment_trailing);
         };
-        reject("profit", &OrderLink::Exit::comment_profit);
-        reject("loss", &OrderLink::Exit::comment_loss);
-        reject("trailing", &OrderLink::Exit::comment_trailing);
+        admit(exit);
+        s.link.exit(exit);
+        const auto probe = [&](const char* leg, auto member) {
+            auto bad = exit;
+            bad.*member = malformed;
+            const std::string args = R"({"field":"exit.comment","reason":"invalid_unicode"})";
+            expect_error(leg, [&] { admit(bad); }, "strategy_value_invalid", args);
+            expect_error("host", [&] {
+                s.strategy_exit_with_leg_comments(bad.id, bad.from_entry, bad.limit, bad.stop,
+                    none, none, none, 100, bad.comment, none, "", none, none,
+                    bad.comment_profit, bad.comment_loss, bad.comment_trailing);
+            }, "strategy_value_invalid", args);
+            // The direct link has no target and does not interpret the bytes.
+            s.link.exit(bad);
+        };
+        probe("profit", &OrderLink::Exit::comment_profit);
+        probe("loss", &OrderLink::Exit::comment_loss);
+        probe("trailing", &OrderLink::Exit::comment_trailing);
+        s.enter("lot", 1, 1);
     });
     check("NOT COMPARED: exit calculation count", 1, calls);
+    s.play(flat(1, 50), [&](const Piece&, bool) {
+        if (!check("NOT COMPARED: open units", 1, s.signed_position_size())) return;
+        exit.comment_trailing = malformed;
+        auto unnamed = exit;
+        unnamed.id.clear();
+        expect_error("exit id", [&] { s.link.exit(unnamed); }, "pine_invalid_argument",
+                     R"({"argument":"RE10130","function":"strategy.exit","rule":"unsupported_combination"})");
+        s.link.exit(exit);
+    });
+    s.play(flat(2, 52));
+    if (check("NOT COMPARED: direct exit fills", 1u, s.closed_trade_count()))
+        check("direct limit label", exit.comment, s.closed_trade(0).exit_comment);
     s.link.end();
 }
 
@@ -1080,7 +1111,7 @@ int main() {
     run("exact quotient from flat", exact_quotient_entry, 1);
     run("exact quotient turning long to short", exact_quotient_entry, -1);
     run("declared tick with price bands", [](int) { tick_table(); }, 1);
-    run("exit leg text before target lookup", [](int) { exit_leg_text_before_target(); }, 1);
+    run("exit leg text admission", [](int) { exit_leg_text_admission(); }, 1);
     for (int d : {1, -1}) {
         run("market and reuse", market_and_reuse, d);
         run("resting orders", resting_orders, d);
