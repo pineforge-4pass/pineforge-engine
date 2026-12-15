@@ -9,6 +9,7 @@
 #include "../engine_internal.hpp"
 #include "../report_replay.hpp"
 #include "../session_grid_policy.hpp"
+#include "../timezone.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../canonical_json.hpp"
 #include "../scratch_table_binders.hpp"
