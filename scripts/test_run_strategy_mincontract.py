@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Check the recorded contract minimum and the runner's quantity metadata.
+"""Check where the runner takes a symbol's minimum contract size from.
 
-The recorded minimum can equal the quantity step. Only the case declares
-``mincontract``; the environment can supply a missing ``qty_step``.
+A case can declare ``mincontract`` itself. When it doesn't, the step in the
+environment (PINEFORGE_VERIFY_QTY_STEP) is the minimum. It reaches a script
+through ``syminfo_metadata["mincontract"]``, which generated code reads with
+``get_syminfo_metadata("mincontract")``. Without either, nothing is declared.
 """
 
 from __future__ import annotations
@@ -123,13 +125,14 @@ class InputsRunKwargsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             return inputs_run_kwargs(params, Path(tmp), Path(tmp) / "feed.csv", env=env)[1]
 
-    def test_repeated_step_does_not_declare_a_minimum(self) -> None:
-        # The same step can arrive in the case and the environment.
-        for step in ("0.0001", "1e-05", "0.01", "1"):
+    def test_the_environment_step_becomes_the_minimum(self) -> None:
+        # The case states a step of its own, so each key shows its source.
+        for step, minimum in (("0.0001", 0.0001), ("1e-05", 0.00001), ("0.01", 0.01), ("1", 1.0)):
             with self.subTest(step=step):
-                kw = self.kwargs({"runtime_overrides": {"qty_step": float(step)}},
+                kw = self.kwargs({"runtime_overrides": {"qty_step": 0.5}},
                                  {LANE_QTY_STEP_ENV: step})
-                self.assertEqual(kw["syminfo_metadata"], {"qty_step": float(step)})
+                self.assertEqual(kw["syminfo_metadata"],
+                                 {"qty_step": 0.5, "mincontract": minimum})
 
     def test_no_lane_step_declares_nothing(self) -> None:
         # An ETH 15m lane: the Lab's runtime_overrides.qty_step 0.0001 is its
@@ -144,7 +147,7 @@ class InputsRunKwargsTests(unittest.TestCase):
     def test_a_probes_own_mincontract_is_kept(self) -> None:
         kw = self.kwargs({"runtime_overrides": {"syminfo_metadata": {"mincontract": 0.5}}},
                          {LANE_QTY_STEP_ENV: "0.01"})
-        self.assertEqual(kw["syminfo_metadata"], {"mincontract": 0.5, "qty_step": 0.01})
+        self.assertEqual(kw["syminfo_metadata"], {"mincontract": 0.5})
 
     def test_session_separator_reaches_the_engine(self) -> None:
         # Recorded on TradingView: the exchange session's comma splits legs, U joins them.
@@ -179,7 +182,9 @@ class MainTests(unittest.TestCase):
                 {"runtime_overrides": {"qty_step": 0.01}}), encoding="utf-8")
             argv = ["run_strategy.py", str(d), "--ohlcv", str(feed), "-o", str(d / "out.csv"),
                     "--no-trim-output"]
-            for env in ({LANE_QTY_STEP_ENV: "0.01"}, {}):
+            for env, expected in (({LANE_QTY_STEP_ENV: "0.01"},
+                                   {"qty_step": 0.01, "mincontract": 0.01}),
+                                  ({}, {"qty_step": 0.01})):
                 with self.subTest(env=env):
                     _FakeStrategy.calls.clear()
                     environ = {k: v for k, v in run_strategy.os.environ.items()
@@ -193,7 +198,7 @@ class MainTests(unittest.TestCase):
                             mock.patch.object(sys, "argv", argv), \
                             contextlib.redirect_stdout(io.StringIO()):
                         self.assertEqual(run_strategy.main(), 0)
-                    self.assertEqual(_FakeStrategy.calls[0]["syminfo_metadata"], {"qty_step": 0.01})
+                    self.assertEqual(_FakeStrategy.calls[0]["syminfo_metadata"], expected)
 
 
 if __name__ == "__main__":

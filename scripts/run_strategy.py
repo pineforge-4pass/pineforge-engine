@@ -1414,7 +1414,8 @@ def _load_account_currency_fx_daily_closes(path: Path):
     )
 
 
-# The environment supplies a quantity step when the case has none.
+# The environment names the symbol's minimum contract size for a case that
+# declares none (inputs_run_kwargs: syminfo.mincontract).
 LANE_QTY_STEP_ENV = "PINEFORGE_VERIFY_QTY_STEP"
 # TradingView's session calendar for the lane's symbol, named by the case
 # runner (with its sha256) for a lane whose TradingView calendar is not its
@@ -1540,8 +1541,8 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
     each a positive finite JSON number or null (not declared), anything else
     raises ``ValueError``; given both ways, the flat step and the nested
     minimum are used. ``env`` (default ``os.environ``) can supply a missing
-    ``qty_step`` as a positive finite decimal with an optional exponent.
-    Only the case can declare ``mincontract``.
+    ``mincontract`` as a positive finite decimal with an optional exponent.
+    Only the case can declare ``qty_step``.
     """
     if not isinstance(params, dict):
         params = {}
@@ -1697,17 +1698,17 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
     flat_step = _lot(runtime_overrides.get("qty_step"), "qty_step")
     nested_step = _lot(nested.get("qty_step"), "syminfo_metadata.qty_step")
     lane_text = (os.environ if env is None else env).get(LANE_QTY_STEP_ENV)
-    # The step is plain ASCII decimal text.
+    # The step is plain ASCII decimal text, not Python's float syntax.
     lane_step = None
     if isinstance(lane_text, str) and re.fullmatch(
         r"\+?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", lane_text
     ):
         lane_step = float(lane_text)
-    # A case can declare a different step and minimum.
+    # Precedence: flat step, then nested; nested minimum, then flat, then the environment.
     qty_step = nested_step if flat_step is None else flat_step
     minimum = flat_minimum if nested_minimum is None else nested_minimum
-    if qty_step is None and lane_step is not None and math.isfinite(lane_step) and lane_step > 0.0:
-        qty_step = lane_step
+    if minimum is None and lane_step is not None and math.isfinite(lane_step) and lane_step > 0.0:
+        minimum = lane_step
     for key, value in (("qty_step", qty_step), ("mincontract", minimum)):
         if value is not None:
             syminfo_metadata[key] = value
@@ -5406,6 +5407,36 @@ def main() -> int:
         return _main_run(args, resources)
 
 
+# TradingView's minimum contract size for each ticker ID.
+_CORPUS_MINCONTRACTS = {
+    "BINANCE:ETHUSDT.P": 0.0001,
+    "BINANCE:BTCUSDT": 0.00001,
+    "OANDA:EURUSD": 0.01,
+    "OANDA:XAUUSD": 0.01,
+    "NASDAQ:AAPL": 1.0,
+    "NYSE:F": 1.0,
+    "NSE:NIFTY": 1.0,
+    "CME_MINI:ES1!": 1.0,
+    "CME_MINI:NQ1!": 1.0,
+}
+
+
+def _declare_corpus_mincontract(ohlcv_path: Path, run_kwargs: dict) -> None:
+    metadata = run_kwargs["syminfo_metadata"] or {}
+    if metadata.get("qty_step") is not None or metadata.get("mincontract") is not None:
+        return
+    strings = run_kwargs["syminfo_strings"] or {}
+    tickerid = strings.get("tickerid")
+    if tickerid is None and strings.get("ticker") in (None, "ETHUSDT.P"):
+        # The standard corpus feeds are all from BINANCE:ETHUSDT.P.
+        if ohlcv_path in (DERIVED_15M.resolve(), DERIVED_15M_WINDOW.resolve(),
+                          _derive_corpus_feeds.SOURCE_1M.resolve()):
+            tickerid = "BINANCE:ETHUSDT.P"
+    minimum = _CORPUS_MINCONTRACTS.get(tickerid)
+    if minimum is not None:
+        run_kwargs["syminfo_metadata"] = {**metadata, "mincontract": minimum}
+
+
 def _corpus_parity_magnifier_feed(chart_ohlcv: Path, overrides, env) -> str:
     """The magnifier feed of a corpus parity run (``PINEFORGE_CORPUS_PARITY``
     = 1) that names none: the committed 1m feed, when the chart is one of the
@@ -5491,6 +5522,8 @@ def _main_run(args, resources) -> int:
     ohlcv_path, run_kwargs = inputs_run_kwargs(
         params, strategy_dir, args.ohlcv.resolve(),
         default_chart_tz=args.chart_tz or "")
+    if os.environ.get("PINEFORGE_CORPUS_PARITY") == "1":
+        _declare_corpus_mincontract(ohlcv_path, run_kwargs)
     # Lane XSYM-D: the probe's pinned request data, when the case runner
     # pinned any (PINEFORGE_REQUESTS_ROOT). Unset or no manifest: nothing.
     try:

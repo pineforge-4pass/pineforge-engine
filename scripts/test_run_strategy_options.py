@@ -47,12 +47,10 @@ class InputTests(unittest.TestCase):
         options = self.options(runtime_overrides={"syminfo_metadata": [{"series_origin_ms": 1}]})
         self.assertIsNone(options["syminfo_metadata"])
 
-    def test_environment_step_does_not_declare_a_minimum(self):
+    def test_environment_step_declares_only_the_minimum(self):
         _, options = runner.inputs_run_kwargs(
             {}, Path("."), Path("bars.csv"), env={runner.LANE_QTY_STEP_ENV: "0.25"})
-        metadata = options["syminfo_metadata"] or {}
-        self.assertNotIn("mincontract", metadata)
-        self.assertEqual(metadata.get("qty_step"), 0.25)
+        self.assertEqual(options["syminfo_metadata"], {"mincontract": 0.25})
 
     def test_unreadable_symbol_units_are_absent(self):
         for unit in ("mintick", "pointvalue"):
