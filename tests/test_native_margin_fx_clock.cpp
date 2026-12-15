@@ -313,9 +313,9 @@ void the_close_uses_one_rate_for_the_account() {
 }
 
 void the_terminal_quote_belongs_to_the_price_bar() {
-    // The last completed bar opens at +2 and closes at 110. Its equity
-    // point stays at +2. The last close of 120 belongs to the unfinished
-    // bar that opens at +4, after the quote doubles at +3.
+    // The row takes its time from the last equity point at +2.
+    // The quote doubles at +3, so the unfinished bar supplies
+    // the closing price of 120 and the opening rate of 2.
     const std::vector<Bar> bars = {calm(0), calm(1), calm(2),
                                    ohlc(3, 100, 110, 100, 110), calm(4, 120)};
     auto spec = clock_spec("fx-terminal-quote", "2");
@@ -333,7 +333,7 @@ void the_terminal_quote_belongs_to_the_price_bar() {
     CHECK(point.open_profit == 100.0);
     REQUIRE(host.report_trade_count() == 1);
     const auto row = host.get_report_trade(0);
-    CHECK(row.open_at_end && row.exit_time == T + 4 * kMinute);
+    CHECK(row.open_at_end && row.exit_time == point.time_ms);
     CHECK(row.exit_bar_index == 2);
     CHECK(row.entry_price == 100.0 && row.qty == 10.0);
     CHECK(row.exit_price == 120.0);

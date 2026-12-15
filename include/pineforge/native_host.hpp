@@ -560,8 +560,8 @@ struct NativeMarginCallView {
 /// At a chart bar's open, BarOpen comes first, then FxRoll if the opening
 /// rate changed. Both come before matching and use the same price for the
 /// same position: the worst positive price still ahead for the side held,
-/// or the point's own price without modeled waypoints. A risk-limit close
-/// in between leaves FxRoll on a flat book.
+/// or the point's own price without modeled waypoints. A risk limit that
+/// closes the position takes the place of a due margin call.
 /// On observed prints on_native_tick can also trade before matching, but
 /// declared curves require confirmed bars.
 /// A run without a curve has no FxRoll, and a CalculationOnly model is not

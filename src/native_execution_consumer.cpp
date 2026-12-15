@@ -4420,7 +4420,7 @@ native_order::CommandContext NativeExecutionConsumer::make_command_context(
                 if (native_sized->price != native_order::SizePrice::Resolved) {
                     ctx.sizing_price = price;
                 }
-                const double fx = engine.account_currency_fx_at(fx_time(point->decision.coordinate));
+                const double fx = engine.account_currency_fx_at(point->decision.coordinate.open_ms);
                 const double mark = engine.round_to_mintick(point->price);
                 ctx.sizing_units = sized_basis_units(
                     *native_sized, price, engine.marked_equity_at(mark, fx), fx, *spec);
@@ -5378,7 +5378,7 @@ void NativeExecutionConsumer::risk_note_fill(const BacktestEngine& engine,
                                              const NativeCoordinate& coordinate,
                                              const NativeAccountObservation& observation) {
     if (risk_limits() == nullptr) return;
-    risk_mark(engine, fx_time(coordinate), observation.marked_equity);
+    risk_mark(engine, coordinate.open_ms, observation.marked_equity);
     if (risk_.fills_today < std::numeric_limits<std::uint64_t>::max()) ++risk_.fills_today;
 }
 
@@ -5388,10 +5388,9 @@ void NativeExecutionConsumer::risk_evaluate(BacktestEngine& engine,
     const auto* risk = risk_limits();
     if (!risk || failed() || consuming_request_) return;
     const auto& at = point.decision.coordinate;
-    const auto opening = fx_time(at);
-    const auto fx = engine.account_currency_fx_at(opening);
+    const auto fx = engine.account_currency_fx_at(fx_time(at));
     const double equity = engine.marked_equity_at(point.price, fx);
-    risk_mark(engine, opening, equity);
+    risk_mark(engine, at.open_ms, equity);
     // A run block is terminal: nothing further is measured or reported.
     if (!risk_.run_block && !std::isfinite(equity)) {
         engine_command_value_invalid_or_count("risk.equity",
@@ -10738,8 +10737,8 @@ bool NativeExecutionConsumer::script_bucket_completions(
 // run left them, so enabling this cannot move a fill or a continuation.
 // The mark is the raw close rounded to its price tick with no
 // slippage: slippage models a market order's fill uncertainty, and this row is
-// a mark, not an order. The bar supplying the close supplies both the
-// row's date and the opening rate, even before its next calculation.
+// a mark, not an order. The last equity point dates the row. The mark
+// uses the account rate at the last presented price.
 void NativeExecutionConsumer::record_open_position_report_rows(BacktestEngine& engine) const {
     const auto* spec = spec_ptr();
     if (!spec || spec->report_policy != NativeReportPolicy::KernelRecorded
@@ -10747,10 +10746,11 @@ void NativeExecutionConsumer::record_open_position_report_rows(BacktestEngine& e
     engine.range_end_trades_.clear();
     if (engine.position_side_ == PositionSide::FLAT || engine.pyramid_entries_.empty()) return;
     if (!std::isfinite(engine.current_bar_.close)) return;
-    const auto open_ms = active_fx_time(engine.current_bar_.timestamp);
+    const auto* last = engine.last_equity_point();
     (void)append_open_position_report_rows(
-        engine, engine.round_to_mintick(engine.current_bar_.close), open_ms,
-        engine.bar_index_, engine.account_currency_fx_at(open_ms));
+        engine, engine.round_to_mintick(engine.current_bar_.close),
+        last ? last->time_ms : engine.current_bar_.timestamp,
+        engine.bar_index_, engine.active_account_currency_fx());
 }
 
 void NativeExecutionConsumer::deliver_aggregate_calculation(
@@ -14447,7 +14447,7 @@ NativeRiskState NativeExecutionConsumer::risk_state() const {
 
 std::optional<double> NativeExecutionConsumer::host_liquidation_price(
         const BacktestEngine& engine) const {
-    // A host query shares the opening quote used for the margin check.
+    // A host query uses the rate at the presented price.
     return liquidation_level(engine, engine.active_account_currency_fx());
 }
 

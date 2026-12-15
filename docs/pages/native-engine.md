@@ -1291,9 +1291,9 @@ equity, the requirement and the level `L`.
 
 The same opening quote applies to sizing, execution terms, preview,
 settlement, risk and account queries. A callback may present a later
-timestamp without moving the quote. The terminal row takes its date and
-rate from the open of the bar supplying the last close, even if that bar
-has not yet produced an equity point.
+timestamp without moving the quote. The terminal row uses the last equity
+point's time, or the current bar's timestamp if there is no point. Its
+rate is the opening quote of the bar that supplied the last close.
 
 Both sides are affine in `P`, so `L` is unique unless the slopes coincide —
 `maintenance == 1.0` on a LONG, where equity and requirement move together and
@@ -1387,8 +1387,8 @@ liquidated immediately as a current execution. Nothing fills mid-path.
 `BarOpen` comes first, then `FxRoll` if the opening rate changed. Both
 come before matching and use the same price for the same position: the
 worst positive price still ahead for the side held, or the point's own
-price without modeled waypoints. A risk-limit close in between leaves
-`FxRoll` on a flat book.
+price without modeled waypoints. If a drawdown limit closes a short,
+the risk order covers it before the next open in place of a due margin call.
 
 For example, a long at an open of 100 with a low of 97 still ahead is
 checked at 97 at both offers. If the low is zero and the close is 97,

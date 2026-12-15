@@ -4680,10 +4680,10 @@ bool permits_driver(const Trigger& trigger, const TriggerState& state,
         case DriverEligibilityClass::TickAfterCalculation:
         case DriverEligibilityClass::ConfirmedOpen:
         case DriverEligibilityClass::ConfirmedExcursion:
-        case DriverEligibilityClass::ConfirmedAfterCalculationClose:
-            // The driver names market turns. Priced orders use the
-            // crossing search on every leg and in both rounds.
             return !market || existing_matching_bit;
+        case DriverEligibilityClass::ConfirmedAfterCalculationClose:
+            // The closing round adds a market turn, not another price crossing.
+            return market && existing_matching_bit;
         case DriverEligibilityClass::CurrentExecution:
             // Only the consumer's guarded target command supplies this bit.
             if (std::holds_alternative<StopLimit>(trigger)

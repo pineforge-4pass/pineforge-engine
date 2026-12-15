@@ -171,10 +171,13 @@ public:
     // An incoming bar can seal the previous chart interval. Its input
     // callback belongs to the new interval, but the walk and report
     // still belong to the interval being sealed.
-    std::int64_t active_fx_time(std::int64_t unbound_time) const noexcept {
-        if (script_.has_data && !input_callback_context_) return fx_time(script_.interval);
-        if (accepted_input_) return fx_time(accepted_input_->context.script_interval);
-        return current_input_open_ ? fx_time(callback_context_.coordinate) : unbound_time;
+    std::int64_t active_fx_time(std::int64_t presented_ms) const noexcept {
+        if (script_.has_data && !input_callback_context_)
+            return fx_time(presented_ms, script_.interval.open_ms);
+        if (accepted_input_)
+            return fx_time(presented_ms, accepted_input_->context.script_interval.open_ms);
+        return current_input_open_ ? fx_time(presented_ms, callback_context_.coordinate.open_ms)
+                                   : presented_ms;
     }
     uint64_t continuation_hash() const noexcept override;
     uint64_t order_fill_digest(const BacktestEngine& engine) const;
@@ -2178,11 +2181,12 @@ private:
     void detach_bar_views() noexcept;
     std::optional<NativeFxCurve> staged_fx_curve_;
     bool staged_ingress_fx_ = false;
-    // Every point in a chart bar uses its opening quote, even when the
-    // closing print shares a timestamp with the next bar's open.
-    template<class Point>
-    static std::int64_t fx_time(const Point& point) noexcept {
-        return point.open_ms;
+    // Direct curves quote events. A staged account series quotes whole bars.
+    std::int64_t fx_time(std::int64_t event_ms, std::int64_t open_ms) const noexcept {
+        return std::array{event_ms, open_ms}[staged_ingress_fx_];
+    }
+    std::int64_t fx_time(const NativeCoordinate& point) const noexcept {
+        return fx_time(point.effective_time_ms, point.open_ms);
     }
     bool in_callback_ = false;
     CallbackPhase callback_phase_ = CallbackPhase::None;

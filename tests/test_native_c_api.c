@@ -4450,15 +4450,15 @@ static void check_auxiliary_feed(void) {
  *     equity(100, fx)   = 1000                       (no price ever moves)
  *     required(100, fx) = 10 * 100 * fx * 0.5        = 500 at 1.0, 1250 at 2.5
  *
- * At bar 2's open both the opening check and the roll see the breach.
+ * The roll sees the breach at the preceding close.
  * The liquidation level a long 10 solves to is 200 * (fx - 1) / fx:
  * 0 at rate 1.0, which no price the run prints ever reaches, and 120 at 2.5,
- * which is already through the standing 100. The first segment after
- * the open restores the minimum:
+ * which is already through the standing 100. The next opening print
+ * restores the minimum:
  * (1250 - 1000) / (100 * 2.5 * 0.5) = 2 units.
  *
- * The entry keeps the rate at bar 1's open even when its callback
- * presents 600000. Bar 2 opens at that instant and uses the new rate.
+ * The entry keeps its fill rate even when its callback presents
+ * 600000. The close and the next open share that time and the new rate.
  *
  * The second half reads the TICKET that slice is booked under. A C host has
  * no pf_trade_t::exit_id -- that struct is the codegen ABI's and grows only
@@ -4724,12 +4724,9 @@ static void check_fx_roll_margin_point(void) {
           "the surviving book's requirement is not the hand-derived 1000");
     CHECK(state.economics.cursor_effective_time_ms == state.call_time_ms,
           "the economics carry another cursor than the call row");
-    /* Native contract: "a point on its modeled path". The stop first
-     * qualifies after the open; AUTO visits "the low first otherwise"
-     * when the two distances tie. */
-    CHECK(state.economics.cursor_provenance == PF_NATIVE_PROVENANCE_CONFIRMED
-              && state.economics.cursor_path_phase == PF_NATIVE_PATH_PHASE_LOW,
-          "the call was not taken on the first segment");
+    CHECK(state.economics.cursor_provenance == PF_NATIVE_PROVENANCE_MODELED_OHLC_OPEN
+              && state.economics.cursor_path_phase == PF_NATIVE_PATH_PHASE_OPEN,
+          "the call was not taken at the next opening print");
     {
         /* The same row after the run, from the event history's ordinal; an
          * ordinal that is no margin call is the documented empty; a
