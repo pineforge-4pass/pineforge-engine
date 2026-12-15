@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "order_link_run.hpp"
+#include "order_link_exit.hpp"
 #include "pine_value_admission.hpp"
 #include "pine_value_admit_risk.hpp"
 #include "../engine_value_invalid.hpp"
 
 #include <orders/closes.hpp>
 #include <orders/entries.hpp>
-#include <orders/exits.hpp>
 #include <orders/plain.hpp>
 #include <pineforge/detail/scratch_errors.hpp>
 #include <pineforge/detail/scratch_slab.hpp>
@@ -285,7 +285,7 @@ void OrderLink::exit(const Exit& call) {
         call.profit, call.loss, trail_points, call.trail_offset, call.group,
         leg_text(call.comment_profit), leg_text(call.comment_loss), leg_text(call.comment_trailing),
         ref};
-    pine::orders::exit(run.machine, run.settings, exit_call);
+    submit_exit(run.machine, run.settings, exit_call);
 }
 
 void OrderLink::cancel(const std::string& id) {

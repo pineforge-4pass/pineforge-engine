@@ -1,7 +1,7 @@
 #include "order_words.hpp"
 #include "trade_print.hpp"
 
-#include <orders/exits.hpp>
+#include "../src/source/order_link_exit.hpp"
 #include <pineforge/order_money.hpp>
 #include <pineforge/order_run.hpp>
 
@@ -215,7 +215,7 @@ class Player : public Host {
             call.group = group.name;
             call.limit_text = call.stop_text = call.trail_text = text;
             call.ref = ref;
-            return [this, call](const auto&) { pine::orders::exit(machine_, settings_, call); };
+            return [this, call](const auto&) { pineforge::source::submit_exit(machine_, settings_, call); };
         }
         const bool entry = w[0] == "entry";
         if ((!entry && w[0] != "order") || w.size() != 5) invalid("entry, order, exit or close", word);

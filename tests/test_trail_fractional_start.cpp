@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <orders/exits.hpp>
+#include "../src/source/order_link_exit.hpp"
 #include <pineforge/order_machine.hpp>
 
 #include <cstddef>
@@ -24,7 +24,7 @@ bool check_start(Side side, double trail_points, double expected) {
     call.from_entry = "H";
     call.trail_points = trail_points;
     call.trail_offset = 1;
-    pine::orders::exit(m, {market.step, market.tick, 1}, call);
+    pineforge::source::submit_exit(m, {market.step, market.tick, 1}, call);
     if (m.lots().size() != 1 || m.lots().front().exits.size() != 1) {
         std::cerr << "NOT COMPARED: expected one lot with one exit, got " << m.lots().size()
                   << " lots and " << (m.lots().empty() ? 0 : m.lots().front().exits.size())
