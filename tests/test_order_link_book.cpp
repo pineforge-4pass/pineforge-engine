@@ -42,6 +42,9 @@ struct Host final : source::PineStrategyHost {
     }
     void on_source_bar(const Bar&) override {}
     const auto& lots() const { return pyramid_entries_; }
+    using BacktestEngine::position_entry_name;
+    using PineStrategyHost::closed_trade_exit_id;
+    using PineStrategyHost::closed_trade_exit_id_equals;
     std::uint64_t fills() const { return broker_fill_event_seq_; }
     using source::PineStrategyHost::open_trade_max_runup_percent;
     using source::PineStrategyHost::open_trade_max_drawdown_percent;
@@ -133,6 +136,7 @@ void exit_names_younger_lot(bool close_by_id) {
     b.run.settle({b.call(Note::Entry, "older", "first"), Side::Buy, 2, 10, {}, 2, 17});
     b.run.settle({b.call(Note::Entry, "younger", "next"), Side::Buy, 2, 14, {}, 2, 23});
     b.position(4, 12, 2, 0, 2);
+    assert(b.host.position_entry_name() == "younger");
     Fill exit{b.call(Note::Exit, "out", "take"), Side::Sell, 2, 18, {{23, 2}}};
     exit.owner = 23;
     b.run.settle(exit);
@@ -347,11 +351,28 @@ void last_step(bool close_by_id) {
     b.position(0, 0, 0, 3, 4);
     assert(b.run.held.empty());
     b.row(2, "small", "", 8, "__close__", "", 11, step, 0);
+    assert(b.host.closed_trade_exit_id_equals(2, b.host.closed_trade(2).exit_id));
+}
+
+void bracket_and_close_names() {
+    Book b(CommissionType::PERCENT, 0, false);
+    b.run.settle({b.call(Note::Entry, "A", ""), Side::Buy, 3, 10, {}, 3, 17});
+    const std::string id = "__close__A";
+    const std::string wide = id + std::string(256, 'x');
+    b.run.settle({b.call(Note::Exit, id, ""), Side::Sell, 1, 12, {{17, 1}}});
+    b.run.settle({b.call(Note::Exit, wide, ""), Side::Sell, 1, 14, {{17, 1}}});
+    b.run.settle({b.call(Note::Close, "A", ""), Side::Sell, 1, 16, {{17, 1}}});
+    assert(b.host.closed_trade_exit_id(0) == "Close entry(s) order A");
+    assert(b.host.closed_trade_exit_id(0) == b.host.closed_trade_exit_id(2));
+    assert(b.host.closed_trade_exit_id(1) == "Close entry(s) order A" + std::string(256, 'x'));
+    assert(!b.host.closed_trade_exit_id_equals(0, id));
+    assert(b.host.closed_trade_exit_id_equals(0, b.host.closed_trade_exit_id(2)));
 }
 
 void close_surplus_and_limits() {
     using Reason = pine::orders::Risk::Reason;
     Book b(CommissionType::PERCENT, 0, false);
+    assert(!b.run.close_for(pine::orders::Risk::Reason::None));
     b.run.settle({b.call(Note::Entry, "seed", ""), Side::Buy, 1, 6, {}, 1, 6});
     b.run.settle({b.call(Note::Close, "seed", "return"), Side::Sell, 3, 7, {{6, 1}}, 2, 8});
     b.position(-2, 7, 1, 1, 2);
@@ -497,6 +518,7 @@ int main() {
     one_fee_across_a_turn(true);
     last_step(false);
     last_step(true);
+    bracket_and_close_names();
     close_surplus_and_limits();
     drawdown_cause_follows_the_order();
     failed_part_ends_the_fill();

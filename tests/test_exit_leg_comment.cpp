@@ -298,6 +298,7 @@ int main() try {
                     check("precedence", leg, "X", "TP", "SL", std::nullopt, text);
                     // expectation corrected: "" -> "X", because the general comment wins.
                     // Recorded on TradingView (exit label reading).
+                    // Recorded on TradingView (empty exit leg comment reading).
                     check("precedence-empty", leg, "X", leg == Leg::Limit ? "" : "TP",
                           leg == Leg::Stop ? "" : "SL", std::nullopt, "X");
                     // Recorded on TradingView (exit label reading).

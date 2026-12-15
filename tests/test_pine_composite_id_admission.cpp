@@ -257,9 +257,11 @@ int main() {
     }
     // Recorded on TradingView 2026-12-13: an empty comment gives the full exit id.
     row = "plain_ids";
+    // Recorded on TradingView (empty exit comment reading).
     valid_trade("Long", "TP", "Group", "", "TP");
     row = "spaces_utf8_quotes_punctuation";
     const std::string exit_id = u8"TP β : 'quoted' ?";
+    // Recorded on TradingView (empty exit comment reading).
     valid_trade(u8"Long α / \"quoted\" !", exit_id, u8"Group γ , [one]", "", exit_id);
     row = "comment_bytes_are_not_ids";
     const std::string note = std::string("note") + '\0' + '\x1f' + "end";

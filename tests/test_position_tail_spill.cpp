@@ -64,6 +64,17 @@ Trade make_row(std::size_t index, std::size_t id_size) {
     return trade;
 }
 
+void exit_label_is_not_a_liquidation(const char* directory) {
+    PositionTailSpill spill(directory);
+    Trade exit{};
+    exit.exit_id = source::kMarginCallLabel;
+    exit.exit_from_bracket = true;
+    spill.append(exit);
+    auto cursor = spill.size_bytes();
+    PositionTailSpill::Row row;
+    assert(spill.previous(cursor, row) && !row.margin_call);
+}
+
 void equal_row(const PositionTailSpill& spill, const PositionTailSpill::Row& actual,
                const Trade& expected) {
     assert(actual.exit_time == expected.exit_time);
@@ -299,6 +310,7 @@ void failures(const char* directory) {
 
 int main() {
     Directory directory;
+    exit_label_is_not_a_liquidation(directory.path);
     backwards(directory.path);
     file_clear_and_release(directory.path);
     window_edges(directory.path);

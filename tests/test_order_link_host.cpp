@@ -128,6 +128,20 @@ void finish_partly_open_in_window(bool buy) {
     assert(open.max_runup == 2 * best && open.max_drawdown == 2 * worst);
 }
 
+void close_all_comment_in_window() {
+    Script script([](Script& host, int bar) {
+        if (bar == 1) host.strategy_close_all("prior");
+        if (bar == 2) host.strategy_entry("held", true, none, none, 1);
+        if (bar == 4) host.strategy_close_all("live");
+    });
+    const pf_selected_window_config_v1 window{
+        sizeof(pf_selected_window_config_v1), 1, bars[2].timestamp, bars.back().timestamp + 60'000};
+    const int status = strategy_set_selected_window_v1(static_cast<BacktestEngine*>(&script), &window);
+    assert(status == 0);
+    script.play();
+    assert(script.trade_count() == 1 && script.get_trade(0).exit_comment == "live");
+}
+
 void hold_then_close(bool buy) {
     Script script([buy](Script& host, int bar) {
         if (bar == 0) host.strategy_entry("held", buy, none, none, 2, "in");
@@ -368,6 +382,7 @@ int main() {
         fee_and_cut(recalculate, false);
         fee_and_cut(recalculate, true);
     }
+    close_all_comment_in_window();
     for (bool buy : {true, false}) {
         finish_partly_open_in_window(buy);
         hold_then_close(buy);

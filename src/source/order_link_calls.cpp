@@ -286,7 +286,9 @@ void OrderLink::exit(const Exit& call) {
     const auto ref = declares_leg(call) ? run.note(Run::Note::Exit, call.id, call.comment) : 0;
     // Recorded on TradingView (exit label reading).
     const auto leg_text = [&](const std::optional<std::string>& leg) {
+        // Recorded on TradingView (empty exit leg comment reading).
         return run.text(leg && !leg->empty() ? *leg
+                        // Recorded on TradingView (empty exit comment reading).
                         : !call.comment.empty() ? call.comment
                         : call.id);
     };

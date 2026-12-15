@@ -114,6 +114,15 @@ struct Strategy final : source::PineStrategyHost {
     }
 };
 
+std::string standing_id(const OrderLink& link, source::PineOrderFamily family) {
+    std::string id;
+    link.standing_orders([&](const OrderLink::StandingOrder& row) {
+        if (row.family == family) id = std::string(row.prefix).append(row.id);
+        return true;
+    });
+    return id;
+}
+
 void market_and_reuse(int d) {
     Strategy s;
     auto& config = s.declaration();
@@ -131,6 +140,7 @@ void market_and_reuse(int d) {
             check("default quantity", d * 2.5, s.signed_position_size());
             s.link.close_all();
         });
+        const auto pending = standing_id(s.link, source::PineOrderFamily::CloseAll);
         // Three quarter ticks against each order. Each side costs 2.5 × 0.5.
         const auto lots = s.native_open_lots(48);
         if (check("open lots", 1u, lots.size())) {
@@ -145,6 +155,7 @@ void market_and_reuse(int d) {
         check("after close", 0, s.signed_position_size());
         if (check("one round trip", 1u, s.closed_trade_count())) {
             const auto trade = s.closed_trade(0);
+            check("standing close-all name", trade.exit_id, pending);
             check("entry bar", 1, trade.entry_bar_index);
             check("exit bar", 2, trade.exit_bar_index);
             check("exit price", 48 + d * 3.25, trade.exit_price);
@@ -204,10 +215,12 @@ void named_close(int d) {
         check("with add", d * 3.5, s.signed_position_size());
         s.link.close("first", {}, none, 100, false, 1);
     });
+    const auto pending = standing_id(s.link, source::PineOrderFamily::Close);
     s.play(flat(3, 54));
     check("three steps left", d * 1.5, s.signed_position_size());
     if (check("one closed lot", 1u, s.closed_trade_count())) {
         const auto trade = s.closed_trade(0);
+        check("standing close name", trade.exit_id, pending);
         check("closed name", "first", trade.entry_id);
         check("closed amount", 2, trade.qty);
     }
@@ -996,6 +1009,7 @@ void drawdown_with_margin(int) {
     check("risk takes remaining units", 9, trade.qty);
     check("drawdown halt", 90, trade.exit_price);
     check("risk replaces margin", "Close Position (Max Drawdown)", trade.exit_comment);
+    check("drawdown cause", true, trade.close_cause == execution::CloseCause::RiskLimit);
     check("no margin fill", 0, s.signed_position_size());
     check("no margin order made at the look", 0u, source::OrderLinkTest::margin_calls(s.link));
 }
