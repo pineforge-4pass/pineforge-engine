@@ -2802,7 +2802,7 @@ uint64_t NativeExecutionConsumer::continuation_hash() const noexcept {
             f.u(driver_mark_count_);
             for (std::size_t i = 0; i < driver_mark_count_; ++i) {
                 f.u(driver_marks_[i].ordinal);
-                f.i(driver_marks_[i].fx_time_ms);
+                f.i(driver_marks_[i].effective_time_ms);
             }
         }
     }
@@ -3993,7 +3993,7 @@ void NativeExecutionConsumer::record_driver(const NativeDriverPoint& point) {
     // this path point), so it cannot become the path's FX predecessor.
     if (point.coordinate.provenance != NativePriceProvenance::CurrentExecution) {
         driver_marks_[0] = driver_marks_[1];
-        driver_marks_[1] = DriverMark{point.coordinate.ordinal, fx_time(point.coordinate)};
+        driver_marks_[1] = DriverMark{point.coordinate.ordinal, point.coordinate.effective_time_ms};
         if (driver_mark_count_ < 2) ++driver_mark_count_;
     }
     last_driver_ordinal_ = point.coordinate.ordinal;
@@ -4420,7 +4420,8 @@ native_order::CommandContext NativeExecutionConsumer::make_command_context(
                 if (native_sized->price != native_order::SizePrice::Resolved) {
                     ctx.sizing_price = price;
                 }
-                const double fx = engine.account_currency_fx_at(point->decision.coordinate.open_ms);
+                const double fx = engine.account_currency_fx_at(
+                    point->decision.coordinate.effective_time_ms);
                 const double mark = engine.round_to_mintick(point->price);
                 ctx.sizing_units = sized_basis_units(
                     *native_sized, price, engine.marked_equity_at(mark, fx), fx, *spec);
@@ -4573,7 +4574,7 @@ std::optional<double> NativeExecutionConsumer::liquidation_level(
 double NativeExecutionConsumer::margin_check_fx(
         const BacktestEngine& engine,
         const native_order::MatchCursor& cursor) const noexcept {
-    return engine.account_currency_fx_at(fx_time(cursor.point));
+    return engine.account_currency_fx_at(cursor.point.effective_time_ms);
 }
 
 // A broker may exclude commission on the open lots from maintenance.
@@ -5226,8 +5227,8 @@ void NativeExecutionConsumer::fx_roll_margin_check_at(
     if (walked == 0) return;
     const DriverMark& previous = walked == driver_mark_count_ ? driver_marks_[1]
                                                               : driver_marks_[0];
-    const double before = engine.account_currency_fx_at(previous.fx_time_ms);
-    const double after = engine.account_currency_fx_at(fx_time(point.coordinate));
+    const double before = engine.account_currency_fx_at(previous.effective_time_ms);
+    const double after = engine.account_currency_fx_at(point.coordinate.effective_time_ms);
     if (native_matching::double_bits(before) == native_matching::double_bits(after)) return;
     maintain_margin_liquidation(engine, make_cursor(point, 0.0), point.coordinate.path_phase,
                                 point.raw_price, NativeMarginCheckKind::FxRoll);
@@ -5385,7 +5386,7 @@ void NativeExecutionConsumer::risk_evaluate(BacktestEngine& engine,
     const auto* risk = risk_limits();
     if (!risk || failed() || consuming_request_) return;
     const auto& at = point.decision.coordinate;
-    const auto fx = engine.account_currency_fx_at(fx_time(at));
+    const auto fx = engine.account_currency_fx_at(at.effective_time_ms);
     const double equity = engine.marked_equity_at(point.price, fx);
     risk_mark(engine, at.open_ms, equity);
     // A run block is terminal: nothing further is measured or reported.
@@ -6353,7 +6354,7 @@ NativeExecutionTermsFacts NativeExecutionConsumer::build_terms_facts(
     out.quote_kind = evaluation.driver_class == native_order::DriverEligibilityClass::CurrentExecution
         && current_frame_ ? current_frame_->point.quote_kind
         : NativeCurrentQuoteKind::MarketDecision;
-    out.fx_effective_time_ms = fx_time(evaluation.cursor.point);
+    out.fx_effective_time_ms = evaluation.cursor.point.effective_time_ms;
     out.active_fx = engine.account_currency_fx_at(out.fx_effective_time_ms);
     if (const auto* pending = std::get_if<native_order::PendingDeferred>(&live.pending)) {
         out.pending_group_deduction = pending->total;

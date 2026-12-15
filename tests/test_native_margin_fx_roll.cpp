@@ -4,8 +4,8 @@
  *
  * The maintenance requirement Q * P * pv * fx * m is FX-bearing, so an account
  * can cross its maintenance line with every price exactly where it was. The
- * declared curve takes effect at each point's effective time. A staged
- * account series uses the opening rate throughout the chart bar.
+ * account uses the rate in force at each point's effective time, whether
+ * the rate comes from a declared curve or a staged account series.
  * NativeMarginCheckKind::FxRoll is the first driver point the account converts
  * at a different rate than the point before it, offered immediately before
  * that point is matched.
@@ -214,7 +214,7 @@ void rate_step_breaches_with_prices_unchanged() {
     }
 }
 
-void staged_rate_rolls_at_the_next_open_price() {
+void staged_rate_rolls_at_the_closing_price() {
     RollHost host;
     host.open_units = 10.0;
     auto spec = roll_spec("staged-rate-roll");
@@ -225,14 +225,14 @@ void staged_rate_rolls_at_the_next_open_price() {
     run_bars(host, spec, std::nullopt,
              {calm(0), ohlc(1, 100, 102, 99, 101), calm(2, 104), calm(3, 104)});
 
-    // Native contract: "BarOpen comes first, then FxRoll if the opening
-    // rate changed." The whole new bar trades at 104 across the gap.
+    // The close at +2 is the first point after the step at +1.5.
+    // It marks the long at 101 before the next bar opens at 104.
     const auto rolls = host.measured(NativeMarginCheckKind::FxRoll);
     REQUIRE(rolls.size() == 1);
-    CHECK(rolls[0].cursor.point.open_ms == T + 2 * kMinute);
-    CHECK(rolls[0].cursor.point.path_phase == NativePathPhase::Open);
-    CHECK(rolls[0].mark == 104.0);
-    CHECK(rolls[0].required == 10.0 * 104.0 * rate * 0.5);
+    CHECK(rolls[0].cursor.point.open_ms == T + kMinute);
+    CHECK(rolls[0].cursor.point.path_phase == NativePathPhase::Close);
+    CHECK(rolls[0].mark == 101.0);
+    CHECK(rolls[0].required == 10.0 * 101.0 * rate * 0.5);
     CHECK(host.margin_calls.empty());
 }
 
@@ -395,17 +395,43 @@ void short_side_and_mark_check() {
         near(host.rows()[0].exit_price, 100.0);
     }
 
-    // At 110 the short loses 10 * 10 * 2.5 = 250, above the cap of
-    // 200. Equity of 750 also falls below maintenance of 1375.
-    // The risk close covers the short before the next bar can open.
+    // The roll at the close arms a stop. Without a drawdown cap the
+    // next opening check sees the short and the high still ahead of it.
+    const std::vector<Bar> gap = {calm(0), calm(1), ohlc(2, 110, 120, 90, 100)};
     auto spec = roll_spec("fx-roll-short-risk");
     spec.margin = model(NativeLiquidationSizing::Flatten);
+    {
+        RollHost uncapped;
+        uncapped.open_units = -10.0;
+        run_bars(uncapped, spec, curve, gap);
+        REQUIRE(uncapped.margin_calls.size() == 1);
+        const auto openings = uncapped.offered(NativeMarginCheckKind::BarOpen);
+        REQUIRE(!openings.empty());
+        const auto& opening = openings.back();
+        CHECK(opening.position.signed_units == -10.0 && opening.mark == 120.0);
+        CHECK(uncapped.margin_calls[0].cursor.point.ordinal == opening.cursor.point.ordinal);
+    }
+
+    // At 110 the short loses 250, above the cap of 200. Risk covers
+    // the short before the opening margin check can take the stop.
     spec.risk.emplace().max_drawdown = NativeLossLimit{200.0, false};
     spec.risk->action = NativeRiskAction::FlattenAndBlock;
     RollHost host;
     host.open_units = -10.0;
-    run_bars(host, spec, curve, {calm(0), calm(1), ohlc(2, 110, 120, 90, 100)});
+    run_bars(host, spec, curve, gap);
     REQUIRE(host.native_risk_state().reason == no::RiskLimitKind::MaxDrawdown);
+    REQUIRE(host.points.size() >= 3);
+    const auto& roll = host.points[host.points.size() - 3];
+    const auto& after = host.points[host.points.size() - 2];
+    const auto& opening = host.points.back();
+    REQUIRE(roll.kind == NativeMarginCheckKind::FxRoll);
+    CHECK(!roll.liquidation_resting);
+    REQUIRE(after.kind == NativeMarginCheckKind::AfterApplied);
+    CHECK(after.position.signed_units == 0.0);
+    REQUIRE(opening.kind == NativeMarginCheckKind::BarOpen);
+    CHECK(roll.cursor.point.ordinal < opening.cursor.point.ordinal);
+    CHECK(opening.position.signed_units == 0.0 && opening.position.lot_count == 0);
+    CHECK(!opening.liquidation_resting);
     REQUIRE(!host.fills.empty());
     const auto& cover = host.fills.back();
     REQUIRE(cover.definition != nullptr);
@@ -592,7 +618,7 @@ void stream_twin() {
 
 int main() {
     test("rate step breaches with prices unchanged", rate_step_breaches_with_prices_unchanged);
-    test("a staged rate rolls at the next open price", staged_rate_rolls_at_the_next_open_price);
+    test("a staged rate rolls at the closing price", staged_rate_rolls_at_the_closing_price);
     test("suppressed roll is inert", suppressed_roll_is_inert_until_the_next_bar_open);
     test("a rolled level cannot trade on the previous segment",
          rolled_level_cannot_trade_on_the_previous_segment);

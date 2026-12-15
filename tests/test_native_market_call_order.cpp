@@ -1179,9 +1179,10 @@ void sizing_clock_with_and_without_limit() {
         host.run(bars, 2);
         completed(host);
         const auto fills = events<no::ExecutionAppliedEvent>(host);
-        // Size at acceptance and mark the open lots at the later price.
-        CHECK(fills.size() == 1 && fills.front().opened_units == 2
-              && host.native_marked_equity(110) == 10040);
+        // At acceptance 200 buys one unit at 100 and rate two.
+        // Marking it at 110 adds 20 to equity with either lot limit.
+        CHECK(fills.size() == 1 && fills.front().opened_units == 1
+              && host.native_marked_equity(110) == 10020);
     }
 }
 

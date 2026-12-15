@@ -82,10 +82,7 @@ double BacktestEngine::supplied_account_currency_fx_at(int64_t timestamp_ms) con
 }
 
 double BacktestEngine::active_account_currency_fx() const {
-    const auto* consumer = execution_consumer_slot_.ptr.get();
-    const auto at = consumer ? as_native_consumer(*consumer).active_fx_time(current_bar_.timestamp)
-                             : current_bar_.timestamp;
-    return account_currency_fx_at(at);
+    return account_currency_fx_at(current_bar_.timestamp);
 }
 
 // Reset per-run state, preserving handle configuration (test_handle_reuse_reset.cpp).

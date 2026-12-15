@@ -1,16 +1,16 @@
 /*
- * A margin check point
- * converts at the open of its cursor's chart bar on the declared FX curve.
+ * A margin check converts at its cursor's effective time on either
+ * a declared curve or a staged series.
  *
  * Every term of the maintenance test is FX-bearing — the requirement
  * Q * P * pv * fx * m, the marked equity it is compared with, and the level
- * solved from the two — so the rate has to be the one the curve has in force
- * when the checked bar opened. A callback may present a later instant:
+ * solved from the two — so they use the rate in force at that point.
+ * A callback may present a later instant:
  * a fill at the open can be delivered at the next boundary. That does
  * not change the rate used to value the open position.
  *
- * A sized request, execution terms and the margin model all use the rate
- * at the chart open, in batch and stream alike.
+ * A sized request uses the rate at its acceptance point's time.
+ * Execution and subsequent checks use their own effective times.
  *
  * The opening gate uses the same rate as the inspection. Its
  * placement site, run when a Sized{SizeTime::AtAcceptance} is accepted, read
@@ -622,7 +622,7 @@ no::Sized at_acceptance(no::SizeBasis basis) {
     return sized;
 }
 
-void staged_series_prices_each_calculation_at_its_open() {
+void staged_series_prices_each_calculation_at_its_close() {
     ClockHost host;
     host.calculation = [](Host& h) {
         if (h.calculations != 1) return;
@@ -638,13 +638,13 @@ void staged_series_prices_each_calculation_at_its_open() {
     REQUIRE(host.set_account_currency_fx_series(times, rates, 2));
     run_bars(host, spec, std::nullopt, {calm(0), calm(1), calm(2)});
 
-    // Cash buys four units before the first step. The next two bars
-    // each require half their opening notional, at rates two and three.
-    CHECK(host.physical_position().signed_units == 4.0);
+    // At +1, 400 cash buys two units at 100 and rate two.
+    // Both later calculations require half of 2 * 100 * 3.
+    CHECK(host.physical_position().signed_units == 2.0);
     const auto views = host.measured(NativeMarginCheckKind::Calculation);
     REQUIRE(views.size() == 2);
-    CHECK(views[0].required == 400.0);
-    CHECK(views[1].required == 600.0);
+    CHECK(views[0].required == 300.0);
+    CHECK(views[1].required == 300.0);
 }
 
 // A model whose per-side initial is positive, so it gates openings itself;
@@ -1100,7 +1100,7 @@ void opening_depends_on_the_position_at_execution() {
     CHECK(events<no::MatchRejectedEvent>(held).empty());
 }
 
-void call_uses_the_printed_tick_and_open_rate() {
+void call_uses_the_printed_tick_and_acceptance_rate() {
     auto s = clock_spec("call-basis");
     s.initial_margin_fraction = 1;
     AdmitHost tick;
@@ -1119,8 +1119,8 @@ void call_uses_the_printed_tick_and_open_rate() {
     s.initial_capital = 250;
     const NativeFxCurve curve{{T + 30000}, {2}};
     run_bars(rate, s, curve, {calm(0), calm(1)});
-    // The size froze at the interval's opening rate of one.
-    CHECK(rate.physical_position().signed_units == 1);
+    // The step precedes acceptance: 100 cash buys half a unit at rate two.
+    CHECK(rate.physical_position().signed_units == 0.5);
 }
 
 void stop_uses_the_opening_rate() {
@@ -1178,11 +1178,11 @@ void signal_units_keep_the_calls_equity_and_rate() {
         };
         run_bars(host, s, NativeFxCurve{{T + 2 * kMinute}, {2}},
                  {calm(0, 80), calm(1), calm(2)});
-        // At the call the ten units have gained 200. Half of 1300 buys
-        // six whole units at 100 even though the rate doubles at the fill.
+        // At +2 the gain is 10 * (100 - 80) * 2. Half of 1500 buys
+        // three whole units at 100 and rate two.
         const auto fills = events<no::ExecutionAppliedEvent>(host);
         REQUIRE(fills.size() == 2);
-        CHECK(fills.back().opened_units == 6);
+        CHECK(fills.back().opened_units == 3);
     }
 }
 
@@ -1601,8 +1601,8 @@ int main() {
     test("the tick route keeps its refusal", the_tick_route_keeps_its_refusal);
     test("placement gate converts at its acceptance point",
          placement_gate_converts_at_its_acceptance_point);
-    test("a staged series prices each calculation at its open",
-         staged_series_prices_each_calculation_at_its_open);
+    test("a staged series prices each calculation at its close",
+         staged_series_prices_each_calculation_at_its_close);
     test("the model spelling takes the same gate", the_model_spelling_takes_the_same_gate);
     test("placement gate refuses what its point cannot fund",
          placement_gate_refuses_what_its_point_cannot_fund);
@@ -1621,7 +1621,7 @@ int main() {
     test("the first price uses directional ticks", admission_prices_each_side_on_the_declared_tick);
     test("deferred size uses the candidate mark", deferred_quantity_uses_the_candidate_mark);
     test("opening depends on the current position", opening_depends_on_the_position_at_execution);
-    test("call tick and chart open rate", call_uses_the_printed_tick_and_open_rate);
+    test("call tick and acceptance rate", call_uses_the_printed_tick_and_acceptance_rate);
     test("stop price uses the opening rate", stop_uses_the_opening_rate);
     test("paid fees use the opening rate", a_payment_uses_the_opening_rate);
     test("the turn keeps the target at equality", reversal_preserves_the_exact_target);

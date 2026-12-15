@@ -4,7 +4,7 @@
  *
  * A current execution (NativeStrategyHost::execute_current) settles at its own
  * cursor: its terms, inspection, admission, preview and settlement convert at
- * the rate at the open of that cursor's bar. The execution's rate
+ * the rate in force at the cursor's effective time. The execution's rate
  * rides the terms facts (active_fx), the inspection
  * (inspect_native_*_at), the preview and settlement contexts
  * (PhysicalExecutionContext::account_fx, from which the one-lot and staged
@@ -14,10 +14,10 @@
  *
  * 1. In a bar-open frame (the clock at the bar's open) the command executes
  *    at the decision floor, a bar later, across an FX step. The execution's
- *    terms hook and the new lot's fee both use the opening rate. The
+ *    terms hook and the new lot's fee both use the execution rate. The
  *    command leaves the host's clock alone.
  * 2. A current close in the same frame books P&L, fees and excursions at
- *    the opening rate too.
+ *    the execution rate too.
  * 3. The kernel sources: execute_current names no clock;
  *    consume_matched_request writes it only when it is matching a driver
  *    point; the candidate inspection and the sized-basis resolution read no
@@ -200,7 +200,7 @@ void the_execution_converts_at_its_cursor_and_presents_nothing() {
     CHECK(found);
 }
 
-void staged_series_prices_a_current_close_at_its_interval_open() {
+void staged_series_prices_a_current_close_at_its_execution_time() {
     Host host;
     host.flatten = true;
     auto spec = spec_for("staged-close-rate");
@@ -213,15 +213,16 @@ void staged_series_prices_a_current_close_at_its_interval_open() {
     host.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
     CHECK(host.executed && host.executed_at == times[1]);
-    CHECK(host.hook_calls > 0 && host.hook_fx_instant == times[0]);
-    CHECK(host.hook_fx == rates[0]);
+    CHECK(host.hook_calls > 0 && host.hook_fx_instant == times[1]);
+    CHECK(host.hook_fx == rates[1]);
     CHECK(host.trades_.size() == 1);
     if (host.trades_.size() != 1) return;
     const Trade& row = host.trades_[0];
     CHECK(row.exit_time == times[1]);
-    // Entry: 15 at 100 before the first quote. Exit: 15 at 110 with rate 2.
-    CHECK(row.commission == 15.0 + 33.0);
-    CHECK(row.pnl == 300.0 - row.commission);
+    // Entry: 15 at 100 before the first quote. The close executes at +3,
+    // so both the exit fee and the gain on 15 units convert at 2.5.
+    CHECK(row.commission == 15.0 + 41.25);
+    CHECK(row.pnl == 375.0 - row.commission);
 }
 
 void a_current_close_books_its_row_at_the_execution_rate() {
@@ -379,8 +380,8 @@ int main() {
          the_execution_converts_at_its_cursor_and_presents_nothing);
     test("a current close books its row at the execution's rate",
          a_current_close_books_its_row_at_the_execution_rate);
-    test("a staged series prices a current close at its interval open",
-         staged_series_prices_a_current_close_at_its_interval_open);
+    test("a staged series prices a current close at its execution time",
+         staged_series_prices_a_current_close_at_its_execution_time);
     test("the kernel threads the rate", the_kernel_threads_the_rate);
     std::printf("R5 B-ADAPTER current execution rate: %d checks, %d failures\n", checks,
                 failures);

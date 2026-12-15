@@ -8815,7 +8815,7 @@ bool NativeExecutionConsumer::check_lot_limit(
             next.close = om::Order::Entry{};
             if (const auto* tx = std::get_if<no::Transact>(&order.intent)) {
                 if (point && !admit_placement_units(engine, tx->signed_units, point->price,
-                        engine.account_currency_fx_at(fx_time(point->decision.coordinate)))) return;
+                        engine.account_currency_fx_at(point->decision.coordinate.effective_time_ms))) return;
                 next.steps = steps(tx->signed_units);
             } else if (const auto* turn = std::get_if<no::ReverseTo>(&order.intent)) {
                 next.steps = steps(turn->signed_units);
@@ -8823,7 +8823,8 @@ bool NativeExecutionConsumer::check_lot_limit(
                 if (!point) return;
                 const auto& sized = std::get<no::Sized>(order.intent);
                 const double price = sizing_point_price(engine, *spec, sized, order.trigger, point->price);
-                const double fx = engine.account_currency_fx_at(fx_time(point->decision.coordinate));
+                const double fx = engine.account_currency_fx_at(
+                    point->decision.coordinate.effective_time_ms);
                 const double mark = engine.round_to_mintick(point->price);
                 const auto units = sized_units_preview(sized, price, engine.marked_equity_at(mark, fx), fx);
                 if (!units || !no::quantity_on_grid(*units, step)) return;
