@@ -1,6 +1,7 @@
 #include "../src/source/order_link_run.hpp"
 
 #include <orders/sizes.hpp>
+#include <pineforge/run_failure.hpp>
 #include <pineforge/source/order_link.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -223,6 +224,41 @@ OrderLink::Exit whole_exit(const char* id, const char* from_entry) {
     exit.qty = exit.limit = exit.stop = exit.profit = exit.loss = none;
     exit.trail_price = exit.trail_points = exit.trail_offset = none;
     return exit;
+}
+
+void exit_leg_text_before_target() {
+    Strategy s;
+    s.begin();
+    auto exit = whole_exit("out", "missing");
+    exit.comment = "common";
+    exit.comment_profit = "";
+    exit.comment_trailing = "trail";
+    int calls = 0;
+    s.play(flat(0, 50), [&](const Piece&, bool) {
+        ++calls;
+        // Empty, omitted and nonempty text are all valid without a matching lot.
+        s.link.exit(exit);
+        const auto reject = [&](const char* leg, auto member) {
+            auto bad = exit;
+            bad.*member = std::string("ok\0\x80", 4);
+            RunFailureValue failure;
+            try {
+                s.link.exit(bad);
+            } catch (const RunFailureInfo& error) {
+                failure = error.run_failure();
+            }
+            const auto result = failure.code == RunFailureCode::none
+                ? "accepted" : run_failure_code_name(failure.code);
+            if (check(leg, std::string("strategy_value_invalid"), result))
+                check(leg, R"({"field":"exit.comment","reason":"invalid_unicode"})",
+                      failure.args ? *failure.args : std::string{});
+        };
+        reject("profit", &OrderLink::Exit::comment_profit);
+        reject("loss", &OrderLink::Exit::comment_loss);
+        reject("trailing", &OrderLink::Exit::comment_trailing);
+    });
+    check("NOT COMPARED: exit calculation count", 1, calls);
+    s.link.end();
 }
 
 void younger_exit(int d) {
@@ -1044,6 +1080,7 @@ int main() {
     run("exact quotient from flat", exact_quotient_entry, 1);
     run("exact quotient turning long to short", exact_quotient_entry, -1);
     run("declared tick with price bands", [](int) { tick_table(); }, 1);
+    run("exit leg text before target lookup", [](int) { exit_leg_text_before_target(); }, 1);
     for (int d : {1, -1}) {
         run("market and reuse", market_and_reuse, d);
         run("resting orders", resting_orders, d);
