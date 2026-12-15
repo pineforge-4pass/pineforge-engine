@@ -123,7 +123,8 @@ struct Expected {
     // printed "" there: a silent failure).
     const char* text;
     int status;  // strategy_last_run_status, as base reported it
-    int trades;  // the report's total_trades, as base reported it (-1: no report)
+    int trades;  // Completed runs count all closes, including any range-end close.
+                 // Other rows keep the base count (-1: no report).
 };
 
 Observed observe(void* s) {
@@ -321,7 +322,8 @@ void preparation_rows(const std::vector<pineforge::Bar>& minute,
 void matrix_rows(const std::vector<pineforge::Bar>& minute) {
     Handle h(rfc::kMatrix);
     // TradingView accepts [1] as the first column of an empty matrix on the first bar (reading rz2m15)
-    expect_row("matrix_add_col_empty", h.run(minute, "1", "1"), {"", "", "", 0, 1});
+    // Host contract (pineforge.h pf_report_t total_trades): 29 closes by the script and 1 range-end close of the position still open after the last bar.
+    expect_row("matrix_add_col_empty", h.run(minute, "1", "1"), {"", "", "", 0, 30});
     auto matrix = pineforge::PineGenericMatrix<int>::new_(0, 0, 0);
     matrix.add_col(0, std::vector<int>{1});
     try {
