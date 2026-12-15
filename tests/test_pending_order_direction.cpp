@@ -115,6 +115,7 @@ bool Script::stopped() const {
         + "\",\"rule\":\"unsupported_combination\"}";
     const std::string code = pineforge::run_failure_code_of(*this);
     const std::string actual = pineforge::run_failure_args_of(*this);
+    // No TradingView reading covers a waiting order's id called again for the other side (stop the script, replace the order, or keep both); probe row.
     if (!returned && last_bar == row.at && last_run_status() == 1
         && native_state().kind == NativeLifecycleKind::Failed && fills.empty()
         && code == "pine_invalid_argument" && actual == args && last_error() == message)

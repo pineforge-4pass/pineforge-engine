@@ -278,6 +278,19 @@ public:
         repeat_ = 0;
     }
 
+    // Keep same-side amendments and the IDs targeted by exits and closes.
+    // Cancel only a waiting entry or order that would block the new side.
+    void cancel_opposite(const char* id, bool is_long) {
+        using Family = source::PineOrderFamily;
+        bool opposite = false;
+        link_.standing_orders([&](const source::OrderLink::StandingOrder& order) {
+            opposite = (order.family == Family::Entry || order.family == Family::Order)
+                && order.id == id && order.buy != is_long;
+            return !opposite;
+        });
+        if (opposite) strategy_cancel(id);
+    }
+
     std::vector<std::uint64_t> folds;
 
 private:
@@ -338,9 +351,11 @@ void command(PubHost& h, Random& s, const Bar& bar) {
     const double off = 0.25 * (1 + s.below(10));
     switch (s.below(8)) {
     case 0: case 1:
+        h.cancel_opposite(id, is_long);
         h.strategy_entry(id, is_long);
         break;
     case 2:
+        h.cancel_opposite(id, is_long);
         h.strategy_entry(id, is_long, is_long ? bar.close - off : bar.close + off);
         break;
     case 3: {
@@ -357,6 +372,7 @@ void command(PubHost& h, Random& s, const Bar& bar) {
         break;
     case 6: {
         const double qty = 1.0 + s.below(3);
+        h.cancel_opposite(id, is_long);
         h.strategy_order(id, is_long, qty);
         break;
     }
@@ -547,9 +563,11 @@ Scenario storm(std::uint64_t seed, bool magnifier) {
             const double off = 0.25 * (1 + w.below(12));
             switch (w.below(13)) {
             case 0: case 1: case 2:
+                h.cancel_opposite(id, is_long);
                 h.strategy_entry(id, is_long);
                 break;
             case 3:
+                h.cancel_opposite(id, is_long);
                 h.strategy_entry(id, is_long, kNa, is_long ? bar.close + off : bar.close - off);
                 break;
             case 4: {
@@ -574,6 +592,7 @@ Scenario storm(std::uint64_t seed, bool magnifier) {
                 break;
             case 9: {
                 const double qty = 1.0 + w.below(2);
+                h.cancel_opposite(id, is_long);
                 h.strategy_order(id, is_long, qty);
                 break;
             }

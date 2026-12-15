@@ -174,6 +174,7 @@ public:
         case Scenario::Revive:
         case Scenario::Cascade:
             set_syminfo_mintick(0.01);
+            set_syminfo_metadata("qty_step", 0.0001);
             config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
             config.default_qty_value = 100.0;
             config.pyramiding = 1;
@@ -672,8 +673,9 @@ constexpr std::uint64_t kRevive_folded[] = {
 // expectation corrected (WIN-CX exit-scratch re-pin): kRevive_final 7978209211941437796ull -> 8156441728385706581ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
 constexpr std::uint64_t kRevive_final = 3414169365089293336ull;
 constexpr Trade kRevive_trades[] = {
-    {1736121660000LL, 1736121780000LL, 100, 170, 47.058823529411768, 0},
-    {1736121660000LL, 1736121840000LL, 100, 180, 52.941176470588232, 0},
+    // Derived from rule 21b (machine play): the margin call closes 4 × floor(missing / (price × rate) / step) steps; the revived stop closes what remains.
+    {1736121660000LL, 1736121780000LL, 100, 170, 47.058800000000005, 0},
+    {1736121660000LL, 1736121840000LL, 100, 180, 52.941200000000002, 0},
 };
 
 // expectation corrected (kReviveMag_rows, 7 of 7 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); receipt cursors and trades did not move:
@@ -743,6 +745,7 @@ constexpr std::uint64_t kReviveMag_folded[] = {
 // expectation corrected (WIN-CX exit-scratch re-pin): kReviveMag_final 9402276759429607197ull -> 17062560938029905380ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
 constexpr std::uint64_t kReviveMag_final = 11842303038970004765ull;
 constexpr Trade kReviveMag_trades[] = {
+    // No TradingView reading covers the spike's margin cut and revived stop with the magnifier on but no finer bars; probe row.
     {1736121660000LL, 1736121840000LL, 100, 175, 100, 0},
 };
 
@@ -814,8 +817,9 @@ constexpr std::uint64_t kCascade_folded[] = {
 // expectation corrected (WIN-CX exit-scratch re-pin): kCascade_final 4624298573885067080ull -> 16163339896069981627ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
 constexpr std::uint64_t kCascade_final = 7508701803590992357ull;
 constexpr Trade kCascade_trades[] = {
-    {1736121660000LL, 1736121780000LL, 100, 170, 47.058823529411768, 0},
-    {1736121660000LL, 1736121780000LL, 100, 170, 52.941176470588232, 0},
+    // Derived from rule 21b (machine play): the margin call closes 4 × floor(missing / (price × rate) / step) steps; the revived stop closes what remains.
+    {1736121660000LL, 1736121780000LL, 100, 170, 47.058800000000005, 0},
+    {1736121660000LL, 1736121780000LL, 100, 170, 52.941200000000002, 0},
 };
 
 // expectation corrected (kCascadeMag_rows, 7 of 7 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); receipt cursors and trades did not move:
@@ -886,6 +890,7 @@ constexpr std::uint64_t kCascadeMag_folded[] = {
 // expectation corrected (WIN-CX exit-scratch re-pin): kCascadeMag_final 4986583732974436248ull -> 11378242231419926908ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
 constexpr std::uint64_t kCascadeMag_final = 12712837379969006038ull;
 constexpr Trade kCascadeMag_trades[] = {
+    // No TradingView reading covers which bar it exits on or which trade gets which part with the magnifier on; probe row.
     {1736121660000LL, 1736121840000LL, 100, 168, 19.047619047619047, 0},
     {1736121660000LL, 1736121840000LL, 100, 168, 80.952380952380949, 0},
 };
@@ -1908,8 +1913,10 @@ constexpr std::uint64_t kGroups_folded[] = {
 // expectation corrected (WIN-CX exit-scratch re-pin): kGroups_final 5687380306928373147ull -> 4817697834117593881ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
 constexpr std::uint64_t kGroups_final = 8243036929427660294ull;
 constexpr Trade kGroups_trades[] = {
-    {1736121840000LL, 1736122020000LL, 102.25, 100.75, 1, 0},
-    {1736122020000LL, 1736122500000LL, 100.25, 100.5, 2, 0},
+    // Derived from rule 15 (machine play): A buys two at 100.75 on bar 6 and covers the short o1 opened at 102.25.
+    {1736121840000LL, 1736121960000LL, 102.25, 100.75, 1, 0},
+    // Derived from rule 16 (machine play): A opens one long with the remainder; close_all sells it at bar 7's open.
+    {1736121960000LL, 1736122020000LL, 100.75, 100.75, 1, 0},
     {1736122500000LL, 1736122800000LL, 100.5, 102.5, 1, 0},
     {1736122500000LL, 1736122980000LL, 100.5, 101, 1, 0},
     {1736122680000LL, 1736122980000LL, 101, 101, 2, 0},
@@ -2246,9 +2253,13 @@ constexpr std::uint64_t kGroupsMag_folded[] = {
 // expectation corrected (WIN-CX exit-scratch re-pin): kGroupsMag_final 8217882536285449369ull -> 16300073900614754075ull, because the exit-scratch folds (3c6f46d159, 4b5ef3dd28) and the removal of the scope-allocation counter fold (82ab96884e, LAB-QUIETFIX) move the broker-state hash; the trades, at_bar and folded values did not move; harvested with PINEFORGE_P4_HARVEST on 14da9f0d82 (.lane-out/receipts-harvest.txt).
 constexpr std::uint64_t kGroupsMag_final = 14608866999076498616ull;
 constexpr Trade kGroupsMag_trades[] = {
+    // No TradingView reading covers the grouped buy's fill price between the open and low without finer bars; probe row.
     {1736121840000LL, 1736122020000LL, 102.25, 100.75, 1, 0},
+    // No TradingView reading covers the remaining unit's entry price on that magnified buy without finer bars; probe row.
     {1736122020000LL, 1736122500000LL, 100.25, 100.5, 2, 0},
+    // No TradingView reading covers whether the first slice of the magnified reduce pair enters at the open or the low; probe row.
     {1736122500000LL, 1736122800000LL, 100, 102.5, 1, 0},
+    // No TradingView reading covers which entry price the second slice carries into close_all without finer bars; probe row.
     {1736122500000LL, 1736122980000LL, 100, 101, 1, 0},
     {1736122680000LL, 1736122980000LL, 101, 101, 2, 0},
     {1736123280000LL, 1736123400000LL, 102.25, 100.75, 1, 0},
@@ -2590,7 +2601,10 @@ constexpr Trade kStopLimit_trades[] = {
     {1736122980000LL, 1736123100000LL, 101, 100.75, 1, 0},
     {1736123160000LL, 1736123340000LL, 101.25, 101.5, 1, 0},
     {1736123160000LL, 1736123400000LL, 101.25, 101, 1, 0},
-    {1736123580000LL, 1736123700000LL, 100.5, 102, 1, 0},
+    // Derived from rule 13 (machine play): SO sells at bar 33's open; SL arms at 101.75 and buys two at bar 34's close.
+    {1736123580000LL, 1736123640000LL, 100.5, 101.5, 1, 0},
+    // Derived from rule 16 (machine play): one unit covers SO and the other opens a long that close_all sells at 102.
+    {1736123640000LL, 1736123700000LL, 101.5, 102, 1, 0},
     {1736123880000LL, 1736123940000LL, 101.5, 100.75, 1, 1},
 };
 
@@ -2927,7 +2941,10 @@ constexpr Trade kStopLimitMag_trades[] = {
     {1736122980000LL, 1736123100000LL, 101, 100.75, 1, 0},
     {1736123160000LL, 1736123340000LL, 101, 101.5, 1, 0},
     {1736123160000LL, 1736123400000LL, 101, 101, 1, 0},
-    {1736123580000LL, 1736123700000LL, 100.5, 102, 1, 0},
+    // Derived from rule 13 (machine play): SO sells at bar 33's open; SL arms at 101.75 and buys two at bar 34's close.
+    {1736123580000LL, 1736123640000LL, 100.5, 101.5, 1, 0},
+    // Derived from rule 16 (machine play): one unit covers SO and the other opens a long that close_all sells at 102.
+    {1736123640000LL, 1736123700000LL, 101.5, 102, 1, 0},
     {1736123880000LL, 1736123940000LL, 101.5, 100.75, 1, 1},
 };
 
@@ -3313,10 +3330,10 @@ void a_commandless_read_allocates_nothing(bool magnifier) {
     }
     CHECK(last_command > 0);
     CHECK(high_water > last_command);
-    CHECK(host.receipt_cursor() > last_command);
+    const auto& journal = NativeExecutionConsumer::bound(host);
+    CHECK(journal.event_high_water() > last_command);
     const std::uint64_t terminal = host.terminal_cursor();
     // Start the read at the last command without writing either hash input.
-    const auto& journal = NativeExecutionConsumer::bound(host);
     const auto terminal_high_water = journal.terminal_receipt_high_water();
     std::size_t allocations = global_allocation::allocations;
     const bool saw_command = journal.visit_commands_after(
@@ -3331,7 +3348,7 @@ void a_commandless_read_allocates_nothing(bool magnifier) {
     CHECK(!saw_command);
     CHECK(end == high_water);
     CHECK(journal.terminal_receipt_high_water() == terminal_high_water);
-    CHECK(host.receipt_cursor() == high_water);
+    CHECK(journal.event_high_water() == high_water);
     CHECK(host.terminal_cursor() == terminal);
 }
 #endif

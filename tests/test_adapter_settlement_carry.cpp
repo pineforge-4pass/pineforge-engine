@@ -65,7 +65,7 @@ public:
         CHECK(std::round(std::abs(position.signed_units) / run.market.step) == held);
         CHECK(event.filled_working > 0);
         CHECK(std::round(event.filled_working / run.market.step)
-              == std::round((event.opened_units + event.closed_units) / run.market.step));
+              == std::round((std::abs(event.opened_units) + event.closed_units) / run.market.step));
         lines.push_back("applied " + bits(event.resolved_price) + "/" + bits(event.opened_units)
                         + "/" + bits(event.closed_units) + " balance=" + bits(position.signed_units));
         ++settlements;
