@@ -857,8 +857,7 @@ void source::PineStrategyHost::on_native_tick(
         ? request_chart_caller_for(context.decision.script_interval.open_ms) : 0;
     PineRequestCallerScope caller_scope(*this, input_caller, chart_caller);
     scheduler_.tick(tick, context, *this);
-    // The request feed takes only the first trade of an input interval.
-    // Orders see every trade, even when the feed has nothing more to do.
+    // Requests count each input once. Orders see every trade.
     if (realtime) scheduler_.trade(tick.close, context.decision, *this);
 }
 
@@ -1857,7 +1856,9 @@ std::uint64_t source::PineStrategyHost::request_input_caller(
     key.kind = 1;
     key.first = context.coordinate.input_interval_index;
     key.second = context.input_interval.open_ms;
-    key.third = context.script_interval.open_ms;
+    // A passthrough stream can label the script interval with the trade time.
+    // Its interval index stays with the input through all of its revisions.
+    key.third = context.coordinate.interval_index;
     return request_caller_id(key);
 }
 
@@ -2122,7 +2123,9 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
                 "request.security: requested timeframe is finer than input; supply finer bars");
         }
     }
-    cursor.aggregator = TimeframeAggregator(timeframe, input_tf_, cursor.timezone, cursor.session);
+    // A request on the input clock reads the input bar itself.
+    if (input_seconds <= 0 || requested_seconds != input_seconds)
+        cursor.aggregator = TimeframeAggregator(timeframe, input_tf_, cursor.timezone, cursor.session);
     apply_request_calendar(cursor.aggregator, timeframe);
     cursor.request_selection_enabled = lookahead && !gaps && !lower_array
         && !heikinashi && !cursor.no_loaded_bars && !cursor.subdivision;
@@ -2230,6 +2233,7 @@ void source::PineRuntimeSecurityCursor::feed(
         }
         last_request_delivery = facts;
     };
+    const auto previous_input = prior_input;
     if (prior_input == std::numeric_limits<std::int64_t>::min()
         || tf_change(prior_input, event.bar.timestamp, chart_timeframe, timezone, session)) {
         chart_open = event.bar.timestamp;
@@ -2253,13 +2257,6 @@ void source::PineRuntimeSecurityCursor::feed(
         }
         return;
     }
-    const bool has_dates = owner && !owner->foreign_context_ && !owner->symbol_calendar().empty();
-    const auto aggregate = [&] {
-        if (!has_dates) return aggregator.feed(event.bar);
-        const auto trading_days = owner->scoped_trading_days();
-        return owner->aggregate_request_input(aggregator, event.bar, owner->input_tf_, timeframe,
-            0, 0, !lookahead_on, owner->symbol_calendar(), timezone, session);
-    }();
     const auto publish = [&](Bar bar, bool complete) {
         if (!complete && (lower_array || !lookahead_on)) return;
         slot_new = bar.timestamp != slot_open;
@@ -2271,6 +2268,16 @@ void source::PineRuntimeSecurityCursor::feed(
         deliver_one(bar, complete);
         if (lower_array) ++sub_bar_index;
     };
+    if (owner && !parent.requested_body && !owner->foreign_context_
+        && owner->feed_historical_request(*this, event, previous_input, publish)) return;
+
+    const bool has_dates = owner && !owner->foreign_context_ && !owner->symbol_calendar().empty();
+    const auto aggregate = [&] {
+        if (!has_dates) return aggregator.feed(event.bar);
+        const auto trading_days = owner->scoped_trading_days();
+        return owner->aggregate_request_input(aggregator, event.bar, owner->input_tf_, timeframe,
+            0, 0, !lookahead_on, owner->symbol_calendar(), timezone, session);
+    }();
     if (aggregate.earlier_completion) publish(aggregate.earlier_completion->bar, true);
     publish(aggregate.bar, aggregate.is_complete);
 }

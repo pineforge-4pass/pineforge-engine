@@ -202,17 +202,14 @@ void source::PineStrategyHost::register_security_lower_tf_eval(
 
 
 bool source::PineStrategyHost::security_series_slot_is_new(int sec_id) const noexcept {
-    if (security_history_publication_replay_) {
-        return false;
+    for (auto it = request_delivery_stack_.rbegin(); it != request_delivery_stack_.rend(); ++it) {
+        if (!it->runtime_cursor && it->sec_id == sec_id)
+            return it->slot_write == SlotWrite::Append;
     }
+    // Outside a callback there is no write. Preserve the raw aggregate query.
     for (const auto& state : security_eval_states_) {
-        if (state.sec_id != sec_id) {
-            continue;
-        }
-        const auto pine = pine_security_states_.find(sec_id);
-        const bool lookahead_on =
-            pine != pine_security_states_.end() && pine->second.lookahead_on;
-        return !lookahead_on || state.current_sub_bar_count <= 1;
+        if (state.sec_id == sec_id)
+            return !pine_security_state(sec_id).lookahead_on || state.current_sub_bar_count <= 1;
     }
     return true;
 }
@@ -291,6 +288,27 @@ source::PineRequestReadBinding source::PineStrategyHost::current_request_read(
     return binding;
 }
 
+bool source::PineStrategyHost::same_requested_bucket(
+        const SecurityEvalState& state, const Bar& bar) {
+    // A sparse first child can be stamped later than its bucket's open.
+    const auto previous = state.current_bar.timestamp;
+    return previous == bar.timestamp
+        || state.aggregator.bucket_open_ms(previous) == state.aggregator.bucket_open_ms(bar.timestamp);
+}
+
+void source::PineStrategyHost::dispatch_requested_slot(
+        SecurityEvalState& state, const PineSecurityEvalState& pine, const Bar& bar) {
+    // Compare before replacing the prior bar. A slot is open only if this
+    // site already delivered this requested bucket at this history address.
+    auto& frame = request_delivery_stack_.back();
+    const auto slot = frame.delivery.requested_slot;
+    const bool open = slot >= 0 && pine.last_request_delivery.requested_slot == slot
+        && same_requested_bucket(state, bar);
+    frame.slot_write = open ? SlotWrite::Rewrite : SlotWrite::Append;
+    state.current_bar = bar;
+    dispatch_security_eval(state, bar, frame.delivery.publication, slot);
+}
+
 void source::PineStrategyHost::dispatch_pine_request(
         SecurityEvalState& state, const Bar& bar, bool publication,
         std::int64_t requested_slot, bool actual_complete, const Bar* chart_bar) {
@@ -345,7 +363,7 @@ void source::PineStrategyHost::dispatch_pine_request(
         foreign_context_ == nullptr);
     try {
         PineRequestDeliveryScope delivery_scope(*this, state.sec_id, delivery, bar.timestamp);
-        dispatch_security_eval(state, bar, publication, requested_slot);
+        dispatch_requested_slot(state, pine, bar);
         if (chart_bar) {
             if (auto* publisher = dynamic_cast<PineSecurityChartPublisher*>(this)) {
                 internal::AmbientBarContextScope bar_scope(
@@ -979,7 +997,6 @@ void source::PineStrategyHost::pine_drain_native_fixed_security(
                state, horizon_ms, input_ms, next_input_ms)) {
         Bar bar = completed->bar;
         pine.apply_heikin_ashi(bar, true);
-        state.current_bar = bar;
         state.current_sub_bar_count = 1;
         ++state.eval_complete_count;
         pine.last_published_label = bar.timestamp;
@@ -1009,6 +1026,15 @@ void source::PineStrategyHost::scheduler_finish_native_fixed_security(const Bar&
         // Its close must never replace this observable chart's own close.
         pine_drain_native_fixed_security(state, horizon);
     }
+}
+
+void source::PineStrategyHost::dispatch_partial_request(
+        SecurityEvalState& state, Bar bar, bool publish, const Bar* chart_bar) {
+    auto& pine = pine_security_state(state.sec_id);
+    // Transform a copy so later observations still fold into the raw bar.
+    pine.apply_heikin_ashi(bar, false);
+    ++state.eval_partial_count;
+    dispatch_pine_request(state, bar, publish, state.eval_complete_count, false, chart_bar);
 }
 
 void source::PineStrategyHost::pine_feed_security_eval_state(
@@ -1132,7 +1158,6 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
             for (const Bar& b : ltf_bars) {
                 if (past_end(b)) break;
                 state.feed_count++;
-                state.current_bar = b;
                 state.current_sub_bar_count = 1;
                 state.eval_complete_count++;
                 dispatch_pine_request(state, b, true,
@@ -1305,7 +1330,6 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
                 const bool rewrite = state.eval_partial_count > 0 && state.ta_bar_index == slot
                     && state.aggregator.bucket_open_ms(state.current_bar.timestamp) == period;
                 pine.apply_heikin_ashi(bar, complete);
-                state.current_bar = bar;
                 state.current_sub_bar_count = rewrite ? 2 : 1;
                 if (complete) {
                     ++state.eval_complete_count;
@@ -1483,7 +1507,6 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
             || (pine.series_selected_timeframe && pine.historical_projection_cursor == 0
                 && state.aggregator.bucket_open_ms(state.current_bar.timestamp)
                     == state.aggregator.bucket_open_ms(projected_bar.timestamp)));
-        state.current_bar = projected_bar;
         state.current_sub_bar_count = rewrite ? 2 : 1;
         if (projection->is_complete) {
             state.eval_complete_count++;
@@ -1539,7 +1562,6 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         auto& earlier = *ab.earlier_completion;
         substitute_native_security_bar(state, earlier.bar);
         pine.apply_heikin_ashi(earlier.bar, true);
-        state.current_bar = earlier.bar;
         // With lookahead the pending bucket already owns the open slot.
         state.current_sub_bar_count = pine.lookahead_on
             ? std::max(2, earlier.sub_bar_count) : earlier.sub_bar_count;
@@ -1557,7 +1579,6 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         // peeks keep the running aggregate.
         substitute_native_security_bar(state, ab.bar);
         pine.apply_heikin_ashi(ab.bar, true);
-        state.current_bar = ab.bar;
         state.eval_complete_count++;
         // For a plain request.security whose target TF is strictly finer than script_tf
         // (publish_gate_tf_seconds > 0), the security's own aggregator completes multiple times per
@@ -1566,9 +1587,8 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         // (``expr[1]``) should latch as "confirmed as of the previous calling bar" the NEXT time
         // the calling script reads it. Suppress ``is_complete`` (so codegen's gated hist.push()
         // does not fire) for every other, intermediate completion; the underlying TA state keeps
-        // advancing regardless (compute()/recompute() dispatch is driven by current_sub_bar_count,
-        // not by this flag) — only the exposed history buffer's advance is gated.
-        // eval_complete_count/current_bar bookkeeping above stays driven by the real completion.
+        // advancing regardless — only the exposed history buffer's advance is gated.
+        // eval_complete_count still tracks real completions.
         bool publish = true;
         if (pine.publish_gate_tf_seconds > 0 && script_tf_seconds_ > 0) {
             // Merge finer-context history on the event that the calling chart aggregator actually
@@ -1618,28 +1638,19 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         if ((boundary_emission || state.aggregator.has_pending_partial())
             && past_end(state.aggregator.current())) return;
         if (boundary_emission) {
-            Bar fresh = state.aggregator.current();
-            pine.apply_heikin_ashi(fresh, false);
-            state.current_bar = fresh;
             state.current_sub_bar_count = 1;
-            state.eval_partial_count++;
             const bool peek_publish = pine.publish_gate_tf_seconds > 0
                 && calling_bar_complete;
-            dispatch_pine_request(state, fresh, peek_publish,
-                                  state.eval_complete_count, false, chart_bar);
+            dispatch_partial_request(state, state.aggregator.current(), peek_publish, chart_bar);
         }
     } else if (pine.lookahead_on) {
-        pine.apply_heikin_ashi(ab.bar, false);
-        state.current_bar = ab.bar;
-        state.eval_partial_count++;
         // A shortened calling bar can complete while the finer requested
         // bucket is partial. Publish that current requested-context value to
         // merged history without adding a second evaluator/TA dispatch.
         const bool publish = pine.publish_gate_tf_seconds > 0
             && calling_bar_complete;
         // Partial (in-progress) bucket: the index the completion will carry.
-        dispatch_pine_request(state, ab.bar, publish,
-                              state.eval_complete_count, false, chart_bar);
+        dispatch_partial_request(state, ab.bar, publish, chart_bar);
     } else {
         state.current_bar = ab.bar;
         if (pine.gaps_on) {
@@ -1689,7 +1700,6 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
                 state.current_sub_bar_count = own.sub_bar_count;
                 substitute_native_security_bar(state, own.bar);
                 pine.apply_heikin_ashi(own.bar, true);
-                state.current_bar = own.bar;
                 state.eval_complete_count++;
                 pine.last_published_label = own.bar.timestamp;
                 dispatch_pine_request(state, own.bar, true,
@@ -1720,7 +1730,6 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
             state.current_sub_bar_count = tail.sub_bar_count;
             substitute_native_security_bar(state, tail.bar);
             pine.apply_heikin_ashi(tail.bar, true);
-            state.current_bar = tail.bar;
             state.eval_complete_count++;
             pine.last_published_label = tail.bar.timestamp;
             dispatch_pine_request(state, tail.bar, true,

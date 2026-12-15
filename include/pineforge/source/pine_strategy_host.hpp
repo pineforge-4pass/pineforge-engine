@@ -1060,6 +1060,8 @@ private:
     friend void PineSecurityEvalState::apply_heikin_ashi(Bar&, bool);
     friend struct ReportSinkEquityTestAccess;
 
+    enum class SlotWrite : std::uint8_t { Append, Rewrite };
+
     struct RequestDeliveryFrame {
         int sec_id = -1;
         // Exact operational identity, never a wildcard static sec_id and never
@@ -1071,6 +1073,9 @@ private:
         // The live index of the site already resolved by the synthesis loop.
         // Borrowed only for that batch's delivery scope.
         const int* synthesized_index = nullptr;
+        // Static evaluator callbacks can open a slot after several inputs
+        // or finish a slot that only ever saw one.
+        SlotWrite slot_write = SlotWrite::Append;
     };
     struct RequestCallerKey {
         std::uint8_t kind = 0;
@@ -1198,6 +1203,8 @@ private:
     void set_request_caller_scope(std::uint64_t caller,
                                   std::uint64_t chart_caller) noexcept;
     void reset_request_delivery_state() noexcept;
+    static bool same_requested_bucket(const SecurityEvalState&, const Bar&);
+    void dispatch_requested_slot(SecurityEvalState&, const PineSecurityEvalState&, const Bar&);
     void dispatch_pine_request(SecurityEvalState&, const Bar&, bool publication,
                                std::int64_t requested_slot, bool actual_complete,
                                const Bar* chart_bar = nullptr);
@@ -1346,6 +1353,9 @@ private:
     void init_security_eval_states_for_run(const std::string& effective_input_tf);
     void prepare_historical_security_lookahead_projections(
         const Bar* input_bars, int n_input, const std::string& effective_input_tf);
+    bool feed_historical_request(PineRuntimeSecurityCursor&, const RuntimeContextEvent&,
+                                 std::int64_t previous_input,
+                                 const PineRuntimeSecurityCursor::Delivery&);
     void clear_historical_security_lookahead_projections();
     bool scheduler_feed_security_input(const Bar&, std::int64_t next_input_ms,
                                        bool calling_bar_complete,
@@ -1362,6 +1372,7 @@ private:
     // (src/source/pine_security_eval.cpp).
     void pine_feed_security_eval_state(SecurityEvalState& state, const Bar& input_bar,
                                        bool calling_bar_complete = false);
+    void dispatch_partial_request(SecurityEvalState&, Bar, bool publish, const Bar* chart_bar);
     bool pine_native_fixed_security_clock(const SecurityEvalState&) const;
     void pine_begin_native_fixed_chart(SecurityEvalState&, std::int64_t chart_open);
     void pine_drain_native_fixed_security(SecurityEvalState&, std::int64_t horizon_ms,

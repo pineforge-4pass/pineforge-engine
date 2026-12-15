@@ -498,6 +498,9 @@ public:
     /// Current in-progress bar.
     Bar current() const;
 
+    /// Merge another print of the current input without advancing the input count.
+    Bar revise_current(const Bar& print) noexcept;
+
     /// RATIO (fixed intraday target) only: whether the bucket in progress
     /// holds sub-bars no completion has emitted yet -- the tail of a chart
     /// bar whose last sub-bars never reached the bucket's count, real end

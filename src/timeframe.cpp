@@ -1334,12 +1334,23 @@ void TimeframeAggregator::reset_current(const Bar& bar) {
     current_emitted_complete_ = false;
 }
 
+namespace {
+// The first observation owns the open and timestamp. Only the caller counts inputs.
+void merge_bar_values(Bar& current, const Bar& bar) noexcept {
+    if (bar.high > current.high) current.high = bar.high;
+    if (bar.low < current.low) current.low = bar.low;
+    current.close = bar.close;
+    current.volume += bar.volume;
+}
+} // namespace
+
+Bar TimeframeAggregator::revise_current(const Bar& print) noexcept {
+    merge_bar_values(current_bar_, print);
+    return current_bar_;
+}
+
 void TimeframeAggregator::merge_into_current(const Bar& bar) {
-    // open stays from the first bar, timestamp stays from first bar
-    if (bar.high > current_bar_.high) current_bar_.high = bar.high;
-    if (bar.low < current_bar_.low)   current_bar_.low = bar.low;
-    current_bar_.close = bar.close;
-    current_bar_.volume += bar.volume;
+    merge_bar_values(current_bar_, bar);
     ++sub_bar_count_;
 }
 
@@ -1467,9 +1478,7 @@ std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
 // machines big enough to deserve their own functions. They cannot be private
 // members on TimeframeAggregator without modifying timeframe.hpp, so they
 // live as free helpers and receive a ``FeedState`` reference-pack that
-// ``feed()`` populates from its own (private) members. ``feed_reset_current``
-// / ``feed_merge_into_current`` mirror the private member-method versions
-// above; the duplication is local and trivial (3-5 lines each).
+// ``feed()`` populates from its own (private) members.
 
 namespace {
 
@@ -1525,11 +1534,7 @@ void feed_reset_current(FeedState s, const Bar& bar) {
 }
 
 void feed_merge_into_current(FeedState s, const Bar& bar) {
-    // open stays from the first bar, timestamp stays from first bar
-    if (bar.high > s.current_bar.high) s.current_bar.high = bar.high;
-    if (bar.low  < s.current_bar.low)  s.current_bar.low  = bar.low;
-    s.current_bar.close = bar.close;
-    s.current_bar.volume += bar.volume;
+    merge_bar_values(s.current_bar, bar);
     ++s.sub_bar_count;
 }
 

@@ -585,7 +585,17 @@ void PineScheduler::tick(const Bar& bar, const NativeTickContext& context,
     if (!retained_.is_stream) return;
     input_is_observed_ticks_ = true;
     const auto& interval = context.decision.input_interval;
-    if (last_stream_input_open_ms_ == interval.open_ms) return;
+    if (last_stream_input_open_ms_ == interval.open_ms) {
+        for (auto& state : host.security_eval_states_) {
+            // An open slot has been evaluated but has not advanced the completed count.
+            if (state.eval_partial_count == 0 || state.ta_bar_index != state.eval_complete_count)
+                continue;
+            internal::AmbientEmaSeedingScope warmup(
+                detail::run_consumer(host).pump_ambient(), host.security_ema_na_warmup(state));
+            host.dispatch_partial_request(state, state.aggregator.revise_current(bar), false, nullptr);
+        }
+        return;
+    }
     if (prior_input_script_open_ms_ != std::numeric_limits<std::int64_t>::min()
         && prior_input_script_open_ms_ != context.decision.script_interval.open_ms) {
         // A realtime tick can be the first child of the next caller after a
