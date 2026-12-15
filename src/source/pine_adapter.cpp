@@ -4157,14 +4157,24 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
                                          const std::string& timezone) {
     const auto* calendar = timed_session(session);
     if (!calendar) return exchange_day_key(timestamp, timezone);
-    // Keep one step per declared open. The first open fixes the date;
-    // an earlier clock time in that cycle falls on the next civil date.
-    const auto day = internal::session_trading_day_index(timestamp, timezone, session);
+    // The cycle locates the opens on the wall clock. The calendar assigns
+    // an overnight cycle to the next listed trading date, even when its
+    // evening and morning belong to different civil cycles.
+    const auto cycle = internal::session_trading_day_index(timestamp, timezone, session);
+    auto day = cycle;
+    if (const auto* zoned = native_calendar::window_mask_calendar(session, timezone);
+        zoned && native_calendar::extends_past_midnight(*zoned)) {
+        auto& memo = native_calendar::window_calendar_memo(*zoned);
+        if (const auto resolved = native_calendar::session_day_at(*zoned, timestamp, memo))
+            day = resolved->ordinal;
+    }
+    // A comma starts another session on that date. U continues the same one.
     const auto& windows = calendar->windows();
     std::int64_t key = day;
     for (std::size_t i = 1; i < windows.size(); ++i) {
+        if (windows[i].separator_before() != ',') continue;
         const int start = windows[i].start_minutes();
-        const auto date = day + (start < calendar->origin_minutes());
+        const auto date = cycle + (start < calendar->origin_minutes());
         const auto open = wall_minute_ms(date * (kSecPerDay / 60) + start, timezone);
         key += day - (timestamp < open);
     }

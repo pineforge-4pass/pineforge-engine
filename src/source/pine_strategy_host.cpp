@@ -3071,7 +3071,7 @@ bool skipped_scheduled_last_slot(const native_calendar::NativeInterval& slot,
 // and overlaps are resolved. The open belongs to the span, the close does
 // not. When the chart prints the closing slot and the next declared window's
 // open, a comma ends the leg and U continues it. Without a complete, ordered
-// pair of distinct windows, keep the existing session flags.
+// pair of distinct windows, keep the scheduled last flag.
 std::optional<std::size_t> declared_window(const native_calendar::SessionCalendar& calendar,
                                            std::int64_t at, std::int64_t endpoint) {
     const auto day = native_calendar::session_day_at(calendar, at);
@@ -3101,6 +3101,24 @@ std::optional<std::size_t> declared_window(const native_calendar::SessionCalenda
     return std::nullopt;
 }
 
+bool starts_session(const native_calendar::SessionCalendar& calendar,
+                    std::int64_t before, std::int64_t current) {
+    const auto key = [&](std::int64_t at) {
+        return compat::pine::IntradayCap::session_day_key(at, calendar.literal(), calendar.timezone());
+    };
+    return key(before) != key(current);
+}
+
+// Two chart bars can share the opening of a clipped grid cell. That is
+// an edge inside one span, not a transition between declared windows.
+bool same_span(const native_calendar::SessionCalendar& calendar,
+               std::int64_t before, std::int64_t current) {
+    const auto day = native_calendar::session_day_at(calendar, current);
+    return day && std::any_of(day->spans.begin(), day->spans.end(), [&](const auto& span) {
+        return span.first <= before && current < span.second;
+    });
+}
+
 std::optional<bool> exchange_break(const native_calendar::SessionCalendar& calendar,
                                    const NativeExecutionConsumer& consumer,
                                    std::int64_t left, std::int64_t right) {
@@ -3116,7 +3134,7 @@ std::optional<bool> exchange_break(const native_calendar::SessionCalendar& calen
     const auto from = declared_window(calendar, left, slot->last_traded_close_ms);
     const auto to = declared_window(calendar, right, right);
     if (!from || !to || *to != *from + 1) return std::nullopt;
-    return calendar.windows()[*to].separator_before() == ',';
+    return starts_session(calendar, left, right);
 }
 
 }  // namespace
@@ -3188,7 +3206,7 @@ void source::PineStrategyHost::scheduler_update_session_state() {
             }
         }
     }
-    // Keep the existing range or day answer for edges without a separator.
+    // A last flag still needs the scheduled closing slot.
     if (facts.in_session && session_flag_calendar_ && session_flag_calendar_->windows().size() > 1
         && (adapter_.session_flags_per_leg_ || session_grid_policy::windows_anchor_own_grid(syminfo_.session))) {
         const auto span_index = [](const native_calendar::NativeSessionDay& day,
@@ -3204,22 +3222,6 @@ void source::PineStrategyHost::scheduler_update_session_state() {
             const auto current = span_index(*day, facts.script_interval.eligible_open_ms);
             if (current) {
                 const auto& span = day->spans[*current];
-                bool opens_leg = facts.opens_session_day
-                    || facts.script_interval.eligible_open_ms == span.first;
-                if (!opens_leg) {
-                    if (const auto before = scheduler_.last_published_script_open()) {
-                        const auto before_day =
-                            native_calendar::session_day_at(*session_flag_calendar_, *before);
-                        const auto previous = before_day
-                            ? span_index(*before_day, *before) : std::nullopt;
-                        opens_leg = before_day && before_day->ordinal == day->ordinal
-                            && (!previous || *previous != *current);
-                    }
-                }
-                if (opens_leg) {
-                    session_isfirstbar_regular_ = true;
-                    session_isfirstbar_ = true;
-                }
                 // A chart passthrough's bar interval is its stamp alone, so
                 // the bar's close is read from its calendar slot.
                 const auto slot = detail::run_consumer(*this).script_calendar_interval(
@@ -3237,9 +3239,13 @@ void source::PineStrategyHost::scheduler_update_session_state() {
         return;
     const auto& calendar = *session_flag_calendar_;
     const auto& consumer = detail::run_consumer(*this);
-    if (const auto before = scheduler_.last_published_script_open()) {
-        if (const auto split = exchange_break(calendar, consumer, *before, facts.script_interval.eligible_open_ms))
-            session_isfirstbar_ = session_isfirstbar_regular_ = *split;
+    // The first printed bar of a new session renews the order count.
+    // It need not follow a print at the previous window's scheduled close.
+    if (const auto before = scheduler_.last_published_script_open();
+        before && calendar_period_for(script_tf_) == CalendarPeriod::NONE
+        && !(facts.opens_session_day && same_span(calendar, *before, facts.script_interval.eligible_open_ms))) {
+        session_isfirstbar_ = session_isfirstbar_regular_ =
+            starts_session(calendar, *before, facts.script_interval.eligible_open_ms);
     }
     if (const auto after = next_session_input(scheduler_, facts)) {
         if (const auto split = exchange_break(calendar, consumer, facts.script_bar_open_ms, after->timestamp))

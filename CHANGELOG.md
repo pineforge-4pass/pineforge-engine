@@ -7,6 +7,7 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (1.16.0)
 
+- Pine risk limits now keep one count across windows joined by `U` in `session`. A comma starts a new risk day.
 - 2.0.0: For a standing order, `strategy_pending_order_get` reports `NaN` in `frozen_default_qty`, `sizing_equity` and `sizing_price`.
 - Withdrawing a resting entry or order with `strategy.cancel` withdraws its whole cancel group, even on a later bar. In a reduce group, a fill lowers orders on its side by the filled units and cancels orders on the other side.
 - A second `strategy.cancel` of an entry that the same calculation already cancelled no longer changes how a later entry of that name and its waiting exit fill.
@@ -41,7 +42,7 @@ version number follows semantic versioning over the surfaces the
 - TradingView has no requested bar that opens before the chart's first computed bar. The runner now drops those bars from every request feed when the chart has a declared series origin. Refs #1421.
 - Tests distinguish FIFO exit fills, bracket edits and opening margin calls on invented bars, and identify which expectations have a TradingView reading (#1557, #1483, #1481, #1471).
 - TradingView gives the short side the same close runs as the long side, and the engine now does too: a single-level limit entry or stop exit whose fill is the last in the bar's final segment supplies the bar's close calculation on either side (#1240).
-- `strategy.risk.max_cons_loss_days`, `max_intraday_filled_orders` and `max_intraday_loss` now count each session range as a day without a setting, as on TradingView. `session_legs=day` no longer joins two legs into one risk day; that behavior had no TradingView source. The setting still selects first/last session bar flags. The public C++ headers drop `PineRiskState::cons_loss_legs`, `CapConfiguration::per_session_leg`, `SourceDayLedger::cons_loss_leg_key` and `SourceDayLedger::intraday_loss_day`. The C ABI is unchanged; the C++ layout of PineExecutionAdapter and PineStrategyHost shrinks by 16 bytes (two day-ledger members removed). (#1382)
+- `strategy.risk.max_cons_loss_days`, `max_intraday_filled_orders` and `max_intraday_loss` now treat sessions separated by a comma as distinct days without a setting. `session_legs` affects first/last session bar flags only. The public C++ headers drop `PineRiskState::cons_loss_legs`, `CapConfiguration::per_session_leg`, `SourceDayLedger::cons_loss_leg_key` and `SourceDayLedger::intraday_loss_day`. The C ABI is unchanged; the C++ layout of PineExecutionAdapter and PineStrategyHost shrinks by 16 bytes (two day-ledger members removed).
 - With valid currency codes, `request.currency_rate` returns 1 for a currency's rate to itself without a supplied rate, even when the account and symbol currencies differ (pineforge-4pass/pineforge-codegen-oss#627).
 - An order aimed at a later point in a bar now waits for that point even when the price repeats. An order aimed at the current print can still fill there. (#1474)
 - A map whose values are object handles that declare `map_reference_value` can be checkpointed: a restore puts back which object each key refers to, and the objects' owner restores their fields.

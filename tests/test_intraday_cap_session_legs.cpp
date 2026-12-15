@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -24,16 +25,22 @@ std::int64_t timestamp(int minute) {
     return 1'743'379'200'000LL + (16 * 60 + minute) * 60'000LL;
 }
 
-class Script final : public source::PineStrategyHost {
+template<int Limit = 6>
+class Script : public source::PineStrategyHost {
 public:
-    Script(std::vector<Step> steps, bool per_leg) : steps_(std::move(steps)) {
+    Script(std::vector<Step> steps, bool per_leg)
+        : Script("1500-0500,0845-1345:23456", std::move(steps)) {
+        if (per_leg) set_syminfo_string("session_legs", "leg");
+    }
+
+    Script(const char* session, std::vector<Step> steps, bool on_close = true)
+        : steps_(std::move(steps)) {
         source::PineStrategyConfig cfg{};
-        cfg.process_orders_on_close = true;
+        cfg.process_orders_on_close = on_close;
         cfg.pyramiding = 0;
         configure_pine_strategy(cfg);
         set_syminfo_timezone("Asia/Taipei");
-        set_syminfo_session("1500-0500,0845-1345:23456");
-        if (per_leg) set_syminfo_string("session_legs", "leg");
+        set_syminfo_session(session);
     }
 
     void replay() {
@@ -44,7 +51,7 @@ public:
     }
 
     void on_source_bar(const Bar&) override {
-        set_pine_risk_max_intraday_filled_orders(6);
+        set_pine_risk_max_intraday_filled_orders(Limit);
         switch (steps_.at(pine_bar_index()).action) {
         case Action::Enter:   strategy_entry("short", false); break;
         case Action::Close:   strategy_close("short"); break;
@@ -60,8 +67,8 @@ private:
 
 // With no more orders scheduled, the closed trades and the final position
 // also show whether a later entry was blocked or left open.
-bool expect_last(const Script& script, const char* row, int count, int entry, int exit,
-                 bool cap_close) {
+bool expect_last(const source::PineStrategyHost& script, const char* row, int count,
+                 int entry, int exit, bool cap_close) {
     if (!script.last_error().empty() || script.trade_count() != count) {
         std::printf("FAIL %s: NOT COMPARED: expected %d closed trades, got %d; error: %s\n",
                     row, count, script.trade_count(), script.last_error().c_str());
@@ -85,7 +92,71 @@ bool expect_last(const Script& script, const char* row, int count, int entry, in
     return false;
 }
 
-// TradingView counts fills per session leg, including with no session metadata.
+// Each hour offers the same trade. The entry at the first close and the
+// bracket at the third bar's low spend both fills, leaving the account flat.
+void offer_trade(std::vector<Step>& steps, int open) {
+    steps.push_back({open, Action::Target});
+    steps.push_back({open + 15, Action::Bracket});
+    steps.push_back({open + 30, Action::None, 98});
+    steps.push_back({open + 45, Action::None});
+}
+
+bool count_trades(const char* session, std::initializer_list<int> opens, int count, int last) {
+    std::vector<Step> steps;
+    for (int open : opens) offer_trade(steps, open);
+    const int bars = static_cast<int>(steps.size());
+    Script<2> s(session, std::move(steps));
+    s.replay();
+    if (s.pine_bar_index() + 1 != bars) {
+        std::printf("FAIL %s: NOT COMPARED: expected %d bars, got %d; error: %s\n",
+                    session, bars, s.pine_bar_index() + 1, s.last_error().c_str());
+        return false;
+    }
+    return expect_last(s, session, count, last, last + 30, false);
+}
+
+bool joined_day_parts() {
+    // Recorded on TradingView (2026-12-15): U continues the session.
+    // The two fills at 09:00 and 09:30 block the 11:00 entry.
+    return count_trades("0900-1000U1100-1200", {at(9, 0), at(11, 0)}, 1, at(9, 0));
+}
+
+bool separate_day_parts() {
+    // Recorded on TradingView (2026-12-15): a comma starts a new session.
+    // With the same prices and calls, 11:00 has two fresh fills.
+    return count_trades("0900-1000,1100-1200", {at(9, 0), at(11, 0)}, 2, at(11, 0));
+}
+
+bool joined_night_and_day() {
+    // Recorded on TradingView (2026-12-15): U joins night and day.
+    // The trade across midnight spends both fills, so 09:00 is blocked.
+    const int night = at(23, 30) - day;
+    return count_trades("2330-0030U0900-1000", {night, at(9, 0)}, 1, night);
+}
+
+bool joined_then_separate() {
+    // Derived from "a comma starts a new session, the letter U joins a
+    // further piece to the same session": only 13:00 renews the count.
+    return count_trades("0900-1000U1100-1200,1300-1400",
+                        {at(9, 0), at(11, 0), at(13, 0)}, 2, at(13, 0));
+}
+
+bool last_and_first_calls() {
+    // Recorded on TradingView (2026-12-15): the first order that gets
+    // through is called at the close of the new session's first bar.
+    // Next-open fills at 09:15 and 09:30 block the 09:45 call even though
+    // it would fill at 11:00. The 11:00 call fills at 11:15 instead.
+    Script<2> s("0900-1000,1100-1200",
+                {{at(9, 0), Action::Enter}, {at(9, 15), Action::Close},
+                 {at(9, 30), Action::None}, {at(9, 45), Action::Enter},
+                 {at(11, 0), Action::Target}, {at(11, 15), Action::Bracket},
+                 {at(11, 30), Action::None, 98}, {at(11, 45), Action::None}}, false);
+    s.replay();
+    return expect_last(s, "last and first calls", 2, at(11, 15), at(11, 30), false);
+}
+
+// Recorded on TradingView (2026-12-15): the comma between these two
+// windows starts a new session, independent of the flag setting.
 
 // Two night round trips cost four fills. The day round trip costs two, so a
 // shared count latches while flat at 09:30. Per leg the 11:15 short is fill
@@ -132,13 +203,13 @@ bool one_night_still_halts() {
 
 // expectation corrected: cap close at 10:15 -> bracket at 17:45, because
 // the morning range has its own fill count without any metadata.
-// #1382: TradingView reset the order count
-// at each leg, so the night fills cannot force the morning short to close.
+// The comma starts a new session, so the night fills cannot force the
+// morning short to close.
 bool default_counts_each_leg() {
     Script s(carried_exit_steps(), false);
     s.replay();
-    // Derived, not measured: the short stays below the new leg's six-fill
-    // limit, so the bracket closes it at 17:45.
+    // Derived from "a comma starts a new session": the short stays below
+    // the new session's six-fill limit, so the bracket closes it at 17:45.
     return expect_last(s, "default leg", 4, at(10, 0), at(17, 45), false);
 }
 
@@ -230,10 +301,87 @@ bool cap_at_close_waits_for_next_open() {
                 trade.exit_price, trade.pnl, script.retry_fills, position, omitted);
     return ok;
 }
+// Offer a two-fill trade at each open. Leave the last night slot out:
+// the next bar still belongs to the session named by the string.
+bool night_count(const char* session, int evening, int morning, bool split) {
+    const int night = evening + at(17, 0);
+    const int next = morning + at(17, 0);
+    std::vector<Step> steps;
+    offer_trade(steps, night);
+    steps.push_back({evening + day + at(2, 30), Action::None});
+    offer_trade(steps, morning + at(9, 15));
+    offer_trade(steps, morning + at(13, 0));
+    offer_trade(steps, next);
+
+    struct Nights final : Script<2> {
+        using Script<2>::Script;
+        std::vector<std::int64_t> first;
+        void on_source_bar(const Bar& bar) override {
+            if (session_isfirstbar_) first.push_back(bar.timestamp);
+            Script<2>::on_source_bar(bar);
+        }
+    };
+    const int bars = static_cast<int>(steps.size());
+    Nights s(session, std::move(steps));
+    s.replay();
+    if (s.last_run_status() || !s.last_error().empty() || s.pine_bar_index() + 1 != bars) {
+        std::printf("FAIL %s: NOT COMPARED: expected status 0, no error, %d bars; "
+                    "got %d, '%s', %d bars\n", session, bars, s.last_run_status(),
+                    s.last_error().c_str(), s.pine_bar_index() + 1);
+        return false;
+    }
+    std::vector<std::int64_t> opens{timestamp(night)};
+    if (split) opens.push_back(timestamp(morning + at(9, 15)));
+    opens.push_back(timestamp(next));
+    const int count = static_cast<int>(opens.size());
+    if (s.first.size() != opens.size() || s.trade_count() != count) {
+        std::printf("FAIL %s: NOT COMPARED: expected %d first bars and trades, got %zu and %d\n",
+                    session, count, s.first.size(), s.trade_count());
+        return false;
+    }
+    for (std::size_t i = 0; i < opens.size(); ++i) {
+        const auto trade = s.get_trade(static_cast<int>(i));
+        if (s.first[i] != opens[i] || trade.entry_time != opens[i]) {
+            std::printf("FAIL %s: expected first bar and entry at %lld, got %lld and %lld\n",
+                        session, static_cast<long long>(opens[i]), static_cast<long long>(s.first[i]),
+                        static_cast<long long>(trade.entry_time));
+            return false;
+        }
+    }
+    return expect_last(s, session, count, next, next + 30, false);
+}
+
+// Derived from "a day loses if the equity at its end, open profit included,
+// is below that of the day before": the losing-day streak and daily loss
+// use the same risk day. These trades measure the filled-order limit only.
+bool joined_weekend() {
+    // Recorded on TradingView (2026-12-15): U joins night and day, also over a weekend.
+    // Friday spends both fills. Neither Monday window renews them before 17:00.
+    return night_count("1700-0300U0915-1200U1300-1630:23456", 3 * day, 6 * day, false);
+}
+
+bool separate_weekend() {
+    // Derived from "a comma starts a new session": 09:15 gets two fills, 13:00 shares them.
+    return night_count("1700-0300,0915-1200U1300-1630:23456", 3 * day, 6 * day, true);
+}
+
+bool joined_weekday() {
+    // Recorded on TradingView (2026-12-15): U joins night and day.
+    // Monday's count lasts through both Tuesday windows until the evening.
+    return night_count("1700-0300U0915-1200U1300-1630:23456", -day, 0, false);
+}
 } // namespace
 
 int main() {
-    int failed = !day_entry_is_admitted();
+    int failed = !joined_day_parts();
+    failed += !separate_day_parts();
+    failed += !joined_night_and_day();
+    failed += !joined_then_separate();
+    failed += !last_and_first_calls();
+    failed += !joined_weekend();
+    failed += !separate_weekend();
+    failed += !joined_weekday();
+    failed += !day_entry_is_admitted();
     failed += !day_entry_is_held();
     failed += !one_night_still_halts();
     failed += !default_counts_each_leg();

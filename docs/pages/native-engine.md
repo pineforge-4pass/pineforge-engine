@@ -1662,8 +1662,9 @@ refuses every placement for the day and withdraws the working book (the
 kernel checks at its three points, closes at that point under its own ticket
 and blocks openings only); the filled-orders cap charges slots, transfers
 quota and closes at the fill or the bar's better extreme. The cap and both
-loss rules share the unmerged exchange session boundary for timed sessions
-and roll at midnight in the exchange time zone for continuous or unset sessions.
+loss limits share a risk day. It starts at the first open and at each
+open after a comma in `session`; `U` continues the same day. Continuous
+or unset sessions roll at midnight in the exchange time zone.
 The kernel counts settled fills, closes at the evaluation point and uses the
 day basis and time zone in its spec. `tests/test_adapter_risk_relower.cpp`
 compares the adapter and kernel outcomes; the rulings and the corpus measurement

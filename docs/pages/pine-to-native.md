@@ -418,8 +418,10 @@ The N12 comparison found that the drawdown latch sampled at the close and
 still admitted a reversal. The intraday loss cap closes at the path's adverse
 extreme and withdraws the book; the fill cap charges slots and transfers quota.
 Both use the same risk day as the loss-day streak, which extends on a net loss
-and resets on a zero or gain. Timed sessions use the unmerged exchange session
-boundary; continuous or unset sessions roll at midnight in the exchange time zone.
+and resets on a zero or gain. In the symbol's `session` field, the first
+window and each window after a comma start a risk day. A window after `U`
+continues that day. Continuous or unset sessions roll at midnight in the
+exchange time zone.
 See ADR-0001's `risk` row and the design record's §3.6.1 for the ruling;
 `tests/test_adapter_risk_relower.cpp` compares the two paths.
 

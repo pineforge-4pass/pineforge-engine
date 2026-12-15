@@ -278,7 +278,21 @@ the Pine adapter enforces them (`PineExecutionAdapter::update_risk_state`):
 | `strategy.risk.max_cons_loss_days` | Halt strategy after N consecutive losing days.                                                                |
 | `strategy.risk.max_intraday_filled_orders` | The fill that spends the last slot triggers the cap close. Further fills and order placements are blocked until the next risk day (`compat::pine::IntradayCap`, `include/pineforge/compat/pine/intraday_cap.hpp`). |
 
-The filled-order cap and both loss rules share one risk day: timed sessions use the unmerged exchange session boundary; continuous or unset sessions roll at midnight in the exchange time zone.
+For timed sessions, a risk day begins on the first bar of a session.
+In the symbol's `session` field, not `session_display`, a comma starts a
+new session and `U` joins another piece to the same session. After the
+fill limit is reached, the first order allowed is the one called at the
+close of the new session's first bar. A call on the previous bar still
+belongs to the old day even if it would fill at the new open.
+An overnight session belongs to the next listed trading date, so `U`
+can join Friday evening to Monday morning. Continuous or unset sessions
+roll at midnight in the exchange time zone.
+
+Derived from “a day loses if the equity at its end, open profit included,
+is below that of the day before”: the daily loss limit and the losing-day
+streak use the same risk day, without separate readings on these strings.
+The TradingView reading covered the filled-order limit only and did not
+cover US extended hours or days with changed hours.
 
 The drawdown and consecutive-loss-day halts are one-way: once either
 latches, no new entries are accepted for the remainder of the run. None of

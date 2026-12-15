@@ -1729,7 +1729,7 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  empty value or NULL. Call before #run_backtest / #run_backtest_full.
  *  When chart bars do not identify a break, "session_legs" retains the
  *  range ("leg") or trading day ("day", default) setting; other values
- *  return -1. Risk counters always use each session range. */
+ *  return -1. In the session string, a comma starts a risk day; `U` continues it. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value);
 

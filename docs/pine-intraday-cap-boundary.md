@@ -103,8 +103,10 @@ Positive limit activates quota enforcement. Existing shortcut guards that
 required exactly zero still distinguish a negative disabled limit from zero.
 Changing a limit does not renew quota; placement/admission on a new active
 risk day does. The filled-order cap, intraday loss cap and consecutive-loss
-streak share that day. Timed sessions use the unmerged exchange session
-boundary; continuous or unset sessions roll at midnight in the exchange time zone.
+streak share that day. It begins on the first bar of the first window and
+of each window after a comma in `session`. Windows joined by `U` share
+the count, even across midnight. Continuous or unset sessions roll at
+midnight in the exchange time zone.
 
 ## Engine intervention and lifetime
 
