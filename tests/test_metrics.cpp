@@ -41,7 +41,6 @@ namespace {
 
 class MomoFlip : public pineforge::source::PineStrategyHost {
 public:
-    using PineStrategyHost::open_entry_fees_paid;
     double prev_close_ = std::numeric_limits<double>::quiet_NaN();
     MomoFlip() {
         initial_capital_ = 1'000'000;

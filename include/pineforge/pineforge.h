@@ -381,9 +381,9 @@ typedef struct pf_report_s {
     pf_trade_t*     trades;             /**< Heap array of closed trades; script-driven exits
                                          *   first, then the range-end rows (open_at_end=1). */
     int             trades_len;         /**< Resident length of #trades, not the logical total. */
-    double          net_profit;         /**< Sum of all closed-trade PnL. Hosts that report
-                                         *   fees at entry also deduct the share of entry
-                                         *   fees still carried by open lots. */
+    /** Sum of all closed-trade PnL. Hosts that report fees at entry also
+     *  deduct the share of entry fees still carried by open lots. */
+    double          net_profit;
 
     /* Bar processing counts */
     int64_t         input_bars_processed;   /**< Source-feed bars consumed. */

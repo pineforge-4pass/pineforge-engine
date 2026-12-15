@@ -38,8 +38,8 @@ std::vector<Bar> bars() {
 class ResidualProbe : public pineforge::source::PineStrategyHost {
 public:
     ResidualProbe(double capital, bool enabled = true, double realized = 0.0,
-                  double quantity = kQuantity)
-        : realized_(realized), quantity_(quantity) {
+                  double quantity = kQuantity, bool unbounded = false)
+        : realized_(realized), quantity_(quantity), unbounded_(unbounded) {
         initial_capital_ = capital;
         default_qty_type_ = QtyType::FIXED;
         default_qty_value_ = 1.0;
@@ -73,8 +73,8 @@ private:
 };
 
 void check_capital(double capital, bool expects_call, bool enabled = true,
-                   double realized = 0.0) {
-    ResidualProbe engine(capital, enabled, realized);
+                   double realized = 0.0, bool unbounded = false) {
+    ResidualProbe engine(capital, enabled, realized, kQuantity, unbounded);
     const auto input = bars();
     engine.run(input.data(), static_cast<int>(input.size()));
     const auto& closed = engine.closed();
@@ -97,9 +97,11 @@ void check_capital(double capital, bool expects_call, bool enabled = true,
     CHECK(std::abs(survivor.exit_price - 1.15762) < 1e-12);
 }
 
-// The small middle profit rounds away when added to the first gain.
-// Install the position after the three trades to isolate the margin
-// checkpoint from entry admission.
+// Exercise the actual realized-PnL writer with three exact binary64 trade
+// profits. The small middle term is lost by the existing naive accumulator;
+// its uncertainty must still protect a later exact-money tie. The live
+// position is initialized after those trades to isolate the margin checkpoint
+// from entry admission, which is a different broker contract.
 class HistoryProbe : public pineforge::source::PineStrategyHost {
 public:
     bool with_history = true;
@@ -170,7 +172,9 @@ void check_history_tie_and_reset() {
     CHECK(engine.margin_calls() == 0);
     CHECK(engine.position() == 1.0);
 
-    // Reuse the engine with the same capital but no prior trades.
+    // A new run has no vanished positive realized term, hence this same
+    // current-capital value has a real deficit. A stale error bound would
+    // falsely hide the call; reset must clear numerical provenance too.
     engine.with_history = false;
     engine.run(input.data(), static_cast<int>(input.size()));
     CHECK(engine.trade_count() == 1);
