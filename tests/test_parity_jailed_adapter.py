@@ -961,12 +961,12 @@ def test_jailed_and_main_write_the_same_served_entries(tmp_path, booked, record)
         "open", "", "open", ""] + [""] * (len(rows) - 4)
 
 
-@pytest.mark.parametrize("recorded,early,expected_starts,quantity", [
-    (0, 1, [0, 4], 10), (2, 2, [2, 4], 10), (None, 4, [0], 15),
-    (None, 1, [0, 4], 10), (None, None, [0], 10),
+@pytest.mark.parametrize("recorded,early,start,quantity", [
+    (0, 1, 0, 15), (2, 2, 2, 15), (2, 1, 2, 10), (None, 4, 0, 15),
+    (None, 1, 0, 15), (None, None, 0, 10),
 ])
-def test_report_start_retries_raw_fills_with_fresh_capital(
-        tmp_path, recorded, early, expected_starts, quantity):
+def test_listed_trade_keeps_capital_from_the_recorded_run(
+        tmp_path, recorded, early, start, quantity):
     from test_run_strategy_range_end import _FakeStrategy, _run_main, _trade, _utc_ms, _write_tape
 
     case = _case_fixture(tmp_path)
@@ -983,10 +983,71 @@ def test_report_start_retries_raw_fills_with_fresh_capital(
     (case.case_dir / "inputs.json").write_text(json.dumps({
         "ohlcv_csv": case.chart.name, "tv_trades_csv_tz": "utc"}))
 
+    def fills(first):
+        capital = 100
+        rows = []
+        if early is not None and stamps[early] >= first:
+            rows.append(_trade(stamps[early], stamps[early + 1], 10, 15, 10, open_at_end=False))
+            capital += rows[0]["pnl"]
+        rows.append(_trade(stamps[5], stamps[6], 10, 15, capital / 10, open_at_end=False))
+        return rows
+
+    class Account(_FakeStrategy):
+        def run(self, chart, **kwargs):
+            origin = kwargs["syminfo_metadata"].get("series_origin_ms", stamps[0])
+            _FakeStrategy.trades = fills(origin)
+            return super().run(chart, **kwargs)
+
+    plain = tmp_path / "main.csv"
+    printed = _run_main(case.case_dir, case.chart, plain, strategy=Account)
+    assert [c["trade_start_time_ms"] for c in _FakeStrategy.calls] == [stamps[start]]
+    assert "run again from" not in printed
+    observed = []
+
+    def launch(prepared, *_args):
+        gate = int(prepared.argv[prepared.argv.index("--trade-start-ms") + 1])
+        observed.append(gate)
+        assert prepared.stamps == stamps[start:]
+        raw = [dict(t, side="long", entry_id="", exit_id="", exit_comment="", close_cause=1)
+               for t in fills(prepared.stamps[0])]
+        return raw, {
+            "applied_runtime": {"input_tf": "1", "script_tf": "1", "chart_tz": "UTC",
+                                "trade_start_ms": gate},
+            "applied_inputs": {}, "applied_overrides": {}, "summary": {"total_trades": len(raw)},
+            "input": {"ohlcv": str(prepared.chart), "bars": len(stamps) - start,
+                      "first_ts": stamps[start], "last_ts": stamps[-1]},
+        }
+
+    with mock.patch.object(_adapter, "_launch", side_effect=launch), \
+            mock.patch.object(_adapter, "_finalize", side_effect=lambda raw, *_: raw):
+        result = _invoke([case], tmp_path / "output", _StandInLauncher(tmp_path, case.case_id))
+    _assert_success(result)
+    assert observed == [stamps[start]]
+    trade, = result.trades[case.case_id]
+    assert (trade["entry_time"], trade["qty"]) == (stamps[5], quantity)
+    assert result.csv_paths[case.case_id].read_bytes() == plain.read_bytes()
+
+
+@pytest.mark.parametrize("early,starts,quantity", [
+    (1, [0, 4], 10), (4, [0], 15), (None, [0], 10),
+])
+def test_report_start_retries_raw_fills_with_fresh_capital(tmp_path, early, starts, quantity):
+    from test_run_strategy_range_end import _FakeStrategy, _run_main, _trade, _write_tape, FEED_START
+
+    case = _case_fixture(tmp_path)
+    stamps = [FEED_START + i * 60000 for i in range(8)]
+    case.chart.write_text("timestamp,open,high,low,close,volume\n" + "".join(
+        f"{t},10,15,10,15,1\n" for t in stamps))
+    (case.case_dir / "inputs.json").write_text(json.dumps({
+        "ohlcv_csv": case.chart.name, "tv_trades_csv_tz": "utc"}))
+    _write_tape(case.case_dir / "tv_trades.csv", [
+        (1, "Exit long", run_strategy._fmt_time_utc(stamps[7]), "", "15"),
+        (1, "Entry long", run_strategy._fmt_time_utc(stamps[5]), "", "10")])
+
     def fills(gate):
         capital = 100
         rows = []
-        if early is not None and gate != stamps[4]:
+        if early is not None and stamps[early] >= gate:
             rows.append(_trade(stamps[early], stamps[early + 1], 10, 15, 10, open_at_end=False))
             capital += rows[0]["pnl"]
         rows.append(_trade(stamps[5], stamps[6], 10, 15, capital / 10, open_at_end=False))
@@ -999,9 +1060,9 @@ def test_report_start_retries_raw_fills_with_fresh_capital(
 
     plain = tmp_path / "main.csv"
     printed = _run_main(case.case_dir, case.chart, plain, strategy=Account)
-    starts = [stamps[i] for i in expected_starts]
-    assert [c["trade_start_time_ms"] for c in _FakeStrategy.calls] == starts
-    assert ("run again from" in printed) == (len(starts) == 2)
+    expected = [stamps[i] for i in starts]
+    assert [c["trade_start_time_ms"] for c in _FakeStrategy.calls] == expected
+    assert ("run again from" in printed) == (len(expected) == 2)
     observed = []
 
     def launch(prepared, *_args):
@@ -1021,10 +1082,52 @@ def test_report_start_retries_raw_fills_with_fresh_capital(
             mock.patch.object(_adapter, "_finalize", side_effect=lambda raw, *_: raw):
         result = _invoke([case], tmp_path / "output", _StandInLauncher(tmp_path, case.case_id))
     _assert_success(result)
-    assert observed == starts
-    trade, = result.trades[case.case_id]
-    assert (trade["entry_time"], trade["qty"]) == (stamps[5], quantity)
+    assert observed == expected
+    rows = result.trades[case.case_id]
+    assert [t["entry_time"] for t in rows] == (stamps[4:6] if early == 4 else [stamps[5]])
+    assert rows[-1]["qty"] == quantity
     assert result.csv_paths[case.case_id].read_bytes() == plain.read_bytes()
+
+
+def test_jailed_report_replaces_an_early_open_lot_without_a_record(tmp_path):
+    from test_run_strategy_range_end import FIFTEEN_MIN, FEED_START, _trade, _write_tape
+
+    case = _case_fixture(tmp_path)
+    stamps = [FEED_START + i * FIFTEEN_MIN for i in range(8)]
+    case.chart.write_text("timestamp,open,high,low,close,volume\n" + "".join(
+        f"{t},10,15,10,15,1\n" for t in stamps))
+    (case.case_dir / "inputs.json").write_text(json.dumps({
+        "ohlcv_csv": case.chart.name, "tv_trades_csv_tz": "utc"}))
+    _write_tape(case.case_dir / "tv_trades.csv", [
+        (1, "Exit long", run_strategy._fmt_time_utc(stamps[-1]), "", "15"),
+        (1, "Entry long", run_strategy._fmt_time_utc(stamps[-2]), "", "10")])
+    gates = []
+
+    def launch(prepared, *_args):
+        gate = int(prepared.argv[prepared.argv.index("--trade-start-ms") + 1])
+        gates.append(gate)
+        assert prepared.stamps == stamps
+        early = gate <= stamps[1]
+        trade = _trade(stamps[1] if early else stamps[-2], stamps[-1], 10, 15, 1,
+                       open_at_end=early)
+        raw = [dict(trade, side="long", entry_id="", exit_id="", exit_comment="",
+                    close_cause=6 if early else 1)]
+        return raw, {
+            "applied_runtime": {"input_tf": "15", "script_tf": "15", "chart_tz": "UTC",
+                                "trade_start_ms": gate},
+            "applied_inputs": {}, "applied_overrides": {}, "summary": {"total_trades": 1},
+            "input": {"ohlcv": str(prepared.chart), "bars": len(stamps),
+                      "first_ts": stamps[0], "last_ts": stamps[-1]},
+        }
+
+    with mock.patch.object(_adapter, "_launch", side_effect=launch), \
+            mock.patch.object(_adapter, "_finalize", side_effect=lambda raw, *_: raw):
+        result = _invoke([case], tmp_path / "output", _StandInLauncher(tmp_path, case.case_id))
+    _assert_success(result)
+    assert gates == [stamps[0], stamps[-3]]
+    assert result.reports[case.case_id]["applied_runtime"]["trade_start_ms"] == stamps[-3]
+    trade, = result.trades[case.case_id]
+    assert trade["entry_time"] == stamps[-2] and not trade["open_at_end"]
 
 
 # Input validation: a selected window cannot silently replace a supplied range.

@@ -338,36 +338,21 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
     selected = params.get("selected_window")
     if selected is not None and not isinstance(selected, dict):
         _unsupported("selected_window")
-    report_window, trade_start, signal_start = None, None, None
-    span, served_range = case.span, case.served
-    if selected is None:
-        if span is not None:
-            _strategy._apply_range_end_regime(case.directory, params, kwargs)
-            stamps = _strategy._feed_timestamps(
-                chart, ohlcv_start_ms=kwargs.get("ohlcv_start_ms"),
-                ohlcv_end_ms=kwargs.get("ohlcv_end_ms"))
-            first = _strategy._tv_first_bar(case.directory, params)
-            interval = _strategy._infer_bar_interval_ms(chart)
-            window = _strategy._tv_entry_emit_window(
-                stamps, span[0], span[1], interval,
-                None if first is None else first[0],
-                tv_served_range_ms=served_range)
-            report_window = (window.report_start_ms, window.end_ms)
-            trade_start = window.start_ms
-            if window.tv_first_bar_ms is not None:
-                signal = _strategy._tv_entry_emit_window(
-                    stamps, span[0], span[1], interval).start_ms
-                if stamps and signal - interval > stamps[0]:
-                    signal_start = signal
-            elif served_range is None:
-                # As run_strategy.main(): a limit or stop entry can rest many bars
-                # before TV's first fill, so the first run trades from the first
-                # loaded bar TradingView is known to have computed and keeps the
-                # signal-bar start as its fallback (_tv_open_start).
-                opened = _strategy._tv_open_start(
-                    stamps, window, None if first is None else first[0], interval)
-                if opened is not None:
-                    trade_start, signal_start = opened.start_ms, window.start_ms
+    report_window, trade_start, tv_run = None, None, None
+    if selected is None and case.span is not None:
+        _strategy._apply_range_end_regime(case.directory, params, kwargs)
+        stamps = _strategy._feed_timestamps(
+            chart, ohlcv_start_ms=kwargs.get("ohlcv_start_ms"),
+            ohlcv_end_ms=kwargs.get("ohlcv_end_ms"))
+        first = _strategy._tv_first_bar(case.directory, params, case.metrics)
+        tv_run = _strategy._tv_run_window(
+            chart, stamps, case.span, first, case.served, case.asked, case.metrics)
+        trade_start = tv_run.emit.start_ms
+        report_window = tv_run.report
+        # The jailed command has no series origin. Exclude the preceding
+        # bar that the trade gate alone would still admit.
+        if tv_run.chart_start_ms is not None and stamps[0] < tv_run.chart_start_ms:
+            kwargs["ohlcv_start_ms"] = tv_run.chart_start_ms
 
     # This helper is the same pre-trimmer used by the release runner. It
     # operates in trusted preparation, before the child has RLIMIT_FSIZE=0.
@@ -447,7 +432,7 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
     elif trade_start is not None:
         argv += ["--trade-start-ms", str(trade_start)]
 
-    exclusive = served_range is not None and _strategy._tv_tape_has_exclusive_range_end(
+    exclusive = case.served is not None and _strategy._tv_tape_has_exclusive_range_end(
         case.directory, params)
 
     syminfo = _strategy.runner_syminfo(kwargs)
@@ -473,8 +458,10 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
         "case_id": case.case_id, "case_dir": str(case.directory),
         "hashes": {str(p): digest for p, digest in hashes.items()},
         "argv": argv, "report_window": report_window,
-        "trade_start_ms": trade_start, "signal_start_ms": signal_start,
+        "trade_start_ms": trade_start,
     }
+    if tv_run is not None and tv_run.chart_start_ms is None:
+        manifest["signal_start_ms"] = tv_run.signal_start_ms
     if corpus_commit is not None:
         manifest["corpus_commit"] = corpus_commit
     manifest_path = directory / "preparation.json"
@@ -488,9 +475,9 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
         temporary=temporary, argv=argv, hashes=hashes, manifest=manifest,
         manifest_sha256=hashes[manifest_path], stamps=stamps,
         chart=chart_for_run, selected=selected, report_window=report_window,
-        served=served_range, asked=case.asked,
+        served=case.served, asked=case.asked, tv_run=tv_run,
         end_ms=kwargs.get("ohlcv_end_ms"), exclusive=exclusive,
-        signal_start=signal_start, inputs=inputs, overrides=overrides)
+        inputs=inputs, overrides=overrides)
 
 
 def _memfd_create(name, flags):
@@ -867,14 +854,10 @@ def run_cases(cases, output_dir, *, launcher, arena_bytes, report_mode="fd",
                     launched, prepared, launcher, result, harness_paths,
                     report_cap)
                 _check_report(report, raw_trades, prepared)
-                # Match the existing driver's retry when its earlier gate (TV's
-                # first computed bar or _tv_open_start) admitted a fill
-                # TradingView never had.
-                if (prepared.signal_start is not None
-                        and _strategy._entered_before_tv(
-                            _convert(raw_trades, None), prepared.report_window[0]) is not None):
+                window = prepared.tv_run
+                if window is not None and window.early_entry(raw_trades) is not None:
                     argv = list(prepared.argv)
-                    argv[argv.index("--trade-start-ms") + 1] = str(prepared.signal_start)
+                    argv[argv.index("--trade-start-ms") + 1] = str(window.signal_start_ms)
                     retry = _Namespace(**{**vars(prepared), "argv": argv})
                     launched, report = _launch(
                         retry, launcher, arena_bytes, result, harness_paths,

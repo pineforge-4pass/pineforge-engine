@@ -267,10 +267,14 @@ def test_fixture_sink_csv_equals_array_bytes(tmp_path, monkeypatch, empty, windo
         assert list(report["broker_state_hash"]) == array["broker_state_hash"]
         assert list(report["equity_curve_time_ms"]) == array["equity_curve_time_ms"]
         assert len(report["trades"]) == len(trades)
-        assert rs._entered_before_tv(report["trades"], bars.T0 + 180000) == (
-            rs._entered_before_tv(array["trades"], bars.T0 + 180000))
+        gate = bars.T0 + 180000
+        plan = rs.TvRunWindow(rs.TvEntryWindow(bars.T0, bars.T0 + 300000),
+                              (gate, bars.T0 + 300000), signal_start_ms=gate)
+        assert plan.early_entry(report["trades"]) == plan.early_entry(array["trades"])
+        assert plan.early_entry(array["trades"]) == (None if empty else bars.T0 + 60000)
         sink_rows = rs._filter_trades_to_window(report["trades"], window)
         assert len(sink_rows) == len(array_rows)
+        assert list(sink_rows) == array_rows
         actual = tmp_path / "sink.csv"
         rs.write_engine_trades_csv(sink_rows, actual)
         assert actual.read_bytes() == expected.read_bytes()
@@ -642,8 +646,9 @@ def test_csv_write_failure_still_closes_the_sink(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("keep", [False, True])
-def test_cli_rerun_uses_fresh_sinks_and_closes_both(
-        tmp_path, monkeypatch, sink_directory, capsys, keep):
+@pytest.mark.parametrize("recorded", [False, True])
+def test_cli_early_fill_closes_every_sink_and_keeps_only_the_final_one(
+        tmp_path, monkeypatch, sink_directory, capsys, keep, recorded):
     monkeypatch.setenv("PINEFORGE_REPORT_SINK", "1")
     if keep:
         monkeypatch.setenv(rs.KEEP_REPORT_SINK_ENV, "all")
@@ -655,17 +660,10 @@ def test_cli_rerun_uses_fresh_sinks_and_closes_both(
         owners.append(sink)
         return sink
     monkeypatch.setattr(rs, "_new_harness_report_sink", track)
-    monkeypatch.setattr(rs, "_load_tv_entry_span",
-                        lambda *_args: (bars.T0 + 240000, bars.T0 + 300000))
+    first = bars.T0 + (240000 if recorded else 180000)
+    monkeypatch.setattr(rs, "_load_tv_entry_span", lambda *_args: (first, bars.T0 + 300000))
     monkeypatch.setattr(rs, "_apply_range_end_regime", lambda *_args: "fixture")
-    monkeypatch.setattr(rs, "_tv_first_bar", lambda *_args: (bars.T0, "fixture"))
-    def window(feed, first, last, interval, tv_first=None, *, tv_served_range_ms=None):
-        return rs.TvEntryWindow(
-            bars.T0 if tv_first is not None else bars.T0 + 180000,
-            last, bars.T0 + 120000, first, first, first - interval,
-            tv_first)
-    monkeypatch.setattr(rs, "_tv_entry_emit_window", window)
-    monkeypatch.setattr(rs, "_describe_tv_entry_window", lambda *_args: "fixture")
+    monkeypatch.setattr(rs, "_tv_first_bar", lambda *_args: (bars.T0, "fixture") if recorded else None)
     source = bars.csv_file(tmp_path, count=8)
     probe = tmp_path / "probe"
     probe.mkdir()
@@ -677,24 +675,23 @@ def test_cli_rerun_uses_fresh_sinks_and_closes_both(
         "--output", str(destination),
     ])
     assert rs.main() == 0
-    assert library.calls.count("run_backtest_full") == 2
-    assert len(library.installed) == 2
-    assert library.installed[0] != library.installed[1]
-    assert len(owners) == 2 and all(sink.closed for sink in owners)
+    runs = 1 if recorded else 2
+    assert library.calls.count("run_backtest_full") == runs
+    assert len(library.installed) == runs
+    if not recorded:
+        assert library.installed[0] != library.installed[1]
+    assert len(owners) == runs and all(sink.closed for sink in owners)
     reference = tmp_path / "array.csv"
-    rs.write_engine_trades_csv(
-        rs._filter_trades_to_window(
-            trade_fixture(), (bars.T0 + 120000, bars.T0 + 300000)),
-        reference)
+    listed = trade_fixture()
+    if not recorded:
+        listed = rs._filter_trades_to_window(listed, (bars.T0 + 120000, bars.T0 + 300000))
+    rs.write_engine_trades_csv(listed, reference)
     assert destination.read_bytes() == reference.read_bytes()
-    # Two sinks, one probe: the canary speaks once, for the final report.
     assert len(canary_lines(capsys.readouterr().out)) == 1
-    # Only the final report can be a kept artifact: the discarded rerun's
-    # sink is unlinked even when the switch names every probe.
     leftovers = sorted(sink_directory.glob("pineforge-report-sink-*"))
     try:
         assert [path.name for path in leftovers] == (
-            [Path(library.installed[1]).name] if keep else [])
+            [Path(library.installed[-1]).name] if keep else [])
     finally:
         for path in leftovers:
             path.unlink()

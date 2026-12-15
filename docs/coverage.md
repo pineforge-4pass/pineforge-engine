@@ -1152,9 +1152,8 @@ range and an explicit cut made by the reference producer.
 
 - `tv_served_range_ms` records the chart range TradingView served. Its
   `from` and `to` are integer Unix milliseconds, with `from` no later
-  than `to`. Trading starts on the first loaded bar at or after `from`.
-  Earlier bars feed the indicators but cannot place orders. The run
-  includes the whole bar opening at `to`. A trade can enter and
+  than `to`. The run includes the whole bar opening at `to` for an
+  inclusive range. A trade can enter and
   exit on that bar. A position still open after it has an open row at
   that bar's opening time and closing price, with no exit name. No later
   bar contributes a fill.
@@ -1173,17 +1172,24 @@ end. Without either end the run reaches the last loaded bar. An earlier
 `ohlcv_end_ms` limits the run in either case. Both runners use the same
 inclusive `ohlcv_start_ms` and `ohlcv_end_ms` bounds.
 
-When neither the served start nor the first computed bar is recorded,
-the runner estimates the trading start from loaded history. If that run
-enters before the first reference entry, it starts over at the preceding
-signal bar with fresh capital. It skips the retry if the command gate
-would admit the same bars. Recorded starts never trigger a retry.
+With a recorded range, both runners trade once from the first loaded
+bar at or after the returned start, or the served start if no returned
+start was recorded. With only a requested range, they use the first
+loaded bar. Earlier bars cannot place orders. The same range end
+applies to marked and unmarked rows.
 
-The requested start affects the list after the runner has chosen its
-report. A run that has a later signal bar available as a fallback retries
-if it entered before the original report start. The verifier omits
-entries before the later recorded start from both lists and identifies
-each omission. An entry exactly at that start stays on the list.
+Without a recorded range, the list starts one feed interval before
+the first reference entry. The signal bar before the fill can be
+earlier across a gap. The runners first allow orders from the start
+of the loaded feed. If a trade enters before the list starts, they
+run again from the earlier of the signal bar and the list start and
+report that run. If both gates admit the same bars, they run only
+once with the signal gate.
+
+The requested start filters the list without moving the run start.
+Earlier fills still affect the account. The verifier applies the later
+of the served and requested starts to both lists and reports the rows
+it removes. An entry exactly at that start stays on the list.
 
 `Trade #` starts at 1 in engine order. `Cumulative PnL` sums the listed
 profits in that order. The CSV prints the newest pair first.
