@@ -620,8 +620,13 @@ SANITIZER_FLAG = '-fsanitize=address,undefined'
 # and the `pine_source` kind) and 19 texts (18 dotted argument values and the
 # `line.get_price` function literal), the public run-failure wire vocabulary
 # the catalog docker/run_failure_codes.json publishes.
+# 57 texts once four rulings left with the strings they named:
+#   `line.get_price`: no kernel string carries it any more
+#   `line.get_price requires xloc.bar_index`: the message has other words
+#   `matrix.add_col on empty matrix: use add_row first`: the message is gone
+#   `ta.pivot_point_levels`: only a source comment still names it
 ADR_RULED_IDENTIFIERS_MIN = 193
-ADR_RULED_TEXTS_MIN = 59
+ADR_RULED_TEXTS_MIN = 57
 # PR-only registration floors: the complete CTest populations of the three
 # excluded profiles at public C surface update, counted with ctest -N on the integrated tree --
 # 653/653/662 at 91d65ad6 (close-quantity and adapter update) plus six public C surface rows (frozen C header +1,
