@@ -405,6 +405,39 @@ template <class Text> struct TextArgs {
     TextOnlyArg<Text> operator[](std::size_t i) const { return {TextOnlyArg<Text>::Kind::Text, 0, values[i]}; }
 };
 
+// The offending token belongs in the diagnostic, never in the failure
+// vocabulary. Copy only that slice, and only on the error path.
+template <class Text = std::string_view>
+[[noreturn]] void invalid_format(const char* function, const char* rule,
+                                std::string message, const Text& token = {}) {
+    for (typename Text::size_type i = 0; i < token.size(); ++i) message += token[i];
+    throw coded<std::runtime_error>(
+        RunFailureCode::pine_invalid_argument, {{"function", function}, {"rule", rule}},
+        run_error_bar_prefix() + message);
+}
+
+// Compare a decimal key against argument positions, without converting the
+// key to a machine integer. Equal-length decimal strings sort numerically.
+template <class Text>
+size_t argument_position(const Text& digits, size_t count) {
+    typename Text::size_type first = 0;
+    while (first + 1 < digits.size() && digits[first] == '0') ++first;
+    const auto key = digits.substr(first);
+    size_t begin = 0, end = count;
+    while (begin < end) {
+        const auto mid = begin + (end - begin) / 2;
+        char buffer[std::numeric_limits<size_t>::digits10 + 1];
+        const auto converted = std::to_chars(buffer, buffer + sizeof buffer, mid);
+        const std::string_view position(buffer, converted.ptr - buffer);
+        const auto order = key.size() == position.size() ? key.compare(position)
+            : key.size() < position.size() ? -1 : 1;
+        if (order == 0) return mid;
+        if (order < 0) end = mid;
+        else begin = mid + 1;
+    }
+    return count;
+}
+
 // One grammar for legacy and external strings. TextArgs borrows arguments;
 // formatting an accumulated text no longer constructs owning argument copies.
 template <class Text, class Args>
@@ -428,59 +461,59 @@ Text format_values(const Text& fmt, const Args& args) {
             }
             continue;
         }
-        if (c != '{' || quoted) {
+        if (quoted || (c != '{' && c != '}')) {
             result += c;
             ++i;
             continue;
         }
-        const Index end = fmt.find('}', i + 1);
-        if (end == Text::npos) {
-            result += fmt.substr(i);
-            break;
-        }
+        const Index end = c == '{' ? fmt.find('}', i + 1) : Text::npos;
+        if (end == Text::npos)
+            invalid_format("str.format", "unparseable", "Unmatched braces in the pattern.");
         const Text inside = fmt.substr(i + 1, end - i - 1);
         const Index first_comma = inside.find(',');
         const Text index_text = trim_blanks(inside.substr(0, first_comma));
         bool digits = !index_text.empty();
         for (Index j = 0; digits && j < index_text.size(); ++j)
             digits = index_text[j] >= '0' && index_text[j] <= '9';
-        if (!digits) {
-            result += fmt.substr(i, end - i + 1);
-            i = end + 1;
-            continue;
-        }
-        // An index too long for size_t names no argument either.
-        size_t index = 0;
-        if (index_text.size() > 9) index = args.size();
-        else for (Index j = 0; j < index_text.size(); ++j)
-            index = index * 10 + static_cast<unsigned>(index_text[j] - '0');
+        if (!digits)
+            invalid_format("str.format", "unparseable", "can't parse argument number: ", index_text);
+
+        const size_t index = argument_position(index_text, args.size());
+        // Recorded on TradingView (text reading).
         if (index >= args.size()) {
             result += fmt.substr(i, end - i + 1);
             i = end + 1;
             continue;
         }
         const auto& arg = args[index];
-        if (arg.kind == std::decay_t<decltype(arg)>::Kind::Text) {
-            result += arg.text;
-        } else if (first_comma == Text::npos) {
-            if constexpr (std::is_same_v<Text, ScriptString>) {
-                const auto rendered = script_decimal_text(arg.number, 0, 3, true);
-                result.append(rendered.view());
-            } else result += number_style_text(arg.number, std::string(""));
-        } else {
-            const Index second_comma = inside.find(',', first_comma + 1);
+        const bool text = arg.kind == std::decay_t<decltype(arg)>::Kind::Text;
+        Index second_comma = Text::npos;
+        if (first_comma != Text::npos) {
+            second_comma = inside.find(',', first_comma + 1);
             const Text type = trim_blanks(inside.substr(
                 first_comma + 1, second_comma - first_comma - 1));
+            if (type == "date")
+                invalid_format("str.format", "unsupported_combination",
+                               "Cannot format given Object as a Date");
             if (format_code(type) == DiagnosticCode::numeric) {
-                const Text style = second_comma == Text::npos
-                    ? Text{} : inside.substr(second_comma + 1);
-                if constexpr (std::is_same_v<Text, ScriptString>) {
-                    const auto rendered = number_style_text(arg.number, style);
-                    rendered.append_padding(result.append(rendered.view()));
-                } else result += number_style_text(arg.number, style);
-            } else {
+                if (text)
+                    invalid_format("str.format", "unsupported_combination",
+                                   "Cannot format given Object as a Number");
+            } else if (!text) {
                 result += fmt.substr(i, end - i + 1);
+                i = end + 1;
+                continue;
             }
+        }
+        if (text) {
+            result += arg.text;
+        } else {
+            const Text style = second_comma == Text::npos
+                ? Text{} : inside.substr(second_comma + 1);
+            if constexpr (std::is_same_v<Text, ScriptString>) {
+                const auto rendered = number_style_text(arg.number, style);
+                rendered.append_padding(result.append(rendered.view()));
+            } else result += number_style_text(arg.number, style);
         }
         i = end + 1;
     }
@@ -512,6 +545,7 @@ static std::string tick_text(double value, double mintick) {
         mt *= 10.0;
         ++decimals;
     }
+    // Recorded on TradingView (text reading).
     double rounded = std::round(value / mintick) * mintick;
     std::ostringstream oss;
     oss << std::fixed << std::setprecision(decimals) << rounded;
@@ -699,8 +733,7 @@ std::string time_format_unquoted(const std::string& pattern, const std::tm& fiel
 }
 
 bool time_format_has_unmatched_quote(const std::string& pattern) {
-    // Unmatched quotes remain unmeasured. Keep the whole pattern's previous
-    // behavior until measured values decide their meaning.
+    // Check whether consuming raw directives leaves a partial quoted span.
     bool quoted = false;
     for (size_t pos = 0; pos < pattern.size(); ++pos) {
         if (pattern[pos] == '\'') {
@@ -719,6 +752,11 @@ bool time_format_has_unmatched_quote(const std::string& pattern) {
 std::string time_format_pattern(const std::string& format, const std::tm& fields,
                                 time_t unix_seconds) try {
     const std::string pattern = format.substr(0, format.find('\0'));
+    // Validate the supplied quotes before the raw directive scanner runs.
+    // Both a quoted span and a doubled apostrophe consume a pair.
+    if (std::count(pattern.begin(), pattern.end(), '\'') % 2 != 0)
+        invalid_format("str.format_time", "unparseable",
+                       "Invalid `format` value for the str.format_time() function: `" + pattern + "`.");
     if (time_format_has_unmatched_quote(pattern)) {
         return time_format_chunk(time_format_tokens(pattern), fields, unix_seconds);
     }
@@ -824,11 +862,18 @@ std::string str_match(const std::string& source,
 
 std::vector<std::string> str_split(const std::string& source,
                                         const std::string& separator) {
-    if (separator.empty()) {
-        return {source};
-    }
     std::vector<std::string> result;
     size_t start = 0;
+    if (separator.empty()) {
+        if (!detail::has_split_units(source)) return {source};
+        while (start < source.size()) {
+            const auto scalar = detail::split_scalar(source, start);
+            for (size_t i = 0; i < scalar.size(); ++i)
+                result.push_back(detail::split_part(source, start, scalar, i));
+            start += scalar.bytes;
+        }
+        return result;
+    }
     size_t pos;
     while ((pos = source.find(separator, start)) != std::string::npos) {
         result.push_back(source.substr(start, pos - start));

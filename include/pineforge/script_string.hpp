@@ -221,7 +221,7 @@ public:
         iterator& operator++();
         iterator operator++(int) { auto old = *this; ++*this; return old; }
         friend bool operator==(const iterator& a, const iterator& b) {
-            return a.owner_ == b.owner_ && a.start_ == b.start_;
+            return a.owner_ == b.owner_ && a.start_ == b.start_ && a.position_ == b.position_;
         }
         friend bool operator!=(const iterator& a, const iterator& b) { return !(a == b); }
     private:
@@ -229,7 +229,8 @@ public:
         iterator(const ScriptStringParts*, ScriptString::size_type);
         const ScriptStringParts* owner_ = nullptr;
         ScriptString::size_type start_ = ScriptString::npos;
-        ScriptString::size_type end_ = ScriptString::npos;
+        // Next delimiter offset, or the unit within the current scalar.
+        ScriptString::size_type position_ = ScriptString::npos;
     };
     ScriptStringParts(ScriptString source, ScriptString separator)
         : source_(std::move(source)), separator_(std::move(separator)) {}

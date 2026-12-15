@@ -53,21 +53,19 @@ struct ScriptStrFormatValue {
 // a number argument is rendered by `{i}` as the grouped "#,###.###" pattern
 // and by `{i,number,<style>}` in the style -- none (the same pattern),
 // `integer`, `percent` (x100, no fraction), `currency` ("$", two decimals,
-// grouped) or a decimal pattern (see str_tostring). A text argument is
-// inserted as it is whatever the placeholder's type and style. Text between
-// single quotes is literal and `''` is one quote. A placeholder whose index
-// is not a number, names no argument, or (for a number) has a type other
-// than `number` is kept as written; an unclosed `{` keeps the rest.
+// grouped) or a decimal pattern (see str_tostring). Text between single
+// quotes is literal and `''` is one quote. Missing arguments and unknown
+// formats for numeric values leave their placeholders intact. Nondecimal
+// indices, unmatched braces and incompatible formats raise pine_invalid_argument.
 std::string str_format_values(const std::string& fmt,
                               const std::vector<StrFormatValue>& args);
 
-// str_format_values with every argument a text: `{i}` and
-// `{i,number,<style>}` insert args[i] as it is, and quoting and the kept
-// placeholders follow the same rules. A number reaches it already rendered,
-// by str_tostring.
+// str_format_values with every argument a text: `{i}` inserts args[i] as is.
+// Use str_format_values for number formats.
 std::string str_format(const std::string& fmt,
                        const std::vector<std::string>& args);
 
+// An unmatched quote in the pattern raises pine_invalid_argument.
 std::string str_format_time(long long timestamp_ms,
                             const std::string& format,
                             const std::string& timezone);
@@ -80,6 +78,8 @@ std::string str_format_time(long long timestamp_ms,
 std::string str_match(const std::string& source,
                       const std::string& regex_pattern);
 
+// An empty separator yields one part per UTF-16 code unit (isolated
+// surrogates in WTF-8). Empty or undecodable input remains one part.
 std::vector<std::string> str_split(const std::string& source,
                                    const std::string& separator);
 
