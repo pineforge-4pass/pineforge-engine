@@ -347,7 +347,6 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
     span, served_range = case.span, case.served
     if selected is None:
         if span is not None:
-            served_range = _strategy._tv_served_range_ms(params)
             _strategy._apply_range_end_regime(case.directory, params, kwargs)
             stamps = _strategy._feed_timestamps(
                 chart, ohlcv_start_ms=kwargs.get("ohlcv_start_ms"),
@@ -453,9 +452,8 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
     elif trade_start is not None:
         argv += ["--trade-start-ms", str(trade_start)]
 
-    list_window, exclusive = _strategy._trade_list_window(
-        report_window, served_range, case.asked, kwargs.get("ohlcv_end_ms"),
-        served_range is not None and _strategy._tv_tape_has_exclusive_range_end(case.directory, params))
+    exclusive = served_range is not None and _strategy._tv_tape_has_exclusive_range_end(
+        case.directory, params)
 
     syminfo = {}
     for key in ("timezone", "session", "mintick", "pointvalue"):
@@ -502,7 +500,8 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
         temporary=temporary, argv=argv, hashes=hashes, manifest=manifest,
         manifest_sha256=hashes[manifest_path], stamps=stamps,
         chart=chart_for_run, selected=selected, report_window=report_window,
-        list_window=list_window, exclusive=exclusive,
+        served=served_range, asked=case.asked,
+        end_ms=kwargs.get("ohlcv_end_ms"), exclusive=exclusive,
         signal_start=signal_start, inputs=inputs, overrides=overrides)
 
 
@@ -896,7 +895,10 @@ def run_cases(cases, output_dir, *, launcher, arena_bytes, report_mode="fd",
                         launched, retry, launcher, result, harness_paths,
                         report_cap)
                     _check_report(report, raw_trades, retry)
-                trades = _convert(raw_trades, prepared.list_window, exclusive=prepared.exclusive)
+                list_window, exclusive = _strategy._trade_list_window(
+                    prepared.report_window, prepared.served, prepared.asked,
+                    prepared.end_ms, prepared.exclusive)
+                trades = _convert(raw_trades, list_window, exclusive=exclusive)
                 if not trades:
                     raise _Refusal(f"refusing to grade case with zero trades: {current_id}")
                 result.reports[current_id] = report

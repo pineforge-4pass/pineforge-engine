@@ -268,7 +268,7 @@ void balance_at_each_close() {
 
 void grouped_close_keeps_the_fee_until_its_lot_is_cut() {
     // Recorded on TradingView (2026-12-15): the lot keeps its opening charge, derived numbers
-    // The eight units take ten(7/4 + 2^-52) = 7/4.
+    // Derived: the ticket is 7/4 + 2^-52; its full share rounds to 7/4.
     constexpr double paid = 1.75 + 0x1p-52;
     constexpr double share = 21.0 / 32;
     constexpr double kept = 35.0 / 32;

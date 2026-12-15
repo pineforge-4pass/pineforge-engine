@@ -521,7 +521,7 @@ std::string equity_line(const pf_equity_point_t& point) {
 
 std::string trade_line(const BacktestEngine& host, const ReportC& report, int index) {
     const auto& row = report.trades[index];
-    const auto& identity = host.get_report_trade(index);
+    const auto& identity = host.materialize_report_trade(index);
     std::string line = "[\"T\"," + std::to_string(index + 1)
         + (row.is_long ? ",\"long\"," : ",\"short\",")
         + std::to_string(row.entry_time) + ',' + std::to_string(row.exit_time);

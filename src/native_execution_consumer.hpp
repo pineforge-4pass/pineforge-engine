@@ -717,7 +717,7 @@ public:
     // script-timeframe bucket (`completes`) and whether that completion is
     // the previous bucket's, observed on this bucket's first bar
     // (`boundary_completes`). The answer is the kernel's timeframe aggregator
-    // (TimeframeAggregator, the completion rules ADR-0001 rules generic) fed
+    // (TimeframeAggregator) fed
     // the span under the running spec's script and input timeframes, zone and
     // session -- the bucketing the kernel's own timeframe subscriptions use,
     // not the calendar's sealing instants, which may wait for a later
@@ -1251,7 +1251,7 @@ private:
     // rest into that heap.
     class MatchRows {
     public:
-        // Rule 13: collect the orders at a price before trading them.
+        // Collect the orders at a price before trading them.
         // An evaluation and an activation of a limit are collection work.
         static bool precedes(const MatchCandidate& row, const MatchCandidate& other) noexcept {
             const auto key = [](const MatchCandidate& item) {

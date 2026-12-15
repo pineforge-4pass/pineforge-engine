@@ -342,8 +342,7 @@ def test_csv_sums_listed_profits_and_preserves_the_booking_file(tmp_path, monkey
 
 @pytest.mark.parametrize("streamed", [False, True])
 def test_later_list_sums_its_own_profits_and_starts_at_one(tmp_path, monkeypatch, streamed):
-    # Rule 25: "Our list leaves out what was entered before our start, but
-    # it has traded: position, money and the table of ids come from there."
+    # Earlier trades still affect the position, balance and order names.
     # Both CSV numbering and the forward sum start with the listed rows.
     # Before the list: 0 + 10 = 10, then 10 - 4 = 6.
     # Listed: 3, then 3 - 2 = 1, then 1 + 5 = 6.

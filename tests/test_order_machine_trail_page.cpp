@@ -425,7 +425,8 @@ void continuing_remake(Side side) {
         reserve(2);
         w.trail(40 + direction * 2, 2.25);
         const auto& exit = w.machine.lots().at(0).exits.at(1);
-        require(exit.work.at(0).level == 40 + direction * 4, "first call missed the tick");
+        // The offset drops its quarter tick before the first call prices the stop.
+        require(exit.work.at(0).level == 40 + direction * 5, "first call missed the tick");
         reserve(1);
         require(exit.work.at(0).level == 40 + direction * 5 && exit.work.at(0).steps == 3
                 && exit.trail.best == print, "other call missed the print");

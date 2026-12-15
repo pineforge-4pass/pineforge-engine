@@ -280,7 +280,9 @@ void test_order_action_exact_tick_time_and_comments() {
     const auto b = strategy.stream_order_action_at(0);
     CHECK(b.sequence == 2 && b.timestamp_ms == 120'234 && b.bar_index == 2);
     CHECK(!b.is_entry && b.is_long && b.quantity == 1 && b.price == 110);
-    CHECK(b.order_id == "__close__L" && b.comment == "partial");
+    const auto row = strategy.get_trade(0);
+    CHECK(row.exit_id == "__close__L" && row.exit_comment == "partial");
+    CHECK(b.order_id == "Close entry(s) order L" && b.comment == "partial");
     CHECK(b.entry_incarnation == a.entry_incarnation);
 }
 

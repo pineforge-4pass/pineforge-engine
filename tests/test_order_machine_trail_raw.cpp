@@ -87,7 +87,7 @@ void high_on_tick() {
 
 void fractional_scale() {
     constexpr double unit = 1.0 / 3;
-    Machine m({1, unit, 0, 0, 0.01 / 9, unit},
+    Machine m({1, unit},
               [](const auto&, auto, auto) { return std::size_t{0}; });
     m.start();
     m.entry({"lot", "lot"}, Side::Buy, 1, 1);
@@ -95,7 +95,7 @@ void fractional_scale() {
     m.start();
     m.exit({"trail", "trail"}, {"lot"}, pineforge::QuantityIntent::all(),
            {{Price::Trail, 4 * unit, false, unit}});
-    // Derived from rule 12b and rule 12d (machine play); no TradingView reading
+    // A chart tick uses the tick product; the next higher print keeps its last bit.
     constexpr double chart = 5.0 / 3;
     m.jump(chart);
     const auto best = [&] {
@@ -114,7 +114,7 @@ void fractional_scale() {
     require(best() == higher, "a price between ticks lost its last bit");
 }
 
-// Derived from the recorded rule (trails see the chart's own price at the open); the old value had no TradingView reading.
+// A trail sees the chart's own opening price, including a fraction of a tick.
 void raw_open() {
     Walk w(Side::Buy, 80.41);
     w.to_high(80.635);

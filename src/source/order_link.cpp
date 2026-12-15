@@ -45,7 +45,6 @@ pine::orders::Settings order_settings(const PineStrategyConfig& config,
                           config.margin_long == 0 && config.margin_short == 0 ? 100.0 : infinity);
     settings.slippage = config.slippage;
     settings.close_by_id = config.close_entries_rule_any;
-    settings.slack = market.slack;
     settings.unit = market.unit;
     return settings;
 }
@@ -91,13 +90,13 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config)
         const auto spacing = internal::LevelSpacing::for_tick(tick, scale);
         Pricing result{{owner.qty_step_ > 0 ? owner.qty_step_ : undeclared_step, tick,
                         config.slippage * tick, config.backtest_fill_limits_assumption * tick}, {}};
-        if (spacing.unit > 0) {
-            result.market.slack = spacing.slack;
-            result.market.unit = spacing.unit;
+        result.market.unit = spacing.unit;
+        if (scale > 0) {
+            // A scale alone is accepted only when this whole move reproduces the tick.
+            const double count = order_machine::whole_price_count(move)
+                ? move : std::round(tick * scale);
+            result.declared = order_machine::PriceSteps{spacing.unit, count, scale};
         }
-        if (scale > 0 && scale == declared && move >= 1 && move == std::round(tick * scale))
-            result.declared = order_machine::PriceSteps{
-                spacing.unit, move, internal::LevelSpacing::band_points / scale};
         return result;
     }()) {}
 
@@ -110,7 +109,7 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
             fee_kind(config.commission_type), config.commission_value,
             !settings.close_by_id},
       account(market, terms),
-      // Version 5 rule 22: a stopped call keeps its claim.
+      // A stopped call keeps its claim.
       // Ask again when a new lot or a moving trail makes an order.
       machine(market, rank_id, this, [this] { return risk.call_steps(); }, pricing.declared),
       walk(machine, {config.calc_on_order_fills, config.calc_on_every_history_tick,
@@ -322,7 +321,7 @@ std::optional<pine::orders::Call> OrderLink::Run::close_for(pine::orders::Risk::
     return Risk::close(reason, ref);
 }
 
-// Rule 22: a cut can leave a balance to observe but no position to close.
+// A cut can leave a balance to observe but no position to close.
 bool OrderLink::Run::watching_position_loss() const {
     return risk.watching_loss() && !account.state().lots.empty();
 }
@@ -335,7 +334,7 @@ void OrderLink::Run::arrive(double price) {
 
 order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
                                          order_machine::Steps waiting) {
-    // Rule 21: the lot sees earlier results and fees, never its own.
+    // The lot sees earlier results and fees, never its own.
     return risk.watching_loss()
         ? account.booked(lot, waiting, [this](double equity) {
             if (watching_position_loss()) risk.look_loss(equity);

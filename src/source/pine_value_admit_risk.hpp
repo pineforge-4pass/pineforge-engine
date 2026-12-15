@@ -10,7 +10,7 @@
 namespace pineforge::source {
 
 // Risk statements apply live, including discarded earlier pre-roll
-// evaluations. Version 5 rule 22 admits positive infinity for
+// evaluations. The account accepts positive infinity for
 // cash drawdown and both daily loss units. NaN still means absent.
 inline void admit_pine_risk_max_drawdown(double value, bool percent) {
     if (std::isinf(value) && (percent || value < 0))

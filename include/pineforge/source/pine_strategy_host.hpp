@@ -561,7 +561,7 @@ public:
     const PendingIntentView& pending_intent_view() const noexcept;
     void enable_pine_intraday_cap();
     void attach_pine_execution_adapter();
-    // The report-only terminal quote (docs/report-terminal-quote.md) has three
+    // The report-only terminal quote has three
     // writers, and none stores once a selected-window run has sealed
     // (selected_window.h; the fence of query_refusal.hpp): set_syminfo_metadata,
     // for the two reserved keys report_terminal_quote_time_ms and
@@ -681,7 +681,7 @@ public:
     // Raw level from the account that decides this run's margin calls.
     std::optional<double> native_liquidation_price() const;
 
-    // Live-runtime tail (spec §3.1, ABI v4; default off): treat the final bar
+    // When the live tail is enabled, treat the final bar
     // as still forming and skip the range-end row until the flag is cleared.
     // In a chart callback barstate.islast tests bar_index == last_bar_index.
     // Pine adds bar_index_offset to horizon_bars - 1 for a positive horizon,
@@ -1031,7 +1031,8 @@ protected:
     // finer-than-chart site runs under.
     void validate_security_timeframes(const std::string& input_tf);
     void source_stream_entry_comment(const PyramidEntry&, std::string&) const override;
-    // Rule 21c: issue precedes any cancellation or price refusal.
+    Trade presented_closed_trade(std::size_t index) const override;
+    // Issue precedes any cancellation or price refusal.
     virtual std::string margin_call_id(std::uint64_t number) const {
         return "Margin call " + std::to_string(number);
     }
@@ -1648,7 +1649,7 @@ protected:
     // The host resets this unused rate to NaN at the start of a run.
     double lot_excursion_fx_ = std::numeric_limits<double>::quiet_NaN();
 
-    // Live-runtime tail overrides (spec §3.1 / §3.2), provider configuration
+    // Live tail overrides, provider configuration
     // like margin_call_enabled_ above: consumed at begin and by the
     // scheduler's publication of the last script bar, never by broker
     // settlement. See set_realtime_tail / set_probe_suppress_tail_logic.
@@ -1691,7 +1692,7 @@ protected:
     long long symbol_calendar_days_ = -1;
     void install_symbol_calendar_metadata();
 
-    // Live-runtime tail (spec §3.1): set last_bar_index_ and last_bar_time_
+    // For a live tail, set last_bar_index_ and last_bar_time_
     // to the horizon. pine_last_bar_index() adds the configured
     // bar_index_offset when it reads that index. No-op unless
     // realtime_tail_ is on and realtime_tail_horizon_bars_ > 0.
@@ -1705,8 +1706,8 @@ protected:
     //            else extrapolated from the array's actual final bar.
     //   false -- `bars` is the *input* array under aggregation
     //            (needs_aggregation, input_tf < script_tf): indexing it by
-    //            a script-bar horizon would land on the wrong input bar
-    //            (final-rereview.md N1), so instead extrapolate from the
+    //            a script-bar horizon would land on the wrong input bar.
+    //            Instead extrapolate from the
     //            first input bar's timestamp, one script-TF step per
     //            horizon bar (the pre-fix formula, restored for this path
     //            only).

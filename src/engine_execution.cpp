@@ -559,7 +559,7 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
     const double account_fx = fx;
     const double pv = engine.syminfo_.pointvalue;
     // Even one entry goes through the weighted average before the mark.
-    const double remaining = opening > 0.0 ? open_cost : 0.0;
+    const double remaining = opening > 0.0 ? order_action::rounded_money(open_cost) : 0.0;
     const double open = engine.position_profit_at(
         opening > 0.0 ? incoming : PositionSide::FLAT, after_price, after_qty, fill.price, fx);
     const double equity = realized + (open - remaining);
@@ -679,7 +679,7 @@ execution::Result BacktestEngine::NativeSettlementStage::OneLot::settle(
                          context.interval_index};
         lot.entry_incarnation = fill.incarnation;
         lot.entry_comment = fill.comment;
-        // Rule 17: share the order fee by units closed and opened.
+        // Share the order fee by units closed and opened.
         lot.entry_commission_account = closes ? open_cost : ticket;
         if (engine.position_side_ == PositionSide::FLAT) {
             engine.open_quoted_position(incoming, std::move(lot), after_price);
@@ -1142,11 +1142,14 @@ execution::Result BacktestEngine::commit_native_settlement_stage(
 execution::Result BacktestEngine::settle_source_staged_execution(
         NativeSettlementStage& stage, const execution::Fill& fill,
         const execution::LifecycleEffects& lifecycle,
-        const execution::PhysicalExecutionContext& context) {
+        const execution::PhysicalExecutionContext& context,
+        const std::function<void(Trade&)>& identify_close) {
     NativeSettlementRows rows;
     if (const auto status = prepare_native_settlement_commit(stage, fill, context, rows);
         status != execution::Status::Applied)
         return {status};
+    // The commit publishes actions. Give it the final identity of each row.
+    for (auto& row : rows.closed_trades) identify_close(row);
     if (const auto status = preflight_native_settlement_effects(stage, lifecycle, rows);
         status != execution::Status::Applied)
         return {status};
@@ -1373,7 +1376,7 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
                          context.interval_index};
         lot.entry_incarnation = fill.incarnation;
         lot.entry_comment = fill.comment;
-        // Rule 17: share the order fee by units closed and opened.
+        // Share the order fee by units closed and opened.
         lot.entry_commission_account = stage.closes ? opening_commission : stage.ticket;
         if (position_side_ == PositionSide::FLAT) {
             open_quoted_position(stage.incoming, std::move(lot), stage.after_price);
@@ -1586,7 +1589,7 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
             return invalid_projection(Status::InvalidAccounting);
         remaining += open_entry_commission(lot);
     }
-    if (stage.opening > 0.0) remaining += stage.current_costs.back();
+    if (stage.opening > 0.0) remaining += order_action::rounded_money(stage.current_costs.back());
     const double open = position_profit_at(
         resulting_side, stage.after_price, stage.after_qty, fill.price, fx);
     const double equity = realized + (open - remaining);
@@ -1682,7 +1685,7 @@ double BacktestEngine::quote_execution_costs(
     for (size_t i = 0; i < count; ++i)
         close_costs[i] = order_action::commission_share(ticket, closed_units[i], units);
     if (opening_units > 0.0)
-        open_cost = order_action::commission_share(ticket, opening_units, units);
+        open_cost = order_action::commission_basis(ticket, opening_units, units);
     return ticket;
 }
 

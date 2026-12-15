@@ -11,7 +11,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -97,7 +96,6 @@ class Desk : public om::Machine {
         std::unordered_map<std::string, Ticket> filled;
     };
     struct Records {
-        std::map<std::pair<std::string, std::uint8_t>, Ticket> ids;
         std::unordered_map<Ticket, Placement> orders;
         std::unordered_map<Ticket, Labels> covers;
         std::unordered_map<Ticket, Bracket> exits;
@@ -179,7 +177,7 @@ public:
     Results offset_holding(const Call& call) {
         const auto position = held();
         const auto side = position > 0 ? om::Side::Sell : om::Side::Buy;
-        return issue(call, address(call), {{call.terms(), side, std::abs(position), {}, {}}});
+        return issue(call, address(call.key), {{call.terms(), side, std::abs(position), {}, om::Scope{}}});
     }
     Results close(const Call& call, om::Scope scope, Wish wish, bool by_id = false);
     Results exit(const Call& call, om::Scope scope, Wish wish, const std::vector<Leg>& legs);
@@ -194,7 +192,7 @@ public:
     void account_close(const Call& call) { om::Machine::account_close(balance_close(call)); }
 
 private:
-    Address address(const Call&) const;
+    Address address(const std::string& key) const;
     Ticket cover_ticket(const std::string& key, const om::Scope&) const;
     Targets targets(const Call&, const om::Scope&) const;
     om::Cover bracket(const Call&, om::Scope, Wish, const std::vector<Leg>&);
@@ -228,19 +226,15 @@ private:
     void priced(Ticket number, const om::Working&) override;
 };
 
-inline om::Machine::Address Desk::address(const Call& call) const {
-    // A name has one live slot. Its sender also has a scoped address.
-    const auto owner = records_.ids.find({call.key, call.function});
-    for (const auto& order : orders()) {
-        if (!order.margin && order.terms.key == call.key)
-            return {order.place, owner == records_.ids.end() ? 0 : owner->second};
-    }
+inline om::Machine::Address Desk::address(const std::string& key) const {
+    for (const auto& order : orders())
+        if (!order.margin && order.terms.key == key) return order.place;
     return {};
 }
 
 inline Desk::Results Desk::send(const Call& call, om::Side side, double units, Price price,
                                std::optional<std::size_t> cap, std::optional<om::Steps> room) {
-    const auto target = address(call);
+    const auto target = address(call.key);
     return issue(call, target, quote(call.terms(), side, units, price, cap, target, room));
 }
 
@@ -248,14 +242,10 @@ inline Desk::Results Desk::issue(const Call& call, Address target, Quote quoted)
     withdrawals_.clear();
     auto result = target.place ? amend(target, std::move(quoted)) : place(std::move(quoted));
     const auto& outcome = result.front();
-    if (target.place && target.place != outcome.place) {
-        records_.ids.erase({call.key, records_.orders.at(target.place).sender.function});
+    if (target.place && target.place != outcome.place)
         records_.orders.erase(target.place);
-    }
-    if (outcome.place && outcome.what != What::Refused && outcome.what != What::Nothing) {
-        records_.ids[{call.key, call.function}] = outcome.place;
+    if (outcome.place && outcome.what != What::Refused && outcome.what != What::Nothing)
         records_.orders[outcome.place].sender = call.sender();
-    }
     return result;
 }
 
@@ -266,7 +256,7 @@ inline Desk::Results Desk::close(const Call& call, om::Scope scope, Wish wish, b
         auto next = bracket(call, std::move(scope), wish, {{Price::Market, 0, false, 0, call.text}});
         return {close_lots(ticket, std::move(next), owners)};
     }
-    return issue(call, address(call), closing(call.terms(), std::move(scope), wish));
+    return issue(call, address(call.key), closing(call.terms(), std::move(scope), wish));
 }
 
 inline om::Ticket Desk::cover_ticket(const std::string& key, const om::Scope& scope) const {
@@ -315,9 +305,8 @@ inline Desk::Results Desk::exit(const Call& call, om::Scope scope, Wish wish,
 }
 
 inline Desk::Results Desk::refuse(const std::string& key) {
-    const auto ticket = address({key, key}).place;
+    const auto ticket = address(key).place;
     auto result = om::Machine::refuse(ticket, key);
-    if (ticket) records_.ids.erase({key, records_.orders.at(ticket).sender.function});
     records_.orders.erase(ticket);
     return result;
 }
@@ -371,8 +360,6 @@ inline void Desk::requeued(Ticket old, Ticket place) {
     // reduction gives it a later turn. A replacement starts empty.
     auto node = records_.orders.extract(old);
     if (node.empty()) return;
-    for (auto& id : records_.ids)
-        if (id.second == old) id.second = place;
     node.key() = place;
     records_.orders.insert(std::move(node));
 }
@@ -386,7 +373,6 @@ inline void Desk::executed(const om::Fill& fill) {
     const auto order = records_.orders.find(fill.place);
     if (order != records_.orders.end()) {
         delivery_[fill.place] = order->second.sender;
-        records_.ids.erase({fill.terms.key, order->second.sender.function});
         records_.orders.erase(order);
     }
     if (fill.opened) records_.lots[fill.lot].sender = sender(fill);
@@ -415,10 +401,6 @@ inline void Desk::retire() {
         }
     };
     trim(records_.orders);
-    for (auto it = records_.ids.begin(); it != records_.ids.end();) {
-        if (records_.orders.count(it->second)) ++it;
-        else it = records_.ids.erase(it);
-    }
     trim(records_.lots);
     trim(records_.covers);
     trim(records_.exits);
@@ -442,10 +424,9 @@ struct Settings {
     bool longs = true, shorts = true;
     double most_units = infinity;
     bool close_by_id = false;
-    double slack = om::Market{}.slack;  // A level this far past a tick lies on it.
     double unit = 0;  // The price step, 1 / pricescale; 0 = the tick is the price step.
 
-    // Rule 18b: only a share of equity reserves commission. A call can
+    // Only a share of equity reserves commission. A call can
     // replace the declared size, so set every operand on each declaration.
     void declare_size(SizeKind kind, double value, om::Terms::Fee charge = om::Terms::Percent,
                       double fee = 0, double limit = infinity) noexcept {
@@ -472,7 +453,7 @@ struct Moment {
     bool bar_closing;
 };
 
-// Rule 14: entries and plain orders share the same named groups.
+// Entries and plain orders share the same named groups.
 inline om::Group oca_group(const std::string& name, int type) {
     if (name.empty()) return {};
     if (type == 1) return {om::Group::Cancel, name};

@@ -280,16 +280,14 @@ struct StopLimit {
     double stop = 0.0;
     double limit = 0.0;
 };
-/// Trail offset spelled in price ticks instead of a price distance. The
-/// acceptance path resolves it against the run's price tick, writes the
-/// product into Trail::offset and clears the spelling, so a stored definition
-/// always carries a plain price distance and can never resolve twice.
+/// Trail offset in price ticks. Acceptance drops fractional ticks, writes the
+/// whole ticks times the run's price tick into Trail::offset and clears this spelling.
 struct TrailTicks {
     double ticks = 0.0;
 };
-/// offset is a price distance: the stop rides `offset` behind the running
-/// best. Zero is legal and means "ride the best": the exit is the first
-/// adverse move past it. Negative and nonfinite offsets are rejected.
+/// The stop follows the running best at a distance of whole ticks. A print
+/// at the stop reaches it, even at activation when the distance is zero.
+/// Negative and nonfinite offsets are rejected.
 /// arm_price absent means the trail is already armed and starts riding at the
 /// first print. Under a FromOwnerFill anchor it means the owner's fill
 /// supplies the threshold, which is that anchor's whole point: absent is the
@@ -1729,12 +1727,9 @@ using TriggerTransition = std::variant<BeginTrailTracking, ObserveTrailExtremum,
 ///
 /// ladder_tick is a different question, appended last so every existing
 /// aggregate initializer keeps its meaning: the run's DECLARED price tick
-/// (NativeRunSpec::price_tick), whatever the quantization mode. Nothing is
-/// tested or rounded on it; it is the ladder a level spelled in ticks names,
-/// so a trailing stop a whole number of ticks from a best on that ladder is
-/// the ladder point it names rather than the subtraction's ULP-off neighbour
-/// (native_matching::ladder_trail_stop, the integer-tick trailing stop). Zero leaves the raw
-/// arithmetic, which is what a run with no declared tick has.
+/// (NativeRunSpec::price_tick). A trail's stop is placed and reached on
+/// that ladder even when other triggers use raw prints. A run with no
+/// ladder keeps the price distance and compares the prints directly.
 struct ActivationGrid {
     double price_tick = 0.0;  // finite and positive when a ladder is in force
     bool half_up = true;      // nearest tick, ties away from zero; else directional
@@ -2545,7 +2540,7 @@ private:
     /// chain floor hears of a chain that left with its row.
     void erase_live(std::size_t index) noexcept;
     /// A best and offset through native_matching::checked_trail_stop: finite,
-    /// strictly past the best for a positive offset. `ladder_tick` is the run's
+    /// strictly past the best for a nonzero whole-tick distance. `ladder_tick` is the run's
     /// price tick (ActivationGrid::ladder_tick); zero keeps the raw subtraction.
     bool trail_level_ok(double best, double offset, bool is_buy, double* stop,
                         double ladder_tick = 0.0) const noexcept;

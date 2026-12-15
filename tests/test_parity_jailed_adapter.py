@@ -876,7 +876,7 @@ def test_clean_case_matches_unjailed_route_and_writer(tmp_path):
     assert any(row[run_strategy.ENGINE_RANGE_END_COLUMN] for row in rows)
 
 
-# Rule 25: "Our list leaves out what was entered before our start, but it has traded".
+# Earlier entries affect the account even when the list starts later.
 @pytest.mark.parametrize("booked", [False, True])
 @pytest.mark.parametrize("record", ["wsProvenance", "rangeProvenance", "range", "dates", None])
 def test_jailed_and_main_write_the_same_served_entries(tmp_path, booked, record):

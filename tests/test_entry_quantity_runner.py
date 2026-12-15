@@ -45,11 +45,11 @@ def test_runner_lot_declarations(tmp_path):
          {"qty_step": 0.25, "mincontract": 0.01}),
         # An already declared minimum keeps its meaning.
         ({"syminfo_metadata": {"mincontract": 0.5}, "mincontract": 0.01},
-         template, {"mincontract": 0.5}),
-        ({"mincontract": 0.01}, template, {"mincontract": 0.01}),
-        ({"syminfo_metadata": {"mincontract": None}}, template, {"mincontract": 1.0}),
+         template, {"mincontract": 0.5, "qty_step": 1.0}),
+        ({"mincontract": 0.01}, template, {"mincontract": 0.01, "qty_step": 1.0}),
+        ({"syminfo_metadata": {"mincontract": None}}, template, {"qty_step": 1.0}),
         ({"syminfo_metadata": {"mincontract": None}}, {}, {}),
-        ({}, {run_strategy.LANE_QTY_STEP_ENV: "1e-05"}, {"mincontract": 0.00001}),
+        ({}, {run_strategy.LANE_QTY_STEP_ENV: "1e-05"}, {"qty_step": 0.00001}),
     ):
         for symbol in runner_symbols(tmp_path, source, chart, overrides, env):
             actual = {k: symbol[k] for k in ("qty_step", "mincontract") if symbol.get(k) is not None}

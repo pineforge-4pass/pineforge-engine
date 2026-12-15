@@ -13,7 +13,7 @@ namespace {
 using order_action::money_round;
 using order_action::step_units;
 
-constexpr double restore_multiple = 4.0; // Rule 21b, after cutting to whole steps.
+constexpr double restore_multiple = 4.0; // Multiply after cutting to whole steps.
 
 double mark(double price, const Market& market) {
     return order_action::nearest_tick(price, market.tick, 0).mark;
@@ -39,7 +39,7 @@ struct BookMark {
     double equity(double closed) const { return closed + (open - fees); }
 };
 
-// Rule 17: weight booked prices by units in fill order, then divide once.
+// Weight booked prices by units in fill order, then divide once.
 // Summing lot profits instead can move equity across a funding tie.
 BookMark weighted_mark(const std::vector<Account::Lot>& lots, const Market& market,
                        const Terms& terms, double fx, double price) {
@@ -96,7 +96,7 @@ Due assess(const std::vector<Account::Lot>& lots, const Market& market, const Te
         const double unit_margin = order_action::margin_per_unit(price, terms.point_value, fx, fraction);
         const double cut = order_action::margin_steps(missing / unit_margin, market.step,
                                                       restore_multiple);
-        // Rule 21c caps the order at issue. Only bound the conversion to
+        // Cap the order at issue. Only bound the conversion to
         // the largest count the book can represent here.
         constexpr Steps maximum = std::numeric_limits<Steps>::max();
         waiting = cut >= static_cast<double>(maximum) ? maximum : static_cast<Steps>(cut);
@@ -136,8 +136,8 @@ Allowed Account::asked(const Asked& call, Steps available) {
     const double here = mark(call.here, market_);
     const double funds = equity(here);
     if (funds < 0 && (terms_.long_margin > 0 || terms_.short_margin > 0)) return {0, true};
-    // Rule 19: skip the entry clip and both tests only at a zero own rate
-    // with nonpositive funds. Otherwise rule 19b prices the remainder.
+    // Skip the entry clip and both tests only at a zero own rate
+    // with nonpositive funds. Otherwise price the remainder.
     if (funds <= 0 && !rate) return {call.units};
 
     const Steps same = std::max<Steps>(0, along);
@@ -199,7 +199,7 @@ Due Account::booked(const Booked& lot, Steps waiting, const ObserveEquity& obser
     auto& lots = state_.lots;
     if (lot.opened) {
         const double size = step_units(std::abs(lot.steps), market_.step);
-        double opening_fee = order_action::commission_share(fee, size, whole);
+        double opening_fee = order_action::commission_basis(fee, size, whole);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
         opening_fee = internal::fixture_execution_value("fee.opening", opening_fee);
 #endif

@@ -521,6 +521,20 @@ void forced_breach_is_sized_by_the_units_hook() {
     near(rows[0].resolved_price, 95.0);
     near(host.physical_position().signed_units, 17.0);
 
+    // Derived: floor(73000.25) steps of .0001 give 730000000 × 1e-8.
+    auto gridded = s;
+    gridded.quantity_grid = 0.0001;
+    HookHost fractional;
+    fractional.open_units = host.open_units;
+    fractional.requirement = host.requirement;
+    fractional.sizer = [](const NativeMarginCallView&) { return 7.300025; };
+    drive(fractional, gridded, tape());
+    const auto cuts = liquidations(fractional);
+    REQUIRE(cuts.size() == 1);
+    const auto& reduction = std::get<no::Reduce>(cuts.front().request().intent);
+    CHECK(std::get<no::ExplicitUnits>(reduction.size).units == 7.3);
+    CHECK(cuts.front().closed_units == 7.3);
+
     // Without a units answer the forced breach has no size, and books nothing.
     HookHost unsized;
     unsized.open_units = 20.0;

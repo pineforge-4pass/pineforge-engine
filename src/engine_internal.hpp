@@ -60,7 +60,7 @@ struct QuantityBalance {
     double left;
 };
 
-// Rule 10: a plan can take at most what earlier plans left. The same
+// A plan can take at most what earlier plans left. The same
 // capped subtraction applies to a grant, a working order and a group cut.
 inline std::optional<QuantityBalance> balance_after(double before, double requested,
                                                     double step) noexcept {

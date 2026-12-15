@@ -238,6 +238,37 @@ void close_call_keys(int d) {
     verify({"H", 7}, "Close entry(s) order strategy.close_7", 4);
 }
 
+void quarter_tick_stops(int d) {
+    constexpr double touch = 100;
+    const struct {
+        double tick, scale, past, buy_stop;
+        bool fills;
+    } rows[] = {
+        // Sell stops reflect the buy stops about the touch.
+        {0.25, 100, 0.0001,    100.25, false},
+        {0.25, 100, 0.0000005, 100,    true},
+        {0.25,   4, 0.0001,    100,    true},
+        {0.25,   8, 0.0001,    100,    true},
+        // Without a declaration two decimal places give scale 100.
+        {0.25,   0, 0.0001,    100.25, false},
+    };
+    for (const auto& row : rows) {
+        Strategy s;
+        s.set_syminfo_mintick(row.tick);
+        if (row.scale) s.set_syminfo_metadata("pricescale", row.scale);
+        s.begin();
+        s.play(flat(0, touch - d), [&](const Piece&, bool) {
+            s.enter("stop", d, 1, none, touch + d * row.past);
+        });
+        const auto& pending = source::OrderLinkTest::orders(s.link);
+        if (!check("NOT COMPARED: queued stop count", 1u, pending.size())) continue;
+        check("working stop", touch + d * (row.buy_stop - touch), pending.front().price.level);
+        s.play(d > 0 ? bar(1, 99, 100, 99, 99) : bar(1, 101, 101, 100, 101));
+        check("position after touch", row.fills ? d : 0, s.signed_position_size());
+        s.link.end();
+    }
+}
+
 void named_close(int d) {
     Strategy s;
     s.declaration().pyramiding = 2;
@@ -468,7 +499,7 @@ void sized_calls(int d) {
 }
 
 void declared_size_overrides(int d) {
-    // Derived from rule 18b; no TradingView reading of these numbers
+    // Reserve the fee when sizing a share of equity.
     // Only a share of equity reserves commission. Both margins off cap it at 100%.
     struct Example {
         QtyType declared, requested;
@@ -505,14 +536,14 @@ void unit_sizes(int d) {
     settings.declare_size(pine::orders::SizeKind::Units, 2.5);
     const pine::orders::Moment moment{40, 10'000, 1, true};
     const auto direction = d > 0 ? order_machine::Side::Buy : order_machine::Side::Sell;
-    // Derived from rule 18c; no TradingView reading of these numbers
+    // Cut the decimal request to whole steps.
     check("explicit units", 1.0, pine::orders::own_units(settings, moment, direction, {}, 1.25));
     check("declared units", settings.size, pine::orders::own_units(settings, moment, direction, {}, none));
 }
 
 void position_room_in_steps(int d) {
-    // Rule 22 leaves three steps after seven of ten are booked.
-    // Rule 18c cuts the request itself, even if it spells the binary
+    // Seven of ten booked steps leave room for three.
+    // Cut the request itself, even if it spells the binary
     // product of those three steps.
     constexpr double step = 0.3;
     const auto add = [=](double requested, double added, double total) {
@@ -551,6 +582,24 @@ void replace_plain_order(int d) {
     s.play(flat(2, 40));
     check("replacement units", d * s.declaration().default_qty_value, s.signed_position_size());
     s.link.end();
+}
+
+void symbol_step_ends_with_run(int) {
+    struct Host final : source::PineStrategyHost {
+        Host() { configure_pine_strategy({}); }
+        void on_source_bar(const Bar&) override {
+            if (pine_bar_index() == 0) strategy_entry("in", true, none, none, 1.25);
+        }
+    } host;
+    const Bar bars[] = {{3, 3, 3, 3, 1, 60000}, {3, 3, 3, 3, 1, 120000}};
+    SymInfo first;
+    first.qty_step = 1;
+    host.run(bars, 2, "1", "1", {}, first);
+    if (!check("NOT COMPARED: first run", std::string{}, host.last_error())
+        || !check("NOT COMPARED: first size", 1.0, host.live_position_size())) return;
+    host.run(bars, 2, "1", "1", {}, SymInfo{});
+    if (check("NOT COMPARED: second run", std::string{}, host.last_error()))
+        check("size without a declared step", 1.25, host.live_position_size());
 }
 
 void undeclared_step(int d) {
@@ -758,7 +807,7 @@ void refused_plain_recall(int) {
     s.link.end();
 }
 
-// No reading for peers after a refusal. Use ordinary group removal.
+// Removing a refused entry also cancels the other members of its cancel group.
 void refused_group_member(int) {
     Strategy s;
     s.declaration().pyramiding = 3;
@@ -775,7 +824,7 @@ void refused_group_member(int) {
         const auto& desk = source::OrderLinkTest::machine(s.link);
         const auto& pending = desk.orders();
         if (!check("NOT COMPARED: waiting members", 4u, pending.size())) return;
-        // Rule 5: a change of side is refused before any replacement.
+        // A change of side is refused before any replacement.
         const auto opposite = [&](auto recall) {
             try {
                 recall();
@@ -1121,7 +1170,7 @@ void sizing_uses_working_tick(int direction) {
     machine.order({"stop", "stop"}, side, 1, stop);
     if (!check("NOT COMPARED: working stop count", 1u, machine.orders().size())) return;
     const double working = machine.orders().front().price.level;
-    // Derived from rule 12a and rule 18a (machine play); no TradingView reading
+    // Sizing and placement use the same working stop.
     check("price for sizing", working, pine::orders::size_price(settings, now, side, stop));
     check("price before placement", working, om::on_tick(stop, side, tick, machine.price_steps()).level);
 }
@@ -1145,7 +1194,7 @@ void exact_quotient_sizes() {
             return pine::orders::size_price(settings, moment, order_machine::Side::Buy,
                                            {order_machine::Price::Stop, level});
         };
-        // Derived from rule 12 (machine play); no TradingView reading
+        // The price step sets the allowance at the tick.
         // At 1024 the next double is 2^-42 steps away, below 0.01 / 2^30.
         check("next double", 1024 * tick, stop_price(std::nextafter(1024 * tick, 1.0)));
         // The same distance test applies below a tick for a buy limit.
@@ -1259,7 +1308,7 @@ void exact_quotient_entry(int d) {
     }
 }
 
-// Version 5 rule 22: the change from a finite close to negative infinity
+// The change from a finite close to negative infinity
 // counts once. The next undefined change adds no loss.
 // Derived from the reading of days that are not finite, not measured.
 void losing_days_at_overflow(int) {
@@ -1473,9 +1522,11 @@ int main() {
     run("declared band edge", declared_band_edge, 1);
     run("refused plain recall", refused_plain_recall, 1);
     run("refused group member", refused_group_member, 1);
+    run("symbol step ends with run", symbol_step_ends_with_run, 1);
     for (int d : {1, -1}) {
         run("market and reuse", market_and_reuse, d);
         run("resting orders", resting_orders, d);
+        run("quarter tick stops", quarter_tick_stops, d);
         run("close call keys", close_call_keys, d);
         run("named close", named_close, d);
         run("close takes the magnitude", [](int dir) {

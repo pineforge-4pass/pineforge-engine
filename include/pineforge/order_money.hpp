@@ -12,7 +12,7 @@
 
 namespace pineforge::order_machine {
 
-// Rule 17: accumulate booked prices in lot order. The caller supplies
+// Accumulate booked prices in lot order. The caller supplies
 // the quantity from its book, including when it counts in whole steps.
 struct EntryValue {
     double weighted = 0.0;
@@ -51,7 +51,7 @@ struct Terms {
     double fee = 0; // Percent: 0.1 is a tenth of a percent of the value
     bool oldest_first = true; // book a close on the oldest lots, otherwise on those it took
 
-    // Rule 21a. Apply the point value to the position at the tick price.
+    // Apply the point value to the position at the tick price.
     double required(Steps position, double step, double price, double fx) const {
         const double fraction = position > 0 ? long_margin : short_margin;
         return order_action::step_units(std::abs(position), step) * price * point_value * fx * fraction;

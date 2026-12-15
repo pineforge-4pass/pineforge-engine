@@ -86,7 +86,7 @@ inline double rounded_money(double value, double digits = 10) noexcept {
     return std::copysign(rounded, value);
 }
 
-// Rule 17: a percent first prices one unit in account currency.
+// A percentage fee first prices one unit in account currency.
 inline double fill_commission(CommissionType kind, double value, double price,
                               double point_value, double rate, double units) noexcept {
     switch (kind) {
@@ -99,9 +99,26 @@ inline double fill_commission(CommissionType kind, double value, double price,
     return std::numeric_limits<double>::quiet_NaN();
 }
 
+// Recorded on TradingView (2026-12-15): divide whole units of 0.00000001.
+inline constexpr double quantity_unit = 0.00000001;
+
+inline double quantity_count(double size) noexcept {
+    return std::round(size / quantity_unit);
+}
+
+// Recorded on TradingView (2026-12-15): use the ticket as written.
+// Keep the opening allocation at full precision until a part is charged.
+inline double commission_basis(double whole, double part, double all) noexcept {
+    const double numerator = quantity_count(part);
+    const double denominator = quantity_count(all);
+    // A native fill can represent less than a quantity unit. An empty
+    // count contributes no weight and cannot provide a divisor.
+    return (numerator / std::max(1.0, denominator)) * whole;
+}
+
 // Recorded on TradingView (2026-12-15): every part gets its own fresh share.
 inline double commission_share(double whole, double part, double all) noexcept {
-    return rounded_money((part / all) * whole);
+    return rounded_money(commission_basis(whole, part, all));
 }
 
 inline double after_fees(double gross, double entry, double exit) noexcept {
@@ -213,7 +230,7 @@ inline TickQuote nearest_tick(double value, double tick, double signed_slippage)
     return {ticks * tick, (ticks + signed_slippage) * tick};
 }
 
-// Rule 19c and rule 21e use the same price limit. The quantity has already
+// Openings and margin calls use the same price limit. The quantity has already
 // been chosen; a step cannot change either money round.
 inline double opening_price_limit(double funds, double units, double rate) noexcept {
     return money_round(money_round(funds / rate) / units);
@@ -223,13 +240,13 @@ inline double money_short(double available, double need, std::optional<double>) 
     return need - available;
 }
 
-// Rule 21a rounds the requirement, then the difference. The equity
+// Round the requirement, then the difference. The equity
 // itself is the same unrounded mark used at admission.
 inline double margin_shortfall(double required, double equity) noexcept {
     return money_round(money_round(required) - equity);
 }
 
-// Rule 21b uses the rate for one point before applying the price.
+// Use the rate for one point before applying the price.
 inline double margin_per_unit(double price, double point_value, double fx, double fraction) noexcept {
     return price * (point_value * fx * fraction);
 }
@@ -310,12 +327,12 @@ inline double held_step_count(double units, double step) noexcept {
     return std::round(std::abs(units) / step);
 }
 
-// Rule 21b counts whole steps before multiplying.
+// Count whole steps before multiplying.
 inline double shortfall_steps(double restore, double step, double multiple) noexcept {
     return multiple * std::floor(restore / step);
 }
 
-// Rule 21b: "if that is zero, for one whole unit."
+// A shortfall smaller than a step calls for one whole unit.
 // Derived: one unit on the book's grid buys at least one step.
 inline double margin_steps(double restore, double step, double multiple) noexcept {
     const double steps = shortfall_steps(restore, step, multiple);
@@ -340,11 +357,8 @@ inline bool on_quantity_grid(double q, double step) noexcept {
     return err <= ulp_bound && err < half_step;
 }
 
-// Recorded on TradingView (2026-12-15): size is a whole number of 0.00000001 units.
-inline constexpr double quantity_unit = 0.00000001;
-
 inline double step_units(double count, double step) noexcept {
-    return std::round(count * step / quantity_unit) * quantity_unit;
+    return quantity_count(count * step) * quantity_unit;
 }
 
 // A book has a step count only if every lot has one. This local sum is

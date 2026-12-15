@@ -16,6 +16,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace pineforge::order_machine {
@@ -25,14 +26,17 @@ using Ticket = std::uint64_t; // a queue place or the number of a lot or an exit
 enum class Side { Buy, Sell };
 enum class Passage : std::uint8_t { Jump, Continuous };
 
-// Rule 12a: tick = minmove / pricescale. A declared move determines
+inline bool whole_price_count(double x) {
+    return std::isfinite(x) && x >= 1 && x == std::round(x);
+}
+
+// The tick is minmove / pricescale. A declared move determines
 // the denominator too, provided it reproduces the instrument's tick.
 inline double price_scale(double tick, double declared, double move) {
-    const auto whole = [](double x) { return std::isfinite(x) && x >= 1 && x == std::round(x); };
-    if (whole(declared)) {
+    if (whole_price_count(declared)) {
         if (std::round(tick * declared) / declared == tick) return declared;
         // Cancelling common decimal zeros can change the last bit of a product.
-        if (whole(move)) {
+        if (whole_price_count(move)) {
             double count = move, scale = declared;
             for (;;) {
                 if (tick == count / scale || tick == count * (1.0 / scale)) return declared;
@@ -42,9 +46,9 @@ inline double price_scale(double tick, double declared, double move) {
             }
         }
     }
-    if (whole(move) && tick > 0) {
+    if (whole_price_count(move) && tick > 0) {
         const double scale = std::round(move / tick);
-        if (whole(scale) && move / scale == tick) return scale;
+        if (whole_price_count(scale) && move / scale == tick) return scale;
     }
     return 0;
 }
@@ -67,17 +71,14 @@ struct Price {
     bool reached(Side side, double price) const;
 };
 
-using internal::level_slack;
-
-// One grid for stops, limits and trails. Move and band count price steps.
+// Keep the whole counts when the symbol supplies them.
 struct PriceSteps {
-    double unit;
-    double move; // one tick
-    double band; // distance past a tick that still lies on it
+    double unit = 0;
+    double move = 0;
+    double scale = 0;
 
-    static PriceSteps from_price(double tick, double slack, double unit) {
-        const internal::PriceGrid grid{tick, unit};
-        return {grid.step(), grid.minmove(), level_slack(tick, slack) / grid.step()};
+    internal::PriceGrid grid(double tick) const noexcept {
+        return {tick, unit, move, scale};
     }
 };
 
@@ -86,17 +87,15 @@ struct PriceSteps {
 // just outside it. Without a separate price step, use the tick.
 inline Price on_tick(Price price, Side side, double tick, PriceSteps steps) {
     if (price.kind == Price::Market) return price;
-    const internal::PriceGrid grid{tick, steps.unit};
+    const auto grid = steps.grid(tick);
     const bool above = price.reached_above(side);
-    price.level = grid.directional(price.level, above, steps.move, steps.band);
-    if (price.kind == Price::StopLimit)
-        price.limit = grid.directional(price.limit, !above, steps.move, steps.band);
+    price.level = grid.directional(price.level, above);
+    if (price.kind == Price::StopLimit) price.limit = grid.directional(price.limit, !above);
     return price;
 }
 
-inline Price on_tick(Price price, Side side, double tick, double slack, double unit = 0) {
-    if (price.kind == Price::Market || !internal::PriceGrid{tick}.active()) return price;
-    return on_tick(price, side, tick, PriceSteps::from_price(tick, slack, unit));
+inline Price on_tick(Price price, Side side, double tick, double unit = 0) {
+    return on_tick(price, side, tick, PriceSteps{unit});
 }
 
 // Market orders keep their name but belong to no group.
@@ -202,7 +201,7 @@ struct Exit {
     bool asleep = false;
     Ticket team = 0; // only while a price stands with units
     Ticket cover = 0;
-    Scope scope; // an exit can outlive the call that supplied it (rule 9)
+    Scope scope; // an exit can outlive the call that supplied it
 };
 
 struct Lot {
@@ -221,12 +220,25 @@ struct BookLot {
 };
 
 struct Order {
+    // Only a close has a scope. Distinguish the two unscoped orders
+    // in the same slot so their kind travels with the working order.
+    struct Plain {};
+    struct Entry {};
+    struct Target : std::variant<Plain, Entry, Scope> {
+        using variant::variant;
+        using variant::operator=;
+
+        bool has_value() const { return std::holds_alternative<Scope>(*this); }
+        explicit operator bool() const { return has_value(); }
+        const Scope* operator->() const { return std::get_if<Scope>(this); }
+    };
+
     Instruction terms;
     Side side = Side::Buy;
     Steps steps = 0; // units still working
     Price price;
     // A close spends matching lots first, then the oldest remaining lots.
-    std::optional<Scope> close;
+    Target close;
     Ticket place = 0; // zero until queued
     // StopLimit: the stop has been reached. Recorded: the limit works on
     // after the price has left the stop again, on later bars too, so the
@@ -258,7 +270,7 @@ struct State {
     std::map<std::pair<Group::Kind, std::string>, Ticket> groups;
     Ticket margin_calls = 0; // calls made, including those that never trade
     // The same names can still be waiting for the lookup that splits their places.
-    static constexpr std::size_t first_places = 16; // Rule 9 :93
+    static constexpr std::size_t first_places = 16; // initial places for new names
     std::size_t name_places = first_places;
     Ticket tick = 0; // one visit, including all rounds at that point
 };
@@ -283,7 +295,7 @@ struct Fill {
     Ticket place = 0; // the order or exit leg that filled
     Steps left = 0; // steps still working at this place
     Price price_order = {}; // working price before execution
-    Ticket general_cover = 0; // V9: shared by children of the same all-lot instruction
+    Ticket general_cover = 0; // shared by children of the same all-lot instruction
     Ticket team = 0; // group at collection, even if its name has since been reused
 };
 
@@ -303,10 +315,17 @@ struct Market {
     double tick = 0; // caller supplies minmove / pricescale
     double slippage = 0; // price against the order, for market orders and stops
     double through = 0;  // distance past a limit required at the open and on a move
-    // A level this far past a tick still lies on it.
-    double slack = 1e-9;
     double unit = 0; // the price step, 1 / pricescale; 0 = the tick is the price step
 };
+
+// A trail counts only whole ticks of offset. It drops the fraction, so less than one tick gives no distance.
+inline double trail_stop(double best, double offset, Side side, double tick,
+                         PriceSteps steps = {}) noexcept {
+    const auto grid = steps.grid(tick);
+    const double distance = grid.whole_distance(offset);
+    const bool above = side == Side::Buy;
+    return grid.exit_level(above ? best + distance : best - distance, above);
+}
 
 // count is the number of distinct ids seen. younger is how many came
 // after this id, or count if the id has not been seen.
@@ -404,6 +423,10 @@ public:
         Ticket place, owner;
         Address(Ticket ticket = 0) : place(ticket), owner(ticket) {}
         Address(Ticket slot, Ticket member) : place(slot), owner(member) {}
+
+        bool owns(const Order& old, const Order& next) const {
+            return owner == old.place && old.close.index() == next.close.index();
+        }
     };
     Quote quote(Instruction terms, Side side, double units, Price price,
                 std::optional<std::size_t> cap = {}, Address target = {},

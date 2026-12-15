@@ -1790,9 +1790,8 @@ class VWAP {
 
 public:
     VWAP() = default;
-    // tz-less forms key the anchor on the UTC day (the 24x7 corpus regime);
-    // the tz/session forms key it on the symbol's session day and reduce to
-    // the same integer math for tz="UTC" + empty/"24x7" session.
+    // The timestamp alone uses the evaluation's session day, or the UTC
+    // day outside a calendar scope. The explicit forms take the clock here.
     // Feature macro PF_VWAP_HAS_SESSION_ANCHOR (below the class) lets
     // generated code compile the (tz, session) tail out on older engines.
     double compute(double src, double volume, int64_t timestamp_ms);

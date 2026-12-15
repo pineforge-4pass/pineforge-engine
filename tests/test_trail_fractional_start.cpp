@@ -8,11 +8,11 @@
 namespace {
 using namespace pineforge::order_machine;
 
-// order machine rule 12a: round the start price up for
+// Round the start price up for
 // a long and down for a short, unless it is hardly past the previous tick.
 bool check_start(Side side, double trail_points, double expected) {
     constexpr double scale = 100;
-    constexpr Market market{1, 25 / scale, 0, 0, 0.01 / (scale * scale), 1 / scale};
+    constexpr Market market{1, 25 / scale, 0, 0, 1 / scale};
     pine::orders::Desk m(market, [](const auto&, auto, auto) { return std::size_t{0}; });
     m.start();
     m.order({"H", "H", 2}, side, 1);

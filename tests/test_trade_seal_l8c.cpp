@@ -338,7 +338,7 @@ void expected_records(const Strategy& host, const ReportC& report, const std::st
                       "public trade projection tail");
         pf_trade_t wire{};
         std::memcpy(&wire, &report.trades[i], sizeof wire);
-        const auto& identity = host.get_report_trade(i);
+        const auto& identity = host.materialize_report_trade(i);
         writer.write_t(i + INT64_C(1), wire, identity.entry_incarnation,
             host.closed_trade_close_cause(i), identity.entry_id, identity.exit_id,
             identity.exit_comment);

@@ -178,7 +178,7 @@ void expected_rows(const BacktestEngine& host, const ReportC& report, const std:
     }
     for (int i = 0; i < report.trades_len; ++i) {
         const auto& row = report.trades[i];
-        const auto& identity = host.get_report_trade(i);
+        const auto& identity = host.materialize_report_trade(i);
         file << "[\"T\"," << i + 1 << (row.is_long ? ",\"long\"," : ",\"short\",")
              << row.entry_time << ',' << row.exit_time;
         for (const double value : {row.entry_price, row.exit_price, row.qty, row.pnl, row.pnl_pct,

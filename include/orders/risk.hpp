@@ -53,7 +53,7 @@ public:
         return std::exchange(pending_, Reason::None);
     }
 
-    // Version 5 rule 22: the first account look follows
+    // The first account look follows
     // the round. A nonfinite reading is still a completed opening mark.
     void mark_day(double equity) {
         if (day_equity_) return;
@@ -95,7 +95,7 @@ public:
         if (loss_at_limit(equity)) reach(Reason::LossPerDay, loss_reached_);
     }
 
-    // Rule 22: only a completed fill can leave a breach. A later
+    // Only a completed fill can leave a breach. A later
     // booking in that visit releases it after the order has traded.
     void post_loss(double equity, double price, om::Ticket tick) {
         if (!loss_at_limit(equity)) return;

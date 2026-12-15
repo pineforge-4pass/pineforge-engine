@@ -87,7 +87,7 @@ void trail_start_near_tick() {
     using om::Side;
     const auto start = [](double level, Side side, double tick, double scale) {
         const auto spacing = pineforge::internal::LevelSpacing::for_tick(tick, scale);
-        return om::on_tick({om::Price::Trail, level}, side, tick, spacing.slack, spacing.unit).level;
+        return om::on_tick({om::Price::Trail, level}, side, tick, spacing.unit).level;
     };
     CHECK(start(100.0000005, Side::Sell, 0.01, 100) == 100.00);
     CHECK(start(99.9999995, Side::Buy, 0.01, 100) == 100.00);

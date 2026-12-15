@@ -153,7 +153,7 @@ class ServedRangePoolTests(unittest.TestCase):
     def setUp(self):
         self.tv = [trade(0), trade(self.last_match)]
 
-    # Rule 25: keep a fill at the asked start, even if earlier lots exit with it.
+    # Keep a fill at the asked start, even if earlier lots exit with it.
     def test_both_lists_start_at_the_later_recorded_start(self):
         visible = trade(0)
         earlier = replace(trade(-1), exit_time=visible.exit_time)

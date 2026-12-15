@@ -100,7 +100,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
         request.group = native_order::Member{fill.team, static_cast<std::int64_t>(fill.place), effect};
     }
     event.cycle_before = host.position_cycle_seq_;
-    // Rule 15. What a fill closes.
+    // Identify the lots closed by this fill.
     if (!fill.taken.empty()) {
         native_order::SelectedExposure selection;
         selection.cycle = event.cycle_before;
@@ -186,7 +186,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         part.comment = texts.at(sender.text);
         break;
     case Note::MarginCall:
-        // Rule 21c numbers the order. Its exit signal is the comment.
+        // The account numbers the order. Its exit signal is the comment.
         part.id = fill.terms.lot_id;
         part.close_cause = execution::CloseCause::Liquidation;
         break;
@@ -253,7 +253,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         }
         stage.current_costs.push_back(order_action::commission_share(stage.ticket, quantity, whole));
     };
-    // Rule 15. What a fill closes. Rule 17. Equity.
+    // Account for closed lots before marking the remaining position.
     if (whole_child) {
         for (const auto& taken : fill.taken)
             take(held.at(taken.lot).index, taken.steps);
@@ -289,12 +289,18 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     if (fill.opened) entries.add(host.accounting_price(part.price), stage.opening);
     stage.after_price = entries.average(stage.after_qty);
 
-    stage.current_costs.push_back(order_action::commission_share(stage.ticket, stage.opening, whole));
+    stage.current_costs.push_back(order_action::commission_basis(stage.ticket, stage.opening, whole));
     if (!std::isfinite(stage.ticket))
         require_applied(Status::InvalidAccounting, action, part.incarnation);
     stage.phase = PineStrategyHost::NativeSettlementStage::Phase::Ready;
     stage.status = Status::Applied;
-    const auto result = host.settle_source_staged_execution(stage, part, {}, context);
+    const auto identify_close = [&](Trade& row) {
+        row.exit_id = exit_id;
+        row.exit_from_bracket = note.kind == Note::Exit;
+        row.exit_intent = intent;
+    };
+    const auto result = host.settle_source_staged_execution(
+        stage, part, {}, context, std::cref(identify_close));
     require_applied(result.status, action, part.incarnation);
     if (fill_bar_opens.try_emplace(bar.index, bar.time_ms).second) {
         fill_bar_digest.i(bar.index);
@@ -307,13 +313,6 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         exit_intent_digest.u(result.first_trade_index);
         exit_intent_digest.u(result.closed_trade_count);
         exit_intent_digest.u(static_cast<std::uint8_t>(intent));
-    }
-    for (std::size_t j = 0; j < result.closed_trade_count; ++j) {
-        host.trades_.modify(result.first_trade_index + j, [&](Trade& row) {
-            row.exit_id = exit_id;
-            row.exit_from_bracket = note.kind == Note::Exit;
-            row.exit_intent = intent;
-        });
     }
     if (closing_steps) {
         std::size_t next = 0;
@@ -385,7 +384,7 @@ bool OrderLink::Run::book_children() {
     std::vector<Slice> slices;
     slices.reserve(child_rows);
 
-    // Rule 15. What a fill closes.
+    // Identify the lots closed by this fill.
     for (std::size_t i = 0; i < count; ++i) {
         const auto child = order[i];
         Steps wanted = children[i].steps;

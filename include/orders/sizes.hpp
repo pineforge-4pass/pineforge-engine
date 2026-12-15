@@ -19,12 +19,8 @@ double checked_grossed_unit(double unit);
 
 inline double size_price(const Settings& settings, const Moment& moment, om::Side side,
                          const om::Price& price, const om::PriceSteps* grid = nullptr) {
-    // Without a separate price step the tick itself is 1 / pricescale.
-    const double slack = settings.unit == 0
-        ? 0.01 * settings.tick * settings.tick : settings.slack;
-    const auto levels = grid && settings.unit != 0
-        ? om::on_tick(price, side, settings.tick, *grid)
-        : om::on_tick(price, side, settings.tick, slack, settings.unit);
+    const auto levels = om::on_tick(price, side, settings.tick,
+                                    grid ? *grid : om::PriceSteps{settings.unit});
     const bool buy = side == om::Side::Buy;
     double mark = moment.price;
     if (levels.kind == om::Price::Stop || levels.kind == om::Price::StopLimit)
@@ -56,7 +52,7 @@ inline int sign(double value) noexcept {
     return (value > 0) - (value < 0);
 }
 
-// Rule 18b and rule 18c. Price the magnitude, then sign the quantity.
+// Price the magnitude, then sign the quantity.
 template<class Convert>
 inline double money_quotient(const Settings& settings, double price, double equity,
                              double rate, Convert convert) {

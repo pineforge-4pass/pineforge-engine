@@ -1723,7 +1723,7 @@ void BacktestEngine::write_report_sink_trades(const TradeC* open_rows, int count
         const Trade* identity = nullptr;
         TradeC row{};
         if (i < closed_count) {
-            closed = trades_[static_cast<std::size_t>(i)];
+            closed = presented_closed_trade(static_cast<std::size_t>(i));
             identity = &closed;
             row = report_trade_row(closed);
         } else if (lazy_open_rows) {

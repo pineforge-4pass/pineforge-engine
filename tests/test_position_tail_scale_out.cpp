@@ -145,7 +145,7 @@ std::vector<Bar> feed(int exits) {
 
 std::string expected_trade(const ScaleOut& reference, int index, const ReportC& report) {
     const auto& row = report.trades[index];
-    const auto& identity = reference.get_report_trade(index);
+    const auto& identity = reference.materialize_report_trade(index);
     std::ostringstream out;
     out << "[\"T\"," << index + 1 << (row.is_long ? ",\"long\"," : ",\"short\",")
         << row.entry_time << ',' << row.exit_time;

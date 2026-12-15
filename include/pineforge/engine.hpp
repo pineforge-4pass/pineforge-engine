@@ -379,8 +379,8 @@ struct ReportC {
     int64_t   broker_state_hash_len;
 };
 
-// Same words/values as docs/design/o1-report-contract.md in o1w-contract.
-// The envelope lane owns the versioned provider API and its eligibility gate.
+// Each report mode uses the corresponding value from the C API.
+// The provider decides which modes are available.
 // O1 report envelope v1. Data and method declarations do not advertise
 // runtime support; ReportC retains the layout introduced in ABI 4.
 enum class ReportMode : std::uint32_t {
@@ -1212,13 +1212,10 @@ protected:
     // (14.04 vs k*0.01 = 14.040000000000001 would not). Non-decimal ticks
     // fall back to k*mintick.
     //
-    // No production code calls it. Testing a resting stop / limit against
-    // the bar quantized to the tick is TradingView's per-order-kind rule,
-    // and the Pine adapter owns it (its tick rules in
-    // src/source/pine_adapter.cpp; ADR-0001's `price_grid` native-only
-    // ruling), while a native host declares its ladder through the run
-    // spec's price grid. It stays because the twin-parity-frozen
-    // test_stop_tick_rounding_l4d pins it. Calibration record
+    // The Pine adapter tests resting stops and limits against bar prices
+    // rounded to the tick. A native host declares the price grid in its
+    // run specification. This helper preserves the rounding used by
+    // the existing comparison. Calibration record
     // (NYSE:F 1D tapes; synthetic prices here): sell-stops
     // 25.04624 / 25.0451 / 25.0449 /
     // 25.045 skip a bar (low 25.045 -> 25.05) and fill later at 25.04 while
@@ -1316,7 +1313,7 @@ protected:
     }
 
     // --- Lot-increment floors ---
-    // Rule 18c: count whole steps from the decimal request.
+    // Count whole steps from the decimal request.
     double apply_qty_step(double qty) const {
         if (qty_step_ <= 0.0 || !std::isfinite(qty) || qty <= 0.0) return qty;
         const double steps = order_action::asked_step_count(qty, qty_step_);
@@ -1346,7 +1343,7 @@ protected:
     // The basis of a default-sized request is the request's own: SizeTime says
     // WHEN it resolves (AtMatch / AtAcceptance) and SizePrice says WHICH price
     // it converts at (Resolved / Signal / SignalOnTick), so this class freezes
-    // no sizing of its own (ADR-0001 rule 5).
+    // no sizing of its own.
     // When a forced liquidation is tested is the spec's NativeLiquidationCheck;
     // this class keeps no intrabar-liquidation rule of its own.
     // What a script-visible position accessor reads around a close is decided
@@ -1437,7 +1434,7 @@ protected:
                                   current_price, fx);
     }
 
-    // Rule 17: the account carries the entry fees on the remaining units.
+    // The account carries the entry fees on the remaining units.
     double net_open_profit(double gross) const {
         return gross - open_entry_fees(pyramid_entries_);
     }
@@ -1657,7 +1654,7 @@ protected:
     // byte-identical when untouched (tests/test_live_flags_off_identity.cpp).
     int last_run_status_ = 0;               // 0 completed, 1 NOT_COMPLETED (abort)
 
-    // Cooperative abort (spec §3.5): set from any thread via request_abort();
+    // Cooperative abort: set from any thread via request_abort();
     // consumed by the run in progress at the top of each bar-loop iteration
     // via check_abort(), which unwinds the run with AbortRequested. Cleared
     // at every run() entry, so a request made while idle is a no-op.
@@ -2082,7 +2079,8 @@ protected:
     execution::Result settle_source_staged_execution(
         NativeSettlementStage& stage, const execution::Fill& fill,
         const execution::LifecycleEffects& lifecycle,
-        const execution::PhysicalExecutionContext& context);
+        const execution::PhysicalExecutionContext& context,
+        const std::function<void(Trade&)>& identify_close = [](Trade&) {});
     void stage_native_settlement(
         NativeSettlementStage& stage,
         const execution::Action& action,
@@ -2399,12 +2397,7 @@ public:
     // The C string ABI borrows rows until the next run, stream call or release.
     // Asking for that storage explicitly materializes the requested
     // row. Ordinary report/value readers never enter this compatibility path.
-    const Trade& materialize_report_trade(int i) const {
-        const int n_closed = static_cast<int>(trades_.size());
-        if (i < n_closed) return trades_.materialize(static_cast<std::size_t>(i));
-        trades_.check_not_released();
-        return range_end_trades_.materialize(static_cast<std::size_t>(i - n_closed));
-    }
+    const Trade& materialize_report_trade(int i) const;
     // Why a report row closed, from the row's own recorded facts; the report
     // index form below adds the row-space bounds. Kept together so a caller
     // holding a row value does not need a reference into the row space.
@@ -2503,7 +2496,7 @@ public:
     // than TV and produced ~9% trade-count divergence (TV 773, engine 714
     // before this fix; ~778 after).
     //
-    // TV semantics (Pine v6 reference docs):
+    // The time expression determines which timezone to use:
     //   * Bare variable ``hour`` / ``minute`` / ``dayofweek``: exchange
     //     timezone (``syminfo.timezone``). Already correct via
     //     ``_decompose_bar_time()``'s hardcoded ``gmtime_r``, which
@@ -2691,7 +2684,7 @@ public:
         path_order_mode_ = mode;
     }
 
-    // Live runtime G1 (spec §3.4): a deterministic, order-independent
+    // Compute a deterministic, order-independent
     // FNV-1a 64 hash over every piece of broker state that decides the next
     // bar's fills (position, book, pyramid lots, trail scalars, cycle/
     // intraday/risk latches, frozen sizing, equity sums). Two engines with
@@ -2733,7 +2726,7 @@ public:
         if (position_side_ == PositionSide::SHORT) return -position_qty_;
         return 0.0;
     }
-    // The live-runtime observation seam (ABI v4, spec 3.6): read-only views
+    // Live observers get read-only views
     // of the arbitration this run's last bar decided, of the resting-order
     // book in force for the next bar and of the engine-computed derived
     // values of one resting order. Every one is a pure const read, so a run
@@ -2852,7 +2845,7 @@ public:
     void trace(const std::string& name, bool value)  { trace(name, value ? 1.0 : 0.0); }
     void trace(const std::string& name, int value)   { trace(name, static_cast<double>(value)); }
 
-    // --- Recorded outputs (docs/outputs.md) ---
+    // --- Recorded outputs ---
     // Named slots of doubles kept per bar, values kept once per run, and
     // events with an optional text, written by a generated module or a C++
     // host and read through the strategy_outputs_* C exports. Off until a
@@ -3168,6 +3161,12 @@ protected:
     // reference; no byte pointer is exposed to a strategy or a hot callback.
     const std::shared_ptr<detail::ScratchSlab>& scratch_tables_for_run() const noexcept {
         return scratch_table_run_.slab;
+    }
+
+    // Reports and actions read a detached row. A host can present its exit
+    // text here without changing the identity used for settlement or replay.
+    virtual Trade presented_closed_trade(std::size_t index) const {
+        return trades_.at(index);
     }
 
     // In-place closed-trade text comparisons (see TradeLedger::*_matches): an

@@ -542,7 +542,7 @@ TriggerState trigger_state_from(const Trigger& trigger) {
     return TrailWaitArm{};
 }
 
-// Rule 12a: the stop and limit face opposite ways, including on a close.
+// The stop and limit face opposite ways, including on a close.
 void place_trigger(Trigger& trigger, bool buy, double tick) {
     if (auto* limit = std::get_if<Limit>(&trigger)) {
         limit->price = native_matching::grid_round_directional(limit->price, tick, !buy);
@@ -891,7 +891,7 @@ const MatchCursor& transition_cursor(const TriggerTransition& transition) noexce
                       transition);
 }
 
-// Rule 13: activation puts a new limit at the back of the queue. Keep
+// Activation puts a new limit at the back of the queue. Keep
 // the acceptance event's definition intact and the new place with the
 // working order, even after the activation leaves the journal.
 DefinitionRef activated_definition(const LiveRequest& live, uint64_t priority) {
@@ -1004,9 +1004,7 @@ std::optional<GroupCause> group_cause(const CommandEvent& event) {
     return GroupCause{rejected->definition, rejected->cursor, rejected->ordinal, nullptr};
 }
 
-// A trail offset is a finite price distance. Zero is the "ride the best"
-// spelling: the level is the best itself and only a move strictly past it
-// exits. Negative and nonfinite offsets stay rejected.
+// A trail can have no distance. A print at its stop reaches it.
 bool valid_trail_offset(double offset) noexcept {
     return std::isfinite(offset) && offset >= 0.0;
 }
@@ -4036,11 +4034,7 @@ std::optional<InstallError> WorkingRequestCore::validate_plan(const MutationPlan
 bool WorkingRequestCore::trail_level_ok(double best, double offset, bool is_buy,
                                         double* stop, double ladder_tick) const noexcept {
     if (!valid_trail_offset(offset) || !std::isfinite(best)) return false;
-    // Shared with the matcher: finite, zero riding the best, positive strictly
-    // beyond it, and a whole tick count from a best on the run's ladder
-    // naming that ladder point. The core re-validates an
-    // activation the matcher reported, so a second spelling here would refuse
-    // a hit the matcher just booked.
+    // Revalidate the same working tick the matcher used.
     double level = 0.0;
     if (!native_matching::checked_trail_stop(best, offset, is_buy, &level, ladder_tick)) {
         return false;
@@ -4492,7 +4486,8 @@ std::optional<RequestRejectReason> WorkingRequestCore::resolve_tick_spellings(
     double trail_offset = 0.0;
     double anchor_offset = 0.0;
     if (trail_ticks) {
-        trail_offset = trail->ticks->ticks * tick;
+        // Only whole ticks count towards a trailing offset.
+        trail_offset = std::trunc(trail->ticks->ticks) * tick;
         if (!valid_trail_offset(trail_offset)) return RequestRejectReason::InvalidTrigger;
     }
     if (anchor_ticks) {
@@ -6168,14 +6163,15 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_matched_trigger(
     }
     const auto* trail = std::get_if<Trail>(&updated.request().trigger);
     double level = 0.0;
+    const auto stop_grid = native_matching::trail_grid(ladder_tick, grid);
     if (!trail || !trail_level_ok(track->best, trail->offset, is_buy, &level, ladder_tick)
-        || !stop_price_reached(is_buy, level, trail_hit.reached_price, grid)) {
+        || !stop_price_reached(is_buy, level, trail_hit.reached_price, stop_grid)) {
         return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0}, target};
     }
     return emit_activated(ActivationKind::TrailTrigger,
                           TrailActive{track->best, track->activation_ordinal}, trail_hit.cursor,
                           native_matching::grid_reached_print(
-                              trail_hit.reached_price, level, /*le=*/!is_buy, grid));
+                              trail_hit.reached_price, level, /*le=*/!is_buy, stop_grid));
 }
 
 Preparation<Installed> WorkingRequestCore::apply_trigger(
@@ -6376,14 +6372,15 @@ Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
     }
     const auto* trail = std::get_if<Trail>(&live.request().trigger);
     double level = 0.0;
+    const auto stop_grid = native_matching::trail_grid(ladder_tick, grid);
     if (!trail || !trail_level_ok(track->best, trail->offset, is_buy, &level, ladder_tick)
-        || !stop_price_reached(is_buy, level, trail_hit.reached_price, grid)) {
+        || !stop_price_reached(is_buy, level, trail_hit.reached_price, stop_grid)) {
         return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0}, target};
     }
     return emit_activated(ActivationKind::TrailTrigger,
                           TrailActive{track->best, track->activation_ordinal}, trail_hit.cursor,
                           native_matching::grid_reached_print(
-                              trail_hit.reached_price, level, /*le=*/!is_buy, grid));
+                              trail_hit.reached_price, level, /*le=*/!is_buy, stop_grid));
 }
 
 Preparation<PreparedMutation> WorkingRequestCore::prepare_no_effect(

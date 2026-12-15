@@ -328,6 +328,7 @@ set(TEST_SOURCES
     test_strategy_pyramiding
     test_pyramiding_count_partial_drain
     test_closed_trade_close_exit_text
+    test_close_numbering_recorded
     test_same_id_stop_replace
     test_exit_id_scoped_erase
     test_max_contracts_held
@@ -3816,6 +3817,12 @@ function(pineforge_add_unit_test test_name)
     elseif(test_name STREQUAL "test_exit_group_reorder_scaling")
         add_test(NAME test_exit_group_reorder_scaling_slice_1 COMMAND ${test_name} scaling)
         add_test(NAME test_exit_group_reorder_scaling_slice_2 COMMAND ${test_name} publication)
+    elseif(test_name STREQUAL "test_close_numbering_recorded")
+        foreach(scenario IN ITEMS
+                waiting_limit repeated_limit later_group_member literal_comment
+                reverse_order skipped_calls same_name empty_target_lot cancel_limit cancel_close)
+            add_test(NAME ${test_name}_${scenario} COMMAND ${test_name} ${scenario})
+        endforeach()
     elseif(test_name STREQUAL "test_cr559_map_capacity_resident")
         add_test(NAME ${test_name} COMMAND ${test_name} --slice 2/2)
     elseif(NOT test_name STREQUAL "test_l4g_runtime_budget"

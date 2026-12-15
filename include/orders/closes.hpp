@@ -52,7 +52,7 @@ inline Call close_event(const CloseCall& call, bool bar_closing) {
 
 inline void send_close(Desk& machine, const Settings& settings,
                        const CloseCall& call, Call event) {
-    // Rule 7: an empty scope covers every lot, including for a partial close.
+    // An empty scope covers every lot, including for a partial close.
     machine.close(std::move(event), {call.entry_id}, wish(call.qty, call.percent, settings.step),
                   settings.close_by_id);
 }

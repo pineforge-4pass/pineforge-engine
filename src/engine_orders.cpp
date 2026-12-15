@@ -520,6 +520,15 @@ struct TradeLedger::State {
     std::array<char, kPayloadTailBytes> payload_tail{};
     std::string directory;
     mutable std::map<size_type, Trade> materialized;
+    // Build the borrowed row only once. Reading another field must not
+    // replace strings whose addresses a caller already holds.
+    template<class Read>
+    const Trade& materialize(size_type global, Read read) const {
+        check(global);
+        const auto found = materialized.find(global);
+        if (found != materialized.end()) return found->second;
+        return materialized.emplace(global, read(global)).first->second;
+    }
     // Packed owning string bytes, rather than std::strings whose capacities
     // could exceed the advertised bound. Record retains exact numeric bits
     // and four string lengths; offsets remain scratch-only metadata.
@@ -1923,10 +1932,17 @@ bool TradeLedger::previous(size_type& cursor, Trade& value) const {
 }
 
 const Trade& TradeLedger::materialize(size_type global) const {
-    state_->check(global);
-    const auto found = state_->materialized.find(global);
-    if (found != state_->materialized.end()) return found->second;
-    return state_->materialized.emplace(global, read(global)).first->second;
+    return state_->materialize(global, [this](size_type i) { return read(i); });
+}
+
+const Trade& BacktestEngine::materialize_report_trade(int i) const {
+    const int n_closed = static_cast<int>(trades_.size());
+    if (i < n_closed) {
+        return trades_.state_->materialize(static_cast<std::size_t>(i),
+            [this](std::size_t index) { return presented_closed_trade(index); });
+    }
+    trades_.check_not_released();
+    return range_end_trades_.materialize(static_cast<std::size_t>(i - n_closed));
 }
 
 void TradeLedger::seal(size_type global_end) {

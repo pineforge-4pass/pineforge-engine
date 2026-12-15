@@ -203,6 +203,11 @@ void BacktestEngine::run(const Bar* input_bars, int n_input,
                          bool bar_magnifier,
                          int magnifier_samples,
                          MagnifierDistribution magnifier_dist) {
+    struct QuantityStepScope {
+        double& step;
+        double previous;
+        ~QuantityStepScope() { step = previous; }
+    } const quantity_step{qty_step_, qty_step_};
     const tz_util::ZoneRestoreScope zone_scope; const internal::DayRollScope day_roll(get_syminfo_metadata(internal::day_roll_key()));
     const WindowCacheScope cache_scope(numeric_window_capacity(cache_policy_config().ta_history_pages, scratch_io_policy_config()));
     execution_consumer().run_rich(*this, input_bars, n_input, input_tf, script_tf,

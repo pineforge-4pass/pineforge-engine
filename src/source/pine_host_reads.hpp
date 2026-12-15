@@ -246,9 +246,8 @@ extern thread_local bool force_lower_tf_index_lookup_for_test;
 // requested evaluation, written the way internal::AmbientDayPartitionScope
 // writes it (the pump's block when it has one, the accessor otherwise) and
 // given back when the evaluation returns.
-// Nothing is written for a run without a partition, or for a site of another
-// symbol: both keep exactly the value in force, so the other symbol's day key
-// stays the nominal one whatever its clock.
+// A request for another symbol already scopes its own partition around
+// dispatch, so this scope must leave that value in force.
 class RequestedDayPartitionScope {
 public:
     RequestedDayPartitionScope(::pineforge::internal::RuntimeAmbient* block,

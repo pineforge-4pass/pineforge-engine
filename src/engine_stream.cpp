@@ -61,9 +61,9 @@ void BacktestEngine::stream_refresh_action_metadata(size_t first_action, size_t 
     for (size_t i = first_action; i < stream_order_actions_.size(); ++i) {
         auto& action = stream_order_actions_[i];
         if (!action.is_entry) {
-            const Trade trade = trades_.at(action.closed_trade_index);
-            action.order_id = trade.exit_id;
-            action.comment = trade.exit_comment;
+            Trade trade = presented_closed_trade(action.closed_trade_index);
+            action.order_id = std::move(trade.exit_id);
+            action.comment = std::move(trade.exit_comment);
             continue;
         }
         bool found = false;

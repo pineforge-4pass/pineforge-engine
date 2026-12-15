@@ -1179,25 +1179,18 @@ enters before the first reference entry, it starts over at the preceding
 signal bar with fresh capital. It skips the retry if the command gate
 would admit the same bars. Recorded starts never trigger a retry.
 
-Both lists keep entries at or after the later recorded start and exits
-strictly before the requested end. A missing boundary adds no restriction.
-An open lot uses the opening time of the last bar as its exit. If the
-served and requested ends coincide, the final bar runs but its exits
-stay off the list. An earlier requested end never shortens a served run.
-The range mode and list of open trade numbers do not change the cut.
+The requested start affects the list after the runner has chosen its
+report. A run that has a later signal bar available as a fallback retries
+if it entered before the original report start. The verifier omits
+entries before the later recorded start from both lists and identifies
+each omission. An entry exactly at that start stays on the list.
 
-`Trade #` starts at 1 for the first listed trade in engine order. The
-CSV prints the newest pair first. `Cumulative PnL` is the balance the
-engine booked, even when earlier entries are hidden. A close reflects
-entry fees still held by open lots. Each open row adds only its own
-profit to the final closed balance less outstanding entry fees.
-Without bookings, including in the current jailed stream, the balance
-starts at the first listed trade. Only closed profits carry forward.
-Each open lot adds its own profit to that same closed sum.
+`Trade #` starts at 1 in engine order. `Cumulative PnL` sums the listed
+profits in that order. The CSV prints the newest pair first.
 
-The verifier applies any earlier `tv_trades_cut_end_ms` as an additional
-exit limit. It reports `cut by the list's own end, n` and the UTC entry
-and exit times of the engine rows it removed at the end.
+Only `tv_trades_cut_end_ms` cuts exits in the verifier. It reports
+`cut by the list's own end, n` and the UTC entry and exit times of
+each removed row on both sides.
 
 ### Grading profiles and sweep limits
 

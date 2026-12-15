@@ -1,5 +1,5 @@
 #pragma once
-// A trail's start is a price placed by order_machine::on_tick (order machine rule 12a).
+// A trail's start is a price placed by order_machine::on_tick.
 // Only its offset is floored in ticks.
 #include <cmath>
 #include <pineforge/price_grid.hpp>
@@ -17,7 +17,7 @@ inline double trail_offset_to_ticks(double trail_offset) {
 // TradingView's recorded trail_points readings (NYSE:F 15m and the
 // callback-lifecycle *-trailpts-* tapes), kept as written before 4a62bf63 so the
 // private trail tests that check them still build. The machine no longer calls
-// these; its trail start follows order machine rule 12a.
+// these; its trail start uses the order's price grid.
 constexpr double kTrailPointsCeilEps = 5e-5;
 
 inline double trail_points_to_ticks(double trail_points) {

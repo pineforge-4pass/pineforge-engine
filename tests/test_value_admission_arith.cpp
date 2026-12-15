@@ -238,24 +238,33 @@ void price_failure(const char* name, Door d, double level, double tick, bool per
     CHECK(!host.projected);
 }
 
-void price_bits(const char* name, Door d, double level, double tick, bool percent = false) {
+void check_price(const char* name, Door d, double level, double tick, double working,
+                 double trigger, bool percent = false) {
     row = name;
     PriceHost host(d, level, tick, percent);
-    // 4. At 1e296 the 1% budget buys about 1e-292 units. Give the
-    // finite stop a quantity step small enough to place the order.
     if (percent) host.set_syminfo_metadata("qty_step", 1e-294);
     run_price(host);
     CHECK(host.failure.code == RunFailureCode::none);
+    CHECK(host.projected);
+    CHECK(same_bits(host.projected_level, working));
+    CHECK(std::isfinite(trigger));
+    host.check_trigger(trigger);
+}
+
+void price_bits(const char* name, Door d, double level, double tick) {
     const double submitted = old_level(level, tick);
     // derived from the rule; the old value had no TradingView reading
     // 1. expectation corrected: submitted -> working, because a buy
     // limit rounds down and a buy stop rounds up to a whole tick.
     const double working = old_directional(submitted, tick, !is_limit(d));
-    CHECK(host.projected);
-    CHECK(same_bits(host.projected_level, working));
-    const double trigger = percent ? working : old_threshold(submitted, tick, true, is_limit(d));
-    CHECK(std::isfinite(trigger));
-    host.check_trigger(trigger);
+    check_price(name, d, level, tick, working, old_threshold(submitted, tick, true, is_limit(d)));
+}
+
+// The largest signed count rounds to 2^63 as a double. One more tick
+// for a rising level wraps the count to -2^63 before conversion.
+void capped_price(const char* name, Door d, double level, double tick, bool percent = false) {
+    const double working = (is_limit(d) ? 0x1p63 : -0x1p63) * tick;
+    check_price(name, d, level, tick, working, working, percent);
 }
 
 void price_rows() {
@@ -273,8 +282,8 @@ void price_rows() {
         // A removed decimal check cannot be masked by a later S producer.
         price_failure(decimal[i], doors[i], 1e308, 0.01, false, true);
         price_failure(quotient[i], doors[i], 1e308, 1e-11);
-        price_bits(finite[i], doors[i], 1e306, 0.01);
-        price_bits(small_tick[i], doors[i], 1e296, 1e-11);
+        capped_price(finite[i], doors[i], 1e306, 0.01);
+        capped_price(small_tick[i], doors[i], 1e296, 1e-11);
     }
     price_failure("entry_stop_grid_product_overflow", Door::EntryStop, 1.5e308, 1e308);
     price_failure("order_stop_grid_product_overflow", Door::OrderStop, 1.5e308, 1e308);
@@ -285,7 +294,7 @@ void price_rows() {
     price_bits("entry_limit_boundary_add_bits", Door::EntryLimit, 1.3e308, 1e308);
     price_bits("order_limit_boundary_add_bits", Door::OrderLimit, 1.3e308, 1e308);
     price_failure("entry_stop_directional_overflow", Door::EntryStop, 1e308, 1e-11, true);
-    price_bits("entry_stop_directional_bits", Door::EntryStop, 1e296, 1e-11, true);
+    capped_price("entry_stop_directional_bits", Door::EntryStop, 1e296, 1e-11, true);
     // The decimal division spelling differs from multiplication by 0.01.
     price_bits("entry_limit_decimal_spelling_bits", Door::EntryLimit, 2409.49, 0.01);
     price_bits("order_stop_decimal_spelling_bits", Door::OrderStop, 2409.49, 0.01);
@@ -343,11 +352,10 @@ void trail_rows() {
     row = "exit_trail_tolerance_overflow";
     TrailHost overflow(-kMax, 1e308, 1e308);
     overflow.run_probe();
-    // Rule 12a: the raw distance is missing before tick conversion.
+    // The raw distance is missing before tick conversion.
     CHECK(overflow.failure.code == RunFailureCode::none);
     CHECK(overflow.live_position_size() == 1.0);
 
-    // NO COUNTERPART: tolerance conversion removed; a trail start follows order machine rule 12a, checked in tests/test_trail_fractional_start.cpp
     // The count is finite. Its product with the tick overflows before
     // the machine can add the distance to the lot's opening price.
     row = "exit_trail_distance_overflow";
@@ -365,12 +373,9 @@ void trail_rows() {
     row = "trail_constant_rule_fallback";
     TrailHost fallback(-kMax, 1e308, 1e308);
     fallback.run_probe();
-    // Rule 12a: the missing distance leaves the held unit open.
+    // The missing distance leaves the held unit open.
     CHECK(fallback.failure.code == RunFailureCode::none);
     CHECK(fallback.live_position_size() == 1.0);
-
-    // trail_invalid_mintick_fallback_bits
-    // NO COUNTERPART: tolerance conversion removed; a trail start follows order machine rule 12a, checked in tests/test_trail_fractional_start.cpp
 }
 
 // One signal bar asks for a cash entry. Read the opening quantity before

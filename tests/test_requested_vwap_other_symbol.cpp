@@ -1,11 +1,7 @@
-// test_requested_vwap_other_symbol -- a default-anchored ta.vwap requested
-// from another symbol keeps that symbol's own nominal day, on a chart that
-// has a native daily partition.
+// A requested VWAP follows the day of the bars it sums.
 //
-// The chart's native daily partition is the chart's: it dates the chart's own
-// symbol. A request of another symbol runs on that symbol's clock, and its
-// ta.vwap restarts on that clock's nominal day whatever the chart's daily bars
-// are.
+// With no clock or daily feed for the request, the chart's native daily
+// partition still dates only the chart.
 //
 // The script the row stands for, on a 15-minute chart:
 //   o = request.security("TEST:OTHER", "60", ta.vwap)
@@ -174,10 +170,89 @@ void test_other_symbol_keeps_its_nominal_day() {
                 failures > before ? "FAIL" : "ok");
 }
 
+class SessionVwapHarness final : public OtherSymbolVwapHarness {
+public:
+    static constexpr const char* key = "0";
+
+    void configure_security_evaluators() override {
+        register_security_eval(0, key, "60", input_tf_, false, false, false);
+    }
+    void evaluate_security(int sec_id, const Bar& bar, bool complete) override {
+        OtherSymbolVwapHarness::evaluate_security(sec_id, bar, complete);
+        if (implicit.size() < values.size())
+            implicit.push_back(vwap.compute(bar.close, bar.volume, bar.timestamp));
+    }
+
+    ta::VWAP vwap;
+    std::vector<double> implicit;
+};
+
+void test_requested_session_open_and_short_day() {
+    const auto evening = utc_ms(2025, 6, 2, 19);
+    const auto short_open = evening + 24 * kHour;
+    const auto reopen = short_open + 24 * kHour;
+    const auto next = reopen + 24 * kHour;
+    // One hour before the halt, the evening open, local midnight, UTC
+    // midnight, then one print in each of three successive sessions.
+    const std::vector<Bar> hours{
+        {2, 2, 2, 2, 1, evening - 2 * kHour},
+        {6, 6, 6, 6, 1, evening},
+        {10, 10, 10, 10, 1, evening + 3 * kHour},
+        {14, 14, 14, 14, 1, evening + 5 * kHour},
+        {18, 18, 18, 18, 1, short_open},
+        {22, 22, 22, 22, 1, reopen},
+        {26, 26, 26, 26, 1, next},
+    };
+    std::vector<std::int64_t> closes;
+    for (const Bar& bar : hours) closes.push_back(bar.timestamp + kHour);
+    std::vector<Bar> chart;
+    append_session(chart, hours.front().timestamp, 76, 1, 1, 1);
+
+    // The same hourly gaps prove nothing about a holiday. Only the supplied
+    // daily interval puts the short session and the reopen together.
+    const Bar daily{18, 22, 18, 22, 2, short_open};
+    const auto end = next - kHour;
+    for (const int days : {0, 1}) {
+        SessionVwapHarness h;
+        const char* row = days ? "short day" : "evening open";
+        if (!h.set_symbol_facts(h.key, "timezone", "UTC+2")
+            || !h.set_symbol_facts(h.key, "session", "2100-2000")
+            || !h.set_symbol_feed(h.key, "60", hours.data(), closes.data(),
+                                  static_cast<int>(hours.size()))
+            || (days && !h.set_symbol_feed(h.key, "D", &daily, &end, days))) {
+            std::printf("FAIL: %s NOT COMPARED: setup error '%s', want none\n",
+                        row, h.last_error().c_str());
+            ++failures;
+            continue;
+        }
+        h.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
+        if (!h.last_error().empty() || h.values.size() != hours.size()
+            || h.implicit.size() != hours.size()) {
+            std::printf("FAIL: %s NOT COMPARED: error '%s', counts %zu/%zu, want none and %zu each\n",
+                        row, h.last_error().c_str(), h.values.size(), h.implicit.size(), hours.size());
+            ++failures;
+            continue;
+        }
+        const double want[] = {2, 6, 8, 10, 18, days ? 20.0 : 22.0, 26};
+        for (std::size_t i = 0; i < hours.size(); ++i) {
+            if (h.opens[i] != hours[i].timestamp) {
+                std::printf("FAIL: %s NOT COMPARED: open %lld, want %lld\n", row,
+                            static_cast<long long>(h.opens[i]), static_cast<long long>(hours[i].timestamp));
+                ++failures;
+            } else if (h.implicit[i] != want[i] || h.values[i] != want[i]) {
+                std::printf("FAIL: %s bar %zu: implicit %.17g, explicit %.17g, want %.17g\n",
+                            row, i, h.implicit[i], h.values[i], want[i]);
+                ++failures;
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
     test_other_symbol_keeps_its_nominal_day();
+    test_requested_session_open_and_short_day();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;

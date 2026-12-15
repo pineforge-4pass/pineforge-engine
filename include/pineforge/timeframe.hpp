@@ -830,6 +830,7 @@ public:
     TradingCalendarScope& operator=(const TradingCalendarScope&) = delete;
     const NativeDayPartition* daily_feed() const { return daily_; }
     int64_t trading_day_ms(int64_t ms) const;
+    static int64_t anchor_day(int64_t ms);
 private:
     friend struct TradingPeriod;
     const TradingCalendarScope* previous_;

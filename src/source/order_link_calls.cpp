@@ -115,6 +115,9 @@ void admit_strategy_order_levels(double tick, const order_machine::PriceSteps& g
     using order_machine::Price;
     const auto level = [&](order_machine::Side side, Price::Kind kind) {
         return [&, side, kind](double price) {
+            // A nonfinite conversion is rejected before counting a working level.
+            const double ticks = price / tick;
+            if (!std::isfinite(ticks)) return ticks;
             return order_machine::on_tick({kind, price}, side, tick, grid).level;
         };
     };

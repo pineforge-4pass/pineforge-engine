@@ -307,8 +307,8 @@ void fifo_children_keep_the_paid_entry_amount() {
     b.run.child_rows = b.run.rows.size();
     const bool booked = b.run.book_children();
     assert(booked);
-    // Derived from rule 17 (machine play); no TradingView reading
-    // FIFO gives the older lot half the first exit ticket, less its rebate.
+    // FIFO gives the older lot half the first exit fee.
+    // Its opening rebate reduces the total charge.
     b.row(0, "older", "", 8, "out", "take", 16, 1, 1, CloseCause::Unspecified, true);
 
     // The one-point gain is lost when the entry credit is applied.
@@ -333,7 +333,7 @@ struct TicketParts {
     double ticket, paid, one_in, two_in, one_out, two_out;
 };
 
-// Recorded on TradingView (2026-12-15): share each order independently, derived numbers
+// Recorded on TradingView (2026-12-15): each part uses the ticket as written.
 constexpr TicketParts thirds{1.0000000004, 1, 0.3333333335, 0.6666666669, 0.3333333335, 0.6666666669};
 
 void book_fifo_children(Book& b, const TicketParts& parts, double price) {
@@ -361,6 +361,8 @@ void fifo_children_keep_full_precision() {
     const double gross = price - 10;
     assert(b.host.closed_trade(0).commission == 1 + 0.3333333335);
     assert(b.host.closed_trade(0).pnl == gross - 1 - 0.3333333335);
+    assert(b.host.closed_trade(1).entry_commission == 0.6666666669);
+    assert(b.host.closed_trade(2).entry_commission == 0.3333333335);
     assert(b.host.closed_trade(1).commission == 0.6666666669 + 0.6666666669);
     assert(b.host.closed_trade(2).commission == 0.3333333335 + 1);
 }
@@ -433,7 +435,7 @@ void margin_order_names_across_a_turn() {
     Book b(CommissionType::PERCENT, 0, true);
     b.settle({b.call(Note::Entry, "held", ""), Side::Sell, 1, 128, {}, 1, 17});
     b.host.observe_actions();
-    // Rule 16: the remainder opens with the issuing order's name.
+    // The remainder opens with the issuing order's name.
     Fill call{{}, Side::Buy, 5, 131, {{17, 1}}, 4, 23};
     call.margin = true;
     call.terms.lot_id = b.run.margin_call_id(0);

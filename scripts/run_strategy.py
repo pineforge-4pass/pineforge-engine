@@ -1060,7 +1060,7 @@ class EquityStatsC(ctypes.Structure):
         ("max_equity_runup", ctypes.c_double), ("max_equity_runup_pct", ctypes.c_double),
         ("buy_hold_return", ctypes.c_double), ("buy_hold_return_pct", ctypes.c_double),
         # The C field names. The JSON report keys of these two stay
-        # sharpe_tv / sortino_tv (ADR-0001, "Deprecated public spellings").
+        # sharpe_tv / sortino_tv for existing readers.
         ("sharpe_monthly", ctypes.c_double), ("sortino_monthly", ctypes.c_double),
         ("sharpe_bar", ctypes.c_double), ("sortino_bar", ctypes.c_double),
         ("cagr", ctypes.c_double), ("calmar", ctypes.c_double),
@@ -1416,8 +1416,7 @@ def _load_account_currency_fx_daily_closes(path: Path):
     )
 
 
-# The lane template's quantity step, as the case runner hands it to every
-# case of a lane that declares one (inputs_run_kwargs: syminfo.mincontract).
+# The environment supplies a quantity step when the case has none.
 LANE_QTY_STEP_ENV = "PINEFORGE_VERIFY_QTY_STEP"
 # TradingView's session calendar for the lane's symbol, named by the case
 # runner (with its sha256) for a lane whose TradingView calendar is not its
@@ -1512,10 +1511,9 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
     accepts ``qty_step`` and ``mincontract`` flat or under ``syminfo_metadata``:
     each a positive finite JSON number or null (not declared), anything else
     raises ``ValueError``; given both ways, the flat step and the nested
-    minimum are used. ``env`` (default ``os.environ``) supplies the one lane
-    fact the case runner hands every run, the lane template's quantity step
-    (``LANE_QTY_STEP_ENV``): a positive finite decimal, optionally with an
-    exponent, used for ``syminfo.mincontract`` when none is declared.
+    minimum are used. ``env`` (default ``os.environ``) can supply a missing
+    ``qty_step`` as a positive finite decimal with an optional exponent.
+    Only the case can declare ``mincontract``.
     """
     if not isinstance(params, dict):
         params = {}
@@ -1677,29 +1675,18 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
     nested_minimum = _lot(nested.get("mincontract"), "syminfo_metadata.mincontract")
     flat_step = _lot(runtime_overrides.get("qty_step"), "qty_step")
     nested_step = _lot(nested.get("qty_step"), "syminfo_metadata.qty_step")
-    # syminfo.mincontract: on every campaign symbol TradingView's smallest
-    # contract IS its quantity step (tests/fixtures/syminfo_mincontract: 18
-    # reference read-outs, one per lane -- BINANCE:ETHUSDT.P 0.0001,
-    # BINANCE:BTCUSDT 0.00001, OANDA:EURUSD / OANDA:XAUUSD 0.01, NASDAQ:AAPL,
-    # NYSE:F, NSE:NIFTY, CME_MINI:ES1! and NQ1! 1). The fact is the lane
-    # template's: its environment's PINEFORGE_VERIFY_QTY_STEP, which the case
-    # runner sets for every case of a lane that declares it and every verifier
-    # child inherits (#294). Only a declared step counts: where a lane declares
-    # none (the two ETH 15m templates), runtime_overrides.qty_step's 0.0001 is
-    # a default, not lane evidence. Generated code reads the fact through
-    # get_syminfo_metadata("mincontract") once codegen lowers it so.
     lane_text = (os.environ if env is None else env).get(LANE_QTY_STEP_ENV)
-    # A lane hint is plain ASCII decimal text, not Python's float syntax.
+    # The step is plain ASCII decimal text.
     lane_step = None
     if isinstance(lane_text, str) and re.fullmatch(
         r"\+?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", lane_text
     ):
         lane_step = float(lane_text)
-    # Precedence: flat step, then nested; nested minimum, then flat, then lane.
+    # A case can declare a different step and minimum.
     qty_step = nested_step if flat_step is None else flat_step
     minimum = flat_minimum if nested_minimum is None else nested_minimum
-    if minimum is None and lane_step is not None and math.isfinite(lane_step) and lane_step > 0.0:
-        minimum = lane_step
+    if qty_step is None and lane_step is not None and math.isfinite(lane_step) and lane_step > 0.0:
+        qty_step = lane_step
     for key, value in (("qty_step", qty_step), ("mincontract", minimum)):
         if value is not None:
             syminfo_metadata = dict(syminfo_metadata or {})
@@ -1806,21 +1793,13 @@ def _reads_derived_feed(params, strategy_dir: Path, ohlcv: Path,
 
 
 
-# --- pinned request data of other symbols (lane XSYM-D) ---------------------
+# --- Pinned request data for other symbols ---------------------------------
 #
-# A case that pins external data for a probe sets the RUNNER environment
-# PINEFORGE_REQUESTS_ROOT=<dir>, holding <dir>/<slug>/requests.json
-# (pineforge-probe-requests/v1) and <dir>/<slug>/files/<sha256> -- workflow
-# docs/xsym-requests.md, "The environment contract". The frozen verifier
-# (the external verifier that defines this contract) names each probe's
-# build directory ``bd = BUILD / slug`` (:1695) and hands ``str(bd)`` to this
-# script (:1593-1596, :1614-1617) through ``_run_timed`` (:190-193), whose
-# subprocess.run passes no env=, so the variable reaches this process and the
-# probe is the basename of the strategy directory. Only that probe's own
-# manifest and files are read: never another slug's directory, and never the
-# case-wide PINEFORGE_PINE_LIBRARIES (a library the manifest pins is verified
-# by its sha here and read by the transpiler, not by this harness). With the
-# variable unset, or no manifest for the probe, nothing here runs.
+# The verifier hands the runner a strategy directory and its environment.
+# Under PINEFORGE_REQUESTS_ROOT the directory's basename selects one
+# manifest, <slug>/requests.json, and its files, <slug>/files/<sha256>.
+# The runner verifies library hashes; the transpiler reads the libraries.
+# Without the variable or a matching manifest there is nothing to load.
 REQUESTS_ROOT_ENV = "PINEFORGE_REQUESTS_ROOT"
 REQUESTS_SCHEMA = "pineforge-probe-requests/v1"
 _REQUESTS_FEED_BASE_COLUMNS = (
@@ -3353,12 +3332,12 @@ class Strategy:
                 self.lib.strategy_set_broker_state_hash_recording(state, 1)
             if trade_start_time_ms is not None and hasattr(self.lib, "strategy_set_trade_start_time"):
                 self.lib.strategy_set_trade_start_time(state, int(trade_start_time_ms))
-            # Live-runtime tail (ABI v4, spec §3.1): the last bar of this run
+            # With the live tail enabled, the last bar of this run
             # is a still-forming bar, not the chart's rightmost historical
             # bar. Off unless a horizon is given.
             if realtime_tail_horizon is not None:
                 self.lib.strategy_set_realtime_tail(state, 1, int(realtime_tail_horizon))
-            # Live probe tail suppression (ABI v4, spec §3.2): the last bar of
+            # With tail suppression enabled, the last bar of
             # this run only runs dispatch_bar()'s pre-on_bar broker steps and
             # returns, so the run's last-bar fills are the settled book's
             # fills against the forming bar and the post-run book is the
@@ -3971,14 +3950,18 @@ def _tv_trade_ranges(meta, span, metrics):
     return served, _tv_requested_stamp(metrics, "from") if span is not None else None
 
 
+def _trade_list_start(window, requested_start):
+    """Include entries from the later of the two recorded starts."""
+    return max((edge[0] for edge in (window, requested_start) if edge is not None), default=None)
+
+
 def _trade_list_window(report_window, served, requested_start, end_ms=None, exclusive=False):
     """Select entries only. The verifier owns producer-declared exit cuts."""
     window = served or report_window
     if window is None:
         return None, False
-    start, end = window
-    if requested_start is not None:
-        start = max(start, requested_start[0])
+    start = _trade_list_start(window, requested_start)
+    end = window[1]
     if served is not None and end_ms is not None and end_ms < end:
         end, exclusive = end_ms, True
     return (start, end), exclusive
@@ -4634,8 +4617,7 @@ def _tv_first_bar(strategy_dir: Path, meta: dict, metrics=None) -> tuple[int, st
     return _tv_range_stamp(metrics, "returned", "from")
 
 
-# The engine's syminfo metadata keys of the two warm-up contexts
-# (docker/README.md, "Instrument metadata").
+# Symbol metadata sets the series origin and the two EMA warm-up periods.
 SERIES_ORIGIN_KEY = "series_origin_ms"
 CHART_EMA_WARMUP_KEY = "chart_ema_na_warmup"
 SECURITY_RANGE_START_KEY = "security_range_start_na_warmup"
@@ -5966,6 +5948,7 @@ def _main_run(args, resources) -> int:
         quote_status = "APPLIED" if quote_result.get("applied") else "INERT"
         print(f"  magnifier: report-only native chart quote {quote_status}; "
               f"sha256 {run_kwargs.get('report_terminal_quote_source_sha256', '')}")
+    report_start_ms = None if report_window is None else report_window[0]
     raw_trade_count = len(report["trades"])
     requested_start = _tv_requested_stamp(metrics, "from") if tv_window_used else None
     if requested_start is not None:
@@ -6005,7 +5988,7 @@ def _main_run(args, resources) -> int:
                 "strategy": str(strategy_dir),
                 "ohlcv": str(run_ohlcv),
                 "emit_window": None if emit_window is None else {"start_ms": emit_window[0], "end_ms": emit_window[1]},
-                "report_start_ms": None if report_window is None else report_window[0],
+                "report_start_ms": report_start_ms,
                 "trace_names": report["trace_names"],
                 "trace": trace_to_write,
             }

@@ -701,11 +701,8 @@ static int64_t session_day_stamp_real_ms(int64_t d, const std::string& tz,
 
 namespace {
 
-/// The active partition when it keys the very clock a caller asks about:
-/// tz and session equal to the partition's (the chart symbol's), so another
-/// symbol's request.security clock, and every run without an installed
-/// partition, read the nominal rules. The active partition is the calling
-/// thread's (internal::runtime_ambient).
+/// The evaluation scopes its own daily partition. Only reads on that
+/// partition's clock can use it, including inside a nested evaluation.
 const NativeDayPartition* matching_clock(const std::string& tz, const std::string& session) {
     const NativeDayPartition* p = internal::runtime_ambient().day_partition;
     return p && p->tz == tz && p->session == session ? p : nullptr;

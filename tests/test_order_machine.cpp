@@ -3,6 +3,7 @@
 // separately in the input.
 #include "order_words.hpp"
 #include "trade_print.hpp"
+#include "native_current_fixture.hpp"
 
 #include <pineforge/order_action.hpp>
 #include <orders/call.hpp>
@@ -687,7 +688,7 @@ void end_of_cover(Side side) {
     }
 }
 
-// Derived from rule 4, rule 5, rule 9, rule 10, rule 13, rule 15 and rule 16 (machine play); no TradingView reading
+// A lot can have both a general and a named exit.
 void twin_cover(Side side) {
     const double near = side == Side::Buy ? 105 : 95;
     const double far = side == Side::Buy ? 110 : 90;
@@ -699,7 +700,7 @@ void twin_cover(Side side) {
         m.exit({key, key, 4}, {"A"}, all, {{Price::Limit, near}});
         expect_fills(m.jump(100), {{"A", side, 3, 100}});
         const auto& exits = m.lots().back().exits;
-        // Derived from rule 10 and rule 16 (machine play); no TradingView reading
+        // The first reservation leaves the second one no units.
         expect(exits.size() == 2 && exits.back().made == 0, "expected a reserved lot");
         expect_fills(m.jump(near), {{key, opposite(side), 3, near}});
         add_lot(m, side, "B", 1);
@@ -710,7 +711,7 @@ void twin_cover(Side side) {
     }
 }
 
-// Derived from rule 4, rule 6, rule 9, rule 10, rule 13, rule 15 and rule 16 (machine play); no TradingView reading
+// The named exit on a younger lot can survive the end of its call.
 void surviving_named_exit(Side side) {
     const double near = side == Side::Buy ? 105 : 95;
     const double far = side == Side::Buy ? 110 : 90;
@@ -1171,7 +1172,7 @@ void trail_start_ticks(Side side) {
     }
 }
 
-// Rule 12a: only a strictly nearer distance replaces the given price.
+// Only a strictly nearer distance replaces the given price.
 // A gap past both still fills the one that would have been reached first.
 void paired_levels(Side side) {
     const auto price = [side](double gain) { return side == Side::Buy ? 100 + gain : 100 - gain; };
@@ -1192,12 +1193,12 @@ void paired_levels(Side side) {
     }
 
     // A short's limit and profit meet at 3292395 - 8387 ticks.
-    // Rule 13 books the two units once at the better closing print.
+    // Book the two units once at the better closing print.
     if (side == Side::Sell) {
         constexpr double scale = 1000;
         constexpr double tick = 1 / scale;
         constexpr double step = 0.01;
-        Machine m({step, tick, 0, 0, 0.01 / (scale * scale), tick}, lot_rank);
+        Machine m({step, tick}, lot_rank);
         m.start();
         m.order({"S", "S"}, side, 7);
         const auto opening = m.point(3292395 / scale);
@@ -1368,8 +1369,8 @@ void trail_memory(Side side) {
     }
 }
 
-// Derived, not measured: a trail counts from the opening on the winning side.
-// Its stop rounds outwards, beats a reached limit and slips like other stops.
+// A trail drops the fraction of its offset before placing the stop.
+// The stop beats a reached limit and slips like other stops.
 void trail_stop(Side side) {
     const double direction = side == Side::Buy ? 1 : -1;
     Machine m({1, 1, 2}, lot_rank);
@@ -1379,7 +1380,9 @@ void trail_stop(Side side) {
     expect_fills(m.jump(100), {{"H", side, 2, 100 + direction * 2}});
     expect_fills(m.point(100 + direction * 10), {});
     expect(m.lots().at(0).exits.at(0).trail.best.has_value(), "distance failed to arm");
-    expect_fills(m.point(100 + direction * 7), {});
+    expect(m.next(100 + direction * 10, 100) == 100 + direction * 7,
+           "the trail did not drop the fractional tick");
+    expect_fills(m.point(100 + direction * 8), {});
     m.start();
     m.exit({"X", "X", 4, 2}, {"H"}, QuantityIntent::units(1),
            {{Price::Limit, 100}, {Price::Trail, 8, true, 3.5}});
@@ -1678,7 +1681,7 @@ void two_closes(Side side) {
     expect_fills(m.this_point(), {{"D", opposite(side), 2, 100}, {"C", opposite(side), 3, 100}});
 }
 
-// Rule 7: the oldest lot in the displayed list need not be the lot
+// The oldest lot in the displayed list need not be the lot
 // that a named close took. Each calculation trades at its closing price.
 void named_close_on_close(Side side) {
     Machine m({0.01, 1}, lot_rank);
@@ -1799,15 +1802,15 @@ void price_ticks(Side side) {
            && m.orders().at(1).price.level == (side == Side::Buy ? 100 : 101),
            "stop or limit rounded towards the easier tick");
     for (auto kind : {Price::Stop, Price::Limit})
-        expect(on_tick({kind, 100}, side, 1, 0).level == 100, "whole tick moved");
+        expect(on_tick({kind, 100}, side, 1).level == 100, "whole tick moved");
     m.cancel_all();
     m.order({"S", "S", 2, 2}, side, 1, {Price::Stop, 100 + direction * 0.5});
     expect_fills(m.point(100), {});
     expect_fills(m.point(100 + direction), {{"S", side, 1, 100 + direction}});
 
     // Derived, not measured: identity cases.
-    expect(on_tick({Price::Market, 100.4}, side, 1, 0).level == 100.4
-           && on_tick({Price::Stop, 100.4}, side, 0, 0).level == 100.4,
+    expect(on_tick({Price::Market, 100.4}, side, 1).level == 100.4
+           && on_tick({Price::Stop, 100.4}, side, 0).level == 100.4,
            "market or missing tick moved");
 }
 
@@ -1822,7 +1825,7 @@ void near_ticks(Side side) {
         for (auto kind : {Price::Limit, Price::Stop, Price::Trail}) {
             const double past = Price{kind}.reached_above(side) ? slack : -slack;
             const auto level = [&](double part) {
-                return on_tick({kind, 1000 * tick + part * past}, side, tick, slack).level;
+                return on_tick({kind, 1000 * tick + part * past}, side, tick, 1 / chart.scale).level;
             };
             expect(level(0.99) == 1000 * tick, "a near level left its tick");
             expect(level(1.01) == (past > 0 ? 1001 : 999) * tick, "a farther level stayed");
@@ -1830,7 +1833,7 @@ void near_ticks(Side side) {
     }
     // From an opening at 100, with whole ticks.
     for (double part : {0.99, 1.01}) {
-        Machine m({1, 1, 0, 0, 0.01}, lot_rank);
+        Machine m({1, 1}, lot_rank);
         m.start();
         m.order({"A", "A", 2}, side, 1);
         m.jump(100);
@@ -1838,6 +1841,99 @@ void near_ticks(Side side) {
         const double gain = part < 1 ? 5 : 6;
         expect(m.lots().at(0).exits.at(0).work.at(0).level == 100 + (side == Side::Buy ? gain : -gain),
                "a distance used another allowance");
+    }
+}
+
+constexpr double price_scales[] = {4., 32., 100., 100000.};
+
+void tick_edges(Side side) {
+    const bool rising = side == Side::Buy;
+    const double direction = rising ? 1 : -1;
+    for (const double scale : price_scales) {
+        const double tick = 1 / scale;
+        const double n = 100.50 * scale;
+        const auto check = [&](double price, double index, const char* label) {
+            const auto stop = on_tick({Price::Stop, price}, side, tick, tick);
+            expect(stop.level == index * tick, std::to_string(scale) + ": " + label);
+        };
+        check(100.50, n, "whole tick");
+        check(100.50 - 0.4 * tick, rising ? n : n - 1, "four tenths below");
+        check(100.50 - 0.6 * tick, rising ? n : n - 1, "six tenths below");
+        check(100.50 + 0.4 * tick, rising ? n + 1 : n, "four tenths above");
+
+        // The last price inside the allowance and its neighbour straddle the edge.
+        const double allowance = 0.01 / scale;
+        double edge = (n + direction * allowance) / scale;
+        const auto inside = [&](double price) {
+            return direction * (price / tick - n) <= allowance;
+        };
+        while (!inside(edge)) edge = std::nextafter(edge, 100.50);
+        const double outward = 100.50 + direction;
+        while (inside(std::nextafter(edge, outward))) edge = std::nextafter(edge, outward);
+        check(edge, n, "last price inside");
+        check(std::nextafter(edge, outward), n + direction, "first price outside");
+        check(direction * allowance / scale, 0, "allowance at zero");
+    }
+}
+
+// A trail starts at the price booked for the opening lot. It drops
+// fractional ticks from its offset, so half a tick leaves the stop at
+// that price. The opening print reaches the stop without improving the
+// best price, and the stop fills on that same print.
+void trail_at_opening_tick() {
+    namespace no = pineforge::native_order;
+    using pineforge::NativeGridRounding;
+    using pineforge::NativePriceGrid;
+    constexpr double level = 100.50;
+    for (const double scale : price_scales) {
+        const double tick = 1 / scale;
+        Machine machine({1, tick}, lot_rank);
+        machine.start();
+        machine.entry({"lot", "lot"}, Side::Buy, 1, 1);
+        machine.exit({"exit", "exit"}, {"lot"}, QuantityIntent::all(),
+                     {{Price::Trail, 0, true, 0.5 * tick}});
+        const auto fills = machine.jump(level);
+        expect(fills.size() == 2 && fills.front().opened == 1 && machine.held() == 0,
+               std::to_string(scale) + ": machine did not close on the opening print");
+        expect(fills.back().price_order.kind == Price::Stop && fills.back().price == level,
+               std::to_string(scale) + ": machine left the opening tick");
+
+        const pineforge::Bar bars[] = {
+            {level, level, level, level, 1, r4_test::T},
+            {level - tick, level - tick, level - tick, level - tick, 1, r4_test::T + 60000}
+        };
+        for (const auto grid : {NativePriceGrid::None, NativePriceGrid::QuantizeFills,
+                                NativePriceGrid::QuantizeFillsAndTriggers}) {
+            for (const auto rounding : {NativeGridRounding::HalfUp, NativeGridRounding::Directional}) {
+                auto spec = r4_test::spec();
+                spec.price_tick = tick;
+                spec.price_grid = grid;
+                spec.grid_rounding = rounding;
+                const auto label = std::to_string(scale) + " grid " + std::to_string(int(grid))
+                                 + " rounding " + std::to_string(int(rounding));
+                r4_test::Host host;
+                host.beginning = [&label](r4_test::Host& h) {
+                    const auto entry = h.submit(r4_test::tx(1));
+                    expect(entry.handle.has_value(), label + ": missing opening order");
+                    no::Request exit{no::Reduce{no::OwnerOpenedUnits{}}, "exit", ""};
+                    exit.owner = no::WaitForApplied{*entry.handle};
+                    exit.trigger = no::Trail{0, std::nullopt, no::TrailTicks{0.5}};
+                    expect(h.submit(exit).handle.has_value(), label + ": missing trail");
+                };
+                expect(host.configure_native(spec).status == pineforge::NativeSetupStatus::Applied,
+                       label + ": configuration failed");
+                host.run(bars, 2);
+                expect(host.last_error().empty() &&
+                       host.native_state().kind == pineforge::NativeLifecycleKind::Completed,
+                       label + ": native run did not complete: " + host.last_error());
+                expect(host.rows().size() == 1 && host.physical_position().signed_units == 0,
+                       label + ": expected one closed lot");
+                const auto& trade = host.rows().back();
+                expect(trade.entry_bar_index == 0 && trade.exit_bar_index == 0,
+                       label + ": trail did not close on the opening bar");
+                expect(trade.exit_price == level, label + ": trail left the opening tick");
+            }
+        }
     }
 }
 
@@ -2016,6 +2112,7 @@ void repeat_leg(Side side) {
     expect_fills(m.jump(100), {{"X", other, 3, 100}});
     const auto& exit = m.lots()[0].exits.at(0);
     expect(exit.made == 7 && exit.work.at(0).steps == 4, "reduction lost the original units");
+    const auto reduced = exit.work.at(0);
     const struct {
         QuantityIntent wish;
         double level;
@@ -2042,6 +2139,13 @@ void repeat_leg(Side side) {
         copy.start();
         copy.exit(member("Y", row.group, 4), {"H"}, row.wish,
                   {{Price::Stop, row.level, false, 0, row.text}});
+        const auto& leg = copy.lots().at(0).exits.at(0).work.at(0);
+        // Compare the working size with the previous grant.
+        expect((leg.place == reduced.place) ==
+                   (row.group == reduce && row.level == stop && row.expected == reduced.steps),
+               "wrong place after calling the stop again");
+        expect(leg.place == reduced.place || leg.place > m.state().tail,
+               "the replacement did not go to the back");
         if (row.level != stop) expect_fills(copy.jump(stop), {});
         expect_fills(copy.jump(row.level), {{"Y", other, row.expected, row.level}});
     }
@@ -2051,7 +2155,12 @@ void repeat_leg(Side side) {
         m.start();
         auto y = member("Y", reduce, 4);
         y.ref = i + 1;
+        y.text = y.ref;
         m.exit(y, {"H"}, whole, {{Price::Stop, stop}});
+        // Only the leg's own comment is on record.
+        const auto& leg = m.lots().at(0).exits.at(0).work.at(0);
+        expect(leg.place == reduced.place && leg.steps == reduced.steps,
+               "text outside the stop moved it or undid its reduction");
         expect_fills(m.jump(100), {});
     }
     auto unchanged = m;
@@ -2132,7 +2241,7 @@ void outside_group(Side side) {
         m.order(member("A", group), side, 2);
         m.order(member("B", group), side, 5, {Price::Limit, 100});
         // A saved call can carry its original request without a membership
-        // ticket. The name still identifies a correction (rule 5b).
+        // ticket. The name still identifies a correction.
         auto saved = m.snapshot();
         saved.broker.orders.at(0).terms.group = group;
         auto corrected = empty_machine();
@@ -2142,7 +2251,7 @@ void outside_group(Side side) {
                    && result.front().place == saved.broker.orders.at(0).place,
                "a group request without membership changed the correction");
 
-        // Replacing a nonmember cannot withdraw B (rule 14).
+        // Replacing a nonmember cannot withdraw B.
         auto replaced = empty_machine();
         replaced.restore(saved);
         replaced.order(member("A", separate), side, 3);
@@ -2192,7 +2301,7 @@ void market_place(Side side) {
     m.start();
     m.entry(member("A", separate, 1), side, 2, 1);
     expect(std::abs(m.projected()) == 2, "later call did not play its full size");
-    // Recorded on TradingView (rules 4.4, rule 5b renamed_stays): a market
+    // Recorded on TradingView: a market
     // call under a new group name plays at the back, behind the order placed
     // after its first call (fixtures/order_machine_v44/groups-mixed.tsv:455,
     // mix-mu n=1). Expectation corrected: A first broke that recording.
@@ -2492,10 +2601,13 @@ void zero_claim(Side side) {
                && lot.exits.back().work.at(0).steps == 0, "lost the claim at zero");
         run->start();
     }
+    // The same grant keeps its place even at zero.
+    const auto place = capped.lots().at(0).exits.at(1).work.at(0).place;
     y(capped, 5, -4, reduce, 0);
     const auto& limited = capped.lots().at(0).exits.at(1);
     expect(limited.plan == 5 && limited.made == 3 && limited.work.at(0).steps == 0,
            "requested size undid a reduction");
+    expect(limited.work.at(0).place == place, "the repeat moved the stop at zero");
     m.exit({"Z", "Z", 4}, {}, QuantityIntent::all(), {{Price::Limit, price(8)}});
     expect(m.lots().at(0).exits.at(1).work.at(0).steps == 4, "later exit spent the claim");
     const struct { double level; Group group; std::size_t text; Steps steps; } rows[] = {
@@ -3162,7 +3274,7 @@ void orders_at_open() {
 void opening_balance(Side side) {
     const auto other = opposite(side);
     const Steps direction = side == Side::Buy ? 1 : -1;
-    // Derived from rule 21 (machine play); no TradingView reading
+    // The call keeps the side and size it had at issue.
     // The call from the second lot has no number until collection.
     const struct { Steps against, call, left; bool second; } rows[] = {
         {0, 80, 40, true}, {10, 40, 70, true}, {25, 80, 15, true},
@@ -3239,7 +3351,7 @@ Machine full_account(Account& money, Side side) {
     return m;
 }
 
-// Derived from rule 21e. The issuing look leaves 84 units
+// The issuing look leaves 84 units
 // against 4800 of equity. Recovery alone does not send a new call.
 void issued_call_ceiling(Side side) {
     Account money({1, 1}, 5000, 0.5, 2);
@@ -3304,8 +3416,7 @@ void waiting_between_points(Side side) {
     expect(waiting_call(m).terms.highest == old.terms.highest, "move repriced the call");
     m.look(better);
     const auto& kept = waiting_call(m);
-    // Under rule 21e, expectation corrected: 138.0952381 -> 114.2857143,
-    // because the ceiling uses the equity that sent the call.
+    // The ceiling uses the equity that sent the call.
     expect(kept.steps == 16 && kept.place == old.place && kept.terms.highest == old.terms.highest,
            "covered look changed the issued call");
     m.start();
@@ -3480,7 +3591,7 @@ void call_and_stops(Side side) {
             expect_fills(m.point(stop), {});
         } else {
             expect_fills(m.margin_call(100), {margin_trade(other, 20, 100)});
-            // "The exits of other lots stay asleep until something looks at them (rule 10)."
+            // The exits of untouched lots stay asleep.
             expect(m.lots().at(1).exits.at(0).asleep, "untouched exit woke on collection");
             expect_fills(m.point(stop), {{"X", other, 40, stop}});
             expect(m.lots().at(0).exits.at(0).asleep, "the untouched stop woke up");
@@ -3488,9 +3599,8 @@ void call_and_stops(Side side) {
     }
 }
 
-// "The exits of the lots it cuts are made anew, and one whose price is reached
-// trades in the same round at the same price. The exits of other lots stay
-// asleep until something looks at them (rule 10)."
+// Rebuild exits on cut lots so a reached price trades in this round.
+// The exits on other lots stay asleep.
 void renewed_claim(Side side) {
     const auto other = opposite(side);
     const double stop = side == Side::Buy ? 99 : 101;
@@ -3664,7 +3774,7 @@ void caller_values() {
     expect_invalid("Market::tick", [] { Machine({1, 0}, lot_rank); });
     expect_invalid("Market::slippage", [] { Machine({1, 0.25, 0.3}, lot_rank); });
     expect_invalid("Market::through", [] { Machine({1, 0.25, 0, 0.4}, lot_rank); });
-    expect_invalid("Market::slack", [] { Machine({1, 1, 0, 0, 0.5}, lot_rank); });
+    expect_invalid("Market::unit", [] { Machine({1, 1, 0, 0, 2}, lot_rank); });
     expect_invalid("Rank", [] { Machine({1, 1}, {}); });
 
     auto m = holding(Side::Buy, 2);
@@ -4107,6 +4217,7 @@ bool calls_and_points() {
         {"move one leg", move_one_leg},
         {"repeat order", repeat_order},
         {"near ticks", near_ticks},
+        {"tick edges", tick_edges},
         {"distinct groups", distinct_groups},
         {"outside group", outside_group},
         {"market correction", market_correction},
@@ -4143,6 +4254,12 @@ bool calls_and_points() {
         projected_close_remainder();
     } catch (const std::exception& error) {
         std::cout << "FAIL projected close remainder: " << error.what() << '\n';
+        good = false;
+    }
+    try {
+        trail_at_opening_tick();
+    } catch (const std::exception& error) {
+        std::cout << "FAIL trail at opening tick: " << error.what() << '\n';
         good = false;
     }
     try {

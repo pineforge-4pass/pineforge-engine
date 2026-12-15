@@ -40,13 +40,16 @@ public:
 //     for the new orders and any waiting margin call. An opening shared
 //     by the chart and its first smaller bar is one such point.
 //   - A separate chart open or a smaller close before another opening
-//     can calculate but has no second round until that opening.
+//     can calculate but has no second round. A waiting margin call joins
+//     the next opening's first round as a market order. Buys fill before
+//     a margin sale, which keeps its place among the sells.
 //   - The final smaller close is on the way to the chart print. It
 //     fills orders, then the chart quote supplies the closing halt.
-//     At the print itself: the margin call and the immediate closes in
-//     queue order, another look, the trails and, with orders on close, all
-//     others and one more look. Then Host::passed() once more. What is left
-//     waits for the next opening, and so does what that last passed() sends.
+//     After the closing calculation only the waiting margin call and
+//     immediate closes trade, in queue order. Then the account and trails
+//     look. With orders on close, the other orders reached here trade
+//     and the account looks again. Then Host::passed() once more. What
+//     is left waits for the next opening, as does what that last call sends.
 //
 // A trail's first visit to its start adds a stop without a calculation.
 // A stretch may have no length. The end of a bar is a point of its own

@@ -34,7 +34,7 @@ struct Host final : om::Host {
 };
 
 void machine(const Walk& w) {
-    const om::Market market{1, w.tick, 0, 0, 0.01 / (w.scale * w.scale), 1 / w.scale};
+    const om::Market market{1, w.tick, 0, 0, 1 / w.scale};
     pine::orders::Desk book(market, [](const std::string&, std::size_t, std::size_t) { return 0; });
     Host host;
     om::Run run(book, {}, host);
@@ -94,6 +94,28 @@ void script(const Walk& w) {
         throw std::runtime_error("expected the stop's tick on the crossing bar");
 }
 
+void declared_stop(const Walk& w) {
+    Script host(w);
+    host.set_syminfo_metadata("pricescale", w.scale);
+    const pineforge::Bar bars[] = {
+        {w.open, w.open, w.open, w.open, 1, 60'000},
+        {w.open, w.open, w.open, w.open, 1, 120'000},
+        {w.open, w.end, w.open, w.end, 1, 180'000},
+        {w.end, 2 * w.end, w.end, w.end, 1, 240'000},
+    };
+    host.run(bars, 4, "1", "1");
+    if (host.last_run_status() != 0 || !host.last_error().empty() || host.closed_trade_count() != 1)
+        throw std::runtime_error("NOT COMPARED: expected status 0 and one closed trade, got " +
+                                 std::to_string(host.last_run_status()) + " and " +
+                                 std::to_string(host.closed_trade_count()) + " " + host.last_error());
+    const auto trade = host.closed_trade(0);
+    const double expected = w.stop_ticks * (w.value / w.scale);
+    if (trade.exit_bar_index != 2 || trade.exit_price != expected)
+        throw std::runtime_error("expected stop on bar 2 at " + std::to_string(expected) +
+                                 ", got bar " + std::to_string(trade.exit_bar_index) +
+                                 " at " + std::to_string(trade.exit_price));
+}
+
 bool check(const char* part, void (*run)(const Walk&), const Walk& w) {
     try {
         run(w);
@@ -113,7 +135,7 @@ int main() {
         {"long", true, 0.05, 1.25, 1.20, 1.10, 24},
         // Here the tick product rounds below the step product, missing a buy stop.
         {"short below stop", false, 0.15, 1.65, 1.80, 2.10, 12},
-        // Derived from rule 12a (machine play); no TradingView reading
+        // The price step determines which side of the band the stop occupies.
         // 125 price steps per tick determine the scale even without a quoted denominator.
         {"declared move", true, 0.125, 1.50, 1.25 - 1e-6, 1.00, 9, 1000, "minmove", 125},
     };
@@ -122,5 +144,11 @@ int main() {
         ok &= check("machine", machine, walk);
         ok &= check("script", script, walk);
     }
+    // The high is exactly halfway to the second tick of 3 / 10.
+    ok &= check("script", declared_stop,
+                {"stop and fill share a tick", false, 3 * 0.1, 0.3, 0.6, 0.45, 2, 10, "minmove", 3});
+    // The excess is outside the band for 30 but inside the band for 10.
+    ok &= check("script", declared_stop,
+                {"declared band", false, 0.1 + 0.2, 0.9, 1.20005, 1.8, 5, 30, "minmove", 9});
     return ok ? 0 : 1;
 }

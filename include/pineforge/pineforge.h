@@ -1554,19 +1554,16 @@ PF_API const char* strategy_closed_trade_entry_id(pf_strategy_t s, int trade_ind
  *  contract. Returns the closed trade's entry comment (`Trade::entry_comment`). */
 PF_API const char* strategy_closed_trade_entry_comment(pf_strategy_t s, int trade_index);
 /** See #strategy_closed_trade_entry_id for the row-space/lifetime/NULL
- *  contract. The returned string is the engine's own INTERNAL exit id, not
- *  always the script's `strategy.exit`/`strategy.close` id verbatim:
+ *  contract. Returns the exit name shown in the trade list:
  *    - a real `strategy.exit` bracket leg -- the user's own id, unchanged.
- *    - a `strategy.close(id, ...)` close -- `"__close__" + id`.
- *    - `strategy.close_all()` / a bare-id `strategy.close()` -- the literal
- *      `"__close__"` (empty target id appended).
+ *    - a named `strategy.close(id, ...)` -- `"Close entry(s) order " + id`.
+ *    - `strategy.close_all()` or an empty target -- `"Close position order"`.
  *    - a margin-call forced liquidation -- the sentinel `"__margin_call__"`.
  *    - an intraday-cap close (`risk.max_intraday_loss`, or the
- *      max-filled-orders cap) -- empty (`""`).
- *  A caller matching exit ids back to its own `strategy.close` calls should
- *  strip the `"__close__"` prefix rather than compare verbatim. */
+ *      max-filled-orders cap) -- empty (`""`). */
 PF_API const char* strategy_closed_trade_exit_id(pf_strategy_t s, int trade_index);
-/** See #strategy_closed_trade_entry_id. */
+/** See #strategy_closed_trade_entry_id. A script exit with no comment
+ *  shows the exit name. A supplied comment is returned verbatim. */
 PF_API const char* strategy_closed_trade_exit_comment(pf_strategy_t s, int trade_index);
 /** Why a closed report row exited — `execution::CloseCause`, the value
  *  #strategy_closed_trade_close_cause answers for a valid row. The names are

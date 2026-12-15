@@ -1089,7 +1089,7 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.account_fx = staged.account_fx;
     // The run and the order book count every distance in the declared tick.
     spec.price_tick = staged.syminfo.mintick;
-    // Rule 13: a negative declaration lies above the run spec's signed
+    // A negative declaration lies above the run spec's signed
     // tick limit after conversion, so the normal range check rejects it.
     spec.slippage_ticks = static_cast<std::uint32_t>(config.slippage);
     if (config.backtest_fill_limits_assumption > 0) {
@@ -1190,7 +1190,7 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         inert.tf = spec.input_tf;
         spec.intrabar.value = std::move(inert);
     }
-    // Rule 24: the chart walk supplies each calculation. The script
+    // The chart walk supplies each calculation. The script
     // owns its checkpoint and the storage of values that survive it.
     if (config.calc_on_every_history_tick) {
         if (args.is_stream)
@@ -1378,7 +1378,7 @@ std::uint64_t retired_rows_erased() noexcept { return rows_erased.load(std::memo
 // predecessor, lifecycle target, reservation owner, wait/bind owner); the
 // anchored relative legs and the parent being materialized; the short-seed
 // plans.
-// Rule 9: the machine keeps the call, the lot's exits and what
+// The machine keeps the call, the lot's exits and what
 // has filled. A retired request cannot revive an exit. A pending command
 // which still needs a placement names it directly, like any other reader.
 // Other scans keep:
@@ -1392,7 +1392,7 @@ std::uint64_t retired_rows_erased() noexcept { return rows_erased.load(std::memo
 //      shares, or placed on this bar or later (the flat dual-stop test of
 //      resolve_terms and on_applied).
 //
-// V9: the machine records spent exit ids on each lot. Retiring a placement
+// The machine records spent exit ids on each lot. Retiring a placement
 // does not decide whether that lot can receive another claim.
 void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& context, RetirementWork& work) {
     // The previous bars' trades are final: their exit phases fold once.
@@ -1642,7 +1642,7 @@ void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& conte
 
     for (const auto incarnation : doomed) {
         const auto& value = placement_.at(incarnation);
-        // Rule 9: only taking units consumes an exit on its lot.
+        // Only taking units consumes an exit on its lot.
         if (value.filled_exit && exit_family(value.family)) {
             const auto record = [&](BracketRoster& family) {
                 if (family.count(incarnation) == 0) return false;

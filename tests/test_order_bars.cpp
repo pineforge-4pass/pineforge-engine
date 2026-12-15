@@ -31,7 +31,6 @@ const Program programs[] = {
 
 constexpr double step = 0.01;
 constexpr double tick = 0.001;
-constexpr double slack = 1e-8; // 0.01 / 1000^2, the chart's price scale
 
 // The tables count prices in ticks. The chart and the script give the
 // decimal number, whose last bit can differ from ticks * tick.
@@ -104,7 +103,7 @@ class Player : public Host {
         Words kinds;
     };
 
-    Machine machine_{{step, tick, 0, 0, slack}, lot_rank};
+    Machine machine_{{step, tick}, lot_rank};
     std::size_t cap_, bar_ = 0;
     bool any_, on_close_;
     Words calls_, fills_;

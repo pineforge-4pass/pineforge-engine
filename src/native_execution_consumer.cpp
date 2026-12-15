@@ -448,8 +448,8 @@ void hash_intent(F& f, const native_order::OrderIntent& intent) noexcept {
             f.u(static_cast<uint64_t>(payload.time));
             f.u(static_cast<uint64_t>(payload.grid_policy));
             f.b(payload.reserve_percent_fee);
-            // L3b: the sizing-price rule folds only where a caller moved it
-            // off Resolved, so every established Sized hash survives.
+            // Include the sizing price in the hash only when it differs
+            // from the default resolved price.
             if (payload.price != native_order::SizePrice::Resolved) {
                 f.u(static_cast<uint64_t>(payload.price));
             }
@@ -616,7 +616,7 @@ bool same_allowance_bits(const native_order::Allowance& left,
     return true;
 }
 
-// Rule 18: cut by decimal digits before testing the resulting quantity.
+// Cut by decimal digits before testing the resulting quantity.
 double floor_to_quantity_grid(double units, double step) noexcept {
     if (!std::isfinite(units) || units <= 0.0) return 0.0;
     if (!std::isfinite(step) || step <= 0.0) return units;
@@ -709,7 +709,7 @@ native_order::RequestHandle frozen_opening_at(const native_order::OpeningReadbac
 
 // Two reduces share a scope when their authorities name the same physical
 // target. An unbound close names the position at this match. Like a
-// bound close it cannot reserve units across a flat or a turn (rule 15).
+// bound close it cannot reserve units across a flat or a turn.
 bool same_reduction_scope(const native_order::Authority& left,
                           const native_order::Authority& right,
                           const native_order::PositionIdentity& position) {
@@ -1271,7 +1271,7 @@ public:
     };
     Call waiting;
 
-    // Rule 21a: mark the book after each lot changes, before posting
+    // Mark the book after each lot changes, before posting
     // that lot's result or new fee. A cut's entry fee was already paid.
     void look(const NativeRunSpec& spec, std::uint64_t sent, const NativePhysicalPosition& position,
               double balance, double price, double fx, double fees, double cut_fee,
@@ -2060,7 +2060,7 @@ bool NativeExecutionConsumer::admit_public_begin(BacktestEngine& engine, const c
         render(engine, "native host already failed");
         return false;
     }
-    // v10 §4: begin outside Ready refuses without consuming identity/history.
+    // Outside Ready, begin refuses without consuming identity or history.
     // Unconfigured/Completed stay put. A begin while Running is a contract
     // failure, including reentry from on_native_run_begin / on_native_bar.
     if (preparing_begin_ || in_callback_ || processing_input_
@@ -4343,7 +4343,7 @@ double NativeExecutionConsumer::working_level(const BacktestEngine& engine, doub
         engine.kLevelGridBandPoints / (scale * scale), 1.0 / scale).level;
 }
 
-// Rule 12: resolve each working level once, relative to the quote at
+// Resolve each working level once, relative to the quote at
 // placement. The same level then prices, ranks and triggers the order.
 void NativeExecutionConsumer::place_levels(const BacktestEngine& engine,
                                            native_order::Request& request) const {
@@ -4727,7 +4727,7 @@ std::optional<double> NativeExecutionConsumer::margin_call_units(
         units = restore;
         break;
     case NativeLiquidationSizing::ShortfallMultiple: {
-        // Rule 21: count whole steps first. A positive shortfall
+        // Count whole steps first. A positive shortfall
         // smaller than one step calls for one whole unit.
         const auto step = spec_ptr()->quantity_grid;
         if (!step || !(restore > 0.0)) {
@@ -4865,7 +4865,8 @@ bool NativeExecutionConsumer::kernel_submit_liquidation(
             // the size the sizing policy (or the host's units hook) decided
             // on. Only an off-grid quantity is floored onto the grid.
             if (!native_order::quantity_on_grid(sized, *spec->quantity_grid)) {
-                sized = std::floor(units / *spec->quantity_grid) * *spec->quantity_grid;
+                const double steps = std::floor(units / *spec->quantity_grid);
+                sized = order_action::step_units(steps, *spec->quantity_grid);
                 if (!native_order::quantity_on_grid(sized, *spec->quantity_grid)) return false;
             }
         }
@@ -5078,7 +5079,7 @@ std::optional<native_order::RequestHandle> NativeExecutionConsumer::queue_waitin
 }
 
 // A driver without a following stretch collects at this price. At a
-// calculation only the immediate orders are eligible (rule 3a).
+// calculation only the immediate orders are eligible.
 void NativeExecutionConsumer::trade_waiting_margin(BacktestEngine& engine, const NativeDriverPoint& point) {
     if (!has_position_margin() || failed() || in_callback_ || consuming_request_) return;
     const auto& at = point.coordinate;
@@ -5149,7 +5150,7 @@ void NativeExecutionConsumer::maintain_margin_at(
         // the solved level otherwise. margin_call_units has already refused a
         // nonfinite or nonpositive mark.
         const double resting = at_mark ? mark : *level;
-        // Rule 5b: equal price and size retain the order's queue place.
+        // Equal price and size retain the order's queue place.
         if (margin_liquidation_ && requests_.find_live(margin_liquidation_->handle) != nullptr
             && margin_liquidation_->level == resting && margin_liquidation_->units == *units) {
             return;
@@ -5212,7 +5213,7 @@ void NativeExecutionConsumer::calculation_margin_check_at(
         return;
     }
     if (!units) return;
-    // Rule 3: a shortage found after the calls takes the next round.
+    // A shortage found after the calls takes the next round.
     kernel_submit_liquidation(engine, 0.0, *units, calc.effective_time_ms, calc.interval_index);
 }
 
@@ -6066,7 +6067,7 @@ static bool closing_stretch(const NativeDecisionContext& context,
     return context.is_terminal_sub_bar && at.provenance == NativePriceProvenance::ModeledOHLCClose;
 }
 
-// Rule 3: the closing calculation owns the final leg and its reply.
+// The closing calculation owns the final leg and its reply.
 static bool chart_close(const NativeDecisionContext& context, const NativeCoordinate& at) noexcept {
     return at.provenance == NativePriceProvenance::Calculation
         || at.provenance == NativePriceProvenance::AfterCalculationClose
@@ -6576,7 +6577,7 @@ static std::optional<double> fraction_basis(const native_order::LiveRequest& liv
 std::optional<double> NativeExecutionConsumer::unclaimed_units(
         const BacktestEngine& engine, const native_order::LiveRequest& live,
         double exposure, double basis) const {
-    // Rule 10: size each plan on its own basis, then cap it in list order.
+    // Size each plan on its own basis, then cap it in list order.
     // A repriced handle keeps its place here even when its price moves
     // to the back of the queue. Never retain references into the spill ring.
     const auto accepted = live.handle().incarnation;
@@ -8552,11 +8553,12 @@ void NativeExecutionConsumer::match_path(
         const bool limit_governed =
             std::holds_alternative<native_order::LimitReady>(live->trigger_state)
             || std::holds_alternative<native_order::StopLimitLive>(live->trigger_state);
-        const auto quote = fill_quote(*spec, winner->price, engine.price_tick_at(winner->price),
-                                      scale, buy, limit_governed);
+        const double price_tick = engine.price_tick_at(winner->price);
+        const auto quote = fill_quote(*spec, winner->price, price_tick, scale, buy, limit_governed);
         const double tick = spec->price_tick;
         const auto* limit = std::get_if<native_order::Limit>(&live->request().trigger);
-        double resolved = quote.slipped;
+        double resolved = internal::PriceGrid{price_tick}.fill_at_print(
+            winner->price, winner->trigger_level.value_or(winner->price), quote.slipped);
         if (limit_governed && winner->trigger_level && (!limit || !limit->fill_through)
             && std::isfinite(resolved)) {
             const double cap = price_grid_on(*spec)
@@ -10157,7 +10159,7 @@ NativeExecutionConsumer::ReplyRange NativeExecutionConsumer::reached_waypoint(
         if (!fill_stretches(host_state_)) recalculate_at_point(engine, bar, point);
         return {};
     }
-    // Rule 1: a smaller close waits for the next opening. At the chart
+    // A smaller close waits for the next opening. At the chart
     // close the calculation takes the waiting order before its own look.
     if (point.coordinate.path_phase != NativePathPhase::Close)
         queue_waiting_margin(engine, point.coordinate);
@@ -10405,7 +10407,7 @@ void NativeExecutionConsumer::deliver_intrabar_script(
                 point.coordinate.path_phase, point.raw_price, NativeMarginCheckKind::IntrabarSample);
     };
 
-    // Rule 1: a distinct chart opening precedes the first smaller
+    // A distinct chart opening precedes the first smaller
     // opening. It is a chart quote, not a row of the lower feed.
     if (script_bar.open != sub_bars.front()->open) {
         NativeDriverPoint start;
@@ -10529,7 +10531,7 @@ void NativeExecutionConsumer::deliver_intrabar_script(
         }
     }
 
-    // Rule 1: the last smaller close ends the walk, not the bar. Jump
+    // The last smaller close ends the walk, not the bar. Jump
     // to the chart's own quote before the single closing calculation.
     NativeDriverPoint arrival = sub_last_point;
     if (script_bar.close != sub_last_point.raw_price) {
@@ -10632,7 +10634,7 @@ void NativeExecutionConsumer::record_script_report_point(
         BacktestEngine& engine, int64_t script_open_ms) {
     const auto* spec = spec_ptr();
     if (!spec) return;
-    // Rule 17: mark the weighted position once. Rule 1 uses the
+    // Mark the weighted position once. Use the
     // declared tick for this mark, independent of execution bands.
     if (spec->risk) {
         const auto book = position(engine);
@@ -11023,7 +11025,7 @@ bool NativeExecutionConsumer::contribute_input(
 // TradingView-calibrated. A "W"/"M" series with no feed of its own is built
 // from installed DAILY bars, and an installed feed's stamps become the
 // period partition, so a session with no stamp of its own folds into the next
-// trade date's bar (src/engine_aux_security.cpp, docs/pages/native-engine.md).
+// trade date's bar.
 
 void NativeExecutionConsumer::forget_subscription_feed(const std::string& timeframe) noexcept {
     const auto it = std::find(subscription_feed_tfs_.begin(), subscription_feed_tfs_.end(), timeframe);
@@ -15886,7 +15888,7 @@ void NativeExecutionConsumer::write_streamed_trade(
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                        "trade sink cursor does not match the global row");
     const auto wire = closed_trade_record<pf_trade_t>(row);
-    const Trade& identity = engine.get_report_trade(static_cast<int>(global));
+    const Trade identity = engine.presented_closed_trade(global);
     try {
         sink.writer->write_t(static_cast<std::int64_t>(global) + 1, wire,
             identity.entry_incarnation, engine.closed_trade_close_cause(static_cast<int>(global)),
@@ -16267,7 +16269,7 @@ bool NativeExecutionConsumer::DormantReach::indexed() const noexcept {
 
 bool NativeExecutionConsumer::DormantReach::operator()(bool ge, double level) const noexcept {
     if (!indexed() || !std::isfinite(level)) return true;
-    // Rule 1 and rule 13: a rescan can start at the destination itself.
+    // A rescan can start at the destination itself.
     // Keep the eager crossing calculation too: its fraction can round to
     // one even when the level lies beyond the last print.
     return native_matching::in_region(to, level, ge)

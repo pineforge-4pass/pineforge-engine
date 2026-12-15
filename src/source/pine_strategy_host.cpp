@@ -2,6 +2,7 @@
 #include <pineforge/source/magnifier_intrabars.hpp>
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/order_action.hpp>
+#include <pineforge/order_machine.hpp>
 #include <pineforge/query_refusal.hpp>
 #include <pineforge/source/exit_scratch.hpp>
 #include <pineforge/ta.hpp>
@@ -347,6 +348,12 @@ PineStrategyConfig source::PineStrategyHost::apply_overrides(
 StagedConfiguration source::PineStrategyHost::staged_configuration() const {
     StagedConfiguration staged;
     staged.syminfo = syminfo_;
+    // Use the same quotient for working levels and the prices that reach them.
+    // Multiplying by the reciprocal can put a half tick on the other side.
+    const double scale = get_syminfo_metadata("pricescale");
+    const double move = get_syminfo_metadata("minmove");
+    if (order_machine::whole_price_count(scale) && order_machine::whole_price_count(move))
+        staged.syminfo.mintick = move / scale;
     staged.inputs = inputs_;
     staged.chart_timezone = chart_timezone_;
     if (!account_fx_identity_) {
@@ -380,7 +387,7 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
     restore_caller_fx_series();
     if (args.syminfo) {
         syminfo_ = *args.syminfo;
-        // A missing declaration leaves the installed step in effect.
+        // A missing declaration uses the handle's step for this call.
         double step = syminfo_.qty_step;
         if (!std::isfinite(step) || step <= 0.0) {
             const auto declared = syminfo_metadata_.find("qty_step");
@@ -1150,7 +1157,7 @@ std::string trade_text(const Sample& sample, Read read) {
     return read_sample(sample, missing_text(), read);
 }
 
-// The fill tells us which text the script sees. Only an entry close
+// The fill tells us which text the script and reports see. Only an entry close
 // has a target to extract from the report id, even when FIFO took a
 // different entry. A supplied comment always belongs to its writer.
 struct ExitText {
@@ -1210,6 +1217,13 @@ struct TradeReturn {
     }
 };
 } // namespace
+
+Trade source::PineStrategyHost::presented_closed_trade(std::size_t index) const {
+    Trade row = trades_.at(index);
+    row.exit_id = ExitText{trades_, index, ExitText::Id}.value();
+    row.exit_comment = ExitText{trades_, index, ExitText::Comment}.value();
+    return row;
+}
 
 const PyramidEntry* source::PineStrategyHost::open_sample(int idx) const {
     return open_trade_lot(sample_index(idx));
@@ -2616,7 +2630,7 @@ void source::PineRuntimeSecurityCursor::feed(
     publish(aggregate.bar, aggregate.is_complete);
 }
 
-// Live-runtime tail (spec §3.1): the horizon freeze of last_bar_index_ /
+// For a live tail, the horizon freeze of last_bar_index_ /
 // last_bar_time_. Moved verbatim from src/engine_run.cpp (the source-runtime extraction); the
 // geometry rules are documented on the declaration.
 void source::PineStrategyHost::apply_realtime_tail_horizon(const Bar* bars, int n,

@@ -517,7 +517,7 @@ def validate_covering_row(root: Path, row: LedgerLiteral | RangeLedgerLiteral) -
 
 
 def check_public_references(*, root: Path = ROOT, ledger: Path = LEDGER) -> int:
-    """Every Appendix 5 row says which of the files it names a checkout lacks.
+    """Each row identifies which of its named files the checkout lacks.
 
     A row names its base source and its covering twin rows. A named file that
     is absent from ``root`` must be stated in the row's reason cell as
@@ -797,7 +797,7 @@ def check_inventory(*, root: Path = ROOT, inventory: Path = INVENTORY,
             rewrite = rewrites.get(name)
             if not isinstance(rewrite, dict):
                 if private:
-                    raise ParityError("missing evidence: observableRewrites")
+                    raise ParityError(f"missing evidence: observableRewrites for {name}")
                 first = base[min(remaining)]
                 raise ParityError(
                     f"literal parity mismatch for {name}: uncovered {first.location} {first.text}; "

@@ -163,8 +163,8 @@ class SettlementAbi(unittest.TestCase):
 
     @requires_private_fixtures
     def test_missing_host_hash_extension_is_refused(self):
-        # N5: the generic hash extension and the deprecated spelling it
-        # forwards to are both v19 BacktestEngine virtuals.
+        # The generic hash extension and the deprecated spelling it
+        # forwards to are both v18 BacktestEngine virtuals.
         for name in ("hash_host_extension", "hash_source_extension"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)

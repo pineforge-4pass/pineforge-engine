@@ -5,8 +5,11 @@
 #include <initializer_list>
 #include <limits>
 #include <string>
+#include <string_view>
 
+#include <pineforge/pineforge.h>
 #include <pineforge/bar.hpp>
+#include <pineforge/report_sink.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 namespace {
@@ -144,15 +147,87 @@ struct Script final : pineforge::source::PineStrategyHost {
     }
 };
 
-void play(int line, std::initializer_list<Lot> lots, const Script::Calls& calls,
-          std::initializer_list<Sale> expected, bool by_id = false) {
+std::array<Bar, 3> close_bars() {
     const std::array<Bar, 3> bars{
         make_bar(101, 60000), make_bar(101, 120000), make_bar(120, 180000)
     };
+    return bars;
+}
+
+void play(int line, std::initializer_list<Lot> lots, const Script::Calls& calls,
+          std::initializer_list<Sale> expected, bool by_id = false) {
+    const auto bars = close_bars();
     Script script(lots, calls, expected, line, by_id);
     script.run(bars.data(), static_cast<int>(bars.size()));
     check(script.last_error().empty(), "run", line);
     check(script.read, "last bar", line);
+}
+
+template<class Read>
+void each_close(Read read) {
+    const auto bars = close_bars();
+    const std::initializer_list<Lot> held{{"B", 1}};
+    const auto run = [&](const Script::Calls& calls, const Sale& sale) {
+        const std::initializer_list<Sale> sales{sale};
+        Script script(held, calls, sales, __LINE__, false);
+        read(script, sale, bars);
+        CHECK(script.last_error().empty());
+        CHECK(script.read);
+    };
+    run([](Script& s) { s.close_at(0, "B"); }, {"B", 1, close_b, close_b, literal});
+    run([](Script& s) { s.strategy_close_all(); }, {"B", 1, position, position, "__close__"});
+    run([](Script& s) { s.strategy_close(""); }, {"B", 1, position, position, "__pine_close_all"});
+    run([](Script& s) { s.close_at(0, "B", kNaN, "sold"); }, {"B", 1, close_b, "sold", literal});
+}
+
+void report_exit_text() {
+    each_close([](Script& script, const Sale& sale, const auto& bars) {
+        script.run(bars.data(), static_cast<int>(bars.size()));
+        auto* handle = static_cast<BacktestEngine*>(&script);
+        const char* id = strategy_closed_trade_exit_id(handle, 0);
+        const char* comment = strategy_closed_trade_exit_comment(handle, 0);
+        CHECK(id && std::string_view(id) == sale.id);
+        CHECK(comment && std::string_view(comment) == sale.comment);
+    });
+}
+
+void stream_exit_text() {
+    each_close([](Script& script, const Sale& sale, const auto& bars) {
+        CHECK(script.stream_begin(bars.data(), 2, "1", "1"));
+        CHECK(script.stream_push_bar(bars.back()));
+        CHECK(script.stream_order_actions_len() == 1);
+        pf_stream_order_action_t action{};
+        CHECK(strategy_stream_order_action_get(static_cast<BacktestEngine*>(&script), 0, &action) == 0);
+        CHECK(!action.is_entry);
+        CHECK(action.order_id && std::string_view(action.order_id) == sale.id);
+        CHECK(action.comment && std::string_view(action.comment) == sale.comment);
+        CHECK(script.stream_end(false));
+    });
+}
+
+void sink_exit_text() {
+    each_close([](Script& script, const Sale& sale, const auto& bars) {
+        auto* file = std::tmpfile();
+        CHECK(file);
+        if (!file) return;
+        const pf_report_sink_fd_v1 sink{sizeof sink, 1, ::fileno(file), "close"};
+        CHECK(script.set_report_sink_fd_v1(&sink) == 0);
+        script.run(bars.data(), static_cast<int>(bars.size()));
+        pineforge::ReportC report{};
+        script.fill_report(&report);
+        BacktestEngine::free_report(&report);
+        std::rewind(file);
+        std::string wire;
+        char buffer[1024];
+        while (std::fgets(buffer, sizeof buffer, file)) wire += buffer;
+        CHECK(!std::ferror(file));
+        std::fclose(file);
+        const std::string suffix = std::string(",\"") + sale.entry + "\",\"" + sale.id
+                                 + "\",\"" + sale.comment + "\"]\n";
+        CHECK(wire.find("[\"T\",1,") != std::string::npos);
+        CHECK(wire.find(suffix) != std::string::npos);
+        CHECK(wire.find(sale.raw) == std::string::npos);
+    });
 }
 
 void shared_order_names() {
@@ -294,6 +369,9 @@ void exit_text() {
 }  // namespace
 
 int main() {
+    report_exit_text();
+    stream_exit_text();
+    sink_exit_text();
     shared_order_names();
     written_order();
     empty_target();

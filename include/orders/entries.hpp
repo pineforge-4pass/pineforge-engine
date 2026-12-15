@@ -14,7 +14,7 @@ inline om::Outcome::Why entry(Desk& machine, const Settings& settings, const Mom
     const auto price = terms(call.limit, call.stop);
     const bool buy = call.side == om::Side::Buy;
     const bool allowed = buy ? settings.longs : settings.shorts;
-    // Rule 22: subtract the projected steps from the limit in steps.
+    // Subtract the projected steps from the limit in steps.
     // Converting the balance to units first can lose a step of room.
     std::optional<om::Steps> room;
     if (std::isfinite(settings.most_units)) {

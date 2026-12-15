@@ -45,7 +45,7 @@ from pathlib import Path
 
 from corpus_trades_identity import entry_identity
 from parity_paths import resolve_paths
-from run_strategy import _tv_requested_stamp, _tv_tape_metrics
+from run_strategy import _trade_list_start, _tv_requested_stamp, _tv_tape_metrics
 
 # THIS FILE IS THE CANONICAL PARITY RUBRIC (single source of truth).
 # pineforge-utils/validator/validate.py and any other comparator must track
@@ -1622,8 +1622,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     metrics = _tv_tape_metrics(strategy_dir, meta)
     asked_start = _tv_requested_stamp(metrics, "from")
     cut_end = _tv_trades_cut_end_ms(meta)
-    starts = [edge[0] for edge in (served_range, asked_start) if edge is not None]
-    start = max(starts, default=None)
+    start = _trade_list_start(served_range, asked_start)
     cut_rows = []
     end_count = 0
 
@@ -1941,8 +1940,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     #     report) absorbs TV's sub-bar broker-emulator drift for trail_* exits;
     #   - the mechanistic exit-coupled PnL forgiveness (pnl_deltas loop above)
     #     stops double-counting a tolerated exit drift as a PnL failure;
-    #   - TV-side impossibilities go through the documented anomaly pipeline
-    #     (inputs.json expected_tier + ANOMALY.md proof), never hidden gates.
+    #   - a reference anomaly needs an explicit expected tier and evidence
+    #     explaining why the exported result cannot be reproduced.
     # A failing gate therefore names a distinct bug class:
     #   count    -> missing/extra trades (signal logic, order lifecycle)
     #   entry    -> entry fill semantics

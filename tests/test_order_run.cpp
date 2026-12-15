@@ -864,9 +864,9 @@ void short_at_open(Side side) {
     }
 }
 
-// Synthetic long and short: rule 3a and rule 22.
+// Exercise the closing round on either side.
 // With a shortfall at the print, the close displaces the waiting call
-// (rule 22) before the calculation can cancel it.
+// before the calculation can cancel it.
 void account_close_after_cancel(Side side, Steps shortfall) {
     Funds funds({0, shortfall});
     Bar b(side, {}, &funds);
@@ -1099,6 +1099,25 @@ void one_round(Side side) {
                         calc(-2, -4, 1)});
 }
 
+// The buy at the first smaller open precedes the waiting sale.
+// After the closing calculation only the sale trades here.
+void margin_sale_at_open_and_close() {
+    Funds funds({4, 0, 4});
+    Bar b(Side::Buy, {false, true}, &funds);
+    b.hold("lot", 12);
+    const auto buy = [&] { b.machine.order(call("add"), Side::Buy, 2); };
+    b.script = {buy, {}, buy};
+
+    b.open(0);
+    b.open(-2);
+    b.expect(__LINE__, {calc(0, 12, 1), {"add", -2, 2}, {"margin", -2, -4},
+                        calc(-2, 10, 2)});
+
+    b.events.clear();
+    b.close(1);
+    b.expect(__LINE__, {closing(1, 10, 2), {"margin", 1, -4}});
+}
+
 // Derived, not measured. Save after the opening with a trade still
 // to account for, or after its calculation with orders still to trade.
 void resume(Side side, bool calculate) {
@@ -1204,7 +1223,7 @@ void passed_alone(Side side) {
     b.expect(__LINE__, {});
     require(b.run.kept().called, "host order waiting");
     b.run.reply();
-    // Derived from rule 2 and rule 21 (machine play); no TradingView reading
+    // The account looks again before the next round.
     b.expect(__LINE__, {{"host", 4, 2}});
     b.run.move_after_reply(b.price(-3));
     b.close(1);
@@ -1225,7 +1244,7 @@ void jump_reply(Side side) {
     b.machine.order(call("stop"), side, 1, {Price::Stop, b.price(2)});
     b.script = {[&] { b.machine.order(call("reply"), side, 2); }};
     b.run.jump(b.price(4));
-    // Derived from rule 1 and rule 2 (machine play); no TradingView reading
+    // The next opening supplies the next round.
     b.expect(__LINE__, {{"leave", 0, 0}, {"stop", 4, 1}, calc(4, 1, 1),
                         {"reply", 4, 2}, {"leave", 4, 0}});
     require(b.passes == std::vector<double>{0, 4}, "one point per jump");
@@ -1540,6 +1559,7 @@ int main() {
         account_close_after_cancel(Side::Buy, 0);
         account_close_after_cancel(Side::Sell, 0);
         account_close_after_cancel(Side::Buy, 1);
+        margin_sale_at_open_and_close();
         for (auto side : {Side::Buy, Side::Sell}) {
             closing_only(side);
             for (bool other : {false, true}) omit_exit_prices(side, other);

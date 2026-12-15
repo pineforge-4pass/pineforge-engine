@@ -4,45 +4,40 @@ This document describes how the engine handles a strategy's orders, from the cal
 TradingView's recorded output is the reference. A rule that gets a recording wrong has to go.
 “Derived, not measured” marks a prediction.
 
-Rules 1–25 describe one state machine.
 The machine does not depend on any strategy or on any language.
 Pine maps calls to events. No pattern of Pine calls shapes the machine.
 
 ## States
 
-The machine has **6 states**: three kinds of things, with two states each.
-We count the states of each thing, not all the combinations in a running account.
+There are **6 states**, two each for an order, a lot's exit and a standing instruction.
 
-| State | Why the machine needs it | What TradingView did |
-|---|---|---|
-| 1. An order works. | A price and a side alone do not say who goes first. | A repeat on a later bar kept its place ahead of a rival (rule 5). |
-| 2. A stop-limit's stop has been reached. | After the price falls back, the order must still work as a limit. | The return to the limit filled the order without a second stop touch (rule 13). |
-| 3. An exit works. | A lot has its own claim and up to two orders. Each price has its own place. | A stop took the requested quantity from each lot. When both legs were reached the stop won (rules 10 and 13). |
-| 4. An exit is asleep. | Its orders have gone but its claim survives. | Leaving the order working traded too soon. Removing the exit lost its later fill after a cut (rule 21). |
-| 5. A standing exit instruction covers lots. | While it lasts, a later lot in its scope gets an exit too. | An unnamed stop followed a new lot. A stop that kept the entry name could end that cover instead (rule 9). |
-| 6. A standing exit instruction waits. | It can precede its lot if a matching order is working. | The waiting exit could close the lot on the bar it opened. Called flat before any order, it did nothing (rule 9). |
+| State | Why it exists |
+|---|---|
+| Order working | An identical order called again on a later bar must keep its place ahead of a rival. |
+| Stop-limit armed | After the price leaves the stop, a return to the limit can fill without touching the stop again. |
+| Exit working | Each lot can have a different claim and a stop and limit with independent places and reductions. |
+| Exit asleep | A projected close must silence the orders without losing the plan that can trade after a cut. |
+| Instruction covering lots | A later matching lot can inherit an exit while the instruction still covers the position. |
+| Instruction waiting | An exit sent after a pending entry can fill as its lot opens, even though the position was flat at the call. |
 
 ## Marks
 
-The machine keeps **6 active marks**. The last is mark 7: the account has stopped new orders.
+There are **7 marks** across the book, the run and the account.
 
-| # | Mark | What TradingView did |
-|---|---|---|
-| 1 | A trail has started. | Before activation the trail had no stop. On the way back its stop filled before the fixed stop (rule 12). |
-| 2 | A place in a trail call has had its start pause. | After the older stop sold, the younger trail inherited the spent pause. It did not sell early (rule 2b). |
-| 4 | An exit id is spent on a lot. | After the limit took part of a lot, the trail with the same exit id did not close that lot again (rule 9). |
-| 5 | A margin call waits. | By the time the margin call took its turn, the account had enough equity again. The call still traded (rule 21). |
-| 6 | Something has filled since the last calculation. | The first fill led to another calculation. Only then did the script send the second entry (rule 3). |
-| 7 | A risk limit has stopped trading. | The terms changed during the stop applied to a new lot the next day (rule 22). |
-
-Mark 3 is gone. A trail born with a lot starts from its booked tick.
-The next print can improve on it by the last bit, as for any other trail (rule 12).
-A fill after the closing calculation does not carry mark 6 into the next bar.
+| Mark | Why it exists |
+|---|---|
+| Trail started (`best`) | The same return price can hit a stop after activation but has no trailing stop to hit before it. |
+| Start visited (`halt`) | A younger trail inheriting a spent pause must not give the orders another turn at that start. |
+| Limit passage (`first_leg`) | A new limit can take the jump's destination while a resting limit at the same trigger books its own price, so an order and each working exit leg remember their first passage. |
+| Exit id spent on a lot | After a partial fill another call with that id cannot spend that lot again. |
+| Margin call waiting | A sale due at the next opening still trades in queue order even if the account has recovered. |
+| Fill since calculation | A fill along the way can cause a calculation at the next halt, while one after the closing calculation cannot carry into the next bar. |
+| Trading stopped | A risk limit blocks new calls while orders already waiting can still fill. |
 
 ## What the machine keeps between prices
 
 - The open lots, oldest first. Each has an id, signed units, original units, a booked price, exits in order and spent exit ids.
-- Working orders, with their prices and places in the queue.
+- Working orders, each with a key, price, queue place and a target that distinguishes a plain order, an entry and a close with a scope.
 - The book: the lots as they would be if the market orders of this calculation had filled already.
 - The cover list holds standing exit instructions, including closes and the margin call's market exit under ANY.
   Each exit keeps its plan, the last call's terms and each order's record (rules 10 and 11).
@@ -91,7 +86,8 @@ Calls to `strategy.risk` follow rule 22 and do not send an override.
 
 The id Pine reports for a close is separate from the order's id.
 For a named entry, `strategy.closedtrades.exit_id()` reads `Close entry(s) order <entry name>`.
-After `strategy.close("")`, a close of all lots or a margin call, it reads `Close position order`.
+After `strategy.close("")` or a close of all lots it reads `Close position order`.
+Reports, stream actions and the script show the same name and keep any supplied comment.
 The label does not widen the scope.
 
 *Recorded on TradingView 2026-12-13.*
@@ -1005,17 +1001,11 @@ An opening print is booked on the tick grid before slippage. *Derived, not measu
 
 ## Special places
 
-For sizing by percentage of equity, apply the fee as a percentage, per order or per contract (rule 18b).
-
-**Quantity minimum.** Each case needs its own `syminfo.mincontract` (rule 18).
-
-- **Missing price grid (data).** Without `pricescale` and `minmove`, the tick alone cannot identify the scale (rules 1 and 12a). The grid is missing case data. A fallback based on price decimals is not an order rule.
-- **Price grid modes (fix).** Pine uses the declared tick throughout the run (rule 1). One grid applies to both triggers and fills.
-
-| Home | Places | Meaning |
-|---|---:|---|
-| State | Spent exit ids (rule 9) | An exit id that took units from a lot gets no new claim on it. Use the fact already kept with the order, lot or account. |
-| Value | Quantity step (rule 18) | The market, strategy or run supplies a number or setting. |
-| Translation layer | Close ids (rule 5) | Pine supplies a way of expressing an event or reporting a result. |
-| Fix | Exit quantities (rule 10) | Take the magnitude of the quantity before comparing it with a step. |
-| Open | Margin rounding at an exact half (rule 21a) | The decision still needs a reading or a comparison. It gives no reason to add a flag. |
+- **Price scale:** the declared move and scale give one tick for the run; when the scale cannot be recovered, the host still estimates it from the tick.
+- **Quantity:** a symbol step belongs to its call, and only the case declares `mincontract`.
+- **Sizing:** a percentage of equity reserves the applicable percentage, order or unit fee.
+- **Ticket shares:** the opening part of a split ticket keeps its allocation until a lot is cut.
+- **Exit ids:** a spent id belongs to a lot, so another lot can still use it.
+- **Exit sizes:** the adapter takes the magnitude before cutting the request to whole steps.
+- **Close names:** the written position identifies the call, while the target supplies the displayed name.
+- **Margin:** an exact half in the requirement can still leave a one-unit difference.

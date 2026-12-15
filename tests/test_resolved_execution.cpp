@@ -566,7 +566,7 @@ void equal_units_bear_equal_ticket_shares() {
                 CHECK(book.rows()[i].commission == charge * 0.3333333333);
             CHECK(book.lots().size() == (closed < 3 ? 1u : 0u));
             if (!book.lots().empty())
-                CHECK(book.lots().front().entry_commission_account ==
+                CHECK(book.paid(book.lots().front()) ==
                       charge * (closed == 1 ? 0.6666666667 : 0.3333333333));
         }
     }

@@ -966,7 +966,7 @@ class RangeEndRowSymmetryTests(unittest.TestCase):
             }})
             _run_main(d, feed, out, [])
             metadata = _FakeStrategy.calls[0].get("syminfo_metadata") or {}
-            # Derived from rule 25 (machine play); no TradingView reading
+            # List only entries inside the report window.
             self.assertEqual(metadata.get("series_origin_ms"), first)
 
     def test_tape_without_rows_is_unchanged(self) -> None:
@@ -1185,7 +1185,7 @@ class RequestedRangeCutTests(unittest.TestCase):
         self._last_bar_trade(self.END, "high")
 
     # The requested start affects the list only.
-    # Rule 25: "Our list leaves out what was entered before our start, but it has traded".
+    # Earlier entries affect the account even though the list omits them.
     def test_daily_trading_before_the_requested_list_stays_in_one_run(self) -> None:
         early = _utc_ms(2008, 1, 1)
         end = self.START + 3 * DAY
@@ -1206,7 +1206,7 @@ class RequestedRangeCutTests(unittest.TestCase):
                               if r["Type"] == "Entry long"],
                              [("3", "30.000000"), ("2", "20.000000"), ("1", "10.000000")])
 
-    # Rule 25: "Our list leaves out what was entered before our start, but it has traded".
+    # The trading gate can open before the first listed entry.
     def test_intraday_list_keeps_the_served_gate(self) -> None:
         early = self.START - 2 * self.STEP
         metrics = {"range": {"requested": {"from": self.START, "to": self.END + self.STEP}}}
@@ -1590,7 +1590,7 @@ class ServedRangeGateTests(unittest.TestCase):
             }})
         return feed, d / "engine_trades.csv"
 
-    # Rule row: measured on TradingView with owned scripts (2026-12-05).
+    # The served start admits the order before the weekend gap.
     def test_served_range_admits_the_friday_order_bar(self) -> None:
         default = run_strategy._tv_entry_emit_window(
             self.STAMPS, self.FIRST_ENTRY, self.FIRST_ENTRY, FIFTEEN_MIN)
@@ -1755,7 +1755,7 @@ class ServedRangeEndTests(unittest.TestCase):
         (directory / "inputs.json").write_text(json.dumps(meta), encoding="utf-8")
         return meta
 
-    # Rule row: measured on TradingView with owned scripts (2026-12-05).
+    # The served end takes precedence over the last trade time.
     def test_range_end_reader_prefers_served_end_to_last_trade_row(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)

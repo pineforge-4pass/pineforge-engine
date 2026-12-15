@@ -23,7 +23,7 @@ struct Grid {
 
     double unit() const { return 1.0 / scale; }
     Market market() const {
-        return {1, move / scale, 0, 0, 0.01 / (scale * scale), unit()};
+        return {1, move / scale, 0, 0, unit()};
     }
 };
 
@@ -32,30 +32,54 @@ void direct(Side side) {
         {100, 1}, {1000, 1}, {100, 25}, {100000, 1}, {1, 1}, {1, 5}};
     for (const auto& grid : charts) {
         const auto market = grid.market();
-        const double tick = market.tick, slack = market.slack;
+        const double tick = market.tick;
+        const double band = 0.01 / grid.scale;
+        const double distance = band / grid.scale;
         constexpr double k = 1000;
         for (auto kind : {Price::Limit, Price::Stop, Price::Trail}) {
             const double d = Price{kind}.reached_above(side) ? 1 : -1;
             const auto placed = [&](double price) {
-                return on_tick({kind, price}, side, tick, slack, market.unit).level;
+                return on_tick({kind, price}, side, tick, market.unit).level;
             };
             // The sum can round outwards. Compare the difference from the
             // known tick in price steps to find the last price still on it.
-            const double edge = k * tick + d * slack;
+            const double edge = k * tick + d * distance;
             const double past = d * (edge / grid.unit() - k * grid.move);
-            const double last = past <= slack / grid.unit() ? edge : std::nextafter(edge, k * tick);
+            const double last = past <= band ? edge : std::nextafter(edge, k * tick);
             const double next = std::nextafter(last, (k + d) * tick);
             const auto chart = std::to_string(grid.scale) + "/" + std::to_string(grid.move);
             // Prices made up; the rule is recorded.
             expect(placed(last) == k * tick, chart + ": last price inside left its tick");
             expect(placed(next) == (k + d) * tick, chart + ": first price outside stayed");
-            // At zero the difference equals the band exactly.
-            expect(placed(d * slack) == 0, chart + ": equality left its tick");
+            // At scale 1 the distance from zero equals the band exactly.
+            expect(placed(d * distance) == 0, chart + ": the edge at zero left its tick");
         }
     }
 }
 
 std::size_t rank_lot(const std::string&, std::size_t, std::size_t) { return 0; }
+
+// A finer price step narrows the allowance even with the same tick.
+void price_step(Side side) {
+    const double d = side == Side::Buy ? 1 : -1;
+    const auto stop = [&](Market grid, double expected, bool fills) {
+        Machine m(grid, rank_lot);
+        m.jump(100 - d);
+        m.start();
+        m.order({"S", "S", 2}, side, 1, {Price::Stop, 100 + d * 0.0001});
+        expect(m.orders().size() == 1, "NOT COMPARED: expected one stop, got " +
+                                      std::to_string(m.orders().size()));
+        const double placed = m.orders().front().price.level;
+        expect(placed == expected, "expected stop at " + std::to_string(expected) +
+                                   ", got " + std::to_string(placed));
+        expect(m.extreme(100).size() == (fills ? 1u : 0u), "wrong fill count at the touch");
+    };
+    Market grid{1, 0.25};
+    auto cents = grid;
+    cents.unit = 0.01;
+    stop(cents, 100 + d * grid.tick, false);
+    stop(grid, 100, true);
+}
 
 // The two sides have the same spacing in price steps around these ticks.
 // Take the adjacent double in steps before converting back to a price.
@@ -119,7 +143,8 @@ void quarter_ticks(Side side) {
 
 int main() {
     const struct { const char* name; void (*run)(Side); } rows[] = {
-        {"direct", direct}, {"whole ticks", whole_ticks}, {"stop-limit", stop_limit},
+        {"direct", direct}, {"price step", price_step},
+        {"whole ticks", whole_ticks}, {"stop-limit", stop_limit},
         {"five steps", five_steps}, {"quarter ticks", quarter_ticks}};
     bool good = true;
     for (const auto& row : rows) {
