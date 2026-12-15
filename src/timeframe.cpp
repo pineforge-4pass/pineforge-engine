@@ -1283,7 +1283,7 @@ TimeframeAggregator::TimeframeAggregator()
     : mode_(Mode::PASSTHROUGH), ratio_(1) {}
 
 TimeframeAggregator::TimeframeAggregator(int ratio)
-    : mode_(Mode::RATIO), ratio_(ratio < 1 ? 1 : ratio) {}
+    : mode_(Mode::RATIO), ratio_(ratio) {}
 
 TimeframeAggregator::TimeframeAggregator(const std::string& target_tf,
                                          const std::string& input_tf) {
