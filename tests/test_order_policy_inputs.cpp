@@ -1,6 +1,9 @@
 #include "adapter_rule_inputs.hpp"
 
 #include <pineforge/detail/scratch_defaults.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <string>
 
 namespace adapter_inputs {
 struct Precommit { friend auto member(Precommit); };
@@ -10,41 +13,82 @@ template struct Access<Precommit, &Adapter::require_tree_precommit>;
 template struct Access<Ranks, &Adapter::exit_rank_keys_>;
 template struct Access<Trail, &Adapter::has_live_trail_policy>;
 
-void opening_fills() {
-    namespace storage = pineforge::detail;
-    storage::ScratchManifest limits;
-    limits.V = limits.B_V = 1;
-    Adapter adapter;
-    auto& ranks = adapter.*member(Ranks{});
-    ranks.bind_scratch(std::make_shared<storage::ScratchSlab>(limits),
-                       storage::ScratchResource::exit_rank);
-    ranks.insert("A", 0);
-    auto& row = (adapter.*member(Placements{})).try_emplace(1).first->second;
-    row.source_id = "B";
-    const auto needs_rank = [&](Family family, double opened) {
-        row.family = family;
-        pineforge::NativePrecommitView fill{};
-        fill.target = {{"order", 1}, 1};
-        fill.account.would_open = opened > 0;
-        fill.inspected_opened_units = opened;
-        fill.inspected_closed_units = 1;
-        try {
-            (adapter.*member(Precommit{}))(fill);
-        } catch (const storage::ScratchCapacityError&) {
-            return true;
+struct OpeningHost final : pineforge::source::PineStrategyHost {
+    explicit OpeningHost(unsigned count) : keys(count) {
+        configure_pine_strategy({});
+        set_syminfo_mintick(1);
+        set_syminfo_metadata("qty_step", 1);
+    }
+
+    const unsigned keys;
+
+    void on_source_bar(const pineforge::Bar&) override {
+        if (pine_bar_index() == 0) {
+            namespace storage = pineforge::detail;
+            storage::ScratchManifest limits;
+            limits.V = limits.B_V = keys;
+            auto& ranks = adapter_.*member(Ranks{});
+            ranks.bind_scratch(std::make_shared<storage::ScratchSlab>(limits),
+                               storage::ScratchResource::exit_rank);
+            ranks.insert("A", 0);
+            for (unsigned i = 1; i < keys; ++i)
+                ranks.insert(std::string(1, static_cast<char>('a' + i - 1)), i);
+            strategy_order("A", false, 1);
+        } else if (pine_bar_index() == 1) {
+            strategy_order("B", true, 2);
+        } else if (pine_bar_index() == 2) {
+            strategy_close("B");
         }
-        return false;
-    };
-    require(!needs_rank(Family::Order, 0) && needs_rank(Family::Order, 1),
-            "rank capacity must distinguish a close from a new lot");
-    // expected value waits for the reading
-    constexpr std::optional<bool> close{}, all{}, limit{}, stop{}, trail{}, margin{};
-    compare("opening close", needs_rank(Family::Close, 1), close);
-    compare("opening close all", needs_rank(Family::CloseAll, 1), all);
-    compare("opening limit exit", needs_rank(Family::ExitLimit, 1), limit);
-    compare("opening stop exit", needs_rank(Family::ExitStop, 1), stop);
-    compare("opening trail exit", needs_rank(Family::ExitTrail, 1), trail);
-    compare("opening margin fill", needs_rank(Family::Margin, 1), margin);
+    }
+
+    void check_precommit() {
+        const auto& ranks = adapter_.*member(Ranks{});
+        require(ranks.size() == keys && ranks.find("A") && !ranks.find("B"),
+                "the order book must keep B without a second scratch key");
+        // The table itself must be full for this to exercise the capacity limit.
+        bool full = false;
+        try {
+            ranks.require_insert("B");
+        } catch (const pineforge::detail::ScratchCapacityError&) {
+            full = true;
+        }
+        require(full, "NOT COMPARED: B fits in scratch, expected no room for B");
+
+        auto& row = (adapter_.*member(Placements{})).try_emplace(1).first->second;
+        row.source_id = "B";
+        const auto admit = [&](Family family, double opened) {
+            row.family = family;
+            pineforge::NativePrecommitView fill{};
+            fill.target = {{"order", 1}, 1};
+            fill.account.would_open = opened > 0;
+            fill.inspected_opened_units = opened;
+            fill.inspected_closed_units = 1;
+            (adapter_.*member(Precommit{}))(fill);
+            require(validate_execution_precommit(fill) == pineforge::NativePrecommitVerdict::Admit,
+                    "a full rank table must not block a fill");
+        };
+        admit(Family::Order, 0);
+        for (auto family : {Family::Order, Family::Entry, Family::Close, Family::CloseAll,
+                            Family::ExitLimit, Family::ExitStop, Family::ExitTrail, Family::Margin})
+            admit(family, 1);
+    }
+};
+
+void opening_fills() {
+    const pineforge::Bar bars[] = {{10, 10, 10, 10, 1, 60000}, {10, 10, 10, 10, 1, 120000},
+                                   {10, 10, 10, 10, 1, 180000}, {10, 10, 10, 10, 1, 240000}};
+    for (unsigned keys : {27u, 26u}) {
+        OpeningHost host(keys);
+        host.run(bars, 4, "1", "1");
+        if (!host.last_error().empty() || host.trade_count() != 2) {
+            std::cerr << "NOT COMPARED: " << keys << " keys, error '" << host.last_error()
+                      << "'/'', trades " << host.trade_count() << "/2\n";
+            throw std::runtime_error("the turn and named close must both complete");
+        }
+        require(host.get_trade(0).entry_id == "A" && host.get_trade(1).entry_id == "B"
+                && host.live_position_size() == 0, "the new lot must keep its own name");
+        host.check_precommit();
+    }
 }
 
 void live_orders() {
@@ -90,6 +134,11 @@ void live_orders() {
 } // namespace adapter_inputs
 
 int main() {
-    adapter_inputs::opening_fills();
+    try {
+        adapter_inputs::opening_fills();
+    } catch (const std::exception& error) {
+        std::cerr << "opening fills: " << error.what() << '\n';
+        return 1;
+    }
     adapter_inputs::live_orders();
 }
