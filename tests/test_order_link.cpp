@@ -21,6 +21,7 @@ namespace pineforge::source {
 struct OrderLinkTest {
     static auto& machine(OrderLink& link) { return link.run_->machine; }
     static auto& account(OrderLink& link) { return link.run_->account; }
+    static const auto& risk(const OrderLink& link) { return link.run_->risk; }
     static auto label_counts(const OrderLink& link) {
         return std::make_pair(link.run_->notes.size(), link.run_->texts.size());
     }
@@ -1026,6 +1027,33 @@ void first_cut_at_mark(int d) {
     check("daily loss", source::kIntradayLossComment, balance.exit_comment);
 }
 
+void loss_on_last_exit(int) {
+    Strategy s;
+    s.declaration().process_orders_on_close = true;
+    s.declaration().slippage = 8; // Two points on each fill.
+    s.begin();
+    s.play(flat(0, 98), [&](const Piece&, bool) {
+        s.link.most_loss_per_day(5, false);
+        s.enter("held", 1, 1);
+    });
+    if (!check("NOT COMPARED: units carried", 1, s.signed_position_size())) return;
+
+    // Bought at 100, the lot opens the day with a gain of 5. The low
+    // costs only 4. Selling at 99 removes all 5 before the loss of 1 posts.
+    s.play(bar(1, 105, 106, 101, 101, 1), [&](const Piece&, bool) { s.link.close_all(); });
+    if (!check("NOT COMPARED: closed trades", 1u, s.closed_trade_count())) return;
+    if (!check("NOT COMPARED: exit loss", -1, s.closed_trade(0).pnl)) return;
+    if (!check("NOT COMPARED: flat after exit", 0, s.signed_position_size())) return;
+    const auto& risk = source::OrderLinkTest::risk(s.link);
+    check("daily loss reason", true, risk.pending_balance() == pine::orders::Risk::Reason::LossPerDay);
+
+    s.play(flat(2, 101, 1), [&](const Piece&, bool) { s.enter("again", 1, 1); });
+    s.link.end();
+    check("day stopped", true, risk.refuses());
+    check("only the exit filled today", 1u, risk.fills());
+    check("still flat", 0, s.signed_position_size());
+}
+
 void opening_fee(int d, bool on_close) {
     Strategy s;
     s.declaration().process_orders_on_close = on_close;
@@ -1503,6 +1531,7 @@ int main() {
     run("consecutive losses at overflow", losing_days_at_overflow, 1);
     run("daily cash loss at overflow", [](int) { loss_at_overflow(false); }, 1);
     run("daily percent loss at overflow", [](int) { loss_at_overflow(true); }, 1);
+    run("daily loss on the last exit", loss_on_last_exit, 1);
     run("drawdown and margin", drawdown_with_margin, 1);
     for (bool by_id : {false, true}) {
         for (bool at_close : {false, true}) {

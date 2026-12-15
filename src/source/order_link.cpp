@@ -337,7 +337,7 @@ order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
     // The lot sees earlier results and fees, never its own.
     return risk.watching_loss()
         ? account.booked(lot, waiting, [this](double equity) {
-            if (watching_position_loss()) risk.look_loss(equity);
+            risk.look_loss(equity);
         })
         : account.booked(lot, waiting);
 }
