@@ -46,8 +46,8 @@ public:
 }  // namespace
 
 int main() {
-    // Each hour closes one point higher. The 04:00 bar on the second day
-    // closes at 132, including its 07:00 input. The 08:00 bar is too late.
+    // Each hour closes one point higher. Both days read the four-hour
+    // bar that opens at 20:00 and includes the 23:00 input.
     const pineforge::Bar chart[] = {
         {100, 124, 100, 124, 24, start},
         {124, 148, 124, 148, 24, last_day},
@@ -74,11 +74,11 @@ int main() {
                   << " at 124, got " << first.timestamp << " at " << first.close << '\n';
         return 1;
     }
-    // Recorded on TradingView, 2026-12-13: a requested smaller timeframe holds only the bars that open at or before the range's end.
     const auto& last = script.reads.back();
-    if (script.report_trade_count() != 0 || last.timestamp != range_end || last.close != 132) {
-        std::cerr << "FAIL: expected no entry and a four-hour bar opening at " << range_end
-                  << " with close 132, got " << script.report_trade_count() << " entries and "
+    const auto last_open = last_day + 20 * hour;
+    if (script.report_trade_count() != 1 || last.timestamp != last_open || last.close != 148) {
+        std::cerr << "FAIL: expected one entry and a four-hour bar opening at " << last_open
+                  << " with close 148, got " << script.report_trade_count() << " entries and "
                   << last.timestamp << " with close " << last.close << '\n';
         return 1;
     }

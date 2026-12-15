@@ -1,6 +1,5 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/source/pine_native_host.hpp>
-#include <pineforge/source/pine_security_timeframe.hpp>
 
 #include "../broker_state_hash_internal.hpp"
 #include "../native_execution_consumer.hpp"
@@ -1271,12 +1270,6 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     if (historical_security_lookahead_projection_explicit_) {
         f.s("historical-lookahead-projection-explicit/v1");
         f.b(historical_security_lookahead_projection_explicit_);
-    }
-    const double series_end = get_syminfo_metadata(series_end_key());
-    if (std::isfinite(series_end)
-        && (!pine_security_states_.empty() || !foreign_security_sites_.empty())) {
-        f.s(series_end_key());
-        f.d(series_end);
     }
     // Per-site request.security semantics, in sec_id order. Folded under
     // their own domain and only when a site is registered, so a run without

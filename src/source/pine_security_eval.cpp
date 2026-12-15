@@ -19,7 +19,6 @@
 #include "pine_host_reads.hpp"
 #include "pine_run_failure.hpp"
 
-#include <pineforge/source/pine_security_timeframe.hpp>
 #include <pineforge/ta.hpp>
 #include <pineforge/timeframe.hpp>
 #include <algorithm>
@@ -1088,7 +1087,6 @@ void source::PineStrategyHost::publish_lower_tf_arrays() {
 
 void source::PineStrategyHost::publish_lower_tf_rows(
         SecurityEvalState& state, PineSecurityEvalState& pine, const std::vector<Bar>& rows) {
-    const double series_end = get_syminfo_metadata(series_end_key());
     const bool seed = scheduler_uses_aux_security_feed()
         ? (chart_takes_pre_chart_rules() ? security_ema_na_warmup(pine.series_selected_timeframe)
                                          : security_range_start_na_warmup_)
@@ -1140,7 +1138,6 @@ void source::PineStrategyHost::publish_lower_tf_rows(
             }
             if (needed) continue;
         }
-        if (past_request_end(bar.timestamp, series_end, script_tf_, state.tf)) break;
         ++state.feed_count;
         state.current_sub_bar_count = static_cast<int>(count);
         const auto slot = state.eval_complete_count++;
@@ -1227,10 +1224,6 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         }
         return;
     }
-    const double series_end = get_syminfo_metadata(series_end_key());
-    const auto past_end = [&](const Bar& bar) {
-        return past_request_end(bar.timestamp, series_end, script_tf_, state.tf);
-    };
     // On the pump's runtime block when it has one (the per-pump state cache).
     internal::AmbientEmaSeedingScope _na_warmup_scope(
         NativeExecutionConsumer::bound(*this).pump_ambient(),
@@ -1527,7 +1520,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         }
     }
     state.feed_count++;
-    if (ab.earlier_completion && !past_end(ab.earlier_completion->bar)) {
+    if (ab.earlier_completion) {
         auto& earlier = *ab.earlier_completion;
         substitute_native_security_bar(state, earlier.bar);
         pine.apply_heikin_ashi(earlier.bar, true);
@@ -1537,7 +1530,6 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         dispatch_pine_request(state, earlier.bar, true, state.eval_complete_count - 1, true,
                               chart_bar ? &earlier.bar : nullptr);
     }
-    if (past_end(ab.bar)) return;
     state.current_sub_bar_count = ab.sub_bar_count;
     if (ab.is_complete) {
         // The aggregator decided WHEN the bucket completes; a native feed for
@@ -1598,9 +1590,6 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         dispatch_pine_request(state, ab.bar, publish,
                               state.eval_complete_count - 1, true,
                               chart_bar && boundary_emission ? &ab.bar : chart_bar);
-        // A single input may close an earlier bar and open a later one.
-        if ((boundary_emission || state.aggregator.has_pending_partial())
-            && past_end(state.aggregator.current())) return;
         if (boundary_emission) {
             state.current_sub_bar_count = 1;  // Only the input that opened the new bucket.
             const bool peek_publish = pine.publish_gate_tf_seconds > 0
@@ -1984,10 +1973,6 @@ void source::PineStrategyHost::on_native_timeframe_bar(
 void source::PineStrategyHost::run_foreign_site_bar(
         int sec_id, ForeignSecuritySite& site, const Bar& bar,
         std::int64_t close_ms) {
-    // Leave the cursor on the first excluded open. Both readers stop there
-    // and the last delivered bar still owns the site's column values.
-    if (past_request_end(bar.timestamp, get_syminfo_metadata(series_end_key()), script_tf_, site.tf))
-        return;
     const std::int64_t index = site.delivered;
     site.delivered = index + 1;
     site.close_ms = close_ms;
@@ -2056,10 +2041,9 @@ void source::PineStrategyHost::read_foreign_intrabar_arrays(const Bar& chart_bar
             // Recorded on TradingView: the child belongs to the interval
             // whose open precedes its close and whose end includes it.
             // Feed closes are ordered: excluded bars precede the first element.
-            site.eval.current_sub_bar_count = elements + (close > chart_bar.timestamp);
+            elements += close > chart_bar.timestamp;
+            site.eval.current_sub_bar_count = elements;
             run_foreign_site_bar(sec_id, site, bar, close);
-            if (static_cast<std::size_t>(site.delivered) == at) break;
-            elements = site.eval.current_sub_bar_count;
         }
         if (elements == 0) clear_security(sec_id);
     }
@@ -2106,7 +2090,6 @@ void source::PineStrategyHost::read_ahead_foreign_security_sites(const Bar& char
             if (!visible) break;
             run_foreign_site_bar(entry.first, site, feed.bars.data[at],
                                  feed.close_ms[at]);
-            if (static_cast<std::size_t>(site.delivered) == at) break;
         }
     }
 }

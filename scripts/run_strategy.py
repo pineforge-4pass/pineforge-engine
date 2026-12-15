@@ -5579,12 +5579,6 @@ def _main_run(args, resources) -> int:
         if tv_window_used or args.disable_trading_before_window:
             trade_start_ms = emit_window[0]
 
-    if tv_window_used:
-        run_kwargs["syminfo_metadata"] = {
-            **(run_kwargs.get("syminfo_metadata") or {}),
-            "series_end_ms": run_kwargs.get("ohlcv_end_ms"),
-        }
-
     run_ohlcv = ohlcv_path   # the feed the engine reads (a declared magnifier's 1m feed)
     loop_timing = {}
     if args.runner == "docker":
