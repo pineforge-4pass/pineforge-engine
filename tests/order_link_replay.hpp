@@ -574,8 +574,12 @@ inline std::vector<Fill> read_fills(const std::string& text, int bars) {
 class FillPlayer : public Player {
     std::uint64_t prior_events_ = 0;
     mutable std::vector<std::uint64_t> action_fills_;
-    std::map<std::uint64_t, std::string> call_ids_;
-    mutable std::map<pineforge::order_machine::Ticket, std::string> issued_;
+    using Place = pineforge::order_machine::Ticket;
+    struct Issue {
+        std::string number, label;
+    };
+    std::map<std::uint64_t, Place> call_ids_;
+    mutable std::map<Place, Issue> issued_;
     mutable Words opening_ids_;
     mutable std::string number_error_;
 
@@ -609,14 +613,36 @@ class FillPlayer : public Player {
         const auto first = std::find_if(orders.begin(), orders.end(),
             [](const auto& order) { return order.margin && !order.close; });
         if (first == orders.end()) throw NotPlayed("no queued order for " + expected);
-        if (!issued_.emplace(first->place, expected).second)
+        std::string label;
+        link_.standing_orders([&](const source::OrderLink::StandingOrder& row) {
+            if (row.place == first->place && row.family == source::PineOrderFamily::Margin)
+                label = row.id;
+            return true;
+        });
+        check_number("__margin_call__", label);
+        if (!issued_.emplace(first->place, Issue{actual, label}).second)
             throw NotPlayed("second issue at place " + std::to_string(first->place));
         return actual;
+    }
+
+    // Split lots get later places, all before the next issue.
+    const auto& issue_for(Place place) const {
+        const auto past = issued_.upper_bound(place);
+        if (past == issued_.begin())
+            throw NotPlayed("no margin order issued at place " + std::to_string(place));
+        return *std::prev(past);
     }
 
 protected:
     Words applied_calls;
     std::vector<double> balances;
+
+    const std::string& issued_number(Place place) const { return issue_for(place).second.number; }
+    Words applied_numbers() const {
+        Words numbers;
+        for (const auto& call : call_ids_) numbers.push_back(issued_number(call.second));
+        return numbers;
+    }
 
 private:
     void on_native_applied_event(const pineforge::native_order::ExecutionAppliedEvent& event,
@@ -625,12 +651,12 @@ private:
         if (event.definition->origin != pineforge::native_order::RequestOrigin::KernelLiquidation)
             return;
         const auto place = event.request().call_ordinal;
-        const auto past = issued_.upper_bound(place);
-        if (past == issued_.begin())
-            throw NotPlayed("no margin order issued at place " + std::to_string(place));
-        const auto& expected = std::prev(past)->second;
-        check_number("__margin_call__", event.request().label);
-        call_ids_.emplace(broker_fill_event_seq_, expected);
+        const auto& issue = issue_for(place);
+        if (event.handle().incarnation != place)
+            throw NotPlayed("wrong request place for " + issue.second.number);
+        check_number(issue.second.label, event.request().label);
+        if (!call_ids_.emplace(broker_fill_event_seq_, issue.first).second)
+            throw NotPlayed("duplicate margin fill for " + issue.second.number);
         applied_calls.push_back(event.request().label);
         balances.push_back(live_position_size());
         if (event.opened_units) {
@@ -705,8 +731,8 @@ public:
             if (!action.is_entry && margin != (trades_.at(action.closed_trade_index).close_cause
                     == pineforge::execution::CloseCause::Liquidation))
                 throw NotPlayed("close cause disagrees with fill " + std::to_string(number));
-            if (margin && action.order_id != "__margin_call__")
-                throw NotPlayed("expected the margin label for " + call->second +
+            if (margin && action.order_id != issued_.at(call->second).label)
+                throw NotPlayed("expected the margin label for " + issued_number(call->second) +
                                 ", got " + action.order_id);
             if (margin && !action.is_entry && action.comment != "Margin call")
                 throw NotPlayed("expected Margin call signal, got " + action.comment);

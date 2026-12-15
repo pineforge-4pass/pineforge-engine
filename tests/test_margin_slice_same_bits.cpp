@@ -19,15 +19,14 @@ struct Check {
 
 // The rule with every amount rounded, whatever the equity is.
 double by_rounding(const Check& c) {
-    const double unit_value = c.mark * (c.point_value * c.fx * c.rate);
+    const double unit_value = c.mark * c.point_value * c.fx * c.rate;
     if (!std::isfinite(unit_value) || !(unit_value > 0.0) || !std::isfinite(c.held)
         || !c.held || !std::isfinite(c.equity)) return 0.0;
     const double need = order::money_round(std::abs(c.held) * c.mark * c.point_value * c.fx * c.rate);
     // Derived from rule 21 (machine play); no TradingView reading
     const double shortfall = order::money_round(need - c.equity);
     if (!(shortfall > 0.0)) return 0.0;
-    const double percent = c.rate * 100;
-    const double restore = shortfall * 100 / (c.mark * c.point_value * c.fx * percent);
+    const double restore = shortfall / unit_value;
     // Derived from rule 21 (machine play); no TradingView reading
     if (!c.step) return c.multiple * restore;
     const double steps = std::floor(restore / *c.step);
@@ -118,6 +117,13 @@ int main() {
                 for (const auto& step : steps)
                     totals.compare({1.0, 4.0, held, mark, 1.0, 1.0, equity, step});
     totals.report("special values");
+
+    const order::MaintenanceTerms terms{1, 4};
+    const double mark = std::numeric_limits<double>::max();
+    const double raw = terms.requested(1, mark, 1, 1, 0, 1);
+    const double capped = terms.slice(1, mark, 1, 1, 0, 1, order::BookSteps::single(1, 1));
+    totals.differences += raw != 4;
+    totals.differences += capped != 1;
 
     std::printf("%d differences\n", totals.differences);
     return totals.differences == 0 ? 0 : 1;

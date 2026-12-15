@@ -341,7 +341,8 @@ void rounded_ceiling() {
     fills(gap.m.jump(100 + 8 * tick), {{"over", Side::Buy, 0, 100 + 8 * tick}});
 }
 
-// The saved ceiling applies both at the opening and on the walk.
+// The saved ceiling applies at the opening. On the walk the limit
+// fills first and the account checks the position at the next halt.
 void inside_limit() {
     Desk move({200}), gap({200});
     for (auto* d : {&move, &gap})
@@ -352,11 +353,11 @@ void inside_limit() {
 
     move.run.open(104);
     move.run.move(101);
-    fills(move.trades, {{"limit", Side::Buy, 0, 102}});
-    CHECK(move.m.orders().empty());
+    fills(move.trades, {{"limit", Side::Buy, 2, 102}});
+    CHECK(move.m.orders().size() == 1 && move.m.orders()[0].margin && move.m.orders()[0].steps == 1);
     move.run.close(102);
-    fills(move.trades, {{"limit", Side::Buy, 0, 102}});
-    CHECK(move.m.held() == 0);
+    fills(move.trades, {{"limit", Side::Buy, 2, 102}, {"", Side::Sell, 1, 101}});
+    CHECK(move.m.held() == 1);
 }
 
 const Order& waiting(const Machine& m) {
@@ -708,13 +709,12 @@ void parallel_slopes() {
 }
 
 void whole_steps_at_fractional_percent() {
-    // Required 5.125, shortage 1.025. Scaling the shortage by 100
-    // gives just under 102.5, so only one step precedes the multiple.
+    // The shortage of 1.025 covers two steps at .5125 each.
     Account account({1, 1}, {4.1, 1, 0.5125});
     const auto due = account.booked({1, 10, 1, true, 1, 10, {}}, 0);
-    CHECK(due.sent && due.steps == 4);
+    CHECK(due.sent && due.steps == 8);
     const pineforge::order_action::MaintenanceTerms terms{0.5125, 4};
-    CHECK(terms.requested(10, 1, 1, 1, 4.1, 1) == 4);
+    CHECK(terms.requested(10, 1, 1, 1, 4.1, 1) == 8);
 }
 
 // Derived, not measured: zero margin has neither a price limit nor a call.

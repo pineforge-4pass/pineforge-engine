@@ -86,11 +86,11 @@ bool funded_long() {
 }
 
 bool margin_cut() {
-    // The price times the point value times 30 is just above 9.
-    // Dividing 18 by that product leaves one whole step.
+    // Multiplying .1 by 3 before applying .3 puts unit margin just
+    // above .09. The shortage of .18 covers one whole step.
     Account priced({1, 0.1}, {1.62, 3, 0.3, 0.3});
     priced.booked({1, 20, 0.1, true, 0, 20, {}}, 0);
-    if (!check("price times percent", priced.look(0.1, 0).steps, 4)) return false;
+    if (!check("unit margin", priced.look(0.1, 0).steps, 4)) return false;
     constexpr Steps held = 7'000'000'050;
     Account account({1, 0.01}, {2'030'000'015, 1, 1, 1, Terms::PerOrder, 29});
     account.booked({1, -held, 0.29, true, 0, held, {}}, 0);

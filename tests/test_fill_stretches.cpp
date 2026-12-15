@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -25,6 +26,7 @@ struct Event {
 
 struct Observed : Event {
     std::string call_id{};
+    std::uint64_t place = 0;
 };
 
 enum class Begin {
@@ -72,8 +74,21 @@ public:
     }
 
     std::vector<Observed> events;
+    mutable std::map<std::uint64_t, std::string> issued;
+    std::string expected_call = "Margin call 0";
     double chart_close = absent;
     int resting = -1;
+
+    std::string margin_call_id(std::uint64_t number) const override {
+        const auto id = PineStrategyHost::margin_call_id(number);
+        link_.standing_orders([&](const source::OrderLink::StandingOrder& row) {
+            if (row.family != source::PineOrderFamily::Margin) return true;
+            if (row.id != "__margin_call__" || !issued.emplace(row.place, id).second)
+                throw std::logic_error("wrong pending label or repeated margin place");
+            return false;
+        });
+        return id;
+    }
 
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
                                  const NativeDecisionContext&) override {
@@ -82,7 +97,7 @@ public:
         const bool follow = fill.request().label == "M";
         events.push_back({{follow ? 'F' : call ? 'M' : open ? 'E' : 'X', fill.cursor.point.path_phase,
                            fill.resolved_price, open ? fill.opened_units : fill.closed_units},
-                          call ? fill.request().label : ""});
+                          call ? fill.request().label : "", fill.request().call_ordinal});
     }
 
     void on_source_bar(const Bar& bar) override {
@@ -168,7 +183,12 @@ private:
             strategy_order("M", true, 1);
         } else if (phase == Phase::High) {
             if (start_ == Begin::CancelCall) {
+                if (issued.size() != 1 || issued.begin()->second != expected_call
+                    || pending_order_count() != 1)
+                    throw std::logic_error("expected the first margin order at the high");
                 strategy_cancel_all();
+                if (pending_order_count()) throw std::logic_error("margin order survived cancellation");
+                expected_call = "Margin call 1";
             } else strategy_order("M", true, 1);
         }
     }
@@ -343,8 +363,10 @@ bool check(const char* name, Begin start, double capital, Bar path,
         const auto& a = book.events[i];
         const auto& e = expected[i];
         const auto* id = e.kind == 'M' ? "__margin_call__" : "";
+        const auto issue = book.issued.find(a.place);
         if (a.kind == e.kind && a.phase == e.phase && a.price == e.price && a.units == e.units
-            && a.call_id == id)
+            && a.call_id == id && (e.kind != 'M' ||
+                (issue != book.issued.end() && issue->second == book.expected_call)))
             continue;
         std::fprintf(stderr, "%s FAIL event %zu: expected %c phase %d at %g units %g id '%s'; "
                      "got %c phase %d at %g units %g id '%s'\n", name, i, e.kind,

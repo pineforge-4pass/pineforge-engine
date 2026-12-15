@@ -569,10 +569,10 @@ bool half_tick() {
 
 bool quotes() {
     const Bar touch = bar(1, 112, 114, 98, 100);
-    // Measured on TradingView (2026-12-12), our own script.
-    // Q1: sized at 100, accepted there, then tested at 110 on the downward leg.
+    // The sale at 110 leaves a call for one. The low covers the
+    // position again but the call still trades there.
     bool ok = flat_check({"Q1 percent", 1000, 1, 1, 100, touch,
-                          false, missing, missing, 110, 1, 0, missing, 10});
+                          false, missing, missing, 110, 1, -10, 110, 10}, 100, {1, 98});
     ok &= flat_check({"Q1 one less", 1000, 1, 1, 100, touch,
                       false, 9, missing, 110, 1, -9, 110});
     // Measured on TradingView (2026-12-12), our own script.

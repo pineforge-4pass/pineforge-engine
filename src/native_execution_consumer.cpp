@@ -4712,7 +4712,7 @@ std::optional<double> NativeExecutionConsumer::margin_call_units(
     }
     const double missing = order_action::margin_shortfall(required, equity);
     if (!(missing > 0.0 || forced)) return std::nullopt;
-    const double restore = order_action::margin_restore(missing, price, point_value, fx, *fraction);
+    const double restore = missing / unit_margin;
     if (!std::isfinite(restore)) {
         engine_command_value_invalid_or_count("margin.restore", EngineValueStage::margin,
                                              EngineValueReason::numeric_overflow);
@@ -9387,14 +9387,6 @@ void NativeExecutionConsumer::publish_settled_execution(
         requests_.history_at(notification.history_index));
     const auto observation = record_execution_account(engine, applied, execution_fx);
     risk_note_fill(engine, applied.cursor.point, observation);
-    // Settled transactions report the book after this fill. Undo only
-    // the filled part, not any quantity still working. Appending the
-    // receipt can invalidate the reference into the execution journal.
-    const auto bar = applied.interval_index();
-    const auto& flow = std::get<native_order::Transact>(applied.request().intent);
-    const double before = observation.signed_units - std::copysign(applied.filled_working, flow.signed_units);
-    notification.margin_call_index = record_margin_call(
-        engine, applied, applied.definition, before, observation.signed_units);
     enqueue_applied_notification(std::move(notification));
 
     // The host may settle another execution before it returns. Notify now
@@ -9404,7 +9396,7 @@ void NativeExecutionConsumer::publish_settled_execution(
     const auto phase = callback_phase_;
     const auto time = engine.current_bar_.timestamp;
     const auto index = engine.bar_index_;
-    engine.bar_index_ = bar;
+    engine.bar_index_ = applied.interval_index();
     in_callback_ = false;
     drain_applied_notifications(engine);
     engine.bar_index_ = index;

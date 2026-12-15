@@ -783,7 +783,7 @@ class AllowedTape {
                        (at_limit ? due.leg.level : here_) + slip, type};
         const auto price = row.ticks * p_.price_tick;
         const bool standing = erase(active_, [&](Order* x) { return x == &o; });
-        if (price > o.ceiling && (jump_ || due.leg.kind == Price::Stop)) return;
+        if (jump_ && price > o.ceiling) return;
         if (p_.records(bar_, o.call->name)) {
             if (filled_ == tape_.fills.size() || !same_fill(row, tape_.fills[filled_]))
                 throw Mismatch{};
@@ -1190,12 +1190,19 @@ bool successive_margin_numbers() {
         std::optional<std::size_t> rewind_at;
         machine::Ticket restart = 0;
         Words pending;
+        Words pending_numbers;
         using AccountPlayer::applied_calls;
+        using AccountPlayer::applied_numbers;
         using AccountPlayer::balances;
 
         void calculation(std::size_t index, const Bar& bar) override {
             AccountPlayer::calculation(index, bar);
             for (const auto& row : source_pending_view()) pending.emplace_back(row.id);
+            link_.standing_orders([&](const source::OrderLink::StandingOrder& row) {
+                if (row.family == source::PineOrderFamily::Margin)
+                    pending_numbers.push_back(issued_number(row.place));
+                return true;
+            });
             if (index != rewind_at) return;
             auto& orders = source::OrderLinkTest::active(link_).machine;
             auto state = orders.snapshot();
@@ -1234,7 +1241,8 @@ bool successive_margin_numbers() {
         }
         if (!error.empty()) return true;
         const Words expected{"__margin_call__", "__margin_call__", "__margin_call__"};
-        if (replay.applied_calls == expected && replay.balances == std::vector<double>{-14, -12, -8})
+        if (replay.applied_calls == expected && replay.balances == std::vector<double>{-14, -12, -8}
+            && replay.applied_numbers() == Words{"Margin call 17", "Margin call 17", "Margin call 18"})
             return true;
         std::cerr << "FAIL: expected " << order_words::join(expected)
                   << " at -14, -12, -8; got " << order_words::join(replay.applied_calls) << " at";
@@ -1264,10 +1272,14 @@ bool successive_margin_numbers() {
                   << cancelled.live_position_size() << "/-19\n";
         return false;
     }
-    if (cancelled.pending != Words{"__margin_call__"} || cancelled.applied_calls != Words{"__margin_call__"}) {
+    if (cancelled.pending != Words{"__margin_call__"} || cancelled.applied_calls != Words{"__margin_call__"}
+        || cancelled.pending_numbers != Words{"Margin call 0"}
+        || cancelled.applied_numbers() != Words{"Margin call 1"}) {
         std::cerr << "FAIL: pending " << order_words::join(cancelled.pending)
                   << "/__margin_call__, fills " << order_words::join(cancelled.applied_calls)
-                  << "/__margin_call__\n";
+                  << "/__margin_call__, issues " << order_words::join(cancelled.pending_numbers)
+                  << "/Margin call 0, " << order_words::join(cancelled.applied_numbers())
+                  << "/Margin call 1\n";
         return false;
     }
     return ok;

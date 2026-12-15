@@ -75,9 +75,10 @@ void inside_limit_cut() {
     m.order({"peer", "peer", 0, 0, From::NextPoint, pair}, Side::Buy, 1, {Price::Limit, 40});
     m.jump(62);
     const auto fills = m.point(60, true);
-    assert(fills.size() == 1 && fills[0].refused && !fills[0].steps && fills[0].price == 60);
-    assert(m.held() == -6);
-    assert(m.orders().size() == 1 && m.orders().front().terms.key == "peer");
+    assert(fills.size() == 1 && fills[0].terms.key == "cut" && !fills[0].refused);
+    assert(fills[0].steps == 1 && fills[0].opened == 0 && fills[0].price == 60);
+    assert(m.held() == -5);
+    assert(m.state().groups.empty() && m.orders().size() == 1 && m.orders().front().margin);
 }
 
 void opening() {

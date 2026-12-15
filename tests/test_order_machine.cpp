@@ -863,7 +863,7 @@ void highest_price(Side side) {
     expect(m.orders().empty(), "refused order still waiting");
     m.start();
     m.order(call, side, 1, {Price::Stop, 100});
-    expect_fills(m.point(100), {{"A", side, 0, slipped, true}});
+    expect_fills(m.point(100), {{"A", side, 1, slipped}});
 }
 
 // Recorded on TradingView: a refusal takes nothing and leaves its play in the book.
@@ -937,8 +937,11 @@ void through_limit(Side side) {
     capped.start();
     capped.order({"L", "L", 2, 1, From::ThisPoint, {}, 0, 99}, side, 1, {Price::Limit, 100});
     auto now = capped;
-    expect_fills(now.this_point(), {{"L", side, 0, 100, true}});
-    expect_fills(capped.point(100 - direction * 2), {{"L", side, 0, 100, true}});
+    // At 100 the two ticks of depth are still missing.
+    expect_fills(now.this_point(), {});
+    expect(now.orders().size() == 1 && now.orders().front().place == capped.orders().at(0).place,
+           "limit lost its place before the required depth");
+    expect_fills(capped.point(100 - direction * 2), {{"L", side, 1, 100}});
 }
 
 // Recorded on TradingView: the stop arms a limit even at the last point.

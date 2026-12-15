@@ -256,9 +256,9 @@ inline double margin_shortfall(double required, double equity) noexcept {
     return money_round(money_round(required) - equity);
 }
 
-// Use the rate for one point before applying the price.
+// Price one unit in account money before applying the margin fraction.
 inline double margin_per_unit(double price, double point_value, double fx, double fraction) noexcept {
-    return price * (point_value * fx * fraction);
+    return price * point_value * fx * fraction;
 }
 
 inline bool price_fits(double equity, double units, double rate, double price,
@@ -329,14 +329,6 @@ inline long double decimal_amount(double value) noexcept {
     long double amount = value;
     (void)std::from_chars(digits, end, amount);
     return amount;
-}
-
-// Recover the percentage from the decimal rate. Multiplying the binary
-// fraction by 100 can put even an exact percentage one step below it.
-inline double margin_restore(double shortfall, double price, double point_value,
-                             double fx, double fraction) noexcept {
-    const double percent = static_cast<double>(decimal_amount(fraction) * 100.0L);
-    return shortfall * 100.0 / (price * point_value * fx * percent);
 }
 
 // The book and an order can spell the same number of steps differently.
@@ -602,7 +594,7 @@ struct MaintenanceTerms {
         const double required = std::abs(held) * mark * point_value * fx * rate;
         const double shortfall = margin_shortfall(required, equity);
         if (!(shortfall > 0.0)) return 0.0;
-        const double restore = margin_restore(shortfall, mark, point_value, fx, rate);
+        const double restore = shortfall / unit_margin;
         if (!quantity_step) return multiple * restore;
         const double steps = margin_steps(restore, *quantity_step, multiple);
         return step_units(steps, *quantity_step);

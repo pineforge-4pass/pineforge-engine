@@ -546,7 +546,16 @@ void successive_levels_on_one_leg() {
     for (const auto& call : host.margin_calls)
         if (call.cursor.point.ordinal == ordinal) ++calls;
     CHECK(calls == 8);
-    CHECK(host.sizer_views.size() > calls);
+    REQUIRE(host.sizer_views.size() > calls);
+    // The look after the eighth fill still asks for a size. It is
+    // the only look on this path that cannot submit its order.
+    const auto& withdrawn = host.sizer_views[calls];
+    CHECK(withdrawn.cursor.point.ordinal == ordinal);
+    CHECK(withdrawn.position.signed_units == 9);
+    std::size_t submitted = 0;
+    for (const auto& order : events<no::AcceptedEvent>(host))
+        if (order.definition->origin == no::RequestOrigin::KernelLiquidation) ++submitted;
+    CHECK(submitted + 1 == host.sizer_views.size());
 }
 
 // ------------------------------------------------------------------- 7
@@ -863,8 +872,8 @@ void twin_of_adapter_margin_call() {
     CHECK(s.margin->check == NativeLiquidationCheck::PathAdverseExtreme);
 }
 
-void one_unit_after_percent_cut() {
-    auto s = margin_spec("one-unit-after-percent-cut");
+void full_cut_at_fractional_rate() {
+    auto s = margin_spec("full-cut-at-fractional-rate");
     s.initial_capital = 3.075;
     s.quantity_grid = 1;
     s.margin = model(.25, .25, .5125, NativeLiquidationSizing::ShortfallMultiple, 4);
@@ -873,20 +882,37 @@ void one_unit_after_percent_cut() {
     host.open_units = 8;
     drive(host, s, {ohlc(0, 1, 1, 1, 1), ohlc(1, 1, 1, 1, 1),
                     ohlc(2, .46, .46, .46, .46)});
-    // The first quotient falls just short of two. The second shortage
-    // is 0.028, less than a quarter of the margin on one unit.
+    // The rounded shortage of 1.025 buys two steps at .5125 each.
     const auto fills = liquidations(host);
-    REQUIRE(fills.size() == 2);
-    CHECK(fills[0].closed_units == 4);
-    CHECK(fills[1].interval_index() == 2);
-    CHECK(fills[1].closed_units == 1);
-    CHECK(host.physical_position().signed_units == 3);
+    REQUIRE(fills.size() == 1);
+    CHECK(fills[0].interval_index() == 1);
+    CHECK(std::holds_alternative<no::Flatten>(fills[0].request().intent));
+    CHECK(fills[0].closed_units == 8);
+    CHECK(host.physical_position().signed_units == 0);
+
+    // Four units remain after the first cut. At 24 the shortage
+    // is two, less than a quarter of the twelve needed per unit.
+    s.initial_capital = 350;
+    s.margin->maintenance_long = .5;
+    MarginHost partial;
+    partial.open_units = 8;
+    drive(partial, s, {ohlc(0, 100, 100, 100, 100), ohlc(1, 100, 100, 100, 100),
+                       ohlc(2, 24, 24, 24, 24)});
+    const auto cuts = liquidations(partial);
+    REQUIRE(cuts.size() == 2);
+    CHECK(cuts[0].interval_index() == 1);
+    CHECK(cuts[0].resolved_price == 100);
+    CHECK(cuts[0].closed_units == 4);
+    CHECK(cuts[1].interval_index() == 2);
+    CHECK(cuts[1].resolved_price == 24);
+    CHECK(cuts[1].closed_units == 1);
+    CHECK(partial.physical_position().signed_units == 3);
 }
 
 }  // namespace
 
 int main() {
-    test("one unit after a percent cut", one_unit_after_percent_cut);
+    test("full cut at a fractional rate", full_cut_at_fractional_rate);
     test("count steps before multiplying", count_steps_before_multiplying);
     test("rounded requirement", a_rounded_requirement_is_covered);
     test("late shortage", late_shortage_waits_for_open);

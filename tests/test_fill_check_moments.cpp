@@ -1,11 +1,13 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include "order_link_replay.hpp"
+
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <stdexcept>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -15,7 +17,7 @@ constexpr double na = std::numeric_limits<double>::quiet_NaN();
 struct Fill {
     std::string label;
     int bar;
-    double price, opened, closed;
+    double price, opened, closed, position;
     std::uint64_t ordinal;
 };
 
@@ -43,11 +45,29 @@ public:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext&) override {
         fills.push_back({event.request().label, event.interval_index(), event.resolved_price,
-                         event.opened_units, event.closed_units, event.ordinal});
+                         event.opened_units, event.closed_units, live_position_size(), event.ordinal});
     }
 
-    void on_native_margin_call(const native_order::MarginCallEvent& call) override {
-        notices.push_back({fills.size(), call});
+    void on_native_margin_call(const native_order::MarginCallEvent&) override { ++notices; }
+
+    // Follow the submitted place through the gap and the high before
+    // the host reports the fill and the account's next look.
+    void follow_bid() {
+        const auto& run = source::OrderLinkTest::active(link_);
+        order_machine::Machine walk(run.market, order_words::lot_rank);
+        walk.restore(run.machine.state());
+        const auto& pending = walk.orders();
+        if (pending.size() != 1 || pending.front().terms.key != "bid"
+            || pending.front().steps != 10 || pending.front().terms.highest != 10)
+            throw std::logic_error("expected one bid for ten units at submission");
+        const auto place = pending.front().place;
+        if (!walk.jump(12).empty() || !walk.extreme(13).empty()
+            || pending.size() != 1 || pending.front().place != place || walk.next(13, 9) != 11)
+            throw std::logic_error("bid did not wait through the open and high");
+        const auto turn = walk.point(11, true);
+        if (turn.size() != 1 || turn[0].place != place || turn[0].price != 11
+            || turn[0].refused || turn[0].steps != 10 || turn[0].opened != 10 || !pending.empty())
+            throw std::logic_error("expected the waiting bid to open ten at eleven");
     }
 
     bool play(const char* row, double open) {
@@ -72,7 +92,7 @@ public:
     }
 
     std::vector<Fill> fills;
-    std::vector<std::pair<std::size_t, native_order::MarginCallEvent>> notices;
+    int notices = 0;
 
 private:
     void (*send_)(Book&);
@@ -80,11 +100,20 @@ private:
 
 void bid(Book& b) { b.strategy_entry("bid", true, 11, na, 10); }
 
-// The limit waits through the gap. Its booking price still exceeds 10.
+// The limit fills on the walk. At the low, 90 is required against 80.
 bool waiting_bid() {
-    Book b(bid);
+    Book b([](Book& book) {
+        bid(book);
+        book.follow_bid();
+    });
     if (!b.play("W", 12)) return false;
-    return b.expect("W", b.fills.empty() && b.notices.empty() && !b.pending_order_count(), 0, 0);
+    const auto& f = b.fills;
+    return b.expect("W", f.size() == 2
+        && f[0].label == "bid" && f[0].bar == 1 && f[0].price == 11
+        && f[0].opened == 10 && f[0].closed == 0 && f[0].position == 10
+        && f[1].label == "__margin_call__" && f[1].bar == 1 && f[1].price == 9
+        && f[1].opened == 0 && f[1].closed == 4 && f[1].position == 6
+        && !b.notices && !b.pending_order_count(), 1, 6);
 }
 
 // Measured on TradingView (2026-12-12): when the open reaches the same buy limit above budget, nothing fills.
@@ -110,11 +139,10 @@ bool market_pair() {
     return b.expect("F", f.size() == 3
         && f[0].label == "first" && f[0].bar == 1 && f[0].price == 10 && f[0].opened == 6
         && f[1].label == "second" && f[1].bar == 1 && f[1].price == 10 && f[1].opened == 5
+        && f[1].position == 11 && f[2].ordinal > f[1].ordinal
         && f[2].label == "__margin_call__" && f[2].bar == 1 && f[2].closed == 4
-        && b.notices.size() == 1 && b.notices[0].first == 3
-        && b.notices[0].second.applied.ordinal == f[2].ordinal
-        && b.notices[0].second.position_before == 11 && b.notices[0].second.position_after == 7
-        && b.notices[0].second.units == 4, 1, 7);
+        && f[2].price == 10 && f[2].opened == 0 && f[2].position == 7
+        && b.notices == 0, 1, 7);
 }
 } // namespace
 
