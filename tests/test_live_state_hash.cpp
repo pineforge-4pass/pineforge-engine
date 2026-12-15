@@ -233,13 +233,10 @@ public:
             {"priced_entry_activity_bar_", [](Probe& s) { s.priced_entry_activity_bar_ += 1; }},
             {"priced_entry_filled_this_bar_", [](Probe& s) { s.priced_entry_filled_this_bar_ = !s.priced_entry_filled_this_bar_; }},
 
-            // The two independent totals, the derived cache and the
-            // provenance still consumed by the margin comparison.
+            // The two signed totals and their cached net.
             {"gross_profit_sum_", [](Probe& s) { s.gross_profit_sum_ = 424242.5; }},
             {"gross_loss_sum_", [](Probe& s) { s.gross_loss_sum_ = -424242.5; }},
             {"net_profit_sum_", [](Probe& s) { s.net_profit_sum_ += 0.5; }},
-            {"net_profit_roundoff_bound_", [](Probe& s) { s.net_profit_roundoff_bound_ = 424242.5; }},
-            {"net_profit_roundoff_value_", [](Probe& s) { s.net_profit_roundoff_value_ = 424242.5; }},
             {"max_equity_", [](Probe& s) { s.max_equity_ += 1.0; }},
             {"max_drawdown_", [](Probe& s) { s.max_drawdown_ += 1.0; }},
             {"min_equity_", [](Probe& s) { s.min_equity_ += 1.0; }},

@@ -486,7 +486,6 @@ bool OrderLink::Run::book_children() {
         const auto lot = order[i];
         const auto start = host.closed_trade_count();
         const auto sums = host.closed_profit_sums();
-        const auto bound = host.net_profit_roundoff_bound_;
         const auto wins = host.win_trades_count_, losses = host.loss_trades_count_;
         const auto even = host.eventrades_count_;
         auto event = settle(child, true);
@@ -509,7 +508,6 @@ bool OrderLink::Run::book_children() {
             // Replace this one close before its account observation. Fold
             // its slices forward from the exact sums before the close.
             host.set_closed_profit_sums(sums);
-            host.net_profit_roundoff_bound_ = bound;
             host.win_trades_count_ = wins;
             host.loss_trades_count_ = losses;
             host.eventrades_count_ = even;

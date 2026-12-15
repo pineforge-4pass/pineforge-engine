@@ -284,8 +284,6 @@ public:
         out.d(gross_profit_sum_);
         out.d(gross_loss_sum_);
         out.d(net_profit());
-        out.d(net_profit_roundoff_bound_);
-        out.d(net_profit_roundoff_value_);
         out.i(win_trades_count_);
         out.i(loss_trades_count_);
         out.i(eventrades_count_);

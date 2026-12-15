@@ -851,10 +851,6 @@ protected:
     // --- Cached trade metrics (updated incrementally by record_close_trade) ---
     // Derived from the signed gross totals on every booking and amendment.
     double net_profit_sum_ = 0.0;
-    // These two slots remain in the engine layout and state digest.
-    // Margin reads the signed totals without a roundoff allowance.
-    double net_profit_roundoff_bound_ = 0.0;
-    double net_profit_roundoff_value_ = 0.0;
     double gross_profit_sum_ = 0.0;
     double gross_loss_sum_ = 0.0;
     int win_trades_count_ = 0;
@@ -1340,7 +1336,6 @@ protected:
         gross_profit_sum_ = sums.gains;
         gross_loss_sum_ = sums.losses;
         net_profit_sum_ = sums.net();
-        net_profit_roundoff_value_ = net_profit_sum_;
     }
     void add_closed_profit(double pnl);
     double net_profit() const { return net_profit_sum_; }

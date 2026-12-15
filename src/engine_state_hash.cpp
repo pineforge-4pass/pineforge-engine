@@ -137,8 +137,6 @@ uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
     }
 
     f.d(net_profit_sum_);
-    f.d(net_profit_roundoff_bound_);
-    f.d(net_profit_roundoff_value_);
 
     f.d(max_equity_);
     f.d(max_drawdown_);
