@@ -821,6 +821,16 @@ def _effective_account_currency_fx_scalar(run_kwargs: dict) -> float:
     return value if math.isfinite(value) and value > 0.0 else 1.0
 
 
+# The native sampler defaults (scripts/check_native_cpp_versions.py and
+# PF_MAGNIFIER_* in include/pineforge/pineforge.h).
+_DEFAULT_MAGNIFIER_SAMPLES = 4
+_DEFAULT_MAGNIFIER_GRID = "ENDPOINTS"
+_MAGNIFIER_GRIDS = {
+    "UNIFORM": 0, "COSINE": 1, "TRIANGLE": 2, _DEFAULT_MAGNIFIER_GRID: 3,
+    "FRONT_LOADED": 4, "BACK_LOADED": 5,
+}
+
+
 def build_runtime_provenance(run_kwargs: dict, trade_start_ms: int | None) -> dict:
     """Return the effective runtime settings that participate in a fingerprint."""
     fx_scalar = _effective_account_currency_fx_scalar(run_kwargs)
@@ -843,8 +853,8 @@ def build_runtime_provenance(run_kwargs: dict, trade_start_ms: int | None) -> di
         "input_tf": run_kwargs.get("input_tf") or "",
         "script_tf": run_kwargs.get("script_tf") or "",
         "bar_magnifier": bool(run_kwargs.get("bar_magnifier")),
-        "magnifier_samples": int(run_kwargs.get("magnifier_samples") or 4),
-        "magnifier_distribution": run_kwargs.get("magnifier_distribution") or "ENDPOINTS",
+        "magnifier_samples": int(run_kwargs.get("magnifier_samples") or _DEFAULT_MAGNIFIER_SAMPLES),
+        "magnifier_distribution": run_kwargs.get("magnifier_distribution") or _DEFAULT_MAGNIFIER_GRID,
         "chart_timezone": run_kwargs.get("chart_timezone") or "",
         "trade_start_ms": None if trade_start_ms is None else int(trade_start_ms),
         "account_currency_fx_scalar": fx_scalar,
@@ -1632,9 +1642,10 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
     if not isinstance(strategy_overrides, dict):
         strategy_overrides = {}
     try:
-        magnifier_samples = int(runtime_overrides.get("magnifier_samples", 4) or 4)
+        magnifier_samples = int(runtime_overrides.get("magnifier_samples")
+                                or _DEFAULT_MAGNIFIER_SAMPLES)
     except (TypeError, ValueError):
-        magnifier_samples = 4
+        magnifier_samples = _DEFAULT_MAGNIFIER_SAMPLES
     syminfo_metadata = runtime_overrides.get("syminfo_metadata")
     if not isinstance(syminfo_metadata, dict):
         syminfo_metadata = None
@@ -1741,8 +1752,8 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
         ohlcv_start_ms=ohlcv_start_ms,
         bar_magnifier=bool(runtime_overrides.get("bar_magnifier", False)),
         magnifier_samples=magnifier_samples,
-        magnifier_distribution=str(runtime_overrides.get(
-            "magnifier_distribution", "ENDPOINTS") or "ENDPOINTS"),
+        magnifier_distribution=str(runtime_overrides.get("magnifier_distribution")
+                                   or _DEFAULT_MAGNIFIER_GRID),
         magnifier_volume_weighted=bool(
             runtime_overrides.get("magnifier_volume_weighted", False)),
     )
@@ -3067,8 +3078,8 @@ class Strategy:
             ohlcv_start_ms: int | None = None,
             ohlcv_end_ms: int | None = None,
             bar_magnifier: bool = False,
-            magnifier_samples: int = 4,
-            magnifier_distribution: str = "ENDPOINTS",
+            magnifier_samples: int = _DEFAULT_MAGNIFIER_SAMPLES,
+            magnifier_distribution: str = _DEFAULT_MAGNIFIER_GRID,
             magnifier_volume_weighted: bool = False,
             preloaded_bars: "tuple | None" = None,
             probe_requests: dict | None = None,
@@ -3373,25 +3384,11 @@ class Strategy:
                     )
             input_tf_b = (input_tf or "").encode()
             script_tf_b = (script_tf or "").encode()
-            # Map magnifier_distribution string → enum int (must mirror
-            # MagnifierDistribution in include/pineforge/magnifier.hpp and
-            # PF_MAGNIFIER_* in include/pineforge/pineforge.h).
-            _MAG_DIST_INT = {
-                "UNIFORM": 0,
-                "COSINE": 1,
-                "TRIANGLE": 2,
-                "ENDPOINTS": 3,
-                "FRONT_LOADED": 4,
-                "BACK_LOADED": 5,
-                # Volume-weighted is a separate runtime toggle (see
-                # strategy_set_magnifier_volume_weighted) but probe inputs
-                # often spell it as a distribution; honour both spellings.
-                "VOLUME_WEIGHTED": 3,  # falls back to ENDPOINTS for the t-grid
-            }
-            mag_dist_int = _MAG_DIST_INT.get(
-                str(magnifier_distribution or "ENDPOINTS").upper(), 3)
+            mag_dist_int = _MAGNIFIER_GRIDS.get(
+                str(magnifier_distribution or _DEFAULT_MAGNIFIER_GRID).upper(),
+                _MAGNIFIER_GRIDS[_DEFAULT_MAGNIFIER_GRID])
             mag_on = 1 if bar_magnifier else 0
-            mag_samples_int = int(magnifier_samples) if magnifier_samples else 4
+            mag_samples_int = int(magnifier_samples) if magnifier_samples else _DEFAULT_MAGNIFIER_SAMPLES
             # VOLUME_WEIGHTED toggles a separate runtime knob; flip it
             # whenever the caller asked for that distribution OR set the
             # explicit ``magnifier_volume_weighted`` flag.
@@ -4507,7 +4504,8 @@ def _tv_tzinfo(meta: dict):
             return ZoneInfo(name)
         except Exception:
             pass
-    return timezone(timedelta(hours=fixed["utc_plus_8"]))
+    from verify_corpus import TV_CSV_TZ_OFFSET_HOURS
+    return timezone(timedelta(hours=TV_CSV_TZ_OFFSET_HOURS))
 
 
 def _parse_trade_dt(s: str, tz) -> int:
@@ -5273,10 +5271,10 @@ def _run_via_docker(strategy_dir: Path, ohlcv_path: Path, params: dict,
 
     # Magnifier dist/vw: mirror Strategy.run. 'VOLUME_WEIGHTED' is not a geometric
     # distribution — fall back to ENDPOINTS for the t-grid AND toggle vw.
-    dist = str(run_kwargs.get("magnifier_distribution") or "ENDPOINTS")
+    dist = str(run_kwargs.get("magnifier_distribution") or _DEFAULT_MAGNIFIER_GRID)
     vw = bool(run_kwargs.get("magnifier_volume_weighted")) or dist.upper() == "VOLUME_WEIGHTED"
     if dist.upper() == "VOLUME_WEIGHTED":
-        dist = "ENDPOINTS"
+        dist = _DEFAULT_MAGNIFIER_GRID
 
     # Keep the validated lot fields in the form older images understand.
     # Other numeric names may coincide with catalog fields (e.g. "mintick").
@@ -5331,7 +5329,7 @@ def _run_via_docker(strategy_dir: Path, ohlcv_path: Path, params: dict,
         input_tf=run_kwargs.get("input_tf") or "",
         script_tf=run_kwargs.get("script_tf") or "",
         bar_magnifier=bool(run_kwargs.get("bar_magnifier")),
-        magnifier_samples=int(run_kwargs.get("magnifier_samples") or 4),
+        magnifier_samples=int(run_kwargs.get("magnifier_samples") or _DEFAULT_MAGNIFIER_SAMPLES),
         magnifier_dist=dist,
         magnifier_volume_weighted=vw,
         trade_start_ms=trade_start_ms,
