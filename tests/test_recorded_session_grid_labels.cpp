@@ -78,12 +78,12 @@ struct Cell {
 };
 
 bool marked_hours(const char* session, int year, int first, int close,
-                  std::initializer_list<Cell> cells) {
+                  std::initializer_list<Cell> cells, int minutes = 60) {
     const auto calendar = nc::parse_session(session, "UTC");
-    const auto hour = nc::parse_timeframe("60");
-    if (!calendar || !hour) {
-        std::fprintf(stderr, "NOT COMPARED %s: expected session and hour, got %d and %d\n",
-                     session, bool(calendar), bool(hour));
+    const auto frame = nc::parse_timeframe(std::to_string(minutes));
+    if (!calendar || !frame) {
+        std::fprintf(stderr, "NOT COMPARED %s: expected session and timeframe, got %d and %d\n",
+                     session, bool(calendar), bool(frame));
         return false;
     }
     const auto midnight = nc::native_civil_days(year, 1, 2) * kDay;
@@ -92,10 +92,10 @@ bool marked_hours(const char* session, int year, int first, int close,
     bool ok = true;
     for (const auto& cell : cells) {
         const auto t = at(cell.at);
-        const auto native = nc::interval_containing(*calendar, *hour, t);
-        const auto cached = nc::interval_containing(*calendar, *hour, t, memo);
-        const auto open = pineforge::session_intraday_bucket_open_ms(t, 3600, "UTC", session);
-        const auto end = pineforge::session_intraday_bucket_end_ms(t, 3600, "UTC", session);
+        const auto native = nc::interval_containing(*calendar, *frame, t);
+        const auto cached = nc::interval_containing(*calendar, *frame, t, memo);
+        const auto open = pineforge::session_intraday_bucket_open_ms(t, minutes * 60, "UTC", session);
+        const auto end = pineforge::session_intraday_bucket_end_ms(t, minutes * 60, "UTC", session);
         const auto day = pineforge::CalendarPeriod::DAY;
         if (!native || !cached || native->open_ms != at(cell.open) || cached->open_ms != at(cell.open)
             || native->next_period_open_ms != at(cell.close) || cached->next_period_open_ms != at(cell.close)
@@ -109,6 +109,52 @@ bool marked_hours(const char* session, int year, int first, int close,
             ok = false;
         }
     }
+    return ok;
+}
+
+int hhmm(int minute) { return minute / 60 * 100 + minute % 60; }
+
+bool joined_extensions() {
+    // recorded TradingView session text
+    const char* session = "0930-1200A0900E0920-1206U1300-1600E1300-1611";
+    const auto calendar = nc::parse_session(session, "UTC");
+    if (!calendar || calendar->windows().size() != 2) {
+        std::fprintf(stderr, "NOT COMPARED %s: expected 2 windows, got %zu\n", session,
+                     calendar ? calendar->windows().size() : std::size_t{0});
+        return false;
+    }
+    const auto& morning = calendar->windows().front();
+    const auto& afternoon = calendar->windows().back();
+    const auto line = [&](int hours) { return hhmm(morning.anchor_minutes() + 60 * hours); };
+    const int first = hhmm(morning.start_minutes()), close = hhmm(afternoon.end_minutes());
+    const int lunch = hhmm(morning.extended_end_minutes()), last = hhmm(afternoon.extended_end_minutes());
+    // The next hourly cell is empty. The wider cell reaches the next open.
+    bool ok = marked_hours(session, 2025, first, close,
+        {{first, first, line(1)}, {line(1), line(1), line(2)}, {line(2), line(2), lunch},
+         {line(4), line(4), line(5)}, {line(5), line(5), line(6)}, {line(6), line(6), last}});
+    ok &= marked_hours(session, 2025, first, close,
+        {{first, first, line(2)}, {line(2), line(2), line(4)},
+         {line(4), line(4), line(6)}, {line(6), line(6), last}}, 120);
+    return ok;
+}
+
+bool night_grid() {
+    // Compare the same regular windows with and without a grid anchor.
+    const char* anchored = "1715-0300A1700U0915-1200E0914-1200U1300-1630E1259-1630";
+    const char* regular = "1715-0300U0915-1200E0914-1200U1300-1630E1259-1630";
+    const auto calendar = nc::parse_session(anchored, "UTC");
+    if (!calendar || calendar->windows().size() != 3) {
+        std::fprintf(stderr, "NOT COMPARED %s: expected 3 windows, got %zu\n", anchored,
+                     calendar ? calendar->windows().size() : std::size_t{0});
+        return false;
+    }
+    const int start = calendar->windows().front().start_minutes();
+    const int first = hhmm(start), close = hhmm(24 * 60 + calendar->windows().back().end_minutes());
+    const int hour = start - start % 60;
+    bool ok = marked_hours(anchored, 2025, first, close,
+        {{first, first, hhmm(hour + 60)}, {hhmm(hour + 60), hhmm(hour + 60), hhmm(hour + 120)}});
+    ok &= marked_hours(regular, 2025, first, close,
+        {{first, first, hhmm(start + 60)}, {hhmm(start + 60), hhmm(start + 60), hhmm(start + 120)}});
     return ok;
 }
 
@@ -166,6 +212,8 @@ int main() {
         {"0930-1200,1300-1600", hm(13, 45), hm(13, 0)},
     };
     int failures = marked_sessions() ? 0 : 1;
+    if (!joined_extensions()) ++failures;
+    if (!night_grid()) ++failures;
     for (const auto& row : rows) {
         for (const char* mask : {"", ":23456"}) {
             if (!check(row, mask)) ++failures;

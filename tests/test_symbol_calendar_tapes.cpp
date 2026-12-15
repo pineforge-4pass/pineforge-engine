@@ -393,7 +393,7 @@ void test_metadata_transport() {
     CHECK(via.differ == 0);
     // A day the count names but no key carries fails the run, naming it.
     Sessions gapped = calendar;
-    CalendarHost host(Probe::Flags, "1800-1700", "America/New_York");
+    CalendarHost host(Probe::Flags, "1700-1700", "America/New_York");
     host.set_syminfo_metadata("symbol_calendar_days", 3.0);
     host.set_syminfo_metadata("symbol_calendar_open:0", static_cast<double>(gapped[0].first));
     host.set_syminfo_metadata("symbol_calendar_close:0", static_cast<double>(gapped[0].second));
@@ -405,7 +405,7 @@ void test_metadata_transport() {
     CHECK(host.last_error().find("symbol calendar: session day 1 of 3 is missing")
           != std::string::npos);
     // Days out of order are refused, and nothing is installed.
-    CalendarHost refused(Probe::Flags, "1800-1700", "America/New_York");
+    CalendarHost refused(Probe::Flags, "1700-1700", "America/New_York");
     CHECK(!refused.set_symbol_calendar({{gapped[1].first, gapped[1].second},
                                         {gapped[0].first, gapped[0].second}}));
     CHECK(!refused.set_symbol_calendar({{gapped[0].second, gapped[0].first}}));
@@ -436,7 +436,7 @@ void test_metadata_per_run() {
                              flat_bar(calendar[0].first + 75 * kMinute)};
     // A reused host: the next run's announcement starts from none, so a day
     // it leaves out is missing, not the run before's.
-    CalendarHost host(Probe::Flags, "1800-1700", "America/New_York");
+    CalendarHost host(Probe::Flags, "1700-1700", "America/New_York");
     send_calendar(host, calendar, 3, {0, 1, 2});
     host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
     CHECK(host.last_error().empty());
@@ -452,7 +452,7 @@ void test_metadata_per_run() {
     CHECK(host.last_error().empty());
     CHECK(host.symbol_calendar().empty());
     // A day key whose index is no decimal number is no day.
-    CalendarHost malformed(Probe::Flags, "1800-1700", "America/New_York");
+    CalendarHost malformed(Probe::Flags, "1700-1700", "America/New_York");
     send_calendar(malformed, calendar, 2, {0});
     send_calendar(malformed, calendar, 2, {1}, "x");
     malformed.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
@@ -460,7 +460,7 @@ void test_metadata_per_run() {
           != std::string::npos);
     // An invalid announcement cannot erase the installed sessions.
     for (const double count : {std::nan(""), -1.0}) {
-        CalendarHost installed(Probe::Flags, "1800-1700", "America/New_York");
+        CalendarHost installed(Probe::Flags, "1700-1700", "America/New_York");
         send_calendar(installed, calendar, 2, {0, 1});
         installed.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
         CHECK(installed.last_error().empty());

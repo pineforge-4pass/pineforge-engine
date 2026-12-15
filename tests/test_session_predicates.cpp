@@ -315,7 +315,7 @@ static void test_session_2400_tapes() {
     static const ChartFacts charts[] = {
         {"w11-sess2400-btc15", "15", "UTC", "24x7"},
         {"w11-sess2400-btc1d", "1D", "UTC", "24x7"},
-        {"w11-sess2400-xau15", "15", "America/New_York", "1800-1700"},
+        {"w11-sess2400-xau15", "15", "America/New_York", "1700-1700"},
     };
     for (const ChartFacts& chart : charts) {
         bool ok = true;

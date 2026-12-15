@@ -22,9 +22,7 @@
  * is "M1", the Sunday-evening CME/FX opens included.
  *
  * What each reading gives on those bars, per host session string:
- *   1. the campaign's lane facts (config/symbol-lanes-v1.json of the maintainers' campaign verifier:
- *      ES1! "1700-1600" America/Chicago, EURUSD "1700-1700" and XAUUSD
- *      "1800-1700" America/New_York, 24x7 UTC for the crypto perp): the
+ *   1. the recorded TradingView session text for each symbol: the
  *      predicate, the kernel fact and TradingView agree on every bar;
  *   2. the same sessions spelled with TradingView's weekday mask ":23456":
  *      the kernel still agrees on every bar, and so does the predicate since
@@ -257,7 +255,7 @@ int main() {
         {"hm-g236-es1-60-dst-nov", "1700-1600", "America/Chicago", 0, 0},
         {"hm-g236-es1-60-thanksgiving", "1700-1600", "America/Chicago", 0, 0},
         {"hm-g236-eurusd-60-dst-mar", "1700-1700", "America/New_York", 0, 0},
-        {"hm-g236-xauusd-60-dst-mar", "1800-1700", "America/New_York", 0, 0},
+        {"hm-g236-xauusd-60-dst-mar", "1700-1700", "America/New_York", 0, 0},
         {"hm-g236-eth-60-24x7", "24x7", "UTC", 0, 0},
         // 2. the same sessions with a weekday mask: the Sunday-evening open
         //    is Monday's session, for the predicate too.
@@ -265,7 +263,7 @@ int main() {
         {"hm-g236-es1-60-dst-nov", "1700-1600:23456", "America/Chicago", 0, 0},
         {"hm-g236-es1-60-thanksgiving", "1700-1600:23456", "America/Chicago", 0, 0},
         {"hm-g236-eurusd-60-dst-mar", "1700-1700:23456", "America/New_York", 0, 0},
-        {"hm-g236-xauusd-60-dst-mar", "1800-1700:23456", "America/New_York", 0, 0},
+        {"hm-g236-xauusd-60-dst-mar", "1700-1700:23456", "America/New_York", 0, 0},
         // 3. a 24-hour day: "0000-2400" and the TradingView spelling
         //    "0000-0000" (both: always).
         {"hm-g236-eth-60-24x7", "0000-2400", "UTC", 0, 0},

@@ -336,7 +336,7 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
         calendar_clock_ms(ms, tz, !dated), -int64_t{60000} * stamp_minutes);
     const int64_t day = floor_div_day(clock), stamp = day * 1440 + stamp_minutes;
     const int64_t into = (clock % kMsPerDay + kMsPerDay) % kMsPerDay;  // elapsed since the day's stamp
-    const auto group = window_grid ? session_grid_policy::grid_at(*cal, static_cast<int>(into / 60000))
+    const auto group = window_grid ? session_grid_policy::grid_at(*cal, static_cast<int>(into / 60000), bucket_ms)
                                    : session_grid_policy::Grid{};
     const int close_minute = window_grid ? group.close : cal ? session_grid_policy::regular_end(*cal) : 1440;
     const int64_t day_start = dated ? calendar_sum(ms, -into) : session_wall_minute_ms(stamp, tz);
@@ -1015,14 +1015,14 @@ int64_t session_period_last_traded_close_ms(int64_t ms, const std::string& tz,
 /// Exclusive close (real epoch ms) of the session WINDOW that holds `ms`, where an intraday bucket
 /// that ends at `bucket_end_ms` is clipped. Only a restart ends a grid.
 static int64_t session_window_close_ms(int64_t ms, const std::string& tz,
-                                       const std::string& session, int64_t bucket_end_ms,
+                                       const std::string& session, int64_t bucket_ms, int64_t bucket_end_ms,
                                        std::optional<int64_t> next_input_ms) {
     const auto day = session_day_index_nominal(ms, tz, session);
     const auto* cal = schedule_on(session, tz, day);
     if (cal && cal->has_grid_marks()) {
         const auto stamp = day * 1440 + cal->origin_minutes();
         const auto minute = static_cast<int>((calendar_clock_ms(ms, tz, true) - stamp * 60000) / 60000);
-        const auto group = session_grid_policy::grid_at(*cal, minute);
+        const auto group = session_grid_policy::grid_at(*cal, minute, bucket_ms);
         const auto plain = session_wall_minute_ms(stamp + group.close, tz);
         if (group.extended == group.close || bucket_end_ms < plain) return plain;
         const auto end = session_wall_minute_ms(stamp + group.extended, tz);
@@ -1280,7 +1280,7 @@ std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
         if (target_seconds_ < kSecPerDay && has_trading_session(anchor_session_)
             && (!day || (hours && hours->has_grid_marks())))
             close = std::min(close, session_window_close_ms(cursor, anchor_tz_, anchor_session_,
-                                                           close, next_input_ms));
+                                                           target_seconds_ * 1000, close, next_input_ms));
         if (day) close = std::min(close, day->second);
         if (close <= cursor) return std::nullopt;
         if (close > horizon_ms) {
@@ -1419,7 +1419,7 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
     };
     const auto reaches_window_close = [&](int64_t end_ms) {
         const auto close = session_window_close_ms(
-            input_bar.timestamp, atz, asess, end_ms, next_input_ms);
+            input_bar.timestamp, atz, asess, target_seconds * 1000, end_ms, next_input_ms);
         return input_bar.timestamp + input_seconds * 1000 >=
             clip_intraday_end(input_bar.timestamp, end_ms, close);
     };

@@ -423,8 +423,7 @@ static bool nse_open(int wday, int minute) {
     if (wday == 0 || wday == 6) return false;
     return minute >= 9 * 60 + 15 && minute < 15 * 60 + 30;
 }
-// OANDA:XAUUSD (America/New_York 1800-1700, EDT): Sun 18:00 .. Fri 17:00 with
-// the 17:00-18:00 break.
+// The first trade comes an hour after the symbol's daily stamp.
 static bool oanda_open(int wday, int minute) {
     const int hour = minute / 60;
     if (hour == 17) return false;
@@ -755,7 +754,6 @@ public:
 static void test_single_feed_projection_and_previous_atr() {
     int before=failures;
     for (bool cfd : {false,true}) {
-        const char* session=cfd ? "1800-1700" : "1700-1700";
         std::vector<Bar> bars={
             {999,1999,0,999,1,utc_ms(2025,4,1)},
             {999,1999,0,999,1,utc_ms(2025,4,1,6)},
@@ -772,7 +770,7 @@ static void test_single_feed_projection_and_previous_atr() {
         }
         for (bool lookahead : {false,true}) {
             OtcDailyAtrHarness h(lookahead);
-            h.set_syminfo_timezone(NY);h.set_syminfo_session(session);
+            h.set_syminfo_timezone(NY);h.set_syminfo_session(FX);
             h.set_syminfo_type(cfd?"cfd":"forex");
             h.run(bars.data(),static_cast<int>(bars.size()),"15","15");
             CHECK(h.last_error().empty(),"OTC previous ATR run succeeds");

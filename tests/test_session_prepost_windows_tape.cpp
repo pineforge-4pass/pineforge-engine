@@ -15,8 +15,8 @@
  *     America/Chicago) at 15, 60 and 240 minutes: every bar is neither pre-
  *     nor post-market -- the 60-minute bars that open inside a break (TSE
  *     12:00, ZC 08:00) included;
- *   - CME_MINI:ES1! (1700-1600), OANDA:XAUUSD (1800-1700), OANDA:EURUSD
- *     (1700-1700) and BINANCE:ETHUSDT.P (24x7): every bar neither;
+ *   - CME_MINI:ES1!, OANDA:XAUUSD, OANDA:EURUSD and BINANCE:ETHUSDT.P:
+ *     every bar neither;
  *   - NASDAQ:AAPL, the one-window control that must not move: with extended
  *     hours the bars opening 04:00-09:15 ET are pre-market and 16:00-19:45
  *     post-market, without them none is.
@@ -152,7 +152,7 @@ int main() {
         {"ksw-flags-zc1-240", "1900-0745,0830-1320", "America/Chicago", "240", 50},
         // Overnight and 24-hour sessions (lane CG-ISMARKET's tapes).
         {"cgim-flags-es1-60-dst-mar", "1700-1600", "America/Chicago", "60", 210},
-        {"cgim-flags-xauusd-60-dst-mar", "1800-1700", "America/New_York", "60", 210},
+        {"cgim-flags-xauusd-60-dst-mar", "1700-1700", "America/New_York", "60", 210},
         {"cgim-flags-eurusd-60-dst-mar", "1700-1700", "America/New_York", "60", 220},
         {"cgim-flags-eth-60-24x7", "24x7", "UTC", "60", 97},
         // One window, the control: extended hours and regular hours.

@@ -905,7 +905,7 @@ std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const Sessi
         const int minute = static_cast<int>(civil_minutes(
             {local.tm_year + 1900, local.tm_mon + 1, local.tm_mday},
             local.tm_hour * 60 + local.tm_min) - base);
-        const auto group = session_grid_policy::grid_at(active, minute);
+        const auto group = session_grid_policy::grid_at(active, minute, bucket);
         const auto wall = [&](int offset) {
             return resolve_civil_minutes(active.timezone(), base + offset);
         };

@@ -54,7 +54,7 @@ inline int regular_end(const native_calendar::SessionCalendar& cal) {
     return cal.all_day() ? 1440 : std::min(end, 1440);
 }
 
-inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute) {
+inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute, std::int64_t bucket_ms) {
     Grid result;
     const auto& windows = cal.windows();
     if (windows.empty()) return result;
@@ -76,6 +76,13 @@ inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute) {
         const auto& w = windows[i];
         if (i != first && !w.joins_previous()) break;
         const int start = offset(cal, w.start_minutes());
+        // An inner extension can widen the last cell only if the entire
+        // following cell lies in the break. Never shorten a crossing cell.
+        if (minute < result.extended && result.close < result.extended && result.extended <= start) {
+            const auto from_anchor = [&](int m) { return (m - result.anchor) * std::int64_t{60000}; };
+            const auto line = (from_anchor(result.close) + bucket_ms - 1) / bucket_ms * bucket_ms;
+            if (line < from_anchor(result.extended) && line + bucket_ms <= from_anchor(start)) break;
+        }
         const int end = start + duration(w.start_minutes(), w.end_minutes());
         if (end > result.close) {
             result.close = std::min(end, result.next);

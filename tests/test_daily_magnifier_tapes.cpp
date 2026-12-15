@@ -21,10 +21,8 @@
 //    Both books are TradingView's 31 trades; the two tapes are identical, as
 //    no day of the window reaches the two legs in an order the daily bar's
 //    rule misreads.
-// 3. Without the daily feed the magnified run labels each day at the
-//    session's 18:00 ET open: every trade and every comment is then an hour
-//    off TradingView's, and nothing else differs -- the day-label rule
-//    (NativeExecutionConsumer::prepare_day_labels) is what dates them.
+// 3. The control supplies a shorter session without a daily feed. Its
+//    first window opens an hour after the recorded session's first window.
 //
 // Source-bound (includes pineforge/source): release profile only.
 
@@ -139,7 +137,7 @@ enum class Script { Bracket, Dip };
 struct XauDaily final : source::PineStrategyHost {
     Script script;
     std::vector<std::int64_t> chart;   // every chart bar the host published
-    explicit XauDaily(Script s) : script(s) {
+    XauDaily(Script s, const char* session) : script(s) {
         auto& cfg = fixture_configuration();
         cfg.initial_capital = 1000000.0;
         cfg.default_qty_type = static_cast<int>(QtyType::FIXED);
@@ -149,7 +147,7 @@ struct XauDaily final : source::PineStrategyHost {
         cfg.calc_on_order_fills = false;
         cfg.process_orders_on_close = false;
         initial_capital_ = cfg.initial_capital;
-        set_syminfo_session("1800-1700");
+        set_syminfo_session(session);
         set_syminfo_timezone("America/New_York");
         set_syminfo_mintick(0.001);
     }
@@ -186,9 +184,11 @@ struct Replay {
 
 bool same_price(double a, double b) { return std::abs(a - b) <= 1e-9; }
 
-Replay replay(const char* slug, Script script, bool magnified, bool daily_feed) {
+// recorded TradingView session text
+Replay replay(const char* slug, Script script, bool magnified, bool daily_feed,
+              const char* session = "1700-1700") {
     const auto tv = tape(slug);
-    XauDaily pine(script);
+    XauDaily pine(script, session);
     const auto daily = bars_of(kXauDaily, std::size(kXauDaily));
     const auto hourly = bars_of(kXauHourly, std::size(kXauHourly));
     if (daily_feed)
@@ -266,13 +266,12 @@ void test_bracket_tapes() {
 
 void test_without_the_daily_feed() {
     scenario = "without the daily feed";
-    // The session's 18:00 ET open labels each day: the same trades, every one
-    // an hour late.
-    const Replay dip = replay("xc-dmag-dip-xau1d", Script::Dip, true, false);
+    const char* shorter = "1800-1700";
+    const Replay dip = replay("xc-dmag-dip-xau1d", Script::Dip, true, false, shorter);
     CHECK(dip.trades == 20);
     CHECK(dip.equal == 0);
     CHECK(dip.hour_off == 20);
-    const Replay bracket = replay("xc-dmag-xau1d", Script::Bracket, true, false);
+    const Replay bracket = replay("xc-dmag-xau1d", Script::Bracket, true, false, shorter);
     CHECK(bracket.trades == 31);
     CHECK(bracket.equal == 0);
     CHECK(bracket.hour_off == 31);
