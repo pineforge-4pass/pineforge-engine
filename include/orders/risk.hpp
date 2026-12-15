@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <optional>
@@ -53,14 +52,13 @@ public:
         return std::exchange(pending_, Reason::None);
     }
 
-    // The first account look follows
-    // the round. A nonfinite reading is still a completed opening mark.
+    // The first account look after the opening round lifts yesterday's
+    // loss block, even when the new equity is nonfinite.
     void mark_day(double equity) {
         if (day_equity_) return;
         day_equity_ = equity;
-        // A spent allowance renews when the new day supplies a finite
-        // amount in account currency.
-        loss_reached_ &= !std::isfinite(loss_limit());
+        loss_reached_ = false;
+        loss_limit(); // Check for overflow when converting a percent to cash.
     }
 
     bool end_day(double equity) {
@@ -110,6 +108,7 @@ public:
         breach_ = LossBreach{price, tick, fills_};
     }
 
+    // A repeat of the fill price is still the same mark, even at the next open.
     void arrive(om::Ticket tick, double price) {
         if (breach_ && tick > breach_->tick && price != breach_->price)
             release_loss();

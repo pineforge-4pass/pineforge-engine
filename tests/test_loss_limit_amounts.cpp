@@ -72,10 +72,25 @@ int daily_boundary(bool percent) {
     return order_reading::compare(percent ? "daily percent" : "daily cash", expected,
         std::array{before, at, before_fill, after_fill, again, risk.refuses()});
 }
+
+int daily_loss_block_ends_with_the_day() {
+    using pine::orders::Risk;
+    Risk risk(200);
+    risk.limits.loss_per_day.amounts[1] = 3;
+    risk.mark_day(200);
+    risk.count_fill(1, 0, Risk::Reason::LossPerDay);
+    const bool blocked = risk.refuses();
+
+    risk.day();
+    risk.mark_day(pine::orders::infinity);
+    return order_reading::compare("a new day lifts the loss block even with nonfinite opening equity",
+        std::array{true, false}, std::array{blocked, risk.refuses()});
+}
 } // namespace
 
 int main() {
     bool ok = true;
+    ok &= daily_loss_block_ends_with_the_day() == 0;
     // Drawdown shares the threshold calculation, not the daily admission.
     // Kept at the earlier value: no TradingView reading yet.
     constexpr std::array drawdown{7.0, 7.0, 6.0, 6.0};

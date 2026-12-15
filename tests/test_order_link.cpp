@@ -1672,12 +1672,12 @@ void loss_at_overflow(bool percent) {
         machine.look(101);
         machine.start();
         s.enter("later", 1, 1);
-        check("later entry", percent ? 0u : 1u, machine.jump(101).size());
+        check("later entry", 1u, machine.jump(101).size());
         machine.look(101);
         check("no fresh close", 0u, machine.margin_call(101).size());
         machine.start();
         s.link.close_all();
-        check("later script close", percent ? 0u : 1u, machine.jump(101).size());
+        check("later script close", 1u, machine.jump(101).size());
         check("end of day", 0, machine.held());
     }
 }
