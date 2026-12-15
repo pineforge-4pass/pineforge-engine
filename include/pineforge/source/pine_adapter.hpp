@@ -1569,6 +1569,7 @@ public:
 private:
     friend class PineExecutionAdapter;
     const OrderLink* link() const noexcept;
+    int visit(const std::function<bool(const OrderLink::StandingOrder&)>& read) const;
     bool at(int index, OrderLink::StandingOrder& row) const noexcept;
     const PineExecutionAdapter* owner_ = nullptr;
 };
@@ -1579,15 +1580,6 @@ public:
         std::uint64_t incarnation = 0;
         PlacementSnapshot snapshot{};
         bool staged = false;
-    };
-    struct FixtureCloseCallsite {
-        std::uint64_t token = 0;
-        bool active = false;
-        double target = 0.0;
-        int calls = 0;
-        SourceId id{};
-        std::string comment{};
-        std::uint64_t queue_sequence = 0;
     };
     // Keep the legacy host's construction surface valid. A null
     // host means this compatibility carrier has no lowering authority.
@@ -1614,9 +1606,6 @@ public:
     // Test seam: forwards the spill predicate from the adapter to its cohort table.
     void fixture_spill_predicate(bool (*predicate)(const std::string&)) noexcept {
         cohorts_by_id_.fixture_spill_predicate(predicate);
-    }
-    void fixture_verify_source_entry_slots(bool enabled) noexcept {
-        fixture_verify_source_entry_slots_ = enabled;
     }
     std::uint64_t fixture_auxiliary_disk_bytes() const noexcept;
     std::uint64_t fixture_erased_digest() const noexcept { return placement_.erased_digest(); }
@@ -1697,8 +1686,7 @@ public:
     std::int64_t chart_day_key(std::int64_t timestamp_ms) const;
 
     const PendingIntentView& pending_intent_view() const noexcept { return pending_view_; }
-    // Read-only fixture facade for command-boundary rows that have not yet
-    // become live native requests.  It never participates in matching.
+    // Return the orders standing at the call, in the machine's order.
     std::vector<FixturePendingSnapshot> fixture_pending_snapshots() const;
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
     // Ownership boundary control: bypass source admission for a stored limit.
@@ -1707,24 +1695,13 @@ public:
         set_risk_max_drawdown(value, percent);
     }
 #endif
-    // Fixture-only read of the source cohort's currently live quantity. It
-    // projects the adapter's truthful opening facts; it does not recreate the
-    // deleted executable id ledger.
+    // Fixture-only read of the units still held under this entry id.
     double source_unclosed_qty_for(const SourceId& id) const noexcept {
-        return cohort_exposure_for(id);
+        return fixture_close_logical_units(id);
     }
     int source_entry_slot_count() const noexcept;
     double fixture_close_logical_units(const SourceId&) const noexcept;
-    std::size_t fixture_close_logical_count() const noexcept {
-        return close_logical_units_.size();
-    }
-    double fixture_close_pending_debt() const noexcept {
-        return close_batch_pending_debt_;
-    }
-    double fixture_close_admitted_total() const noexcept {
-        return close_batch_admitted_total_;
-    }
-    std::vector<FixtureCloseCallsite> fixture_close_callsites() const;
+    std::size_t fixture_close_logical_count() const noexcept;
 
     void set_risk_direction(int direction) noexcept;
     void set_risk_max_cons_loss_days(int value) noexcept;
@@ -1753,9 +1730,6 @@ public:
     void begin_source_evaluation() noexcept;
     const std::vector<HistoryTickCoverage>& history_tick_coverage() const noexcept {
         return history_coverage_;
-    }
-    bool fixture_named_entry_cancel_active(const SourceId& id) const noexcept {
-        return named_entry_cancel_tokens_.find(id) != named_entry_cancel_tokens_.end();
     }
     std::uint64_t command_sequence_for_exit(const SourceId& exit_id,
                                             const SourceId& from_entry = {}) const;
@@ -2000,41 +1974,6 @@ private:
         std::int32_t decline_bar = -1;
     };
 
-    struct NamedEntryCancelToken {
-        std::uint64_t entry_incarnation = 0;
-        std::uint64_t surviving_exit_incarnation = 0;
-    };
-
-    // One strategy.close call site on one bar: TradingView keeps one order
-    // per site. Its quantity and comment are the last effective call's, the
-    // id its fill books against the first effective call's.
-    struct CloseCallsiteState {
-        bool active = false;
-        std::uint64_t token = 0;
-        int calls = 0;
-        SourceId first_id{};
-        SourceId id{};
-        std::string comment{};
-        double target = 0.0;
-        std::uint64_t queue_sequence = 0;
-        // Per-site POOC close-batch retired-exit scratch (#1010, #1131): tracks
-        // exit legs retired by this site's close so only a subsequent
-        // strategy.cancel() naming one of those exits enables the deferred-flip
-        // carry. Stored in the map node value so adapter/host layouts stay
-        // unchanged and lifetime matches the close batch.
-        std::array<std::uint64_t, 8> retired_exit_incarnations{};
-        std::uint8_t retired_exit_count = 0;
-        bool old_exit_cancelled = false;
-    };
-
-    // One opening fill's share of the close ledger: the units entered under
-    // `id` that no close has booked yet. Records keep fill order; adjacent
-    // records of one id merge.
-    struct CloseLedgerRecord {
-        SourceId id{};
-        double units = 0.0;
-    };
-
     NativeStrategyHost& require_host() const;
     bool modeled_input() const;
     // Erases the placement rows no reader can reach again
@@ -2046,7 +1985,6 @@ private:
     // Writes one trade's exit phase, refolding when the write lands below the
     // final mark.
     void set_exit_phase(std::size_t trade_index, std::uint8_t phase);
-    double cohort_exposure_for(const SourceId&) const noexcept;
     double cohort_exposure_for(const CohortFacts&) const noexcept;
     compat::pine::CapClock cap_clock(const NativeDecisionContext&) const;
     compat::pine::Calculation cap_calculation(const NativeDecisionContext&) const;
@@ -2169,49 +2107,10 @@ private:
         bool shadowed = false;
     };
     std::unordered_map<std::uint64_t, OpeningExitFacts> opening_exit_facts_;
-    std::unordered_map<SourceId, NamedEntryCancelToken> named_entry_cancel_tokens_;
-    // An exit bound to its entry id whose working order a strategy.cancel of
-    // the id withdrew (PlacementSnapshot::pending_bound_exit): TradingView
-    // keeps the binding, so the id's next entry order re-arms the exit as
-    // called. The native request ends with its parent order, so the call is
-    // kept here, one per (exit id, entry id) pair.
-    struct IdBoundExit {
-        SourceId exit_id;
-        SourceId from_entry;
-        PineExitLevels levels;
-        double qty_percent = std::numeric_limits<double>::quiet_NaN();
-        double qty = std::numeric_limits<double>::quiet_NaN();
-        std::string comment;
-        std::string oca_name;
-        double requested_qty_percent = std::numeric_limits<double>::quiet_NaN();
-    };
-    std::vector<IdBoundExit> id_bound_exits_;
-    // The close ledger: per id, the units entered under it that no close has
-    // booked yet (close_logical_units_), and the same units by opening fill
-    // in fill order (close_ledger_records_), which a booking beyond its id's
-    // own units spills over oldest first.
-    std::map<SourceId, double> close_logical_units_;
-    std::vector<CloseLedgerRecord> close_ledger_records_;
-    // The pyramiding records: one per entry fill, unmerged, with the incarnation
-    // of the opening that filled it, booked as the close ledger books
-    // (book_pyramiding_records); kept only under pyramiding above one.
-    struct PyramidingRecord {
-        SourceId id{};
-        std::uint64_t incarnation = 0;
-        double units = 0.0;
-    };
-    std::vector<PyramidingRecord> pyramiding_records_;
-    // The partial strategy.exit children that filled, keyed
-    // exit_id "\x1f" from_entry, to the entry incarnation they filled under.
-    std::unordered_map<SourceId, std::uint64_t> exit_tombstones_;
-    std::map<std::uint64_t, CloseCallsiteState> close_batch_callsites_;
-    std::int32_t close_batch_bar_ = -1;
-    // Whether a close has booked a pyramiding record while an earlier one kept
-    // units: until then the records are the open lots, oldest first.
-    bool pyramiding_records_diverged_ = false;
-    std::uint64_t close_batch_queue_sequence_ = 0;
-    double close_batch_pending_debt_ = 0.0;
-    double close_batch_admitted_total_ = 0.0;
+    // Preserve the host layout without constructing the retired ledgers.
+    alignas(std::map<SourceId, double>) [[maybe_unused]] std::byte reserved_ledger_bytes[
+        2 * sizeof(std::map<SourceId, double>) + 3 * sizeof(std::vector<SourceId>)
+        + 2 * sizeof(std::unordered_map<SourceId, std::uint64_t>) + 4 * sizeof(std::uint64_t)];
     std::uint64_t receipt_cursor_ = 0;
     std::uint64_t last_applied_ordinal_ = 0;
     bool materializing_relative_ = false;
@@ -2326,11 +2225,9 @@ private:
     // Diagnostic work counter: written from const methods, never read by a
     // decision, deliberately outside source state and the broker hash.
     mutable PendingScanWork pending_scan_work_{};
-    // Derived decision cache, maintained from CohortFacts::opened pushes,
-    // erases and whole-vector clears, asserted against those hashed vectors
-    // in non-Release builds and checked by the fixture oracle in Release.
+    // The retirement population counts only the fixture table's slots.
     std::size_t cohort_opened_slot_count_ = 0;
-    bool fixture_verify_source_entry_slots_ = false;
+    std::uint8_t : 8;
     // Used by the pending view's opening shape query.
     bool bar_magnifier_ = false;
     // The bound host's PineStrategyHost view (pine_view_of),

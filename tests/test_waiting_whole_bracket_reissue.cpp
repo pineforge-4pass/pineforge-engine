@@ -29,54 +29,42 @@ public:
         if (bar == 3) {
             strategy_order("Park", true, 1, 50);
             park = working("Park");
-            int originals = 0;
-            for (const auto& w : native_working_requests()) {
-                const auto& request = w.definition->request;
-                if (request.label != "Guard") continue;
-                need(request.comment == "old" && std::holds_alternative<no::Limit>(request.trigger),
-                     "unexpected original bracket definition");
-                if (++originals == 1) old = w.definition->handle;
-            }
-            need(originals == (split ? 1 : 2) && projected("Guard") > 0,
+            need(park && targets(!split, "old") == (split ? 1 : 2),
                  "wrong initial whole or per-entry bracket");
-            wait_for(old, park);
-            before = book().last_ordinal();
             issue(split, "new");
-            after = book().last_ordinal();
-            hidden_live = book().find_live(old) != nullptr;
-            for (const auto& w : book().live()) {
-                if (w.request().label != "Guard") continue;
-                if (w.request().comment == "old") ++old_live;
-                if (w.request().comment == "new" && std::holds_alternative<no::Limit>(w.request().trigger))
-                    ++new_live;
-            }
+            new_live = targets(split, "new");
+            need(working("Park") == park, "reissue changed the independent limit");
             pf_pending_order_v1_t first{};
             new_projected = projected("Guard", &first) > 0 && std::string(first.comment) == "new";
         }
     }
     void check(Checks& checks) const {
-        need(last_run_status() == 0 && last_error().empty() && callbacks == 5 && before && after >= before,
+        need(last_run_status() == 0 && last_error().empty() && callbacks == 5 && park,
              "missing completed reissue");
-        int user = 0;
-        for (const auto& row : native_events(before)) {
-            if (!row.command || row.ordinal > after) continue;
-            const auto* end = std::get_if<no::CancelledEvent>(&*row.command);
-            if (!end || end->handle() != old) continue;
-            const auto* wait = std::get_if<no::Wait>(&end->prior_authority);
-            if (wait && wait->parent == park && end->reason == no::CancelReason::User) ++user;
-        }
-        checks.equal("waiting limit cancelled at reissue", user, 1);
-        checks.equal("original hidden handle live", hidden_live, false);
-        checks.equal("live old definitions", old_live, 0);
         checks.equal("live new limits", new_live, split ? 2 : 1);
         checks.equal("new definition in projection", new_projected, true);
+        checks.equal("surviving targets", targets(split, "new"), new_live);
     }
 private:
     const bool split;
-    Handle park{}, old{};
-    int callbacks = 0, old_live = 0, new_live = 0;
-    std::uint64_t before = 0, after = 0;
-    bool hidden_live = false, new_projected = false;
+    // A whole target is one price across the two lots.
+    int targets(bool per_entry, const char* comment) const {
+        double lower = 0, upper = 0;
+        link_.standing_orders([&](const auto& row) {
+            if (row.id != "Guard") return true;
+            need(row.comment == comment, "stale exit after replacement");
+            need(per_entry ? row.limit == 110 || row.limit == 112 : row.limit == 130,
+                 "wrong replacement price");
+            (row.limit == 112 ? upper : lower) += row.units;
+            return true;
+        });
+        need(lower == (per_entry ? 2 : 5) && upper == (per_entry ? 3 : 0),
+             "targets did not cover both lots");
+        return (lower > 0) + (upper > 0);
+    }
+    std::uint64_t park = 0;
+    int callbacks = 0, new_live = 0;
+    bool new_projected = false;
 };
 } // namespace
 

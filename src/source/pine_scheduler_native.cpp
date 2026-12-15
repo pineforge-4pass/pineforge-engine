@@ -820,6 +820,7 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
     const auto calculate = [&](const OrderLink::Piece& so_far, bool closing) {
         // A fill calculation still sees the complete chart bar. History
         // ticks see only the prices that the walk has reached.
+        if (coof && !closing && !detail::run_consumer(host).begin_fill_calculation()) return;
         Bar working = chart;
         if (history_mode_) {
             const auto& reached = supplied ? host.link_.run_->so_far : so_far;

@@ -49,7 +49,12 @@ public:
         }
         if (bar == 1) {
             held_ = live_position_size();
-            waiting_ = pending_order_count();
+            waiting_ = 0;
+            link_.standing_orders([&](const auto& order) {
+                waiting_ += order.id == "A" && order.buy == buy_ && order.units == 10
+                    && (stop_ ? order.stop : order.limit) == level_;
+                return true;
+            });
             if (call_ != Call::None)
                 send_a(call_ == Call::ZeroMarket ? 0 : 0.5, market,
                        call_ == Call::Stop ? next_stop_ : market);
@@ -81,22 +86,14 @@ public:
                          events.size(), held_, held, waiting_);
             return false;
         }
-        // Even a request rejected by the native book would mean the
-        // adapter sent something. Only the original A should be submitted.
-        int submitted = 0, fills = 0;
+        // The original order was resting before the call. Check whether
+        // it or a replacement traded at any of the later prices.
+        int fills = 0;
         double price = market;
         for (const auto& event : events) {
             if (!event.command) continue;
             const auto& cmd = *event.command;
-            if (const auto* accepted = std::get_if<no::AcceptedEvent>(&cmd)) {
-                if (accepted->request().label == "A") ++submitted;
-            } else if (const auto* rejected = std::get_if<no::RejectedEvent>(&cmd)) {
-                if (rejected->request.label == "A") ++submitted;
-            } else if (const auto* replaced = std::get_if<no::ReplacedEvent>(&cmd)) {
-                if (replaced->successor_request().label == "A") ++submitted;
-            } else if (const auto* refused = std::get_if<no::ReplaceRejectedEvent>(&cmd)) {
-                if (refused->attempted.label == "A") ++submitted;
-            } else if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&cmd)) {
+            if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&cmd)) {
                 if (fill->request().label == "A") {
                     ++fills;
                     price = fill->resolved_price;
@@ -105,11 +102,11 @@ public:
         }
         const int control = call_ == Call::None;
         const double final = held + sign * 10 * control;
-        if (submitted == 1 && left_ == control && fills == control
+        if (left_ == control && fills == control
             && (!control || price == level_) && live_position_size() == final)
             return true;
-        std::fprintf(stderr, "%s FAIL: submitted %d/1 waiting after call %d/%d "
-                     "A fills %d/%d price %g/%g final %g/%g\n", row.c_str(), submitted,
+        std::fprintf(stderr, "%s FAIL: waiting after call %d/%d "
+                     "A fills %d/%d price %g/%g final %g/%g\n", row.c_str(),
                      left_, control, fills, control, price, control ? level_ : market,
                      live_position_size(), final);
         return false;

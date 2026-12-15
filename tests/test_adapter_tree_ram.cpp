@@ -407,11 +407,11 @@ public:
         const auto broker_before = broker_state_hash();
         const auto source_before = source_hash();
         const auto bytes_before = snapshot(*slab());
-        const auto requests_before = native_working_requests().size();
+        const auto requests_before = pending_order_count();
         capacity_failure("cohort_ids_total", [&] { strategy_order("B", true, 1.0); });
         require(broker_state_hash() == broker_before && source_hash() == source_before
                 && snapshot(*slab()) == bytes_before
-                && native_working_requests().size() == requests_before,
+                && pending_order_count() == requests_before,
                 "accepted-opening capacity fails before commands, origins and source publication");
         // A already owns handle 1. A refused B must not consume handle 2.
         require(cohort_open().value == 2, "cohort overflow consumes no kernel cohort handle");
@@ -435,10 +435,10 @@ public:
         require(live_position_size() > 0.0, "reversal ticket witness has a filled first side");
         const auto broker_before = broker_state_hash();
         const auto source_before = source_hash();
-        const auto requests_before = native_working_requests().size();
+        const auto requests_before = pending_order_count();
         capacity_failure("cohort_ids_total", [&] { strategy_entry("B", false); });
         require(broker_state_hash() == broker_before && source_hash() == source_before
-                && native_working_requests().size() == requests_before
+                && pending_order_count() == requests_before
                 && cohort_open().value == 2,
                 "reversal cohort ticket refuses before the opposite side gets a member");
         checked = true;
@@ -462,10 +462,10 @@ public:
         strategy_close_all();
         const auto broker_before = broker_state_hash();
         const auto source_before = source_hash();
-        const auto requests_before = native_working_requests().size();
+        const auto requests_before = pending_order_count();
         capacity_failure("cohort_ids_total", [&] { strategy_entry("B", false); });
         require(broker_state_hash() == broker_before && source_hash() == source_before
-                && native_working_requests().size() == requests_before
+                && pending_order_count() == requests_before
                 && cohort_open().value == 2,
                 "close-all second-side ticket refuses before the new cohort gets a member");
         checked = true;

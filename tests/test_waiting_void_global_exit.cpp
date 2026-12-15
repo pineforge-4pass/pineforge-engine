@@ -13,85 +13,40 @@ public:
         const int bar = pine_bar_index();
         need(bar == callbacks++, "missing or repeated chart bar");
         if (bar == 0) {
-            need(physical_position().signed_units == 0 && book().live().empty(),
+            need(physical_position().signed_units == 0 && pending_order_count() == 0,
                  "void exit requires a flat position and no pending parent");
             strategy_exit("Guard", "", 120, opening == Opening::ParentFirst ? 80 : absent);
-            limit = working("Guard");
             strategy_order("Park", true, 1, 50);
             park = working("Park");
-            if (opening == Opening::ParentFirst) {
-                stop = working<no::Stop>("Guard");
-                wait_for(limit, park, true);
-                wait_for(stop, limit, true);
-            } else {
-                wait_for(limit, park);
-            }
+            need(park != 0, "missing separate resting order");
         }
         if (bar == 1) {
-            pf_pending_order_v1_t row{};
-            need(projected("Guard", &row) == 1 && row.from_entry[0] == '\0'
-                 && row.created_position_side == static_cast<int>(PositionSide::FLAT)
-                 && live_count("Guard") == (stop.incarnation ? 2 : 1),
-                 "original void exit was not on both books before the entry");
+            need(working("Park") == park, "unrelated resting order was withdrawn");
             strategy_entry("X", true, opening == Opening::Priced ? 96 : absent, absent, 3);
         }
     }
     void check(Checks& checks) const {
         need(last_run_status() == 0 && last_error().empty() && callbacks == 4 && openings == 1,
              "incomplete run or missing opening observation");
-        int user = 0, dependent = 0, ends = 0, misses = 0, observed = 0;
-        std::uint64_t limit_end = 0;
-        for (const auto& row : native_events(0)) {
-            if (!row.command) continue;
-            if (const auto* end = std::get_if<no::CancelledEvent>(&*row.command)) {
-                if (end->handle() != limit && end->handle() != stop) continue;
-                ++ends;
-                if (end->ordinal <= fill_ordinal || end->ordinal > after_opening) continue;
-                const auto* wait = std::get_if<no::Wait>(&end->prior_authority);
-                if (end->handle() == limit && wait && wait->parent == park
-                    && end->reason == no::CancelReason::User) {
-                    ++user;
-                    limit_end = end->ordinal;
-                }
-                if (end->handle() == stop && wait && wait->parent == limit
-                    && end->reason == no::CancelReason::OwnerGone && limit_end && end->cause
-                    && end->cause->run == limit.run && end->cause->ordinal == limit_end)
-                    ++dependent;
-            } else if (const auto* miss = std::get_if<no::NotWorkingEvent>(&*row.command)) {
-                if (miss->target == limit || miss->target == stop) ++misses;
-            } else if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
-                if (fill->ordinal == fill_ordinal && fill->request().label == "X") ++observed;
-            }
-        }
-        need(observed == 1, "missing opening in retained journal");
         const bool keep = opening == Opening::Priced;
-        checks.equal("User cancel at market opening", user, keep ? 0 : 1);
-        checks.equal("OwnerGone caused by limit cancel", dependent, stop.incarnation ? 1 : 0);
-        checks.equal("all cancels", ends, keep ? 0 : stop.incarnation ? 2 : 1);
-        checks.equal("redundant cancels", misses, 0);
-        checks.equal("live Guard at opening", live_after, keep ? 1 : 0);
         checks.equal("projected Guard at opening", projected_after, keep ? 1 : 0);
-        checks.equal("original unarmed limit retained", waiting_after, keep);
+        checks.equal("original limit retained", waiting_after, keep);
+        checks.equal("independent resting limit retained", working("Park"), park);
     }
 private:
     void on_native_applied_event(const no::ExecutionAppliedEvent& fill,
                                  const NativeDecisionContext&) override {
         if (fill.request().label != "X") return;
         need(fill.interval_index() == 2 && fill.opened_units == 3 && fill.closed_units == 0
-             && book().find_live(park), "missing first entry beside separate resting parent");
+             && working("Park") == park, "missing first entry beside separate resting parent");
         ++openings;
-        fill_ordinal = fill.ordinal;
-        after_opening = book().last_ordinal();
-        live_after = live_count("Guard");
-        projected_after = projected("Guard");
-        const auto* leg = book().find_live(limit);
-        const auto* wait = leg ? std::get_if<no::Wait>(&leg->authority) : nullptr;
-        waiting_after = wait && wait->parent == park && !native_working_request(limit);
+        pf_pending_order_v1_t row{};
+        projected_after = projected("Guard", &row);
+        waiting_after = projected_after == 1 && row.limit_price == 120 && row.from_entry[0] == '\0';
     }
     const Opening opening;
-    Handle limit{}, park{}, stop{};
-    int callbacks = 0, openings = 0, live_after = -1, projected_after = -1;
-    std::uint64_t fill_ordinal = 0, after_opening = 0;
+    std::uint64_t park = 0;
+    int callbacks = 0, openings = 0, projected_after = -1;
     bool waiting_after = false;
 };
 } // namespace

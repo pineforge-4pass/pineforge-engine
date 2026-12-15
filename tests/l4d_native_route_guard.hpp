@@ -249,16 +249,6 @@ protected:
     std::size_t l4d_close_logical_count() const noexcept {
         return adapter_.fixture_close_logical_count();
     }
-    double l4d_close_pending_debt() const noexcept {
-        return adapter_.fixture_close_pending_debt();
-    }
-    double l4d_close_admitted_total() const noexcept {
-        return adapter_.fixture_close_admitted_total();
-    }
-    std::vector<PineExecutionAdapter::FixtureCloseCallsite>
-    l4d_close_callsites() const {
-        return adapter_.fixture_close_callsites();
-    }
 
     std::vector<L4dIntentRow>& l4d_pending_rows() const {
         l4d_pending_rows_.clear();

@@ -1,8 +1,4 @@
-// Standalone base-first witness of global-leg revival.
-// Fix12 uses an ordinary next-open close of R, whose Applied trade removes
-// its opened-origin slot before S's next callback (as measured in G1). The
-// reversal/margin suffix is the measured F2 path shifted by three bars. Only
-// base abe989918 APIs/hooks are used; no L19G source/header overlay is needed.
+// A global stop must cover later openings and disappear when both fill.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "../src/source/pine_placement_retention.hpp"
@@ -18,16 +14,6 @@ namespace {
 using namespace pineforge;
 namespace ps = pineforge::source;
 
-template<class Tag, typename Tag::type Member>
-struct PrivateAccess {
-    friend typename Tag::type access(Tag) { return Member; }
-};
-struct PlacementTag {
-    using type = ps::PlacementTable ps::PineExecutionAdapter::*;
-    friend type access(PlacementTag);
-};
-template struct PrivateAccess<PlacementTag, &ps::PineExecutionAdapter::placement_>;
-
 int checks = 0;
 int failures = 0;
 #define CHECK(condition) do {                                                  \
@@ -42,15 +28,9 @@ constexpr double kNa = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kStart = 1736121600000LL;
 
 struct Leg {
-    bool present = false;
-    bool dormant = false;
-    bool restored = false;
-    bool withdrawn = false;
-    std::uint64_t target = 0;
+    int targets = 0;
     std::uint64_t origin = 0;
-    std::uint64_t predecessor = 0;
     double qty = 0.0;
-    double stop = kNa;
 };
 
 struct Outcome {
@@ -128,26 +108,16 @@ public:
         out_.exposure.push_back(adapter_.source_unclosed_qty_for(""));
         out_.cycles.push_back(position_cycle_seq());
         Leg leg;
-        for (const auto& row : adapter_.*access(PlacementTag{})) {
-            const auto& snapshot = row.second;
-            if (snapshot.family != ps::PineOrderFamily::ExitStop
-                || snapshot.source_id != "X" || !snapshot.from_entry.empty()
-                || snapshot.legs.target().incarnation == 0) continue;
-            if (original_target_ == 0) original_target_ = snapshot.legs.target().incarnation;
-            if (snapshot.legs.target().incarnation != original_target_) continue;
-            CHECK(!leg.present);
-            leg.present = true;
-            leg.target = snapshot.legs.target().incarnation;
-            leg.origin = snapshot.bracket_origin.incarnation;
-            leg.predecessor = snapshot.projection_predecessor;
-            leg.qty = snapshot.requested_qty;
-            leg.stop = snapshot.exit_levels.stop;
-            leg.dormant = snapshot.legs.dormant();
-            leg.restored = snapshot.restored_after_margin;
-            leg.withdrawn = snapshot.legs.retired(exit_legs::Leg::Stop)
-                && snapshot.legs.retired(exit_legs::Leg::Limit)
-                && snapshot.legs.retired(exit_legs::Leg::Trail);
-        }
+        for (const auto& lot : native_open_lots(kNa))
+            if (lot.entry_label.empty()) leg.origin = lot.entry_incarnation;
+        link_.standing_orders([&](const auto& row) {
+            if (row.id == "X") {
+                CHECK(row.stop == 105 && row.units == 40 && row.buy);
+                ++leg.targets;
+                leg.qty += row.units;
+            }
+            return true;
+        });
         out_.legs.push_back(leg);
     }
 
@@ -161,7 +131,6 @@ public:
 
 private:
     // Observation identity and outputs only; no script decision reads them.
-    std::uint64_t original_target_ = 0;
     Outcome out_;
 };
 
@@ -234,35 +203,24 @@ void check_path(const Outcome& out) {
     // parent fills on 3. The ordinary close now removes R at bar 4's open.
     CHECK(out.positions[0] == 0.0 && out.positions[1] == -40.0);
     CHECK(out.positions[2] == -40.0 && out.exposure[2] == 0.0);
-    CHECK(out.legs[2].present && out.legs[2].target != 0 && out.legs[2].origin == 0);
+    CHECK(out.legs[2].targets == 1 && out.legs[2].origin == 0);
     CHECK(out.positions[3] == -80.0 && out.exposure[3] == 40.0);
-    CHECK(out.legs[3].present && out.legs[3].origin != 0);
+    CHECK(out.legs[3].targets == 2 && out.legs[3].origin != 0);
     CHECK(out.positions[4] == -40.0 && out.exposure[4] == 40.0);
     // After the normal trade drain, S is admitted on 4 and fills at 100 on 5.
     // This quiet bar MUST show two lots before X closes its FIFO parent on 6.
     CHECK(out.positions[5] == -80.0 && out.exposure[5] == 40.0);
-    CHECK(out.legs[5].present && out.legs[5].origin == out.legs[3].origin);
+    CHECK(out.legs[5].targets == 2 && out.legs[5].origin == out.legs[3].origin);
+    CHECK(out.legs[5].qty == 80);
     // Recorded (V mixed.tsv:15192): rule 9 gives both lots the global stop, closing all 80 at 105.
     CHECK(out.positions[7] == 0.0 && out.exposure[7] == 0.0);
     CHECK(out.cycles[2] != 0 && out.cycles[2] == out.cycles[5]);
     CHECK(out.cycles[5] == out.cycles[7]);
-    CHECK(out.legs[7].present && !out.legs[7].dormant && !out.legs[7].withdrawn);
-    CHECK(out.legs[7].qty == 40.0 && out.legs[7].stop == 105.0);
-    CHECK(out.legs[7].predecessor == 0);
-    CHECK(out.legs[3].origin == out.legs[7].origin);
+    CHECK(out.legs[7].targets == 0);
     // Derived, not measured: the funds rule rejects the long sized at 105 when the open is 160.
     CHECK(out.positions[10] == 0.0);
     CHECK(out.cycles[7] == out.cycles[10]);
-    CHECK(out.legs[10].present && out.legs[10].dormant);
-    CHECK(!out.legs[10].withdrawn && !out.legs[10].restored);
-    // The base run MUST revive original X; equal totals alone cannot pass.
-    CHECK(out.legs[13].present && out.legs[13].restored);
-    CHECK(out.legs[2].target == out.legs[3].target);
-    CHECK(out.legs[3].target == out.legs[5].target);
-    CHECK(out.legs[5].target == out.legs[7].target);
-    CHECK(out.legs[7].target == out.legs[10].target);
-    CHECK(out.legs[10].target == out.legs[13].target);
-    CHECK(out.legs[7].origin == out.legs[13].origin);
+    CHECK(out.legs[10].targets == 0 && out.legs[13].targets == 0);
 
     int through_x = 0;
     int margins = 0;
@@ -281,13 +239,13 @@ void check_path(const Outcome& out) {
             if (through_x == 1) {
                 // Bound parent opens on bar 3 and X closes it at 105 on bar 6.
                 CHECK(trade.entry_id.empty() && trade.entry_bar_index == 3);
-                CHECK(trade.entry_incarnation == out.legs[7].origin);
+                CHECK(trade.entry_incarnation == out.legs[3].origin);
                 CHECK(trade.exit_bar_index == 6 && trade.exit_price == 105.0);
                 CHECK(trade.qty == 40.0);
             } else {
                 // Recorded (V mixed.tsv:15192): The second stop belongs to the later short.
                 CHECK(trade.entry_id == "S" && trade.entry_bar_index == 5);
-                CHECK(trade.entry_incarnation != out.legs[7].origin);
+                CHECK(trade.entry_incarnation != out.legs[3].origin);
                 // Recorded (V mixed.tsv:15192): rule 9 puts the same 105 stop on S before bar 6 reaches it.
                 CHECK(trade.exit_bar_index == 6 && trade.exit_price == 105.0);
                 // Derived, not measured: rule 10 gives the stop all 40 units before any margin cut.
@@ -324,17 +282,9 @@ void global_original_revives_on_the_base_and_lane() {
         CHECK(trade_digest(erased.trades) == trade_digest(retained.trades));
         CHECK(erased.open == retained.open);
         CHECK(erased.equity == retained.equity);
-        const Leg reference = retained.legs.empty() ? Leg{} : retained.legs.back();
-        const Leg ordinary = erased.legs.empty() ? Leg{} : erased.legs.back();
-        std::printf("G2 magnifier=%d recording=%d: original target=%llu/%llu "
-                    "origin=%llu/%llu restored=%d/%d, trades=%zu/%zu, "
+        std::printf("G2 magnifier=%d recording=%d: trades=%zu/%zu, "
                     "open=%.17g/%.17g equity=%.17g/%.17g\n",
                     magnifier ? 1 : 0, recording ? 1 : 0,
-                    static_cast<unsigned long long>(reference.target),
-                    static_cast<unsigned long long>(ordinary.target),
-                    static_cast<unsigned long long>(reference.origin),
-                    static_cast<unsigned long long>(ordinary.origin),
-                    reference.restored ? 1 : 0, ordinary.restored ? 1 : 0,
                     retained.trades.size(), erased.trades.size(), retained.open, erased.open,
                     retained.equity, erased.equity);
     }

@@ -22,7 +22,8 @@ public:
                 // selects it before Guard; cancelling it ends Guard inline.
                 strategy_exit("Park", "X", 100 - sign * 20, absent, absent, absent, absent, 50);
             }
-            strategy_exit("Guard", from, 100 - sign * 4, absent);
+            strategy_exit("Guard", from, 100 - sign * 4, absent, absent, absent,
+                          absent, 100, {}, route == Route::Reservation ? 10 : absent);
         }
         if (bar == 3) {
             if (route != Route::ParentFirst)
@@ -30,37 +31,27 @@ public:
             park = working("Park");
             guard = working("Guard");
             pf_pending_order_v1_t row{};
-            need(projected("Guard", &row) == 1 && row.incarnation == guard.incarnation
+            need(park && guard && projected("Guard", &row) == 1
                  && std::string(row.from_entry) == from && row.limit_price == 100 - sign * 4
-                 && row.created_position_side == static_cast<int>(
-                        sign > 0 ? PositionSide::SHORT : PositionSide::LONG),
+                 && row.is_long == (sign > 0),
                  "missing limit on the old position in the adapter projection");
-            if (route == Route::Reservation)
-                wait_for(guard, park, false, no::Reduce{no::ExplicitUnits{10}});
-            else
-                wait_for(guard, park, route == Route::Visible);
+            if (route == Route::Reservation) need(row.qty == 10, "missing sibling reservation");
         }
         if (bar == 4) {
-            const auto* leg = book().find_live(guard);
-            const auto* wait = leg ? std::get_if<no::Wait>(&leg->authority) : nullptr;
-            need(wait && wait->parent == park && projected("Guard") == 1
-                 && book().find_live(park), "waiting leg did not reach the reversal");
+            need(working("Guard") == guard && working("Park") == park,
+                 "waiting leg did not reach the reversal");
             strategy_entry("X", sign > 0, absent, absent, 30);
             if (route == Route::ParentBefore) {
-                const auto ended = cancel(park);
-                need(ended.status == no::CancelStatus::Cancelled,
-                     "expected a cancelled parent and an ended waiting leg");
+                strategy_cancel("Park");
+                need(projected("Park") == 0, "expected a cancelled parent");
             }
         }
         if (bar == 6) {
             // A surviving Park trades at 90 (110 into short). The old limit
             // at 96 (104) is not reached until the open of bar 8.
-            no::Request request{no::Reduce{no::ScopeFraction{0.5, no::ScopeClaim::NetOfSiblings}},
-                                "Available", ""};
-            const auto accepted = submit(request);
-            need(accepted.status == no::SubmitStatus::Accepted && accepted.handle,
-                 "could not place the independent close net of sibling reservations");
-            available = *accepted.handle;
+            need(projected("Guard") == 0, "reversal kept the old reservation");
+            strategy_order("Available", sign < 0, std::abs(live_position_size()) / 2);
+            available = working("Available");
         }
         if (bar == 8) {
             final_position = physical_position().signed_units;
@@ -69,7 +60,7 @@ public:
 
     void check(Checks& checks) const {
         need(last_run_status() == 0 && last_error().empty() && callbacks == 9
-             && reversals == 1 && available.incarnation,
+             && reversals == 1 && available,
              "incomplete run or missing reversal observation");
         int guard_fills = 0;
         int park_fills = 0, net_fills = 0;
@@ -81,13 +72,13 @@ public:
             if (!row.command) continue;
             if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
                 if (fill->request().label == "Guard") ++guard_fills;
-                if (fill->handle() == park) {
+                if (fill->handle().incarnation == park) {
                     ++park_fills;
                     park_fill_at_level = park_fill_at_level && fill->interval_index() == 6
                         && fill->resolved_price == 100 - sign * 10
                         && fill->opened_units == sign * 2 && fill->closed_units == 0;
                 }
-                if (fill->handle() == available) {
+                if (fill->handle().incarnation == available) {
                     checks.equal("net close bar", fill->interval_index(), 7);
                     ++net_fills;
                     net_units += fill->closed_units;
@@ -117,7 +108,7 @@ private:
 
     const Route route;
     const int sign;
-    Handle guard{}, park{}, available{};
+    std::uint64_t guard{}, park{}, available{};
     int callbacks = 0, reversals = 0;
     double final_position = absent;
 };
@@ -139,19 +130,16 @@ public:
         }
         if (i == 4) {
             parent = working("P");
-            const auto leg = working("Guard");
-            (void)working<no::Stop>("Guard");
             pf_pending_order_v1_t row{};
             need(closed_trade_count() == 1 && get_trade(0).entry_id == "P"
-                 && get_trade(0).entry_incarnation != parent.incarnation
+                 && parent && get_trade(0).entry_incarnation != parent
                  && physical_position().signed_units == (old_side ? -1 : 1) && projected("Guard", &row) == 1
                  && std::string(row.from_entry) == "P" && row.limit_price == 90
                  && row.stop_price == 120, "missing reused pending parent and bracket");
             // P has orders on both sides in its history. Its short order
             // can wait as a transaction even when Pine sized it at match.
             strategy_order("Park", true, 1, 50);
-            wait_for(parent, working("Park"), false, no::Transact{-1});
-            wait_for(leg, parent);
+            need(working("Park") != 0, "missing separate resting order");
             strategy_entry("X", old_side, absent, absent, 1);
         }
     }
@@ -178,13 +166,13 @@ private:
              "X did not reverse A");
         ++reversals;
         reversal = fill.ordinal;
-        parent_waiting = book().find_live(parent) && !native_working_request(parent);
+        parent_waiting = working("P") == parent;
         pf_pending_order_v1_t row{};
         projected("Guard", &row);
         same_levels = std::string(row.from_entry) == "P" && row.limit_price == 90 && row.stop_price == 120;
     }
     const bool old_side;
-    Handle parent{};
+    std::uint64_t parent{};
     int callbacks = 0, reversals = 0;
     std::uint64_t reversal = 0;
     bool parent_waiting = false, same_levels = false;

@@ -537,7 +537,7 @@ Result market_call_keeps_only_funded_flow(std::string_view row) {
         if (i != 1) return;
         b.at_signal();
         b.strategy_order("cross", true, held + opening);
-        b.working_at_submit = b.native_working_requests().size();
+        b.working_at_submit = b.pending_order_count();
     }, 1, 1);
     const Bar bars[] = {{send, send, send, send, 1, 3600000},
                         {send, send, send, send, 1, 4500000},

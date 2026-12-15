@@ -186,7 +186,8 @@ int run(const Case& c) {
         ok &= check_value(prefix + "exit epoch", t.exit_time, base ? bars[3].timestamp : exit_time);
     }
     ok &= check_value(label + "final position", book.physical_position().signed_units, 0.0);
-    ok &= check_value(label + "final working requests", book.native_working_requests().size(), 0U);
+    ok &= check_value(label + "final working requests",
+                      static_cast<std::size_t>(book.pending_order_count()), 0U);
     return ok ? 0 : 1;
 }
 
@@ -519,7 +520,7 @@ int run_partial_exits(PartialExitRow row) {
     ok &= check_value(where + "position after cleanup", book.positions[6], 0.0);
     ok &= check_value(where + "final position", book.live_position_size(), 0.0);
     ok &= check_value(where + "final working requests",
-                      book.native_working_requests().size(), 0U);
+                      static_cast<std::size_t>(book.pending_order_count()), 0U);
     std::cout << (ok ? "PASS " : "FAIL ") << row.name << '\n';
     return ok ? 0 : 1;
 }

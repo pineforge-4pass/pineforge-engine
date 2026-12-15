@@ -546,6 +546,12 @@ Steps Machine::held() const { return balance(lots()); }
 Steps Machine::projected() const { return balance(book()); }
 
 void Machine::reset_book() {
+    // A calculation that sent nothing can reuse the lots already in order.
+    if (std::equal(state_.book.begin(), state_.book.end(), lots().begin(), lots().end(),
+                   [](const BookLot& row, const Lot& lot) {
+                       return lot.steps && row.lot == lot.number && row.steps == lot.steps
+                           && row.id == lot.id;
+                   })) return;
     state_.book.clear();
     for (const auto& lot : lots())
         if (lot.steps) state_.book.push_back({lot.id, lot.steps, lot.number});
@@ -1506,19 +1512,27 @@ std::vector<Fill> Machine::margin_call(double price) {
     return rounds(round);
 }
 
-bool Machine::advance(Lot& lot, Exit& x, Round& round, double print, bool again) {
-    auto& trail = x.trail;
-    if (!trail.place) return false;
+namespace {
+std::optional<double> next_best(const Lot& lot, const TrailState& trail, double print,
+                                double tick, const Market& market, bool again) {
+    if (!trail.place) return {};
     const auto side = exit_side(lot);
-    const double price = trail_print(print, round.price, market_);
+    const double price = trail_print(print, tick, market);
     if (!trail.best) {
         const Price start{Price::Trail, trail.start};
-        if (!start.reached(side, print)) return false;
+        if (!start.reached(side, print)) return {};
     } else if (price == *trail.best) {
         // Only the joint look sees the last bit beyond a saved tick.
-        if (!again || sign(side) * (print - price) >= 0) return false;
-    } else if (sign(side) * (price - *trail.best) > 0) return false;
-    trail.best = price;
+        if (!again || sign(side) * (print - price) >= 0) return {};
+    } else if (sign(side) * (price - *trail.best) > 0) return {};
+    return price;
+}
+} // namespace
+
+bool Machine::advance(Lot& lot, Exit& x, Round& round, double print, bool again) {
+    const auto best = next_best(lot, x.trail, print, round.price, market_, again);
+    if (!best) return false;
+    x.trail.best = *best;
     review(lot, round, round.price, &x);
     return true;
 }
@@ -1528,6 +1542,15 @@ bool Machine::trails(Round& round, std::optional<double> start) {
     // last tick, only a print farther along the move gives another look.
     if (!start && round.before_start && (*round.before_start < round.price
         ? round.chart <= round.price : round.chart >= round.price)) return false;
+    round.made.clear();
+    const double print = start.value_or(round.chart);
+    // Only a moving trail needs the original queue order preserved.
+    const auto moves = [&](const Lot& lot) {
+        return std::any_of(lot.exits.begin(), lot.exits.end(), [&](const Exit& exit) {
+            return next_best(lot, exit.trail, print, round.price, market_, true).has_value();
+        });
+    };
+    if (std::none_of(lots().begin(), lots().end(), moves)) return false;
     std::vector<std::pair<Lot*, Exit*>> exits;
     for (auto& lot : state_.lots)
         for (auto& x : lot.exits)
@@ -1535,9 +1558,7 @@ bool Machine::trails(Round& round, std::optional<double> start) {
     std::sort(exits.begin(), exits.end(), [](const auto& a, const auto& b) {
         return a.second->trail.place < b.second->trail.place;
     });
-    round.made.clear();
     bool moved = false;
-    const double print = start.value_or(round.chart);
     for (const auto& [lot, x] : exits) {
         // On the way another trail can have remade this exit without
         // a look. Only a trail still waiting to start gets that look.

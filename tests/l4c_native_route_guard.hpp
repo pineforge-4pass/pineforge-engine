@@ -381,9 +381,6 @@ public:
         static const std::vector<std::uint64_t> none;
         return none;
     }
-    bool l4c_named_entry_cancel_active(const std::string& id) const noexcept {
-        return adapter_.fixture_named_entry_cancel_active(id);
-    }
     std::uint64_t& l4c_exit_leg_event_seq() noexcept { return l4c_exit_leg_event_seq_; }
 
 private:

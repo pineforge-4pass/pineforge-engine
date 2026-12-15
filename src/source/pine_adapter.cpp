@@ -481,9 +481,6 @@ CommentFields relative_comment_fields(const CommandScratchRun* run, const Source
 CommentFields per_entry_comment_fields(const CommandScratchRun* run, const SourceId& id, const SourceId& entry) {
     return comment_fields(run, comment_key(ExitCommentOwner::PerEntry, id, entry));
 }
-CommentFields id_bound_comment_fields(const CommandScratchRun* run, const SourceId& id, const SourceId& entry) {
-    return comment_fields(run, comment_key(ExitCommentOwner::IdBound, id, entry));
-}
 } // namespace detail
 
 void PineExecutionAdapter::bind_exit_scratch(detail::ExitScratchContext& context) {
@@ -760,17 +757,6 @@ void PineExecutionAdapter::reset_for_run() {
     intraday_loss_relabel_ordinals_.clear();
     consumed_partial_exit_cycles_.clear();
     opening_exit_facts_.clear();
-    named_entry_cancel_tokens_.clear();
-    id_bound_exits_.clear();
-    close_logical_units_.clear();
-    close_ledger_records_.clear();
-    pyramiding_records_.clear();
-    exit_tombstones_.clear();
-    close_batch_callsites_.clear();
-    close_batch_bar_ = -1;
-    close_batch_queue_sequence_ = 0;
-    close_batch_pending_debt_ = 0.0;
-    close_batch_admitted_total_ = 0.0;
     receipt_cursor_ = 0;
     last_applied_ordinal_ = 0;
     terminal_receipt_cursor_ = 0;
@@ -884,7 +870,6 @@ void PineExecutionAdapter::reset_projection() noexcept {
 
 void PineExecutionAdapter::begin_source_evaluation() noexcept {
     reset_projection();
-    named_entry_cancel_tokens_.clear();
     pending_same_bar_close_qty_ = 0.0;
     source_batch_mutated_ = false;
 }
@@ -903,10 +888,6 @@ void PineExecutionAdapter::end_history_evaluation() noexcept {
     entry_attempt_bar_ = -1;
     entry_attempts_on_bar_ = 0;
     close_all_pending_script_bar_ = std::numeric_limits<std::int64_t>::min();
-    close_batch_bar_ = -1;
-    close_batch_callsites_.clear();
-    close_batch_queue_sequence_ = 0;
-    close_batch_pending_debt_ = close_batch_admitted_total_ = 0.0;
     begin_source_evaluation();
 }
 
@@ -1198,6 +1179,10 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     }
     // The chart walk supplies each calculation. The script
     // owns its checkpoint and the storage of values that survive it.
+    if (config.calc_on_order_fills) {
+        spec.calculation = NativeCalculationTrigger::BarCloseAndFills;
+        spec.max_recalculations_per_point = 1U << 20;
+    }
     if (config.calc_on_every_history_tick) {
         if (args.is_stream)
             throw coded<std::runtime_error>(RunFailureCode::run_mode_unsupported,
@@ -1720,11 +1705,6 @@ void PineExecutionAdapter::clear_bracket_families() noexcept {
 }
 
 
-double PineExecutionAdapter::cohort_exposure_for(const SourceId& id) const noexcept {
-    const auto found = cohorts_by_id_.find_resident(id);
-    return found == cohorts_by_id_.end() ? 0.0 : cohort_exposure_for(found->second);
-}
-
 double PineExecutionAdapter::cohort_exposure_for(const CohortFacts& facts) const noexcept {
     PINEFORGE_LOOKUP_INDEX_WORK("cohort_exposure_call", this, run_counter_, 1);
     // Quantities follow source insertion order, never the lookup table's
@@ -1757,18 +1737,6 @@ double PineExecutionAdapter::cohort_exposure_for(const CohortFacts& facts) const
     // No aggregate or reservation state is updated by this read.
     // Callers receive only the clamped exposure value.
     return folded.total;
-}
-
-int PineExecutionAdapter::source_entry_slot_count() const noexcept {
-    assert(cohorts_by_id_.resident_opened_slot_count() == cohort_opened_slot_count_);
-    if (fixture_verify_source_entry_slots_) {
-        std::size_t direct = 0;
-        for (const auto& row : cohorts_by_id_.resident_rows()) direct += row.second.opened.size();
-        if (direct != cohort_opened_slot_count_) std::abort();
-    }
-    return cohort_opened_slot_count_ > static_cast<std::size_t>(std::numeric_limits<int>::max())
-        ? std::numeric_limits<int>::max()
-        : static_cast<int>(cohort_opened_slot_count_);
 }
 
 PineExecutionAdapter::CohortHeapEstimate
@@ -1988,91 +1956,24 @@ compat::pine::Calculation PineExecutionAdapter::cap_calculation(
 std::vector<PineExecutionAdapter::FixturePendingSnapshot>
 PineExecutionAdapter::fixture_pending_snapshots() const {
     std::vector<FixturePendingSnapshot> rows;
-    rows.reserve(live_handles_.size() + pending_entries_.size()
-                 + pending_bracket_legs_.size()
-                 + pending_same_bar_commands_.size()
-                 + pending_coof_requests_.size()
-                 + source_shadow_pending_.size());
-    // One above every incarnation a row was ever remembered under, erased
-    // rows included (the retired-row compaction).
-    std::uint64_t next_incarnation = std::max<std::uint64_t>(1, placement_.high_water() + 1);
-    struct StagedParentProjection {
-        SourceId id;
-        std::uint64_t command_sequence = 0;
-        std::uint64_t incarnation = 0;
+    const auto read = [&](const OrderLink::StandingOrder& order) {
+        auto& row = rows.emplace_back().snapshot;
+        row.family = order.family;
+        row.source_id = order.id;
+        row.from_entry = order.from_entry;
+        row.comment = order.comment;
+        row.oca_name = order.group;
+        row.oca_type = order.group_kind;
+        row.is_long = order.buy;
+        row.projection_remaining_qty = order.units;
+        row.qty_percent = order.percent;
+        row.frozen_market_transaction_units = order.market_units;
+        row.exit_levels = {order.limit, order.stop, order.trail_points, order.trail_offset,
+                           order.trail_price, order.profit_ticks, order.loss_ticks};
+        return true;
     };
-    std::vector<StagedParentProjection> staged_parents;
-    for (const auto& handle : live_handles_) {
-        const auto found = placement_.find(handle.incarnation);
-        if (found != placement_.end()) rows.push_back({handle.incarnation, found->second, false});
-    }
-    for (const auto& pending : pending_entries_) {
-        const std::uint64_t incarnation = next_incarnation++;
-        rows.push_back({incarnation, pending.snapshot, true});
-        staged_parents.push_back({pending.snapshot.source_id,
-                                  pending.snapshot.command_sequence,
-                                  incarnation});
-    }
-    std::vector<std::uint64_t> pending_bracket_families;
-    for (const auto& pending : pending_bracket_legs_) {
-        if (std::find(pending_bracket_families.begin(), pending_bracket_families.end(),
-                      pending.family_key) != pending_bracket_families.end()) {
-            continue;
-        }
-        pending_bracket_families.push_back(pending.family_key);
-        std::uint64_t incarnation = 0;
-        if (pending.snapshot.defer_until_post_parent_calculation
-            && pending.snapshot.legs.target().incarnation != 0) {
-            incarnation = pending.snapshot.legs.target().incarnation;
-        } else {
-            const auto parent = std::find_if(
-                staged_parents.begin(), staged_parents.end(),
-                [&](const StagedParentProjection& row) {
-                    return row.id == pending.snapshot.from_entry
-                        && pending.snapshot.command_sequence >= row.command_sequence;
-                });
-            if (parent != staged_parents.end()) {
-                incarnation = parent->incarnation
-                    + (pending.snapshot.command_sequence - parent->command_sequence);
-                next_incarnation = std::max(next_incarnation, incarnation + 1);
-            } else {
-                incarnation = next_incarnation++;
-            }
-        }
-        rows.push_back({incarnation, pending.snapshot, true});
-    }
-    for (const auto& pending : pending_same_bar_commands_)
-        rows.push_back({0, pending.snapshot, true});
-    for (const auto& pending : pending_coof_requests_)
-        rows.push_back({0, pending.snapshot, true});
-    for (const auto& shadow : source_shadow_pending_)
-        rows.push_back({0, shadow.snapshot, true});
+    pending_view_.visit(std::cref(read));
     return rows;
-}
-
-double PineExecutionAdapter::fixture_close_logical_units(
-        const SourceId& id) const noexcept {
-    const auto found = close_logical_units_.find(id);
-    return found == close_logical_units_.end() ? 0.0 : found->second;
-}
-
-std::vector<PineExecutionAdapter::FixtureCloseCallsite>
-PineExecutionAdapter::fixture_close_callsites() const {
-    std::vector<FixtureCloseCallsite> result;
-    result.reserve(close_batch_callsites_.size());
-    for (const auto& row : close_batch_callsites_) {
-        const auto& site = row.second;
-        // Its place among the batch's waiting closes; the first one is 1.
-        const auto place = std::count_if(
-            close_batch_callsites_.begin(), close_batch_callsites_.end(),
-            [&](const auto& other) {
-                return other.second.active
-                    && other.second.queue_sequence <= site.queue_sequence;
-            });
-        result.push_back({site.token, site.active, site.target, site.calls,
-                          site.id, site.comment, static_cast<std::uint64_t>(place)});
-    }
-    return result;
 }
 
 PineCancellationReceipt*
@@ -2270,10 +2171,13 @@ const OrderLink* PendingIntentView::link() const noexcept {
     return host ? &host->link_ : nullptr;
 }
 
-int PendingIntentView::size() const noexcept {
+int PendingIntentView::visit(
+        const std::function<bool(const OrderLink::StandingOrder&)>& read) const {
     const auto* orders = link();
-    return orders ? orders->standing_orders({}) : 0;
+    return orders ? orders->standing_orders(read) : 0;
 }
+
+int PendingIntentView::size() const noexcept { return visit({}); }
 
 bool PendingIntentView::at(int index, OrderLink::StandingOrder& row) const noexcept {
     const auto* orders = link();

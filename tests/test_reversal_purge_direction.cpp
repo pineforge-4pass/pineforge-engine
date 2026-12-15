@@ -176,16 +176,12 @@ public:
     std::vector<Observation> observations;
 
 protected:
-    // Whether an order of this id is on the book: in the host's pending-order
-    // projection, or among the kernel's working requests.
     bool on_book(const char* id) const {
         const auto& view = pending_intent_view();
         for (int i = 0; i < view.size(); ++i) {
             pf_pending_order_v1_t row{};
             if (view.copy_v1(i, &row) == 0 && std::string(row.id) == id) return true;
         }
-        for (const auto& row : native_working_requests())
-            if (row.definition->request.label == id) return true;
         return false;
     }
 

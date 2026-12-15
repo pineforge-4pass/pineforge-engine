@@ -1,5 +1,4 @@
-// Keeps the source-host admission projections reachable after the legacy book
-// removal. The old direct Book fixture is covered by this public route probe.
+// Observe an admitted entry at the call and on its first eligible bar.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cstdio>
@@ -15,7 +14,13 @@ Bar flat(double price, std::int64_t timestamp) { return {price, price, price, pr
 class AdmissionProbe final : public source::PineStrategyHost {
 public:
     void on_source_bar(const Bar&) override {
-        if (bar_index_ == 0) strategy_entry("A", true, na<double>(), na<double>(), 1.0);
+        if (bar_index_ == 0) {
+            strategy_entry("A", true, na<double>(), na<double>(), 1.0);
+            pf_pending_order_v1_t row{};
+            CHECK(pending_order_count() == 1);
+            CHECK(pending_intent_view().copy_v1(0, &row) == 0);
+            CHECK(std::string(row.id) == "A" && row.is_long && row.qty == 1.0);
+        }
     }
 };
 }
@@ -25,8 +30,8 @@ int main() {
     AdmissionProbe probe;
     probe.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(probe.last_error().empty());
-    CHECK(probe.market_admission_journal().event_count() > 0);
-    CHECK(!probe.market_admission_fields().empty());
+    CHECK(probe.pending_order_count() == 0);
+    CHECK(probe.physical_position().signed_units == 1.0);
     std::printf("native market-admission projection: %d failures\n", failures);
     return failures == 0 ? 0 : 1;
 }

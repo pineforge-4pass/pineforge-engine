@@ -55,8 +55,10 @@ public:
     void on_source_bar(const Bar& bar) override {
         const int index = pine_bar_index();
         int working = 0;
-        for (const auto& row : native_working_requests())
-            if (row.definition->request.label == "Pair") ++working;
+        link_.standing_orders([&](const auto& row) {
+            if (row.id == "Pair") ++working;
+            return true;
+        });
         closes.push_back({index, physical_position().signed_units, closed_trade_count(), working});
         if (index != 0) return;
 

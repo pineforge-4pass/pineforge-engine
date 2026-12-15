@@ -394,15 +394,24 @@ inline void Desk::start() {
 }
 
 inline void Desk::retire() {
-    // Ticket numbers never repeat within a snapshot. Only records
-    // that still have a live broker object can affect later decisions.
+    // Tickets are unique. Count the labels still in use before building
+    // a set to identify any that were left behind. A margin order, for
+    // example, need not have a label.
+    const auto visit = [&](auto mark) {
+        for (const auto& order : orders()) mark(records_.orders, order.place);
+        for (const auto& c : cover()) mark(records_.covers, c.number);
+        for (const auto& lot : lots()) {
+            mark(records_.lots, lot.number);
+            for (const auto& x : lot.exits) mark(records_.exits, x.number);
+        }
+    };
+    std::size_t retained = 0;
+    visit([&](const auto& entries, Ticket number) { retained += entries.count(number); });
+    if (retained == records_.orders.size() + records_.covers.size()
+                  + records_.lots.size() + records_.exits.size()) return;
+
     std::set<Ticket> live;
-    for (const auto& order : orders()) live.insert(order.place);
-    for (const auto& c : cover()) live.insert(c.number);
-    for (const auto& lot : lots()) {
-        live.insert(lot.number);
-        for (const auto& x : lot.exits) live.insert(x.number);
-    }
+    visit([&](const auto&, Ticket number) { live.insert(number); });
     const auto trim = [&](auto& entries) {
         for (auto it = entries.begin(); it != entries.end();) {
             if (live.count(it->first)) ++it;

@@ -43,7 +43,6 @@ using ExitCommentFields = std::array<const std::string*, 4>;
 ExitCommentFields placement_comment_fields(const CommandScratchRun*, const PlacementSnapshot&);
 ExitCommentFields relative_comment_fields(const CommandScratchRun*, const SourceId&, const SourceId&);
 ExitCommentFields per_entry_comment_fields(const CommandScratchRun*, const SourceId&, const SourceId&);
-ExitCommentFields id_bound_comment_fields(const CommandScratchRun*, const SourceId&, const SourceId&);
 } // namespace pineforge::source::detail
 
 namespace pineforge {
@@ -759,80 +758,13 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
             f.u(id); f.u(opening.applied); f.d(opening.units);
         }
     }
-    std::vector<std::string> named_cancel_keys;
-    named_cancel_keys.reserve(named_entry_cancel_tokens_.size());
-    for (const auto& row : named_entry_cancel_tokens_) named_cancel_keys.push_back(row.first);
-    std::sort(named_cancel_keys.begin(), named_cancel_keys.end());
-    f.u(named_cancel_keys.size());
-    for (const auto& key : named_cancel_keys) {
-        const auto& token = named_entry_cancel_tokens_.at(key);
-        f.s(key); f.u(token.entry_incarnation); f.u(token.surviving_exit_incarnation);
-    }
-    // Folded only when an exit's id binding outlived a cancel of its order,
-    // so a run that never keeps one folds what it folded before.
-    if (!id_bound_exits_.empty()) {
-        f.u(0x69646278ULL);
-        f.u(id_bound_exits_.size());
-        for (const auto& row : id_bound_exits_) {
-            f.s(row.exit_id); f.s(row.from_entry);
-            f.d(row.levels.limit); f.d(row.levels.stop); f.d(row.levels.trail_points);
-            f.d(row.levels.trail_offset); f.d(row.levels.trail_price);
-            f.d(row.levels.profit_ticks); f.d(row.levels.loss_ticks);
-            f.d(row.qty_percent); f.d(row.qty); f.s(row.comment); f.s(row.oca_name);
-            f.d(row.requested_qty_percent);
-            if (comments) hash_exit_comments(f, detail::id_bound_comment_fields(comments, row.exit_id, row.from_entry));
-        }
-    }
-    f.u(close_logical_units_.size());
-    for (const auto& row : close_logical_units_) { f.s(row.first); f.d(row.second); }
-    // The ledger's records fold only when there are two or more: a single
-    // record is the one id close_logical_units_ holds, and none is none, so a
-    // position of one id folds what it folded before the records existed.
-    if (close_ledger_records_.size() > 1) {
-        f.u(close_ledger_records_.size());
-        for (const auto& record : close_ledger_records_) { f.s(record.id); f.d(record.units); }
-    }
-    // The pyramiding records, unmerged, kept only under pyramiding above one;
-    // folded only while there are any, so every other run keeps its digest.
-    // Without a declared step they are the open lots until a close books one out
-    // of fill order.
-    if (!pyramiding_records_.empty()
-        && (staged_.quantity_grid.has_value() || pyramiding_records_diverged_)) {
-        f.s("pineforge-pyramiding-records/v1");
-        f.u(pyramiding_records_.size());
-        for (const auto& record : pyramiding_records_) {
-            f.s(record.id); f.u(record.incarnation); f.d(record.units);
-        }
-    }
-    // The exit tombstones, folded only while there are any.
-    if (!exit_tombstones_.empty()) {
-        std::vector<SourceId> keys;
-        keys.reserve(exit_tombstones_.size());
-        for (const auto& row : exit_tombstones_) keys.push_back(row.first);
-        std::sort(keys.begin(), keys.end());
-        f.s("pineforge-exit-tombstones/v1");
-        f.u(keys.size());
-        for (const auto& key : keys) { f.s(key); f.u(exit_tombstones_.at(key)); }
-    }
+    // Keep the empty slots for named cancellations and close balances.
+    f.u(0); f.u(0);
     // The retired reservation model's two maps and two per-site maps fold as
     // the empty maps they always were outside a multi-call close site.
     f.u(0); f.u(0); f.u(0); f.u(0);
-    f.u(close_batch_callsites_.size());
-    for (const auto& row : close_batch_callsites_) {
-        const auto& site = row.second;
-        f.u(row.first); f.b(site.active); f.u(site.token); f.i(site.calls);
-        f.s(site.first_id); f.s(site.id); f.s(site.comment);
-        f.d(site.target); f.u(site.queue_sequence);
-        if (site.retired_exit_count != 0 || site.old_exit_cancelled) {
-            f.u(0x706f6f6378ULL);
-            f.u(site.retired_exit_count);
-            for (std::uint8_t idx = 0; idx < site.retired_exit_count; ++idx)
-                f.u(site.retired_exit_incarnations[idx]);
-            f.b(site.old_exit_cancelled);
-        }
-    }
-    f.i(close_batch_bar_); f.u(close_batch_queue_sequence_);
-    f.d(close_batch_pending_debt_); f.d(close_batch_admitted_total_);
+    // No close batch: no sites, no bar, no queue and no reserved units.
+    f.u(0); f.i(-1); f.u(0); f.d(0.0); f.d(0.0);
     f.u(receipt_cursor_);
     f.u(last_applied_ordinal_);
     f.u(terminal_receipt_cursor_);

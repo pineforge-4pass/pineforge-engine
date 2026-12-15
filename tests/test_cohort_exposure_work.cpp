@@ -78,6 +78,8 @@ constexpr double na = std::numeric_limits<double>::quiet_NaN();
 template<class Tag, auto Member> struct Access { friend auto access(Tag) { return Member; } };
 struct Cohorts { friend auto access(Cohorts); };
 template struct Access<Cohorts, &source::PineExecutionAdapter::cohorts_by_id_>;
+struct Exposure { friend auto access(Exposure); };
+template struct Access<Exposure, &source::PineExecutionAdapter::cohort_exposure_for>;
 
 class OpeningHost final : public source::PineStrategyHost {
 public:
@@ -118,7 +120,9 @@ public:
             facts.live_units_by_origin.emplace(lot.number, lot.steps * run.market.step);
             table.refresh_held(row);
             ++opened;
-            CHECK(adapter_.source_unclosed_qty_for(lot.id) == (reused_ ? double(opened) : 1.0));
+            const double units = adapter_.source_unclosed_qty_for(lot.id);
+            CHECK(units == (reused_ ? double(opened) : 1.0));
+            CHECK((adapter_.*access(Exposure{}))(facts) == units);
         }
         // A fill callback may revisit this bar. Issue exactly once per bar.
         if (bar == last_bar_ || bar >= entries_) return;

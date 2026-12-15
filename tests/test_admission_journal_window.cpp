@@ -57,6 +57,7 @@ public:
     void on_source_bar(const Bar&) override {
         if (bar_index_ % 2 == 0) strategy_entry("E", true, kNa, kNa, 1.0);
         else strategy_close_all();
+        CHECK(pending_order_count() == 1);
     }
 };
 
@@ -79,20 +80,8 @@ public:
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0 || bar_index_ == 2) {
             strategy_entry("unaffordable", true, kNa, kNa, 100000.0);
-            // The native route refuses this quantity before submit() appends
-            // an Admitted observation. Exercise the rejection reader with an
-            // explicit Journal API input, independent of that producer path.
-            auto& journal = market_admission_journal();
-            auto observation = std::make_shared<admission::CommandObservation>();
-            observation->command = journal.next_sequence();
-            observation->bar = bar_index_;
-            observation->id = "reader-rejection";
-            observation->requested_quantity = 100000.0;
-            admission::CommandEvent event;
-            event.observation = std::move(observation);
-            event.outcome = admission::Outcome::RejectedAffordability;
-            journal.append(std::move(event));
-            CHECK(compat::pine::last_rejected_command_bar(journal) == bar_index_);
+            CHECK(pending_order_count() == 0);
+            CHECK(live_position_size() == 0);
         }
     }
 };
@@ -103,11 +92,7 @@ void recording_off_retires_without_a_query() {
         TradingHost host;
         host.run(bars.data(), count, "1", "1");
         CHECK(host.last_error().empty());
-        // Keep this before fill_report, broker_state_hash and reflection. A
-        // lazy hash fold would hide the production recording-off regression.
-        CHECK(host.market_admission_journal().events().empty());
-        CHECK(host.market_admission_journal().events().capacity() <= 64);
-        CHECK(host.market_admission_journal().sequence_frontier() > 1);
+        CHECK(host.pending_order_count() == 0);
         CHECK(host.trade_count() == count / 2);
         ReportC report{};
         host.fill_report(&report);
@@ -127,9 +112,9 @@ void recording_and_prefix_identity() {
     on.run(bars.data(), 64, "1", "1");
     prefix.run(bars.data(), 32, "1", "1");
     CHECK(off.last_error().empty() && on.last_error().empty() && prefix.last_error().empty());
-    CHECK(off.market_admission_journal().events().empty());
-    CHECK(on.market_admission_journal().events().empty());
-    CHECK(prefix.market_admission_journal().events().empty());
+    CHECK(off.pending_order_count() == 0);
+    CHECK(on.pending_order_count() == 0);
+    CHECK(prefix.pending_order_count() == 0);
     CHECK(off.broker_state_hash() == on.broker_state_hash());
     CHECK(off.trade_count() == on.trade_count());
     const auto before_report = on.broker_state_hash();
@@ -157,8 +142,7 @@ void split_script_boundaries() {
         host.run(bars.data(), static_cast<int>(bars.size()), "1", "5", magnifier,
                  4, MagnifierDistribution::ENDPOINTS);
         CHECK(host.last_error().empty());
-        CHECK(host.market_admission_journal().events().empty());
-        CHECK(host.market_admission_journal().events().capacity() <= 64);
+        CHECK(host.pending_order_count() == 0);
         CHECK(host.trade_count() > 0);
     }
 }
@@ -168,14 +152,13 @@ void rejection_reader_survives_retirement_and_reset() {
     RejectionHost host;
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
     CHECK(host.last_error().empty());
-    CHECK(host.market_admission_journal().events().empty());
-    CHECK(compat::pine::last_rejected_command_bar(host.market_admission_journal()) == 2);
+    CHECK(host.pending_order_count() == 0);
     CHECK(host.trade_count() == 0);
-    // A fresh run must not inherit the prior run's remembered rejection.
+    // A fresh run must start from the same flat book.
     host.run(bars.data(), 1, "1", "1");
     CHECK(host.last_error().empty());
-    CHECK(host.market_admission_journal().events().empty());
-    CHECK(compat::pine::last_rejected_command_bar(host.market_admission_journal()) == 0);
+    CHECK(host.pending_order_count() == 0);
+    CHECK(host.trade_count() == 0);
 }
 
 // Test-only access to the v4 cache, using the same explicit-instantiation
@@ -400,16 +383,13 @@ void full_observation_preserves_execution() {
     const auto bars = chart(64);
     TradingHost window;
     TradingHost full;
-    full.market_admission_journal().retain_full_observation_history();
+    full.fixture_retain_all_events();
     window.set_broker_state_hash_recording(true);
     full.set_broker_state_hash_recording(true);
     window.run(bars.data(), 64, "1", "1");
     full.run(bars.data(), 64, "1", "1");
     CHECK(window.last_error().empty() && full.last_error().empty());
-    CHECK(window.market_admission_journal().events().empty());
-    CHECK(!full.market_admission_journal().events().empty());
-    CHECK(window.market_admission_journal().event_count()
-          == full.market_admission_journal().event_count());
+    CHECK(window.pending_order_count() == full.pending_order_count());
     CHECK(window.broker_state_hash() == full.broker_state_hash());
     ReportC a{}, b{};
     window.fill_report(&a);
@@ -420,7 +400,6 @@ void full_observation_preserves_execution() {
     CHECK(a.total_trades == b.total_trades && a.total_trades == 32);
     BacktestEngine::free_report(&a);
     BacktestEngine::free_report(&b);
-    invariant([&] { window.market_admission_journal().retain_full_observation_history(); });
 }
 } // namespace
 

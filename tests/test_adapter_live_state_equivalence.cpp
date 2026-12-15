@@ -356,9 +356,6 @@ struct Fold {
 class ScriptHost final : public source::PineStrategyHost {
 public:
     explicit ScriptHost(const Config& config) : config_(config), rng_(config.seed) {
-        // This placement-retirement witness compares every historical admission
-        // reflection leaf to its original literals, so opt into that projection.
-        market_admission_journal().retain_full_observation_history();
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
         if (config.family == Family::Revival) {
@@ -428,7 +425,7 @@ public:
     }
 
     // The run's final observable state: the last bar's readbacks, every
-    // closed trade, the equity curve and the market-admission journal.
+    // closed trade and the equity curve.
     std::uint64_t finish() {
         Fold f;
         f.u(observe_final());
@@ -455,14 +452,6 @@ private:
         }
         f.u(equity_curve_.size());
         for (const auto& point : equity_curve_) f.bytes(&point, sizeof point);
-        for (const auto& field : market_admission_fields()) {
-            f.s(field.path);
-            f.u(field.value.index());
-            if (const auto* u = std::get_if<std::uint64_t>(&field.value)) f.u(*u);
-            else if (const auto* i = std::get_if<std::int64_t>(&field.value)) f.i(*i);
-            else if (const auto* d = std::get_if<double>(&field.value)) f.d(*d);
-            else f.s(std::get<std::string>(field.value));
-        }
     }
 
 public:
@@ -507,15 +496,12 @@ private:
             f.i(strategy_pending_order_get(c_handle(), index, &row, sizeof row));
             f.bytes(&row, sizeof row);
         }
-        const auto working = native_working_requests();
-        f.u(working.size());
-        for (const auto& row : working) {
-            fold_definition(f, row.definition);
-            f.u(row.remaining.index());
-            if (const auto* units = std::get_if<native_order::RemainingProjectionUnits>(&row.remaining))
-                f.d(units->q);
-            f.u(row.trigger_state.index());
-        }
+        link_.standing_orders([&](const auto& row) {
+            f.u(row.place);
+            f.u(static_cast<std::uint64_t>(row.family));
+            f.d(row.units); f.d(row.limit); f.d(row.stop); f.u(row.armed);
+            return true;
+        });
         f.d(live_position_size());
         f.d(position_avg_price());
         f.d(live_current_equity());

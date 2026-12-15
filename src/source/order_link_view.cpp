@@ -58,6 +58,32 @@ PineCancellationReceipt* OrderLink::mutable_cancellation(std::uint64_t place) {
     return run_->machine.mutable_receipt<PineCancellationReceipt>(place);
 }
 
+double PineExecutionAdapter::fixture_close_logical_units(const SourceId& id) const noexcept {
+    const auto* link = pending_view_.link();
+    if (!link) return 0.0;
+    const auto& run = *link->run_;
+    double units = 0.0;
+    for (const auto& lot : run.machine.lots())
+        if (lot.id == id) units += order_action::step_units(std::abs(lot.steps), run.market.step);
+    return units;
+}
+
+std::size_t PineExecutionAdapter::fixture_close_logical_count() const noexcept {
+    const auto* link = pending_view_.link();
+    if (!link) return 0;
+    const auto& lots = link->run_->machine.lots();
+    std::size_t count = 0;
+    for (auto it = lots.begin(); it != lots.end(); ++it)
+        count += std::none_of(lots.begin(), it, [&](const auto& lot) { return lot.id == it->id; });
+    return count;
+}
+
+int PineExecutionAdapter::source_entry_slot_count() const noexcept {
+    const auto* link = pending_view_.link();
+    const auto slots = link ? link->run_->machine.lots().size() : 0;
+    return static_cast<int>(std::min<std::size_t>(slots, std::numeric_limits<int>::max()));
+}
+
 int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& visit) const {
     using order_action::step_units;
     using order_machine::Order;

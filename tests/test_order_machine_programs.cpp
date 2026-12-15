@@ -249,7 +249,6 @@ public:
 
     void on_source_bar(const Bar&) override {
         const int bar = pine_bar_index();
-        if (bar == calculation_ + 1) finish_queue();
         if (bar < static_cast<int>(lots_.size())) {
             send(lots_[bar]);
         } else if (bar == calculation_ - 1) {
@@ -406,14 +405,6 @@ private:
     const bool repeat_;
     const int fill_bar_;
     std::size_t standing_ = std::numeric_limits<std::size_t>::max();
-    struct Waiting {
-        std::uint64_t place;
-        const Call* call;
-        bool buy;
-        double units;
-        bool staged;
-    };
-    std::vector<Waiting> waiting_;
     std::vector<std::string> queue_;
     std::string problem_;
     Trades observed_;
@@ -457,63 +448,21 @@ private:
     }
 
     void read_orders() {
-        const auto& pending = source_pending_view();
-        const auto placements = adapter_.fixture_pending_snapshots();
-        for (const auto& row : pending) {
-            // The view's incarnation is a source sequence, not a native
-            // handle. The matching placement has the call's comment.
-            const auto placed = std::find_if(placements.begin(), placements.end(), [&](const auto& p) {
-                const auto& s = p.snapshot;
-                if (s.source_sequence != row.incarnation) return false;
-                return row.id == (s.family == source::PineOrderFamily::Close
-                                  ? "__close__" + s.source_id : s.source_id);
-            });
-            // Neither close form reports the transaction side in is_long.
-            const auto* snapshot = placed == placements.end() ? nullptr : &placed->snapshot;
-            const auto* call = snapshot && row.type != FixtureIntentKind::EXIT
-                ? named_call(snapshot->comment) : nullptr;
-            const double units = std::isfinite(row.frozen_market_transaction_units)
-                ? row.frozen_market_transaction_units : row.qty;
-            waiting_.push_back({snapshot ? snapshot->command_ordinal : row.incarnation,
-                                call, row.is_long, units, snapshot && placed->staged});
-        }
-    }
-
-    // Staged requests are submitted when the script returns. Before any
-    // repeats, read their actual queue places and transaction sizes. Only
-    // orders seen inside the calculation belong in this snapshot.
-    void finish_queue() {
-        if (waiting_.empty()) return;
-        const auto events = native_events(0);
-        for (auto& row : waiting_) {
-            if (!row.call) continue;
-            for (const auto& event : events) {
-                if (!event.command) continue;
-                const native_order::Request* request = nullptr;
-                if (const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*event.command))
-                    request = &accepted->request();
-                if (const auto* replaced = std::get_if<native_order::ReplacedEvent>(&*event.command))
-                    request = &replaced->successor_request();
-                if (!request || row.call->name != request->comment) continue;
-                row.place = request->call_ordinal;
-                const auto* tx = std::get_if<native_order::Transact>(&request->intent);
-                if (row.staged && tx) row.units = std::abs(tx->signed_units);
-                break;
-            }
-        }
-        std::stable_sort(waiting_.begin(), waiting_.end(), [](const Waiting& a, const Waiting& b) {
-            return a.place < b.place;
-        });
-        for (const auto& row : waiting_) {
-            if (!row.call || !std::isfinite(row.units)) {
+        // The machine already has the queue in execution order at this call.
+        link_.standing_orders([&](const source::OrderLink::StandingOrder& row) {
+            const auto* call = row.family == source::PineOrderFamily::Entry
+                            || row.family == source::PineOrderFamily::Order
+                ? named_call(std::string(row.comment)) : nullptr;
+            if (!call || !std::isfinite(row.units)) {
                 queue_.push_back("?");
-                continue;
+                return true;
             }
             std::ostringstream word;
-            word << row.call->name << (row.buy ? ":buy:" : ":sell:")
-                 << std::setprecision(12) << row.units << ':' << row.call->quote;
+            word << call->name << (row.buy ? ":buy:" : ":sell:")
+                 << std::setprecision(12) << row.units << ':' << call->quote;
             queue_.push_back(word.str());
-        }
+            return true;
+        });
     }
 
     void check_start() {

@@ -557,9 +557,6 @@ public:
     double live_position_size() const override;
     NativePhysicalPosition physical_position() const;
     int pending_order_count() const;
-    MarketAdmissionJournal& market_admission_journal();
-    const MarketAdmissionJournal& market_admission_journal() const;
-    std::vector<admission::Field> market_admission_fields() const;
     int probe_fill_qty(int index, double fill_price, double* qty,
                        int* close_only, int* partition) const;
     int pending_order_level_resolved(int index) const;

@@ -263,7 +263,7 @@ Outcome run_case(const Path& path, int scripts, bool reference, bool trade, bool
     require(!path.split || host.split_coordinates > scripts / 2,
             "split fixture never separated input and script indices");
     if (trade) require(host.trade_count() > 0, "differential fixture produced no closed trades");
-    else require(host.trade_count() == 0 && host.native_working_requests().size() == 1,
+    else require(host.trade_count() == 0 && host.pending_order_count() == 1,
                  "cancelled requests filled or the old working root was lost");
     Outcome out;
     out.final = host.finish();

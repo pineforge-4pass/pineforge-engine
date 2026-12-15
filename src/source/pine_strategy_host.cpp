@@ -1569,22 +1569,6 @@ int source::PineStrategyHost::pending_order_count() const {
     return pending_intent_view().size();
 }
 
-MarketAdmissionJournal& source::PineStrategyHost::market_admission_journal() {
-    return adapter_.admission_journal;
-}
-
-const MarketAdmissionJournal& source::PineStrategyHost::market_admission_journal() const {
-    return adapter_.admission_journal;
-}
-
-std::vector<admission::Field> source::PineStrategyHost::market_admission_fields() const {
-    std::vector<admission::Field> fields;
-    adapter_.admission_journal.reflect("journal", [&](const admission::Field& field) {
-        fields.push_back(field);
-    });
-    return fields;
-}
-
 int source::PineStrategyHost::probe_fill_qty(
         int index, double fill_price, double* qty, int* close_only, int* partition) const {
     return pending_intent_view().probe_fill_qty(index, fill_price, qty, close_only, partition);

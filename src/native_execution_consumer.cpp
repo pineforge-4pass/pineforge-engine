@@ -9402,7 +9402,9 @@ void NativeExecutionConsumer::publish_settled_execution(
     const auto index = engine.bar_index_;
     engine.bar_index_ = applied.interval_index();
     in_callback_ = false;
-    drain_applied_notifications(engine);
+    // The settling host also supplies the calculation at its next point.
+    // Deliver this receipt now without scheduling a second calculation.
+    drain_queued_notifications(engine, nullptr, NativeCalculationTrigger::BarClose);
     engine.bar_index_ = index;
     engine.current_bar_.timestamp = time;
     if (failed()) throw std::runtime_error("settled execution notification failed");
@@ -9512,7 +9514,8 @@ void NativeExecutionConsumer::invoke_applied_callback(
 }
 
 void NativeExecutionConsumer::drain_queued_notifications(
-        BacktestEngine& engine, std::optional<double>* pending_look) {
+        BacktestEngine& engine, std::optional<double>* pending_look,
+        NativeCalculationTrigger trigger) {
     if (in_callback_ || consuming_request_ || draining_notifications_ || failed()) return;
     MatchBookSpillScope candidate_free(*this, true);
     const bool drained = notification_head_ < applied_notifications_.size();
@@ -9521,7 +9524,7 @@ void NativeExecutionConsumer::drain_queued_notifications(
         const auto notification = applied_notifications_[notification_head_++];
         raise_floor(notification.point.decision.coordinate.effective_time_ms);
         invoke_applied_callback(engine, notification);
-        if (failed() || !recalculates_on_fills()) continue;
+        if (failed() || !recalculates_on_fills(std::exchange(trigger, calculation_trigger()))) continue;
         if (fill_stretches(host_state_)) continue;
         // The event is delivered whatever the budget says; only the
         // recalculation it would drive is dropped once this point has spent
