@@ -44,7 +44,7 @@ void test_format() {
     CHECK_EQ(pine_str_format("no placeholders", {"ignored"}),
              "no placeholders", "no placeholders in format");
 
-    // Empty args
+    // Recorded on TradingView (text reading).
     CHECK_EQ(pine_str_format("{0}", {}),
              "{0}", "missing arg left as-is");
 }
@@ -80,9 +80,9 @@ void test_match() {
     CHECK_EQ(pine_str_match("abcdef", "[0-9]+"),
              "", "no match returns empty");
 
-    // Capture group
+    // Recorded on TradingView (text reading).
     CHECK_EQ(pine_str_match("price: 42.5", "price: ([0-9.]+)"),
-             "42.5", "capture group returned");
+             "42.5", "match extracts the price");
 
     // Invalid regex stops with a typed string error
     bool typed_stop = false;
@@ -120,12 +120,10 @@ void test_split() {
         CHECK_EQ(parts2[0], "hello", "no-match split returns source");
     }
 
-    // Empty separator returns [source]
     auto parts3 = pine_str_split("hello", "");
-    CHECK(parts3.size() == 1, "empty separator returns 1 part");
-    if (parts3.size() == 1) {
-        CHECK_EQ(parts3[0], "hello", "empty separator returns source");
-    }
+    // Recorded on TradingView (text reading).
+    CHECK((parts3 == std::vector<std::string>{"h", "e", "l", "l", "o"}),
+          "empty separator returns each character");
 }
 
 void test_tostring() {

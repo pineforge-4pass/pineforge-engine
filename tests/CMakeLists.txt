@@ -1739,7 +1739,7 @@ list(APPEND TEST_SOURCES test_native_crossing_transact)
 # str_tostring and str_format_values render numbers by the
 # rule TradingView's tapes pin (the codegen formatter's, lane C6b) -- its
 # 42-case edge battery, every numeric string of the C6 exports, text-argument
-# MessageFormat, and the mintick mode byte-identical to 8cf3be58. Source-free,
+# MessageFormat, and the mintick mode. Source-free,
 # so it also runs in the kernel-only profile.
 list(APPEND TEST_SOURCES test_str_number_format)
 # The pending-order fill-quantity
@@ -8216,6 +8216,21 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_order_link_loss_departure)
     pineforge_add_unit_test(test_order_link_loss_departure)
 endif()
+
+# Register text formatting, matching and splitting cases.
+add_executable(test_str_text_cases test_str_text_cases.cpp)
+target_link_libraries(test_str_text_cases PRIVATE pineforge)
+add_test(NAME str_format_unmatched_braces COMMAND test_str_text_cases braces)
+add_test(NAME str_format_nonnumeric_index COMMAND test_str_text_cases index)
+add_test(NAME str_format_leading_zeros COMMAND test_str_text_cases zeros)
+add_test(NAME str_format_number_requires_number COMMAND test_str_text_cases number)
+add_test(NAME str_mintick_stored_no_grid COMMAND test_str_text_cases stored)
+add_test(NAME str_format_time_literal_bytes COMMAND test_str_text_cases bytes)
+add_test(NAME str_format_time_unmatched_quote COMMAND test_str_text_cases quote)
+add_test(NAME str_match_whole_match COMMAND test_str_text_cases match)
+add_test(NAME str_split_characters COMMAND test_str_text_cases split)
+add_test(NAME str_mintick_ordinary_no_grid COMMAND test_str_text_cases ordinary)
+# Each text case above has its own CTest name.
 
 # One file per lane in tests/lanes.d/<lane>.cmake (see tests/lanes.d/README.md).
 file(GLOB LANE_CMAKE CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lanes.d/*.cmake")

@@ -18,8 +18,7 @@
 //            tape's own text;
 //   text_*   str_format with text arguments: quoting, kept placeholders and
 //            no re-substitution of an inserted text;
-//   mintick_*  the mintick mode, which generated code delegates to the engine,
-//            byte-identical to 8cf3be58 (pinned from that build).
+//   mintick_*  tick rounding and the number of displayed decimal places.
 //
 // With an argument the rows are also written, one "name<TAB>text" line each,
 // to that file: the lane runs it on macOS arm64 and on Linux x86-64 (Ubuntu,
@@ -29,6 +28,7 @@
 // the lane report records the first diagnostic and the rows the old
 // str_tostring answers differently. Source-free: the kernel-only profile
 // registers the row.
+#include "str_format_failure.hpp"
 #include <pineforge/na.hpp>
 #include <pineforge/str_utils.hpp>
 
@@ -230,32 +230,39 @@ void tape_rows() {
 void text_rows() {
     row("text_basic", str_format("{0} is {1}", {"Hello", "world"}), "Hello is world");
     row("text_repeated", str_format("{0} and {0}", {"X"}), "X and X");
+    // Recorded on TradingView (text reading).
     row("text_missing", str_format("{0}", {}), "{0}");
     row("text_quoted", str_format("'{0}' {0}", {"a"}), "{0} a");
     row("text_quote_pair", str_format("it''s {0}", {"a"}), "it's a");
-    row("text_style_on_text", str_format("{0,number,#.##} and {1}", {"1.2345", "x"}),
-        "1.2345 and x");
+    // Recorded on TradingView (text reading).
+    row("text_style_on_text", format_failure([] {
+        str_format("{0,number,#.##} and {1}", {"1.2345", "x"});
+    }), "Error before the first bar: Cannot format given Object as a Number");
     row("text_no_resubstitution", str_format("{0}{1}", {"{1}", "x"}), "{1}x");
-    row("text_unclosed", str_format("a {0", {"x"}), "a {0");
-    row("text_not_an_index", str_format("{a} {0}", {"x"}), "{a} x");
+    // Recorded on TradingView (text reading).
+    row("text_unclosed", format_failure([] { str_format("a {0", {"x"}); }),
+        "Error before the first bar: Unmatched braces in the pattern.");
+    // Recorded on TradingView (text reading).
+    row("text_not_an_index", format_failure([] { str_format("{a} {0}", {"x"}); }),
+        "Error before the first bar: can't parse argument number: a");
     row("text_index_blanks", str_format("{ 0 }", {"x"}), "x");
     row("text_huge_index", str_format("{123456789012345678901234567890}", {"x"}),
         "{123456789012345678901234567890}");
     row("values_mixed", str_format_values("{0}: {1,number,integer} ({2})",
                                           {"lots", 12345.5, false}), "lots: 12,346 (false)");
-    row("values_other_type", str_format_values("{0,date,short}", {1.5}), "{0,date,short}");
+    // Recorded on TradingView (text reading).
+    row("values_other_type", format_failure([] { str_format_values("{0,date,short}", {1.5}); }),
+        "Error before the first bar: Cannot format given Object as a Date");
     row("values_int_na", str_format_values("{0}", {na<int>()}), "NaN");
     row("values_unsigned_zero", str_format_values("{0}", {0u}), "0");
 }
 
-// Pinned from 8cf3be58's str_tostring(value, "mintick", tick).
 void mintick_rows() {
     row("mintick_basic", str_tostring(1.23456, "mintick", 0.01), "1.23");
     row("mintick_round_up", str_tostring(1.236, "mintick", 0.01), "1.24");
-    // The mode counts one decimal for a 0.25 tick (0.25 * 10 is not below
-    // one): kept byte-identical, see the lane report.
     row("mintick_quarter", str_tostring(0.3, "mintick", 0.25), "0.2");
     row("mintick_half", str_tostring(12345.678, "mintick", 0.5), "12345.5");
+    // Recorded on TradingView (text reading).
     row("mintick_negative", str_tostring(-2.345, "mintick", 0.01), "-2.35");
     row("mintick_negative_zero", str_tostring(-0.001, "mintick", 0.01), "-0.00");
     row("mintick_whole", str_tostring(1837.6, "mintick", 1.0), "1838");
