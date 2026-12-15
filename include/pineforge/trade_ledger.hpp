@@ -234,9 +234,6 @@ public:
     double qty_at(size_type global) const;
     double max_runup_at(size_type global) const;
     double max_drawdown_at(size_type global) const;
-    // Trade::sampled_max_runup / sampled_max_drawdown: NaN when the row has none.
-    double sampled_max_runup_at(size_type global) const;
-    double sampled_max_drawdown_at(size_type global) const;
     bool is_long_at(size_type global) const;
     std::string entry_comment_at(size_type global) const;
     std::string exit_comment_at(size_type global) const;

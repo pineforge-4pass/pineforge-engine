@@ -47,11 +47,12 @@ namespace {
 
 class Host : public pineforge::source::PineStrategyHost {
 public:
-    Host() {
+    explicit Host(double fee_percent = 0.0) {
         initial_capital_ = 10000.0;
         default_qty_type_ = QtyType::FIXED;
         default_qty_value_ = 10.0;
-        commission_value_ = 0.0;
+        commission_type_ = CommissionType::PERCENT;
+        commission_value_ = fee_percent;
         margin_long_ = 0.0;
         margin_short_ = 0.0;
         process_orders_on_close_ = false;
@@ -90,11 +91,35 @@ void a_fill_after_several_steps_books_at_the_open_factor() {
     near("pnl", row.pnl, (95.0 - 100.0) * 10.0 * 1.0);
 }
 
+// TradingView applies the last change before the next chart open to both
+// the closing fill and its commission. The opening fee stays at its own rate.
+void next_open_uses_the_last_rate() {
+    std::vector<Bar> bars;
+    for (int i = 0; i < 10; ++i) bars.push_back(flat_at(i, 100.0));
+    for (int i = 10; i < 20; ++i) bars.push_back(flat_at(i, 95.0));
+    const std::int64_t stamps[]{0, 6 * kMinute, 8 * kMinute};
+    const double rates[]{0.86, 0.8551, 0.8510};
+    Host host(1.0);
+    FX_CHECK(host.set_account_currency_fx_series(stamps, rates, 3));
+    run_magnified(host, bars, "5");
+    require_completed(host);
+    if (host.trade_count() != 1) {
+        std::fprintf(stderr, "NOT COMPARED: expected one close, got %d\n", host.trade_count());
+        FX_CHECK(false);
+        return;
+    }
+    const auto row = host.get_trade(0);
+    FX_CHECK(row.exit_time == 10 * kMinute);
+    near("gross conversion", (row.pnl + row.commission) / -50.0, 0.8510);
+    near("exit fee conversion", (row.commission - 8.60) / 9.50, 0.8510);
+}
+
 }  // namespace
 
 int main() {
     std::printf("-- a fill after several rate steps inside one magnified chart bar books"
                 " at the chart bar's open factor\n");
     a_fill_after_several_steps_books_at_the_open_factor();
+    next_open_uses_the_last_rate();
     return finish("magnified fill after several steps");
 }

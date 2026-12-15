@@ -183,7 +183,6 @@ void OrderLink::move(double price, const Calculate& calculate, NativePathPhase d
 void OrderLink::close_bar(double price, const Calculate& calculate) {
     auto& run = *run_;
     Run::ScriptScope script(run, calculate);
-    run.to_close = true;
     run.destination = price;
     run.walk.close(price);
     finish_bar();
@@ -193,7 +192,6 @@ void OrderLink::jump_to_close(double price, const Calculate& calculate) {
     auto& run = *run_;
     Run::ScriptScope script(run, calculate);
     run.at_point = true;
-    run.to_close = true;
     run.phase = NativePathPhase::Close;
     run.walk.jump_to_close(price);
     finish_bar();
@@ -381,7 +379,7 @@ bool OrderLink::Run::passed(double price) {
     so_far.low = std::min(so_far.low, price);
     so_far.close = price;
     at_point = false;
-    closing = to_close = false;
+    closing = false;
     return false;
 }
 
@@ -427,17 +425,11 @@ void OrderLink::Run::book_fill(const order_machine::Fill& fill) {
     event.first_trade_index = end - event.closed_trade_count;
     for (auto i = event.first_trade_index; i < end; ++i) {
         if (rows.empty()) broken("The trade list closed a trade the account still holds");
-        host.trades_.modify(i, [this, row = rows.front()](Trade& trade) {
+        // TradingView keeps the slice's extremes at the rates when they
+        // occurred. The account has already charged its share of the entry fee.
+        host.trades_.modify(i, [row = rows.front()](Trade& trade) {
             trade.max_runup = row.run_up;
             trade.max_drawdown = std::abs(row.drawdown);
-            // The closed percentages price this slice's moves once, at
-            // the exit rate. Its share of the opening fee is already paid.
-            if (!host.account_fx_identity_ && !host.account_currency_fx_timestamps_.empty()) {
-                trade.sampled_max_runup = std::max(0.0,
-                    row.best_move * trade.qty * settings.point_value * rate - row.entry_fee);
-                trade.sampled_max_drawdown = std::max(0.0,
-                    row.entry_fee - row.worst_move * trade.qty * settings.point_value * rate);
-            }
         });
         rows.pop_front();
     }
@@ -460,7 +452,7 @@ ClosedLotExcursion OrderLink::excursion(std::uint64_t opening, double units, dou
         // The account books a whole round before the host's first fill of it.
         const auto known = run_->openings.find(lot.number);
         if (known == run_->openings.end() || known->second != opening) continue;
-        return {std::max(0.0, lot.best * units - fee), std::max(0.0, fee - lot.worst * units)};
+        return {lot.run_up(units, fee), std::abs(lot.drawdown(units, fee))};
     }
     return {};
 }

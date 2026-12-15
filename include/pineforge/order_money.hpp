@@ -1,7 +1,9 @@
 #pragma once
 
+#include <pineforge/order_action.hpp>
 #include <pineforge/order_machine.hpp>
 
+#include <algorithm>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -95,6 +97,15 @@ public:
         // The same observations before conversion. A different price can
         // give the largest result in money when the rate changes.
         double best_move = 0, worst_move = std::numeric_limits<double>::infinity();
+
+        // Both a close and a mark use the money observed along the path.
+        // Charge only this slice's opening fee. Losses carry a minus sign.
+        double run_up(double units, double paid) const {
+            return order_action::runup_after_fee(best * units, paid);
+        }
+        double drawdown(double units, double paid) const {
+            return -order_action::drawdown_after_fee(-worst * units, paid);
+        }
     };
 
     // Lots: the machine's own know neither their price nor their fee left.

@@ -1202,10 +1202,7 @@ std::vector<Outcome> Machine::exit(Call call, Scope scope, QuantityIntent wish,
     auto& what = result.front().what;
     for (auto* lot : mine) {
         if (std::find(lot->done.begin(), lot->done.end(), next.call.key) != lot->done.end()) continue;
-        const auto part = attach(*lot, next, round, false);
-        // A change on one lot counts even if the other lots kept their legs.
-        if (what == What::Nothing || part == What::Replaced
-            || (what == What::Kept && part == What::Placed)) what = part;
+        what = attach(*lot, next, round, false);
     }
     keep_cover(std::move(next), old);
     return result;

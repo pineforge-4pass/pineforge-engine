@@ -3711,6 +3711,18 @@ void working_exit(Side side) {
     expect_outcomes(call(104), {{What::Placed, "X", 0, 0, Why::None, 100}});
     expect_outcomes(call(104), {{What::Kept, "X", 0, 0, Why::None, 100}});
     expect_outcomes(call(106), {{What::Replaced, "X", 0, 0, Why::None, 100}});
+
+    // TradingView exposes the resulting orders but no summary of a call.
+    // The last lot keeps its order whether the first places or replaces.
+    auto mixed = holding(side, 3);
+    add_lot(mixed, side, "J", 2);
+    const auto place = [&](Scope scope, double level) {
+        return mixed.exit({"X", "X"}, scope, QuantityIntent::all(), {{Price::Limit, level}});
+    };
+    place({"J"}, 104);
+    expect_outcomes(place({}, 104), {{What::Kept, "X", 0, 0, Why::None, 100}});
+    place({"H"}, 106);
+    expect_outcomes(place({}, 104), {{What::Kept, "X", 0, 0, Why::None, 100}});
 }
 
 // Derived from the rule; the old value had no TradingView reading.

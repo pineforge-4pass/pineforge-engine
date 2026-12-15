@@ -866,6 +866,13 @@ protected:
     // Initial capital plus the closed trades' net profit: current_equity()
     // before the open lots' paid entry fees are charged.
     double closed_trade_equity() const { return BacktestEngine::current_equity(); }
+    double max_runup_percent() const;
+    double avg_trade() const;
+    double avg_winning_trade() const;
+    double avg_losing_trade() const;
+    double avg_trade_percent() const;
+    double avg_winning_trade_percent() const;
+    double avg_losing_trade_percent() const;
     // The broker keeps its feed indices; scripts read indices from the chart origin.
     int open_trade_entry_bar_index(int idx) const;
     int closed_trade_entry_bar_index(int idx) const;
@@ -874,6 +881,14 @@ protected:
     std::int64_t open_trade_entry_time(int idx) const;
     std::int64_t closed_trade_entry_time(int idx) const;
     std::int64_t closed_trade_exit_time(int idx) const;
+    std::string open_trade_entry_id(int idx) const;
+    std::string open_trade_entry_comment(int idx) const;
+    std::string closed_trade_entry_id(int idx) const;
+    std::string closed_trade_entry_comment(int idx) const;
+    std::string closed_trade_exit_comment(int idx) const;
+    bool closed_trade_entry_id_equals(int idx, std::string_view rhs) const;
+    bool closed_trade_entry_comment_equals(int idx, std::string_view rhs) const;
+    bool closed_trade_exit_comment_equals(int idx, std::string_view rhs) const;
     // Scripts read the display text for a targeted close. The ledger keeps its raw id.
     std::string closed_trade_exit_id(int idx) const;
     bool closed_trade_exit_id_equals(int idx, std::string_view rhs) const;
@@ -1851,17 +1866,40 @@ public:
     // their session date if the symbol calendar has no day holding them.
     std::int64_t pine_time_tradingday_calendar(std::int64_t bar_ms) const;
 
+    double position_avg_price() const {
+        return position_side_ == PositionSide::FLAT ? na<double>() : BacktestEngine::position_avg_price();
+    }
+
 protected:
-    // The order link copies the account's run-up and drawdown to open lots
-    // before each calculation and to closed trades at settlement. Percent
-    // reads use a separately sampled extreme when present and otherwise
-    // use the kernel's percentage.
+    double open_trade_profit(int idx) const;
+    double open_trade_profit_percent(int idx) const;
+    double closed_trade_profit(int idx) const;
+    double closed_trade_profit_percent(int idx) const;
+    double open_trade_commission(int idx) const;
+    double closed_trade_commission(int idx) const;
+    double open_trade_entry_price(int idx) const;
+    double closed_trade_entry_price(int idx) const;
+    double closed_trade_exit_price(int idx) const;
+    double open_trade_size(int idx) const;
+    double closed_trade_size(int idx) const;
+    double open_trade_max_runup(int idx) const;
+    double open_trade_max_drawdown(int idx) const;
+    double closed_trade_max_runup(int idx) const;
+    double closed_trade_max_drawdown(int idx) const;
+    // Open lots can carry separate price samples. Closed percentages use
+    // the account amounts stored on each settled slice.
     double open_trade_max_runup_percent(int idx) const;
     double open_trade_max_drawdown_percent(int idx) const;
     double closed_trade_max_runup_percent(int idx) const;
     double closed_trade_max_drawdown_percent(int idx) const;
 
 private:
+    // Resolve an index before choosing any field. Closed reads must still
+    // observe the ledger's release and history-retirement rules.
+    const PyramidEntry* open_sample(int idx) const;
+    std::optional<std::size_t> closed_sample(int idx) const;
+    ClosedLotExcursion open_excursion_percent(int idx) const;
+    ClosedLotExcursion closed_excursion_percent(int idx) const;
     // One conversion decided under the rule above: the supplied rate it reads,
     // or the refusal it ends in (pine_strategy_host.cpp).
     struct CurrencyConversion;

@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -63,8 +64,7 @@ struct Script final : source::PineStrategyHost {
 };
 
 bool exit_ranges_follow_scope() {
-    // Both stops have the same note and hit together. Only two children
-    // of the same global call report a joint range on the second fill.
+    // Both stops have the same note and hit together.
     for (bool named : {false, true}) {
         Script script([named](Script& host, int bar) {
             if (bar != 0) return;
@@ -81,11 +81,10 @@ bool exit_ranges_follow_scope() {
         }
         const auto& first = script.ranges.front();
         const auto& last = script.ranges.back();
-        const std::size_t start = named ? 1 : 0;
-        if (first.first != 0 || first.second != 1 || last.first != start || last.second != 2 - start) {
+        // Derived from rule 11 and rule 15 (machine play): each exit order lists the rows it closed; no TradingView reading.
+        if (first.first != 0 || first.second != 1 || last.first != 1 || last.second != 1) {
             std::cerr << "FAIL: exit ranges (" << first.first << ',' << first.second << ") ("
-                      << last.first << ',' << last.second << "), expected (0,1) ("
-                      << start << ',' << 2 - start << ")\n";
+                      << last.first << ',' << last.second << "), expected (0,1) (1,1)\n";
             return false;
         }
     }
@@ -211,14 +210,62 @@ void open_in_the_last_bar(bool buy) {
     const auto open = script.get_report_trade(0);
     assert(open.open_at_end && open.entry_price == 102);
 
-    // The rest of that bar goes two up and two down. The opening's fee comes
-    // off both figures, the script reads them without it.
     assert(open.max_runup == 1.5 && open.max_drawdown == 2.5);
-    assert(script.runups.back() == 2 && script.drawdowns.back() == 2);
+    // The opening fee reduces run-up and increases drawdown once each (TradingView t2of and t2os).
+    // TradingView reading: t2of showed 53.22 run-up on the three units left open, 17.74 each after a fee of 3. Here 2 less 0.5 gives 1.5.
+    assert(script.runups.back() == 1.5);
+    // TradingView reading: t2os showed 25.59 drawdown on the three units left open, 8.53 each including a fee of 3. Here 2 plus 0.5 gives 2.5.
+    assert(script.drawdowns.back() == 2.5);
+}
+
+// TradingView charges the opening fee once, clips a small gain at zero,
+// and leaves three quarters of both extremes after a one-unit cut.
+void fee_and_cut(bool recalculate, bool cut) {
+    source::PineStrategyConfig config;
+    config.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
+    config.commission_value = 3;
+    config.calc_on_order_fills = recalculate;
+    config.initial_capital = 100000;
+    bool placed = false, sent = false;
+    double before_up = none, before_down = none;
+    Script host([&](Script& s, int bar) {
+        if (bar == 0 && !placed) {
+            placed = true;
+            s.strategy_entry("entry", true, none, none, 4);
+        }
+        if (bar == 2 && !sent) {
+            sent = true;
+            before_up = s.runups.back();
+            before_down = s.drawdowns.back();
+            s.strategy_close("entry", "", cut ? 1 : 4);
+        }
+    }, config);
+    host.set_syminfo_mintick(0.01);
+    auto feed = bars;
+    for (auto& bar : feed) bar.open = bar.high = bar.low = bar.close = 100;
+    feed[2].high = cut ? 120.74 : 102.24;
+    feed[2].low = cut ? 94.47 : 98.57;
+    host.run(feed.data(), static_cast<int>(feed.size()));
+    assert(host.last_error().empty() && host.trade_count() == 1);
+    const auto close = host.get_trade(0);
+    const auto near = [](double a, double b) { return std::abs(a - b) < 1e-9; };
+    assert(near(close.max_runup, cut ? 17.74 : 0));
+    assert(near(close.max_drawdown, cut ? 8.53 : 17.72));
+    if (!cut) return;
+    assert(near(before_up, 70.96) && near(before_down, 34.12));
+    assert(near(host.runups.back(), 53.22) && near(host.drawdowns.back(), 25.59));
+    assert(host.report_trade_count() == 2);
+    const auto rest = host.get_report_trade(1);
+    assert(rest.open_at_end && rest.qty == 3);
+    assert(near(rest.max_runup, 53.22) && near(rest.max_drawdown, 25.59));
 }
 } // namespace
 
 int main() {
+    for (bool recalculate : {false, true}) {
+        fee_and_cut(recalculate, false);
+        fee_and_cut(recalculate, true);
+    }
     for (bool buy : {true, false}) {
         finish_partly_open_in_window(buy);
         hold_then_close(buy);

@@ -206,8 +206,7 @@ Due Account::booked(const Booked& lot, Steps waiting, const ObserveEquity& obser
         // The slice ends at this fill. Only its opening fee counts in the
         // money extrema. The rest of the lot keeps both pairs of extrema.
         closed_.push_back({held->number, steps, held->price, price, paid, exit_fee, net,
-                           std::max(0.0, held->best * size - paid),
-                           std::min(0.0, held->worst * size - paid),
+                           held->run_up(size, paid), held->drawdown(size, paid),
                            held->best_move, held->worst_move});
         held->steps -= steps;
         held->fee -= paid;

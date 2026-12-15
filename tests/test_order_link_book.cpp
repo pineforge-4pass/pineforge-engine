@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -93,7 +94,8 @@ struct Book {
     void position(double units, double average, std::size_t lots, std::size_t rows,
                   std::uint64_t fills) const {
         assert(host.BacktestEngine::live_position_size() == units);
-        assert(host.position_avg_price() == average);
+        // The physical book keeps a numeric value even when it is flat.
+        assert(host.BacktestEngine::position_avg_price() == average);
         assert(host.lots().size() == lots);
         if (run.settings.close_by_id) assert(run.held.size() == lots);
         assert(host.closed_trade_count() == rows);
@@ -367,6 +369,66 @@ void close_surplus_and_limits() {
     b.row(2, "next", "", 9, "", cap, 10, 1, 0, CloseCause::FillCap);
 }
 
+// TradingView multiplies and divides even for one surviving lot. A reversal
+// starts at the new fill, and there is no average when the account is flat.
+void weighted_survivor_and_reversal() {
+    Book b(CommissionType::PERCENT, 0, true, 0.1);
+    b.run.settle({b.call(Note::Entry, "A", ""), Side::Buy, 40, 2947, {}, 40, 1});
+    b.run.settle({b.call(Note::Close, "A", ""), Side::Sell, 3, 2948, {{1, 3}}});
+    const double residual = (b.host.position_avg_price() - 2947) * 1e12;
+    assert(std::abs(residual + 0.454747350886464) < 1e-12);
+    const double price = 295395 * 0.01;
+    b.run.settle({b.call(Note::Entry, "B", ""), Side::Sell, 47, price, {{1, 37}}, 10, 2});
+    assert(b.host.position_avg_price() == price);
+    b.run.settle({b.call(Note::Close, "B", ""), Side::Buy, 10, price, {{2, 10}}});
+    assert(is_na(b.host.position_avg_price()));
+}
+
+void split_exit(Book& b, double entry, double exit,
+                order_machine::Steps small, order_machine::Steps large) {
+    b.run.settle({b.call(Note::Entry, "B", ""), Side::Buy, small, entry, {}, small, 1});
+    b.run.settle({b.call(Note::Entry, "A", ""), Side::Buy, large, entry, {}, large, 2});
+    const auto call = b.call(Note::Exit, "X", "");
+    Fill first{call, Side::Sell, large, exit, {{2, large}}};
+    Fill second{call, Side::Sell, small, exit, {{1, small}}};
+    first.owner = 2;
+    second.owner = 1;
+    b.run.children = {first, second};
+    for (auto part : {std::pair{1, small}, std::pair{2, large - small}, std::pair{2, small}}) {
+        order_machine::Account::Closed cut{};
+        cut.lot = part.first;
+        cut.steps = part.second;
+        cut.entry = entry;
+        cut.exit = exit;
+        b.run.rows.push_back(cut);
+    }
+    b.run.child_rows = b.run.rows.size();
+    const auto booked = b.run.book_children();
+    if (!booked || b.host.trade_count() != 3) {
+        std::cerr << "NOT COMPARED: expected three allocated slices, got " << b.host.trade_count() << '\n';
+        throw std::runtime_error("incomplete close");
+    }
+}
+
+void split_fees(double entry, double exit, std::size_t index, double expected) {
+    Book b(CommissionType::PERCENT, 0.12345, false, 0.0001);
+    split_exit(b, entry, exit, 12345, 31471);
+    const auto row = b.host.get_trade(static_cast<int>(index));
+    assert(row.entry_id == "A");
+    assert(row.commission == expected);
+}
+
+// TradingView divides each slice's net result by its signed entry cost.
+void split_returns() {
+    Book b(CommissionType::PERCENT, 0, false);
+    split_exit(b, -28.02, -19.93, 1000, 3000);
+    for (int i = 0; i < 3; ++i) {
+        const auto row = b.host.get_trade(i);
+        assert(row.pnl == (i == 1 ? 16180 : 8090));
+        assert(std::abs(row.pnl_pct + 28.8722341185) < 1e-9);
+    }
+}
+
 void failed_part_ends_the_fill() {
     Book b(CommissionType::CASH_PER_ORDER, 1, true);
     b.run.settle({b.call(Note::Entry, "start", ""), Side::Buy, 2, 12, {}, 2, 33});
@@ -388,6 +450,15 @@ void failed_part_ends_the_fill() {
 } // namespace
 
 int main() {
+    weighted_survivor_and_reversal();
+    constexpr double rate = 0.12345 / 100.0;
+    constexpr double small = 12345 * 0.0001, large = 31471 * 0.0001, rest = (31471 - 12345) * 0.0001;
+    // expectation corrected: 13.905135852, 8.967539630000001 -> (entry + exit) * units * rate, because neither fee share is rounded.
+    split_fees(2944.62, 2944.63, 1, (2944.62 * large * rate) * (rest / large)
+                                      + (2944.63 * large * rate) * rest / large);
+    split_fees(2946.45, 2937.8, 2, (2946.45 * large * rate) * (small / large)
+                                     + (2937.8 * small * rate) * small / small);
+    split_returns();
     exit_names_younger_lot(false);
     exit_names_younger_lot(true);
     one_taken_lot_closes_two_trades();

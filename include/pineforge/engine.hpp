@@ -100,6 +100,10 @@ inline double nearest_grid_price(double price, double tick) noexcept {
     return decimal_tick_price(std::floor(price / tick + 0.5), tick);
 }
 
+inline double return_percent(double amount, double cost, double missing) noexcept {
+    return cost == 0.0 ? missing : amount / cost * 100.0;
+}
+
 inline double accounting_price(double price, double tick) noexcept {
     if (!std::isfinite(price) || !std::isfinite(tick) || !(tick > 0.0)) return price;
     const double count = std::floor(price / tick + 0.5);
@@ -220,11 +224,17 @@ struct PyramidEntry {
     // The lot's extremes exactly as sampled, in price units x quantity, for a
     // lot whose carried pair (max_runup, max_drawdown) a host has re-expressed
     // in other units. NaN while the carried pair is itself the sampled one: a
-    // host that re-expresses the carried pair first copies it here. Once set,
-    // the sampler, a partial close and the closing row keep it beside the
-    // carried pair; the per-trade percent reads read it.
+    // host that re-expresses the carried pair first copies it here. A
+    // partial close preserves the remaining lot's share of each sample.
     double sampled_max_runup = std::numeric_limits<double>::quiet_NaN();
     double sampled_max_drawdown = std::numeric_limits<double>::quiet_NaN();
+
+    void scale_excursions(double share) noexcept {
+        max_runup *= share;
+        max_drawdown *= share;
+        sampled_max_runup *= share;
+        sampled_max_drawdown *= share;
+    }
 };
 
 struct Trade {
@@ -266,13 +276,10 @@ struct Trade {
     // leaves closed_trade_close_cause() to the generic facts above
     // (open_at_end, exit_from_bracket).
     execution::CloseCause close_cause = execution::CloseCause::Unspecified;
-    // The row's run-up and drawdown built from its lot's sampled extremes
-    // (PyramidEntry::sampled_max_runup) by the same terms as max_runup and
-    // max_drawdown. NaN when the lot had no such copy, so the row's own
-    // magnitudes are already on that basis. No C ABI struct or report carries
-    // them; the per-trade percent reads read them.
-    double sampled_max_runup = std::numeric_limits<double>::quiet_NaN();
-    double sampled_max_drawdown = std::numeric_limits<double>::quiet_NaN();
+    // Keep the two paid portions of commission in the former secondary
+    // excursion slots. A partial close owns just its share of each fee.
+    double entry_commission = 0.0;
+    double exit_commission = 0.0;
 };
 
 struct TradeC {
@@ -1361,9 +1368,10 @@ protected:
         int n = (int)trades_.size();
         return (n > 0) ? (net_profit() / (double)n) : 0.0;
     }
+    const auto& trade_percent_totals() const { return trades_.percent_fold(); }
     double avg_trade_percent() const {
         // Includes sealed rows and excludes report-only range-end marks.
-        const auto& fold = trades_.percent_fold();
+        const auto& fold = trade_percent_totals();
         return fold.all_count > 0
             ? fold.all_sum / static_cast<double>(fold.all_count)
             : 0.0;
@@ -1376,7 +1384,7 @@ protected:
     }
     double avg_winning_trade_percent() const {
         if (win_trades_count_ <= 0) return 0.0;
-        const auto& fold = trades_.percent_fold();
+        const auto& fold = trade_percent_totals();
         // Membership follows the money P&L, not the percentage's sign.
         const auto count = fold.win_count;
         const auto sum = fold.win_sum;
@@ -1385,7 +1393,7 @@ protected:
     }
     double avg_losing_trade_percent() const {
         if (loss_trades_count_ <= 0) return 0.0;
-        const auto& fold = trades_.percent_fold();
+        const auto& fold = trade_percent_totals();
         // Keep the sign of the stored losing percentages.
         const auto count = fold.loss_count;
         const auto sum = fold.loss_sum;
@@ -1847,6 +1855,17 @@ protected:
     }
 
     // --- Trade history accessors (for strategy.closedtrades.*) ---
+    std::optional<std::size_t> closed_trade_index(int index) const {
+        if (index >= 0 && static_cast<std::size_t>(index) < trades_.size())
+            return static_cast<std::size_t>(index);
+        trades_.check_not_released();
+        return std::nullopt;
+    }
+    const PyramidEntry* open_trade_lot(int index) const {
+        if (position_side_ == PositionSide::FLAT || index < 0
+            || static_cast<std::size_t>(index) >= pyramid_entries_.size()) return nullptr;
+        return &pyramid_entries_[static_cast<std::size_t>(index)];
+    }
     double closed_trade_profit(int index) const {
         if (index >= 0 && index < (int)trades_.size())
             return trades_.pnl_at(index);

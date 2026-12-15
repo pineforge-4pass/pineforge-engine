@@ -45,7 +45,6 @@ namespace pineforge {
 using namespace source;
 
 namespace {
-bool currency_code_valid(const std::string& code) noexcept;
 ::pineforge::detail::ScratchStoreConfig command_scratch_config(
         std::size_t page_size, ::pineforge::detail::ScratchKeyOrder order) noexcept {
     return {2, page_size, 1, 1, order,
@@ -436,8 +435,9 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         const auto* overrides = static_cast<const StrategyOverrides*>(args.overrides_opaque);
         effective = apply_overrides(effective, *overrides);
     }
+    // The supplied rate is account currency per unit of the chart quote.
+    // Only an account already in that quote needs no conversion.
     account_fx_identity_ = (account_currency_fx_ != 1.0 || !account_currency_fx_rates_.empty())
-        && currency_code_valid(syminfo_.currency)
         && detail::compiled_account_uses_quote(*this, syminfo_.currency);
     const StagedConfiguration staged = staged_configuration();
 
@@ -548,17 +548,16 @@ void source::PineStrategyHost::stage_chart_bar_fx_series() {
     std::vector<double> rates;
     stamps.reserve(count);
     rates.reserve(count);
-    for (std::size_t i = 0; i < count; ++i) {
+    for (std::size_t i = 0; i < count;) {
         std::int64_t at = account_currency_fx_timestamps_[i];
         const auto interval = consumer.script_calendar_interval(at);
         if (interval && interval->open_ms < at && interval->next_period_open_ms > at)
             at = interval->next_period_open_ms;
-        if (!stamps.empty() && at <= stamps.back()) {
-            rates.back() = account_currency_fx_rates_[i];
-            continue;
-        }
+        // TradingView uses the last quote through this open for both
+        // proceeds and fees. Consume the ordered observations together.
+        do { ++i; } while (i < count && account_currency_fx_timestamps_[i] <= at);
         stamps.push_back(at);
-        rates.push_back(account_currency_fx_rates_[i]);
+        rates.push_back(account_currency_fx_rates_[i - 1]);
     }
     // Every step already at an open: the run converts with the caller's series.
     if (stamps == account_currency_fx_timestamps_) return;
@@ -885,50 +884,6 @@ void source::PineStrategyHost::on_native_bar_open(
     scheduler_.bar_open(bar, context, *this);
 }
 
-// The link supplies the account's price extrema for a variable rate.
-// Open percentages use points times units. Closed percentages use the
-// slice converted once at its exit rate, over entry cost times point value.
-// Without a separate sample the kernel's amounts already use that basis.
-double source::PineStrategyHost::open_trade_max_runup_percent(int idx) const {
-    if (position_side_ == PositionSide::FLAT || idx < 0
-        || idx >= static_cast<int>(pyramid_entries_.size()))
-        return BacktestEngine::open_trade_max_runup_percent(idx);
-    const PyramidEntry& lot = pyramid_entries_[static_cast<std::size_t>(idx)];
-    if (std::isnan(lot.sampled_max_runup))
-        return BacktestEngine::open_trade_max_runup_percent(idx);
-    const double cost = lot.price * lot.qty;
-    return (cost > 0.0) ? (lot.sampled_max_runup / cost) * 100.0 : 0.0;
-}
-
-double source::PineStrategyHost::open_trade_max_drawdown_percent(int idx) const {
-    if (position_side_ == PositionSide::FLAT || idx < 0
-        || idx >= static_cast<int>(pyramid_entries_.size()))
-        return BacktestEngine::open_trade_max_drawdown_percent(idx);
-    const PyramidEntry& lot = pyramid_entries_[static_cast<std::size_t>(idx)];
-    if (std::isnan(lot.sampled_max_drawdown))
-        return BacktestEngine::open_trade_max_drawdown_percent(idx);
-    const double cost = lot.price * lot.qty;
-    return (cost > 0.0) ? (lot.sampled_max_drawdown / cost) * 100.0 : 0.0;
-}
-
-double source::PineStrategyHost::closed_trade_max_runup_percent(int idx) const {
-    const double value = BacktestEngine::closed_trade_max_runup_percent(idx);
-    if (idx < 0 || static_cast<std::size_t>(idx) >= trades_.size()) return value;
-    const double sampled = trades_.sampled_max_runup_at(static_cast<std::size_t>(idx));
-    if (std::isnan(sampled)) return value;
-    const double cost = trades_.entry_price_at(idx) * trades_.qty_at(idx) * syminfo_.pointvalue;
-    return (cost > 0.0) ? (sampled / cost) * 100.0 : 0.0;
-}
-
-double source::PineStrategyHost::closed_trade_max_drawdown_percent(int idx) const {
-    const double value = BacktestEngine::closed_trade_max_drawdown_percent(idx);
-    if (idx < 0 || static_cast<std::size_t>(idx) >= trades_.size()) return value;
-    const double sampled = trades_.sampled_max_drawdown_at(static_cast<std::size_t>(idx));
-    if (std::isnan(sampled)) return value;
-    const double cost = trades_.entry_price_at(idx) * trades_.qty_at(idx) * syminfo_.pointvalue;
-    return (cost > 0.0) ? (sampled / cost) * 100.0 : 0.0;
-}
-
 void source::PineStrategyHost::on_native_bar(
         const Bar& bar, const NativeDecisionContext& context) {
     if (source_prepare_failed_) return;
@@ -1102,33 +1057,279 @@ int source::PineStrategyHost::pine_last_bar_index() const {
     return source_last_bar_index_ + scheduler_.bar_index_offset();
 }
 
+namespace {
+// With three trades, an na index read the first id and entry time on
+// TradingView. With no trades the same index had no entry time.
+int sample_index(int index) {
+    return is_na(index) ? 0 : index;
+}
+
+double trade_mean(double total, std::size_t count) {
+    return count ? total / static_cast<double>(count) : na<double>();
+}
+
+template<class Sample, class Value, class Read>
+Value read_sample(const Sample& sample, Value missing, Read read) {
+    return sample ? read(*sample) : missing;
+}
+
+template<class Sample, class Read>
+std::string trade_text(const Sample& sample, Read read) {
+    return read_sample(sample, missing_text(), read);
+}
+
+template<class Sample, class Read>
+std::int64_t trade_time(const Sample& sample, Read read) {
+    return read_sample(sample, na<std::int64_t>(), read);
+}
+
+// TradingView divides by the money committed at entry. A loss on a
+// negative cost is a positive return, so rank the signed ratios.
+struct TradeReturn {
+    double cost;
+
+    TradeReturn(double price, double units, double point_value, double entry_fee)
+        : cost(price * units * point_value + entry_fee) {}
+
+    double percent(double amount, double missing = na<double>()) const {
+        return internal::return_percent(amount, cost, missing);
+    }
+
+    ClosedLotExcursion extremes(double up, double down) const {
+        const double gain = percent(up, 0.0);
+        const double loss = percent(-down, 0.0);
+        return {std::max({0.0, gain, loss}), std::max({0.0, -gain, -loss})};
+    }
+};
+} // namespace
+
+const PyramidEntry* source::PineStrategyHost::open_sample(int idx) const {
+    return open_trade_lot(sample_index(idx));
+}
+
+std::optional<std::size_t> source::PineStrategyHost::closed_sample(int idx) const {
+    return closed_trade_index(sample_index(idx));
+}
+
+double source::PineStrategyHost::max_runup_percent() const {
+    // A rise from zero accounts for the whole positive balance.
+    if (initial_capital_ == 0.0) return max_equity_ > 0.0 ? 100.0 : 0.0;
+    return BacktestEngine::max_runup_percent();
+}
+
+double source::PineStrategyHost::avg_trade() const {
+    return trade_mean(BacktestEngine::net_profit(), closed_trade_count());
+}
+
+double source::PineStrategyHost::avg_winning_trade() const {
+    return trade_mean(gross_profit(), win_trades_count_);
+}
+
+double source::PineStrategyHost::avg_losing_trade() const {
+    return trade_mean(gross_loss(), loss_trades_count_);
+}
+
+double source::PineStrategyHost::avg_trade_percent() const {
+    const auto& totals = trade_percent_totals();
+    return trade_mean(totals.all_sum, totals.all_count);
+}
+
+double source::PineStrategyHost::avg_winning_trade_percent() const {
+    const auto& totals = trade_percent_totals();
+    return trade_mean(totals.win_sum, totals.win_count);
+}
+
+double source::PineStrategyHost::avg_losing_trade_percent() const {
+    const auto& totals = trade_percent_totals();
+    return trade_mean(totals.loss_sum, totals.loss_count);
+}
+
+double source::PineStrategyHost::open_trade_profit(int idx) const {
+    return BacktestEngine::open_trade_profit(sample_index(idx));
+}
+
+double source::PineStrategyHost::closed_trade_profit(int idx) const {
+    return BacktestEngine::closed_trade_profit(sample_index(idx));
+}
+
+double source::PineStrategyHost::open_trade_commission(int idx) const {
+    return BacktestEngine::open_trade_commission(sample_index(idx));
+}
+
+double source::PineStrategyHost::closed_trade_commission(int idx) const {
+    return BacktestEngine::closed_trade_commission(sample_index(idx));
+}
+
+double source::PineStrategyHost::open_trade_entry_price(int idx) const {
+    return BacktestEngine::open_trade_entry_price(sample_index(idx));
+}
+
+double source::PineStrategyHost::closed_trade_entry_price(int idx) const {
+    return BacktestEngine::closed_trade_entry_price(sample_index(idx));
+}
+
+double source::PineStrategyHost::closed_trade_exit_price(int idx) const {
+    return BacktestEngine::closed_trade_exit_price(sample_index(idx));
+}
+
+double source::PineStrategyHost::open_trade_size(int idx) const {
+    return BacktestEngine::open_trade_size(sample_index(idx));
+}
+
+double source::PineStrategyHost::closed_trade_size(int idx) const {
+    return BacktestEngine::closed_trade_size(sample_index(idx));
+}
+
+double source::PineStrategyHost::open_trade_profit_percent(int idx) const {
+    return read_sample(open_sample(idx), na<double>(), [&](const PyramidEntry& lot) {
+        return TradeReturn(lot.price, lot.qty, syminfo_.pointvalue, open_entry_commission(lot))
+            .percent(open_trade_profit(idx));
+    });
+}
+
+double source::PineStrategyHost::closed_trade_profit_percent(int idx) const {
+    return read_sample(closed_sample(idx), 0.0, [&](auto i) {
+        const auto row = trades_.numeric_at(i);
+        return TradeReturn(row.entry_price, row.qty, syminfo_.pointvalue, row.entry_commission)
+            .percent(row.pnl);
+    });
+}
+
+double source::PineStrategyHost::open_trade_max_runup(int idx) const {
+    return read_sample(open_sample(idx), 0.0, [&](const PyramidEntry& lot) {
+        return order_action::runup_after_fee(
+            lot.max_runup * syminfo_.pointvalue * active_account_currency_fx(),
+            open_entry_commission(lot));
+    });
+}
+
+double source::PineStrategyHost::open_trade_max_drawdown(int idx) const {
+    return read_sample(open_sample(idx), 0.0, [&](const PyramidEntry& lot) {
+        return order_action::drawdown_after_fee(
+            lot.max_drawdown * syminfo_.pointvalue * active_account_currency_fx(),
+            open_entry_commission(lot));
+    });
+}
+
+double source::PineStrategyHost::closed_trade_max_runup(int idx) const {
+    return BacktestEngine::closed_trade_max_runup(sample_index(idx));
+}
+
+double source::PineStrategyHost::closed_trade_max_drawdown(int idx) const {
+    return BacktestEngine::closed_trade_max_drawdown(sample_index(idx));
+}
+
+ClosedLotExcursion source::PineStrategyHost::open_excursion_percent(int idx) const {
+    return read_sample(open_sample(idx), ClosedLotExcursion{}, [&](const PyramidEntry& lot) {
+        const auto sample = [](double observed, double carried) {
+            return std::isnan(observed) ? carried : observed;
+        };
+        const auto point = syminfo_.pointvalue;
+        return TradeReturn(lot.price, lot.qty, point, open_entry_commission(lot))
+            .extremes(sample(lot.sampled_max_runup, lot.max_runup) * point,
+                      sample(lot.sampled_max_drawdown, lot.max_drawdown) * point);
+    });
+}
+
+ClosedLotExcursion source::PineStrategyHost::closed_excursion_percent(int idx) const {
+    return read_sample(closed_sample(idx), ClosedLotExcursion{}, [&](auto i) {
+        const auto row = trades_.numeric_at(i);
+        return TradeReturn(row.entry_price, row.qty, syminfo_.pointvalue, row.entry_commission)
+            .extremes(row.max_runup, row.max_drawdown);
+    });
+}
+
+double source::PineStrategyHost::open_trade_max_runup_percent(int idx) const {
+    return open_excursion_percent(idx).favorable;
+}
+
+double source::PineStrategyHost::open_trade_max_drawdown_percent(int idx) const {
+    return open_excursion_percent(idx).adverse;
+}
+
+double source::PineStrategyHost::closed_trade_max_runup_percent(int idx) const {
+    return closed_excursion_percent(idx).favorable;
+}
+
+double source::PineStrategyHost::closed_trade_max_drawdown_percent(int idx) const {
+    return closed_excursion_percent(idx).adverse;
+}
+
+std::string source::PineStrategyHost::open_trade_entry_id(int idx) const {
+    return trade_text(open_sample(idx), [](const PyramidEntry& lot) { return lot.entry_id; });
+}
+
+std::string source::PineStrategyHost::open_trade_entry_comment(int idx) const {
+    // TradingView showed the ids Omit and Empty for the two blank comments
+    // on both open and closed trades, and kept the supplied text Note.
+    return trade_text(open_sample(idx), [](const PyramidEntry& lot) {
+        return lot.entry_comment.empty() ? lot.entry_id : lot.entry_comment;
+    });
+}
+
+std::string source::PineStrategyHost::closed_trade_entry_id(int idx) const {
+    return trade_text(closed_sample(idx), [&](auto i) { return trades_.entry_id_at(i); });
+}
+
+std::string source::PineStrategyHost::closed_trade_entry_comment(int idx) const {
+    return trade_text(closed_sample(idx), [&](auto i) {
+        return trades_.entry_comment_equals(i, {}) ? trades_.entry_id_at(i)
+                                                   : trades_.entry_comment_at(i);
+    });
+}
+
+std::string source::PineStrategyHost::closed_trade_exit_comment(int idx) const {
+    return trade_text(closed_sample(idx), [&](auto i) { return trades_.exit_comment_at(i); });
+}
+
+bool source::PineStrategyHost::closed_trade_entry_id_equals(int idx, std::string_view rhs) const {
+    return read_sample(closed_sample(idx), false, [&](auto i) { return trades_.entry_id_equals(i, rhs); });
+}
+
+bool source::PineStrategyHost::closed_trade_entry_comment_equals(int idx, std::string_view rhs) const {
+    return read_sample(closed_sample(idx), false, [&](auto i) {
+        return trades_.entry_comment_equals(i, {}) ? trades_.entry_id_equals(i, rhs)
+                                                   : trades_.entry_comment_equals(i, rhs);
+    });
+}
+
+bool source::PineStrategyHost::closed_trade_exit_comment_equals(int idx, std::string_view rhs) const {
+    return read_sample(closed_sample(idx), false, [&](auto i) { return trades_.exit_comment_equals(i, rhs); });
+}
+
 int source::PineStrategyHost::open_trade_entry_bar_index(int idx) const {
-    const int index = BacktestEngine::open_trade_entry_bar_index(idx);
+    const int index = BacktestEngine::open_trade_entry_bar_index(sample_index(idx));
     return is_na(index) ? index : index - scheduler_.chart_prefix_bars();
 }
 
 int source::PineStrategyHost::closed_trade_entry_bar_index(int idx) const {
-    const int index = BacktestEngine::closed_trade_entry_bar_index(idx);
+    const int index = BacktestEngine::closed_trade_entry_bar_index(sample_index(idx));
     return is_na(index) ? index : index - scheduler_.chart_prefix_bars();
 }
 
 int source::PineStrategyHost::closed_trade_exit_bar_index(int idx) const {
-    const int index = BacktestEngine::closed_trade_exit_bar_index(idx);
+    const int index = BacktestEngine::closed_trade_exit_bar_index(sample_index(idx));
     return is_na(index) ? index : index - scheduler_.chart_prefix_bars();
 }
 
 // Use the ledger indices before the chart origin adjustment. An observed
 // print can be later than the open even for the first fill of a bar.
 std::int64_t source::PineStrategyHost::open_trade_entry_time(int idx) const {
-    return link_.fill_bar_open(BacktestEngine::open_trade_entry_bar_index(idx));
+    return trade_time(open_sample(idx), [&](const PyramidEntry& lot) {
+        return link_.fill_bar_open(lot.entry_bar_index);
+    });
 }
 
 std::int64_t source::PineStrategyHost::closed_trade_entry_time(int idx) const {
-    return link_.fill_bar_open(BacktestEngine::closed_trade_entry_bar_index(idx));
+    return trade_time(closed_sample(idx), [&](auto i) {
+        return link_.fill_bar_open(trades_.entry_bar_index_at(i));
+    });
 }
 
 std::int64_t source::PineStrategyHost::closed_trade_exit_time(int idx) const {
-    return link_.fill_bar_open(BacktestEngine::closed_trade_exit_bar_index(idx));
+    return trade_time(closed_sample(idx), [&](auto i) {
+        return link_.fill_bar_open(trades_.exit_bar_index_at(i));
+    });
 }
 
 // Every run on a historical bar sees a new, confirmed bar. Only realtime
@@ -1187,11 +1388,15 @@ int source::PineStrategyHost::last_bar_dual_entry_path() const {
 }
 
 std::string source::PineStrategyHost::closed_trade_exit_id(int idx) const {
-    return PineExecutionAdapter::script_exit_id(BacktestEngine::closed_trade_exit_id(idx));
+    return trade_text(closed_sample(idx), [&](auto i) {
+        return PineExecutionAdapter::script_exit_id(trades_.exit_id_at(i));
+    });
 }
 
 bool source::PineStrategyHost::closed_trade_exit_id_equals(int idx, std::string_view rhs) const {
-    return PineExecutionAdapter::script_exit_id_is(trades_, idx, rhs);
+    return read_sample(closed_sample(idx), false, [&](auto i) {
+        return PineExecutionAdapter::script_exit_id_is(trades_, static_cast<int>(i), rhs);
+    });
 }
 
 double source::PineStrategyHost::open_entry_fees_paid() const {

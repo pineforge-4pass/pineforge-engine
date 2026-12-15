@@ -166,10 +166,14 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.profit_pct_0));
         CHECK(is_na(s.commission_0));
         CHECK(is_na(s.entry_bar_idx_0));
-        CHECK(s.entry_comment_0.empty());
-        CHECK(s.entry_id_0.empty());
+        // Before the first fill, the entry comment, id and time are all na (TradingView s141r3).
+        // TradingView reading: s141r3 returned na, distinct from "", for the entry comment at index zero before the first fill.
+        CHECK(is_na(s.entry_comment_0) && s.entry_comment_0 != "");
+        // TradingView reading: s141r3 returned na for the entry id at index zero with no open trades.
+        CHECK(is_na(s.entry_id_0) && s.entry_id_0 != "");
         CHECK(is_na(s.entry_price_0));
-        CHECK(s.entry_time_0 == 0);
+        // TradingView reading: s141r3 returned na for the entry time at index zero with no open trades.
+        CHECK(is_na(s.entry_time_0));
         CHECK(is_na(s.size_0));
         // Cumulative metrics return 0.0 (not na) when FLAT — the documented
         // semantics; verifies the early-out branches in
@@ -195,10 +199,9 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         // open profit: (close - entry_price) * qty - commission.
         // close=108, entry=105, qty=1, commission = 105 * 1 * 0.1 / 100 = 0.105
         CHECK(near(s.profit_0, (108.0 - 105.0) * 1.0 - 0.105));
-        // profit_percent: net return-on-cost (TV convention, 2026-06-12) =
-        // open_trade_profit / entry_cost * 100 = (3 - 0.105) / (105*1) * 100
-        // = 2.895/105*100 ≈ 2.7571% (was gross (108/105-1)*100 ≈ 2.857%).
-        CHECK(near(s.profit_pct_0, (3.0 - 0.105) / 105.0 * 100.0));
+        // The return uses the share price plus its opening commission as the cost (TradingView s141r4).
+        // TradingView reading: s141r4 used $12.76 for two open shares at $5.88 with a $1 fee. Here the gain is 2.895 on 105.105.
+        CHECK(near(s.profit_pct_0, (3.0 - 0.105) / (105.0 + 0.105) * 100.0));
         CHECK(near(s.commission_0, 0.105));
     }
 
@@ -211,10 +214,14 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.profit_pct_99));
         CHECK(is_na(s.commission_99));
         CHECK(is_na(s.entry_bar_idx_99));
-        CHECK(s.entry_comment_99.empty());
-        CHECK(s.entry_id_99.empty());
+        // Past the last open trade, the entry comment, id and time are all na (TradingView s141r3).
+        // TradingView reading: s141r3 returned na, distinct from "", for the comment one past the last open trade.
+        CHECK(is_na(s.entry_comment_99) && s.entry_comment_99 != "");
+        // TradingView reading: s141r3 returned na for the entry id one past the last open trade.
+        CHECK(is_na(s.entry_id_99) && s.entry_id_99 != "");
         CHECK(is_na(s.entry_price_99));
-        CHECK(s.entry_time_99 == 0);
+        // TradingView reading: s141r3 returned na for the entry time one past the last open trade.
+        CHECK(is_na(s.entry_time_99));
         CHECK(is_na(s.size_99));
         CHECK(near(s.max_dd_99, 0.0));   // cumulative metric → 0, not na
     }
@@ -337,9 +344,9 @@ static void test_open_trade_zero_price_guard() {
     std::printf("test_open_trade_zero_price_guard\n");
     ZeroPriceProbe p;
     p.inject_zero_priced_pyramid_entry();
-    // open_trade_profit_percent guards `pe.price <= 0.0` → returns na.
+    // Without a fee the total cost is zero, so there is no profit ratio.
     CHECK(is_na(p.pub_profit_pct(0)));
-    // _max_drawdown_percent / _runup_percent guard `cost > 0.0` → returns 0.0.
+    // TradingView reports zero for both excursions at zero cost.
     CHECK(near(p.pub_max_dd_pct(0), 0.0));
     CHECK(near(p.pub_max_run_pct(0), 0.0));
 }

@@ -139,14 +139,18 @@ public:
 protected:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext&) override {
-        if (event.closed_trade_count < 2 || event.first_trade_index >= trades_.size()) return;
+        if (!event.closed_trade_count || event.first_trade_index >= trades_.size()) return;
         if (trades_[event.first_trade_index].exit_id != "global") return;
         require(groups < parents.size(), "unexpected third global close");
-        parents[groups] = event.ordinal;
-        group_first[groups] = event.first_trade_index;
+        // Each notification owns just the slices this fill produced.
+        const auto start = event.first_trade_index;
+        require(start + event.closed_trade_count == trades_.size(),
+                "child did not name its own closed rows");
+        if (!physical_count[groups]) group_first[groups] = start;
+        else require(group_end[groups] == start, "overlapping or missing child rows");
         group_end[groups] = trades_.size();
-        physical_count[groups] = event.closed_trade_count;
-        ++groups;
+        ++physical_count[groups];
+        if (signed_position_size() == 0) parents[groups++] = event.ordinal;
     }
 };
 
@@ -214,6 +218,7 @@ inline void run(Host& host, const std::vector<Bar>& bars, const char* input_tf,
                 MagnifierDistribution distribution) {
     host.groups = 0;
     host.parents = {};
+    host.physical_count = {};
     if (host.shape == "two_groups") {
         two_groups(host, bars);
     } else {

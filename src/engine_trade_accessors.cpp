@@ -8,9 +8,7 @@
  * `closed_trade_*` accessors which are inline in engine.hpp because
  * they read row values from trades_).
  *
- * Each accessor checks position_side_ != FLAT and bounds-checks idx
- * before reading from pyramid_entries_; out-of-range queries return
- * na<T>() (or 0 for cumulative metrics) per Pine semantics.
+ * The shared lot lookup checks the position and index before a field read.
  */
 
 #include <pineforge/engine.hpp>
@@ -18,12 +16,11 @@
 namespace pineforge {
 
 double BacktestEngine::open_trade_profit(int idx) const {
-    if (position_side_ == PositionSide::FLAT || idx < 0 || idx >= (int)pyramid_entries_.size())
-        return na<double>();
-    const PyramidEntry& pe = pyramid_entries_[(size_t)idx];
-    return lot_profit(pe.price, current_bar_.close, pe.qty,
+    const auto* lot = open_trade_lot(idx);
+    if (!lot) return na<double>();
+    return lot_profit(lot->price, current_bar_.close, lot->qty,
                       position_side_ == PositionSide::LONG, active_account_currency_fx())
-        - open_entry_commission(pe);
+        - open_entry_commission(*lot);
 }
 
 double BacktestEngine::open_trade_profit_percent(int idx) const {
@@ -45,46 +42,39 @@ double BacktestEngine::open_trade_profit_percent(int idx) const {
 }
 
 double BacktestEngine::open_trade_commission(int idx) const {
-    if (position_side_ == PositionSide::FLAT || idx < 0 || idx >= (int)pyramid_entries_.size())
-        return na<double>();
-    const PyramidEntry& pe = pyramid_entries_[(size_t)idx];
-    return open_entry_commission(pe);
+    const auto* lot = open_trade_lot(idx);
+    return lot ? open_entry_commission(*lot) : na<double>();
 }
 
 int BacktestEngine::open_trade_entry_bar_index(int idx) const {
-    if (position_side_ == PositionSide::FLAT || idx < 0 || idx >= (int)pyramid_entries_.size())
-        return na<int>();
-    return pyramid_entries_[(size_t)idx].entry_bar_index;
+    const auto* lot = open_trade_lot(idx);
+    return lot ? lot->entry_bar_index : na<int>();
 }
 
 std::string BacktestEngine::open_trade_entry_comment(int idx) const {
-    if (position_side_ == PositionSide::FLAT || idx < 0 || idx >= (int)pyramid_entries_.size())
-        return std::string();
-    return pyramid_entries_[(size_t)idx].entry_comment;
+    const auto* lot = open_trade_lot(idx);
+    return lot ? lot->entry_comment : std::string{};
 }
 
 std::string BacktestEngine::open_trade_entry_id(int idx) const {
-    if (position_side_ == PositionSide::FLAT || idx < 0 || idx >= (int)pyramid_entries_.size())
-        return std::string();
-    return pyramid_entries_[(size_t)idx].entry_id;
+    const auto* lot = open_trade_lot(idx);
+    return lot ? lot->entry_id : std::string{};
 }
 
 double BacktestEngine::open_trade_entry_price(int idx) const {
-    if (position_side_ == PositionSide::FLAT || idx < 0 || idx >= (int)pyramid_entries_.size())
-        return na<double>();
-    return pyramid_entries_[(size_t)idx].price;
+    const auto* lot = open_trade_lot(idx);
+    return lot ? lot->price : na<double>();
 }
 
 int64_t BacktestEngine::open_trade_entry_time(int idx) const {
-    if (position_side_ == PositionSide::FLAT || idx < 0 || idx >= (int)pyramid_entries_.size())
-        return 0;
-    return pyramid_entries_[(size_t)idx].time;
+    const auto* lot = open_trade_lot(idx);
+    return lot ? lot->time : 0;
 }
 
 double BacktestEngine::open_trade_size(int idx) const {
-    if (position_side_ == PositionSide::FLAT || idx < 0 || idx >= (int)pyramid_entries_.size())
-        return na<double>();
-    return position_side_ == PositionSide::LONG ? pyramid_entries_[(size_t)idx].qty : -pyramid_entries_[(size_t)idx].qty;
+    const auto* lot = open_trade_lot(idx);
+    if (!lot) return na<double>();
+    return position_side_ == PositionSide::LONG ? lot->qty : -lot->qty;
 }
 
 // pe.max_drawdown / pe.max_runup are tracked in price-points × qty (the
@@ -94,34 +84,34 @@ double BacktestEngine::open_trade_size(int idx) const {
 // build_close_trade_with_costs writes. The percent accessors
 // below intentionally use the UNSCALED excursion over the unscaled entry
 // cost — pointvalue and fx both cancel in the ratio.
+namespace {
+ClosedLotExcursion open_amounts(const PyramidEntry* lot, double point, double fx) {
+    if (!lot) return {};
+    return {lot->max_runup * point * fx, lot->max_drawdown * point * fx};
+}
+
+ClosedLotExcursion open_percentages(const PyramidEntry* lot) {
+    if (!lot) return {};
+    const double cost = lot->price * lot->qty;
+    if (!(cost > 0.0)) return {};
+    return {lot->max_runup / cost * 100.0, lot->max_drawdown / cost * 100.0};
+}
+} // namespace
+
 double BacktestEngine::open_trade_max_drawdown(int idx) const {
-    if (position_side_ == PositionSide::FLAT || idx < 0 || idx >= (int)pyramid_entries_.size())
-        return 0.0;
-    return pyramid_entries_[(size_t)idx].max_drawdown * syminfo_.pointvalue
-           * active_account_currency_fx();
+    return open_amounts(open_trade_lot(idx), syminfo_.pointvalue, active_account_currency_fx()).adverse;
 }
 
 double BacktestEngine::open_trade_max_drawdown_percent(int idx) const {
-    if (position_side_ == PositionSide::FLAT || idx < 0 || idx >= (int)pyramid_entries_.size())
-        return 0.0;
-    const PyramidEntry& pe = pyramid_entries_[(size_t)idx];
-    double cost = pe.price * pe.qty;
-    return (cost > 0.0) ? (pe.max_drawdown / cost) * 100.0 : 0.0;
+    return open_percentages(open_trade_lot(idx)).adverse;
 }
 
 double BacktestEngine::open_trade_max_runup(int idx) const {
-    if (position_side_ == PositionSide::FLAT || idx < 0 || idx >= (int)pyramid_entries_.size())
-        return 0.0;
-    return pyramid_entries_[(size_t)idx].max_runup * syminfo_.pointvalue
-           * active_account_currency_fx();
+    return open_amounts(open_trade_lot(idx), syminfo_.pointvalue, active_account_currency_fx()).favorable;
 }
 
 double BacktestEngine::open_trade_max_runup_percent(int idx) const {
-    if (position_side_ == PositionSide::FLAT || idx < 0 || idx >= (int)pyramid_entries_.size())
-        return 0.0;
-    const PyramidEntry& pe = pyramid_entries_[(size_t)idx];
-    double cost = pe.price * pe.qty;
-    return (cost > 0.0) ? (pe.max_runup / cost) * 100.0 : 0.0;
+    return open_percentages(open_trade_lot(idx)).favorable;
 }
 
 // The live ABI indexes settled trades and terminal marks together. A bad

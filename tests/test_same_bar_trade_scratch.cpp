@@ -314,6 +314,48 @@ void check_fills(const Host& actual, const Host& expected, std::size_t populatio
     }
 }
 
+// TradingView displayed N before F, YR before XR and XT before YT.
+// Each pair followed the fills. A fill at the open preceded the later one.
+struct PairHost final : SourceHost {
+    const char* first;
+    const char* second;
+    std::vector<std::string> fills;
+
+    PairHost(const char* a, const char* b) : first(a), second(b) {
+        source::PineStrategyConfig config;
+        config.initial_capital = 10000;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(1);
+    }
+    void on_source_bar(const Bar&) override {
+        const auto absent = na<double>();
+        if (pine_bar_index() == 0) strategy_entry("entry", true, absent, absent, 3);
+        if (pine_bar_index() != 1) return;
+        strategy_exit(second, "entry", 102, absent, absent, absent, absent, 100, "", 1);
+        strategy_exit(first, "entry", 101, absent, absent, absent, absent, 100, "", 1);
+    }
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
+                                 const NativeDecisionContext&) override {
+        if (event.closed_trade_count) fills.push_back(event.request().label);
+    }
+};
+
+void reported_pair(const char* first, const char* second, double open) {
+    PairHost host(first, second);
+    const Bar bars[]{{100, 100, 100, 100, 1, 0}, {100, 100, 100, 100, 1, 60000},
+                     {open, 103, 100, 102, 1, 120000}};
+    host.run(bars, 3, "1", "1");
+    if (!host.last_error().empty() || host.fills.size() != 2 || host.trade_count() != 2) {
+        ++failures;
+        std::fprintf(stderr, "NOT COMPARED: expected 2 fills and 2 closes, got %zu and %d: %s\n",
+                     host.fills.size(), host.trade_count(), host.last_error().c_str());
+        return;
+    }
+    CHECK(host.fills[0] == first && host.fills[1] == second);
+    CHECK(host.get_report_trade(0).exit_id == first);
+    CHECK(host.get_report_trade(1).exit_id == second);
+}
+
 void exercise(std::size_t population, std::size_t phase_rows, bool unchanged_phases = false) {
 #ifdef PINEFORGE_HAS_TRADE_SCRATCH_V1
     ScratchFixture scratch;
@@ -479,6 +521,10 @@ void placement_changes_after_fills(bool exact_pair_first) {
 
 int main() {
     missing_phase_is_not_a_discrete_print();
+    reported_pair("N", "F", 100);
+    reported_pair("YR", "XR", 100);
+    reported_pair("XT", "YT", 100);
+    reported_pair("Open", "Later", 101);
     exercise(128, 128);
     exercise(2048, 2048);
     exercise(97, 10);

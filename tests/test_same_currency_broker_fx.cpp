@@ -5,6 +5,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -22,11 +23,13 @@ enum class Fx { none, scalar, curve };
 
 class ProfitHost final : public source::PineStrategyHost {
 public:
-    explicit ProfitHost(const char* declaration, bool unresolved = false)
+    explicit ProfitHost(const char* declaration, bool unresolved = false, double fee_percent = 0)
         : currency(declaration), unresolved(unresolved) {
         attach_pine_execution_adapter();
         source::PineStrategyConfig cfg{};
         cfg.initial_capital = 10000;
+        cfg.commission_type = static_cast<int>(CommissionType::PERCENT);
+        cfg.commission_value = fee_percent;
         configure_pine_strategy(cfg);
     }
 
@@ -105,6 +108,32 @@ bool check(ProfitHost& host, const std::string& row, const char* quote,
     }
     return true;
 }
+// TradingView converts the price change and both fees directly from the
+// chart's quote currency. A USDT price does not take a USD rate or a cross.
+bool quote_currency_prices_both_fills() {
+    ProfitHost host("EUR", false, 0.1);
+    const std::string row = "USDT to EUR";
+    if (!precondition(row, "quote", strategy_set_syminfo_string(&host, "currency", "USDT"), 0)
+        || !precondition(row, "rate", strategy_set_account_currency_fx_scalar(&host, 0.9636), 0))
+        return false;
+    host.set_syminfo_mintick(0.01);
+    host.set_syminfo_pointvalue(1.0);
+    std::array<Bar, 4> bars{};
+    for (int i = 0; i < 4; ++i) {
+        const double price = i < 2 ? 3359.62 : 3351.79;
+        bars[i] = {price, price, price, price, 1, start + i * minute};
+    }
+    host.run(bars.data(), 4, "1", "1");
+    if (!precondition(row, "run error", host.last_error(), std::string{})
+        || !precondition(row, "closed trades", host.trade_count(), 1)) return false;
+    const auto trade = host.get_trade(0);
+    const double gross = trade.pnl + trade.commission;
+    if (std::abs(gross + 7.544988) <= 1e-8 && std::abs(trade.commission - 6.46711468) <= 1e-8)
+        return true;
+    std::cerr << "FAIL " << row << ": expected gross=-7.544988 commission=6.46711468"
+              << " actual gross=" << gross << " commission=" << trade.commission << '\n';
+    return false;
+}
 } // namespace
 
 // The existing per-module ABI. Each instance represents a script with an
@@ -126,6 +155,7 @@ extern "C" int strategy_capabilities_receipt(pf_strategy_t s, char* json, size_t
 }
 
 int main() {
+    if (!quote_currency_prices_both_fills()) return 1;
     int compared = 0;
     for (const std::string label : {"omitted", "NONE", "USDT", "EUR"}) {
         for (const auto fx : {Fx::none, Fx::scalar, Fx::curve}) {

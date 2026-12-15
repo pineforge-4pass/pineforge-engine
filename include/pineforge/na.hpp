@@ -82,16 +82,18 @@ inline bool is_na(const ScriptArray<T>& value) {
     return !value.store_backed();
 }
 
-// A string na is stored as the empty string: na<std::string>() is "" (the
-// generic na<T>() above), and generated code has always read "" as na (the
-// codegen warns that TradingView tells an authored "" from a missing string,
-// the engine cannot). So the one string observer is "is it empty". It is a
+// Older producers store string na as empty. A reader that must distinguish
+// absence from empty text can use a byte that cannot occur in UTF-8 text.
+inline std::string missing_text() { return std::string(1, '\xff'); }
+// Keep both representations readable, including after a string copy. This is a
 // non-template overload, which wins over the generic template below. A type
 // that converts implicitly to `const std::string&` is read through that
 // conversion (the generic template is constrained away from it). String views
 // and other engine string handles (std::string_view, ScriptString) are NOT
 // std::string: they are never na.
-inline bool is_na(const std::string& value) { return value.empty(); }
+inline bool is_na(const std::string& value) {
+    return value.empty() || (value.size() == 1 && value.front() == '\xff');
+}
 
 // Preserve the existing scalar overloads, including bool/float conversions
 // and user-defined numeric conversions, rather than intercepting them here.

@@ -14138,17 +14138,6 @@ void fold_closed_row(BrokerStateHashSink& f, const Trade& row) noexcept {
     f.i(row.entry_time); f.i(row.exit_time);
     f.d(row.entry_price); f.d(row.exit_price);
     f.d(row.qty); f.d(row.pnl);
-    // The row's sampled run-up and drawdown (Trade::sampled_max_runup), folded
-    // only where they differ from the row's own: every other row folds exactly
-    // as before.
-    const bool sampled_runup_differs =
-        !std::isnan(row.sampled_max_runup) && row.sampled_max_runup != row.max_runup;
-    const bool sampled_drawdown_differs =
-        !std::isnan(row.sampled_max_drawdown) && row.sampled_max_drawdown != row.max_drawdown;
-    if (sampled_runup_differs || sampled_drawdown_differs) {
-        f.d(sampled_runup_differs ? row.sampled_max_runup : row.max_runup);
-        f.d(sampled_drawdown_differs ? row.sampled_max_drawdown : row.max_drawdown);
-    }
 }
 }  // namespace
 
@@ -14665,6 +14654,10 @@ uint64_t NativeExecutionConsumer::order_fill_digest(const BacktestEngine& engine
             f.d(trade.pnl);
             f.d(trade.pnl_pct);
             f.d(trade.commission);
+            if (trade.entry_commission != 0 || trade.exit_commission != 0) {
+                f.d(trade.entry_commission);
+                f.d(trade.exit_commission);
+            }
             f.d(trade.max_runup);
             f.d(trade.max_drawdown);
             f.s(trade.entry_id);

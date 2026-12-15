@@ -122,7 +122,6 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     NativePathPhase phase = NativePathPhase::None; // current point through its reply, then the stretch
     double destination = 0;
     bool closing = false; // the closing calculation and its fills
-    bool to_close = false; // the next look is the one at the bar's close
     double rate = 1;      // account currency for one unit of the symbol's
     bool at_point = false; // a jump or closing calculation has no stretch to locate
 

@@ -259,7 +259,9 @@ void test_the_open_trade_has_no_comment() {
     CHECK(probe.trade_count() == 0);
     CHECK(bits(probe.live_position_size()) == bits(1.0));
     CHECK(probe.open_trade_entry_id(0) == "held");
-    CHECK(probe.open_trade_entry_comment(0).empty());
+    // A blank entry comment displays the order id (TradingView s141r3).
+    // TradingView reading: s141r3 showed Omit and Empty on the open trades with omitted and blank comments. Here the id is held.
+    CHECK(probe.open_trade_entry_comment(0) == "held");
 }
 
 // What a paused selected run keeps for the replay, digested: an order placed on

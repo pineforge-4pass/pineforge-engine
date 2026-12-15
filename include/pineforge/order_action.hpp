@@ -24,6 +24,16 @@ namespace pineforge::order_action {
 struct Reduce { double units; };
 struct BookSteps;
 
+// Excursions are nonnegative magnitudes. The opening fee was paid before
+// either extreme; the closing fee belongs only to the realized result.
+inline double runup_after_fee(double gain, double paid) noexcept {
+    return std::max(0.0, gain - paid);
+}
+
+inline double drawdown_after_fee(double loss, double paid) noexcept {
+    return std::max(0.0, loss + paid);
+}
+
 // One signed amount. Keep the rounding error of an addition so that closing
 // a large position cannot erase the smaller quantity that should open.
 struct Transact {
