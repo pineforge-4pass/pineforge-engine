@@ -244,7 +244,7 @@ bool quantity_at_call() {
     }
     for (const auto submit : {orders::entry, orders::order}) {
         const char* name = submit == orders::entry ? "strategy.entry" : "strategy.order";
-        const auto compare = [&](double step, double cash, double price, double qty, double expected) {
+        const auto compare = [&](double step, double cash, double price, double qty, double expected_steps) {
             Settings settings{step, 1, 1};
             settings.declare_size(SizeKind::Cash, cash);
             auto book = desk(step);
@@ -258,15 +258,18 @@ bool quantity_at_call() {
                 const auto failure = pineforge::classify_run_failure(error);
                 const auto args = std::string("{\"argument\":\"RE10024\",\"function\":\"")
                                 + name + "\",\"rule\":\"must_be_positive\"}";
-                return check(name, std::isnan(expected) &&
+                return check(name, std::isnan(expected_steps) &&
                     failure.code == pineforge::RunFailureCode::pine_invalid_argument &&
                     failure.args && *failure.args == args && book.orders().empty(), true);
             }
-            if (std::isnan(expected)) return check(name, false, true);
-            if (!expected) return check(name, book.orders().empty(), true);
+            if (std::isnan(expected_steps)) return check(name, false, true);
+            if (!expected_steps) return check(name, book.orders().empty(), true);
             return check(name, book.orders().size(), 1)
-                && check(name, book.orders().front().steps * step, expected);
+                && check(name, book.orders().front().steps, expected_steps);
         };
+        // Three steps round to 0.30 units, just below the third step.
+        ok &= compare(0.100000001, 10, 1, 0.31, 3);
+        ok &= compare(1, 10, 1, 2, 2);
         // Derived from rule 18c; no TradingView reading of these numbers
         ok &= compare(1, 10, 2, orders::none, 5);
         ok &= compare(1, 10, 0, orders::none, 0);
@@ -291,6 +294,35 @@ bool quantity_at_call() {
             ok &= check(name, book.orders().empty(), true);
         }
     }
+    return ok;
+}
+
+bool room_at_placement() {
+    Settings settings{0.01, 1, 1, 3};
+    settings.most_units = 0.02;
+    const orders::Moment moment{100, 10, 1, true};
+    auto book = desk(settings.step);
+    book.jump(moment.price);
+    book.start();
+
+    const orders::OrderCall limit{"A", Side::Buy, 0.01, 99};
+    orders::entry(book, settings, moment, limit);
+    bool ok = check("waiting limit", book.orders().size(), 1)
+           && check("waiting limit", book.orders().front().steps, 1);
+    orders::entry(book, settings, moment, {"M", Side::Buy, 0.02});
+    orders::entry(book, settings, moment, limit);
+    const auto why = orders::entry(book, settings, moment, {"B", Side::Buy, 0.01});
+    ok &= check("new id after market", why == Outcome::Why::NoUnits, true);
+
+    const auto market = book.jump(moment.price);
+    ok &= check("market after limit", market.size(), 1)
+       && check("market after limit", market.front().terms.key == "M", true)
+       && check("market after limit", market.front().steps, 2);
+    const auto waiting = book.point(limit.limit);
+    ok &= check("recalled limit", waiting.size(), 1)
+       && check("recalled limit", waiting.front().terms.key == "A", true)
+       && check("recalled limit", waiting.front().steps, 1);
+    ok &= check("position after both fills", book.held() * settings.step, 0.03);
     return ok;
 }
 
@@ -344,6 +376,7 @@ int main() {
     ok &= price_before_step_cut();
     ok &= signed_cash_size();
     ok &= quantity_at_call();
+    ok &= room_at_placement();
     ok &= zero_own_size();
     return ok ? 0 : 1;
 }

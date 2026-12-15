@@ -26,10 +26,11 @@ inline om::Outcome::Why entry(Desk& machine, const Settings& settings, const Mom
     }
 
     // Zero own units can still close the other side or withdraw an older order.
-    const double units = own_units(settings, moment, call.side, price, call.qty, &machine.price_steps());
+    const auto size = order_size(settings, moment, call.side, price, call.qty, "strategy.entry",
+                                 &machine.price_steps());
     const auto result = machine.entry({call.id, call.id, Function::Entry, call.ref,
                                        om::From::NextPoint, call.group, call.text, {}},
-                                      call.side, allowed ? units : 0.0,
+                                      call.side, allowed ? size : om::OrderSize{0, 0},
                                       settings.entries, price, room);
     return result.front().why;
 }

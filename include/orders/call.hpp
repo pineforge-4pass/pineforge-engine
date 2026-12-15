@@ -169,10 +169,17 @@ public:
     void start() override;
     Results entry(const Call& call, om::Side side, double units, std::size_t cap, Price price = {},
                   std::optional<om::Steps> room = {}) {
-        return send(call, side, units, price, cap, room);
+        return entry(call, side, cut(units), cap, price, room);
+    }
+    Results entry(const Call& call, om::Side side, om::OrderSize size, std::size_t cap, Price price = {},
+                  std::optional<om::Steps> room = {}) {
+        return send(call, side, size, price, cap, room);
     }
     Results order(const Call& call, om::Side side, double units, Price price = {}) {
-        return send(call, side, units, price, {});
+        return order(call, side, cut(units), price);
+    }
+    Results order(const Call& call, om::Side side, om::OrderSize size, Price price = {}) {
+        return send(call, side, size, price, {});
     }
     Results offset_holding(const Call& call) {
         const auto position = held();
@@ -196,7 +203,7 @@ private:
     Ticket cover_ticket(const std::string& key, const om::Scope&) const;
     Targets targets(const Call&, const om::Scope&) const;
     om::Cover bracket(const Call&, om::Scope, Wish, const std::vector<Leg>&);
-    Results send(const Call&, om::Side, double, Price, std::optional<std::size_t>,
+    Results send(const Call&, om::Side, om::OrderSize, Price, std::optional<std::size_t>,
                  std::optional<om::Steps> room = {});
     Results issue(const Call&, Address, Quote);
     void retire();
@@ -232,10 +239,12 @@ inline om::Machine::Address Desk::address(const std::string& key) const {
     return {};
 }
 
-inline Desk::Results Desk::send(const Call& call, om::Side side, double units, Price price,
+inline Desk::Results Desk::send(const Call& call, om::Side side, om::OrderSize size, Price price,
                                std::optional<std::size_t> cap, std::optional<om::Steps> room) {
     const auto target = address(call.key);
-    return issue(call, target, quote(call.terms(), side, units, price, cap, target, room));
+    // Only a new id needs room. A working order already has its place.
+    const auto steps = size.clipped(target.place ? std::nullopt : room);
+    return issue(call, target, quote(call.terms(), side, steps, price, cap, target));
 }
 
 inline Desk::Results Desk::issue(const Call& call, Address target, Quote quoted) {

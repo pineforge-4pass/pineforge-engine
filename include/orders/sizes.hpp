@@ -39,11 +39,17 @@ namespace detail {
 using pineforge::order_action::SizeDecimal;
 using pineforge::order_action::rounded_money;
 
-inline double whole_step_units(double units, double step) {
-    if (!(units >= step) || !std::isfinite(units)) return 0;
-    const auto count = SizeDecimal(units).whole<double>(SizeDecimal(step));
+inline om::OrderSize whole_step_size(double units, double step) {
+    if (!(units >= step) || !std::isfinite(units)) return {0, 0};
     // An overflowing count is out of range, not a request for zero.
-    return pineforge::order_action::step_units(count.value_or(infinity), step);
+    double overflow = infinity;
+    const auto steps = SizeDecimal(units).whole<om::Steps>(SizeDecimal(step), &overflow);
+    const double count = steps ? static_cast<double>(*steps) : overflow;
+    return {pineforge::order_action::step_units(count, step), steps};
+}
+
+inline double whole_step_units(double units, double step) {
+    return whole_step_size(units, step).units;
 }
 
 } // namespace detail
@@ -71,9 +77,9 @@ inline double cut_units(double quantity, double step) {
     return sign(quantity) * detail::whole_step_units(std::abs(quantity), step);
 }
 
-inline double order_units(const Settings& settings, const Moment& moment,
-                          om::Side side, const om::Price& price, double qty,
-                          const char* function, const om::PriceSteps* grid = nullptr) {
+inline om::OrderSize order_size(const Settings& settings, const Moment& moment,
+                                om::Side side, const om::Price& price, double qty,
+                                const char* function, const om::PriceSteps* grid = nullptr) {
     const auto purchase = [&settings](double cash, pineforge::order_action::UnitCost cost) {
         if (std::isfinite(settings.digits)) cost.total = detail::checked_grossed_unit(cost.total);
         return cost.units(cash);
@@ -82,20 +88,21 @@ inline double order_units(const Settings& settings, const Moment& moment,
         : settings.size_kind == SizeKind::Units ? settings.size
         : money_quotient(settings, size_price(settings, moment, side, price, grid),
                          moment.equity, moment.rate, purchase);
-    const double units = cut_units(quantity, settings.step);
+    auto size = detail::whole_step_size(std::abs(quantity), settings.step);
+    size.units *= sign(quantity);
     // Recorded on TradingView (2026-12-15): a size above 1,000,000,000,000 units after the cut to whole steps stops the script.
     constexpr double maximum_units = 1'000'000'000'000;
-    if (!std::isfinite(quantity) || units < 0 || units > maximum_units)
+    if (!std::isfinite(quantity) || size.units < 0 || size.units > maximum_units)
         throw pineforge::coded<std::runtime_error>(
             pineforge::RunFailureCode::pine_invalid_argument,
             {{"function", function}, {"argument", "RE10024"}, {"rule", "must_be_positive"}},
             "RE10024: quantity must be between 0 and 1,000,000,000,000 units after the cut to whole steps.");
-    return units;
+    return size;
 }
 
 inline double own_units(const Settings& settings, const Moment& moment, om::Side side,
                         const om::Price& price, double qty, const om::PriceSteps* grid = nullptr) {
-    return order_units(settings, moment, side, price, qty, "strategy.entry", grid);
+    return order_size(settings, moment, side, price, qty, "strategy.entry", grid).units;
 }
 
 } // namespace pine::orders

@@ -38,6 +38,14 @@ struct StepCountOverflow : std::overflow_error {
     double units;
 };
 
+// Keep the units for reporting a count too large for the book.
+struct OrderSize {
+    double units;
+    std::optional<Steps> steps;
+
+    Steps clipped(std::optional<Steps> room = {}) const;
+};
+
 struct Price {
     enum Kind { Market, Stop, Limit, StopLimit, Trail } kind = Market;
     double level = 0;
@@ -423,9 +431,8 @@ public:
             return owner == old.place && old.close.index() == next.close.index();
         }
     };
-    Quote quote(Instruction terms, Side side, double units, Price price,
-                std::optional<std::size_t> cap = {}, Address target = {},
-                std::optional<Steps> room = {});
+    Quote quote(Instruction terms, Side side, Steps steps, Price price,
+                std::optional<std::size_t> cap = {}, Address target = {});
     Quote closing(Instruction terms, Scope scope, QuantityIntent wish);
     std::vector<Outcome> place(Quote next, Ticket replace = 0);
     std::vector<Outcome> replace(Ticket ticket, Quote next);
@@ -465,6 +472,7 @@ public:
     Steps call_steps() const { return call_steps_(); }
 
 protected:
+    OrderSize cut(double units) const;
     // The address identifies the slot and its owner. A continuing place
     // leaves the other members of its group standing.
     std::vector<Outcome> submit(Quote next, Address target, Ticket continuing);
@@ -539,7 +547,6 @@ private:
     }
     void remember(const std::string& id);
     Price trigger(Price price, Side side) const;
-    Steps cut(double units, std::optional<Steps> room = {}) const;
     Steps amount(const QuantityIntent& wish, Steps basis) const;
     void reset_book();
     Steps waiting() const;

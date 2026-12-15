@@ -43,9 +43,9 @@ void check_highest(const Instruction& terms) {
         check(!std::isnan(*terms.highest), "Instruction::highest", "a number other than NaN", *terms.highest);
 }
 
-void check_order(const Instruction& terms, double units, Price price) {
+void check_order(const Instruction& terms, Steps steps, Price price) {
     check_highest(terms);
-    check_amount("units", units);
+    check(steps >= 0, "steps", "at least 0", steps);
     check(price.kind != Price::Trail, "Price::kind", "Market, Stop, Limit or StopLimit", price.kind);
     if (price.kind != Price::Market) check_finite("Price::level", price.level);
     if (price.kind == Price::StopLimit) check_finite("Price::limit", price.limit);
@@ -522,16 +522,20 @@ Price Machine::trigger(Price price, Side side) const {
     return price;
 }
 
-Steps Machine::cut(double units, std::optional<Steps> room) const {
-    const auto count = order_action::whole_steps(units, market_.step);
+OrderSize Machine::cut(double units) const {
+    check_amount("units", units);
+    return {units, order_action::whole_steps(units, market_.step)};
+}
+
+Steps OrderSize::clipped(std::optional<Steps> room) const {
     // Even an unrepresentably large request can fit after clipping.
-    if (room && (!count || *count > *room)) return std::max<Steps>(0, *room);
-    if (!count) throw StepCountOverflow(units);
-    return *count;
+    if (room && (!steps || *steps > *room)) return std::max<Steps>(0, *room);
+    if (!steps) throw StepCountOverflow(units);
+    return *steps;
 }
 
 Steps Machine::amount(const QuantityIntent& wish, Steps basis) const {
-    if (wish.kind() == QuantityIntent::Kind::Units) return cut(wish.units());
+    if (wish.kind() == QuantityIntent::Kind::Units) return cut(wish.units()).clipped();
     if (wish.kind() == QuantityIntent::Kind::All) return basis;
     const auto share = static_cast<long double>(basis) * wish.numerator() / wish.denominator();
     return std::max<Steps>(1, static_cast<Steps>(share));
@@ -773,12 +777,11 @@ bool Machine::member(Address target, const Order& old, const Order& next) {
         && old.terms.group.name == next.terms.group.name;
 }
 
-Machine::Quote Machine::quote(Instruction terms, Side side, double units, Price price,
-                              std::optional<std::size_t> cap, Address target,
-                              std::optional<Steps> room) {
-    check_order(terms, units, price);
+Machine::Quote Machine::quote(Instruction terms, Side side, Steps steps, Price price,
+                              std::optional<std::size_t> cap, Address target) {
+    check_order(terms, steps, price);
     if (price.kind == Price::Market) terms.group.kind = Group::None;
-    Order next{std::move(terms), side, cut(units, room),
+    Order next{std::move(terms), side, steps,
                on_tick(price, side, market_.tick, grid_),
                cap ? Order::Target{Order::Entry{}} : Order::Target{Order::Plain{}}};
     const Steps own = next.steps;

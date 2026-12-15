@@ -48,7 +48,7 @@ struct SizeDecimal {
     // Divide before appending each zero. Only the remainder needs to
     // fit in an integer, even for the largest amount and smallest step.
     template<class Count>
-    std::optional<Count> whole(const SizeDecimal& grid) const noexcept {
+    std::optional<Count> whole(const SizeDecimal& grid, double* overflow = nullptr) const noexcept {
         auto dividend = digits;
         for (int p = power; p < grid.power; ++p) dividend /= 10;
         // A binary64 quotient is below 2e308 / 4e-324.
@@ -61,8 +61,10 @@ struct SizeDecimal {
             remainder %= grid.digits;
         }
         Count count = 0;
-        if (std::from_chars(text, end, count).ec != std::errc{}) return std::nullopt;
-        return count;
+        if (std::from_chars(text, end, count).ec == std::errc{}) return count;
+        // The unit limit still needs the same quotient when the book count overflows.
+        if (overflow) std::from_chars(text, end, *overflow);
+        return std::nullopt;
     }
 };
 
@@ -580,10 +582,6 @@ struct MaintenanceTerms {
         return price_fits(equity, std::abs(left), point_value * fx * rate, price, grid);
     }
 
-    double slice(double held, double mark, double point_value, double fx, double equity) const noexcept {
-        return slice(held, mark, point_value, fx, equity, 1.0);
-    }
-
     double slice(double held, double mark, double point_value, double fx,
                  double equity, std::optional<double> quantity_step) const noexcept {
         return requested(held, mark, point_value, fx, equity, quantity_step);
@@ -617,7 +615,7 @@ struct MaintenanceTerms {
     // price cannot change a quantity already fixed by the check.
     double slice(double held, double mark, double point_value, double fx,
                  double equity, double equity_mark, double /*call_price*/,
-                 std::optional<double> quantity_step = 1.0) const noexcept {
+                 std::optional<double> quantity_step) const noexcept {
         const double marked = equity + (mark - equity_mark) * held * point_value * fx;
         return slice(held, mark, point_value, fx, marked, quantity_step);
     }

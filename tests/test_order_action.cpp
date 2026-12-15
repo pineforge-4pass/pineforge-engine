@@ -169,19 +169,21 @@ void price_budget_at_the_limit() {
 void maintenance_shortfall_at_mark() {
     const MaintenanceTerms terms{0.5, 4};
     // One unit is worth 20 account units and releases 10 of margin.
-    CHECK(terms.slice(12, 10, 2, 1, 120) == 0);
-    CHECK(terms.slice(-12, 10, 2, 1, 119) == 1);
+    CHECK(terms.slice(12, 10, 2, 1, 120, 1.0) == 0);
+    CHECK(terms.slice(-12, 10, 2, 1, 119, 1.0) == 1);
     // TradingView, 2026-12-11: size the call by the margin each unit releases.
     // Derived from rule 21 (machine play); no TradingView reading
     // The look counts the shortage. Holdings limit the later order.
-    CHECK(terms.slice(-12, 10, 2, 1, 81) == 12);
-    CHECK(terms.slice(12, 10, 2, 1, 80) == 16);
-    CHECK(terms.slice(-12, 10, 2, 1, -100) == 88);
+    CHECK(terms.slice(-12, 10, 2, 1, 81, 1.0) == 12);
+    // The same shortfall buys fifteen quarter steps before multiplying by four.
+    CHECK(terms.slice(-12, 10, 2, 1, 81, 0.25) == 15);
+    CHECK(terms.slice(12, 10, 2, 1, 80, 1.0) == 16);
+    CHECK(terms.slice(-12, 10, 2, 1, -100, 1.0) == 88);
     CHECK(terms.slice(12, 10, 2, 1, 80, std::nullopt) == 16);
 
     // TradingView, 2026-12-11: a short at half margin buys back four times
     // the whole units needed to cover the shortfall at the fill-bar high.
-    CHECK(terms.slice(-19440, 157.38, 1, 1, 1495404.04) == 1744);
+    CHECK(terms.slice(-19440, 157.38, 1, 1, 1495404.04, 1.0) == 1744);
 }
 }
 
