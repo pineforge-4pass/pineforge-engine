@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "../src/source/order_link_exit.hpp"
 #include <pineforge/source/order_link.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -96,6 +98,47 @@ void expect_fill(const char* name, int d, const OrderLink::Exit& call, double op
     }
 }
 
+// Rule 12a: the machine needs both choices before it knows the lot's price.
+void bracket_before_opening() {
+    using order_machine::Price;
+    pine::orders::ExitCall call{};
+    call.limit = 108;
+    call.profit = 5;
+    call.stop = 94;
+    call.loss = 7;
+    call.trail_price = 103;
+    call.trail_points = -3;
+    call.trail_offset = 2;
+    call.limit_text = 11;
+    call.stop_text = 12;
+    call.trail_text = 13;
+
+    const auto legs = source::exit_legs(call, 0.25);
+    if (legs.size() != 6) {
+        ++failures;
+        std::cerr << "NOT COMPARED: expected 6 exit legs, got " << legs.size() << '\n';
+        return;
+    }
+    const auto check = [&](std::size_t index, const char* name, order_machine::Leg expected) {
+        const auto& leg = legs[index];
+        if (leg.kind == expected.kind && leg.level == expected.level
+            && leg.from_opening == expected.from_opening && leg.offset == expected.offset
+            && leg.text == expected.text) return;
+        ++failures;
+        std::cerr << name << ": expected kind, level, relative, offset, text "
+                  << expected.kind << ' ' << expected.level << ' ' << expected.from_opening
+                  << ' ' << expected.offset << ' ' << expected.text << ", got "
+                  << leg.kind << ' ' << leg.level << ' ' << leg.from_opening
+                  << ' ' << leg.offset << ' ' << leg.text << '\n';
+    };
+    check(0, "limit", {Price::Limit, 108, false, 0, 11});
+    check(1, "profit", {Price::Limit, 1.25, true, 0, 11});
+    check(2, "stop", {Price::Stop, 94, false, 0, 12});
+    check(3, "loss", {Price::Stop, 1.75, true, 0, 12});
+    check(4, "trail price", {Price::Trail, 103, false, 0.5, 13});
+    check(5, "trail points", {Price::Trail, -0.75, true, 0.5, 13});
+}
+
 void negative_offset(int d) {
     auto crossing = whole_exit();
     crossing.trail_price = price + d * 6;
@@ -175,8 +218,6 @@ void trail_levels(int d) {
 
     auto start = whole_exit();
     start.trail_price = price + d * 6;
-    // The rule is recorded on TradingView.
-    // expectation corrected: 0 -> 1 close, because an absent offset counts as zero.
     expect_fill("no offset", d, start, price, price + d * 10, start.trail_price, "trail");
     const double beyond = price + d * 8;
     expect_fill("open past start", d, start, beyond, beyond, beyond, "trail");
@@ -248,6 +289,7 @@ void host_levels(int d) {
 } // namespace
 
 int main() {
+    bracket_before_opening();
     for (int d : {1, -1}) {
         negative_offset(d);
         passed_levels(d);
