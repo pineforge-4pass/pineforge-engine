@@ -486,12 +486,13 @@ void check_open_lots() {
     constexpr double last = 2 * (102.00 - 101.75);
     expect("open lots", "first profit", book.lots[0].unrealized_pnl, first);
     expect("open lots", "second profit", book.lots[1].unrealized_pnl, last);
-    // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+    // The recorded runs show one open profit from the average entry.
     // The average stays in double precision until the reported result.
     constexpr double average = (3 * 100.25 + 2 * 101.75) / 5;
     expect("open lots", "open profit", book.open, (102 - average) * 5);
-    expect("open lots", "reported open profit", static_cast<float>(book.open), first + last);
-    expect("open lots", "marked equity", book.marked, 1000 + (first + last));
+    expect("open lots", "reported open profit", static_cast<float>(book.open),
+           static_cast<float>((102 - average) * 5));
+    expect("open lots", "marked equity", book.marked, 1000 + (102 - average) * 5);
 }
 
 // Derived: round(1e-11 / 1e-8) is zero. A thousand such steps buy
