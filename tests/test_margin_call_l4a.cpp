@@ -246,7 +246,7 @@ void test_stream_tick_margin_checkpoint() {
     CHECK(near(host.position(), -10.0));
     const TradeTick adverse{120000, 1, 105.0, 1.0};
     CHECK(host.stream_push_tick(adverse));
-    // Recorded on TradingView: a margin call at a live print sells at the price
+    // Recorded on TradingView: a margin call at a live print trades at the price
     // of that print. A script sees the smaller position on the next print.
     CHECK(host.trade_count() == 1);
     if (host.trade_count() == 1) {
