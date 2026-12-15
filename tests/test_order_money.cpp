@@ -341,7 +341,7 @@ void rounded_ceiling() {
     fills(gap.m.jump(100 + 8 * tick), {{"over", Side::Buy, 0, 100 + 8 * tick}});
 }
 
-// Derived, not measured: a limit reached on a stretch skips the second test.
+// The saved ceiling applies both at the opening and on the walk.
 void inside_limit() {
     Desk move({200}), gap({200});
     for (auto* d : {&move, &gap})
@@ -352,11 +352,11 @@ void inside_limit() {
 
     move.run.open(104);
     move.run.move(101);
-    fills(move.trades, {{"limit", Side::Buy, 2, 102}});
-    CHECK(move.m.orders().at(0).margin && move.m.orders()[0].steps == 1);
-    move.run.close(102); // at 101: 202 - (200 - 2) = 4, below one step
-    fills(move.trades, {{"limit", Side::Buy, 2, 102}, {"", Side::Sell, 1, 101}});
-    CHECK(move.m.held() == 2 - 1);
+    fills(move.trades, {{"limit", Side::Buy, 0, 102}});
+    CHECK(move.m.orders().empty());
+    move.run.close(102);
+    fills(move.trades, {{"limit", Side::Buy, 0, 102}});
+    CHECK(move.m.held() == 0);
 }
 
 const Order& waiting(const Machine& m) {
@@ -670,6 +670,12 @@ void level_after_ticket() {
     Account short_book({1, 1}, {900, 10, 1, 0.6, Terms::PerOrder, 10});
     short_book.booked({1, -5, 14, true, 0, 5, {}}, 0);
     CHECK(short_book.liquidation_price() == 19.875);
+
+    // The paid ticket leaves 70. With the difference in rates taken
+    // first, the level is one representable price below ten.
+    Account boundary({1, 1}, {71, 10, 0.7, 1, Terms::PerOrder, 1});
+    boundary.booked({1, 1, 10, true, 1, 1, {}}, 0);
+    CHECK(boundary.liquidation_price() == std::nextafter(10.0, 0.0));
 }
 
 // Recorded on TradingView (2026-12-15): cut the percent per unit before the total, derived numbers
@@ -698,7 +704,17 @@ void parallel_slopes() {
 
     Desk above({202, 2, std::nextafter(1.0, 2.0)});
     above.hold(Side::Buy, 1);
-    CHECK(above.account.liquidation_price() == 0x1p52);
+    CHECK(!above.account.liquidation_price());
+}
+
+void whole_steps_at_fractional_percent() {
+    // Required 5.125, shortage 1.025. Scaling the shortage by 100
+    // gives just under 102.5, so only one step precedes the multiple.
+    Account account({1, 1}, {4.1, 1, 0.5125});
+    const auto due = account.booked({1, 10, 1, true, 1, 10, {}}, 0);
+    CHECK(due.sent && due.steps == 4);
+    const pineforge::order_action::MaintenanceTerms terms{0.5125, 4};
+    CHECK(terms.requested(10, 1, 1, 1, 4.1, 1) == 4);
 }
 
 // Derived, not measured: zero margin has neither a price limit nor a call.
@@ -1280,6 +1296,7 @@ int main() {
         percent_per_unit();
         entry_share_at_decimal_tie();
         parallel_slopes();
+        whole_steps_at_fractional_percent();
         second_market_entry();
         remaining_long();
         zero_cost_at_deficit();

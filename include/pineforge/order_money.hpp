@@ -29,14 +29,19 @@ inline double position_profit(double average, double price, double signed_units,
     return (price - average) * signed_units * point_value * fx;
 }
 
-// At the level the requirement equals equity, before either is rounded.
+// Compare slopes in the same units, before rounding the price.
+inline std::optional<double> solve_margin_level(double equity_at_zero, double exposure,
+                                                double slope, double point) {
+    if (!exposure || !std::isfinite(slope) || std::abs(slope) < 1e-12 * point) return std::nullopt;
+    const double level = equity_at_zero / (exposure * slope);
+    if (!std::isfinite(level)) return std::nullopt;
+    return level;
+}
+
 inline std::optional<double> margin_level(double equity_at_zero, double signed_units,
                                           double point, double fraction) {
     const double slope = point * fraction - std::copysign(point, signed_units);
-    if (!signed_units || !std::isfinite(slope) || slope == 0.0) return std::nullopt;
-    const double level = equity_at_zero / (std::abs(signed_units) * slope);
-    if (!std::isfinite(level)) return std::nullopt;
-    return level;
+    return solve_margin_level(equity_at_zero, std::abs(signed_units), slope, point);
 }
 
 // What an account starts with, what it charges and which share of a

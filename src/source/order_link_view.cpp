@@ -130,9 +130,8 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
         // A margin call has no script note and takes its side at its turn.
         Row row = order.margin ? Row{} : describe(order);
         if (order.margin) {
-            const std::string_view number = order.terms.lot_id;
             row.family = PineOrderFamily::Margin;
-            row.id = order.close || number.empty() ? kMarginCallLabel : number;
+            row.id = kMarginCallLabel;
             row.comment = "Margin call";
         }
         row.buy = order.margin ? held < 0 : order.side == Side::Buy;

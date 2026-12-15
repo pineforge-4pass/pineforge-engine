@@ -629,14 +629,14 @@ private:
         if (past == issued_.begin())
             throw NotPlayed("no margin order issued at place " + std::to_string(place));
         const auto& expected = std::prev(past)->second;
-        check_number(expected, event.request().label);
+        check_number("__margin_call__", event.request().label);
         call_ids_.emplace(broker_fill_event_seq_, expected);
         applied_calls.push_back(event.request().label);
         balances.push_back(live_position_size());
         if (event.opened_units) {
             const auto id = position_entry_name();
             if (id != event.request().label)
-                throw NotPlayed("expected the numbered order on the applied lot, got " + id);
+                throw NotPlayed("expected the margin label on the applied lot, got " + id);
         }
     }
 
@@ -705,8 +705,8 @@ public:
             if (!action.is_entry && margin != (trades_.at(action.closed_trade_index).close_cause
                     == pineforge::execution::CloseCause::Liquidation))
                 throw NotPlayed("close cause disagrees with fill " + std::to_string(number));
-            if (margin && action.order_id != call->second)
-                throw NotPlayed("expected numbered margin action for " + call->second +
+            if (margin && action.order_id != "__margin_call__")
+                throw NotPlayed("expected the margin label for " + call->second +
                                 ", got " + action.order_id);
             if (margin && !action.is_entry && action.comment != "Margin call")
                 throw NotPlayed("expected Margin call signal, got " + action.comment);

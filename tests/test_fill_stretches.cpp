@@ -72,8 +72,6 @@ public:
     }
 
     std::vector<Observed> events;
-    // Rule 21c: the first order is Margin call 0.
-    std::string expected_call = "Margin call 0";
     double chart_close = absent;
     int resting = -1;
 
@@ -171,8 +169,6 @@ private:
         } else if (phase == Phase::High) {
             if (start_ == Begin::CancelCall) {
                 strategy_cancel_all();
-                // Rule 21c: the cancelled order at the high already took the first number.
-                expected_call = "Margin call 1";
             } else strategy_order("M", true, 1);
         }
     }
@@ -281,11 +277,11 @@ bool pending_order_names() {
     const auto& waiting = orders.front();
     const auto& made = orders[1];
     const auto& cap = closes.front();
-    // Preserve the original pending display before a number is assigned.
+    // Issuing the order must preserve the pending label and its hash.
     if (waiting.moment == 'F' && waiting.price == 102 && made.moment == 'C' && made.price == 110
         && waiting.place && waiting.place == made.place && cap.moment == 'F' && cap.price == 100
         && waiting.id == "__margin_call__" && cap.id == waiting.id && cap.hash == waiting.hash
-        && made.id == "Margin call 0" && made.hash != waiting.hash) return true;
+        && made.id == waiting.id && made.hash == waiting.hash) return true;
     std::fprintf(stderr, "FAIL pending ids: waiting '%s', made '%s', cap '%s'\n",
                  waiting.id.c_str(), made.id.c_str(), cap.id.c_str());
     return false;
@@ -317,7 +313,7 @@ bool check(const char* name, Begin start, double capital, Bar path,
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto& a = book.events[i];
         const auto& e = expected[i];
-        const auto* id = e.kind == 'M' ? book.expected_call.c_str() : "";
+        const auto* id = e.kind == 'M' ? "__margin_call__" : "";
         if (a.kind == e.kind && a.phase == e.phase && a.price == e.price && a.units == e.units
             && a.call_id == id)
             continue;

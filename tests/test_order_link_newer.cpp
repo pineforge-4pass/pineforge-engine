@@ -1182,9 +1182,8 @@ bool margin_readings() {
         "3, played 3, equal 3, different 0, not played 0, open 0, positions only 0");
 }
 
-// Rule 21c. Two successive looks cut four units each. Give the machine
-// a wrong starting number or rewind it between cuts. The resulting ids
-// agree on every view of each fill, so agreement alone cannot catch this.
+// Two successive looks cut four units each. Check the issue counter
+// independently of the public label shared by every fill.
 bool successive_margin_numbers() {
     struct Replay final : AccountPlayer {
         using AccountPlayer::AccountPlayer;
@@ -1234,7 +1233,7 @@ bool successive_margin_numbers() {
             return false;
         }
         if (!error.empty()) return true;
-        const Words expected{"Margin call 17", "Margin call 17", "Margin call 18"};
+        const Words expected{"__margin_call__", "__margin_call__", "__margin_call__"};
         if (replay.applied_calls == expected && replay.balances == std::vector<double>{-14, -12, -8})
             return true;
         std::cerr << "FAIL: expected " << order_words::join(expected)
@@ -1265,10 +1264,10 @@ bool successive_margin_numbers() {
                   << cancelled.live_position_size() << "/-19\n";
         return false;
     }
-    if (cancelled.pending != Words{"Margin call 0"} || cancelled.applied_calls != Words{"Margin call 1"}) {
+    if (cancelled.pending != Words{"__margin_call__"} || cancelled.applied_calls != Words{"__margin_call__"}) {
         std::cerr << "FAIL: pending " << order_words::join(cancelled.pending)
-                  << "/Margin call 0, fills " << order_words::join(cancelled.applied_calls)
-                  << "/Margin call 1\n";
+                  << "/__margin_call__, fills " << order_words::join(cancelled.applied_calls)
+                  << "/__margin_call__\n";
         return false;
     }
     return ok;

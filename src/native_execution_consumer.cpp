@@ -4534,10 +4534,8 @@ std::optional<double> NativeExecutionConsumer::maintenance_fraction(
 }
 
 // equity(P) = base + dir * (P * Q - W) * pv * fx and requirement(P) =
-// Q * P * pv * fx * m are both affine in P, so the breach has exactly one
-// solution unless their slopes coincide: (m - dir) == 0, which is a LONG at
-// full maintenance. That case has no liquidation price at all and is reported
-// as such rather than as a very large or negative one.
+// Q * P * pv * fx * m are both affine in P. Nearly parallel lines give
+// no usable liquidation price.
 std::optional<double> NativeExecutionConsumer::liquidation_level(
         const BacktestEngine& engine, double fx) const {
     if (engine.position_side_ == PositionSide::FLAT || engine.pyramid_entries_.empty()) {
@@ -4714,7 +4712,7 @@ std::optional<double> NativeExecutionConsumer::margin_call_units(
     }
     const double missing = order_action::margin_shortfall(required, equity);
     if (!(missing > 0.0 || forced)) return std::nullopt;
-    const double restore = missing / unit_margin;
+    const double restore = order_action::margin_restore(missing, price, point_value, fx, *fraction);
     if (!std::isfinite(restore)) {
         engine_command_value_invalid_or_count("margin.restore", EngineValueStage::margin,
                                              EngineValueReason::numeric_overflow);
@@ -4725,8 +4723,8 @@ std::optional<double> NativeExecutionConsumer::margin_call_units(
         units = restore;
         break;
     case NativeLiquidationSizing::ShortfallMultiple: {
-        // Count whole steps first. A positive shortfall
-        // smaller than one step calls for one whole unit.
+        // Count whole steps before multiplying. A positive shortage
+        // below one step calls for one whole unit.
         const auto step = spec_ptr()->quantity_grid;
         if (!step || !(restore > 0.0)) {
             units = restore * margin->shortfall_multiple;
@@ -4842,6 +4840,7 @@ bool NativeExecutionConsumer::kernel_submit_liquidation(
     const bool resting = origin == native_order::RequestOrigin::KernelLiquidation
         && !transaction && ticket && ticket->check != NativeLiquidationCheck::CalculationOnly;
     const double held = std::abs(position(engine).signed_units);
+    const double slack = std::max(1e-12, held * 1e-12);
     native_order::Request request;
     if (resting) request.trigger = native_order::Stop{level};
     // A signed order retains its quantity even if another fill changes
@@ -4849,8 +4848,7 @@ bool NativeExecutionConsumer::kernel_submit_liquidation(
     if (transaction) {
         request.intent = *transaction;
         request.fill_priority = native_order::fill_point_priority(request.trigger, transaction->signed_units > 0.0);
-    } else if (order_action::StepBalance::difference(
-                   held, units, book_steps(engine, spec->quantity_grid)) <= 0.0) {
+    } else if (units >= held - slack) {
         request.intent = native_order::Flatten{};
     } else {
         double sized = units;
@@ -5139,7 +5137,7 @@ void NativeExecutionConsumer::maintain_margin_at(
             }
         }
         const auto units = margin_call_units(engine, mark, cursor, kind, nullptr, nullptr);
-        if (!units) {
+        if (!units || (cursor.point.ordinal == margin_point_ordinal_ && margin_point_calls_ >= 8)) {
             withdraw_margin_liquidation(engine, cursor.point.effective_time_ms,
                                         cursor.point.interval_index);
             return;
@@ -5264,8 +5262,7 @@ std::optional<std::size_t> NativeExecutionConsumer::record_margin_call(
     event.units = applied.closed_units + std::abs(applied.opened_units);
     event.position_before = position_before;
     event.position_after = position_after;
-    // Receipt history only. Several distinct prices can share the
-    // driver's ordinal. The next crossing depends on the remaining book.
+    // Several prices can share the same driver's limit on calls.
     if (applied.cursor.point.ordinal == margin_point_ordinal_) {
         ++margin_point_calls_;
     } else {
@@ -5281,7 +5278,7 @@ std::optional<std::size_t> NativeExecutionConsumer::record_margin_call(
         return std::nullopt;
     }
     if (!settle_step(engine, std::move(step), NativeFailureOperation::Settlement,
-                     applied.ordinal)) {
+                     event.applied.ordinal)) {
         return std::nullopt;
     }
     return index;
@@ -9390,6 +9387,14 @@ void NativeExecutionConsumer::publish_settled_execution(
         requests_.history_at(notification.history_index));
     const auto observation = record_execution_account(engine, applied, execution_fx);
     risk_note_fill(engine, applied.cursor.point, observation);
+    // Settled transactions report the book after this fill. Undo only
+    // the filled part, not any quantity still working. Appending the
+    // receipt can invalidate the reference into the execution journal.
+    const auto bar = applied.interval_index();
+    const auto& flow = std::get<native_order::Transact>(applied.request().intent);
+    const double before = observation.signed_units - std::copysign(applied.filled_working, flow.signed_units);
+    notification.margin_call_index = record_margin_call(
+        engine, applied, applied.definition, before, observation.signed_units);
     enqueue_applied_notification(std::move(notification));
 
     // The host may settle another execution before it returns. Notify now
@@ -9399,7 +9404,7 @@ void NativeExecutionConsumer::publish_settled_execution(
     const auto phase = callback_phase_;
     const auto time = engine.current_bar_.timestamp;
     const auto index = engine.bar_index_;
-    engine.bar_index_ = applied.interval_index();
+    engine.bar_index_ = bar;
     in_callback_ = false;
     // The settling host also supplies the calculation at its next point.
     // Deliver this receipt now without scheduling a second calculation.

@@ -178,7 +178,7 @@ bool margin(const char* name, int side) {
     return book.check(name, bars, side * rest, 0, {{"next", -.5 * side}}, { // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
         {"held", 1, Phase::Open, 0, side * opened_thousandths},
         // Derived from version 5 rule 1; the earlier phase was not measured.
-        {"Margin call 0", 2, Phase::Open, 1, 0, 100 - side * .25, 0},
+        {"__margin_call__", 2, Phase::Open, 1, 0, 100 - side * .25, 0},
         {"__close__held", 5, Phase::Open, rest, 0}, // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
         {"next", 6, Phase::Open, 0, -.5 * side}, // Measured on TradingView (2026-12-12): a close after a cut closes the rest.
     });
@@ -200,8 +200,8 @@ bool call_at_close() {
     return book.check("cut at close", bars, -9, 1, {{"__close__held", 1}}, { // Measured on TradingView (2026-12-12): a close keeps the units of its call.
         {"held", 1, Phase::Open, 0, -10}, // Measured on TradingView (2026-12-12): a close keeps the units of its call.
         // Derived from version 5 rule 1; the earlier phase was not measured.
-        {"Margin call 0", 4, Phase::High, 1, 0, 107, 0},
-        {"Margin call 1", 4, Phase::Close, 1, 0, 101},
+        {"__margin_call__", 4, Phase::High, 1, 0, 107, 0},
+        {"__margin_call__", 4, Phase::Close, 1, 0, 101},
         {"__close__held", 5, Phase::Open, 8, 1}, // Measured on TradingView (2026-12-12): a close keeps the units of its call.
     });
 }

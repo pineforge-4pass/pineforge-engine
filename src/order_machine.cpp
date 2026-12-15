@@ -1344,12 +1344,14 @@ Fill Machine::fill(const Turn& due, Round& round) {
     }
     // The order is gone. A refusal leaves its play in the book and
     // spends nothing, even when part of the order could have closed a lot.
-    if ((order.margin || round.at_print() || kind == Price::Stop)
+    if ((order.margin || round.at_print() || kind == Price::Stop
+         || (kind == Price::Limit && !due.exit))
         && order.terms.highest && order_action::exceeds_funds(price, *order.terms.highest)) {
         result.steps = 0;
         result.refused = true;
-        // A refusal cancels the other members but trades no units to reduce.
-        if (order.terms.group.kind == Group::Cancel) act(order.terms.group, &due, &round);
+        // A limit refused on the walk leaves its peers working.
+        if (order.terms.group.kind == Group::Cancel && (round.at_print() || kind != Price::Limit))
+            act(order.terms.group, &due, &round);
         else leave(order.terms.group, order.team, &round);
         executed(result);
         return result;

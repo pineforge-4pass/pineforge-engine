@@ -938,7 +938,7 @@ void through_limit(Side side) {
     capped.order({"L", "L", 2, 1, From::ThisPoint, {}, 0, 99}, side, 1, {Price::Limit, 100});
     auto now = capped;
     expect_fills(now.this_point(), {{"L", side, 0, 100, true}});
-    expect_fills(capped.point(100 - direction * 2), {{"L", side, 1, 100}});
+    expect_fills(capped.point(100 - direction * 2), {{"L", side, 0, 100, true}});
 }
 
 // Recorded on TradingView: the stop arms a limit even at the last point.

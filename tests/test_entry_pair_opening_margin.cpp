@@ -74,7 +74,7 @@ bool check(Amount a, bool buy) {
     const auto* first = buy ? opening : peer;
     const auto* second = buy ? peer : opening;
     const double position = buy ? units - 1 : 1 - units;
-    const auto* call = p.only_fill("Margin call 0");
+    const auto* call = p.only_fill("__margin_call__");
     const bool ok = p.at_open && !call
         && p.pending_order_count() == 0
         && opening->bar == 1 && opening->price == 100 && peer->bar == 1 && peer->price == 100

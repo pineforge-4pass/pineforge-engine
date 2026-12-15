@@ -435,22 +435,35 @@ void margin_order_names_across_a_turn() {
     Book b(CommissionType::PERCENT, 0, true);
     b.settle({b.call(Note::Entry, "held", ""), Side::Sell, 1, 128, {}, 1, 17});
     b.host.observe_actions();
-    // The remainder opens with the issuing order's name.
+    // The remainder and the close carry the same public name.
     Fill call{{}, Side::Buy, 5, 131, {{17, 1}}, 4, 23};
     call.margin = true;
     call.terms.lot_id = b.run.margin_call_id(0);
     b.settle(call);
-    assert(b.host.opening_id == "Margin call 0");
-    assert(b.host.position_entry_name() == "Margin call 0");
+    assert(b.host.opening_id == "__margin_call__");
+    assert(b.host.position_entry_name() == "__margin_call__");
     assert(b.host.stream_order_actions_len() == 2);
-    assert(b.host.stream_order_action_at(0).order_id == "Margin call 0");
-    assert(b.host.stream_order_action_at(1).order_id == "Margin call 0");
+    assert(b.host.stream_order_action_at(0).order_id == "__margin_call__");
+    assert(b.host.stream_order_action_at(1).order_id == "__margin_call__");
     assert(b.host.closed_trade(0).exit_id == "__margin_call__");
     assert(b.host.closed_trade_exit_id(0) == "__margin_call__");
     assert(b.host.closed_trade(0).exit_comment == "Margin call");
     assert(b.host.stream_order_action_at(0).comment == "Margin call");
     b.settle({b.call(Note::CloseAll, "", ""), Side::Sell, 4, 131, {{23, 4}}});
-    assert(b.host.closed_trade(1).entry_id == "Margin call 0");
+    assert(b.host.closed_trade(1).entry_id == "__margin_call__");
+}
+
+void margin_rows_keep_entry_comments() {
+    Book b(CommissionType::PERCENT, 0, false);
+    b.settle({b.call(Note::Entry, "A", "first"), Side::Buy, 2, 10, {}, 2, 17});
+    b.settle({b.call(Note::Entry, "B", "second"), Side::Buy, 4, 12, {}, 4, 23});
+    Fill call{{}, Side::Sell, 3, 8, {{17, 2}, {23, 1}}};
+    call.margin = true;
+    call.terms.lot_id = b.run.margin_call_id(7);
+    b.settle(call);
+    b.position(3, 12, 1, 2, 3);
+    b.row(0, "A", "first", 10, "__margin_call__", "Margin call", 8, 2, 0, CloseCause::Liquidation);
+    b.row(1, "B", "second", 12, "__margin_call__", "Margin call", 8, 1, 0, CloseCause::Liquidation);
 }
 
 void close_order_names_without_a_script() {
@@ -767,6 +780,7 @@ int main() {
     fifo_children_keep_full_precision();
     selected_lots_and_turn();
     margin_order_names_across_a_turn();
+    margin_rows_keep_entry_comments();
     close_order_names_without_a_script();
     one_exit_over_three_lots();
     one_fee_across_a_turn(false);

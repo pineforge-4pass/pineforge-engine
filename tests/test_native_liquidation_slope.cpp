@@ -7,9 +7,7 @@
 namespace {
 using namespace l4b_fixture;
 
-// Rules 17 and 21a. At full maintenance the long's requirement moves
-// with equity. At the adjacent rate the extra requirement per unit must
-// consume exactly the free capital per unit at the solved price.
+// At full maintenance and its neighbour the long has no usable level.
 void liquidation_slope() {
     const double capital = 1141240.5899999992;
     const double fee = 1.5;
@@ -33,9 +31,11 @@ void liquidation_slope() {
     CHECK(!level_at(1.0));
     // Native arithmetic boundary, derived from full maintenance.
     const double above = std::nextafter(1.0, std::numeric_limits<double>::infinity());
-    const auto level = level_at(above);
+    CHECK(!level_at(above));
+    const double apart = 1.0 + 0x1p-39;
+    const auto level = level_at(apart);
     REQUIRE(level.has_value());
-    CHECK(*level * (above - 1.0) == (capital - fee - units * price) / units);
+    CHECK(*level * (apart - 1.0) == (capital - fee - units * price) / units);
 }
 } // namespace
 

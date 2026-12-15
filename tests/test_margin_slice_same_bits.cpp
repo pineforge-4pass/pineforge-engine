@@ -19,7 +19,6 @@ struct Check {
 
 // The rule with every amount rounded, whatever the equity is.
 double by_rounding(const Check& c) {
-    // Rule 21b: price multiplies the complete rate.
     const double unit_value = c.mark * (c.point_value * c.fx * c.rate);
     if (!std::isfinite(unit_value) || !(unit_value > 0.0) || !std::isfinite(c.held)
         || !c.held || !std::isfinite(c.equity)) return 0.0;
@@ -27,7 +26,8 @@ double by_rounding(const Check& c) {
     // Derived from rule 21 (machine play); no TradingView reading
     const double shortfall = order::money_round(need - c.equity);
     if (!(shortfall > 0.0)) return 0.0;
-    const double restore = shortfall / unit_value;
+    const double percent = c.rate * 100;
+    const double restore = shortfall * 100 / (c.mark * c.point_value * c.fx * percent);
     // Derived from rule 21 (machine play); no TradingView reading
     if (!c.step) return c.multiple * restore;
     const double steps = std::floor(restore / *c.step);

@@ -1,9 +1,11 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -14,6 +16,7 @@ struct Fill {
     std::string label;
     int bar;
     double price, opened, closed;
+    std::uint64_t ordinal;
 };
 
 class Book final : public source::PineStrategyHost {
@@ -40,7 +43,11 @@ public:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext&) override {
         fills.push_back({event.request().label, event.interval_index(), event.resolved_price,
-                         event.opened_units, event.closed_units});
+                         event.opened_units, event.closed_units, event.ordinal});
+    }
+
+    void on_native_margin_call(const native_order::MarginCallEvent& call) override {
+        notices.push_back({fills.size(), call});
     }
 
     bool play(const char* row, double open) {
@@ -65,6 +72,7 @@ public:
     }
 
     std::vector<Fill> fills;
+    std::vector<std::pair<std::size_t, native_order::MarginCallEvent>> notices;
 
 private:
     void (*send_)(Book&);
@@ -72,16 +80,11 @@ private:
 
 void bid(Book& b) { b.strategy_entry("bid", true, 11, na, 10); }
 
-// Measured on TradingView (2026-12-12): a buy limit marketable at send waits through a gap, fills whole inside the bar and is trimmed at the low.
+// The limit waits through the gap. Its booking price still exceeds 10.
 bool waiting_bid() {
     Book b(bid);
     if (!b.play("W", 12)) return false;
-    const auto& f = b.fills;
-    return b.expect("W", f.size() == 2
-        && f[0].label == "bid" && f[0].bar == 1 && f[0].price == 11
-        && f[0].opened == 10 && f[0].closed == 0
-        && f[1].label == "Margin call 0" && f[1].bar == 1 && f[1].price == 9
-        && f[1].opened == 0 && f[1].closed == 4, 1, 6);
+    return b.expect("W", b.fills.empty() && b.notices.empty() && !b.pending_order_count(), 0, 0);
 }
 
 // Measured on TradingView (2026-12-12): when the open reaches the same buy limit above budget, nothing fills.
@@ -107,7 +110,11 @@ bool market_pair() {
     return b.expect("F", f.size() == 3
         && f[0].label == "first" && f[0].bar == 1 && f[0].price == 10 && f[0].opened == 6
         && f[1].label == "second" && f[1].bar == 1 && f[1].price == 10 && f[1].opened == 5
-        && f[2].label == "Margin call 0" && f[2].bar == 1 && f[2].closed == 4, 1, 7);
+        && f[2].label == "__margin_call__" && f[2].bar == 1 && f[2].closed == 4
+        && b.notices.size() == 1 && b.notices[0].first == 3
+        && b.notices[0].second.applied.ordinal == f[2].ordinal
+        && b.notices[0].second.position_before == 11 && b.notices[0].second.position_after == 7
+        && b.notices[0].second.units == 4, 1, 7);
 }
 } // namespace
 

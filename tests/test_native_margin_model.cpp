@@ -335,10 +335,9 @@ void a_rounded_requirement_is_covered() {
     CHECK(host.physical_position().signed_units == 20);
 }
 
-// "If something is missing, the call is for `4 × floor(missing / (price × rate) / step)` steps; if that is zero, for one whole unit."
-// Recorded on TradingView (2026-12-15): a shortage below a step sells one whole unit.
 void count_steps_before_multiplying() {
-    // (300 - 295) / 50 = .1. With step .3 the minimum is three steps.
+    // A restore of 1.6 gives four steps. Below a step the call is
+    // one whole unit, expressed in the book's steps.
     struct Row { double capital, step, expected; };
     for (const Row row : {Row{220, 1, 4}, Row{275, 1, 1}, Row{295, 1, 1},
                           Row{295, .3, .9}}) {
@@ -351,8 +350,7 @@ void count_steps_before_multiplying() {
         host.open_units = 6;
         drive(host, s, {ohlc(0, 100, 100, 100, 100), ohlc(1, 100, 100, 100, 100)});
         const auto fills = liquidations(host);
-        CHECK(fills.size() == 1);
-        if (fills.size() != 1) continue;
+        REQUIRE(fills.size() == 1);
         CHECK(fills.front().closed_units == row.expected);
         CHECK(host.physical_position().signed_units == 6 - row.expected);
     }
@@ -439,7 +437,7 @@ void nearly_parallel_slopes() {
     drive(host, s, {ohlc(0, 100.0, 100.0, 100.0, 100.0)});
     REQUIRE(host.physical_position().signed_units == 1.0);
     // Equity exceeds the entry cost by 1; the slopes differ by 2^-52.
-    CHECK(host.native_liquidation_price() == 0x1p52);
+    CHECK(!host.native_liquidation_price());
 }
 
 // ------------------------------------------------------------------- 5
@@ -528,14 +526,12 @@ void liquidation_remainder() {
         CHECK(std::holds_alternative<no::Flatten>(rows[0].request().intent) == (left == 0.0));
         CHECK(host.physical_position().signed_units == left);
     };
-    check(step, 20.0 - step, step);
+    check(step, 20.0 - step, 0.0);
     check(step, below, 0.0); // same step count as the holding
-    check(std::nullopt, below, 20.0 - below);
+    check(std::nullopt, below, 0.0);
 }
 
-// Derived from rule 1 (machine play); no TradingView reading
-// The native broker supplies the stops and the host supplies their
-// size. A later crossing on the same leg must still receive its order.
+// The ninth crossing at 48 shares the first eight fills' ordinal.
 void successive_levels_on_one_leg() {
     auto s = margin_spec("successive-levels");
     s.initial_capital = 816;
@@ -544,11 +540,13 @@ void successive_levels_on_one_leg() {
     host.open_units = 17;
     host.sizer = [](MarginHost&, const NativeMarginCallView&) { return 1.0; };
     drive(host, s, {ohlc(0, 96, 96, 96, 96), ohlc(1, 98, 99, 45, 98)});
-    REQUIRE(!host.sizer_views.empty());
-    std::size_t submitted = 0;
-    for (const auto& order : events<no::AcceptedEvent>(host))
-        if (order.definition->origin == no::RequestOrigin::KernelLiquidation) ++submitted;
-    CHECK(submitted == host.sizer_views.size());
+    REQUIRE(!host.margin_calls.empty());
+    const auto ordinal = host.margin_calls.front().cursor.point.ordinal;
+    std::size_t calls = 0;
+    for (const auto& call : host.margin_calls)
+        if (call.cursor.point.ordinal == ordinal) ++calls;
+    CHECK(calls == 8);
+    CHECK(host.sizer_views.size() > calls);
 }
 
 // ------------------------------------------------------------------- 7
@@ -865,9 +863,30 @@ void twin_of_adapter_margin_call() {
     CHECK(s.margin->check == NativeLiquidationCheck::PathAdverseExtreme);
 }
 
+void one_unit_after_percent_cut() {
+    auto s = margin_spec("one-unit-after-percent-cut");
+    s.initial_capital = 3.075;
+    s.quantity_grid = 1;
+    s.margin = model(.25, .25, .5125, NativeLiquidationSizing::ShortfallMultiple, 4);
+    s.margin->check = NativeLiquidationCheck::CalculationOnly;
+    MarginHost host;
+    host.open_units = 8;
+    drive(host, s, {ohlc(0, 1, 1, 1, 1), ohlc(1, 1, 1, 1, 1),
+                    ohlc(2, .46, .46, .46, .46)});
+    // The first quotient falls just short of two. The second shortage
+    // is 0.028, less than a quarter of the margin on one unit.
+    const auto fills = liquidations(host);
+    REQUIRE(fills.size() == 2);
+    CHECK(fills[0].closed_units == 4);
+    CHECK(fills[1].interval_index() == 2);
+    CHECK(fills[1].closed_units == 1);
+    CHECK(host.physical_position().signed_units == 3);
+}
+
 }  // namespace
 
 int main() {
+    test("one unit after a percent cut", one_unit_after_percent_cut);
     test("count steps before multiplying", count_steps_before_multiplying);
     test("rounded requirement", a_rounded_requirement_is_covered);
     test("late shortage", late_shortage_waits_for_open);

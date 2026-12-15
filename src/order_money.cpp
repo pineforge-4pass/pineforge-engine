@@ -93,9 +93,8 @@ Due assess(const std::vector<Account::Lot>& lots, const Market& market, const Te
     const double missing = order_action::margin_shortfall(required, equity);
     if (missing > 0.0) {
         const double fraction = margin_share(terms, position);
-        const double unit_margin = order_action::margin_per_unit(price, terms.point_value, fx, fraction);
-        const double cut = order_action::margin_steps(missing / unit_margin, market.step,
-                                                      restore_multiple);
+        const double restore = order_action::margin_restore(missing, price, terms.point_value, fx, fraction);
+        const double cut = order_action::margin_steps(restore, market.step, restore_multiple);
         // Cap the order at issue. Only bound the conversion to
         // the largest count the book can represent here.
         constexpr Steps maximum = std::numeric_limits<Steps>::max();
@@ -113,14 +112,25 @@ double Account::equity(double price) const {
 }
 
 std::optional<double> Account::liquidation_price() const {
-    // Solve the look's need = equity before rounding.
-    const auto at_zero = weighted_mark(state_.lots, market_, terms_, rate_, 0);
-    const Steps position = at_zero.position;
+    // Keep the booked cost intact. Dividing it by the position and
+    // multiplying back can move the level across a tick.
+    Steps position = 0;
+    double units = 0.0, cost = 0.0, fees = 0.0;
+    for (const auto& lot : state_.lots) {
+        position += lot.steps;
+        const double size = step_units(std::abs(lot.steps), market_.step);
+        units += size;
+        cost += lot.price * size;
+        fees += lot.entry_fee(size);
+    }
     const double rate = margin(terms_, rate_, position);
     if (!position || !(rate > 0) || !std::isfinite(rate)) return std::nullopt;
 
-    return margin_level(at_zero.equity(closed_equity()), step_units(position, market_.step),
-                        terms_.point_value * rate_, margin_share(terms_, position));
+    const double direction = std::copysign(1.0, position);
+    const double slope = margin_share(terms_, position) - direction;
+    const double base = closed_equity() - fees;
+    return solve_margin_level(base - direction * cost * terms_.point_value * rate_,
+                              units * terms_.point_value * rate_, slope, 1.0);
 }
 
 Allowed Account::asked(const Asked& call, Steps available) {

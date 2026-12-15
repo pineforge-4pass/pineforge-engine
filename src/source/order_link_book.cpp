@@ -185,8 +185,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         part.comment = texts.at(sender.text);
         break;
     case Note::MarginCall:
-        // The account numbers the order. Its exit signal is the comment.
-        part.id = fill.terms.lot_id;
+        // Use the same public name for the close and any opening remainder.
         part.close_cause = execution::CloseCause::Liquidation;
         break;
     case Note::Limit:

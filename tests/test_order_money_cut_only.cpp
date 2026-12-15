@@ -69,12 +69,15 @@ void stop_cut() {
 void inside_limit_cut() {
     Desk d(290, 1.25);
     auto& m = d.m;
-    m.order({"cut", "cut"}, Side::Buy, 1, {Price::Limit, 60});
+    const Group pair{Group::Cancel, "pair"};
+    m.order({"cut", "cut", 0, 0, From::NextPoint, pair}, Side::Buy, 1, {Price::Limit, 60});
     assert(m.orders().at(0).terms.highest == 58); // quoted at 43
+    m.order({"peer", "peer", 0, 0, From::NextPoint, pair}, Side::Buy, 1, {Price::Limit, 40});
     m.jump(62);
     const auto fills = m.point(60, true);
-    assert(fills.size() == 1 && fills[0].steps == 1 && fills[0].price == 60);
-    assert(m.held() == -5);
+    assert(fills.size() == 1 && fills[0].refused && !fills[0].steps && fills[0].price == 60);
+    assert(m.held() == -6);
+    assert(m.orders().size() == 1 && m.orders().front().terms.key == "peer");
 }
 
 void opening() {

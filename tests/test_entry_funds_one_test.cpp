@@ -151,7 +151,7 @@ bool funds() {
     ok &= check("F4 with margin", funded_pair, 120, 1,
                 {{"first", 1000, 100}, {"next", 0, 9300},
                  // Rule 21c: each issue takes a number.
-                 {"Margin call 0", 4932, 0}, {"Margin call 1", 4468, 0}}, 0);
+                 {"__margin_call__", 4932, 0}, {"__margin_call__", 4468, 0}}, 0);
 
     // F5. Derived from the rule, not measured. Neither waiting close releases margin.
     // The buy fills before the close's sell: recorded on TradingView (2026-12-12)
@@ -197,7 +197,7 @@ bool separate_close_funds() {
     // Margin sale and remaining long re-pinned without a reading.
     Book loss_margin(-1000, Waiting::None, close_and_buy);
     ok &= check("close loss with margin", loss_margin, 120, 1,
-                {{close_id, 1000, 0}, {"next", 0, 9300}, {"Margin call 0", 4532, 0}}, 4768);
+                {{close_id, 1000, 0}, {"next", 0, 9300}, {"__margin_call__", 4532, 0}}, 4768);
 
     // Only the seed's ticket has been paid at the call. The close ticket
     // would take the balance below the cost of 9999 units at the open.
@@ -217,7 +217,7 @@ bool separate_close_funds() {
     Book fee_margin(1, Waiting::None, close_and_sell);
     fee_margin.set_strategy_override(settings);
     ok &= check("close fee with margin", fee_margin, 100, 1,
-                {{close_id, 1, 0}, {"next", 0, -10000}, {"Margin call 0", 16, 0}}, -9984);
+                {{close_id, 1, 0}, {"next", 0, -10000}, {"__margin_call__", 16, 0}}, -9984);
     return ok;
 }
 
@@ -480,7 +480,7 @@ bool flat_check(const FlatRow& row, double margin = 100, MarginClose close = {})
         return false;
     }
     const auto* fill = book.only_fill("entry");
-    const auto* cut = book.only_fill("Margin call 0");
+    const auto* cut = book.only_fill("__margin_call__");
     const std::size_t count = (row.opened != 0) + (close.units != 0);
     const double position = row.opened - std::copysign(close.units, row.opened);
     if ((std::isnan(row.default_units) || book.sized == row.default_units)
@@ -857,7 +857,7 @@ bool slipped_turns() {
             continue;
         }
         const auto* fill = book.only_fill("turn");
-        const auto* cut = book.only_fill("Margin call 0");
+        const auto* cut = book.only_fill("__margin_call__");
         const bool traded = r.position != held;
         const double price = r.open + (r.buy ? 1 : -1);
         const auto count = 1u + traded + (r.close.units != 0);

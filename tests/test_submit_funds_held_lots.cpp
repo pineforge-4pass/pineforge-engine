@@ -65,7 +65,7 @@ bool check(const Row& row, bool priced) {
     const auto* seed = p.only_fill("seed");
     const auto* add = p.only_fill("add");
     const int expected = p.before + int(row.fits);
-    const auto* cut = p.only_fill("Margin call 0");
+    const auto* cut = p.only_fill("__margin_call__");
     const auto count = (row.fits ? 2u : 1u) + (row.liquidated != 0);
     const double position = sign * (40 + (row.fits ? row.add : 0) - row.liquidated);
     const bool ok = p.after == expected && p.fills.size() == count

@@ -331,6 +331,14 @@ inline long double decimal_amount(double value) noexcept {
     return amount;
 }
 
+// Recover the percentage from the decimal rate. Multiplying the binary
+// fraction by 100 can put even an exact percentage one step below it.
+inline double margin_restore(double shortfall, double price, double point_value,
+                             double fx, double fraction) noexcept {
+    const double percent = static_cast<double>(decimal_amount(fraction) * 100.0L);
+    return shortfall * 100.0 / (price * point_value * fx * percent);
+}
+
 // The book and an order can spell the same number of steps differently.
 // Count before comparing them. The caller supplies the declared step.
 inline double held_step_count(double units, double step) noexcept {
@@ -594,7 +602,7 @@ struct MaintenanceTerms {
         const double required = std::abs(held) * mark * point_value * fx * rate;
         const double shortfall = margin_shortfall(required, equity);
         if (!(shortfall > 0.0)) return 0.0;
-        const double restore = shortfall / unit_margin;
+        const double restore = margin_restore(shortfall, mark, point_value, fx, rate);
         if (!quantity_step) return multiple * restore;
         const double steps = margin_steps(restore, *quantity_step, multiple);
         return step_units(steps, *quantity_step);

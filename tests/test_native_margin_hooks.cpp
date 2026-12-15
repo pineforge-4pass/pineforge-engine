@@ -355,7 +355,7 @@ void round_shortfall_before_counting_steps() {
     drive(fractional, s, bars);
     const auto cuts = liquidations(fractional);
     REQUIRE(cuts.size() == 1);
-    // Derived from rule 21b: one unit rounds to three steps on this grid.
+    // One unit rounds to three steps on this grid.
     CHECK(cuts.front().closed_units == 1.2);
 
     // Rule 21a: both shortages round to ten before sizing. This checks

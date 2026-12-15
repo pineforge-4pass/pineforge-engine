@@ -169,8 +169,7 @@ bool call() {
     Book book([](Book& b, int i) { b.seed(i); }, step, 200, 50);
     auto input = bars(5);
     input.back() = {50, 50, 50, 50, 1, 300'000};
-    // Rule 21c: the first order is Margin call 0.
-    return book.play("margin", input, {{"Margin call 0", counted, 0, true}});
+    return book.play("margin", input, {{"__margin_call__", counted, 0, true}});
 }
 
 // L4. Derived, not measured: a host-sized cut leaves the first lot five
