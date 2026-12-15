@@ -322,14 +322,14 @@ order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
     // The lot sees earlier results and fees, never its own.
     return risk.watching_loss()
         ? account.booked(lot, waiting, [this](double equity) {
-            risk.look_loss(equity);
+            if (watching_position_loss()) risk.look_loss(equity);
         })
         : account.booked(lot, waiting);
 }
 
 void OrderLink::Run::traded(const order_machine::Fill& fill) {
     const auto tick = machine.state().tick;
-    risk.count_fill(fill.taken.size(), tick);
+    risk.count_fill(fill.taken.size(), tick, notes.at(machine.sender(fill).ref).reason);
     if (watching_position_loss())
         risk.post_loss(account.equity(fill.price), fill.price, tick);
 }

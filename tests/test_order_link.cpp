@@ -1158,13 +1158,61 @@ void loss_on_last_exit(int) {
     if (!check("NOT COMPARED: exit loss", -1, s.closed_trade(0).pnl)) return;
     if (!check("NOT COMPARED: flat after exit", 0, s.signed_position_size())) return;
     const auto& risk = source::OrderLinkTest::risk(s.link);
-    check("daily loss reason", true, risk.pending_balance() == pine::orders::Risk::Reason::LossPerDay);
+    // expectation corrected: loss close -> none, because the script left no lot.
+    check("no close due while flat", true, risk.pending_balance() == pine::orders::Risk::Reason::None);
 
     s.play(flat(2, 101, 1), [&](const Piece&, bool) { s.enter("again", 1, 1); });
+    // expectation corrected: 1 fill and flat -> 2 fills and long 1, because
+    // the next call trades and only the loss close stops the day.
+    check("exit and reentry filled", 2u, risk.fills());
+    check("again held at the close", 1, s.signed_position_size());
+    check("room before the loss fill", false, risk.refuses());
+
+    s.play(bar(3, 100, 104, 97, 102, 1));
     s.link.end();
-    check("day stopped", true, risk.refuses());
-    check("only the exit filled today", 1u, risk.fills());
-    check("still flat", 0, s.signed_position_size());
+    if (!check("NOT COMPARED: one additional close", 2u, s.closed_trade_count())) return;
+    const auto trade = s.closed_trade(1);
+    check("closed entry", "again", trade.entry_id);
+    check("daily loss close", source::kIntradayLossComment, trade.exit_comment);
+    check("next open less slippage", 98, trade.exit_price);
+    check("flat at the next open", 0, s.signed_position_size());
+}
+
+void loss_close_stops_calls(int) {
+    Strategy s;
+    s.declaration().process_orders_on_close = true;
+    s.declaration().commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+    s.declaration().commission_value = 1;
+    s.begin();
+    s.play(flat(0, 100), [&](const Piece&, bool) {
+        s.link.most_loss_per_day(6, false);
+        s.enter("held", 1, 2);
+        s.link.order("waiting", true, 90, none, 2, {}, {}, 0);
+    });
+    // The two units lose four points in all. The entry fee makes five;
+    // the fee on the cut reaches six with one unit still held.
+    s.play(flat(1, 98), [&](const Piece&, bool) {
+        s.link.close("held", "cut", 1, none, false, 1);
+    });
+    if (!check("NOT COMPARED: one unit left", 1, s.signed_position_size())) return;
+    const auto& risk = source::OrderLinkTest::risk(s.link);
+    check("room before the loss fill", false, risk.refuses());
+
+    s.play(bar(2, 97, 99, 95, 98), [&](const Piece&, bool) {
+        check("no room after the loss fill", 0, risk.call_steps());
+        s.enter("late", 1, 1);
+    });
+    if (!check("NOT COMPARED: cut and loss close", 2u, s.closed_trade_count())) return;
+    const auto trade = s.closed_trade(1);
+    check("daily loss close", source::kIntradayLossComment, trade.exit_comment);
+    check("next open", 97, trade.exit_price);
+    check("late call did not fill", 0, s.signed_position_size());
+
+    s.play(bar(3, 94, 95, 89, 93));
+    s.play(flat(4, 88));
+    s.link.end();
+    check("waiting order filled", 2, s.signed_position_size());
+    check("no second close", 2u, s.closed_trade_count());
 }
 
 void opening_fee(int d, bool on_close) {
@@ -1644,7 +1692,8 @@ int main() {
     run("consecutive losses at overflow", losing_days_at_overflow, 1);
     run("daily cash loss at overflow", [](int) { loss_at_overflow(false); }, 1);
     run("daily percent loss at overflow", [](int) { loss_at_overflow(true); }, 1);
-    run("daily loss on the last exit", loss_on_last_exit, 1);
+    run("flat exit admits another entry", loss_on_last_exit, 1);
+    run("daily loss stops calls at its fill", loss_close_stops_calls, 1);
     run("drawdown and margin", drawdown_with_margin, 1);
     for (bool by_id : {false, true}) {
         for (bool at_close : {false, true}) {

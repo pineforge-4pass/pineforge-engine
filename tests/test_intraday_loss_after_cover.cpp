@@ -67,7 +67,7 @@ private:
     double cap_;
 };
 
-bool check(double cap, bool blocked) {
+bool check(double cap, int expected_count) {
     ShortRisk host(cap);
     host.run(bars, static_cast<int>(std::size(bars)), "1D", "1D", false);
     if (host.last_run_status() != 0 || !host.last_error().empty() || host.trade_count() < 1) {
@@ -93,33 +93,18 @@ bool check(double cap, bool blocked) {
         return false;
     }
     const int count = host.report_trade_count();
-    // The cover removes 99 * (100 - 80) of opening profit before its
-    // gain posts. The settled balance is above the opening equity.
-    // The drop of 1,980 exceeds 1.5% of 101,979.01 but not 2%.
-    // Kept at the earlier value: no TradingView reading yet.
-    // PROBE: At 1.5%, does the short wait until bar 4 after the cover on bar 2?
-    if (blocked && count >= 2) {
-        const Trade next = host.get_report_trade(1);
-        if (!next.is_long && next.entry_bar_index == 2) {
-            std::fprintf(stderr, "FAIL rule 22 cap %g: expected no short on cover bar 2, got %s %g at %g; "
-                         "later size NOT COMPARED: expected next entry bar 4, got 2 (trades expected 2, got %d)\n",
-                         cap, next.entry_id.c_str(), next.qty, next.entry_price, count);
-            return false;
-        }
-    }
-    if (count != 2) {
-        std::fprintf(stderr, "NOT COMPARED trade count at cap %g: expected 2 trades including open lots, got %d\n",
-                     cap, count);
+    if (count != expected_count) {
+        std::fprintf(stderr, "NOT COMPARED trade count at cap %g: expected %d trades including open lots, got %d\n",
+                     cap, expected_count, count);
         return false;
     }
     const Trade next = host.get_report_trade(1);
-    const int entry = blocked ? 4 : 2;
-    const double price = blocked ? bars[4].open : bars[2].low;
-    // Under rule 18 the later call sizes at 85.31, before the gap to 87.
+    // expectation corrected: bar 4 at 87 -> bar 2 at 74 at 1.5%, because
+    // the cover leaves no position when the opening profit leaves the book.
+    const int entry = 2;
+    const double price = bars[entry].low;
     constexpr double equity = 100'000 + 99 * (100 - 76) - 99 * (100 + 76) * 0.0001;
-    const double quote = blocked ? bars[3].close : bars[2].low;
-    const double units = std::floor(0.10 * equity / (quote * 1.0001));
-    // Rule 18 sizes the short at the call price once its bar is known.
+    const double units = std::floor(0.10 * equity / (price * 1.0001));
     if (next.is_long || next.entry_id != "Short" || next.entry_bar_index != entry
         || next.entry_price != price || next.qty != units) {
         std::fprintf(stderr, "FAIL next entry at cap %g: expected short id=Short %g bar %d@%g, "
@@ -133,6 +118,9 @@ bool check(double cap, bool blocked) {
 }
 
 int main() {
-    if (!check(2.0, false)) return 1;
-    return check(1.5, true) ? 0 : 1;
+    if (!check(2.0, 2)) return 1;
+    // expectation corrected: 2 -> 3, because the admitted short loses
+    // 138 * (88 - 74) at the high. Only the tighter limit closes it,
+    // leaving the next session free to enter again.
+    return check(1.5, 3) ? 0 : 1;
 }

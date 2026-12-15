@@ -57,17 +57,20 @@ int daily_boundary(bool percent) {
         risk.look_loss(equity);
         return risk.passed(equity, false, true, margin) == Risk::Reason::LossPerDay;
     };
-    // Derived from rule 22 (machine play); no TradingView reading
     // A drop of 6 reaches 3 percent of 200; cash 7 needs one more.
     const bool before = close(percent ? 195 : 194);
     const bool at = close(percent ? 194 : 193);
-    const bool blocked = risk.refuses();
+    // expectation corrected: blocked true -> false before the fill,
+    // because the rule is reached by its own closing order.
+    const bool before_fill = risk.refuses();
+    risk.count_fill(1, 0, Risk::Reason::LossPerDay);
+    const bool after_fill = risk.refuses();
     const bool again = close(190);
     risk.day();
     risk.mark_day(190);
-    constexpr std::array expected{false, true, true, false, false};
+    constexpr std::array expected{false, true, false, true, false, false};
     return order_reading::compare(percent ? "daily percent" : "daily cash", expected,
-        std::array{before, at, blocked, again, risk.refuses()});
+        std::array{before, at, before_fill, after_fill, again, risk.refuses()});
 }
 } // namespace
 
