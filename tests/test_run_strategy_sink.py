@@ -289,7 +289,7 @@ def test_fixture_sink_csv_equals_array_bytes(tmp_path, monkeypatch, empty, windo
     assert library.calls.index("report_free") < library.calls.index("strategy_free")
 
 
-def test_csv_sums_listed_profits_and_preserves_the_booking_file(tmp_path, monkeypatch):
+def test_csv_sums_trade_profits_and_preserves_the_booking_file(tmp_path, monkeypatch):
     # The supplied account balances include closed profits
     # less the entry fees that lots still open have already paid.
     # The first close earns 2 while the second lot holds 1: 2 - 1 = 1.
@@ -338,18 +338,15 @@ def test_csv_sums_listed_profits_and_preserves_the_booking_file(tmp_path, monkey
                     rs.write_engine_trades_csv(second, path)
                     with path.open(newline="") as stream:
                         assert [r["Cumulative PnL"] for r in csv.DictReader(stream)] == [
-                            "-4.000000", "-4.000000"]
+                            "-2.000000", "-2.000000"]
             finally:
                 if streamed:
                     report.close()
 
 
 @pytest.mark.parametrize("streamed", [False, True])
-def test_later_list_sums_its_own_profits_and_starts_at_one(tmp_path, monkeypatch, streamed):
-    # Earlier trades still affect the position, balance and order names.
-    # Both CSV numbering and the forward sum start with the listed rows.
-    # Before the list: 0 + 10 = 10, then 10 - 4 = 6.
-    # Listed: 3, then 3 - 2 = 1, then 1 + 5 = 6.
+def test_later_list_keeps_run_profit_and_starts_at_one(tmp_path, monkeypatch, streamed):
+    # A TradingView recording shows cumulative profit counts every closed trade since the first bar, listed or not.
     monkeypatch.setenv(rs.REPORT_SINK_ENV, str(int(streamed)))
     template = trade_fixture()[0]
     trades = []
@@ -366,13 +363,12 @@ def test_later_list_sums_its_own_profits_and_starts_at_one(tmp_path, monkeypatch
         listed = rs._filter_trades_to_window(report["trades"], window)
         path = tmp_path / "trades.csv"
         rs.write_engine_trades_csv(listed, path)
-        # Newest first, with the same balance on the exit and entry.
         with path.open(newline="") as stream:
             assert [(r["Trade #"], r["Net PnL"], r["Cumulative PnL"])
                     for r in csv.DictReader(stream)] == [
-                ("3", "5.000000", "6.000000"), ("3", "5.000000", "6.000000"),
-                ("2", "-2.000000", "1.000000"), ("2", "-2.000000", "1.000000"),
-                ("1", "3.000000", "3.000000"), ("1", "3.000000", "3.000000"),
+                ("3", "5.000000", "12.000000"), ("3", "5.000000", "12.000000"),
+                ("2", "-2.000000", "7.000000"), ("2", "-2.000000", "7.000000"),
+                ("1", "3.000000", "9.000000"), ("1", "3.000000", "9.000000"),
             ]
     finally:
         if streamed:

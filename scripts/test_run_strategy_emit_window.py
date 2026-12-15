@@ -2,7 +2,7 @@
 """The first available chart bar in the recording starts the run.
 
 An order can rest across a gap or for many bars before the first fill.
-The requested start filters the list without discarding that history.
+The grader applies the requested start to both lists after export.
 """
 
 from __future__ import annotations

@@ -1024,8 +1024,7 @@ class ServedRangeCutTests(unittest.TestCase):
     last bar (inputs.json ``tv_served_range_ms``, the record the grader
     reads), or through the bar before the requested end when that end comes
     first, so the grader can count one TradingView never had. Without the
-    record, entries from the run start through the last entry are visible
-    unless the requested start excludes them."""
+    record, the report window selects the entries written."""
 
     SERVED = {"tv_served_range_ms": {"from": SERVED_FROM, "to": TV_LAST_BAR}}
 
@@ -1120,7 +1119,7 @@ class RequestedRangeCutTests(unittest.TestCase):
 
     def _check_recorded_start(self, served: int, first: int, listed: int,
                               gap: int = STEP) -> None:
-        # An earlier fill belongs to the run even when the list omits it.
+        # Both fills belong in the CSV, including the one before the request.
         stamps = [first, first + self.STEP, listed - gap, listed, listed + self.STEP]
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -1140,7 +1139,7 @@ class RequestedRangeCutTests(unittest.TestCase):
             with mock.patch.object(run_strategy, "write_engine_trades_csv") as write:
                 _run_main(d, feed, d / "out.csv", trades)
             self.assertEqual([c["trade_start_time_ms"] for c in _FakeStrategy.calls], [first])
-            write.assert_called_once_with([trades[1]], d / "out.csv")
+            write.assert_called_once_with(trades, d / "out.csv")
 
     def test_short_history_starts_months_before_the_first_listed_entry(self) -> None:
         self._check_recorded_start(_utc_ms(2009, 1, 2), _utc_ms(2009, 5, 4, 9, 30),
@@ -1223,8 +1222,7 @@ class RequestedRangeCutTests(unittest.TestCase):
     def test_entry_and_exit_on_last_bar(self) -> None:
         self._last_bar_trade(self.END, "high")
 
-    # The requested start affects the list only.
-    # Earlier entries affect the account even though the list omits them.
+    # Grading applies the requested start after the full list is written.
     def test_daily_trading_before_the_requested_list_stays_in_one_run(self) -> None:
         early = _utc_ms(2008, 1, 1)
         end = self.START + 3 * DAY
@@ -1234,18 +1232,25 @@ class RequestedRangeCutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             feed, out = self._reference(d, metrics, step=DAY, start=early, end=end)
-            printed = _run_main(d, feed, out, trades, args=("--allow-trading-before-window",))
+            trace = d / "trace.json"
+            printed = _run_main(d, feed, out, trades,
+                                args=("--allow-trading-before-window", "--trace-json", str(trace)))
             self.assertEqual(self._entries(out), [
-                "2010-01-03 00:00", "2010-01-02 00:00", "2010-01-01 00:00"])
+                "2010-01-03 00:00", "2010-01-02 00:00", "2010-01-01 00:00",
+                "2009-12-31 00:00", "2008-01-01 00:00"])
             self.assertEqual(len(_FakeStrategy.calls), 1)
             self.assertIsNone(_FakeStrategy.calls[0]["trade_start_time_ms"])
-            self.assertIn("3 trades (5 raw)", printed)
+            self.assertIn("5 trades, net_profit=50.00", printed)
             self.assertEqual(printed.count("  requested-range:"), 1)
+            self.assertIn("grader omits entries before 2010-01-01 00:00 UTC", printed)
+            facts = json.loads(trace.read_text(encoding="utf-8"))
+            self.assertEqual((facts["report_start_ms"], facts["cut_ms"]), (early, self.START))
             self.assertEqual([(r["Trade #"], r["Cumulative PnL"]) for r in _csv_trades(out)
                               if r["Type"] == "Entry long"],
-                             [("3", "30.000000"), ("2", "20.000000"), ("1", "10.000000")])
+                             [("5", "50.000000"), ("4", "40.000000"), ("3", "30.000000"),
+                              ("2", "20.000000"), ("1", "10.000000")])
 
-    # The trading gate can open before the first listed entry.
+    # The trading gate can open before the first reference entry.
     def test_intraday_list_keeps_the_served_gate(self) -> None:
         early = self.START - 2 * self.STEP
         metrics = {"range": {"requested": {"from": self.START, "to": self.END + self.STEP}}}
@@ -1263,11 +1268,13 @@ class RequestedRangeCutTests(unittest.TestCase):
                                     args=("--trade-reasons-csv", str(reasons)))
             self.assertEqual([c["trade_start_time_ms"]
                               for c in _FakeStrategy.calls], [early])
-            self.assertEqual(self._entries(out), ["2010-01-01 01:00", "2010-01-01 00:00"])
-            self.assertEqual([r["Trade #"] for r in _csv_trades(out)], ["2", "2", "1", "1"])
+            self.assertEqual(self._entries(out), ["2010-01-01 01:00", "2010-01-01 00:00",
+                                                  "2009-12-31 23:45", "2009-12-31 23:30"])
+            self.assertEqual([r["Trade #"] for r in _csv_trades(out)],
+                             ["4", "4", "3", "3", "2", "2", "1", "1"])
             self.assertEqual([(r["Trade #"], r["entry_id"]) for r in _csv_trades(reasons)],
-                             [("1", "2"), ("2", "3")])
-            self.assertIn("2 trades (4 raw) (2 range-end)", printed)
+                             [("1", "0"), ("2", "1"), ("3", "2"), ("4", "3")])
+            self.assertIn("4 trades (4 range-end)", printed)
 
     # Input precedence: an earlier asked start cannot extend the served list.
     def test_request_before_first_bar_keeps_the_served_list(self) -> None:
@@ -1276,8 +1283,10 @@ class RequestedRangeCutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             feed, out = self._reference(d, {})
-            printed = _run_main(d, feed, out, trades)
+            trace = d / "trace.json"
+            printed = _run_main(d, feed, out, trades, args=("--trace-json", str(trace)))
             self.assertNotIn("requested-range:", printed)
+            self.assertIsNone(json.loads(trace.read_text(encoding="utf-8"))["cut_ms"])
             expected = d / "expected.csv"
             run_strategy.write_engine_trades_csv(trades[1:3], expected)
             self.assertEqual(out.read_bytes(), expected.read_bytes())
@@ -1290,6 +1299,7 @@ class RequestedRangeCutTests(unittest.TestCase):
                     self.assertEqual(self._entries(out), [run_strategy._fmt_time_utc(t)
                                      for t in reversed(entries[1:])])
                     self.assertIn("  requested-range:", printed)
+                    self.assertIn(f"cut_ms={self.START - self.STEP}", printed)
 
     def test_unmarked_requested_end_keeps_equal_exits(self) -> None:
         end = self.END
@@ -1301,12 +1311,13 @@ class RequestedRangeCutTests(unittest.TestCase):
             d = Path(tmp)
             feed, out = self._reference(d, metrics, start=early)
             _run_main(d, feed, out, trades)
-            self.assertEqual(self._entries(out), ["2010-01-01 01:00", "2010-01-01 00:00"])
+            self.assertEqual(self._entries(out), ["2010-01-01 01:00", "2010-01-01 00:00",
+                                                  "2009-12-31 23:45"])
             call = _FakeStrategy.calls[0]
             self.assertEqual(call["ohlcv_end_ms"], end)
             self.assertEqual(call["request_feed_before_ms"], self.END + self.STEP)
 
-    # The requested start applies to streamed and retained trades.
+    # Streamed and retained trades both include the early fills.
     def test_sink_and_plain_rows_keep_both_bounds(self) -> None:
         class SinkStrategy(_FakeStrategy):
             def run(self, *args, **kwargs):
@@ -1327,9 +1338,12 @@ class RequestedRangeCutTests(unittest.TestCase):
             sink_out = d / "sink.csv"
             _run_main(d, feed, sink_out, trades, strategy=SinkStrategy)
             self.assertEqual(sink_out.read_bytes(), out.read_bytes())
-            self.assertEqual(self._entries(sink_out), ["2010-01-01 01:00", "2010-01-01 00:00"])
+            self.assertEqual(self._entries(sink_out), ["2010-01-01 01:00", "2010-01-01 00:00",
+                                                       "2009-12-31 23:45", "2009-12-31 23:45"])
             self.assertEqual([(r["Trade #"], r["Cumulative PnL"]) for r in _csv_trades(sink_out)
-                              if r["Type"] == "Entry long"], [("2", "10.000000"), ("1", "5.000000")])
+                              if r["Type"] == "Entry long"],
+                             [("4", "20.000000"), ("3", "15.000000"),
+                              ("2", "10.000000"), ("1", "5.000000")])
 
     # Input validation must precede coverage and output creation.
     def test_invalid_served_bounds_refuse_before_staging(self) -> None:

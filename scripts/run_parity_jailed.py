@@ -459,6 +459,7 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
         "hashes": {str(p): digest for p, digest in hashes.items()},
         "argv": argv, "report_window": report_window,
         "trade_start_ms": trade_start,
+        "cut_ms": case.asked and case.asked[0],
     }
     if tv_run is not None and tv_run.chart_start_ms is None:
         manifest["signal_start_ms"] = tv_run.signal_start_ms
@@ -475,7 +476,7 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
         temporary=temporary, argv=argv, hashes=hashes, manifest=manifest,
         manifest_sha256=hashes[manifest_path], stamps=stamps,
         chart=chart_for_run, selected=selected, report_window=report_window,
-        served=case.served, asked=case.asked, tv_run=tv_run,
+        served=case.served, tv_run=tv_run,
         end_ms=kwargs.get("ohlcv_end_ms"), exclusive=exclusive,
         inputs=inputs, overrides=overrides)
 
@@ -866,10 +867,10 @@ def run_cases(cases, output_dir, *, launcher, arena_bytes, report_mode="fd",
                         launched, retry, launcher, result, harness_paths,
                         report_cap)
                     _check_report(report, raw_trades, retry)
-                list_window, exclusive = _strategy._trade_list_window(
-                    prepared.report_window, prepared.served, prepared.asked,
-                    prepared.end_ms, prepared.exclusive)
-                trades = _convert(raw_trades, list_window, exclusive=exclusive)
+                served_window, exclusive = _strategy._bounded_served_range(
+                    prepared.served, prepared.end_ms, prepared.exclusive)
+                trades = _convert(raw_trades, served_window or prepared.report_window,
+                                  exclusive=exclusive)
                 if not trades:
                     raise _Refusal(f"refusing to grade case with zero trades: {current_id}")
                 result.reports[current_id] = report

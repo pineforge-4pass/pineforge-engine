@@ -85,7 +85,7 @@ import warnings
 from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import NamedTuple
+from typing import Iterable, NamedTuple
 
 from parity_paths import (
     CORPUS_ENV,
@@ -2409,6 +2409,11 @@ def _harness_sink_trade(record) -> dict:
     return trade
 
 
+def _in_window(stamp, window, end_exclusive):
+    start, end = window
+    return start <= stamp < end if end_exclusive else start <= stamp <= end
+
+
 class _SinkRows:
     """Repeatable rows backed by the verified sink, with no retained history."""
 
@@ -2418,24 +2423,18 @@ class _SinkRows:
         self.window, self.end_exclusive = window, end_exclusive
         self._length = sink.counts.get(tag, 0) if window is None else None
 
-    def __iter__(self):
-        time_key = "timestamp" if self.tag == "X" else "entry_time"
-        count = 0
+    def decoded_rows(self):
         for index, record in enumerate(self.sink.records(self.tag)):
             row = self.decode(record)
             if self.totals is not None:
                 _attach_trade_total(self.totals, index, row)
-            # Only trade and trace rows carry a time; the broker-hash and
-            # equity sinks decode to bare ints and are never windowed.
-            if self.window is None:
-                keep = True
-            else:
-                value = int(row[time_key])
-                if self.end_exclusive:
-                    keep = self.window[0] <= value < self.window[1]
-                else:
-                    keep = self.window[0] <= value <= self.window[1]
-            if keep:
+            yield row
+
+    def __iter__(self):
+        time_key = "timestamp" if self.tag == "X" else "entry_time"
+        count = 0
+        for row in self.decoded_rows():
+            if self.window is None or _in_window(int(row[time_key]), self.window, self.end_exclusive):
                 count += 1
                 yield row
         self._length = count
@@ -4004,52 +4003,45 @@ def _tv_trade_ranges(meta, span, metrics):
     return served, _tv_requested_stamp(metrics, "from") if span is not None else None
 
 
-def _trade_list_start(window, requested_start):
-    """Include entries from the later of the two recorded starts."""
-    return max((edge[0] for edge in (window, requested_start) if edge is not None), default=None)
+def _bounded_served_range(served, end_ms, exclusive):
+    """An earlier feed end excludes entries at the bound itself."""
+    if served is not None and end_ms is not None and end_ms < served[1]:
+        return (served[0], end_ms), True
+    return served, exclusive
 
 
-def _with_list_start(window, requested_start, served=None):
-    """Restrict the list of entries without moving the run or its report end."""
-    if window is None:
-        return None
-    start = _trade_list_start(window, requested_start)
-    if served is not None:
-        start = max(start, served[0])
-    return start, window[1]
+def _trades_with_profit(trades, window, end_exclusive):
+    """Sum closes in run order, even when their entries are outside the CSV."""
+    running = 0.0
+    for trade in trades:
+        listed = window is None or _in_window(int(trade["entry_time"]), window, end_exclusive)
+        if listed or not trade.get("open_at_end"):
+            running += trade["pnl"]
+        if listed:
+            yield trade, running
 
 
-def _trade_list_window(report_window, served, requested_start, end_ms=None, exclusive=False):
-    """Select entries only. The verifier owns producer-declared exit cuts."""
-    window = _with_list_start(report_window or served, requested_start, served)
-    if window is None:
-        return None, False
-    start = window[0]
-    end = (served or window)[1]
-    if served is not None and end_ms is not None and end_ms < end:
-        end, exclusive = end_ms, True
-    return (start, end), exclusive
+class _ListedTrades(list):
+    """Keep the writer's running sums alongside the selected rows."""
+
+    def __init__(self, pairs):
+        super().__init__()
+        self.cum_pnls = []
+        for trade, total in pairs:
+            self.append(trade)
+            self.cum_pnls.append(total)
 
 
-def _filter_trades_to_window(trades: list[dict] | _SinkRows,
+def _filter_trades_to_window(trades: Iterable[dict],
                              window: tuple[int, int] | None,
                              *, end_exclusive: bool = False) -> list[dict] | _SinkRows:
     """Keep trades whose entry (fill) time lies inside the list window."""
-    if window is None:
-        return trades
     if isinstance(trades, _SinkRows):
+        if window is None:
+            return trades
         return _SinkRows(trades.sink, trades.tag, trades.decode, window, end_exclusive,
                          totals=trades.totals)
-    start_ms, end_ms = window
-    if end_exclusive:
-        return [
-            t for t in trades
-            if start_ms <= int(t["entry_time"]) < end_ms
-        ]
-    return [
-        t for t in trades
-        if start_ms <= int(t["entry_time"]) <= end_ms
-    ]
+    return _ListedTrades(_trades_with_profit(trades, window, end_exclusive))
 
 
 def _filter_trace_to_window(trace: list[dict] | _SinkRows,
@@ -4451,10 +4443,9 @@ def _write_sink_engine_trades_csv(trades, path):
     """
     index_record = struct.Struct("<QQ")
     with tempfile.TemporaryFile("w+b") as rows, tempfile.TemporaryFile("w+b") as offsets:
-        running = 0.0
         count = 0
-        for count, trade in enumerate(trades, 1):
-            running += trade["pnl"]
+        pairs = _trades_with_profit(trades.decoded_rows(), trades.window, trades.end_exclusive)
+        for count, (trade, running) in enumerate(pairs, 1):
             text = io.StringIO(newline="")
             csv.writer(text).writerows(_engine_trade_csv_rows(count, trade, running))
             pair = text.getvalue().encode("ascii")
@@ -4504,17 +4495,14 @@ def write_engine_trades_csv(trades: list[dict] | _SinkRows, path: Path) -> None:
     if isinstance(trades, _SinkRows):
         _write_sink_engine_trades_csv(trades, path)
         return
-    cum_pnls: dict[int, float] = {}
-    running = 0.0
-    for n, t in enumerate(trades, 1):
-        running += t["pnl"]
-        cum_pnls[n] = running
+    if not isinstance(trades, _ListedTrades):
+        trades = _ListedTrades(_trades_with_profit(trades, None, False))
 
     with path.open("w", newline="") as f:
         w = csv.writer(f)
         w.writerow(_ENGINE_TRADES_HEADER)
-        for n, t in reversed(list(enumerate(trades, 1))):
-            w.writerows(_engine_trade_csv_rows(n, t, cum_pnls[n]))
+        for index in range(len(trades) - 1, -1, -1):
+            w.writerows(_engine_trade_csv_rows(index + 1, trades[index], trades.cum_pnls[index]))
 
 
 
@@ -4800,7 +4788,8 @@ def _tv_run_window(chart: Path, feed_ts: list[int], span: tuple[int, int],
         emit = _tv_entry_emit_window(
             feed_ts, last_entry_ms, None if first is None else first[0],
             tv_served_range_ms=served)
-        return TvRunWindow(emit, _with_list_start(emit, requested, served),
+        report_start = emit.start_ms if served is None else max(emit.start_ms, served[0])
+        return TvRunWindow(emit, (report_start, last_entry_ms),
                            chart_start_ms=emit.start_ms)
 
     # A gap can put the signal bar earlier than the list's first interval.
@@ -5571,7 +5560,7 @@ def _main_run(args, resources) -> int:
             run_kwargs["ohlcv_start_ms"] = tv_run.chart_start_ms
         print(f"  emit-window: start {_fmt_utc_ms(emit_window.start_ms)}")
         if served_range is not None:
-            print(f"  served-range: entries written from {_fmt_utc_ms(report_window[0])} "
+            print(f"  served-range: entries written from {_fmt_utc_ms(served_range[0])} "
                   f"to {_fmt_utc_ms(served_range[1])}, the chart range TradingView "
                   "served (inputs.json tv_served_range_ms), in place of TV's entry span")
     trade_start_ms = None
@@ -5763,18 +5752,18 @@ def _main_run(args, resources) -> int:
     report_start_ms = None if report_window is None else report_window[0]
     raw_trade_count = len(report["trades"])
     if requested_start is not None:
-        print(f"  requested-range: omit entries before {_fmt_utc_ms(requested_start[0])} "
-              f"({requested_start[1]})")
-    list_window, exclusive = _trade_list_window(
-        report_window, served_range, requested_start, run_kwargs.get("ohlcv_end_ms"), range_end_exclusive)
-    trades_to_write = _filter_trades_to_window(
-        report["trades"], list_window, end_exclusive=exclusive)
+        print(f"  requested-range: grader omits entries before {_fmt_utc_ms(requested_start[0])} "
+              f"({requested_start[1]}) cut_ms={requested_start[0]}")
+    served_window, exclusive = _bounded_served_range(
+        served_range, run_kwargs.get("ohlcv_end_ms"), range_end_exclusive)
+    trades = report["trades"]
     if tv_window_used and not _tv_tape_has_range_end_rows(strategy_dir, params):
         # The tape has no row for a position still open at the range end.
-        trades_to_write = [t for t in trades_to_write if not t.get("open_at_end")]
-    # The trades the verifier grades are the CSV's — run_strategy.py writes
-    # no report JSON — and the summary line below counts what was written,
-    # the range-end close rows among them.
+        trades = (t for t in trades if not t.get("open_at_end"))
+    trades_to_write = _filter_trades_to_window(
+        trades, served_window or report_window, end_exclusive=exclusive)
+    # Count what was written, including range-end closes. The grader applies
+    # the requested start to both lists when it reads them.
     range_end_rows = sum(1 for t in trades_to_write if t.get("open_at_end"))
     if args.trade_reasons_csv is not None:
         missing = _missing_trade_reason_fields(trades_to_write)
@@ -5800,6 +5789,7 @@ def _main_run(args, resources) -> int:
                 "ohlcv": str(run_ohlcv),
                 "emit_window": None if emit_window is None else {"start_ms": emit_window[0], "end_ms": emit_window[1]},
                 "report_start_ms": report_start_ms,
+                "cut_ms": requested_start and requested_start[0],
                 "trace_names": report["trace_names"],
                 "trace": trace_to_write,
             }

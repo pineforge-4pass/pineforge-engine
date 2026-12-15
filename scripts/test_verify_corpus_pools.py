@@ -153,8 +153,25 @@ class ServedRangePoolTests(unittest.TestCase):
     def setUp(self):
         self.tv = [trade(0), trade(self.last_match)]
 
+    def test_grade_accounts_for_early_entries_on_each_tape(self):
+        at_start = trade(10 * 60)
+        early = replace(trade(9 * 60), exit_time=at_start.exit_time)
+        engine = [early, at_start]
+        for reference, omitted in (([at_start], ["engine"]), (engine, ["reference", "engine"])):
+            with self.subTest(omitted=omitted):
+                result = analyze(reference, engine, served_range_ms=served_range_ms(9 * 60, 11 * 60),
+                                 metrics={"range": {"requested": served_range_ms(10 * 60, 11 * 60)}})
+                self.assertEqual((result.tv_raw_count, result.eng_raw_count, result.count_abs_delta),
+                                 (1, 1, 0))
+                self.assertEqual([(tv.entry_time, eng.entry_time) for tv, eng in result.matched],
+                                 [(at_start.entry_time, at_start.entry_time)])
+                self.assertEqual(result.notes.count("entry before the list start"), len(omitted))
+                for side in omitted:
+                    self.assertIn(f"{side}: entry before the list start, entry=2025-01-01 09:00 UTC",
+                                  result.notes)
+
     # Keep a fill at the asked start, even if earlier lots exit with it.
-    def test_both_lists_start_at_the_later_recorded_start(self):
+    def test_both_lists_use_the_requested_start_before_the_served_start(self):
         visible = trade(0)
         earlier = replace(trade(-1), exit_time=visible.exit_time)
         served = served_range_ms(-1440, 1440)
@@ -172,12 +189,12 @@ class ServedRangePoolTests(unittest.TestCase):
         whole = analyze([visible], engine, served_range_ms=served)
         self.assertEqual((whole.eng_count, whole.count_abs_delta), (3, 2))
 
-        for recorded, requested in ((asked, served), (None, asked), (asked, None)):
+        for recorded, requested, kept in ((asked, served, 3), (None, asked, 1), (asked, None, 1)):
             with self.subTest(served=recorded, asked=requested):
                 metrics = {"range": {"requested": requested}} if requested else None
                 result = analyze(engine, engine, served_range_ms=recorded, metrics=metrics)
                 self.assertEqual((result.tv_raw_count, result.eng_raw_count,
-                                  result.matched_count), (1, 1, 1))
+                                  result.matched_count), (kept, kept, kept))
 
     def test_only_the_producer_can_cut_exits_and_each_removal_is_reported(self):
         early, at_end, later = trade(15, 60), trade(45, 70), trade(60, 80)

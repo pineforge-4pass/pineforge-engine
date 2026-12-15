@@ -876,7 +876,7 @@ def test_clean_case_matches_unjailed_route_and_writer(tmp_path):
     assert any(row[run_strategy.ENGINE_RANGE_END_COLUMN] for row in rows)
 
 
-# Earlier entries affect the account even when the list starts later.
+# Both writers include the served entries before the requested start.
 @pytest.mark.parametrize("booked", [False, True])
 @pytest.mark.parametrize("record", ["wsProvenance", "rangeProvenance", "range", "dates", None])
 def test_jailed_and_main_write_the_same_served_entries(tmp_path, booked, record):
@@ -942,19 +942,18 @@ def test_jailed_and_main_write_the_same_served_entries(tmp_path, booked, record)
         result = _invoke([case], tmp_path / "output", _StandInLauncher(tmp_path, case.case_id))
     _assert_success(result)
     launched.assert_called_once()
-    first = 2 if record is not None else 0
-    assert [t["entry_time"] for t in result.trades[case.case_id]] == stamps[first:-1]
+    assert [t["entry_time"] for t in result.trades[case.case_id]] == stamps[:-1]
     manifest = result.preparations[case.case_id]["manifest"]
     assert manifest["trade_start_ms"] == start
+    assert manifest["cut_ms"] == (stamps[2] if record is not None else None)
     hashes = manifest["hashes"]
     assert hashes[str(path.resolve())] == (
         hashlib.sha256(path.read_bytes()).hexdigest() if record is not None else None)
     assert result.csv_paths[case.case_id].read_bytes() == plain.read_bytes()
     with plain.open(newline="", encoding="utf-8") as stream:
         rows = list(csv.DictReader(stream))
-    expected = ([("5", "12.000000"), ("4", "15.000000"), ("3", "10.000000"),
-                 ("2", "8.000000"), ("1", "3.000000")] if record is None else
-                [("3", "4.000000"), ("2", "7.000000"), ("1", "2.000000")])
+    expected = [("5", "12.000000"), ("4", "15.000000"), ("3", "10.000000"),
+                ("2", "8.000000"), ("1", "3.000000")]
     assert [(r["Trade #"], r["Cumulative PnL"]) for r in rows] == [
         pair for pair in expected for _ in range(2)]
     assert [r[run_strategy.ENGINE_RANGE_END_COLUMN] for r in rows] == [
@@ -1023,8 +1022,10 @@ def test_listed_trade_keeps_capital_from_the_recorded_run(
         result = _invoke([case], tmp_path / "output", _StandInLauncher(tmp_path, case.case_id))
     _assert_success(result)
     assert observed == [stamps[start]]
-    trade, = result.trades[case.case_id]
-    assert (trade["entry_time"], trade["qty"]) == (stamps[5], quantity)
+    trades = result.trades[case.case_id]
+    assert [t["entry_time"] for t in trades] == [
+        t["entry_time"] for t in fills(stamps[start])]
+    assert (trades[-1]["entry_time"], trades[-1]["qty"]) == (stamps[5], quantity)
     assert result.csv_paths[case.case_id].read_bytes() == plain.read_bytes()
 
 

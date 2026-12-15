@@ -45,7 +45,7 @@ from pathlib import Path
 
 from corpus_trades_identity import entry_identity
 from parity_paths import resolve_paths
-from run_strategy import _trade_list_start, _tv_requested_stamp, _tv_tape_metrics
+from run_strategy import _tv_requested_stamp, _tv_tape_metrics
 
 # THIS FILE IS THE CANONICAL PARITY RUBRIC (single source of truth).
 # pineforge-utils/validator/validate.py and any other comparator must track
@@ -1622,7 +1622,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     metrics = _tv_tape_metrics(strategy_dir, meta)
     asked_start = _tv_requested_stamp(metrics, "from")
     cut_end = _tv_trades_cut_end_ms(meta)
-    start = _trade_list_start(served_range, asked_start)
+    start = (asked_start or served_range or (None,))[0]
     cut_rows = []
     end_count = 0
 
