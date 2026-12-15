@@ -72,6 +72,13 @@ public:
     void move_after_reply(double price);
     void close_after_reply(double price);
 
+    // Each calculation walks only the newly exposed prices.
+    struct Quote { double price, high, low; };
+    void prices(Quote previous, Quote current);
+    void account_print(double price);
+    void calculate(double price);
+    void closing_print(double price);
+
     // Save and put back between points, never from inside a Host's
     // function. The machine's State first, then the money side, then
     // this. Both flags are false after close().
@@ -89,10 +96,10 @@ private:
     Kept kept_;
 
     void deliver(const std::vector<Fill>& fills);
-    double approach(double price);
-    void advance(double price, bool high_or_low);
+    void prices(double price, Machine::Visit visit);
+    template<class LegAt>
+    void prices(double price, Machine::Visit visit, LegAt leg_at);
     void point(double price, bool closing);
-    void closing_print(double price);
 };
 
 } // namespace pineforge::order_machine

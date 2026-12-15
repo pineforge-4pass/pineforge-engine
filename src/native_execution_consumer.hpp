@@ -244,6 +244,7 @@ public:
                       const std::string& script_tf) override;
     bool stream_push_bar(BacktestEngine& engine, const Bar& bar) override;
     bool stream_push_tick(BacktestEngine& engine, const TradeTick& tick) override;
+    bool stream_push_calculation(BacktestEngine& engine, double price, int64_t timestamp_ms);
     bool stream_push_ticks(BacktestEngine& engine, const TradeTick* ticks, int n) override;
     bool stream_advance_time(BacktestEngine& engine, int64_t timestamp_ms) override;
     bool stream_end(BacktestEngine& engine, bool finalize_partial_input_bar) override;
@@ -1672,7 +1673,8 @@ private:
         return true;
     }
     void match_path(BacktestEngine& engine, const NativeDriverPoint& point,
-                    bool continuous, double from_price, double to_price, ReplyRange reply = {});
+                    std::optional<NativeMarginCheckKind> print, double from_price, double to_price,
+                    ReplyRange reply = {});
     enum class Mark { Look, NewestLook, Fill, OpeningFill };
     void apply_excursion(BacktestEngine& engine, double price, Mark kind = Mark::Look);
     void invoke_bar_open_callback(BacktestEngine& engine, const Bar& bar,
@@ -1976,7 +1978,9 @@ private:
                                      NativePriceProvenance provenance,
                                      NativePathPhase phase) const;
     bool preflight_ticks(BacktestEngine& engine, const TradeTick* ticks, int n);
+    bool push_stream_price(BacktestEngine&, const TradeTick&, NativePriceProvenance);
     bool deliver_tick(BacktestEngine& engine, const TradeTick& tick);
+    bool deliver_stream_calculation(BacktestEngine&, const TradeTick& quote);
     // The cooperative abort alone: check_abort_or_projection's first half, for
     // a boundary no host code has run since the last full check. Both answer
     // a boundary that passes inline and leave the failure to latch_abort and

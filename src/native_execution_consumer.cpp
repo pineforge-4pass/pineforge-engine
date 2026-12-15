@@ -6073,7 +6073,7 @@ bool NativeExecutionConsumer::match_discrete(
             grant_bar_open_liquidation(engine, *target, at);
     }
     if (!match_quiet_point(engine, point))
-        match_path(engine, point, false, point.raw_price, point.raw_price);
+        match_path(engine, point, kind, point.raw_price, point.raw_price);
     // The opening, tick or calculation callback can have executed the
     // only orders itself, leaving nothing for the matcher to visit.
     if (!applied_notifications_.empty()) finish_fill_print(engine);
@@ -6217,7 +6217,7 @@ void NativeExecutionConsumer::revoke_activation_birth(const native_order::Reques
 void NativeExecutionConsumer::match_segment(
         BacktestEngine& engine, const NativeDriverPoint& dest, double from_price, ReplyRange reply) {
     if (!match_quiet_point(engine, dest))
-        match_path(engine, dest, true, from_price, dest.raw_price, reply);
+        match_path(engine, dest, std::nullopt, from_price, dest.raw_price, reply);
     if (!closing_stretch(callback_context_, dest.coordinate))
         settle_point_margin(engine, dest);
 }
@@ -7657,8 +7657,10 @@ std::size_t NativeExecutionConsumer::MatchRows::take_first() {
 
 void NativeExecutionConsumer::match_path(
         BacktestEngine& engine, const NativeDriverPoint& point,
-        bool continuous, double from_price, double to_price, ReplyRange reply) {
+        std::optional<NativeMarginCheckKind> print, double from_price, double to_price,
+        ReplyRange reply) {
     if (failed()) return;
+    const bool continuous = !print;
     // Every matching cursor is its own recalculation budget (L5).
     open_match_point_epoch();
     if (point.coordinate.provenance == NativePriceProvenance::CurrentExecution
@@ -7876,27 +7878,30 @@ void NativeExecutionConsumer::match_path(
         return native_matching::first_region_entry(
             from, to, {start.t, mark(start.price)}, level, !buy, include_current);
     };
+    // An observed opening has no modeled phase. A discrete chart
+    // close takes the print too, even at the exact required depth.
+    const bool book_at_print = print == NativeMarginCheckKind::BarOpen
+        || (print && chart_close(callback_context_, point.coordinate));
+    const bool intrabar_active = spec->intrabar.synthesized_path()
+        || (spec->intrabar.lower() && active_bar_views_.lower_count > 0);
     const auto limit_hit = [&](const native_order::LiveRequest& live, bool buy,
                                bool include_current, const native_matching::GeometricHit& start)
             -> std::optional<native_matching::GeometricHit> {
-        const auto& trigger = live.request().trigger;
-        double level = 0.0;
-        if (const auto* limit = std::get_if<native_order::Limit>(&trigger)) {
-            level = limit->price;
-        } else if (const auto* sl = std::get_if<native_order::StopLimit>(&trigger)) {
-            level = sl->limit;
-        } else {
-            return std::nullopt;
-        }
+        const auto level = level_for(live, Kind::FillLimit, buy);
+        if (!level) return std::nullopt;
         const bool placed = scale > 0;
-        const auto* limit = std::get_if<native_order::Limit>(&trigger);
-        const auto depth = limit && (limit->fill_through || limit->ignore_penetration)
+        const auto* limit = std::get_if<native_order::Limit>(&live.request().trigger);
+        // The unscaled native option covers bounded limits on a plain
+        // path. A declared ladder keeps its depth at every round.
+        const auto depth = (limit && (limit->fill_through || limit->ignore_penetration))
+            || (!placed && !requests_.instance_->limit_penetration.require_at_open
+                && (print == NativeMarginCheckKind::BarOpen || (limit && intrabar_active && !book_at_print)))
             ? 0u : spec->limit_fill_penetration_ticks;
         return native_matching::first_limit_entry(
             placed ? from : from_price, placed ? to : to_price,
-            {start.t, placed ? mark(start.price) : start.price}, level, buy, include_current,
+            {start.t, placed ? mark(start.price) : start.price}, *level, buy, include_current,
             placed ? native_matching::GridThreshold{} : grid,
-            depth, spec->price_tick);
+            depth, spec->price_tick, book_at_print);
     };
     auto reach_trigger = [&](const native_order::LiveRequest& live, bool buy,
                              bool include_current, const native_matching::GeometricHit& start,
@@ -8452,7 +8457,11 @@ void NativeExecutionConsumer::match_path(
             first_ordinal_at_endpoint = next_timeline_ordinal_;
         const bool cursor_unmoved = native_matching::double_bits(winner->t) == native_matching::double_bits(t_cursor);
         t_cursor = winner->t;
-        cursor_price = winner->price;
+        // A limit can book its own level several ticks away from the
+        // crossing. The next collection still stands at the crossing.
+        if (!cursor_unmoved)
+            cursor_price = winner->kind == Kind::FillLimit
+                ? native_matching::price_at(from, to, t_cursor) : winner->price;
         path_cursor = make_cursor(point, t_cursor);
         if (skip_t != t_cursor) {
             skipped.clear();
@@ -8643,13 +8652,7 @@ void NativeExecutionConsumer::match_path(
                                       scale, buy, limit_governed);
         const double tick = spec->price_tick;
         const auto* limit = std::get_if<native_order::Limit>(&live->request().trigger);
-        const bool at_depth = limit_governed && continuous && spec->limit_fill_penetration_ticks
-            && !(limit && (limit->fill_through || limit->ignore_penetration))
-            && winner->trigger_level && tick > 0
-            && (native_matching::tick_position(*winner->trigger_level, tick)
-                - native_matching::tick_position(quote.mark, tick)) * (buy ? 1 : -1)
-                == spec->limit_fill_penetration_ticks;
-        double resolved = at_depth ? *winner->trigger_level : quote.slipped;
+        double resolved = quote.slipped;
         if (limit_governed && winner->trigger_level && (!limit || !limit->fill_through)
             && std::isfinite(resolved)) {
             const double cap = price_grid_on(*spec)
@@ -13214,6 +13217,32 @@ bool NativeExecutionConsumer::finalize_elapsed_slots(BacktestEngine& engine,
     return !failed();
 }
 
+bool NativeExecutionConsumer::deliver_stream_calculation(
+        BacktestEngine& engine, const TradeTick& quote) {
+    // A calculation identifies a read of an observed price. It cannot
+    // supply a missing print, open a slot or change either bound.
+    const auto input = input_interval_resolved(quote.timestamp);
+    if (!input || !has_forming_ || forming_.timestamp != input->open_ms
+        || !partial_has_ || partial_.close != quote.price) return true;
+    processing_input_ = true;
+    const auto script = script_interval_at(input->open_ms);
+    auto calc = coordinate_from(script.value_or(*input), script_index_for_input(*input),
+        next_interval_index_, quote.timestamp, NativePriceProvenance::Calculation, NativePathPhase::None);
+    calc.source_price_time_ms = last_print_time_ms_;
+    calc.ordinal = take_ordinal(engine);
+    raise_floor(calc.effective_time_ms);
+    // The last print already supplied the input, session and volume.
+    // Reuse its frame and the running chart without folding a second tick.
+    auto decision = callback_context_;
+    decision.coordinate = calc;
+    enter_point_frame(engine, {decision, partial_.close, NativeCurrentQuoteKind::MarketDecision,
+                               last_driver_ordinal_}, CallbackPhase::Tick);
+    invoke_recalculation(engine, partial_, NativeCalculationReason::Tick, nullptr);
+    if (!applied_notifications_.empty()) finish_fill_print(engine);
+    processing_input_ = false;
+    return !failed();
+}
+
 bool NativeExecutionConsumer::deliver_tick(BacktestEngine& engine, const TradeTick& tick) {
     processing_input_ = true;
     select_input_mode(InputMode::ObservedTicks);
@@ -13347,6 +13376,16 @@ bool NativeExecutionConsumer::deliver_tick(BacktestEngine& engine, const TradeTi
 }
 
 bool NativeExecutionConsumer::stream_push_tick(BacktestEngine& engine, const TradeTick& tick) {
+    return push_stream_price(engine, tick, NativePriceProvenance::ObservedPrint);
+}
+
+bool NativeExecutionConsumer::stream_push_calculation(
+        BacktestEngine& engine, double price, int64_t timestamp_ms) {
+    return push_stream_price(engine, {timestamp_ms, 0, price, 0.0}, NativePriceProvenance::Calculation);
+}
+
+bool NativeExecutionConsumer::push_stream_price(
+        BacktestEngine& engine, const TradeTick& tick, NativePriceProvenance origin) {
     const EntryExitGuard exit_scope(*this, engine, true);
     if (refuse_dispatch_reentry()) return false;
     if (!admit_public_stream_input(engine, NativeFailureOperation::Input)) return false;
@@ -13355,9 +13394,15 @@ bool NativeExecutionConsumer::stream_push_tick(BacktestEngine& engine, const Tra
     try {
         if (!preflight_ticks(engine, &tick, 1)) return false;
         if (!check_abort_or_projection(engine, NativeFailureOperation::Input)) return false;
+        if (origin == NativePriceProvenance::Calculation) {
+            auto* schedule = dynamic_cast<StreamCalculationSchedule*>(&engine);
+            if (!schedule || !schedule->accepts_running_calculation()) return true;
+        }
         {
             PumpScope pump(*this);
-            if (!deliver_tick(engine, tick)) return false;
+            const bool delivered = origin == NativePriceProvenance::Calculation
+                ? deliver_stream_calculation(engine, tick) : deliver_tick(engine, tick);
+            if (!delivered) return false;
         }
         return check_abort_or_projection(engine, NativeFailureOperation::Input);
     } catch (const std::exception& e) {
@@ -13488,6 +13533,20 @@ bool NativeExecutionConsumer::stream_end(BacktestEngine& engine, bool finalize_p
         }
         if (failed()) return false;
         if (!check_abort_or_projection(engine, NativeFailureOperation::Stream)) return false;
+        if (auto* schedule = dynamic_cast<StreamCalculationSchedule*>(&engine);
+            partial_has_ && schedule) {
+            // Settle the running bar without requesting a script read.
+            PumpScope pump(*this);
+            const auto saved_time = engine.current_bar_.timestamp;
+            const auto ordinal = callback_context_.coordinate.ordinal;
+            enter_point_frame(engine, {callback_context_, partial_.close,
+                              NativeCurrentQuoteKind::MarketDecision, last_driver_ordinal_},
+                              CallbackPhase::Tick);
+            schedule->finish_stream_prices(partial_);
+            finish_callback(engine, ordinal);
+            engine.current_bar_.timestamp = saved_time;
+            if (failed()) return false;
+        }
         record_open_position_report_rows(engine);
         auto* running = std::get_if<NativeRunning>(&state_);
         if (!running) {

@@ -22,6 +22,7 @@ namespace pineforge::order_machine {
 using Steps = std::int64_t;   // whole quantity steps
 using Ticket = std::uint64_t; // a queue place or the number of a lot or an exit
 enum class Side { Buy, Sell };
+enum class Passage : std::uint8_t { Jump, Continuous };
 
 // Rule 12a: tick = minmove / pricescale. A declared move determines
 // the denominator too, provided it reproduces the instrument's tick.
@@ -175,6 +176,8 @@ struct Working {
     // A reduced price can stand beside the reservation that funded it.
     std::optional<Grant> reservation = {}, valuation = {};
     Ticket client_terms = 0;
+    // A kept leg retains the passage of its working price.
+    Passage first_leg = Passage::Jump;
 };
 
 struct Exit {
@@ -224,6 +227,8 @@ struct Order {
     bool margin = false;  // a waiting call keeps its terms; close takes the whole balance
     Ticket team = 0; // collected orders keep the group they joined
     Ticket owner = 0; // a queued exit keeps its lot until its turn
+    // The first calculation consumes the jump, even if nothing filled.
+    Passage first_leg = Passage::Jump;
 
     Price working_price() const {
         return armed ? Price{Price::Limit, price.limit} : price;
@@ -453,7 +458,12 @@ protected:
 
 private:
     friend class Run;
-    enum class Visit { Point, OnTheWay, Extreme, Calculation, Opening };
+    enum class Visit { Point, OnTheWay, Extreme, Calculation, Opening, CloseJump, AfterClose };
+    struct PriceLeg {
+        double from, to;
+        Passage passage;
+    };
+    void rest_limits();
     struct Turn;
     struct Round;
     struct Withdrawals;
@@ -501,7 +511,7 @@ private:
         return std::clamp(projected(), -available, available);
     }
     void remember(const std::string& id);
-    Price trigger(Price price, Side side, double through) const;
+    Price trigger(Price price, Side side) const;
     Steps cut(double units) const;
     Steps amount(const QuantityIntent& wish, Steps basis) const;
     void reset_book();
@@ -540,18 +550,18 @@ private:
     void drain(Round& round, std::vector<Fill>& fills);
     void second(Round& round, std::vector<Fill>& fills);
     bool steps(Round& round, std::vector<Fill>& fills);
-    std::vector<Fill> halt(double price, Visit visit, double previous, std::optional<double> shift);
+    std::vector<Fill> halt(double price, Visit visit, const PriceLeg& leg);
     std::vector<Fill> reply();
-    std::vector<Fill> between(double price);
+    std::vector<Fill> between(double price, const PriceLeg* leg = nullptr);
     void closing_look();
     std::vector<Fill> on_close();
     std::vector<Fill> immediate();
     void open(const Fill& fill, Round& round);
     Fill fill(const Turn& due, Round& round);
-    void collect(const Lot& lot, const Exit& exit, Round& round, bool limits, double through = 0);
+    void collect(const Lot& lot, const Exit& exit, Round& round, bool limits);
     void mark_arrival(const Round& round);
-    std::vector<Fill> trade(Round round, double through);
-    std::vector<Fill> rounds(Round& round, double through = 0);
+    std::vector<Fill> trade(Round round);
+    std::vector<Fill> rounds(Round& round);
 };
 
 } // namespace pineforge::order_machine

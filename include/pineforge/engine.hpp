@@ -658,6 +658,14 @@ public:
     virtual ~BrokerStateHashProvider() = default;
     virtual std::uint64_t broker_state_hash_projection() const = 0;
 };
+// A front end can restrict the calculation events delivered by its feed.
+// The ordinary closing event belongs to every schedule.
+class StreamCalculationSchedule {
+public:
+    virtual ~StreamCalculationSchedule() = default;
+    virtual bool accepts_running_calculation() = 0;
+    virtual void finish_stream_prices(const Bar&) = 0;
+};
 class BacktestEngine {
 protected:
     // The consumer is the kernel's own execution authority, so this
@@ -2283,6 +2291,8 @@ public:
     // bars are rejected rather than padded. Closed-session gaps may be skipped.
     bool stream_push_bar(const Bar& bar);
     bool stream_push_tick(const TradeTick& tick);
+    // A live calculation happened at this price and time; the standing book is evaluated over the prices since the previous one.
+    bool stream_push_calculation(double price, int64_t timestamp_ms);
     bool stream_push_ticks(const TradeTick* ticks, int n);
     bool stream_advance_time(int64_t timestamp_ms);
     // End the stream. A trailing script bar whose session has closed by the

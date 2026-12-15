@@ -41,6 +41,7 @@
 #include <string>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <unistd.h>
 
 namespace pineforge {
@@ -858,6 +859,17 @@ void source::PineStrategyHost::on_native_input(
     if (scheduler_.terminal_source_bar()) capture_script_continuation_hash();
 }
 
+bool source::PineStrategyHost::accepts_running_calculation() {
+    // A missing or unreadable optional declaration cannot enable a
+    // different cadence for a stream that already began successfully.
+    try {
+        const auto declaration = detail::compiled_declaration(*this, "calc_on_every_tick");
+        return declaration && declaration->kind == live::Json::Kind::Bool && declaration->value == "true";
+    } catch (const std::runtime_error&) {
+        return false;
+    }
+}
+
 void source::PineStrategyHost::on_native_tick(
         const Bar& tick, const NativeTickContext& context) {
     if (source_prepare_failed_) return;
@@ -868,7 +880,7 @@ void source::PineStrategyHost::on_native_tick(
         ? request_chart_caller_for(context.decision.script_interval.open_ms) : 0;
     PineRequestCallerScope caller_scope(*this, input_caller, chart_caller);
     scheduler_.tick(tick, context, *this);
-    // Requests count each input once. Orders see every trade.
+    // Requests count each input once. The chart takes every trade in order.
     if (realtime) scheduler_.trade(tick.close, context.decision, *this);
 }
 
@@ -897,15 +909,31 @@ void source::PineStrategyHost::on_native_bar_open(
 
 void source::PineStrategyHost::on_native_bar(
         const Bar& bar, const NativeDecisionContext& context) {
-    if (source_prepare_failed_) return;
+    on_native_recalculate(bar, context, NativeCalculationReason::BarClose, nullptr);
+}
+
+void source::PineStrategyHost::on_native_recalculate(
+        const Bar& bar, const NativeDecisionContext& context,
+        NativeCalculationReason reason,
+        const native_order::ExecutionAppliedEvent*) {
+    if (source_prepare_failed_ || reason == NativeCalculationReason::OrderFill) return;
     const std::uint64_t body_caller = request_body_caller(context);
     PineRequestCallerScope caller_scope(*this, body_caller, body_caller);
+    if (reason == NativeCalculationReason::Tick && config_.calc_on_every_history_tick) {
+        scheduler_.history_tick(context, *this);
+        return;
+    }
+    if (reason == NativeCalculationReason::Tick) stream_warmup_mode_ = false;
     bar_magnifier_enabled_ = scheduler_.bar_magnifier_enabled();
     diag_magnifier_sub_bars_processed_ = bar_magnifier_enabled_
         ? static_cast<std::int64_t>(context.driver_statistics.sub_bars_processed) : 0;
     diag_magnifier_sample_ticks_processed_ = bar_magnifier_enabled_
         ? static_cast<std::int64_t>(context.driver_statistics.sample_ticks_processed) : 0;
-    scheduler_.bar(bar, context, *this);
+    scheduler_.bar(bar, context, *this, reason);
+    if (reason == NativeCalculationReason::Tick) {
+        capture_script_continuation_hash();
+        return;
+    }
     const int chart_index = context.coordinate.interval_index - scheduler_.chart_prefix_bars();
     const bool last_batch = context.is_terminal_sub_bar
         && chart_index == source_last_bar_index_;
@@ -933,6 +961,18 @@ void source::PineStrategyHost::count_broker_fill() {
                                          "source broker fill sequence exhausted");
     }
     ++broker_fill_event_seq_;
+}
+
+native_order::ExecutionTerms source::PineStrategyHost::resolve_execution_terms(
+        const NativeExecutionTermsFacts& facts) const {
+    auto terms = NativeStrategyHost::resolve_execution_terms(facts);
+    const bool limit = std::holds_alternative<native_order::LimitReady>(facts.trigger_state)
+                    || std::holds_alternative<native_order::StopLimitLive>(facts.trigger_state);
+    const double slip = limit || facts.quote_kind == NativeCurrentQuoteKind::ExecutionAnchor
+        ? 0 : (facts.is_buy ? config_.slippage : -config_.slippage);
+    terms.resolved_price = order_action::nearest_tick(
+        facts.raw_price, price_tick_at(facts.raw_price), slip).slipped;
+    return terms;
 }
 
 void source::PineStrategyHost::on_native_applied(
@@ -964,20 +1004,6 @@ void source::PineStrategyHost::on_native_applied(
 ClosedLotExcursion source::PineStrategyHost::closed_lot_excursion(
         const ClosedLotExcursionFacts& facts) const {
     return link_.excursion(facts.entry_incarnation, facts.closed_qty, facts.entry_commission);
-}
-
-void source::PineStrategyHost::on_native_recalculate(
-        const Bar& bar, const NativeDecisionContext& context,
-        NativeCalculationReason reason,
-        const native_order::ExecutionAppliedEvent*) {
-    if (reason == NativeCalculationReason::Tick && config_.calc_on_every_history_tick) {
-        if (source_prepare_failed_) return;
-        const auto body_caller = request_body_caller(context);
-        PineRequestCallerScope scope(*this, body_caller, body_caller);
-        scheduler_.history_tick(context, *this);
-        return;
-    }
-    if (reason != NativeCalculationReason::OrderFill) on_native_bar(bar, context);
 }
 
 void source::PineStrategyHost::configure_pine_strategy(const PineStrategyConfig& config) {
@@ -3372,7 +3398,7 @@ void source::PineStrategyHost::scheduler_seal_closed_rows(
     // Sorting and global-child re-cutting need the last exit-time block
     // and its predecessor.
     auto& consumer = detail::run_consumer(*this);
-    if ((config_.calc_on_every_history_tick && !scheduler_.is_last_tick())
+    if (((config_.calc_on_every_history_tick || stream_is_realtime()) && !scheduler_.is_last_tick())
         || !consumer.streams_closed_rows(*this) || !consumer.begin_closed_row_seal(script_bar_ts))
         return;
     const std::size_t base = trades_.base();

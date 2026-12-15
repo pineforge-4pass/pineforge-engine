@@ -246,21 +246,24 @@ void test_stream_tick_margin_checkpoint() {
     CHECK(near(host.position(), -10.0));
     const TradeTick adverse{120000, 1, 105.0, 1.0};
     CHECK(host.stream_push_tick(adverse));
-    // Recorded on TradingView: a margin call at a live print trades at the price
-    // of that print. A script sees the smaller position on the next print.
+    // Recorded on TradingView (2026-12-15): without a calculation the
+    // next print trades the units counted at the shortfall.
+    CHECK(host.trade_count() == 0);
+    CHECK(host.position() == -10.0);
+    CHECK(host.stream_push_tick({120001, 2, 104.0, 1.0}));
     CHECK(host.trade_count() == 1);
     if (host.trade_count() == 1) {
         CHECK(host.row(0).exit_id == "__margin_call__");
         CHECK(host.row(0).exit_comment == "Margin call");
-        CHECK(near(host.row(0).exit_price, 105.0));
-        // Derived from rule 2, rule 17, rule 18 and rule 21 (machine play); no TradingView reading
-        // The deficit buys 9,523 whole steps before the fourfold cut.
+        CHECK(host.row(0).exit_price == 104.0);
+        // "If something is missing, the call is for `4 × floor(missing / (price × rate) / step)` steps; if that is zero, for one whole unit."
+        // At 105 the deficit is 1050 - 950 = 100.
         CHECK(host.trade_size(0) == 4 * 9523 * StreamShortHost::kQtyStep);
     } else {
         std::fprintf(stderr, "NOT COMPARED adverse print: expected one trade, got %d\n",
                      host.trade_count());
     }
-    CHECK(host.position() < 0.0);
+    CHECK(host.position() == -(100000 - 4 * 9523) * StreamShortHost::kQtyStep);
     CHECK(host.stream_end(false));
 }
 

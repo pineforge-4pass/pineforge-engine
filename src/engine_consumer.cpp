@@ -231,6 +231,12 @@ bool BacktestEngine::stream_push_tick(const TradeTick& tick) {
     return execution_consumer().stream_push_tick(*this, tick);
 }
 
+bool BacktestEngine::stream_push_calculation(double price, int64_t timestamp_ms) {
+    const tz_util::ZoneRestoreScope zone_scope; const internal::DayRollScope day_roll(get_syminfo_metadata(internal::day_roll_key()));
+    const WindowCacheScope cache_scope(numeric_window_capacity(cache_policy_for_run().ta_history_pages, scratch_io_policy_for_run()));
+    return NativeExecutionConsumer::bound(*this).stream_push_calculation(*this, price, timestamp_ms);
+}
+
 bool BacktestEngine::stream_push_ticks(const TradeTick* ticks, int n) {
     const tz_util::ZoneRestoreScope zone_scope; const internal::DayRollScope day_roll(get_syminfo_metadata(internal::day_roll_key()));
     const WindowCacheScope cache_scope(numeric_window_capacity(cache_policy_for_run().ta_history_pages, scratch_io_policy_for_run()));

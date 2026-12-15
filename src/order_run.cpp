@@ -1,4 +1,6 @@
 #include <pineforge/order_run.hpp>
+#include <pineforge/order_action.hpp>
+#include <utility>
 
 namespace pineforge::order_machine {
 
@@ -19,6 +21,7 @@ void Run::deliver(const std::vector<Fill>& fills) {
 void Run::point(double price, bool closing) {
     kept_.called = host_.passed(price);
     if (closing || when_.every_point || (when_.after_fills && kept_.traded)) {
+        machine_.rest_limits();
         machine_.start();
         host_.calculate(price, closing);
         kept_.traded = false;
@@ -27,7 +30,7 @@ void Run::point(double price, bool closing) {
 }
 
 void Run::open(double price) {
-    deliver(machine_.halt(price, Machine::Visit::Opening, machine_.state().here, {}));
+    prices(price, Machine::Visit::Opening);
     point(price, false);
 }
 
@@ -42,33 +45,43 @@ void Run::reply(NativePathPhase next) {
     host_.leaving(next);
 }
 
-double Run::approach(double price) {
-    const double here = machine_.state().here;
-
+template<class LegAt>
+void Run::prices(double price, Machine::Visit visit, LegAt leg_at) {
     const double end = machine_.mark(price);
-    while (const auto level = machine_.next(machine_.state().here, price)) {
-        if (*level == end) break;
-        deliver(machine_.between(*level));
+    const auto leg = leg_at(end);
+    machine_.state_.here = leg.from;
+    if (machine_.mark(leg.from) != end) {
+        while (const auto level = machine_.next(machine_.state().here, price)) {
+            if (*level == end) break;
+            const auto crossing = leg_at(*level);
+            deliver(machine_.between(*level, &crossing));
+        }
+        // A start at the destination gets its halt before the chart print.
+        if (visit != Machine::Visit::OnTheWay && machine_.start_at(end))
+            deliver(machine_.between(end, &leg));
     }
-    return here;
+    if (visit == Machine::Visit::OnTheWay) {
+        deliver(machine_.between(end, &leg));
+        machine_.state_.here = price;
+    } else {
+        deliver(machine_.halt(price, visit, leg));
+    }
+}
+
+void Run::prices(double price, Machine::Visit visit) {
+    // A jump exposes only the print. On a modeled move each working
+    // price ends a leg, and the book supplies the next one after it trades.
+    const auto passage = visit == Machine::Visit::Opening || visit == Machine::Visit::CloseJump
+        ? Passage::Jump : Passage::Continuous;
+    prices(price, visit, [&](double to) {
+        return Machine::PriceLeg{passage == Passage::Jump ? price : machine_.state().here,
+                                 to, passage};
+    });
 }
 
 void Run::through(double price) {
     reply(NativePathPhase::Close);
-    approach(price);
-    deliver(machine_.between(machine_.mark(price)));
-    // Compare boundary observations in the chart's own prices.
-    machine_.state_.here = price;
-}
-
-void Run::advance(double price, bool high_or_low) {
-    const double here = approach(price);
-    // A start at the very end of a move precedes the chart print.
-    const double end = machine_.mark(price);
-    if (machine_.mark(here) != end && machine_.start_at(end))
-        deliver(machine_.between(end));
-    const auto visit = high_or_low ? Machine::Visit::Extreme : Machine::Visit::Point;
-    deliver(machine_.halt(price, visit, here, machine_.market_.through));
+    prices(price, Machine::Visit::OnTheWay);
 }
 
 void Run::move(double price, NativePathPhase destination) {
@@ -77,8 +90,51 @@ void Run::move(double price, NativePathPhase destination) {
 }
 
 void Run::move_after_reply(double price) {
-    advance(price, true);
+    prices(price, Machine::Visit::Extreme);
     point(price, false);
+}
+
+void Run::prices(Quote previous, Quote current) {
+    const double tick = machine_.market_.tick;
+    const auto index = [tick](double price) { return order_action::tick_index(price, tick); };
+    const double origin = index(previous.price);
+    const auto distance = [&](double price) { return std::abs(index(price) - origin); };
+    double ends[3]{};
+    int count = 0;
+    const auto append = [&](double price) {
+        if (!count || ends[count - 1] != price) ends[count++] = price;
+    };
+    if (current.high > previous.high) append(current.high);
+    if (current.low < previous.low) append(current.low);
+    if (count == 2 && distance(ends[1]) > distance(ends[0])) std::swap(ends[0], ends[1]);
+    append(current.price);
+
+    double from = previous.price;
+    for (int i = 0; i < count; ++i) {
+        const Machine::PriceLeg leg{from, machine_.mark(ends[i]),
+                                    i ? Passage::Continuous : Passage::Jump};
+        prices(ends[i], Machine::Visit::Extreme, [leg](double) { return leg; });
+        host_.leaving(NativePathPhase::None);
+        from = ends[i];
+    }
+}
+
+void Run::account_print(double price) {
+    // A call already made at the preceding look has its units. It
+    // trades at this print before another look can change them.
+    machine_.begin_tick(price);
+    deliver(machine_.margin_call(price));
+    machine_.look(price);
+    host_.leaving(NativePathPhase::None);
+}
+
+void Run::calculate(double price) {
+    machine_.rest_limits();
+    machine_.start();
+    host_.calculate(price, false);
+    kept_.traded = false;
+    kept_.called = true;
+    reply();
 }
 
 void Run::close(double price) {
@@ -87,14 +143,14 @@ void Run::close(double price) {
 }
 
 void Run::close_after_reply(double price) {
-    advance(price, false);
+    prices(price, Machine::Visit::Point);
     closing_print(price);
 }
 
 void Run::jump_to_close(double price) {
     const double last = machine_.state().here;
     if (when_.every_point && last != price) point(last, false);
-    deliver(machine_.halt(price, Machine::Visit::Point, last, {}));
+    prices(price, Machine::Visit::CloseJump);
     closing_print(price);
 }
 
@@ -107,7 +163,7 @@ void Run::closing_print(double price) {
     // The last orders wait for the next opening. Only trades at that
     // opening can earn a calculation there.
     host_.passed(price);
-    kept_ = {};
+    kept_.traded = kept_.called = false;
 }
 
 } // namespace pineforge::order_machine

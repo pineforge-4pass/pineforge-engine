@@ -223,8 +223,8 @@ both remained at 5.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The stable inventory contains 133 compiled-strategy `PF_API` declarations
-(113 implementations in `src/c_abi.cpp` plus twenty generated declarations)
+The stable inventory contains 134 compiled-strategy `PF_API` declarations
+(114 implementations in `src/c_abi.cpp` plus twenty generated declarations)
 and 44 native-host declarations. A module supplies the generated symbols it
 supports; a script that declares
 `use_bar_magnifier = true` also exports `strategy_declares_bar_magnifier`, and a
@@ -251,6 +251,7 @@ not the complete inventory:
 | `strategy_set_trade_start_time` | @ref pf_config |
 | `strategy_stream_begin` | @ref pf_streaming |
 | `strategy_stream_push_tick` | @ref pf_streaming |
+| `strategy_stream_push_calculation` | @ref pf_streaming |
 | `strategy_stream_push_ticks` | @ref pf_streaming |
 | `strategy_stream_advance_time` | @ref pf_streaming |
 | `strategy_stream_end` | @ref pf_streaming |
@@ -344,7 +345,7 @@ are unchanged. Uncertified hosts and Off requests do not call admission or
 preparation.
 
 Sixteen per-strategy exports include the five create/run/free lifecycle
-functions. The remaining 113 runtime implementations, including the
+functions. The 114 runtime implementations, including the
 closed-trade incarnation accessor, are force-linked into each strategy library,
 so consumers resolve the same complete ABI from the strategy `.so`. All
 additions remain covered by the minor-version append-only guarantee.

@@ -2727,6 +2727,10 @@ class Strategy:
             L.strategy_stream_push_tick.argtypes = [
                 ctypes.c_void_p, ctypes.POINTER(TradeTickC)]
             L.strategy_stream_push_tick.restype = ctypes.c_int
+            if hasattr(L, "strategy_stream_push_calculation"):
+                L.strategy_stream_push_calculation.argtypes = [
+                    ctypes.c_void_p, ctypes.c_double, ctypes.c_int64]
+                L.strategy_stream_push_calculation.restype = ctypes.c_int
             L.strategy_stream_push_ticks.argtypes = [
                 ctypes.c_void_p, ctypes.POINTER(TradeTickC), ctypes.c_int]
             L.strategy_stream_push_ticks.restype = ctypes.c_int

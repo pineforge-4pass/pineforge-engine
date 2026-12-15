@@ -923,6 +923,23 @@ Pine's `strategy.max_runup` and the report agreed on maximum equity run-up; this
 
 ## Open points
 
+Three live limit questions remain open under rule 13. The walk starts
+at the preceding calculation, visits new extremes farther first, and
+ends at the current price. Only a fresh limit can take the first jump.
+
+- **OPEN — equal distances.** Compare a cancelling buy and sell with
+  both ends newly extended by equal distances from the preceding price.
+  The surviving fill identifies which side came first. Compare its
+  price with its level and the extreme. A one-tick difference is not a tie.
+- **OPEN — new bar.** With calculation on every tick, compare consecutive
+  calculations across a boundary with a ranged first read inside the
+  old bounds. For a buy the new low, close, level and opening must be
+  strictly increasing in that order. Mirror the reading for a sale.
+  A single opening print or two close-only reads cannot settle this.
+- **OPEN — distance measure.** Record both bounds extending when the
+  nearer end has grown more. A fresh limit strictly inside that extension
+  distinguishes a continuous fill at its level from a jump to that end.
+
 The prices for trailing stops and percentage fees are settled on the grids tested (rules 12b, 13 and 17). These questions remain:
 
 - Whether a refused close gives a working neighbour another look. Keep the ordinary looks until a fill distinguishes the two outcomes.

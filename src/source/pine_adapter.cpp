@@ -127,14 +127,6 @@ bool finite_positive(double value) noexcept {
 }
 
 
-bool source_stop_limit_order(const PlacementSnapshot& snapshot) noexcept {
-    return (snapshot.family == PineOrderFamily::Entry
-            || snapshot.family == PineOrderFamily::Order)
-        && finite_positive(snapshot.exit_levels.limit)
-        && finite_positive(snapshot.exit_levels.stop)
-        && !finite_positive(snapshot.forced_execution_price);
-}
-
 std::uint64_t fnv_append(std::uint64_t value, const void* bytes, std::size_t size) noexcept {
     const auto* p = static_cast<const unsigned char*>(bytes);
     for (std::size_t i = 0; i < size; ++i) {
@@ -1267,17 +1259,9 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         const auto& core = NativeExecutionConsumer::bound(*host_).request_core();
         core.stage_close_order(lot_close_order(config));
         core.stage_whole_tick_fills();
-    }
-    if (host_ && spec.limit_fill_penetration_ticks != 0u && finite_positive(spec.price_tick)
-        && !args.is_stream && !args.bar_magnifier) {
-        native_order::stage_limit_penetration_policy(
-            NativeExecutionConsumer::bound(*host_).request_core(),
-            {true, this, [](const void* context,
-                            const native_order::RequestHandle& handle) noexcept {
-                const auto& adapter = *static_cast<const PineExecutionAdapter*>(context);
-                const auto row = adapter.placement_.find(handle.incarnation);
-                return row != adapter.placement_.end() && source_stop_limit_order(row->second);
-            }});
+        if (spec.limit_fill_penetration_ticks != 0u && finite_positive(spec.price_tick))
+            native_order::stage_limit_penetration_policy(core, {true, nullptr,
+                [](const void*, const native_order::RequestHandle&) noexcept { return true; }});
     }
     exit_scratch_ = std::move(exit_scratch);
     return spec;

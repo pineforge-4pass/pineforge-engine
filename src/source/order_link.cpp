@@ -162,6 +162,15 @@ void OrderLink::move(double price, const Calculate& calculate, NativePathPhase d
     run.walk.move(price, destination);
 }
 
+void PineStrategyHost::finish_stream_prices(const Bar& bar) {
+    if (!link_.started()) return;
+    auto& run = *link_.run_;
+    const auto& previous = run.so_far;
+    run.walk.prices({previous.close, previous.high, previous.low},
+                    {bar.close, bar.high, bar.low});
+    run.so_far = {bar.open, bar.high, bar.low, bar.close};
+}
+
 void OrderLink::close_bar(double price, const Calculate& calculate) {
     auto& run = *run_;
     Run::ScriptScope script(run, calculate);
@@ -492,6 +501,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
         f.b(order.close.has_value());
         if (order.close) f.s(order.close->id);
         f.u(order.place); f.b(order.armed); f.b(order.margin);
+        if (order.first_leg == order_machine::Passage::Continuous) f.s("resting-limit/v1");
         // Merely asking for a receipt, including an invalid edit, adds no bytes.
         const auto* receipt = run.machine.receipt<PineCancellationReceipt>(order);
         if (receipt && !receipt->empty()) {
@@ -531,6 +541,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
             for (const auto& work : exit.work) {
                 f.i(work.kind); optional_price(work.level);
                 f.u(work.leg); f.u(work.place); f.i(work.steps);
+                if (work.first_leg == order_machine::Passage::Continuous) f.s("resting-limit/v1");
             }
             const auto& trail = exit.trail;
             optional_price(trail.price); optional_price(trail.distance);

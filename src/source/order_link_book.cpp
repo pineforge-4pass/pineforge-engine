@@ -122,21 +122,15 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     point = current->decision.coordinate;
     point.interval_index = bar.index;
     point.open_ms = bar.time_ms;
-    // No TradingView recording decides live ticks; the order machine's rule
-    // for them applies here: a print carries its own time, a bar-modelled
-    // point carries the bar's label, and a fill never predates the
-    // calculation that placed it.
+    event.raw_price = machine.state().here;
+    event.resolved_price = fill.price;
+    // All legs of a live calculation share its coordinate and clock.
     if (host.scheduler_.input_is_observed_ticks()) {
         point.effective_time_ms = std::max(point.effective_time_ms,
                                            current->decision.decision_floor_ms);
     } else {
         point.effective_time_ms = bar.time_ms;
         point.source_price_time_ms = source_time_ms;
-    }
-    event.raw_price = machine.state().here;
-    event.resolved_price = fill.price;
-    // A live print keeps its source time and has no modeled waypoint.
-    if (point.provenance != NativePriceProvenance::ObservedPrint) {
         point.path_phase = phase;
         if (closing && fill.terms.from == order_machine::From::ThisPoint) {
             point.path_phase = NativePathPhase::None;
@@ -214,10 +208,9 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
 
     auto event = execution_event(fill, part, note.kind);
     part.incarnation = event.definition ? event.handle().incarnation : last_opening + 1;
-    // Only a fill on a print has a trade time of its own. A closing
-    // calculation still books the trade under the chart bar's label.
+    // A live fill uses the settling calculation or print's effective time.
     const auto& point = event.cursor.point;
-    const auto time = point.provenance == NativePriceProvenance::ObservedPrint
+    const auto time = host.scheduler_.input_is_observed_ticks()
         ? point.effective_time_ms : bar.time_ms;
     const execution::PhysicalExecutionContext context{time, bar.index, std::nullopt, rate};
 

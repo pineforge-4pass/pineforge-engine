@@ -125,9 +125,18 @@ struct TickQuote {
     double mark, slipped;
 };
 
+inline double tick_index(double value, double tick) noexcept {
+    return std::floor(value / tick + 0.5);
+}
+
+// A buy needs a lower tick, a sale a higher one. Equality is enough.
+inline double limit_tick(double level, double direction, double depth) noexcept {
+    return level - direction * depth;
+}
+
 inline TickQuote nearest_tick(double value, double tick, double signed_slippage) noexcept {
     if (!finite(value) || !finite(tick) || !(tick > 0.0)) return {value, value};
-    const double ticks = std::floor(value / tick + 0.5);
+    const double ticks = tick_index(value, tick);
     return {ticks * tick, (ticks + signed_slippage) * tick};
 }
 

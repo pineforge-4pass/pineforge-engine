@@ -400,7 +400,6 @@ struct Machine::Round {
     double price; // the tick for orders
     double chart; // the print for trails
     From from = From::NextPoint;
-    std::optional<double> limit_shift = {}; // depth before the closing calculation
     Visit visit = Visit::Point;
     Ticket after = 0;
     std::optional<double> before_start = {}; // origin of a move that visited its last tick
@@ -408,6 +407,23 @@ struct Machine::Round {
     std::map<Ticket, bool> collected = {}; // still the order that was collected?
     std::set<Ticket> made = {}; // remade in this pass of the trails
     std::set<std::pair<Ticket, Price::Kind>> reduced = {}; // by this fill
+    const PriceLeg* leg = nullptr;
+
+    bool at_print() const {
+        return visit == Visit::Opening || visit == Visit::CloseJump || visit == Visit::AfterClose;
+    }
+
+    // A price that starts during a walk cannot take its opening jump.
+    Passage passage() const { return leg && !at_print() ? Passage::Continuous : Passage::Jump; }
+
+    double booking(const Order& order, Price due) const {
+        if (due.kind == Price::Stop && leg) return leg->to;
+        if (due.kind != Price::Limit || at_print()) return price;
+        if (leg && leg->passage == Passage::Jump && order.first_leg == Passage::Jump) return leg->to;
+        // The walk visits every trigger. A limit already beyond its
+        // depth when it starts takes the better price available here.
+        return price == due.level ? order.working_price().level : price;
+    }
 
     void arrive(double previous, double here) {
         if (visit == Visit::Extreme && here == price && previous != here)
@@ -498,8 +514,12 @@ double Machine::mark(double price) const {
     return order_action::nearest_tick(price, market_.tick, 0).mark;
 }
 
-Price Machine::trigger(Price price, Side side, double through) const {
-    if (price.kind == Price::Limit) price.level = mark(price.level - sign(side) * through);
+Price Machine::trigger(Price price, Side side) const {
+    if (price.kind == Price::Limit) {
+        const double tick = market_.tick;
+        price.level = order_action::limit_tick(order_action::tick_index(price.level, tick),
+            sign(side), order_action::tick_index(market_.through, tick)) * tick;
+    }
     return price;
 }
 
@@ -674,6 +694,16 @@ void Machine::take_call(std::vector<Turn>& turns) {
 
 void Machine::start() {
     reset_book();
+}
+
+void Machine::rest_limits() {
+    for (auto& order : state_.orders)
+        if (order.working_price().kind == Price::Limit) order.first_leg = Passage::Continuous;
+    for (auto& lot : state_.lots)
+        for (auto& exit : lot.exits)
+            for (auto& work : exit.work)
+                if (work.kind == Price::Limit && working(work) && !exit.asleep)
+                    work.first_leg = Passage::Continuous;
 }
 
 std::vector<Order>::iterator Machine::previous(Ticket ticket) {
@@ -970,7 +1000,7 @@ std::vector<Outcome> Machine::cancel(const std::set<Ticket>& tickets) {
         if (group.kind == Group::Cancel) removed |= act(group, nullptr, nullptr, &withdrawals);
         else leave(group, team);
     }
-    Round round{mark(state_.here), state_.here, From::NextPoint, {}, Visit::Calculation};
+    Round round{mark(state_.here), state_.here, From::NextPoint, Visit::Calculation};
     for (auto* lot : ranked({})) review(*lot, round, round.price);
     if (removed) reset_book();
     return result;
@@ -1068,6 +1098,7 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
             && (target == x.number || x.made == wanted || x.made != units)) {
             p.reservation = prev->reservation;
             p.place = prev->place;
+            p.first_leg = prev->first_leg;
             p.steps = prev->steps;
             if (Grant{prev->level, prev->steps, prev->client_terms} == *p.valuation) {
                 priced(x.number, p);
@@ -1083,10 +1114,12 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
             && round.reduced.count({x.number, p.kind})
             && (!prev->steps || (x.made == wanted && units == wanted))) {
             p.place = prev->place;
+            p.first_leg = prev->first_leg;
             p.steps = prev->steps;
         } else {
             const bool retain = same && Grant{prev->level, prev->steps} == Grant{p.level, units};
             p.place = retain ? prev->place : ++state_.tail;
+            if (p.kind == Price::Limit) p.first_leg = retain ? prev->first_leg : round.passage();
             if (same && !prev->steps && prev->reservation && p.valuation)
                 p.reservation = prev->reservation;
             kept &= retain;
@@ -1163,8 +1196,7 @@ What Machine::attach(Lot& lot, const Cover& cover, Round& round, bool birth, Tic
         const auto made = review(lot, round, round.price, &*it, &cover);
         return found ? made : What::Placed;
     }
-    // The trail sees the booked price first. The order trades at the
-    // chart point, which can already be beyond the new stop.
+    // Distances start at the booked price. A due child joins this round.
     review(lot, round, lot.opened_at, &*it, &cover, true);
     collect(lot, *it, round, false);
     return What::Placed;
@@ -1218,7 +1250,7 @@ Outcome Machine::reserve_cover(Cover next, Ticket replace, const Targets& target
     next.waiting = mine.empty();
     next.number = ++state_.tail;
     reserved(replace, next.number);
-    Round round{mark(state_.here), state_.here, From::NextPoint, {}, Visit::Calculation};
+    Round round{mark(state_.here), state_.here, From::NextPoint, Visit::Calculation};
     auto& what = result.what;
     for (auto* lot : mine) {
         const auto target = targets.find(lot->number);
@@ -1272,18 +1304,13 @@ Fill Machine::fill(const Turn& due, Round& round) {
     const auto& order = due.order;
     const auto working = order.working_price();
     const auto kind = working.kind;
-    double price = round.price;
+    double price = round.booking(order, trigger(working, order.side));
     if (kind != Price::Limit) {
-        price = mark(round.price + sign(order.side) * market_.slippage);
+        price = mark(price + sign(order.side) * market_.slippage);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
         price = internal::fixture_execution_value("slippage.fill", price);
 #endif
         checked_slippage_fill_price(price);
-    } else if (round.limit_shift &&
-               round.price == trigger(working, order.side, *round.limit_shift).level) {
-        // Rule 13, corrected: only the exact trigger on a move books the
-        // limit, even if the order was made or reduced at this point.
-        price = working.level;
     }
     // Each turn takes the whole working order, even when it spends several lots.
     Fill result{order.terms, order.side, order.steps, price, {}, 0, 0, due.owner, due.leg,
@@ -1310,7 +1337,8 @@ Fill Machine::fill(const Turn& due, Round& round) {
     }
     // The order is gone. A refusal leaves its play in the book and
     // spends nothing, even when part of the order could have closed a lot.
-    if ((!round.limit_shift || kind == Price::Stop) && order.terms.highest && price > *order.terms.highest) {
+    if ((order.margin || round.at_print() || kind == Price::Stop)
+        && order.terms.highest && price > *order.terms.highest) {
         result.steps = 0;
         result.refused = true;
         // A refusal cancels the other members but trades no units to reduce.
@@ -1389,7 +1417,7 @@ std::optional<double> Machine::next(double from, double to) const {
     to = mark(to);
     std::optional<double> first;
     const auto consider = [&](Price price, Side side) {
-        const auto due = trigger(price, side, market_.through);
+        const auto due = trigger(price, side);
         // Shorten the move to the nearest crossing found so far.
         if (!due.reached(side, from) && due.reached(side, first.value_or(to)))
             first = due.level;
@@ -1418,9 +1446,9 @@ std::vector<Fill> Machine::jump(double price) {
     check_finite("price", price);
     begin_tick(price);
     // A jump must reach the same distance as a move, but trades at the opening price.
-    Round round{mark(price), price};
+    Round round{mark(price), price, From::NextPoint, Visit::Opening};
     take_call(round.later);
-    return trade(std::move(round), market_.through);
+    return trade(std::move(round));
 }
 
 std::vector<Fill> Machine::point(double price, bool on_the_way) {
@@ -1441,19 +1469,19 @@ std::vector<Fill> Machine::move_to(double price, Visit visit) {
         if ((*level == tick && visit != Visit::Extreme) || !start_at(*level)) break;
         for (auto& fill : between(*level)) fills.push_back(std::move(fill));
     }
-    Round round{tick, visit == Visit::OnTheWay ? tick : price, From::NextPoint, market_.through, visit};
+    Round round{tick, visit == Visit::OnTheWay ? tick : price, From::NextPoint, visit};
     round.arrive(previous, state_.here);
     begin_tick(price);
-    for (auto& fill : trade(std::move(round), market_.through)) fills.push_back(std::move(fill));
+    for (auto& fill : trade(std::move(round))) fills.push_back(std::move(fill));
     return fills;
 }
 
 std::vector<Fill> Machine::this_point() {
-    return trade({mark(state_.here), state_.here, From::ThisPoint}, 0);
+    return trade({mark(state_.here), state_.here, From::ThisPoint});
 }
 
 std::vector<Fill> Machine::immediate() {
-    Round round{mark(state_.here), state_.here, From::ThisPoint};
+    Round round{mark(state_.here), state_.here, From::ThisPoint, Visit::AfterClose};
     take_call(round.later);
     // The closing calculation remakes each lot's exit behind the
     // orders just placed. A single order for the book keeps its place.
@@ -1546,21 +1574,21 @@ void Machine::mark_arrival(const Round& round) {
         money_->arrive(round.price);
 }
 
-std::vector<Fill> Machine::trade(Round round, double through) {
+std::vector<Fill> Machine::trade(Round round) {
     mark_arrival(round);
     if (round.from == From::ThisPoint) trails(round);
-    auto fills = rounds(round, through);
+    auto fills = rounds(round);
     const auto start = stands(round.price);
     if (round.visit == Visit::OnTheWay && !start) return fills;
     if (round.from == From::ThisPoint && std::none_of(fills.begin(), fills.end(),
         [](const Fill& fill) { return !fill.refused; })) return fills;
     if (trails(round, start))
-        for (auto& fill : rounds(round, through)) fills.push_back(std::move(fill));
+        for (auto& fill : rounds(round)) fills.push_back(std::move(fill));
     return fills;
 }
 
 void Machine::drain(Round& round, std::vector<Fill>& fills) {
-    for (auto& fill : rounds(round, market_.through)) fills.push_back(std::move(fill));
+    for (auto& fill : rounds(round)) fills.push_back(std::move(fill));
 }
 
 void Machine::second(Round& round, std::vector<Fill>& fills) {
@@ -1587,11 +1615,11 @@ void Machine::made_here(Round& round, std::vector<Fill>& fills) {
     }
 }
 
-std::vector<Fill> Machine::halt(double price, Visit visit, double previous,
-                               std::optional<double> shift) {
+std::vector<Fill> Machine::halt(double price, Visit visit, const PriceLeg& leg) {
     check_finite("price", price);
-    Round round{mark(price), price, From::NextPoint, shift, visit};
-    round.arrive(previous, state_.here);
+    Round round{mark(price), price, From::NextPoint, visit};
+    round.leg = &leg;
+    round.arrive(leg.from, state_.here);
     begin_tick(price);
     // Rule 1: only the opening takes the call carried from a prior
     // halt. A closing jump leaves it available to the calculation.
@@ -1609,9 +1637,10 @@ std::vector<Fill> Machine::reply() {
     return fills;
 }
 
-std::vector<Fill> Machine::between(double price) {
+std::vector<Fill> Machine::between(double price, const PriceLeg* leg) {
     begin_tick(price);
-    Round round{price, price, From::NextPoint, market_.through, Visit::OnTheWay};
+    Round round{price, price, From::NextPoint, Visit::OnTheWay};
+    round.leg = leg;
     std::vector<Fill> fills;
     drain(round, fills);
     made_here(round, fills);
@@ -1625,7 +1654,7 @@ void Machine::closing_look() {
 }
 
 std::vector<Fill> Machine::on_close() {
-    Round round{mark(state_.here), state_.here};
+    Round round{mark(state_.here), state_.here, From::NextPoint, Visit::AfterClose};
     std::vector<Fill> fills;
     second(round, fills);
     made_here(round, fills);
@@ -1635,15 +1664,16 @@ std::vector<Fill> Machine::on_close() {
     return fills;
 }
 
-void Machine::collect(const Lot& lot, const Exit& x, Round& round, bool limits, double through) {
+void Machine::collect(const Lot& lot, const Exit& x, Round& round, bool limits) {
     if (x.asleep || !round.eligible(x.terms) || round.collected.count(x.number)) return;
     const auto side = exit_side(lot);
     for (const auto& p : x.work) {
         if (!p.steps || !p.level || p.place <= round.after || (p.kind == Price::Limit) != limits)
             continue;
         const Price price{p.kind, *p.level};
-        if (!trigger(price, side, through).reached(side, round.price)) continue;
+        if (!trigger(price, side).reached(side, round.price)) continue;
         Order order{x.terms, side, p.steps, price, x.scope, p.place, false};
+        order.first_leg = p.first_leg;
         // A cover lent by a queued order carries its fill reason.
         for (const auto& due : round.turn)
             if (due.order.place == x.cover) order.margin = due.order.margin;
@@ -1654,9 +1684,9 @@ void Machine::collect(const Lot& lot, const Exit& x, Round& round, bool limits, 
     }
 }
 
-std::vector<Fill> Machine::rounds(Round& round, double through) {
-    const auto reached_at_point = [&](Price price, Side side) {
-        return trigger(price, side, through).reached(side, round.price);
+std::vector<Fill> Machine::rounds(Round& round) {
+    const auto reached_at_point = [&](const Order& order) {
+        return trigger(order.working_price(), order.side).reached(order.side, round.price);
     };
     const auto ready = [&](const Order& order) {
         return !order.margin && order.place > round.after && round.eligible(order.terms);
@@ -1669,13 +1699,14 @@ std::vector<Fill> Machine::rounds(Round& round, double through) {
     };
     const auto collect_exits = [&](bool limits) {
         for (const auto& lot : lots())
-            for (const auto& x : lot.exits) collect(lot, x, round, limits, through);
+            for (const auto& x : lot.exits) collect(lot, x, round, limits);
     };
     const auto arm = [&] {
         for (auto& o : state_.orders) {
             if (o.price.kind != Price::StopLimit || o.armed || !ready(o)
-                || !reached_at_point(o.price, o.side)) continue;
+                || !reached_at_point(o)) continue;
             o.armed = true;
+            o.first_leg = round.passage();
             const auto old = std::exchange(o.place, ++state_.tail);
             requeued(old, o.place);
         }
@@ -1684,9 +1715,8 @@ std::vector<Fill> Machine::rounds(Round& round, double through) {
     // No new plain order can be submitted during a point. Move the
     // reached markets and stops out of the working queue just once.
     erase_if(state_.orders, [&](const Order& o) {
-        const auto price = o.working_price();
-        if (!ready(o) || price.kind == Price::Limit || !reached_at_point(price, o.side))
-            return false;
+        if (!ready(o) || o.working_price().kind == Price::Limit) return false;
+        if (!reached_at_point(o)) return false;
         later.push_back({o, 0, 0});
         return true;
     });
@@ -1694,15 +1724,13 @@ std::vector<Fill> Machine::rounds(Round& round, double through) {
     // Finish one side before collecting again. A withdrawn exit keeps
     // its turn until then, even when a cut has given it new units.
     for (;;) {
-        arm(); // a reduction can put a limit back at its stop
         collect_exits(false);
         std::sort(later.begin(), later.end(), earlier);
         for (auto& due : later) turn.push_back(std::move(due));
         later.clear();
         if (turn.empty()) {
             for (const auto& o : orders())
-                if (ready(o) && reached_at_point(o.working_price(), o.side))
-                    later.push_back({o, 0, 0});
+                if (ready(o) && reached_at_point(o)) later.push_back({o, 0, 0});
             collect_exits(true);
             if (later.empty()) break;
             turn.push_back(std::move(*std::min_element(later.begin(), later.end(), earlier)));
@@ -1724,6 +1752,7 @@ std::vector<Fill> Machine::rounds(Round& round, double through) {
             if (due.exit) round.collected.erase(due.exit);
         }
         turn.erase(turn.begin(), end);
+        arm(); // a reduction can put a limit back at its stop
     }
     return fills;
 }

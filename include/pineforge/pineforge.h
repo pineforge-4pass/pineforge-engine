@@ -821,8 +821,8 @@ PF_API uint64_t strategy_closed_trade_entry_incarnation(
  *
  *  The warmup must contain at least one complete fixed-duration input bar.
  *  Normalized ticks start at or after the next input bar's open. This
- *  lifecycle uses close-only strategy calculation (the Pine strategy default)
- *  while resting broker orders are evaluated on every normalized trade.
+ *  lifecycle calculates at the close. A script declaring calculation
+ *  on every tick can mark observations with #strategy_stream_push_calculation.
  *
  *  A generated Pine strategy using this entry point rejects calc_on_order_fills,
  *  historical probe/tail overrides, timestamped FX and auxiliary/native
@@ -895,6 +895,14 @@ PF_API uint64_t strategy_stream_state_hash(pf_strategy_t s);
 /** Push one normalized realtime trade. Returns 0 on success, -1 on failure. */
 PF_API int strategy_stream_push_tick(pf_strategy_t s,
                                      const pf_trade_tick_t* tick);
+
+/** Mark a calculation at the latest observed price in the running slot.
+ *  Send the trade first. A marker without a matching price in that slot
+ *  has no effect. Each matching marker reads the bar without adding a
+ *  trade or volume. The close still calculates. A script that calculates
+ *  only at the close ignores this event.
+ *  Uses the trade feed's price and time checks. Returns 0 or -1. */
+PF_API int strategy_stream_push_calculation(pf_strategy_t s, double price, int64_t timestamp_ms);
 
 /** Push an ordered batch of realtime trades. Semantically identical to
  *  repeated #strategy_stream_push_tick calls, with lower FFI overhead. */

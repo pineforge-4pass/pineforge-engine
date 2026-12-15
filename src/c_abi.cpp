@@ -13,7 +13,8 @@
  *     strategy_get_run_warnings, the
  *     security-feed and symbol-data setters (including the borrowed feed
  *     export), the strategy_stream_*
- *     lifecycle, the strategy_outputs_* readers, native stream bar
+ *     lifecycle including strategy_stream_push_calculation,
+ *     the strategy_outputs_* readers, native stream bar
  *     input/action polling/fingerprint/API-version exports, strategy_stream_engine_layout_version, the live-runtime
  *     surface (strategy_request_abort, strategy_last_run_status,
  *     strategy_set_realtime_tail, strategy_set_probe_suppress_tail_logic,
@@ -990,6 +991,14 @@ PF_API int strategy_stream_push_tick(pf_strategy_t s,
         return static_cast<pineforge::BacktestEngine*>(s)->stream_push_tick(native)
             ? 0
             : -1;
+    });
+}
+
+PF_API int strategy_stream_push_calculation(pf_strategy_t s, double price, int64_t timestamp_ms) {
+    return pf_cabi_int(s, [&] {
+        if (!s) return -1;
+        return static_cast<pineforge::BacktestEngine*>(s)
+            ->stream_push_calculation(price, timestamp_ms) ? 0 : -1;
     });
 }
 

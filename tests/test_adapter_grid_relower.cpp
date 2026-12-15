@@ -271,6 +271,34 @@ void directional_edges() {
     }
 }
 
+void exact_depth_at_cursor() {
+    scenario = "limit depth at the current point";
+    for (const bool buy : {false, true}) {
+        const double direction = buy ? -1 : 1;
+        const auto cursor = [&](double price, bool opening, nm::GridThreshold grid = {}) {
+            return nm::first_limit_entry(price, price, {0, price}, 100, buy, true,
+                                         grid, 2, 1, opening);
+        };
+        // "A touch that isn't enough leaves no trace."
+        // "at its own price, if the price stands exactly n ticks beyond it;"
+        // "at the price here, if that is further beyond it;"
+        // "at an open until its calculation, and at the close after the closing calculation."
+        const auto exact = cursor(100 + 2 * direction, false);
+        const auto deeper = cursor(100 + 3 * direction, false);
+        const auto open = cursor(100 + 2 * direction, true);
+        CHECK(!cursor(100 + direction, true));
+        CHECK(exact && exact->price == 100);
+        CHECK(deeper && deeper->price == 100 + 3 * direction);
+        CHECK(open && open->price == 100 + 2 * direction);
+        const double between = 100 + 1.75 * direction;
+        CHECK(!cursor(between, false));
+        for (const bool nearest : {true, false}) {
+            const auto hit = cursor(between, false, {1, nearest});
+            CHECK(hit && hit->at_level && hit->price == 100);
+        }
+    }
+}
+
 // --- 3. a decimal-literal limit fills at its level under the grid ---------
 struct Host final : NativeStrategyHost {
     std::function<void(Host&)> begin;
@@ -753,6 +781,7 @@ int main() {
     kernel_half_up_boundary_matches_its_rounding();
     kernel_index_is_exact_on_the_ladder();
     directional_edges();
+    exact_depth_at_cursor();
     kernel_books_the_ladder_level_it_reached();
     for (const auto& pinned : kScenarios) compare(pinned);
     grid_fires_the_trail_stop_one_tick_early();

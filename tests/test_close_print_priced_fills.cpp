@@ -82,10 +82,47 @@ void tighten(Host& host, std::optional<no::RequestHandle>& order) {
         order = host.replace(*order, request, options).successor;
     }
 }
+
+// "at an open until its calculation, and at the close after the closing calculation."
+bool observed_depth(int send_at, double units, int depth) {
+    Host host;
+    auto config = spec("observed limit depth");
+    config.price_tick = 1;
+    config.limit_fill_penetration_ticks = 2;
+    std::optional<no::RequestHandle> order;
+    host.calculation = [&](Host& h) {
+        if (h.calculations != send_at) return;
+        auto request = tx(units);
+        request.trigger = no::Limit{100};
+        order = h.submit(request).handle;
+    };
+    const Bar warm{100, 100, 100, 100, 1, T};
+    const auto price = 100 - depth * units;
+    if (host.configure_native(config).status != NativeSetupStatus::Applied
+        || !host.stream_begin(&warm, 1, "1", "1")
+        || !host.stream_push_tick({T + 60001, 1, price, 1})
+        || !host.stream_advance_time(T + 120000) || !host.stream_end(false)) {
+        std::cerr << "NOT COMPARED: expected a completed stream, got " << host.last_error() << '\n';
+        return false;
+    }
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    if (order && fills.size() == 1 && fills.front().handle() == *order
+        && fills.front().resolved_price == price) return true;
+    std::cerr << "FAIL: submission " << send_at << " expected one fill at " << price
+              << ", got " << fills.size() << " fills";
+    if (!fills.empty()) std::cerr << " at " << fills.front().resolved_price;
+    std::cerr << '\n';
+    return false;
+}
 } // namespace
 
 int main() {
     int errors = 0;
+    for (double units : {1., -1.}) {
+        // "an opening print already at or past the limit keeps open-point execution."
+        errors += !observed_depth(1, units, 1);
+        for (int send_at : {1, 2}) errors += !observed_depth(send_at, units, 2);
+    }
     // Derived, not measured: the print after the calculation takes the market order.
     errors += !check("market", buy(no::Market{}), true);
     // "With orders on the close a second round follows at this price;"

@@ -407,7 +407,8 @@ struct PineSecurityEvalState {
     PineRequestDelivery selected_request_delivery{};
 };
 
-class PineStrategyHost : public NativeStrategyHost, public BrokerStateHashProvider {
+class PineStrategyHost : public NativeStrategyHost, public BrokerStateHashProvider,
+                         public StreamCalculationSchedule {
 public:
     explicit PineStrategyHost(
         compat::pine::CapAttachment cap = compat::pine::CapAttachment::None);
@@ -418,6 +419,8 @@ public:
     void on_native_run_begin() final;
     void on_native_input(const Bar&, const NativeInputContext&) final;
     void on_native_tick(const Bar&, const NativeTickContext&) final;
+    bool accepts_running_calculation() final;
+    void finish_stream_prices(const Bar&) final;
     void on_native_bar_open(const Bar&, const NativeDecisionContext&) final;
     void on_native_bar(const Bar&, const NativeDecisionContext&) final;
     // The driver supplies chart bars and history ticks. The link runs
@@ -427,6 +430,7 @@ public:
                                const native_order::ExecutionAppliedEvent*) final;
     void on_native_applied(const native_order::ExecutionAppliedEvent&,
                            const NativeDecisionContext&) final;
+    native_order::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts&) const override;
     // The order machine's account keeps every open trade's run-up and
     // drawdown. The kernel doesn't sample them a second time.
     bool owns_lot_excursions() const noexcept override { return true; }

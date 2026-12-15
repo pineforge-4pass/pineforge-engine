@@ -4,6 +4,7 @@
 #include "../../runner/json.hpp"
 #include <pineforge/run_failure.hpp>
 
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -19,14 +20,12 @@ extern "C" int strategy_capabilities_receipt(pf_strategy_t, char*, std::size_t, 
                                     {{"reason", "capabilities_receipt_invalid"}}, message);
 }
 
-// Missing/older capabilities give no evidence about the account currency.
-// Hand-written hosts without a declaration keep their existing FX contract.
-// A v1 exporter that fails its buffer protocol cannot provide a usable run.
-static bool compiled_account_uses_quote(BacktestEngine& host, const std::string& quote) {
+// Resolve a field only when the module supplied a definite declaration.
+static std::optional<live::Json> compiled_declaration(BacktestEngine& host, std::string_view name) {
     using ::pineforge::detail::strategy_module_symbol;
     const auto version = strategy_module_symbol(host, "strategy_capabilities_api_version",
                                                 strategy_capabilities_api_version);
-    if (!version || version() != PF_CAPABILITIES_API_VERSION) return false;
+    if (!version || version() != PF_CAPABILITIES_API_VERSION) return {};
     const auto read = strategy_module_symbol(host, "strategy_capabilities_receipt",
                                              strategy_capabilities_receipt);
     std::size_t required = 0;
@@ -43,25 +42,31 @@ static bool compiled_account_uses_quote(BacktestEngine& host, const std::string&
     live::Json document;
     try {
         document = live::parse_json(std::string_view(receipt.data(), written - 1));
-        if (document.at("version").integer<unsigned>() != 1) return false;
+        if (document.at("version").integer<unsigned>() != 1) return {};
     } catch (const std::runtime_error&) {
         refuse_currency_receipt(invalid);
     }
     const auto* unresolved = document.find("unresolved");
     if (!unresolved || unresolved->kind != live::Json::Kind::Array)
         refuse_currency_receipt(invalid);
-    bool currency_unresolved = false;
+    bool pending = false;
     for (const auto& field : unresolved->items) {
         if (field.kind != live::Json::Kind::String) refuse_currency_receipt(invalid);
-        if (field.value == "currency") currency_unresolved = true;
+        if (field.value == name) pending = true;
     }
     const auto* declarations = document.find("declarations");
     if (!declarations || declarations->kind != live::Json::Kind::Object)
         refuse_currency_receipt(invalid);
-    if (currency_unresolved) return false;
-    const auto* currency = declarations->find("currency");
-    if (!currency || currency->kind != live::Json::Kind::String)
-        refuse_currency_receipt(invalid);
+    if (pending) return {};
+    const auto* field = declarations->find(std::string(name));
+    return field ? *field : live::Json{};
+}
+
+static bool compiled_account_uses_quote(BacktestEngine& host, const std::string& quote) {
+    const auto currency = compiled_declaration(host, "currency");
+    if (!currency) return false;
+    if (currency->kind != live::Json::Kind::String)
+        refuse_currency_receipt("invalid compiled strategy currency declaration");
     const std::string_view spelling = currency->value;
     constexpr std::string_view prefix = "currency.";
     if (spelling.substr(0, prefix.size()) != prefix) return false;

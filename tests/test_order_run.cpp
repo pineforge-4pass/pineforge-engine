@@ -1147,6 +1147,35 @@ void only_touched(Side side) {
     b.expect(__LINE__, {closing(1, 0, 0)});
 }
 
+// "A touch that isn't enough leaves no trace."
+// "at its own price, if the price stands exactly n ticks beyond it;"
+void limit_depth(Side side) {
+    Bar reply(side, {false, true}, nullptr, 2);
+    reply.script = {{}, [&] {
+        reply.machine.order(call("reply"), side, 1, {Price::Limit, reply.price(0)});
+    }};
+    reply.open(1);
+    reply.move(-2);
+    reply.close(1);
+    reply.expect(__LINE__, {calc(1, 0, 0), calc(-2, 0, 0), {"reply", 0, 1}, closing(1, 1, 1)});
+
+    Bar gap(side, {}, nullptr, 2);
+    gap.machine.start();
+    gap.machine.order(call("gap"), side, 1, {Price::Limit, gap.price(0)});
+    gap.open(1);
+    gap.run.jump_to_close(gap.price(-2));
+    // The chart close takes the jump as it stands, even at exact depth.
+    gap.expect(__LINE__, {{"gap", -2, 1}, closing(-2, 1, 1)});
+
+    Bar direct(side, {}, nullptr, 2);
+    direct.open(-1);
+    direct.machine.start();
+    direct.machine.order(call("direct", From::ThisPoint), side, 1, {Price::Limit, direct.price(0)});
+    require(direct.machine.this_point().empty(), "a shallow direct touch filled");
+    const auto fills = direct.machine.point(direct.price(-2));
+    require(fills.size() == 1 && fills.front().price == direct.price(0), "lost the direct limit");
+}
+
 // Derived, not measured. The last extreme and the closing print are
 // two points even when the price does not change between them.
 void same_price(Side side) {
@@ -1531,6 +1560,7 @@ int main() {
             reply_beside_call(side);
             short_at_close(side);
             only_touched(side);
+            limit_depth(side);
             same_price(side);
             passed_alone(side);
             jump_reply(side);

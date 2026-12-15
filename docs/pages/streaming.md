@@ -227,10 +227,29 @@ warmup plus realtime result. The report follows the normal ownership rules in
 
 ## Current calculation scope
 
-The first streaming release implements TradingView's default close-only
-strategy cadence and raw-trade broker fills. `calc_on_every_tick`,
-`calc_on_order_fills`, realtime rollback/`varip`, and alert delivery are
-separate surfaces and are not implied by using this lifecycle.
+After sending a trade, the feed can mark a calculation with
+#strategy_stream_push_calculation at the observed price and time in
+milliseconds. A marker supplies no trade or volume. Without a matching
+last price in the running input slot it has no effect. Each matching
+marker requests a calculation, even when the last trade is the same.
+
+A script declaring `calc_on_every_tick` reads the running chart at
+these calculations and at the close. The partial bar supplies its price,
+volume and clock. Before each read, the book walks from the previous
+calculation through any new extremes, farther first, to the current
+price. Fills on this path share the calculation time. Ending the stream
+walks the remaining path without calling the script. A batch of trades
+alone does not request a read. Without the declaration, the script
+ignores these markers and still calculates at the close.
+
+Three aspects of the live fill model remain **OPEN**:
+
+- **Equal distances — OPEN.** Compare the winning side of a cancelling
+  pair on a tie between distances from the preceding calculation price.
+- **New bar — OPEN.** Compare a limit on the first ranged read of the
+  next bar against its extreme, calculation price and limit level.
+- **Distance measure — OPEN.** Compare a fill when the farther extreme
+  from the preceding price has extended less than the opposite bound.
 
 ## Known issues {#streaming_known_issues}
 
