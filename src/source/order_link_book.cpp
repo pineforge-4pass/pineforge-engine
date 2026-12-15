@@ -198,10 +198,10 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         break;
     case Note::Limit:
         part.id.clear();
-        if (part.comment.rfind(kFillCapCommentPrefix, 0) == 0)
+        // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+        if (note.reason == RiskReason::FillsPerDay)
             part.close_cause = execution::CloseCause::FillCap;
-        else if (part.comment.rfind(kIntradayLossComment, 0) == 0
-                 || part.comment.rfind(kMaxDrawdownComment, 0) == 0)
+        else if (note.reason == RiskReason::LossPerDay || note.reason == RiskReason::Drawdown)
             part.close_cause = execution::CloseCause::RiskLimit;
         break;
     }

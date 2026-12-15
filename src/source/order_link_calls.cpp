@@ -173,9 +173,11 @@ void OrderLink::Run::require_live_id(const std::string& id) const {
 }
 
 std::size_t OrderLink::Run::note(Note::Kind kind, const std::string& id,
-                                 const std::string& comment, pf_fill_qty_partition_t partition) {
-    const auto [it, added] = note_numbers.try_emplace({kind, id, comment, partition}, notes.size());
-    if (added) notes.push_back({kind, id, comment, partition});
+                                 const std::string& comment, pf_fill_qty_partition_t partition,
+                                 RiskReason reason) {
+    const auto [it, added] = note_numbers.try_emplace({kind, id, comment, partition, reason},
+                                                       notes.size());
+    if (added) notes.push_back({kind, id, comment, partition, reason});
     return it->second;
 }
 

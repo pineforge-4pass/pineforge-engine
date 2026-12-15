@@ -329,7 +329,9 @@ void OrderLink::Run::calculate(double price, bool at_close) {
 std::optional<order_machine::Call> OrderLink::Run::close_for(pine::orders::Risk::Reason reason) {
     using Risk = pine::orders::Risk;
     if (reason == Risk::Reason::None) return {};
-    return Risk::close(reason, note(Note::Limit, {}, limit_comment(reason)));
+    const auto ref = note(Note::Limit, {}, limit_comment(reason),
+                          PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT, reason);
+    return Risk::close(reason, ref);
 }
 
 void OrderLink::Run::arrive(double price) {

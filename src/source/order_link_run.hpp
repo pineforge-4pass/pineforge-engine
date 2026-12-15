@@ -73,17 +73,21 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     // Who sent an order and how its fill is named. A call carries the
     // note's number as `ref`, from the call to the fill. Equal notes share
     // one number, so a call in every bar adds nothing.
+    using RiskReason = pine::orders::Risk::Reason;
     struct Note {
         enum Kind { Entry, Order, Close, CloseAll, Exit, MarginCall, Limit } kind = Entry;
         std::string id;      // its own; for Close the entry id it closes
         std::string comment; // for Limit the text of the limit
         pf_fill_qty_partition_t partition = PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT;
+        RiskReason reason = RiskReason::None;
     };
     std::vector<Note> notes;
-    using NoteKey = std::tuple<Note::Kind, std::string, std::string, pf_fill_qty_partition_t>;
+    using NoteKey = std::tuple<Note::Kind, std::string, std::string, pf_fill_qty_partition_t,
+                               RiskReason>;
     std::map<NoteKey, std::size_t> note_numbers;
     std::size_t note(Note::Kind kind, const std::string& id, const std::string& comment,
-                     pf_fill_qty_partition_t partition = PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT);
+                     pf_fill_qty_partition_t partition = PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT,
+                     RiskReason reason = RiskReason::None);
     // The comments themselves. Two calls differ in their text exactly when
     // these numbers differ. An exit's fill brings the number of the price
     // that filled in Fill::call.text. Number 0 is the empty text.
