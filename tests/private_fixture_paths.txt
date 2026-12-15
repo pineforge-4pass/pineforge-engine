@@ -6,11 +6,15 @@
 // overlay restores, so a skip marker must be one of these exactly.
 // manifest: l44/pr1-manifest.tsv sha256 9a2727d455c1b470d515665428e2c6e090a22ac07f87255d1ca9c20d5528bd62
 // manifest: l50/pr1b-inventory.tsv sha256 4c59bcf9e5ec145df37c23f9ac5c63fdd0fc3d97e69ab81b283fc0fb2a90cdec
-// dirs: 2704
+// expectation corrected: 2704 -> 2706 dirs, 10238 -> 10240 files and
+// 12942 -> 12946 paths, because the two daily loss *_private rows read
+// their rows from tests/fixtures/daily_loss_booked_marks/rows.tsv and
+// tests/fixtures/daily_loss_fill_sequence/rows.tsv.
+// dirs: 2706
 // expectation corrected: 10236 -> 10238 files and 12940 -> 12942 paths,
 // because the series-origin tape reader also requires its feed and bounds.
-// files: 10238
-// paths: 12942
+// files: 10240
+// paths: 12946
 D tests/fixtures/add_sibling_margin
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c0s0
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c10s2
@@ -489,6 +493,8 @@ D tests/fixtures/daily_break_close/w11-tclose3-eur1d
 D tests/fixtures/daily_break_close/w11-tclose3-xau1d
 D tests/fixtures/daily_break_close/w11-tclose3-xaum
 D tests/fixtures/daily_break_close/w11-tclose3-xauw
+D tests/fixtures/daily_loss_booked_marks
+D tests/fixtures/daily_loss_fill_sequence
 D tests/fixtures/daily_magnifier
 D tests/fixtures/daily_magnifier/xc-dmag-dip-off-xau1d
 D tests/fixtures/daily_magnifier/xc-dmag-dip-xau1d
@@ -5143,6 +5149,8 @@ F tests/fixtures/daily_break_close/w11-tclose3-xauw/meta.json
 F tests/fixtures/daily_break_close/w11-tclose3-xauw/metrics.json
 F tests/fixtures/daily_break_close/w11-tclose3-xauw/strategy.pine
 F tests/fixtures/daily_break_close/w11-tclose3-xauw/tv_trades.csv
+F tests/fixtures/daily_loss_booked_marks/rows.tsv
+F tests/fixtures/daily_loss_fill_sequence/rows.tsv
 F tests/fixtures/daily_magnifier/README.md
 F tests/fixtures/daily_magnifier/bars.inc
 F tests/fixtures/daily_magnifier/xc-dmag-dip-off-xau1d/meta.json

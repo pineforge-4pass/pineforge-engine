@@ -16,17 +16,16 @@ struct Row {
     Finish finish;
 };
 
-// The recorded quantities and order of fills apply to both sides and
-// both timings. The prices and fees below give those crossings exactly.
+// After a partial exit, check when and at what price the loss limit
+// or the script closes the remaining position. Each row applies to both
+// sides and both timings; the prices and fees below give its crossings
+// exactly.
+constexpr int entry_units = 6;
 constexpr Row rows[] = {
-    // Recorded on TradingView (rule 22 separation reading)
-    {"F", 2, 1, Finish::SameTick},
-    // Recorded on TradingView (rule 22 separation reading)
-    {"B", 1, 2, Finish::NextTick},
-    // Recorded on TradingView (rule 22 separation reading)
-    {"S", 2, 0, Finish::NextTick},
-    // Recorded on TradingView (rule 22 separation reading)
-    {"N", 1, 0, Finish::Cleanup},
+    {"P", 5, 0, Finish::NextTick},
+    {"Q", 1, 1, Finish::Cleanup},
+    {"R", 4, 1, Finish::SameTick},
+    {"T", 3, 1, Finish::NextTick},
 };
 
 struct Strategy final : source::PineStrategyHost {
@@ -36,16 +35,16 @@ struct Strategy final : source::PineStrategyHost {
         config.initial_capital = 10'000;
         config.process_orders_on_close = on_close;
         config.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
-        config.commission_value = 2;
+        config.commission_value = 1;
         configure_pine_strategy(config);
         set_syminfo_mintick(0.25);
         set_syminfo_metadata("qty_step", 1);
         set_syminfo_pointvalue(1);
-        set_pine_risk_max_intraday_loss(16, false);
+        set_pine_risk_max_intraday_loss(15.5, false);
     }
 
     void on_source_bar(const Bar&) override {
-        if (pine_bar_index() == 0) strategy_entry("A", direction > 0, none, none, 4);
+        if (pine_bar_index() == 0) strategy_entry("A", direction > 0, none, none, entry_units);
         if (pine_bar_index() == send_bar) {
             const auto cut = [&](const char* id, int units) {
                 strategy_exit(id, "A", none, 100 - direction, none, none, none, 100, id, units, id);
@@ -68,8 +67,9 @@ struct Strategy final : source::PineStrategyHost {
 };
 
 bool check(Row row, int direction, bool on_close) {
-    // Four entry fees and a one-point move lose 12. W posts 4 or 2
-    // more. In F, removing V's unit before checking would show only 15.
+    // Six entry fees and a one-point move lose 12. Each unit W or V
+    // cuts posts 1 more. In R, removing V's unit before checking would
+    // show only 15.
     const double cut = 100 - direction;
     const double next = cut - direction * 0.25;
     const double cleanup = cut + direction * 0.25;
@@ -108,7 +108,7 @@ bool check(Row row, int direction, bool on_close) {
     };
     bool ok = expect(0, row.w, "W", 2, cut);
     if (row.v) ok &= expect(1, row.v, "V", 2, cut);
-    const int left = 4 - row.w - row.v;
+    const int left = entry_units - row.w - row.v;
     if (row.finish == Finish::Cleanup) {
         ok &= expect(count - 1, left, "cleanup", on_close ? 3 : 4, cleanup);
         return ok;

@@ -2076,6 +2076,8 @@ set(_pf_source_bound_private_rows
     test_coof_w2_refill_tapes
     test_coqueued_open_margin_tapes
     test_cross_mechanism_tapes
+    test_daily_loss_booked_marks_private
+    test_daily_loss_fill_sequence_private
     test_daily_magnifier_tapes
     test_default_flat_market_gross_admission_l4d
     test_default_pct_stop_sizing_l4b
@@ -3984,6 +3986,8 @@ list(APPEND _pf_private_fixture_rows
     test_coof_timeframe_change_tapes
     test_coof_w2_refill_tapes
     test_coqueued_open_margin_tapes
+    test_daily_loss_booked_marks_private
+    test_daily_loss_fill_sequence_private
     test_daily_magnifier_tapes
     test_dropped_reversal_mc_first_l4c
     test_dual_stop_transactions_l4d
@@ -6530,6 +6534,20 @@ elseif(NOT test_global_exit_fill_size_tapes IN_LIST _pf_kernel_absent_rows)
     set_tests_properties(test_global_exit_fill_size_tapes PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
+if(NOT test_daily_loss_booked_marks_private IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/daily_loss_booked_marks/rows.tsv")
+    pineforge_add_unit_test(test_daily_loss_booked_marks_private)
+elseif(NOT test_daily_loss_booked_marks_private IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_daily_loss_booked_marks_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/daily_loss_booked_marks/rows.tsv")
+    set_tests_properties(test_daily_loss_booked_marks_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+endif()
+
+if(NOT test_daily_loss_fill_sequence_private IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/daily_loss_fill_sequence/rows.tsv")
+    pineforge_add_unit_test(test_daily_loss_fill_sequence_private)
+elseif(NOT test_daily_loss_fill_sequence_private IN_LIST _pf_kernel_absent_rows)
+    add_test(NAME test_daily_loss_fill_sequence_private COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/daily_loss_fill_sequence/rows.tsv")
+    set_tests_properties(test_daily_loss_fill_sequence_private PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
+endif()
+
 if(NOT test_grid_close_tapes IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/exit_queue/bars.inc")
     pineforge_add_unit_test(test_grid_close_tapes)
 elseif(NOT test_grid_close_tapes IN_LIST _pf_kernel_absent_rows)
@@ -7365,6 +7383,14 @@ endif()
 if(TARGET test_global_exit_fill_size_tapes)
     target_compile_definitions(test_global_exit_fill_size_tapes PRIVATE
         PINEFORGE_W4_GLOBAL_EXIT_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/global_exit_fill_size")
+endif()
+if(TARGET test_daily_loss_booked_marks_private)
+    target_compile_definitions(test_daily_loss_booked_marks_private PRIVATE
+        PINEFORGE_DAILY_LOSS_BOOKED_MARKS_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/daily_loss_booked_marks")
+endif()
+if(TARGET test_daily_loss_fill_sequence_private)
+    target_compile_definitions(test_daily_loss_fill_sequence_private PRIVATE
+        PINEFORGE_DAILY_LOSS_FILL_SEQUENCE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/daily_loss_fill_sequence")
 endif()
 if(TARGET test_coof_immediate_close_tapes)
     target_compile_definitions(test_coof_immediate_close_tapes PRIVATE

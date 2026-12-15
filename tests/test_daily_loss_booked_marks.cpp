@@ -9,7 +9,7 @@
 
 namespace {
 using namespace pineforge;
-constexpr double tick = 0.01;
+constexpr double tick = 0.25;
 constexpr double none = std::numeric_limits<double>::quiet_NaN();
 
 struct Row {
@@ -19,54 +19,39 @@ struct Row {
     int exit_ticks;
 };
 
+// Check the daily loss exit price on the bar after entry, including when
+// the entry fee alone exceeds the loss limit.
 constexpr Row rows[] = {
-    // Recorded on TradingView (round 28)
-    {  20, 2678, 26.78,  26.82, 26.73, 26.76,  1, 0, 2673},
-    // Recorded on TradingView (round 28)
-    { -50, 2814, 28.14,  28.16, 28.07, 28.105, 1, 0, 2816},
-    // Recorded on TradingView (round 28)
-    {  20, 2866, 28.65,  28.61, 28.82, 28.82,  1, 0, 2861},
-    // Recorded on TradingView (round 28)
-    {-100, 3563, 35.65,  35.715, 35.53, 35.535, 1, 0, 3565},
-    // Recorded on TradingView (round 28)
-    { -20, 3558, 35.59,  35.65, 35.43, 35.47,  1, 0, 3565},
-    // Recorded on TradingView (round 28)
-    { 100, 3830, 38.28,  38.32, 38.16, 38.22,  1, 0, 3828},
-    // Recorded on TradingView (round 28)
-    {  20, 2970, 29.705, 29.71, 29.565, 29.70, 43, 3.225, 2971},
-    // Recorded on TradingView (round 28)
-    { -20, 2958, 29.575, 29.57, 29.64, 29.63, 43, 3.225, 2957},
-    // Recorded on TradingView (round 28)
-    { -20, 3592, 35.925, 35.93, 35.76, 35.79, 43, 3.225, 3593},
-    // Recorded on TradingView (round 28)
-    {  20, 3433, 34.325, 34.32, 34.42, 34.42, 43, 3.225, 3432},
-    // Recorded on TradingView (round 28)
-    { -20, 3908, 39.08,  39.15, 38.94, 38.94, 43, 3.225, 3915},
-    // Recorded on TradingView (round 28)
-    { -20, 3563, 35.65,  35.715, 35.53, 35.535, 43, 3.225, 3565},
-    // Recorded on TradingView (round 28)
-    {  20, 3649, 36.495, 36.50, 36.44, 36.49, 43, 3.225, 3650},
-    // Recorded on TradingView (round 28)
-    { -20, 4601, 46.005, 46.00, 46.10, 46.09, 43, 3.225, 4600},
-    // Recorded on TradingView (round 28)
-    {  20, 4246, 42.46,  42.39, 42.54, 42.53, 43, 3.225, 4239},
-    // Recorded on TradingView (round 28)
-    {  20, 3830, 38.28,  38.32, 38.16, 38.22, 43, 3.225, 3828},
-    // Recorded on TradingView (round 28)
-    { -20, 4300, 42.995, 42.99, 43.14, 43.12, 43, 3.225, 4299},
+    {  15, 290, 72.50,  72.75, 71.75, 72.00,  9, 0,     287},
+    { -35, 321, 80.25,  80.50, 79.50, 79.75,  9, 0,     322},
+    {  15, 344, 85.75,  85.25, 86.75, 86.50,  9, 0,     341},
+    { -45, 365, 91.75,  92.00, 90.50, 90.75,  9, 0,     367},
+    { -15, 311, 78.00,  78.50, 77.00, 77.25,  9, 0,     314},
+    {  45, 334, 83.00,  82.75, 84.25, 84.00,  9, 0,     332},
+    {  40, 296, 74.125, 74.25, 73.50, 74.00, 30, 0.875, 297},
+    { -40, 355, 88.625, 88.50, 89.25, 89.00, 30, 0.875, 354},
+    { -40, 317, 79.375, 79.50, 78.75, 79.00, 30, 0.875, 318},
+    {  40, 374, 93.375, 93.25, 94.00, 93.75, 30, 0.875, 373},
+    { -40, 283, 70.75,  71.25, 70.00, 70.25, 30, 0.875, 285},
+    { -40, 365, 91.75,  92.00, 90.50, 90.75, 30, 0.875, 367},
+    {  40, 339, 84.875, 85.00, 84.25, 84.75, 30, 0.875, 340},
+    { -40, 381, 95.125, 95.00, 95.75, 95.50, 30, 0.875, 380},
+    {  40, 305, 76.25,  75.50, 77.25, 77.00, 30, 0.875, 302},
+    {  40, 334, 83.00,  82.75, 84.25, 84.00, 30, 0.875, 332},
+    { -40, 324, 80.875, 80.75, 81.50, 81.25, 30, 0.875, 323},
 };
 
 struct Strategy final : source::PineStrategyHost {
     explicit Strategy(const Row& row) : units(row.units) {
         source::PineStrategyConfig config;
-        config.initial_capital = 1'000'000;
+        config.initial_capital = 250'000;
         config.process_orders_on_close = true;
         config.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
         config.commission_value = row.fee_per_unit;
         configure_pine_strategy(config);
         set_syminfo_mintick(tick);
-        set_syminfo_metadata("qty_step", 1);
-        set_syminfo_pointvalue(1);
+        set_syminfo_metadata("qty_step", 5);
+        set_syminfo_pointvalue(2);
         set_pine_risk_max_intraday_loss(row.cap, false);
     }
 
