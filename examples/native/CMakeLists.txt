@@ -71,7 +71,6 @@ foreach(example IN LISTS PINEFORGE_NATIVE_C_EXAMPLES)
     set(target example_${example})
     add_executable(${target} ${example}.c)
     set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX)
-    target_link_libraries(${target} PRIVATE PineForge::kernel)
     target_compile_options(${target} PRIVATE
         -Wall -Wextra -Wpedantic -Wno-unused-parameter -ffp-contract=off)
     # assert() stays live here too (<assert.h> reads NDEBUG the same way).
