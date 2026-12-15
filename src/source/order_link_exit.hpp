@@ -23,7 +23,6 @@ inline std::vector<order_machine::Leg> exit_legs(const pine::orders::ExitCall& c
     std::vector<om::Leg> legs;
     if (std::isfinite(call.limit))
         legs.push_back({om::Price::Limit, call.limit, false, 0, call.limit_text});
-    // Recorded on TradingView: positive infinite profit gives a passed limit.
     if (call.limit == infinity || call.profit == infinity)
         legs.push_back({om::Price::Limit, om::Leg::passed, true, 0, call.limit_text});
     else if (std::isfinite(profit))
@@ -33,7 +32,6 @@ inline std::vector<order_machine::Leg> exit_legs(const pine::orders::ExitCall& c
         legs.push_back({om::Price::Stop, om::Leg::passed, true, 0, call.stop_text});
     else if (std::isfinite(call.stop))
         legs.push_back({om::Price::Stop, call.stop, false, 0, call.stop_text});
-    // Recorded on TradingView: positive infinite loss supplies no distance.
     const double loss = call.loss * tick;
     if (std::isfinite(loss))
         legs.push_back({om::Price::Stop, loss, true, 0, call.stop_text});
@@ -44,7 +42,6 @@ inline std::vector<order_machine::Leg> exit_legs(const pine::orders::ExitCall& c
         legs.push_back({om::Price::Trail, call.trail_price, false, offset, call.trail_text});
     if (std::isfinite(call.trail_points))
         legs.push_back({om::Price::Trail, call.trail_points * tick, true, offset, call.trail_text});
-    // Recorded on TradingView: a positive infinite trail price is already reached.
     if (call.trail_price == infinity)
         legs.push_back({om::Price::Trail, om::Leg::passed, true, offset, call.trail_text});
     return legs;

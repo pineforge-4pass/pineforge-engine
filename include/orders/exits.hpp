@@ -10,10 +10,9 @@
 
 namespace pine::orders {
 
+// Clamp before scaling: even a very large negative count means no distance.
 inline double trail_offset_ticks(double offset) {
     if (offset == infinity) return none;
-    // Recorded on TradingView: a finite negative offset gives zero ticks.
-    // Recorded on TradingView: a positive offset counts only whole ticks.
     return std::isnan(offset) || offset < 0 ? 0 : std::floor(offset);
 }
 
