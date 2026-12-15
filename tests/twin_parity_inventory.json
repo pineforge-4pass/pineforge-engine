@@ -385,7 +385,7 @@
       "baseAssertions": 29,
       "reason": "With a short held, one order waits with or without the close calls. With a long held, only the reversing sell can fill. The checks count standing entries. The checks of the earliest draft and its cap bit, also for the bare pair with a long held, went with the removed review state.",
       "twin": "test_live_position_market_gross_admission_l4d.cpp",
-      "twinAssertionSha256": "a084be14942cbed7e6564b60820f1b4c5b682e261bc6150132a796e2b54e2941",
+      "twinAssertionSha256": "2a8847969131fa664ded857ff001a3a228090f6a61fc7b715714e008e3f05eba",
       "twinAssertions": 25
     },
     "test_live_state_hash": {
