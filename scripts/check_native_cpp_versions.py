@@ -217,7 +217,7 @@ BAR_VIEW_READS = {
         'store[i].bars.swap(lent[i].bars);',
         'store[i].close_ms.swap(lent[i].close_ms);',
         '? symbol_feed_views_[i].size : data.bars.size;',
-        'if (effective_input.empty() && args.n >= 2 && args.bars != nullptr)',
+        'if (effective_input.empty() && args.n >= 2 && args.bars != nullptr) {',
         'effective_input = detect_timeframe(args.bars, args.n);',
         'record.close_ms = context.script_interval.last_traded_close_ms;',
         'chart_row->second.close_ms = context.script_interval.last_traded_close_ms;',
