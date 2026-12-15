@@ -7,7 +7,7 @@
 #include <string>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v21 {
 
 // A runner-owned view of one live stream, never broker or durable run state.
 // Construct a new accumulator when beginning another stream. The first read

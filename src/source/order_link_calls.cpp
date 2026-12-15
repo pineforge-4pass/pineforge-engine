@@ -73,7 +73,8 @@ void submit_order(Submit submit, pine::orders::Desk& machine,
         if (!std::isfinite(funds.required(held, opening)))
             engine_command_value_invalid_or_count("margin.required", EngineValueStage::margin,
                                                   EngineValueReason::nonfinite);
-        throw;
+        throw_engine_command_value_invalid("sizing.quantity", EngineValueStage::sizing,
+                                           EngineValueReason::numeric_overflow);
     }
     if (why != order_machine::Outcome::Why::DirectionChange) return;
     // Only two directions exist. The refusal means the standing side was

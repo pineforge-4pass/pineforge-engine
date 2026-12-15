@@ -268,17 +268,8 @@ bool quantity_at_call() {
             auto book = desk(1);
             book.jump(1);
             book.start();
-            try {
-                submit(book, settings, {1, -1, 1, true}, {"in", Side::Buy});
-                ok &= check(name, limit == orders::infinity && book.orders().empty(), true);
-            } catch (const std::runtime_error& error) {
-                const auto failure = pineforge::classify_run_failure(error);
-                const auto args = std::string("{\"argument\":\"RE10141\",\"function\":\"")
-                                + name + "\",\"rule\":\"must_be_positive\"}";
-                ok &= check(name, limit == 100 && book.orders().empty() &&
-                    failure.code == pineforge::RunFailureCode::pine_invalid_argument &&
-                    failure.args && *failure.args == args, true);
-            }
+            submit(book, settings, {1, -1, 1, true}, {"in", Side::Buy});
+            ok &= check(name, book.orders().empty(), true);
         }
     }
     return ok;

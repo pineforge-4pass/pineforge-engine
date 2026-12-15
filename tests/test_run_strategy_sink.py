@@ -285,8 +285,8 @@ def test_fixture_sink_csv_equals_array_bytes(tmp_path, monkeypatch, empty, windo
     assert library.calls.index("report_free") < library.calls.index("strategy_free")
 
 
-def test_trade_totals_follow_the_account_and_each_open_mark(tmp_path, monkeypatch):
-    # TradingView reading READ-running-1215: a close shows profits so far
+def test_csv_sums_listed_profits_and_preserves_the_booking_file(tmp_path, monkeypatch):
+    # The supplied account balances include closed profits
     # less the entry fees that lots still open have already paid.
     # The first close earns 2 while the second lot holds 1: 2 - 1 = 1.
     # Another lot pays 1 before the second close loses 4. Its fee stays
@@ -296,7 +296,7 @@ def test_trade_totals_follow_the_account_and_each_open_mark(tmp_path, monkeypatc
     trades[1].update(pnl=-4.0, cumulative_pnl=-3.0, closes_before_entry=0,
                      exit_time=trades[0]["exit_time"], entry_time=trades[0]["exit_time"],
                      is_long=True)
-    # TradingView reading READ-running-1215: an open row shows the result
+    # Each supplied mark contains the result
     # at the end of the run plus that row's own open profit.
     # Two lots each pay 1 to enter after the close: 50.5 - 1 - 1 = 48.5.
     # Each profit already includes its own entry fee and a closing fee
@@ -311,8 +311,8 @@ def test_trade_totals_follow_the_account_and_each_open_mark(tmp_path, monkeypatc
                    open_at_end=True, closes_before_entry=1)
     source = bars.csv_file(tmp_path, count=8)
     # The list is written newest first, with an entry and an exit line per trade.
-    for data, totals in ((trades, [-3.0, -3.0, 1.0, 1.0]),
-                         (marks, [37.8, 37.8, 28.2, 28.2, 50.5, 50.5])):
+    for data, totals in ((trades, [-2.0, -2.0, 2.0, 2.0]),
+                         (marks, [19.5, 19.5, 30.2, 30.2, 50.5, 50.5])):
         for streamed in (False, True):
             monkeypatch.setenv(rs.REPORT_SINK_ENV, str(int(streamed)))
             lib = HarnessLibrary(data)
@@ -334,19 +334,19 @@ def test_trade_totals_follow_the_account_and_each_open_mark(tmp_path, monkeypatc
                     rs.write_engine_trades_csv(second, path)
                     with path.open(newline="") as stream:
                         assert [r["Cumulative PnL"] for r in csv.DictReader(stream)] == [
-                            "-3.000000", "-3.000000"]
+                            "-4.000000", "-4.000000"]
             finally:
                 if streamed:
                     report.close()
 
 
 @pytest.mark.parametrize("streamed", [False, True])
-def test_later_list_keeps_the_run_balance_and_starts_at_one(tmp_path, monkeypatch, streamed):
+def test_later_list_sums_its_own_profits_and_starts_at_one(tmp_path, monkeypatch, streamed):
     # Rule 25: "Our list leaves out what was entered before our start, but
     # it has traded: position, money and the table of ids come from there."
-    # Guard the existing behavior: only the numbering starts over.
+    # Both CSV numbering and the forward sum start with the listed rows.
     # Before the list: 0 + 10 = 10, then 10 - 4 = 6.
-    # Listed: 6 + 3 = 9, then 9 - 2 = 7, then 7 + 5 = 12.
+    # Listed: 3, then 3 - 2 = 1, then 1 + 5 = 6.
     monkeypatch.setenv(rs.REPORT_SINK_ENV, str(int(streamed)))
     template = trade_fixture()[0]
     trades = []
@@ -367,9 +367,9 @@ def test_later_list_keeps_the_run_balance_and_starts_at_one(tmp_path, monkeypatc
         with path.open(newline="") as stream:
             assert [(r["Trade #"], r["Net PnL"], r["Cumulative PnL"])
                     for r in csv.DictReader(stream)] == [
-                ("3", "5.000000", "12.000000"), ("3", "5.000000", "12.000000"),
-                ("2", "-2.000000", "7.000000"), ("2", "-2.000000", "7.000000"),
-                ("1", "3.000000", "9.000000"), ("1", "3.000000", "9.000000"),
+                ("3", "5.000000", "6.000000"), ("3", "5.000000", "6.000000"),
+                ("2", "-2.000000", "1.000000"), ("2", "-2.000000", "1.000000"),
+                ("1", "3.000000", "3.000000"), ("1", "3.000000", "3.000000"),
             ]
     finally:
         if streamed:

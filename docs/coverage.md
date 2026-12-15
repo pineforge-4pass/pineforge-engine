@@ -1147,6 +1147,58 @@ comments) gets the production profile, with
 the same count and entry limits, exit within 0.02%, and P&L within 1%.
 The entry, exit and P&L gates are graded per strategy at the 90th percentile, not every trade.
 
+For a TradingView trade list, `inputs.json` can record the served chart
+range and an explicit cut made by the reference producer.
+
+- `tv_served_range_ms` records the chart range TradingView served. Its
+  `from` and `to` are integer Unix milliseconds, with `from` no later
+  than `to`. Trading starts on the first loaded bar at or after `from`.
+  Earlier bars feed the indicators but cannot place orders. The run
+  includes the whole bar opening at `to`. A trade can enter and
+  exit on that bar. A position still open after it has an open row at
+  that bar's opening time and closing price, with no exit name. No later
+  bar contributes a fill.
+- Whoever cuts a reference list records `tv_trades_cut_end_ms` in
+  `inputs.json`. This optional integer is a UTC timestamp in Unix
+  milliseconds. The list contains only trades that ended strictly before
+  that instant. The key works with or without either range.
+
+The requested range comes from `metrics.json` beside the trade list, or
+the file named by `tv_metrics_json`. The runner and verifier read `from`
+and `to` in `rangeProvenance.requestedRange`, `wsProvenance.requestedRange`
+or `range.requested`. A recorded timestamp in milliseconds takes
+precedence over the corresponding top-level date, read at midnight UTC.
+Without a served range, the run includes the bar opening at the requested
+end. Without either end the run reaches the last loaded bar. An earlier
+`ohlcv_end_ms` limits the run in either case. Both runners use the same
+inclusive `ohlcv_start_ms` and `ohlcv_end_ms` bounds.
+
+When neither the served start nor the first computed bar is recorded,
+the runner estimates the trading start from loaded history. If that run
+enters before the first reference entry, it starts over at the preceding
+signal bar with fresh capital. It skips the retry if the command gate
+would admit the same bars. Recorded starts never trigger a retry.
+
+Both lists keep entries at or after the later recorded start and exits
+strictly before the requested end. A missing boundary adds no restriction.
+An open lot uses the opening time of the last bar as its exit. If the
+served and requested ends coincide, the final bar runs but its exits
+stay off the list. An earlier requested end never shortens a served run.
+The range mode and list of open trade numbers do not change the cut.
+
+`Trade #` starts at 1 for the first listed trade in engine order. The
+CSV prints the newest pair first. `Cumulative PnL` is the balance the
+engine booked, even when earlier entries are hidden. A close reflects
+entry fees still held by open lots. Each open row adds only its own
+profit to the final closed balance less outstanding entry fees.
+Without bookings, including in the current jailed stream, the balance
+starts at the first listed trade. Only closed profits carry forward.
+Each open lot adds its own profit to that same closed sum.
+
+The verifier applies any earlier `tv_trades_cut_end_ms` as an additional
+exit limit. It reports `cut by the list's own end, n` and the UTC entry
+and exit times of the engine rows it removed at the end.
+
 ### Grading profiles and sweep limits
 
 The declared profile limits in

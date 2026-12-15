@@ -410,9 +410,9 @@ fail the multi-shard accounting. Excluded runs use the strict skip policy
 above, including when `minTests` is null. The unsupported-WebSocket allowance
 remains confined to full runs without the overlay.
 
-Every shard reports the same **undivided** `minTests`: Release 906 with the
-overlay or 597 without it (309 pinned placeholders), kernel 323 with the
-overlay or 292 without it (31 pinned placeholders). Of the 20 new public
+Every shard reports the same **undivided** `minTests`: Release 910 with the
+overlay or 601 without it (309 pinned placeholders), kernel 326 with the
+overlay or 295 without it (31 pinned placeholders). Of the 20 new public
 rows, the six for the resident map, trades and dormant costs also run in
 kernel. Debug, sanitizers and native default to JSON null;
 live-only floors stay 21 (20 without transport.cpp). An explicit
@@ -551,7 +551,7 @@ For `N > 1`, global floors and local accounting are separate obligations:
   registry's runnable capacity. Without the overlay, capacity is the full
   registered count minus the registered pinned private-fixture names;
   with the overlay it is the full registered count. The
-  floor itself remains fixed at 597/292 absent or 906/323 present for
+  floor itself remains fixed at 601/295 absent or 910/326 present for
   Release/kernel, or the explicit `--min-tests` value. The default includes
   20 extra public rows in Release and six in kernel. It is never divided by
   the shard count or lowered by an observed skip.
@@ -848,12 +848,13 @@ Both numbers are constants of the profile, from the campaign's two-world
 counts plus registered row changes, including scratch attribution's `(1 + 12) - (1 + 9) = 3`; they never move with the run's own `ctest -N` count or its
 observed skips. The resident map, trade and dormant cost splits each add two
 public rows to both profiles. Release also gains one scaling row, three
-cache setup rows, six retirement rows, four multi-day rows and two source order rows:
+cache setup rows, six retirement rows, four multi-day rows and two source order rows.
+Both profiles include three more account rows. Release also includes the fill calculation mark:
 
 | profile | floor, overlay present | floor, overlay absent | registered floor basis (present / absent) |
 |---|---|---|---|
-| `release` | 906 | 597 | 906 / 906 |
-| `kernel` | 323 | 292 | 323 / 323 |
+| `release` | 910 | 601 | 910 / 910 |
+| `kernel` | 326 | 295 | 326 / 326 |
 
 With the variable set and non-empty the verifier checks each declared path
 before configuration. A required row that skips, is disabled or cannot start
@@ -894,8 +895,8 @@ The PR registration floors are the keys of `EXCLUDED_REGISTERED_MIN` in
 `scripts/ci_verify.py`, one for each profile whose pull-request leg excludes
 the label; their values are in
 [PR tier versus MAIN/RELEASE](#pr-tier-versus-mainrelease-what-is-excluded-where).
-The full-run release and kernel floors are the table's own numbers above (597
-and 292 rows absent, 906 and 323 with the overlay present). A pull request's
+The full-run release and kernel floors are the table's own numbers above (601
+and 295 rows absent, 910 and 326 with the overlay present). A pull request's
 release and kernel legs exclude the label and are held to the registration
 floor instead; the full runs on push and dispatch exclude no label and are
 held to these run floors.
@@ -987,8 +988,8 @@ Each profile needs matching providers; a Mac Release archive cannot replace
 a Linux sanitizer build. CTest itself performs no network fetch.
 CTest authenticates all seven prepared receipts against their actual archive and
 header bytes. The executing settlement, script-host, and aggregate controls
-use the authenticated `host-fc7aad6` v18 archive plus the live v20 archive:
-v18 callers link to v18, v20 callers link to v20, and both cross-epoch
+use the authenticated `host-fc7aad6` v18 archive plus the live v21 archive:
+v18 callers link to v18, v21 callers link to v21, and both cross-epoch
 directions must fail at link time with the expected epoch-qualified symbol.
 No ABI caller executable is run. The older receipts remain authenticated
 historical evidence; they are not presented as a live v13/v14/v15/v16 link
@@ -1586,8 +1587,8 @@ registry at the vintage of the other keys. The same offset would give 309 for `k
 17 rows below the kernel registry at that vintage (326), so the original `kernel` key took
 337: 34 below the 371 registered in every sampled pull-request and push run. The lab job's
 `ctest -N` confirms both or moves them. The
-run floors in the table above (906 and 323 with the overlay present, 597 and
-292 absent) are not read on an excluded run; push, dispatch and every other
+run floors in the table above (910 and 326 with the overlay present, 601 and
+295 absent) are not read on an excluded run; push, dispatch and every other
 full run still enforce them.
 
 **2026-10-24 supersedes the exclusion skip wording above:** the sole named

@@ -679,7 +679,7 @@ execution::Result BacktestEngine::NativeSettlementStage::OneLot::settle(
                          context.interval_index};
         lot.entry_incarnation = fill.incarnation;
         lot.entry_comment = fill.comment;
-        // A whole opening retains the original ticket for later cuts.
+        // Rule 17: share the order fee by units closed and opened.
         lot.entry_commission_account = closes ? open_cost : ticket;
         if (engine.position_side_ == PositionSide::FLAT) {
             engine.open_quoted_position(incoming, std::move(lot), after_price);
@@ -1373,6 +1373,7 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
                          context.interval_index};
         lot.entry_incarnation = fill.incarnation;
         lot.entry_comment = fill.comment;
+        // Rule 17: share the order fee by units closed and opened.
         lot.entry_commission_account = stage.closes ? opening_commission : stage.ticket;
         if (position_side_ == PositionSide::FLAT) {
             open_quoted_position(stage.incoming, std::move(lot), stage.after_price);

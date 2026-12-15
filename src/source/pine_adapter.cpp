@@ -13,6 +13,7 @@
 #include "../engine_value_invalid.hpp"
 #include "../native_calendar_memo.hpp"
 #include "../native_execution_consumer.hpp"
+#include "../native_feed_period.hpp"
 #include "../timezone.hpp"
 #include "pine_host_reads.hpp"
 #include "pine_quiet_bar.hpp"
@@ -1127,8 +1128,31 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.path_order = path_order;
     // The link runs both the fill calculations and the orders at the close.
     spec.close_execution = NativeCloseExecution::NextEligiblePoint;
-    if (host_ != nullptr)
-        NativeExecutionConsumer::bound(*host_).stage_lower_path_source(nullptr);
+    ChartLookup chart_lookup;
+    if (host_ != nullptr) {
+        auto& consumer = NativeExecutionConsumer::bound(*host_);
+        consumer.stage_lower_path_source(nullptr);
+        // Only a shifted daily stamp needs a translation. All other
+        // rows, including raw passthrough labels, keep their own key.
+        NativeExecutionConsumer::DayLabels labels;
+        const auto* pine = pine_view_of(host_);
+        if (pine && args.bars && args.n > 0 && pine->recorded_series_.count("chart.open")) {
+            const auto& rows = pine->recorded_series_.at("chart.open").rows;
+            const auto chart = native_calendar::parse_timeframe(spec.script_tf);
+            const auto input = native_calendar::parse_timeframe(spec.input_tf);
+            if (chart && input && input->is_fixed()
+                && internal::native_feed_period(*chart) == internal::daily_feed_period) {
+                const auto cal = native_calendar::parse_session(session, timezone);
+                if (cal) labels = NativeExecutionConsumer::resolve_day_labels(
+                    *cal, *chart, args.bars, args.n, rows.size(),
+                    [&rows](std::size_t i) { return rows[i].open_ms; });
+            }
+            chart_lookup = [pine, labels](std::int64_t open) {
+                return pine->recorded_chart_bar(NativeExecutionConsumer::chart_label(labels, open));
+            };
+        }
+        consumer.stage_chart_labels(std::move(labels));
+    }
     if (args.bar_magnifier) {
         // A lower path requires a clock. With no pair of stamps to
         // measure, use the detector's short-input default for both labels.
@@ -1140,9 +1164,11 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         // bars. With no lower interval the chart bar supplies the one piece.
         IntrabarPath::lower_tf path;
         if (host_ != nullptr) {
-            NativeExecutionConsumer::bound(*host_).stage_lower_path_source(
+            auto& consumer = NativeExecutionConsumer::bound(*host_);
+            consumer.stage_lower_path_source(
                 make_magnifier_path_source(args.bars, args.n, spec.input_tf,
-                                           spec.script_tf, spec.session, spec.timezone));
+                                           spec.script_tf, spec.session, spec.timezone,
+                                           chart_lookup));
         } else if (args.bars && args.n > 0) {
             path.bars = tradingview_magnifier_bars(
                 args.bars, args.n, spec.input_tf, spec.script_tf, spec.session,
@@ -1180,7 +1206,25 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         auto input = (retained ? pine->scheduler_ : *standalone).retained_input();
         history_coverage_ = history_tick_window(input.data(), static_cast<int>(input.size()),
             spec.input_tf, spec.script_tf, session, timezone,
-            spec.intrabar.lower() && spec.input_tf != spec.script_tf);
+            spec.intrabar.lower() && spec.input_tf != spec.script_tf,
+            chart_lookup);
+        // The driver's daily labels date its history even when no
+        // separate chart supplies prices. Resolve the preview on the
+        // same input before any calculations, leaving the check at
+        // each calculation independent of this preview.
+        if (pine) {
+            const auto chart = native_calendar::parse_timeframe(spec.script_tf);
+            const auto source = native_calendar::parse_timeframe(spec.input_tf);
+            const auto cal = native_calendar::parse_session(session, timezone);
+            if (cal && chart && source && source->is_fixed()
+                && internal::native_feed_period(*chart) == internal::daily_feed_period) {
+                const auto labels = NativeExecutionConsumer::resolve_day_labels(
+                    *pine, *cal, *chart, input.data(), static_cast<int>(input.size()));
+                for (auto& row : history_coverage_)
+                    if (row.chart_open_ms && !pine->recorded_chart_bar(*row.chart_open_ms))
+                        row.chart_open_ms = NativeExecutionConsumer::chart_label(labels, *row.chart_open_ms);
+            }
+        }
         for (const auto& row : history_coverage_) {
             if (row.reason.empty()) continue;
             RunFailureArgs facts{{"option", "calc_on_every_history_tick"},
@@ -1268,7 +1312,7 @@ double PineExecutionAdapter::default_sizing_quotient(
         return units;
     };
     return ::pine::orders::money_quotient(settings, sizing.price, sizing.equity, sizing.fx,
-                                          from_cash, "strategy.default_entry_qty");
+                                          from_cash);
 }
 
 double PineExecutionAdapter::default_sizing_units(const PineSizingSnapshot& sizing) const {

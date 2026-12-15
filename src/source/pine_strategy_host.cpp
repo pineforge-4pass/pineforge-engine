@@ -1,4 +1,5 @@
 #include <pineforge/source/pine_strategy_host.hpp>
+#include <pineforge/source/magnifier_intrabars.hpp>
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/order_action.hpp>
 #include <pineforge/query_refusal.hpp>
@@ -913,6 +914,31 @@ void source::PineStrategyHost::on_native_bar_open(
     scheduler_.bar_open(bar, context, *this);
 }
 
+std::optional<Bar> source::PineStrategyHost::recorded_chart_bar(std::int64_t stamp) const {
+    const auto& columns = recorded_series_;
+    const auto open = columns.find("chart.open");
+    if (open == columns.end()) return std::nullopt;
+    const auto& opens = open->second.rows;
+    std::size_t first = 0, last = opens.size();
+    while (first < last) {
+        const auto middle = first + (last - first) / 2;
+        if (opens[middle].open_ms < stamp) first = middle + 1;
+        else last = middle;
+    }
+    if (first == opens.size() || opens[first].open_ms != stamp) return std::nullopt;
+    const auto value = [&](const char* field) {
+        const auto column = columns.find(field);
+        if (column != columns.end() && first < column->second.rows.size()) {
+            const auto row = column->second.rows[first];
+            if (row.open_ms == stamp) return row.value;
+        }
+        throw coded<std::runtime_error>(RunFailureCode::recorded_request_missing, {},
+            "missing chart value " + std::string(field) + " at " + std::to_string(stamp));
+    };
+    return Bar{opens[first].value, value("chart.high"), value("chart.low"),
+               value("chart.close"), value("chart.volume"), stamp};
+}
+
 void source::PineStrategyHost::on_native_bar(
         const Bar& bar, const NativeDecisionContext& context) {
     on_native_recalculate(bar, context, NativeCalculationReason::BarClose, nullptr);
@@ -943,7 +969,10 @@ void source::PineStrategyHost::on_native_recalculate(
     const int chart_index = context.coordinate.interval_index - scheduler_.chart_prefix_bars();
     const bool last_batch = context.is_terminal_sub_bar
         && chart_index == source_last_bar_index_;
-    if (last_batch) scheduler_record_range_end(bar);
+    if (last_batch) {
+        const auto* chart = scheduler_.current_script_bar();
+        scheduler_record_range_end(chart ? *chart : bar);
+    }
     // A forming tail can display a later horizon. Report the calculations
     // when this input ends, independently of that display index.
     if (context.is_terminal_sub_bar && config_.calc_on_every_history_tick

@@ -389,6 +389,7 @@ test_emit_abi_export_list	3.14
 test_empty_request_timeframe	17.62
 test_empty_request_timeframe_lookahead_on	19.05
 test_empty_request_timeframe_two_runs	1.03
+test_engine_epoch_reject	13.19
 test_engine_risk_l4a	51.65
 test_engine_trade_accessors	0.01
 test_entry_amount_after_close	18.07

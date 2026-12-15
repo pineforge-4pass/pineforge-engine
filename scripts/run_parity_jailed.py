@@ -281,10 +281,22 @@ def _case_metadata(directory):
         _unsupported("inputs.json")
     if not isinstance(params, dict):
         _unsupported("inputs.json")
+    span = None
+    metrics = {}
+    if params.get("selected_window") is None:
+        tape = _path(directory, params.get("tv_trades_csv", "tv_trades.csv"), "tv_trades_csv")
+        _remember(hashes, tape, optional="tv_trades_csv" not in params)
+        metrics_path = _strategy._tv_metrics_path(directory, params)
+        _remember(hashes, metrics_path, optional="tv_metrics_json" not in params)
+        if tape.is_file():
+            metrics = _strategy._tv_tape_metrics(directory, params) or {}
+        span = _strategy._load_tv_entry_span(directory, params)
+    served, asked = _strategy._tv_trade_ranges(params, span, metrics)
     # Bind the metadata read to its preparation hash, including absence.
     _recheck(hashes)
     return _Namespace(directory=directory, case_id=directory.name,
-                      params=params, hashes=hashes)
+                      params=params, hashes=hashes, metrics=metrics,
+                      span=span, served=served, asked=asked)
 
 
 def _prepare(case, directory, harness_paths, corpus_commit=None):
@@ -311,8 +323,6 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
             _remember(hashes, _path(case.directory, runtime[key], "runtime_overrides." + key))
     chart, kwargs = _strategy.inputs_run_kwargs(
         params, case.directory, _strategy.DEFAULT_OHLCV, default_chart_tz="")
-    if "ohlcv_end_ms" in params:
-        kwargs["ohlcv_end_ms"] = int(params["ohlcv_end_ms"])
     # The current run_json route has no equivalent of these ctypes channels.
     # Refuse them explicitly instead of changing a case's engine settings.
     for name in ("aux_security_ohlcv_csv", "native_security_feeds",
@@ -334,13 +344,8 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
     if selected is not None and not isinstance(selected, dict):
         _unsupported("selected_window")
     report_window, trade_start, signal_start = None, None, None
+    span, served_range = case.span, case.served
     if selected is None:
-        tape = _path(case.directory, params.get("tv_trades_csv", "tv_trades.csv"), "tv_trades_csv")
-        _remember(hashes, tape, optional="tv_trades_csv" not in params)
-        if tape.is_file():
-            metrics = _strategy._tv_metrics_path(case.directory, params, tape)
-            _remember(hashes, metrics, optional="tv_metrics_json" not in params)
-        span = _strategy._load_tv_entry_span(case.directory, params)
         if span is not None:
             served_range = _strategy._tv_served_range_ms(params)
             _strategy._apply_range_end_regime(case.directory, params, kwargs)
@@ -406,9 +411,7 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
     input_tf = _text(input_tf, "input_tf", 32)
     script_tf = _text(script_tf, "script_tf", 32)
     inputs = {}
-    metadata_keys = _strategy._VALIDATION_META_KEYS | {
-        "selected_window", "ohlcv_end_ms",
-    }
+    metadata_keys = _strategy._VALIDATION_META_KEYS | {"selected_window"}
     for name, value in params.items():
         if name in metadata_keys or name.startswith("tv_"):
             continue
@@ -449,6 +452,10 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
         report_window = (selected["window_start_ms"], selected["window_end_ms"])
     elif trade_start is not None:
         argv += ["--trade-start-ms", str(trade_start)]
+
+    list_window, exclusive = _strategy._trade_list_window(
+        report_window, served_range, case.asked, kwargs.get("ohlcv_end_ms"),
+        served_range is not None and _strategy._tv_tape_has_exclusive_range_end(case.directory, params))
 
     syminfo = {}
     for key in ("timezone", "session", "mintick", "pointvalue"):
@@ -495,6 +502,7 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
         temporary=temporary, argv=argv, hashes=hashes, manifest=manifest,
         manifest_sha256=hashes[manifest_path], stamps=stamps,
         chart=chart_for_run, selected=selected, report_window=report_window,
+        list_window=list_window, exclusive=exclusive,
         signal_start=signal_start, inputs=inputs, overrides=overrides)
 
 
@@ -800,14 +808,14 @@ def _check_report(report, raw_trades, prepared):
             raise _Refusal(f"case report differs from prepared inputs: {prepared.case_id}")
 
 
-def _convert(raw_trades, window):
+def _convert(raw_trades, window, *, exclusive=False):
     shaped = _report_trades_to_runstrategy_shape({"trades": raw_trades})
     for converted, original in zip(shaped, raw_trades):
         # The release helper handles the numeric/side conversion but predates
         # the four identity fields. Carry these from the verified T record.
         for name in ("entry_id", "exit_id", "exit_comment", "close_cause"):
             converted[name] = original[name]
-    return _strategy._filter_trades_to_window(shaped, window)
+    return _strategy._filter_trades_to_window(shaped, window, end_exclusive=exclusive)
 
 
 def run_cases(cases, output_dir, *, launcher, arena_bytes, report_mode="fd",
@@ -888,7 +896,7 @@ def run_cases(cases, output_dir, *, launcher, arena_bytes, report_mode="fd",
                         launched, retry, launcher, result, harness_paths,
                         report_cap)
                     _check_report(report, raw_trades, retry)
-                trades = _convert(raw_trades, prepared.report_window)
+                trades = _convert(raw_trades, prepared.list_window, exclusive=prepared.exclusive)
                 if not trades:
                     raise _Refusal(f"refusing to grade case with zero trades: {current_id}")
                 result.reports[current_id] = report

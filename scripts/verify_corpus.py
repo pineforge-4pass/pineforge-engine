@@ -45,6 +45,7 @@ from pathlib import Path
 
 from corpus_trades_identity import entry_identity
 from parity_paths import resolve_paths
+from run_strategy import _tv_requested_stamp, _tv_tape_metrics
 
 # THIS FILE IS THE CANONICAL PARITY RUBRIC (single source of truth).
 # pineforge-utils/validator/validate.py and any other comparator must track
@@ -389,6 +390,7 @@ class VerificationResult:
     pnlpct_deltas: list[float] = field(default_factory=list, repr=False)
     # Applied profile policy; early returns never reach the metric gates.
     grading_policy: dict | None = field(default=None, repr=False)
+    cut_by_list_end_count: int = 0
 
     @property
     def tier(self) -> str:
@@ -446,6 +448,7 @@ class VerificationResult:
             "notes": self.notes,
             "eng_common_window_trimmed_count": self.eng_common_window_trimmed_count,
             "common_window_start": self.common_window_start,
+            "cut_by_list_end_count": self.cut_by_list_end_count,
         }
         if self.qty_mismatches:
             row["qty_ok"] = self.qty_ok
@@ -1107,17 +1110,32 @@ def load_strategy_metadata(strategy_dir: Path) -> dict:
         return json.load(f)
 
 
-def _tv_served_range_ms(meta: dict) -> tuple[int, int] | None:
-    """Recorded TV interval for this tape, inclusive UTC epoch milliseconds."""
-    if "tv_served_range_ms" not in meta:
+def _tv_range_ms(meta: dict, key: str) -> tuple[int, int] | None:
+    """Recorded UTC bounds, in whole milliseconds."""
+    if key not in meta:
         return None
-    span = meta["tv_served_range_ms"]
+    span = meta[key]
     if isinstance(span, dict):
         lo, hi = span.get("from"), span.get("to")
         if type(lo) is int and type(hi) is int and lo <= hi:
             return lo, hi
-    raise ValueError("NOT COMPARED: tv_served_range_ms requires integer from <= to "
+    raise ValueError(f"NOT COMPARED: {key} requires integer from <= to "
                      f"in UTC milliseconds; got {span!r}")
+
+
+def _tv_trades_cut_end_ms(meta: dict) -> int | None:
+    """Only the producer of a cut reference can declare its exclusive exit end."""
+    if "tv_trades_cut_end_ms" not in meta:
+        return None
+    end = meta["tv_trades_cut_end_ms"]
+    if type(end) is not int:
+        raise ValueError("NOT COMPARED: tv_trades_cut_end_ms requires an integer "
+                         f"in UTC milliseconds; got {end!r}")
+    return end
+
+
+def _tv_served_range_ms(meta: dict) -> tuple[int, int] | None:
+    return _tv_range_ms(meta, "tv_served_range_ms")
 
 
 def _apply_declared_tier_override(label: str, meta: dict) -> str:
@@ -1338,14 +1356,12 @@ def trim_to_common_match_window(
     if not matched:
         return tv, eng
     lo, hi, _ = _common_window_ms(matched, served_range_ms)
-    if served_range_ms is None:
-        tv_trim = [t for t in tv if lo <= t.entry_time * 1000 <= hi]
-        eng_trim = [e for e in eng if lo <= e.entry_time * 1000 <= hi]
-    else:
-        served_hi = served_range_ms[1]
-        tv_trim = [t for t in tv if lo <= t.entry_time * 1000 <= served_hi]
-        eng_trim = [e for e in eng if lo <= e.entry_time * 1000 <= served_hi]
-    return tv_trim, eng_trim
+    if served_range_ms is not None:
+        hi = served_range_ms[1]
+    def inside(rows):
+        return [t for t in rows if lo <= t.entry_time * 1000 <= hi]
+
+    return inside(tv), inside(eng)
 
 
 def relative_max(a: float, b: float) -> float:
@@ -1602,6 +1618,30 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
 
     tv_raw_all = parse_trades(tv_path, tz=tv_tzinfo(meta))
     eng_raw_all = parse_trades(eng_path, tz=timezone.utc)
+    served_range = _tv_served_range_ms(meta)
+    metrics = _tv_tape_metrics(strategy_dir, meta)
+    asked_start = _tv_requested_stamp(metrics, "from")
+    cut_end = _tv_trades_cut_end_ms(meta)
+    starts = [edge[0] for edge in (served_range, asked_start) if edge is not None]
+    start = max(starts, default=None)
+    cut_rows = []
+    end_count = 0
+
+    def listed(rows, side):
+        nonlocal end_count
+        kept = []
+        for trade in rows:
+            if start is not None and trade.entry_time * 1000 < start:
+                cut_rows.append((side, "entry before the list start", trade))
+            elif cut_end is not None and trade.exit_time * 1000 >= cut_end:
+                cut_rows.append((side, "exit at or after the declared end", trade))
+                end_count += 1
+            else:
+                kept.append(trade)
+        return kept
+
+    tv_raw_all = listed(tv_raw_all, "reference")
+    eng_raw_all = listed(eng_raw_all, "engine")
     # The entry keys TradingView proves to hold two or more physical entries
     # (distinct non-empty Signals at one time/price/direction) are read from
     # the tape as exported, BEFORE the marks pair off below: an Open row's
@@ -1642,11 +1682,23 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     # engine never had counts as missing, before the first pair as well. Its
     # last bar is in the window on both sides (trim_to_common_match_window).
     window_pairs = matched + mark_pairs
-    served_range = _tv_served_range_ms(meta)
     window_start = (_common_window_ms(window_pairs, served_range)[2]
                     if window_pairs else None)
     tv_cmp, eng_cmp = trim_to_common_match_window(tv, eng, window_pairs, served_range)
     matched = align_by_time(tv_cmp, eng_cmp)
+
+    def with_range_notes(notes: str) -> str:
+        if not cut_rows:
+            return notes
+        parts = [notes] if notes else []
+        if end_count:
+            parts.append(f"cut by the list's own end, {end_count}")
+        for side, reason, trade in cut_rows:
+            entry = datetime.fromtimestamp(trade.entry_time, timezone.utc)
+            exit_ = datetime.fromtimestamp(trade.exit_time, timezone.utc)
+            parts.append(f"{side}: {reason}, entry={entry:%Y-%m-%d %H:%M} UTC "
+                         f"exit={exit_:%Y-%m-%d %H:%M} UTC (trade {trade.trade_num})")
+        return "; ".join(parts)
 
     # Optional interior trim: drop edge / warmup bars from the headline stats.
     trim_bars = int(meta.get("trim_bars", 0) or 0)
@@ -1697,7 +1749,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
             rel=rel,
             label=label,
             profile=resolve_profile(strategy_dir, meta),
-            notes=str(meta.get("notes", "")).strip() or "no aligned trades",
+            notes=with_range_notes(str(meta.get("notes", "")).strip() or "no aligned trades"),
+            cut_by_list_end_count=end_count,
             tv_path=tv_path,
             eng_path=eng_path,
             no_aligned_trades=True,
@@ -1985,7 +2038,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
         rel=rel,
         label=label,
         profile=profile,
-        notes=notes,
+        notes=with_range_notes(notes),
+        cut_by_list_end_count=end_count,
         tv_path=tv_path,
         eng_path=eng_path,
         tv_count=len(tv_cmp) + len(mark_pairs),
@@ -2062,6 +2116,8 @@ def _print_verification(result: VerificationResult, *, show_diffs: int = 0) -> N
         f"({check(result.count_ok)}; abs={result.count_abs_delta}; "
         f"net={result.net_count_abs_delta})\n"
     )
+    if result.notes:
+        count_line += f"  Notes: {result.notes}\n"
     if result.no_aligned_trades:
         print(
             f"{result.rel}: TV={result.tv_raw_count} engine={result.eng_raw_count} "

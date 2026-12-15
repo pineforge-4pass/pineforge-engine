@@ -59,7 +59,7 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v21 {
 
 struct NativeExecutionConsumerProbe {
     static std::uint64_t interval_resolutions(const BacktestEngine& host) {
@@ -71,7 +71,7 @@ struct NativeExecutionConsumerProbe {
     }
 };
 
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v21
 }  // namespace pineforge
 
 using namespace pineforge;

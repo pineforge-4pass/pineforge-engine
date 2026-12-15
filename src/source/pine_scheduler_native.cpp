@@ -740,6 +740,12 @@ OrderLink::ChartBar PineScheduler::chart_path(const Bar& bar, const NativeDecisi
 void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& context,
                                    bool suppress_close, PineStrategyHost& host,
                                    NativeCalculationReason reason) {
+    // The completed chart supplies the boundary prints and fill replies.
+    // The input bar still supplies the history calculation's volume.
+    const auto open = detail::run_consumer(host).chart_open_for(context.script_bar_open_ms);
+    const auto supplied = host.recorded_chart_bar(open);
+    if (supplied) current_script_bar_ = *supplied;
+    const Bar chart = current_script_bar_;
     // Only the script body sees the fill reply. Restore the driver's
     // closing point before the checkpoint restore and on exceptions.
     struct FillCalculation {
@@ -771,7 +777,7 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
 
     const bool coof = host.scheduler_coof_enabled();
     const bool realtime = host.stream_is_realtime();
-    bool first = !realtime || coof_callback_script_open_ != bar.timestamp;
+    bool first = !realtime || coof_callback_script_open_ != chart.timestamp;
     // The walk can publish a settled fill before its first calculation.
     // All notifications and calculations in this walk belong to one bar.
     // Recorded on TradingView (2026-12-15): reads share the chart index.
@@ -779,9 +785,10 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
     const OrderLink::Calculate calculate = [&](const OrderLink::Piece& so_far, bool closing) {
         // A fill calculation still sees the complete chart bar. History
         // ticks see only the prices that the walk has reached.
-        Bar working = bar;
+        Bar working = chart;
         if (history_mode_) {
-            working = {so_far.open, so_far.high, so_far.low, so_far.close, bar.volume, bar.timestamp};
+            const auto& reached = supplied ? host.link_.run_->so_far : so_far;
+            working = {reached.open, reached.high, reached.low, reached.close, bar.volume, chart.timestamp};
             // One native callback holds the whole walk. Its ordinal
             // cannot tell the script's calculations apart.
             history_point_ordinal_ = host.source_callback_count_ + 1;
@@ -792,7 +799,7 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
                 language_.is_first_tick_ = first;
                 language_.is_last_tick_ = closing;
                 language_.history_slot_is_new_ = first;
-                if (!closing) coof_callback_script_open_ = bar.timestamp;
+                if (!closing) coof_callback_script_open_ = chart.timestamp;
             }
             if (coof) {
                 restore_coof_script_state(host);
@@ -815,21 +822,21 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
             || (!retains_stream() && host.source_bar_index_ == host.source_last_bar_index_);
         if (suppress_close && closing) {
             host.barstate_islast_ = false;
-            host.selected_clear_suppressed_evaluation(bar.timestamp);
+            host.selected_clear_suppressed_evaluation(chart.timestamp);
         } else {
             // The last stretch belongs to the ordinary closing calculation.
             std::optional<FillCalculation> reply;
             if (coof && !closing)
                 reply.emplace(host, host.link_.calculation_phase(), so_far.close);
             publish_calculation(working, host);
-            if (closing || !realtime) last_published_script_open_ms_ = bar.timestamp;
+            if (closing || !realtime) last_published_script_open_ms_ = chart.timestamp;
             if (history_mode_) finish_history_calculation(working, closing, host);
             if (realtime && closing)
                 coof_callback_script_open_ = std::numeric_limits<std::int64_t>::min();
         }
         // Fill replies can change the book again before the closing print.
         // The walk has already sampled each lot's excursions at its prices.
-        if (closing) host.scheduler_mark_report_point(bar.timestamp);
+        if (closing) host.scheduler_mark_report_point(chart.timestamp);
         first = false;
         if (coof && !closing) restore_coof_script_state(host);
     };
@@ -839,19 +846,19 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
     if (link.started()) {
         auto& run = *link.run_;
         run.source_time_ms = context.coordinate.source_price_time_ms;
-        host.finish_stream_prices(bar);
+        host.finish_stream_prices(chart);
         OrderLink::Run::ScriptScope scope(run, calculate);
         if (reason == NativeCalculationReason::Tick) {
-            run.walk.calculate(bar.close);
+            run.walk.calculate(chart.close);
         } else {
-            run.walk.closing_print(bar.close);
+            run.walk.closing_print(chart.close);
             link.finish_bar();
         }
     } else {
-        link.bar(chart_path(bar, context, host), calculate);
+        link.bar(chart_path(chart, context, host), calculate);
     }
     // Every calculation compares with the same preceding chart bar.
-    if (reason == NativeCalculationReason::BarClose) host.prev_bar_timestamp_ = bar.timestamp;
+    if (reason == NativeCalculationReason::BarClose) host.prev_bar_timestamp_ = chart.timestamp;
 }
 
 std::int64_t PineScheduler::chart_time(std::int64_t open_ms, const PineStrategyHost& host) const {

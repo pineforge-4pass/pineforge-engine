@@ -4,13 +4,15 @@ import csv
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timezone
+from io import StringIO
 from pathlib import Path
 
 from test_verify_corpus_count_rule import _checked_path
 from test_verify_corpus_same_bar import START, trade
-from verify_corpus import analyze_strategy
+from verify_corpus import _print_verification, analyze_strategy
 
 
 def write_trades(path, rows, *, tv):
@@ -29,16 +31,19 @@ def write_trades(path, rows, *, tv):
                              row.qty, row.pnl, mark))
 
 
-def analyze(tv, engine, *, trim=0, bars=(), served_range_ms=None):
+def analyze(tv, engine, *, trim=0, bars=(), served_range_ms=None, metrics=None,
+            **metadata):
     with tempfile.TemporaryDirectory(dir=_checked_path(Path.cwd())) as tmp:
         files = {name: _checked_path(Path(tmp) / name) for name in (
             "inputs.json", "strategy.pine", "tv_trades.csv", "engine_trades.csv",
-            "ohlcv.csv", "data.csv", "candles.csv",
+            "ohlcv.csv", "data.csv", "candles.csv", "metrics.json",
         )}
         print("Grader fixture paths:", *files.values(), sep="\n", flush=True)
-        meta = {"tv_trades_csv_tz": "utc", "trim_bars": trim}
+        meta = {"tv_trades_csv_tz": "utc", "trim_bars": trim, **metadata}
         if served_range_ms is not None:
             meta["tv_served_range_ms"] = served_range_ms
+        if metrics is not None:
+            files["metrics.json"].write_text(json.dumps(metrics), encoding="utf-8")
         files["inputs.json"].write_text(json.dumps(meta), encoding="utf-8")
         if bars:
             with files["ohlcv.csv"].open("x", encoding="utf-8") as stream:
@@ -147,6 +152,76 @@ class ServedRangePoolTests(unittest.TestCase):
 
     def setUp(self):
         self.tv = [trade(0), trade(self.last_match)]
+
+    # Rule 25: keep a fill at the asked start, even if earlier lots exit with it.
+    def test_both_lists_start_at_the_later_recorded_start(self):
+        visible = trade(0)
+        earlier = replace(trade(-1), exit_time=visible.exit_time)
+        served = served_range_ms(-1440, 1440)
+        asked = served_range_ms(0, 1440)
+        engine = [trade(-1440), earlier, visible]
+        for metrics in ({"wsProvenance": {"requestedRange": asked}},
+                        {"rangeProvenance": {"requestedRange": asked}},
+                        {"range": {"requested": asked}},
+                        {"from": "2025-01-01", "to": "2025-01-02"}):
+            with self.subTest(metrics=metrics):
+                result = analyze([earlier, visible], engine, served_range_ms=served, metrics=metrics)
+                self.assertEqual((result.tv_raw_count, result.eng_raw_count,
+                                  result.matched_count, result.count_abs_delta), (1, 1, 1, 0))
+                self.assertEqual(result.matched[0][0].entry_time, visible.entry_time)
+        whole = analyze([visible], engine, served_range_ms=served)
+        self.assertEqual((whole.eng_count, whole.count_abs_delta), (3, 2))
+
+        for recorded, requested in ((asked, served), (None, asked), (asked, None)):
+            with self.subTest(served=recorded, asked=requested):
+                metrics = {"range": {"requested": requested}} if requested else None
+                result = analyze(engine, engine, served_range_ms=recorded, metrics=metrics)
+                self.assertEqual((result.tv_raw_count, result.eng_raw_count,
+                                  result.matched_count), (1, 1, 1))
+
+    def test_only_the_producer_can_cut_exits_and_each_removal_is_reported(self):
+        early, at_end, later = trade(15, 60), trade(45, 70), trade(60, 80)
+        mark = trade(30, 90, mark=True)
+        rows = [early, at_end, later, mark]
+        for end, declared, kept, marks in ((60, None, 4, 1), (120, None, 4, 1),
+                                           (60, 120, 3, 0), (121, 60, 1, 0)):
+            with self.subTest(end=end, declared=declared):
+                extra = {} if declared is None else {"tv_trades_cut_end_ms": (START + declared * 60) * 1000}
+                result = analyze(rows, rows, served_range_ms=served_range_ms(0, 120),
+                                 metrics={"wsProvenance": {"requestedRange": served_range_ms(15, end)}},
+                                 **extra)
+                self.assertEqual((result.tv_raw_count, result.eng_raw_count, result.matched_count,
+                                  result.open_mark_pairs, result.count_abs_delta), (kept, kept, kept, marks, 0))
+                self.assertEqual(result.report_row()["cut_by_list_end_count"], 2 * (len(rows) - kept))
+                output = StringIO()
+                with redirect_stdout(output):
+                    _print_verification(result)
+                if declared is None:
+                    self.assertNotIn("cut by the list's own end", output.getvalue())
+                else:
+                    self.assertIn(f"cut by the list's own end, {2 * (len(rows) - kept)}", output.getvalue())
+                for t in rows[kept:]:
+                    entry = datetime.fromtimestamp(t.entry_time, timezone.utc)
+                    exit_ = datetime.fromtimestamp(t.exit_time, timezone.utc)
+                    for side in ("reference", "engine"):
+                        self.assertIn(f"{side}: exit at or after the declared end, "
+                                      f"entry={entry:%Y-%m-%d %H:%M} UTC exit={exit_:%Y-%m-%d %H:%M} UTC",
+                                      output.getvalue())
+
+    def test_cut_end_requires_an_integer(self):
+        for invalid in (True, False, None, 1.5, "1000"):
+            with self.subTest(value=invalid), self.assertRaisesRegex(
+                    ValueError, "NOT COMPARED: tv_trades_cut_end_ms"):
+                analyze([], [], tv_trades_cut_end_ms=invalid)
+
+    def test_cut_end_without_ranges_reports_excluded_rows_without_matches(self):
+        last = trade(45, 70)
+        result = analyze([], [last], tv_trades_cut_end_ms=last.exit_time * 1000)
+        self.assertEqual((result.eng_count, result.cut_by_list_end_count), (0, 1))
+        output = StringIO()
+        with redirect_stdout(output):
+            _print_verification(result)
+        self.assertIn("cut by the list's own end, 1", output.getvalue())
 
     def assert_extra_counts(self, extra_minute, *, first_served):
         span = served_range_ms(first_served, self.last_match + 60)
@@ -300,15 +375,13 @@ class ServedRangePoolTests(unittest.TestCase):
         self.assertEqual((r.eng_raw_count, r.eng_count), (3, 2))
 
     def test_served_range_names_the_start_it_used(self):
-        # A range recorded after the first pair cannot drop that pair: the
-        # window then starts at the pair, and says so.
-        for first_served, start in ((-30, "served_range"), (30, "first_match")):
+        for first_served, pairs in ((-30, 2), (30, 1)):
             with self.subTest(first_served=first_served):
                 span = served_range_ms(first_served, self.last_match + 60)
                 r = analyze(self.tv, self.tv, served_range_ms=span)
-                self.assertEqual(r.report_row().get("common_window_start"), start)
-                self.assertEqual(r.common_window_start, start)
-                self.assertEqual(r.matched_count, 2)
+                self.assertEqual(r.report_row().get("common_window_start"), "served_range")
+                self.assertEqual(r.common_window_start, "served_range")
+                self.assertEqual(r.matched_count, pairs)
 
     def test_served_extra_still_obeys_interior_trim(self):
         tv = [trade(45), trade(60)]

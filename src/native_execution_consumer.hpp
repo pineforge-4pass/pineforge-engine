@@ -46,7 +46,7 @@ inline bool has_explicit_units(const OrderIntent& intent) noexcept {
 }
 
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v21 {
 class LiveReportAccumulator;
 // Lookup state a host derives from its own bookkeeping and cannot keep in its
 // own object -- a generated script's ABI fixes that object's layout -- parked
@@ -183,6 +183,21 @@ public:
     // Empty leaves all nominal calendar and completion paths unchanged.
     void set_script_period_source(std::shared_ptr<TimeframeAggregator::PeriodSource>,
                                   const Bar* bars, std::size_t n);
+    // A path preview uses the same daily feed clock as execution.
+    using DayLabels = std::vector<std::pair<std::int64_t, std::int64_t>>;
+    static DayLabels resolve_day_labels(const BacktestEngine& engine,
+        const native_calendar::SessionCalendar& calendar, const native_calendar::Timeframe& timeframe,
+        const Bar* input, int count);
+    static DayLabels resolve_day_labels(const native_calendar::SessionCalendar& calendar,
+        const native_calendar::Timeframe& timeframe, const Bar* input, int count,
+        std::size_t days, const std::function<std::int64_t(std::size_t)>& stamp);
+    static std::int64_t chart_label(const DayLabels& labels, std::int64_t open);
+    // The source and a daily request can label the same calendar
+    // interval differently. Keep their clocks independent.
+    void stage_chart_labels(DayLabels labels) {
+        pending_bar_views_.chart_labels = std::move(labels);
+    }
+    std::int64_t chart_open_for(std::int64_t script_open) const;
     // Run-begin opt-in: include the available aggregate at a batch's input
     // horizon. A selected calendar chart can request this seal when a dated
     // schedule establishes an earlier close than the repeating calendar.
@@ -1423,7 +1438,7 @@ private:
     // the calendar's -- unless an intraday input aggregates into "D" script
     // bars with a daily feed installed. Derived from the installed feed at
     // begin, never folded, as the feed store's own period stamps are not.
-    std::vector<std::pair<std::int64_t, std::int64_t>> day_labels_;
+    DayLabels day_labels_;
     struct ScriptPeriod {
         std::shared_ptr<TimeframeAggregator::PeriodSource> source;
         std::int64_t first_ms = 0;
@@ -1432,6 +1447,7 @@ private:
     } script_period_;
     bool batch_script_tail_ = false;
     void prepare_day_labels(const BacktestEngine& engine, const Bar* input_bars, int n_input);
+    std::int64_t calendar_open_for(std::int64_t label) const;
     // The instant a lookup by `timestamp` reads the calendar at: a label a
     // stamp moved before its bar's calendar open names that bar, so it reads
     // at the bar's open; every other instant is itself.
@@ -2136,6 +2152,7 @@ private:
     struct BarViewBinding {
         std::vector<std::optional<NativeInstrumentFeedView>> descriptors;
         std::vector<const NativeInstrumentFeedView*> slots;
+        DayLabels chart_labels;
         std::unique_ptr<NativeLowerPathSource> lower_path;
         NativeBarView lower_segment{nullptr, 0};
         std::size_t lower_count = 0; // represented by the lower component digest
@@ -3326,7 +3343,7 @@ private:
     Flags last_{};
 };
 
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v21
 }  // namespace pineforge
 
 // Runtime-private selected metric entry points. The two sources

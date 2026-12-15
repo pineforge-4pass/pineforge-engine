@@ -439,7 +439,7 @@ static_assert(sizeof(ReportEnvelopeV1) == sizeof(pf_report_envelope_v1),
 
 // Reopened here so the row source and the engine it borrows live in the same
 // ABI epoch (the inline namespace is the same one that holds BacktestEngine).
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v21 {
 class BacktestEngine;
 
 // O1 R12: the terminal range-end row source.
@@ -538,7 +538,7 @@ private:
     friend class BacktestEngine;
     void release() noexcept;
 };
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v21
 
 using ExitLegLifecycle = exit_legs::Lifecycle;
 
@@ -626,7 +626,7 @@ using InputsMap = std::unordered_map<std::string, std::string>;
 // v6 adds explicit owner-bound exit-leg activation and Pine placement evidence.
 // Version the mangled class name so older headers' member offsets/vtable cannot
 // silently bind out-of-line members of this different object layout.
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v21 {
 // The fold broker_state_hash() is built on: FNV-1a over a canonical byte
 // spelling of each value (-0.0 folds as 0.0, every NaN as one quiet NaN, a
 // string as its length then its bytes). It is a public, complete type because
@@ -3308,7 +3308,7 @@ public:
 
 inline constexpr std::size_t kReportSinkHeldEquityPoints = 1;
 
-} // inline namespace engine_script_run_v20
+} // inline namespace engine_script_run_v21
 } // namespace pineforge
 
 // Optional metrics C entry points, implemented in engine_report.cpp and

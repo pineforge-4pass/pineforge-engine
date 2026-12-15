@@ -319,7 +319,7 @@ void BacktestEngine::open_quoted_position(
 // at one point is the consumer's acceptance and incarnation ordinals
 // (ADR-0001, detached comment residue).
 
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v21 {
 
 struct TradeLedger::State {
     // The directory is itself external: fixed-width row descriptors are
@@ -2066,6 +2066,6 @@ std::unique_ptr<report::TradeSourceV1> TradeLedger::retained_trade_source() cons
     return std::make_unique<Source>(*this);
 }
 
-} // inline namespace engine_script_run_v20
+} // inline namespace engine_script_run_v21
 
 }  // namespace pineforge

@@ -1047,6 +1047,7 @@ protected:
 private:
     friend class PineScheduler;
     friend class PineExecutionAdapter;
+    std::optional<Bar> recorded_chart_bar(std::int64_t stamp) const;
     friend class PendingIntentView;
     friend class OrderLink;
     friend class PineRequestCallerScope;

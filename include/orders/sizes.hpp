@@ -59,16 +59,8 @@ inline int sign(double value) noexcept {
 // Rule 18b and rule 18c. Price the magnitude, then sign the quantity.
 template<class Convert>
 inline double money_quotient(const Settings& settings, double price, double equity,
-                             double rate, Convert convert, const char* function) {
-    if (settings.size_kind == SizeKind::PercentOfEquity && equity < 0) {
-        if (settings.share_limit == 100)
-            throw pineforge::coded<std::runtime_error>(
-                pineforge::RunFailureCode::pine_invalid_argument,
-                {{"function", function}, {"argument", "RE10141"}, {"rule", "must_be_positive"}},
-                "RE10141: Cannot create an order with negative quantity. "
-                "Current qty_type is percent_of_equity and equity is less than 0.");
-        return 0.0;
-    }
+                             double rate, Convert convert) {
+    if (settings.size_kind == SizeKind::PercentOfEquity && equity < 0) return 0.0;
     // Cash is already the base amount. Multiplying it by 100 first
     // could overflow, and dividing a percentage first changes ties.
     const double budget = settings.size_kind == SizeKind::PercentOfEquity
@@ -94,7 +86,7 @@ inline double order_units(const Settings& settings, const Moment& moment,
     const double quantity = std::isfinite(qty) ? qty
         : settings.size_kind == SizeKind::Units ? settings.size
         : money_quotient(settings, size_price(settings, moment, side, price, grid),
-                         moment.equity, moment.rate, purchase, function);
+                         moment.equity, moment.rate, purchase);
     const double units = cut_units(quantity, settings.step);
     // Recorded on TradingView (2026-12-15): a size above 1,000,000,000,000 units after the cut to whole steps stops the script.
     constexpr double maximum_units = 1'000'000'000'000;

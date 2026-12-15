@@ -388,6 +388,13 @@
       "twinAssertionSha256": "2a8847969131fa664ded857ff001a3a228090f6a61fc7b715714e008e3f05eba",
       "twinAssertions": 25
     },
+    "test_live_realtime_tail": {
+      "baseAssertions": 30,
+      "reason": "Under rule 17 and rule 25, a range-end row reports the open lot without settling it. The last equity point therefore retains the same open profit with and without the realtime tail.",
+      "twin": "test_live_realtime_tail_l4d.cpp",
+      "twinAssertionSha256": "2c1171e7627f655db0f37049058f3bc54167cd013dbcb0371a7a68262bbab451",
+      "twinAssertions": 30
+    },
     "test_live_state_hash": {
       "baseAssertions": 2,
       "reason": "retired source-book mutations are rewritten to adapter-owned state transitions",

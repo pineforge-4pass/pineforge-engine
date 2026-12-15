@@ -125,6 +125,13 @@ std::string tradingview_intrabar_timeframe(std::string_view chart_tf) {
 std::vector<HistoryTickCoverage> history_tick_window(
         const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
         const std::string& session, const std::string& timezone, bool magnified) {
+    return history_tick_window(input, n, input_tf, script_tf, session, timezone, magnified, nullptr);
+}
+
+std::vector<HistoryTickCoverage> history_tick_window(
+        const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
+        const std::string& session, const std::string& timezone, bool magnified,
+        const ChartLookup& lookup) {
     // Equal boundary quotes share their history observation.
     constexpr int points_per_bar = 4;
     HistoryTickCoverage prototype;
@@ -243,6 +250,8 @@ std::vector<HistoryTickCoverage> history_tick_window(
                 row_end = next->timestamp;
         }
         row.chart_open_ms = chart_input ? first->timestamp : b->open_ms;
+        const auto recorded = lookup ? lookup(*row.chart_open_ms) : std::nullopt;
+        if (recorded) row.chart_open_ms = recorded->timestamp;
         row.chart_end_ms = row_end;
         row.available_from_ms = first->timestamp;
         const auto last = (next - 1)->timestamp;
@@ -283,6 +292,8 @@ std::vector<HistoryTickCoverage> history_tick_window(
         const bool usable_feed = lower->is_calendar() ? supplied : source_ms <= required_ms;
         row.required_slots = row.actual_slots = 0;
         row.required_points = row.actual_points = 0;
+        const double chart_open = recorded ? recorded->open : chart_first->open;
+        const double chart_close = recorded ? recorded->close : (next - 1)->close;
         const Bar* last_owned = nullptr;
         while (slot && slot->eligible_open_ms < end) {
             const auto lo = slot->eligible_open_ms, hi = slot->last_traded_close_ms;
@@ -308,7 +319,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
                     // chart itself opens at its first trade after the edge.
                     if (start < chart_first) row.available_from_ms = start->timestamp;
                     const int points = points_per_bar
-                        + (row.required_slots == 1 && chart_first->open != part->open);
+                        + (row.required_slots == 1 && chart_open != part->open);
                     row.required_points += points;
                     // Only a fixed clock has a grid in milliseconds.
                     if (std::all_of(part, past, [&](const Bar& bar) {
@@ -324,7 +335,7 @@ std::vector<HistoryTickCoverage> history_tick_window(
             if (hi >= end) break;
             slot = cal::interval_containing(*calendar, *lower, slot->next_input_open_ms, memo);
         }
-        if (last_owned && last_owned->close != (next - 1)->close) {
+        if (last_owned && last_owned->close != chart_close) {
             ++row.required_points;
             ++row.actual_points;
         }
@@ -489,6 +500,7 @@ std::int64_t after_stamp(std::int64_t stamp) {
 class MagnifierPathSource final : public NativeLowerPathSource {
     const Bar* input_;
     int n_;
+    ChartLookup lookup_;
     std::optional<cal::Timeframe> input_tf_, chart_tf_, slot_tf_;
     std::optional<cal::SessionCalendar> calendar_;
     bool fallback_ = true;
@@ -596,8 +608,8 @@ class MagnifierPathSource final : public NativeLowerPathSource {
 public:
     MagnifierPathSource(const Bar* input, int n, const std::string& input_tf,
                          const std::string& script_tf, const std::string& session,
-                         const std::string& timezone)
-        : input_(input), n_(input && n > 0 ? n : 0) {
+                         const std::string& timezone, const ChartLookup& lookup)
+        : input_(input), n_(input && n > 0 ? n : 0), lookup_(lookup) {
         count_ = static_cast<std::size_t>(n_);
         if (n_ == 0) return;
         input_tf_ = cal::parse_timeframe(input_tf);
@@ -705,7 +717,15 @@ std::unique_ptr<NativeLowerPathSource> make_magnifier_path_source(
         const Bar* bars, int n, const std::string& input_tf,
         const std::string& script_tf, const std::string& session,
         const std::string& timezone) {
-    return std::make_unique<MagnifierPathSource>(bars, n, input_tf, script_tf, session, timezone);
+    return make_magnifier_path_source(bars, n, input_tf, script_tf, session, timezone, nullptr);
+}
+
+std::unique_ptr<NativeLowerPathSource> make_magnifier_path_source(
+        const Bar* bars, int n, const std::string& input_tf,
+        const std::string& script_tf, const std::string& session,
+        const std::string& timezone, const ChartLookup& lookup) {
+    return std::make_unique<MagnifierPathSource>(bars, n, input_tf, script_tf, session, timezone,
+                                                  lookup);
 }
 
 }  // namespace pineforge::source

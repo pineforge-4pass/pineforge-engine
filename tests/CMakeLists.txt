@@ -2683,7 +2683,7 @@ add_test(NAME test_abi_receipt_skips
 add_test(NAME test_ctest_pytest_basetemp
     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/scripts/check_ctest_pytest_basetemp.py
         --build-dir "${CMAKE_BINARY_DIR}" --ctest "${CMAKE_CTEST_COMMAND}" --config "$<CONFIG>")
-# Same pairing TU, for the v18/v19 ownership control.
+# Same pairing TU, for the frozen v18 and live engine ownership control.
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     if(EXISTS ${_pf_manifest_v18_frozen})
         add_test(NAME test_aggregate_cpp_versions_runtime
@@ -2702,6 +2702,16 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         set_tests_properties(test_aggregate_cpp_versions_runtime PROPERTIES SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
     endif()
 endif()
+
+# The previous release's symbol needs neither frozen headers nor a receipt.
+add_test(NAME test_engine_epoch_reject
+    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/scripts/cpp_abi_pairing.py
+        --compiler ${CMAKE_CXX_COMPILER}
+        --library $<TARGET_FILE:pineforge>
+        --include ${PROJECT_SOURCE_DIR}/include
+        --generated-include ${PROJECT_BINARY_DIR}/include
+        ${_pf_script_cpp_abi_flags})
+set_tests_properties(test_engine_epoch_reject PROPERTIES REQUIRED_FILES "$<TARGET_FILE:pineforge>")
 
 add_test(
     NAME test_derive_corpus_feeds
@@ -2801,6 +2811,12 @@ add_test(
     NAME test_run_strategy_dump_book
     COMMAND ${Python3_EXECUTABLE}
             ${PROJECT_SOURCE_DIR}/scripts/test_run_strategy_dump_book.py
+)
+
+add_test(
+    NAME test_run_strategy_daily_plan
+    COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/scripts/test_run_strategy_daily_plan.py
 )
 
 add_test(

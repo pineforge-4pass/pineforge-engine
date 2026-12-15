@@ -203,7 +203,9 @@ Optional, absent unless set:
   a dust lot a close reaches closes whole). See *What a host gets from a
   quantity* below.
 - `max_abs_units`: finite > 0; opening cap on the resulting book
-- `max_open_lots`: positive; surviving + new lots
+- `max_open_lots`: positive; counts filled lots on the requested side at
+  submit or replace. Pending orders neither take nor free a place. The
+  limit is not checked again at the fill.
 - `initial_margin_fraction`: finite > 0 as a fraction, not a percent. Opening
   admission only; no maintenance liquidation.
 - `margin`: the generic per-side broker margin model, including its two money
@@ -529,7 +531,7 @@ durable request state and is folded into the identities whether or not it
 mattered. Pinned from a bare host, both sides, in
 `tests/test_native_limit_fill_through.cpp`.
 
-At host epoch `engine_script_run_v20` (`native_host.hpp:20`), general requests
+At host epoch `engine_script_run_v21` (`native_host.hpp:20`), general requests
 also support explicit
 `native_order::ReverseTo{signed_units}` and `HostSized`. A `HostSized{Open,
 Side}` request binds its units at a matching candidate through the host's
@@ -594,9 +596,13 @@ callback's quote and calendar-derived decision context. AsPresented uses that
 price; NearestTick uses the existing rounding primitive. Configured directional
 slippage applies once. An ordinary execution notification anchors at its
 resolved execution price. A current execution notification inherits its cause's
-quote, so a chain does not compound slippage. Finite nonpositive current prices
-are permitted for pure closes; opening effects and ordinary matching keep their
-positive-price restriction. Native opening admission still decides separately.
+quote, so a chain does not compound slippage.
+
+With explicit units (`Transact`, `ReverseTo` or `Reduce` with `ExplicitUnits`),
+both current execution and ordinary matching allow a finite calculated price
+of zero or less. Other quantities and prices substituted by the host require
+a positive price, except that a pure current close can use any finite price.
+Opening admission still applies separately.
 
 `NativeCurrentExecutionPreview::settlement_readiness` reports the financial
 pre-source preparation boundary. It is independent of the account projection's
@@ -683,7 +689,12 @@ Flatten is not gridded. Rejection does not rewrite the attempted bits.
 - `Accepted` — timeline ordinal + `RequestHandle` `(session, run, incarnation)`.
   Immutable birth is `(acceptance_ordinal, decision_floor)`. Lots and fees do
   not change.
-- `Rejected` — rejection ordinal, no handle (`InvalidQuantity` / `OffGrid`).
+- `Rejected` — rejection ordinal and reason, no handle.
+
+After validating the quantity, the kernel checks the lot limit before the
+market-only shape and trigger checks. If the requested side is full, a
+request with a valid quantity but an invalid market-only trigger reports
+`PlacementAdmission` instead of `InvalidTrigger`.
 
 Ordinary queued fills appear later as `ExecutionAppliedEvent` on the same command history
 (`native_events(0)`). Default market requests retain acceptance/incarnation
@@ -704,11 +715,12 @@ For independent market requests, Reduce/Flatten use **current** exposure,
 not the acceptance-cycle book: a flatten accepted while flat can still close a
 same-point opening that already filled. If the book is flat at execution,
 Reduce/Flatten terminalize `NoEffectEvent`: no execution identity, no fill,
-no fee, no physical action. `MatchRejectedEvent` is an event ordinal without
-execution identity (opening direction, max units/lots, initial margin,
-nonpositive resolved price, or a quantity the settlement cannot book exactly on
-the book it met -- `UnrepresentableQuantity`, which ends that request and not
-the run; see *What a host gets from a quantity* below). An opening denial rejects the **entire**
+no fee, no physical action. `MatchRejectedEvent` has an event ordinal but
+no execution identity. It can report an opening direction, unit limit or
+initial margin refusal, a nonpositive price where a positive price is required,
+or a quantity the settlement cannot book exactly on the book it met
+(`UnrepresentableQuantity`, which ends that request and not the run; see
+*What a host gets from a quantity* below). An opening denial rejects the **entire**
 Transact, including a proposed close remainder; it does not close old
 exposure first. Closing-only Reduce/Flatten remain allowed while opening
 limits are already exceeded.
@@ -2331,8 +2343,9 @@ Timestamps are **Unix milliseconds**. Confirmed bars require positive finite
 OHLC (high ≥ max(open, close), low ≤ min(open, close)) and finite nonnegative volume,
 strictly increasing non-overlapping input slots, and a canonical slot label
 (`interval.open_ms` or the scheduled clipped `eligible_open_ms`). Supply
-**positive** prices: ticks require a positive finite price, and matching
-rejects a nonpositive resolved price.
+**positive** prices: ticks require a positive finite price. With explicit
+units, rounding or slippage can still produce a finite fill price of zero
+or less.
 
 Timeframe literals (spec is the authority; duration is never inferred from
 the first two bars):
@@ -3351,7 +3364,7 @@ Empty timeframe strings are also valid (`run(bars, n)` and
 ## Terms, reversal, precommit, FX curve
 
 The two const host hooks are present at the current host epoch,
-`engine_script_run_v20` (`native_host.hpp:20`).
+`engine_script_run_v21` (`native_host.hpp:20`).
 `resolve_execution_terms` sees read-only
 candidate facts and returns a resolved price plus units for an unresolved
 request: required for `HostSized`, optional for `Sized` and `ScopeFraction`,
@@ -3616,16 +3629,21 @@ reads the number here instead of keeping its own copy of the conversion
 
 #### Placement-time admission
 
-An `AtAcceptance` quantity is also an admission input at placement, not only at
-the candidate: when the request is accepted the kernel runs the run's own
-opening admission — `allowed_open_directions`, `max_abs_units`,
-`max_open_lots` and the initial-margin gate — against the frozen quantity at
-the sizing price, converting at the acceptance point's rate, the one the
-quantity was frozen at. A quantity the run cannot admit is
-`RequestRejectReason::PlacementAdmission` at submit, so no request is ever
-created for it. `AtMatch` has no placement quantity and keeps the candidate
-gate it always had. A host that owns its own margin rule declares no kernel
-margin, exactly as it does for the candidate gate, and only the caps apply.
+At submit or replace, `max_open_lots` refuses an opening if the filled lots
+on the requested side already reach the limit. A close or a request for the
+other side is exempt. This check needs no quantity, so it also applies to
+`AtMatch` and host-sized openings.
+
+For `AtAcceptance`, the kernel also checks the frozen quantity against
+`allowed_open_directions`, `max_abs_units` and initial margin at the sizing
+price and the acceptance point's conversion rate. `AtMatch` defers those
+checks to the matching candidate. A host that manages its own margin
+declares no kernel margin at either stage.
+
+Any admission refusal at submit or replace returns
+`RequestRejectReason::PlacementAdmission` (7) without creating a handle.
+A refused replacement leaves the original order working with its priority
+and children.
 
 ### Fractional reduces
 
@@ -4265,16 +4283,16 @@ pure C.
 
 **The callback table.** Build against ABI 8 and set `struct_size` to
 `sizeof(pf_native_callbacks_v1)` to use all callbacks. The ABI 8 header also
-defines three shorter lengths: the base (`PF_NATIVE_CALLBACKS_V1_BASE_SIZE`),
-the hook table (`PF_NATIVE_CALLBACKS_V1_HOOKS_SIZE`), and the policy table
-(`PF_NATIVE_CALLBACKS_V1_POLICY_SIZE`). The close-quantity slot in the hook
-table and the settlement-admission slot in the policy table are reserved
-and ignored since ABI 8. All published offsets and table sizes are preserved.
-The full table ends in `reserved1`, which must be zero. Its presence says
-the host reads the lot-excursion facts' `entry_commission`. A shorter table omits its later
-hooks and gets the kernel defaults. Rebuild modules compiled before ABI 8.
-The policy-hook layout already receives the decision's session tail; the later marker affects
-only the lot-excursion facts tail.
+defines four shorter lengths: the base (`PF_NATIVE_CALLBACKS_V1_BASE_SIZE`),
+the hook table (`PF_NATIVE_CALLBACKS_V1_HOOKS_SIZE`), the policy table
+(`PF_NATIVE_CALLBACKS_V1_POLICY_SIZE`) and the lot facts table
+(`PF_NATIVE_CALLBACKS_V1_LOT_FACTS_SIZE`). The policy table receives the
+decision's session tail. The lot facts table adds `reserved1` to signal
+that the host reads `entry_commission` in the lot excursion facts.
+The full table adds `reserved2` and allows `on_close_units` and
+`on_precommit`. Shorter tables must leave those callbacks `NULL` wherever
+present. Set both reserved fields to zero where present. Rebuild modules
+compiled before ABI 8.
 
 Two of the six are ordinary observation callbacks. `on_recalculate` is
 `on_native_recalculate`: every calculation of the run arrives there, tagged
@@ -4573,7 +4591,7 @@ own features, not only the rows that happened to be source-free.
 `python3 scripts/ci_verify.py kernel` is the profile that verifies the
 kernel-only build (Release, live runner ON, tutorial OFF, source layer OFF);
 CI runs it as the `kernel-only` job. The profile carries a **row floor**, its
-number in the `PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:827 table in
+number in the `PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:829 table in
 `scripts/ci_verify.py`: the count the kernel-only CTest set is
 expected to run with the private overlay present, minus the pinned
 private-fixture rows of `tests/private_fixture_rows.txt` it registers as SKIP

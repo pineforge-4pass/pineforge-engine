@@ -19,7 +19,7 @@ CacheCapacity CacheDefaults::platform_command_pages() noexcept {
     return lines(page, 64 * 1024 / page);
 }
 
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v21 {
 
 namespace {
 WindowCacheCapacity numeric_window_capacity(
@@ -344,5 +344,5 @@ double BacktestEngine::initial_capital() const {
     return initial_capital_;
 }
 
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v21
 }  // namespace pineforge

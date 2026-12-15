@@ -2,6 +2,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -220,9 +221,446 @@ void unmeasured_edges() {
     }
 }
 
+struct Chart : PineStrategyHost {
+    std::vector<Bar> chart;
+    std::vector<std::int64_t> children;
+    bool buy;
+    double entry, limit, stop;
+
+    Chart(bool buy, double entry, double limit, double stop)
+        : buy(buy), entry(entry), limit(limit), stop(stop) {
+        PineStrategyConfig config{};
+        config.initial_capital = 1000000;
+        config.src_series_active = true;
+        configure_pine_strategy(config);
+        set_syminfo_session("24x7");
+        set_syminfo_timezone("UTC");
+        set_syminfo_mintick(0.01);
+    }
+
+    void on_source_bar(const Bar& bar) override {
+        chart.push_back(bar);
+        if (chart.size() != 1) return;
+        strategy_entry("in", buy, na<double>(), entry, 1);
+        strategy_exit("out", "in", limit, stop);
+    }
+
+    void on_native_sub_bar(const Bar& bar, const NativeDecisionContext&) override {
+        children.push_back(bar.timestamp);
+    }
+
+    void set_chart(const std::vector<Bar>& bars) {
+        std::vector<std::int64_t> times;
+        for (const auto& bar : bars) times.push_back(bar.timestamp);
+        auto column = [&](const char* key, double Bar::*field) {
+            std::vector<double> values;
+            for (const auto& bar : bars) values.push_back(bar.*field);
+            CHECK(set_recorded_series(key, times.data(), values.data(), static_cast<int>(bars.size())));
+        };
+        column("chart.open", &Bar::open);
+        column("chart.high", &Bar::high);
+        column("chart.low", &Bar::low);
+        column("chart.close", &Bar::close);
+        column("chart.volume", &Bar::volume);
+    }
+
+    void check(const std::vector<Bar>& bars, const std::vector<Bar>& minutes,
+               const std::vector<std::int64_t>& slots, int fill, int exit, int best, int worst,
+               const char* chart_tf = "1D", const char* feed_tf = "D") {
+        // A request has different values at the first stamp and no later
+        // stamps. Neither fact changes the recorded chart.
+        const Bar requested{99, 120, 90, 115, 100, bars.front().timestamp};
+        CHECK(set_native_security_feed(feed_tf, &requested, 1));
+        set_chart(bars);
+        run(minutes.data(), static_cast<int>(minutes.size()), "1", chart_tf, true);
+        if (!last_error().empty() || last_run_status() != 0) {
+            ++failures;
+            std::fprintf(stderr, "NOT COMPARED chart walk: expected success, got %d %s\n",
+                         last_run_status(), last_error().c_str());
+            return;
+        }
+        if (!count("smaller bars", children.size(), slots.size())) return;
+        CHECK(children == slots);
+        if (!count("chart callbacks", chart.size(), bars.size())) return;
+        for (std::size_t i = 0; i < chart.size(); ++i) {
+            const auto& got = chart[i];
+            const auto& want = bars[i];
+            CHECK(got.timestamp == want.timestamp && got.open == want.open && got.high == want.high
+                  && got.low == want.low && got.close == want.close && got.volume == want.volume);
+        }
+        if (!count("closed trade", trade_count(), 1)) return;
+        const auto& trade = get_trade(0);
+        CHECK(trade.entry_time == bars[1].timestamp && trade.exit_time == bars.back().timestamp);
+        // One share, no costs. Compare the actual moves between the quoted ticks.
+        CHECK(trade.entry_price == fill * 0.01 && trade.exit_price == exit * 0.01);
+        CHECK(trade.max_runup == std::abs(best * 0.01 - fill * 0.01));
+        CHECK(trade.max_drawdown == std::abs(worst * 0.01 - fill * 0.01));
+    }
+};
+
+void daily_walk() {
+    constexpr auto day = 1440 * minute;
+    constexpr auto hour = 60 * minute;
+    const Bar send{120, 124, 119, 123, 30, day};
+
+    // The low comes first in the minutes, but the high is nearer the
+    // hourly open. The buy fills on the way up and stops on the way down.
+    Chart(true, 128, 135, 119).check(
+        {send, {125, 140, 108, 127, 40, 2 * day}},
+        {send, {126, 127, 116, 126, 1, 2 * day},
+         {126, 130, 125, 129, 2, 2 * day + 12 * minute},
+         {129, 138, 124, 128, 3, 2 * day + hour}},
+        {day, 2 * day, 2 * day + hour}, 12800, 11900, 13000, 11900);
+
+    // The short reaches its limit in the second hour. A higher price
+    // in the third hour cannot increase the closed trade's drawdown.
+    Chart(false, 120, 114, 130).check(
+        {send, {124, 133, 110, 115, 36, 2 * day}},
+        {send, {124, 125, 118, 122, 4, 2 * day},
+         {122, 125, 111, 113, 3, 2 * day + hour},
+         {113, 132, 112, 116, 5, 2 * day + 2 * hour}},
+        {day, 2 * day, 2 * day + hour, 2 * day + 2 * hour}, 12000, 11400, 11400, 12500);
+
+    // The chart low reaches the limit but the smaller bars do not.
+    // The next chart open crosses the stop before the first smaller open.
+    Chart(false, 120, 115, 130).check(
+        {send, {124, 126, 115, 119, 6, 2 * day}, {132, 140, 129, 134, 8, 3 * day}},
+        {send, {124, 125, 116, 119, 2, 2 * day}, {135, 139, 131, 134, 4, 3 * day}},
+        {day, 2 * day, 3 * day}, 12000, 13200, 11600, 13200);
+
+    // A separate opening print takes the stop. The closing jump takes
+    // the limit, even though the smaller bar never reaches that price.
+    Chart(true, 125, 131, 110).check(
+        {send, {126, 133, 120, 132, 20, 2 * day}},
+        {send, {124, 130, 121, 129, 8, 2 * day}}, {day, 2 * day}, 12600, 13200, 13200, 12100);
+
+    // A sell stop crossed by the jump to the first smaller open takes
+    // that opening price. The attached buy stop is already marketable.
+    Chart(false, 120, na<double>(), 118).check(
+        {send, {122, 127, 112, 123, 9, 2 * day}},
+        {send, {119, 126, 113, 122, 3, 2 * day}},
+        {day, 2 * day}, 11900, 11900, 11900, 11900);
+}
+
+void chart_prints_around_smaller_bars() {
+    // An hour owns ten-minute bars. The first two minutes of the second
+    // hour supply one bar. Neither its open nor its close is the chart's.
+    const Bar first{120, 124, 119, 123, 30, 0};
+    Chart(true, 125, 131, 110).check(
+        {first, {126, 133, 120, 132, 20, 60 * minute}},
+        {first, {124, 125, 121, 124, 2, 60 * minute}, {124, 130, 123, 129, 6, 61 * minute},
+         {129, 130, 127, 129, 2, 119 * minute}},
+        {0, 60 * minute, 119 * minute}, 12600, 13200, 13200, 12100, "60", "60");
+}
+
+void hours_after_an_early_close() {
+    // The first day ends halfway through the second hour. On the next
+    // day the stop entry is reached in the fourth hour, after a gap.
+    constexpr auto day = 1440 * minute;
+    const Bar send{50, 52, 49, 50, 90, day};
+    const Bar chart{50, 61, 48, 55, 240, 2 * day};
+    std::vector<Bar> prices;
+    for (int i = 0; i < 90; ++i)
+        prices.push_back({50, 52, 49, 50, 1, day + i * minute});
+    for (int i = 0; i < 240; ++i) {
+        if (i >= 60 && i < 70) continue;
+        const auto stamp = 2 * day + i * minute;
+        if (i < 180) prices.push_back({50, 53, 49, 50, 1, stamp});
+        else prices.push_back({56, 59, 50, 52, 1, stamp});
+    }
+    std::vector<std::int64_t> slots{day, day + 60 * minute};
+    for (int i : {0, 70, 120, 180}) slots.push_back(2 * day + i * minute);
+    Chart(true, 57, 62, 54).check(
+        {send, chart}, prices, slots, 5700, 5400, 5900, 5400);
+}
+
+void chart_mark_with_a_sparse_request() {
+    constexpr auto day = 1440 * minute;
+    // Both chart bars are dated before the session. A request
+    // covers only the first and has different prices.
+    constexpr auto label = day + 17 * 60 * minute;
+    constexpr auto open = label + 60 * minute;
+    const Bar request{110, 120, 109, 114, 20, label};
+    const Bar minutes[] = {{120, 123, 117, 121, 2, open}, {124, 130, 121, 129, 8, open + day}};
+    Chart host(true, 125, 140, 110);
+    host.set_syminfo_session("1800-1700");
+    CHECK(host.set_native_security_feed("D", &request, 1));
+    host.set_chart({{120, 124, 119, 123, 30, label}, {126, 133, 120, 132, 20, label + day}});
+    host.run(minutes, 2, "1", "1D", true);
+    CHECK(host.last_error().empty());
+    if (!count("chart bars with a separate request", host.chart.size(), 2)
+        || !count("open lot at the end", host.report_trade_count(), 1)) return;
+    CHECK(host.chart[0].high == 124 && host.chart[0].close == 123 && host.chart[0].volume == 30);
+    const auto& row = host.get_report_trade(0);
+    CHECK(row.open_at_end && row.entry_price == 126 && row.exit_price == 132);
+    CHECK(host.chart[1].timestamp == label + day && host.chart[1].close == 132);
+    CHECK(row.entry_time == label + day && row.exit_time == label + day && row.pnl == 6);
+}
+
+struct ChartTicks : Chart {
+    std::vector<Bar> reads;
+    std::vector<double> fills;
+    ChartTicks() : Chart(true, 103, 106, 95) {
+        PineStrategyConfig config{};
+        config.initial_capital = 1000000;
+        config.calc_on_every_history_tick = true;
+        config.varip_storage = PineVaripStorage::OutsideStore;
+        config.src_series_active = true;
+        configure_pine_strategy(config);
+    }
+    void on_source_bar(const Bar& bar) override { reads.push_back(bar); }
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext&) override {
+        fills.push_back(fill.resolved_price);
+    }
+};
+
+void dated_history_walk() {
+    constexpr auto day = 1440 * minute;
+    constexpr auto label = day + 17 * 60 * minute;
+    constexpr auto open = label + 60 * minute;
+    ChartTicks ticks;
+    ticks.set_syminfo_session("1800-1700");
+    const Bar chart{126, 133, 120, 132, 20, label};
+    ticks.set_chart({chart});
+    const Bar prices[] = {{124, 130, 121, 129, 8, open}};
+    ticks.run(prices, 1, "1", "1D", true);
+    CHECK(ticks.last_error().empty());
+    const auto& coverage = ticks.history_tick_coverage();
+    if (!count("dated coverage", coverage.size(), 1)
+        || !count("dated calculations", ticks.reads.size(), 6)) return;
+    CHECK(coverage[0].chart_open_ms == label && coverage[0].bodies == 6);
+    CHECK(coverage[0].actual_points == 6 && coverage[0].required_points == 6);
+    const double quotes[] = {126, 124, 121, 130, 129, 132};
+    for (std::size_t i = 0; i < ticks.reads.size(); ++i) {
+        CHECK(ticks.reads[i].timestamp == label && ticks.reads[i].close == quotes[i]);
+        CHECK(ticks.reads[i].volume == 8);
+    }
+    CHECK(ticks.reads.back().low == 121 && ticks.reads.back().high == 132);
+}
+
+void history_and_coverage_share_the_daily_clock() {
+    constexpr auto day = 1440 * minute;
+    constexpr auto label = day + 17 * 60 * minute;
+    constexpr auto open = label + 60 * minute;
+    const Bar input[] = {{100, 102, 98, 101, 1, open},
+                         {101, 111, 99, 109, 2, open + day},
+                         {109, 115, 108, 114, 3, open + 2 * day}};
+    const Bar request{150, 155, 140, 151, 30, label + day};
+    // The daily tape dates the bar in the break before the first
+    // trade. A request provides that date, not its price or volume.
+    for (bool outer_rows : {false, true}) {
+        ChartTicks ticks;
+        ticks.set_syminfo_session("1800-1700");
+        CHECK(ticks.set_native_security_feed("D", &request, 1));
+        if (outer_rows)
+            ticks.set_chart({{100, 102, 98, 101, 10, label}, {109, 115, 108, 114, 30, label + 2 * day}});
+        ticks.run(input, 3, "1", "1D", true);
+        CHECK(ticks.last_error().empty());
+        const auto& coverage = ticks.history_tick_coverage();
+        if (!count("daily coverage", coverage.size(), 3)
+            || !count("daily calculations", ticks.reads.size(), 12)) continue;
+        CHECK(coverage[1].chart_open_ms == request.timestamp && coverage[1].bodies == 4);
+        for (int i = 4; i < 8; ++i) CHECK(ticks.reads[i].timestamp == request.timestamp);
+        const auto& middle = ticks.reads[7];
+        CHECK(middle.open == 101 && middle.high == 111 && middle.low == 99
+              && middle.close == 109 && middle.volume == 2);
+        const auto outer = outer_rows ? label : open;
+        CHECK(coverage.front().chart_open_ms == outer && coverage.back().chart_open_ms == outer + 2 * day);
+        CHECK(ticks.reads.front().timestamp == outer && ticks.reads.back().timestamp == outer + 2 * day);
+    }
+}
+
+void chart_rows_do_not_redate_other_days() {
+    constexpr auto day = 1440 * minute;
+    constexpr auto open = day + 18 * 60 * minute;
+    constexpr auto middle = open + day - 60 * minute;
+    const Bar inputs[] = {{80, 83, 78, 81, 3, open},
+                          {81, 86, 80, 85, 4, open + day},
+                          {85, 88, 84, 86, 5, open + 2 * day}};
+    const Bar request{150, 155, 140, 151, 30, middle};
+    for (bool complete : {false, true}) {
+        Chart host(true, 200, 210, 190);
+        host.set_syminfo_session("1800-1700");
+        CHECK(host.set_native_security_feed("D", &request, 1));
+        std::vector<Bar> chart{{80, 83, 78, 82, 6, open}};
+        if (complete) chart.push_back({81, 86, 80, 85, 4, middle});
+        chart.push_back({85, 88, 84, 87, 10, open + 2 * day});
+        host.set_chart(chart);
+        host.run(inputs, 3, "1", "1D", true);
+        CHECK(host.last_error().empty());
+        if (!count("dated chart rows", host.chart.size(), 3)) continue;
+        CHECK(host.chart.front().timestamp == open && host.chart.front().close == 82);
+        CHECK(host.chart[1].timestamp == middle && host.chart[1].close == 85 && host.chart[1].volume == 4);
+        CHECK(host.chart.back().timestamp == open + 2 * day && host.chart.back().close == 87);
+    }
+}
+
+void fill_calculation_reads_the_chart() {
+    struct Filled : Chart {
+        Filled() : Chart(true, 0, 0, 0) {
+            PineStrategyConfig config{};
+            config.initial_capital = 1000000;
+            config.calc_on_order_fills = true;
+            config.src_series_active = true;
+            configure_pine_strategy(config);
+        }
+        void on_source_bar(const Bar& bar) override {
+            chart.push_back(bar);
+            if (chart.size() == 1) strategy_entry("open", true, na<double>(), na<double>(), 1);
+        }
+    };
+    constexpr auto day = 1440 * minute;
+    const Bar input[] = {{60, 63, 58, 61, 7, day}, {61, 65, 60, 64, 4, 2 * day}};
+    const Bar finished{61, 67, 59, 63, 32, 2 * day};
+    for (bool magnified : {false, true}) {
+        Filled host;
+        host.set_chart({input[0], finished});
+        host.run(input, 2, "1", "1D", magnified);
+        CHECK(host.last_error().empty());
+        // First close, opening fill, second close.
+        if (!count("calculations with one opening fill", host.chart.size(), 3)) continue;
+        const auto& reply = host.chart[1];
+        CHECK(reply.timestamp == finished.timestamp && reply.open == finished.open);
+        CHECK(reply.high == finished.high && reply.low == finished.low);
+        CHECK(reply.close == finished.close && reply.volume == finished.volume);
+        CHECK(host.chart.back().volume == reply.volume);
+    }
+}
+
+void history_order_uses_input_volume() {
+    struct Buyer : ChartTicks {
+        int submissions = 0;
+        void on_source_bar(const Bar& bar) override {
+            ChartTicks::on_source_bar(bar);
+            if (reads.size() == 5 && bar.volume > 10) {
+                ++submissions;
+                strategy_entry("volume", true, na<double>(), na<double>(), 1);
+            }
+        }
+    };
+    constexpr auto day = 1440 * minute;
+    const Bar first{100, 102, 98, 101, 10, day};
+    const Bar second{101, 104, 99, 102, 20, 2 * day};
+    // Keep the original trigger and its price check. Change only the
+    // input volume in the control so the same order actually trades.
+    for (double volume : {8.0, 20.0}) {
+        Buyer ticks;
+        ticks.set_chart({first, second});
+        const Bar minutes[] = {first, {101, 104, 99, 102, volume, 2 * day}};
+        ticks.run(minutes, 2, "1", "1D", true);
+        CHECK(ticks.last_error().empty());
+        const int orders = volume == 8 ? 0 : 1;
+        CHECK(ticks.submissions == orders);
+        if (!count("history volume calculations", ticks.reads.size(), 8)
+            || !count("conditional buys", ticks.fills.size(), orders)) continue;
+        CHECK(ticks.physical_position().lot_count == orders);
+        if (orders) CHECK(ticks.fills.front() == 101);
+        for (std::size_t i = 4; i < ticks.reads.size(); ++i) CHECK(ticks.reads[i].volume == volume);
+    }
+}
+
+void chart_openings_survive_a_missing_middle_row() {
+    // Both outer days have their own opening print in either run.
+    constexpr auto day = 1440 * minute;
+    const Bar input[] = {{100, 102, 98, 101, 1, day},
+                         {101, 111, 99, 109, 2, 2 * day},
+                         {109, 115, 108, 114, 3, 3 * day}};
+    for (bool complete : {false, true}) {
+        ChartTicks ticks;
+        std::vector<Bar> chart{{99, 102, 98, 101, 10, day}};
+        if (complete) chart.push_back(input[1]);
+        chart.push_back({110, 115, 108, 114, 30, 3 * day});
+        ticks.set_chart(chart);
+        ticks.run(input, 3, "1", "1D", true);
+        CHECK(ticks.last_error().empty());
+        if (!count("chart calculations", ticks.reads.size(), 14)) continue;
+        CHECK(ticks.reads.front().timestamp == day && ticks.reads.front().open == 99);
+        CHECK(ticks.reads.back().timestamp == 3 * day && ticks.reads.back().open == 110);
+        CHECK(ticks.reads.front().volume == 1 && ticks.reads.back().volume == 3);
+        const auto& middle = ticks.reads[8];
+        CHECK(middle.timestamp == 2 * day && middle.open == 101 && middle.high == 111
+              && middle.low == 99 && middle.close == 109 && middle.volume == 2);
+    }
+}
+
+void passthrough_reads_each_chart_stamp() {
+    // Two raw labels in the same calendar interval are two script bars.
+    const Bar input[] = {{70, 72, 68, 71, 4, 0}, {71, 74, 70, 73, 5, minute}};
+    Chart host(true, 200, 210, 190);
+    host.set_chart({{70, 73, 68, 72, 6, 0}, {72, 76, 70, 75, 7, minute}});
+    host.run(input, 2, "15", "15", false);
+    CHECK(host.last_error().empty());
+    if (!count("passthrough script bars", host.chart.size(), 2)) return;
+    CHECK(host.chart[0].timestamp == 0 && host.chart[0].close == 72);
+    CHECK(host.chart[1].timestamp == minute && host.chart[1].close == 75);
+}
+
+void flat_hour_keeps_its_reply() {
+    struct Buyer : ChartTicks {
+        void on_source_bar(const Bar& bar) override {
+            ChartTicks::on_source_bar(bar);
+            if (reads.size() == 1) strategy_entry("buy", true, na<double>(), na<double>(), 1);
+        }
+    } ticks;
+    constexpr auto day = 1440 * minute;
+    ticks.set_chart({{100, 106, 100, 105, 50, day}});
+    const Bar prices[] = {{100, 100, 100, 100, 0, day}, {105, 106, 104, 105, 8, day + 60 * minute}};
+    ticks.run(prices, 2, "1", "1D", true);
+    CHECK(ticks.last_error().empty());
+    if (!count("flat hour and traded hour", ticks.reads.size(), 8)
+        || !count("market order on flat open", ticks.fills.size(), 1)) return;
+    CHECK(ticks.fills.front() == 100);
+    CHECK(ticks.reads.front().volume == 8);
+    CHECK(ticks.reads[3].close == 100 && ticks.reads[4].close == 105);
+}
+
+void chart_edges_replace_minute_edges() {
+    // A crossing pair opens at 100. The chart also opens at 100, but
+    // its first minute opens at 105. The previous chart closes at 100
+    // even though the first minute of the crossing closes at 104.
+    const Bar left{100, 104, 100, 100, 15, 0};
+    const Bar right{100, 106, 99, 101, 15, 15 * minute};
+    std::vector<Bar> prices;
+    for (int i = 0; i < 30; ++i) prices.push_back({100, 100, 100, 100, 1, i * minute});
+    prices[14] = {100, 104, 100, 104, 1, 14 * minute};
+    prices[15] = {105, 106, 99, 100, 1, 15 * minute};
+    prices[29] = {100, 101, 100, 101, 1, 29 * minute};
+    std::vector<std::int64_t> slots;
+    for (int i = 0; i < 30; i += 2) slots.push_back((i == 14 ? 15 : i) * minute);
+    // Neither 104 nor 105 should be an extra halt. The buy stop trades
+    // on the way to 106, not at the first minute's 105.
+    Chart(true, 103, 106, 95).check(
+        {left, right}, prices, slots, 10300, 10600, 10600, 10300, "15", "15");
+    ChartTicks ticks;
+    ticks.set_chart({left, right});
+    ticks.run(prices.data(), static_cast<int>(prices.size()), "1", "15", true);
+    CHECK(ticks.last_error().empty());
+    const auto& coverage = ticks.history_tick_coverage();
+    if (!count("crossing chart bars", coverage.size(), 2)
+        || !count("crossing executions", ticks.reads.size(), 60)) return;
+    CHECK(coverage[0].actual_points == 28 && coverage[0].bodies == 28);
+    CHECK(coverage[1].actual_points == 32 && coverage[1].bodies == 32);
+    CHECK(ticks.reads[27].close == 100 && ticks.reads[28].close == 100 && ticks.reads[29].close == 99);
+    for (const auto& bar : ticks.reads) CHECK(bar.close != 104 && bar.close != 105);
+}
+
 } // namespace
 
 int main() {
+    history_and_coverage_share_the_daily_clock();
+    chart_rows_do_not_redate_other_days();
+    fill_calculation_reads_the_chart();
+    history_order_uses_input_volume();
+    chart_openings_survive_a_missing_middle_row();
+    passthrough_reads_each_chart_stamp();
+    hours_after_an_early_close();
+    flat_hour_keeps_its_reply();
+    dated_history_walk();
+    chart_mark_with_a_sparse_request();
+    chart_edges_replace_minute_edges();
+    chart_prints_around_smaller_bars();
+    daily_walk();
     clocks();
     session_walk(15 * 60);
     session_walk(24 * 60 + 8 * 60 + 45);

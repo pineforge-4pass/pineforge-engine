@@ -2,7 +2,7 @@
 
 #include <pineforge/bar.hpp>
 #include <pineforge/native_bar_views.hpp>
-
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -78,5 +78,17 @@ std::unique_ptr<NativeLowerPathSource> make_magnifier_path_source(
     const Bar* bars, int n, const std::string& input_tf,
     const std::string& script_tf, const std::string& session,
     const std::string& timezone);
+
+// The recorded chart columns share one ordered set of open times. They
+// supply the same boundary prints to the path builder and the script.
+using ChartLookup = std::function<std::optional<Bar>(std::int64_t)>;
+std::vector<HistoryTickCoverage> history_tick_window(
+    const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
+    const std::string& session, const std::string& timezone, bool magnified,
+    const ChartLookup& lookup);
+std::unique_ptr<NativeLowerPathSource> make_magnifier_path_source(
+    const Bar* bars, int n, const std::string& input_tf,
+    const std::string& script_tf, const std::string& session,
+    const std::string& timezone, const ChartLookup& lookup);
 
 }  // namespace pineforge::source

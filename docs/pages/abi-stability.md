@@ -11,10 +11,10 @@ against tomorrow's runtime — and tells you when it won't.
 From 1.0.0, within one `PINEFORGE_VERSION_MAJOR` (the
 [public contract](public-contract.md) is the full statement):
 
-- **`PF_ABI_VERSION` is 8.** The close-quantity and settlement-admission
-  slots are reserved and ignored since ABI 8. All published table lengths
-  and offsets are preserved. Rebuild strategy libraries: the old host-sized
-  intent value is rejected, and the loader refuses stamp 7. Stamp
+- **`PF_ABI_VERSION` is 8.** The full native callback table accepts
+  `on_close_units` for host-sized closes and `on_precommit` for settlement
+  decisions. Earlier table lengths require both slots to be `NULL` wherever
+  present. Rebuild strategy libraries: the loader refuses stamp 7. Stamp
   7 added `requested_qty_percent` to `PlacementSnapshot`. Version 1.15.0 raised the stamp to 6 when
   `pf_native_run_spec_v1` gained `limit_fill_penetration_ticks`; version 1.8.0
   raised it to 5 for the native order layouts. Earlier 1.x releases used ABI 4.
@@ -532,12 +532,24 @@ so no established continuation hash moves.
 The 1.11.0 step from v19 to v20 is an epoch move for a layout change:
 `CacheDefaults` gained `ledger_cache_max_bytes` and the cache policy classes
 (`include/pineforge/cache_policy.hpp`), and `PF_STREAM_ENGINE_LAYOUT_VERSION`
-moved from 3 to 4. It advances the engine, host and
-consumer to `engine_script_run_v20` and the host capability macro to
+moved from 3 to 4. It advanced the engine, host and
+consumer to `engine_script_run_v20` and the host capability macro to <!-- verified HEAD -->
 `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V20`; the domain tags and the state-hash
-recipes keep their names. A C++ object built against 1.10.x headers must be
+recipes kept their names. A C++ object built against 1.10.x headers must be
 rebuilt. `tests/test_ledger_cache_epoch_layout.cpp` fails the build when the
 layout of `CacheDefaults` changes under an unchanged epoch.
+
+The 2.0.0 step from v20 to v21 also follows a layout change. Since 1.16.0
+(layout stamp 20), `Trade` gained `exit_intent`, `entry_commission`,
+`exit_commission`, `cumulative_pnl` and `closes_before_entry`. `PyramidEntry`
+gained `opening_qty` and `closes_before_entry`. The engine, host and
+consumer move to `engine_script_run_v21` and the host capability macro to
+`PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V21`. Rebuild every C++ object that
+includes an engine header against the 2.0.0 headers and library.
+`test_engine_epoch_reject` uses the same member declaration in both
+epochs. It requires the live caller to link and the linker to reject the
+previous caller on its `BacktestEngine::broker_state_hash` symbol. It
+needs no frozen headers or receipts and runs neither caller.
 
 In 1.14.0, `PF_STREAM_ENGINE_LAYOUT_VERSION` moved from 4 to 5. Before
 creating a strategy, the 1.14.0 `pineforge-live` rejects a module that
@@ -628,7 +640,7 @@ differ from those for 17 only in their stamp row.
 
 | Matrix role | Internal identity |
 | --- | --- |
-| Live engine/host library | `engine_script_run_v20` |
+| Live engine/host library | `engine_script_run_v21` |
 | `host-e7cdf05` immutable provider | `engine_script_run_v15` | <!-- verified HEAD -->
 | `host-ab9714b` immutable provider | `engine_script_run_v16` | <!-- verified HEAD -->
 | `host-fc7aad6` immutable provider | `engine_script_run_v18` | <!-- verified HEAD -->
@@ -638,8 +650,8 @@ The verifier prepares seven immutable historical archives with the profile's
 compiler/settings and authenticates every receipt against the real archive and
 header bytes. The active transition control is deliberately narrower and
 executable: callers compiled against `host-fc7aad6` v18 link to its archive,
-callers compiled against live v20 link to the live archive, and both v18→v20
-and v20→v18 links must reject the exact epoch-qualified
+callers compiled against live v21 link to the live archive, and both v18→v21
+and v21→v18 links must reject the exact epoch-qualified
 `BacktestEngine::broker_state_hash` symbol. Settlement, script-host, and
 aggregate controls each exercise that pair; no caller executable is run. The
 `host-ab9714b` v16 archive stays the runtime-budget baseline

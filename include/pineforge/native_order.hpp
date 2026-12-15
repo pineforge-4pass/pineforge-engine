@@ -37,7 +37,7 @@ struct ReadThroughCacheStats;
 // so the friends below name that one class and no other.
 namespace pineforge {
 struct CacheCapacity;
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v21 {
 class NativeExecutionConsumer;
 }
 }
@@ -983,9 +983,8 @@ enum class RequestRejectReason : std::uint8_t {
     InvalidOwner = 4,
     InvalidQuantityBasis = 5,
     InvalidGroup = 6,
-    /// Filled lots on the requested side have reached max_open_lots, or a
-    /// frozen quantity fails the direction, max_abs_units or initial margin
-    /// check. A refused replacement keeps its target, priority and children.
+    /// Admission refused the placement, whether the quantity was stated
+    /// directly, frozen at acceptance or supplied by the host.
     PlacementAdmission = 7,
 };
 
@@ -2468,7 +2467,7 @@ private:
     friend class PreparedExecution;
     // The matcher reuses a row it scanned outside the heap through the place
     // its walk found the row at (book_generation, hold_scanned below).
-    friend class ::pineforge::engine_script_run_v20::NativeExecutionConsumer;
+    friend class ::pineforge::engine_script_run_v21::NativeExecutionConsumer;
     friend void stage_limit_penetration_policy(const WorkingRequestCore&,
                                               LimitPenetrationPolicy);
 
@@ -3055,7 +3054,7 @@ public:
 
     private:
         friend class LiveView;
-        friend class ::pineforge::engine_script_run_v20::NativeExecutionConsumer;
+        friend class ::pineforge::engine_script_run_v21::NativeExecutionConsumer;
         const_iterator(const WorkingRequestCore* core, BookCursor cursor) noexcept
             : core_(core), cursor_(cursor) {}
         // The spilled table's offset of the row the iterator stands on, 0

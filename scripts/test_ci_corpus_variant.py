@@ -92,6 +92,7 @@ COMMAND_CENSUS_EXEMPTIONS = (
     ('scripts/test_run_json_outputs.py', 'unnamed before this change'),
     ('scripts/test_run_pytest_no_skips.py', 'unnamed before this change'),
     ('scripts/test_run_strategy_aux_feed.py', 'unnamed before this change'),
+    ('scripts/test_run_strategy_daily_plan.py', 'runs as the CTest row test_run_strategy_daily_plan'),
     ('scripts/test_run_strategy_dump_book.py', 'unnamed before this change'),
     ('scripts/test_run_strategy_emit_window.py', 'unnamed before this change'),
     ('scripts/test_run_strategy_identity.py', 'unnamed before this change'),

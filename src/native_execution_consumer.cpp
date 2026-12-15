@@ -37,7 +37,7 @@
 #include "native_cohort_target_work.hpp"
 #include "native_opening_membership.hpp"
 namespace pineforge {
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v21 {
 namespace {
 static_assert(sizeof(NativeCoordinate) == 80
               && offsetof(NativeCoordinate, completion) == 74
@@ -2363,6 +2363,7 @@ void NativeExecutionConsumer::detach_bar_views() noexcept {
         descriptor->close_ms = nullptr;
     }
     active_bar_views_.slots.clear();
+    active_bar_views_.chart_labels.clear();
     active_bar_views_.lower_path.reset();
     active_bar_views_.lower_segment = {nullptr, 0};
     pending_bar_views_ = {};
@@ -2947,15 +2948,8 @@ NativeExecutionConsumer::script_interval_resolved(std::int64_t timestamp) const 
         // (prepare_day_labels), and a lookup by that label is the bar's own
         // (day_label_origin); its span, closes and successors stay the
         // calendar's.
-        if (interval && !day_labels_.empty()) {
-            const auto found = std::lower_bound(
-                day_labels_.begin(), day_labels_.end(), interval->open_ms,
-                [](const std::pair<std::int64_t, std::int64_t>& entry, std::int64_t open) {
-                    return entry.first < open;
-                });
-            if (found != day_labels_.end() && found->first == interval->open_ms)
-                interval->open_ms = found->second;
-        }
+        if (interval && !day_labels_.empty())
+            interval->open_ms = chart_label(day_labels_, interval->open_ms);
     }
     if (cache.script_held) cache.script_prior = {true, cache.script_ts, cache.script_interval};
     cache.script_ts = timestamp;
@@ -2989,6 +2983,13 @@ void NativeExecutionConsumer::prepare_day_labels(const BacktestEngine& engine,
     day_labels_.clear();
     if (!script_tf_.valid() || internal::native_feed_period(script_tf_) != internal::daily_feed_period
         || !input_tf_.is_fixed() || uses_raw_label_partition()) return;
+    day_labels_ = resolve_day_labels(engine, calendar_, script_tf_, input_bars, n_input);
+    if (!day_labels_.empty()) interval_cache_.clear();
+}
+
+NativeExecutionConsumer::DayLabels NativeExecutionConsumer::resolve_day_labels(
+        const BacktestEngine& engine, const native_calendar::SessionCalendar& calendar,
+        const native_calendar::Timeframe& timeframe, const Bar* input_bars, int n_input) {
     const std::vector<Bar>* daily = nullptr;
     for (const auto& feed : engine.native_security_feeds_) {
         if (feed.seconds == kSecPerDay && !feed.bars.empty()) {
@@ -2997,13 +2998,23 @@ void NativeExecutionConsumer::prepare_day_labels(const BacktestEngine& engine,
             break;
         }
     }
-    if (daily == nullptr) return;
+    if (daily == nullptr) return {};
+    return resolve_day_labels(calendar, timeframe, input_bars, n_input, daily->size(),
+                              [daily](std::size_t i) { return (*daily)[i].timestamp; });
+}
+
+NativeExecutionConsumer::DayLabels NativeExecutionConsumer::resolve_day_labels(
+        const native_calendar::SessionCalendar& calendar, const native_calendar::Timeframe& timeframe,
+        const Bar* input_bars, int n_input, std::size_t days,
+        const std::function<std::int64_t(std::size_t)>& stamp) {
+    DayLabels labels;
+    native_calendar::SessionDayMemo memo;
     // The first in-session instant at or after `ms`, walking at most a
     // fortnight of session days.
     const auto covered_instant = [&](std::int64_t ms) -> std::optional<std::int64_t> {
         std::int64_t at = ms;
         for (int guard = 0; guard < 16; ++guard) {
-            const auto day = native_calendar::session_day_at(calendar_, at, calendar_memo_);
+            const auto day = native_calendar::session_day_at(calendar, at, memo);
             if (!day) return std::nullopt;
             for (const auto& span : day->spans) {
                 if (span.second > ms) return std::max(ms, span.first);
@@ -3014,38 +3025,50 @@ void NativeExecutionConsumer::prepare_day_labels(const BacktestEngine& engine,
         return std::nullopt;
     };
     std::int64_t last_open = std::numeric_limits<std::int64_t>::min();
-    for (const Bar& bar : *daily) {
-        const auto covered = covered_instant(bar.timestamp);
+    for (std::size_t i = 0; i < days; ++i) {
+        const auto label = stamp(i);
+        const auto covered = covered_instant(label);
         if (!covered) continue;
         const auto interval = native_calendar::interval_containing(
-            calendar_, script_tf_, *covered, calendar_memo_);
+            calendar, timeframe, *covered, memo);
         if (!interval || interval->open_ms <= last_open) continue;
         last_open = interval->open_ms;
-        if (interval->open_ms == bar.timestamp) continue;
+        if (interval->open_ms == label) continue;
         if (input_bars != nullptr && n_input > 0) {
-            const std::int64_t from = std::min(bar.timestamp, interval->open_ms);
-            const std::int64_t to = std::max(bar.timestamp, interval->open_ms);
+            const std::int64_t from = std::min(label, interval->open_ms);
+            const std::int64_t to = std::max(label, interval->open_ms);
             const Bar* first = std::lower_bound(
                 input_bars, input_bars + n_input, from,
                 [](const Bar& input, std::int64_t at) { return input.timestamp < at; });
             if (first != input_bars + n_input && first->timestamp < to) continue;
         }
-        day_labels_.emplace_back(interval->open_ms, bar.timestamp);
+        labels.emplace_back(interval->open_ms, label);
     }
-    // A D interval resolved before the labels existed is resolved again.
-    if (!day_labels_.empty()) interval_cache_.clear();
+    return labels;
 }
 
-std::int64_t NativeExecutionConsumer::day_label_origin(std::int64_t timestamp) const {
+std::int64_t NativeExecutionConsumer::chart_label(const DayLabels& labels, std::int64_t open) {
+    const auto found = std::lower_bound(labels.begin(), labels.end(), open,
+        [](const auto& entry, std::int64_t stamp) { return entry.first < stamp; });
+    return found != labels.end() && found->first == open ? found->second : open;
+}
+
+std::int64_t NativeExecutionConsumer::calendar_open_for(std::int64_t timestamp) const {
     if (day_labels_.empty()) return timestamp;
     const auto found = std::lower_bound(
         day_labels_.begin(), day_labels_.end(), timestamp,
         [](const std::pair<std::int64_t, std::int64_t>& entry, std::int64_t label) {
             return entry.second < label;
         });
-    if (found != day_labels_.end() && found->second == timestamp && found->first > timestamp)
-        return found->first;
-    return timestamp;
+    return found != day_labels_.end() && found->second == timestamp ? found->first : timestamp;
+}
+
+std::int64_t NativeExecutionConsumer::day_label_origin(std::int64_t timestamp) const {
+    return std::max(timestamp, calendar_open_for(timestamp));
+}
+
+std::int64_t NativeExecutionConsumer::chart_open_for(std::int64_t script_open) const {
+    return chart_label(active_bar_views_.chart_labels, calendar_open_for(script_open));
 }
 
 bool NativeExecutionConsumer::validate_undetected_begin(
@@ -16192,7 +16215,7 @@ int BacktestEngine::set_scratch_live_order_ids_limit(std::uint64_t limit) {
     return 0;
 }
 
-}  // inline namespace engine_script_run_v20
+}  // inline namespace engine_script_run_v21
 
 // The portable run-spec digest lives here, in the one translation unit that
 // owns `hash_spec` (see its definition above, beside the continuation fold),
@@ -16232,7 +16255,7 @@ std::uint64_t native_run_spec_digest(const NativeRunSpec& spec, const NativeBarV
 }  // namespace pineforge
 
 // Dormant matcher helpers preserve eager behavior through a derived price index.
-namespace pineforge::engine_script_run_v20 {
+namespace pineforge::engine_script_run_v21 {
 
 bool NativeExecutionConsumer::dormant_segment_finite(double from, double to) noexcept {
     return std::isfinite(from) && std::isfinite(to);
@@ -16556,9 +16579,9 @@ void NativeExecutionConsumer::prepare_match_book_scratch() {
     static_cast<DormantBookScratchBacking&>(*run->backing).prepare();
 }
 
-}  // namespace pineforge::engine_script_run_v20
+}  // namespace pineforge::engine_script_run_v21
 
-namespace pineforge::engine_script_run_v20 {
+namespace pineforge::engine_script_run_v21 {
 
 bool NativeExecutionConsumer::cohort_opening_index_current() const noexcept {
     // settlement_generation_ advances before EVERY settlement attempt,
@@ -16682,4 +16705,4 @@ std::int64_t NativeExecutionConsumer::fixed_clock_seat(
     return horizon_ms;
 }
 
-}  // namespace pineforge::engine_script_run_v20
+}  // namespace pineforge::engine_script_run_v21

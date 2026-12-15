@@ -557,7 +557,7 @@ def main() -> int:
     args.receipt.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
     summary = result["summary"]
     print(f"settlement C++ ABI: {summary['compiled']} callers compiled; "
-          f"{summary['linked']} positive links; {summary['rejected']} v18/v20 rejections; "
+          f"{summary['linked']} positive links; {summary['rejected']} v18/v21 rejections; "
           "no executable run")
     return 0
 

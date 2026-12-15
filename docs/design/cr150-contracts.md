@@ -79,7 +79,7 @@ state hashes; completion is published with the successful trailer.
 
 | File / declaration | DESIGN / amendment authority | Implementing lane |
 |---|---|---|
-| `include/pineforge/trade_ledger.hpp`: `engine_script_run_v20::TradeLedger`, type aliases, lifetime/copy/move declarations, opaque `State` | 3.4:612-620; 6:1344-1347 | L8a |
+| `include/pineforge/trade_ledger.hpp`: `engine_script_run_v21::TradeLedger`, type aliases, lifetime/copy/move declarations, opaque `State` | 3.4:612-620; 6:1344-1347 | L8a |
 | `TradeLedger::clear()` | Amendment T1: size 0, base 0 | L8a |
 | `TradeLedger::reserve(size_type)` | Amendment T1: a capacity hint | L8a |
 | `TradeLedger::size() const`, `base() const` | 3.4:613-618 | L8a |

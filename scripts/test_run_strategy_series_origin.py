@@ -207,10 +207,8 @@ class DeclaredOriginTests(unittest.TestCase):
         # trading window opens on that bar too (_tv_open_start); the origin still
         # comes from the record, as the feed that starts after it shows below.
         self.assertEqual(metadata.get(ORIGIN_KEY), ORIGIN)
-        # expectation corrected: ENTRY - MIN15 -> ORIGIN, because _tv_open_start opens
-        # the first run on TV's first computed bar when it is loaded.
+        # Trading starts on the recorded first computed bar when it is loaded.
         self.assertEqual(calls[0]["trade_start_time_ms"], ORIGIN)
-        # expectation corrected: assertNotEqual -> assertEqual, for the same reason.
         self.assertEqual(metadata.get(ORIGIN_KEY), calls[0]["trade_start_time_ms"])
         self.assertNotEqual(metadata.get(ORIGIN_KEY), first)
         # The feed is handed over whole: nothing trims it to the origin.
@@ -228,8 +226,7 @@ class DeclaredOriginTests(unittest.TestCase):
         # The reference's bar is declared as it is, earlier than the feed.
         self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, 0)])
         self.assertLess(metadata.get(ORIGIN_KEY, first), first)
-        # expectation corrected: ENTRY - MIN15 -> first, because _tv_open_start opens the
-        # first run on the first loaded bar after TV's first computed bar.
+        # Trading starts on the first available bar after the recorded origin.
         self.assertEqual(calls[0]["trade_start_time_ms"], first)
         self.assertEqual(calls[0]["bars_csv"], feed)
         self.assertIsNone(calls[0].get("ohlcv_start_ms"))

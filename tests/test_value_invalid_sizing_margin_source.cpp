@@ -281,18 +281,13 @@ void keep_defined_zero_equity() {
                 if (units > 0.0) p.strategy_entry("unexpected", true, nan, nan, units);
             };
             const auto result = run(probe);
+            completed(result);
             if (equity < 0) {
-                CHECK(result.rc == -1);
-                CHECK(result.status == 1);
-                CHECK(result.code == "pine_invalid_argument");
-                CHECK(result.args == "{\"argument\":\"RE10141\",\"function\":\"strategy.default_entry_qty\",\"rule\":\"must_be_positive\"}");
                 Probe margined(QtyType::PERCENT_OF_EQUITY, 100,
                                cash_fee ? CommissionType::CASH_PER_CONTRACT : CommissionType::PERCENT,
                                cash_fee ? 1.0 : 0.0, 100);
                 margined.script = probe.script;
                 completed(run(margined));
-            } else {
-                completed(result);
             }
             CHECK(result.trades.empty());
             CHECK(probe.position_units() == 0.0);

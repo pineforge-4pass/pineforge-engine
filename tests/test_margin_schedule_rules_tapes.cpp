@@ -438,7 +438,10 @@ int main() {
                 forward_checked, specs.size());
 
     // Repeat the recorded short with a distant buy stop beside the exit.
-    // The two margin calls still precede the final stop at the same high.
+    // Recorded on TradingView (2026-12-15):
+    // 19:30 margin call of 1 at 11.42
+    // 19:45 margin call of 32 at 11.53
+    // 19:45 stop exit fills 483 at 11.53
     constexpr std::int64_t first = 1774035000000, high = 1774035900000;
     const auto original = std::find_if(specs.begin(), specs.end(), [](const Spec& spec) {
         return spec.events.size() == 3 && spec.events[0].kind == "entry"

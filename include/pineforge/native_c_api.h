@@ -1060,8 +1060,8 @@ typedef enum pf_native_reject_reason_e {
     PF_NATIVE_REJECT_INVALID_OWNER          = 4,
     PF_NATIVE_REJECT_INVALID_QUANTITY_BASIS = 5,
     PF_NATIVE_REJECT_INVALID_GROUP          = 6,
-    PF_NATIVE_REJECT_PLACEMENT_ADMISSION    = 7  /**< The lot limit or a frozen quantity
-                                                  *   prevents opening at placement. */
+    PF_NATIVE_REJECT_PLACEMENT_ADMISSION    = 7  /**< Admission refused the placement, whether the quantity
+                                                  *   was stated directly, frozen at acceptance or supplied by the host. */
 } pf_native_reject_reason_t;
 
 /** Why a live request left the book unfilled — `native_order::CancelReason`:

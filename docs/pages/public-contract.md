@@ -101,11 +101,10 @@ The 1.15.0 loader refuses a library stamped 5 before calling strategy entry
 points. Rebuild strategy libraries against the matching headers and archive.
 The C report and trade layouts do not change in either release.
 
-The native C table's close-quantity and settlement-admission slots are
-reserved and ignored since ABI 8. Their offsets and all published table
-sizes are preserved. Rebuild modules against the matching headers and
-archive: the old host-sized intent value is rejected.
-<!-- expectation corrected: 7 -> 8, because the old host-sized intent is rejected. -->
+ABI 8 originally reserved `on_close_units` and `on_precommit`. The current
+full native C callback table accepts them for host-sized closes and
+settlement decisions. Shorter tables must leave both slots `NULL` wherever
+present. Rebuild modules against the matching headers and archive.
 
 ## Versions
 
@@ -139,7 +138,7 @@ The C ABI is `<pineforge/pineforge.h>` and the native host API
 `<pineforge/native_c_api.h>` it includes: the `PF_API` functions, the `pf_*`
 structs and enumerations, and the `PF_*` constants.
 
-- **`PF_ABI_VERSION` is 8.** It was 6 from 1.15.0, 5 from 1.8.0 and 4 in
+- **`PF_ABI_VERSION` is 8.** It was 7 in 1.16.0, 6 in 1.15.0, 5 from 1.8.0 and 4 in
   earlier 1.x releases.
   It versions module compatibility as well as the layouts a
   caller allocates or strides over (`pf_report_t`, `pf_trade_t`, the metrics
@@ -434,27 +433,33 @@ and `<pineforge/native_module.hpp>` (@ref native_engine).
 
 ## The script ABI epoch and state hashes
 
-- **The script ABI epoch is `engine_script_run_v20` from 1.11.0.** Through
-  1.10.x the promise was one epoch, `engine_script_run_v19`, for every 1.x <!-- verified HEAD -->
-  release; 1.11.0 is an explicit exception to it. It moved the epoch from
-  `engine_script_run_v19` to `engine_script_run_v20` because <!-- verified HEAD -->
-  `PF_STREAM_ENGINE_LAYOUT_VERSION` moved from 3 to 4 and the layout of the
-  public `CacheDefaults` struct changed. A user rebuilds every C++ object
-  that includes an engine header (strategy modules, native hosts) against the
-  1.11.0 headers and archive, as the pairing rule above already requires. The
-  C API only gains functions, and the caller-allocated C report and trade
-  layouts are unchanged. The domain tags below do not change with the epoch
-  name. The epoch is the inline namespace of `BacktestEngine`,
-  `NativeStrategyHost` and the execution consumer, and
-  `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V20` announces it.
+- **The script ABI epoch is `engine_script_run_v21` from 2.0.0.** Rebuild
+  every C++ object that includes an engine header, including strategy modules
+  and native hosts, against the 2.0.0 headers and library. Since 1.16.0
+  (layout stamp 20), `Trade` gained `exit_intent`, separate entry and exit
+  commissions, `cumulative_pnl` and `closes_before_entry`. `PyramidEntry`
+  gained `opening_qty` and `closes_before_entry`. The inline namespace of
+  `BacktestEngine`, `NativeStrategyHost` and the execution consumer puts the
+  epoch in their symbols so the linker can reject an old caller before it
+  reads the new layout. `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V21` announces
+  this epoch. The domain tags below are independent of the namespace name.
+  The earlier move from `engine_script_run_v19` to `engine_script_run_v20` <!-- verified HEAD -->
+  in 1.11.0 was an exception to the original 1.x promise: `CacheDefaults`
+  changed layout and `PF_STREAM_ENGINE_LAYOUT_VERSION` moved from 3 to 4.
+  Separately, the C ABI moved from 7 to 8. The C API adds
+  `strategy_stream_push_calculation` and `strategy_set_trade_totals_fd_v1`;
+  the caller-allocated `pf_report_t` and `pf_trade_t` keep their layouts.
   `scripts/check_native_cpp_versions.py` and
   `scripts/check_aggregate_cpp_versions.py` pin the one live epoch; the CTest
   rows `test_script_cpp_abi`, `test_settlement_cpp_abi` and
-  `test_aggregate_cpp_versions_runtime` link callers built against the frozen
-  v18 headers (`host-fc7aad6`) and against the live ones, and require the
-  mismatched pairs to fail on the epoch-qualified
-  `BacktestEngine::broker_state_hash` symbol (`scripts/ci_verify.py` requires
-  their prepared receipts, so none of them skips there).
+  `test_aggregate_cpp_versions_runtime` require the frozen v18 headers
+  (`host-fc7aad6`) and prepared receipts. They check both matching pairs
+  and require both mismatches to name the epoch-qualified
+  `BacktestEngine::broker_state_hash` symbol. The public CTest row
+  `test_engine_epoch_reject` needs only the public tree and the built
+  library. It requires the live declaration to link and the same declaration
+  in the previous release's namespace to be rejected on that symbol. It
+  runs neither caller.
 - **State-hash recipes belong to the epoch.** The recipe of each state hash,
   which fields it folds and how they are encoded, for the broker-state hash
   (`strategy_broker_state_hash`, the per-bar `pf_report_t::broker_state_hash`

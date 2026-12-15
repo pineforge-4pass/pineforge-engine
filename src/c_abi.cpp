@@ -89,9 +89,9 @@
 namespace pineforge {
 void clear_native_c_host_refusal_error(BacktestEngine* engine) noexcept;
 bool native_c_host_in_postrun_hook_frame(BacktestEngine* engine) noexcept;
-inline namespace engine_script_run_v20 { void native_stream_snapshot_report(BacktestEngine* engine, ReportC* out); }
-inline namespace engine_script_run_v20 { bool native_selected_query_closed(const BacktestEngine* engine) noexcept; }
-inline namespace engine_script_run_v20 {
+inline namespace engine_script_run_v21 { void native_stream_snapshot_report(BacktestEngine* engine, ReportC* out); }
+inline namespace engine_script_run_v21 { bool native_selected_query_closed(const BacktestEngine* engine) noexcept; }
+inline namespace engine_script_run_v21 {
 const char* native_run_warnings(const BacktestEngine*) noexcept;
 // The private bridges behind the execution observer and selected-window
 // exports at the end of this file. The native consumer defines them and owns

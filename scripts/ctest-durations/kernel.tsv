@@ -189,6 +189,7 @@ test_e6_entry_bar_mask_declaration	0.01
 test_eigen_fallback_archive_hash	0.26
 test_ema_seed_overflow	0.01
 test_emit_abi_export_list	2.00
+test_engine_epoch_reject	6.06
 test_entrypoint_compile_limits	189.73
 test_entrypoint_cpp_attest	0.97
 test_example_runner	2.54

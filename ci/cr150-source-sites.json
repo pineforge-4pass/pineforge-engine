@@ -3227,7 +3227,7 @@
    "symbol": "synthetic_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class OpenReportRowSource #1",
     "void push_back ( const Trade & row ) #1"
    ],
@@ -3240,7 +3240,7 @@
    "symbol": "synthetic_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class OpenReportRowSource #1",
     "void push_back ( Trade && row ) #1"
    ],
@@ -3253,7 +3253,7 @@
    "symbol": "<temp:const_iterator>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class OpenReportRowSource #1"
    ],
    "cls": "temp",
@@ -3265,7 +3265,7 @@
    "symbol": "<temp:const_iterator>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class OpenReportRowSource #1",
     "class const_iterator #1"
    ],
@@ -3278,7 +3278,7 @@
    "symbol": "<temp:const_iterator>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class OpenReportRowSource #1",
     "class const_iterator #1"
    ],
@@ -3291,7 +3291,7 @@
    "symbol": "begin",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class OpenReportRowSource #1"
    ],
    "cls": "decl",
@@ -3303,7 +3303,7 @@
    "symbol": "<temp:const_iterator>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class OpenReportRowSource #1",
     "const_iterator begin ( ) const #1"
    ],
@@ -3316,7 +3316,7 @@
    "symbol": "end",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class OpenReportRowSource #1"
    ],
    "cls": "decl",
@@ -3328,7 +3328,7 @@
    "symbol": "<temp:const_iterator>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class OpenReportRowSource #1",
     "const_iterator end ( ) const #1"
    ],
@@ -3341,7 +3341,7 @@
    "symbol": "materialized_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class OpenReportRowSource #1"
    ],
    "cls": "decl",
@@ -3353,7 +3353,7 @@
    "symbol": "synthetic_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class OpenReportRowSource #1"
    ],
    "cls": "decl",
@@ -3486,7 +3486,7 @@
    "symbol": "pyramid_entries_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3498,7 +3498,7 @@
    "symbol": "account_currency_fx_timestamps_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3510,7 +3510,7 @@
    "symbol": "account_currency_fx_rates_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3522,7 +3522,7 @@
    "symbol": "chart_timezone_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3534,7 +3534,7 @@
    "symbol": "inputs_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3546,7 +3546,7 @@
    "symbol": "syminfo_metadata_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3558,7 +3558,7 @@
    "symbol": "get_input_string",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3570,7 +3570,7 @@
    "symbol": "equity_curve_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3582,7 +3582,7 @@
    "symbol": "broker_state_hashes_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3594,7 +3594,7 @@
    "symbol": "input_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3606,7 +3606,7 @@
    "symbol": "script_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3618,7 +3618,7 @@
    "symbol": "stream_order_actions_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3630,7 +3630,7 @@
    "symbol": "tf",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "struct SecurityEvalState #1"
    ],
@@ -3643,7 +3643,7 @@
    "symbol": "native_bars_by_label",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "struct SecurityEvalState #1"
    ],
@@ -3656,7 +3656,7 @@
    "symbol": "evaluator_input_tf",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "struct SecurityEvalState #1"
    ],
@@ -3669,7 +3669,7 @@
    "symbol": "security_eval_states_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3681,7 +3681,7 @@
    "symbol": "security_input_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3693,7 +3693,7 @@
    "symbol": "tf",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "struct NativeSecurityFeed #1"
    ],
@@ -3706,7 +3706,7 @@
    "symbol": "bars",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "struct NativeSecurityFeed #1"
    ],
@@ -3719,7 +3719,7 @@
    "symbol": "native_security_feeds_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3731,7 +3731,7 @@
    "symbol": "daily_stamp_calendar_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3743,7 +3743,7 @@
    "symbol": "trace_buffer_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3755,7 +3755,7 @@
    "symbol": "trace_names_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3767,7 +3767,7 @@
    "symbol": "trace_name_index_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3779,7 +3779,7 @@
    "symbol": "last_error_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3791,7 +3791,7 @@
    "symbol": "equity_curve_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void record_equity_point ( int64_t script_bar_ts ) #1",
     "if ( summary ) #1"
@@ -3805,7 +3805,7 @@
    "symbol": "fold",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void record_equity_point ( int64_t script_bar_ts ) #1",
     "if ( metrics_streaming_ . fold ) #1"
@@ -3819,7 +3819,7 @@
    "symbol": "closed_trade_entry_comment",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3831,7 +3831,7 @@
    "symbol": "<temp:string>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "std :: string closed_trade_entry_comment ( int idx ) const #1"
    ],
@@ -3844,7 +3844,7 @@
    "symbol": "closed_trade_exit_comment",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3856,7 +3856,7 @@
    "symbol": "<temp:string>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "std :: string closed_trade_exit_comment ( int idx ) const #1"
    ],
@@ -3869,7 +3869,7 @@
    "symbol": "closed_trade_entry_id",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3881,7 +3881,7 @@
    "symbol": "<temp:string>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "std :: string closed_trade_entry_id ( int idx ) const #1"
    ],
@@ -3894,7 +3894,7 @@
    "symbol": "closed_trade_exit_id",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3906,7 +3906,7 @@
    "symbol": "<temp:string>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "std :: string closed_trade_exit_id ( int idx ) const #1"
    ],
@@ -3919,7 +3919,7 @@
    "symbol": "closed_trade_direction",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3931,7 +3931,7 @@
    "symbol": "open_trade_direction",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3943,7 +3943,7 @@
    "symbol": "open_trade_entry_comment",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3955,7 +3955,7 @@
    "symbol": "open_trade_entry_id",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3967,7 +3967,7 @@
    "symbol": "position_entry_name",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3979,7 +3979,7 @@
    "symbol": "quote_execution_commissions",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -3991,7 +3991,7 @@
    "symbol": "inputs_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_input ( const std :: string & key , const std :: string & value ) #1"
    ],
@@ -4004,7 +4004,7 @@
    "symbol": "chart_timezone_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_chart_timezone ( const std :: string & tz ) #1"
    ],
@@ -4017,7 +4017,7 @@
    "symbol": "timezone",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_syminfo_timezone ( const std :: string & tz ) #1"
    ],
@@ -4030,7 +4030,7 @@
    "symbol": "session",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_syminfo_session ( const std :: string & s ) #1"
    ],
@@ -4043,7 +4043,7 @@
    "symbol": "type",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_syminfo_type ( const std :: string & t ) #1"
    ],
@@ -4056,7 +4056,7 @@
    "symbol": "type",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "bool set_syminfo_string ( const std :: string & key , const std :: string & value ) #1",
     "switch ( detail :: input_code ( key ) ) #1"
@@ -4070,7 +4070,7 @@
    "symbol": "ticker",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "bool set_syminfo_string ( const std :: string & key , const std :: string & value ) #1",
     "switch ( detail :: input_code ( key ) ) #1"
@@ -4084,7 +4084,7 @@
    "symbol": "tickerid",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "bool set_syminfo_string ( const std :: string & key , const std :: string & value ) #1",
     "switch ( detail :: input_code ( key ) ) #1"
@@ -4098,7 +4098,7 @@
    "symbol": "currency",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "bool set_syminfo_string ( const std :: string & key , const std :: string & value ) #1",
     "switch ( detail :: input_code ( key ) ) #1"
@@ -4112,7 +4112,7 @@
    "symbol": "basecurrency",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "bool set_syminfo_string ( const std :: string & key , const std :: string & value ) #1",
     "switch ( detail :: input_code ( key ) ) #1"
@@ -4126,7 +4126,7 @@
    "symbol": "description",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "bool set_syminfo_string ( const std :: string & key , const std :: string & value ) #1",
     "switch ( detail :: input_code ( key ) ) #1"
@@ -4140,7 +4140,7 @@
    "symbol": "volumetype",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "bool set_syminfo_string ( const std :: string & key , const std :: string & value ) #1",
     "switch ( detail :: input_code ( key ) ) #1"
@@ -4154,7 +4154,7 @@
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_syminfo_mintick ( double m ) #1"
    ],
@@ -4167,7 +4167,7 @@
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1"
    ],
@@ -4180,7 +4180,7 @@
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1",
     "+ + i ) #1"
@@ -4194,7 +4194,7 @@
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1",
     "+ + i ) #1"
@@ -4208,7 +4208,7 @@
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1",
     "+ + i ) #2"
@@ -4222,7 +4222,7 @@
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1",
     "+ + i ) #2"
@@ -4236,7 +4236,7 @@
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1",
     "+ + i ) #2"
@@ -4250,7 +4250,7 @@
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1",
     "+ + i ) #2"
@@ -4264,7 +4264,7 @@
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1",
     "+ + i ) #2"
@@ -4278,7 +4278,7 @@
    "symbol": "thresholds",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1"
    ],
@@ -4291,7 +4291,7 @@
    "symbol": "ticks",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_price_tick_table ( const double * thresholds , const double * ticks , int threshold_count ) #1"
    ],
@@ -4304,7 +4304,7 @@
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_syminfo_pointvalue ( double pv ) #1"
    ],
@@ -4317,7 +4317,7 @@
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "void set_path_order ( int mode ) #1"
    ],
@@ -4330,7 +4330,7 @@
    "symbol": "message",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "public : struct OutputEvent #1"
    ],
@@ -4343,7 +4343,7 @@
    "symbol": "output_series_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -4355,7 +4355,7 @@
    "symbol": "output_open_ms_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -4367,7 +4367,7 @@
    "symbol": "output_close_ms_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -4379,7 +4379,7 @@
    "symbol": "output_events_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -4391,7 +4391,7 @@
    "symbol": "output_ordinals_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -4403,7 +4403,7 @@
    "symbol": "output_constants_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -4415,7 +4415,7 @@
    "symbol": "output_constant_written_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1"
    ],
    "cls": "decl",
@@ -4427,7 +4427,7 @@
    "symbol": "path",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "struct ReportSinkState #1"
    ],
@@ -4440,7 +4440,7 @@
    "symbol": "end",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #2",
+    "inline namespace engine_script_run_v21 #2",
     "class BacktestEngine #1",
     "double lot_profit ( double entry , double mark , double units , bool is_long , double fx ) const #1"
    ],
@@ -6634,7 +6634,7 @@
    "symbol": "entry_label",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct NativeOpenLot #1"
    ],
    "cls": "decl",
@@ -6646,7 +6646,7 @@
    "symbol": "entry_comment",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct NativeOpenLot #1"
    ],
    "cls": "decl",
@@ -6658,7 +6658,7 @@
    "symbol": "closed_row_pnl",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct NativePrecommitView #1"
    ],
    "cls": "decl",
@@ -6670,7 +6670,7 @@
    "symbol": "closed_row_pnl",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct NativeCurrentExecutionPreview #1"
    ],
    "cls": "decl",
@@ -6682,7 +6682,7 @@
    "symbol": "input_tf",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct NativeBeginArgs #1"
    ],
    "cls": "decl",
@@ -6694,7 +6694,7 @@
    "symbol": "script_tf",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct NativeBeginArgs #1"
    ],
    "cls": "decl",
@@ -6706,7 +6706,7 @@
    "symbol": "subscriptions",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeStrategyHost : public BacktestEngine #1"
    ],
    "cls": "decl",
@@ -6718,7 +6718,7 @@
    "symbol": "subscriptions",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeStrategyHost : public BacktestEngine #1"
    ],
    "cls": "decl",
@@ -6730,7 +6730,7 @@
    "symbol": "native_working_requests",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeStrategyHost : public BacktestEngine #1"
    ],
    "cls": "decl",
@@ -6742,7 +6742,7 @@
    "symbol": "native_open_lots",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeStrategyHost : public BacktestEngine #1"
    ],
    "cls": "decl",
@@ -6754,7 +6754,7 @@
    "symbol": "native_events",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeStrategyHost : public BacktestEngine #1"
    ],
    "cls": "decl",
@@ -14585,7 +14585,7 @@
    "symbol": "<temp:const_iterator>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class TradeLedger #1"
    ],
    "cls": "temp",
@@ -14597,7 +14597,7 @@
    "symbol": "<temp:const_iterator>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class TradeLedger #1",
     "class const_iterator #1"
    ],
@@ -14610,7 +14610,7 @@
    "symbol": "<temp:const_iterator>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class TradeLedger #1",
     "class const_iterator #1"
    ],
@@ -14623,7 +14623,7 @@
    "symbol": "entry_id_at",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class TradeLedger #1"
    ],
    "cls": "decl",
@@ -14635,7 +14635,7 @@
    "symbol": "entry_comment_at",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class TradeLedger #1"
    ],
    "cls": "decl",
@@ -14647,7 +14647,7 @@
    "symbol": "exit_comment_at",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class TradeLedger #1"
    ],
    "cls": "decl",
@@ -14659,7 +14659,7 @@
    "symbol": "exit_id_at",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class TradeLedger #1"
    ],
    "cls": "decl",
@@ -14671,7 +14671,7 @@
    "symbol": "begin",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class TradeLedger #1"
    ],
    "cls": "decl",
@@ -14683,7 +14683,7 @@
    "symbol": "end",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class TradeLedger #1"
    ],
    "cls": "decl",
@@ -14964,7 +14964,7 @@
    "symbol": "v",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "inline void hash_str_double_map ( BrokerStateHashSink & f , const std :: unordered_map < std :: string , double > & m ) #1"
    ],
    "cls": "decl",
@@ -14976,7 +14976,7 @@
    "symbol": "keys",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "inline void hash_token_owned_map ( BrokerStateHashSink & f , const std :: unordered_map < uint64_t , std :: unordered_map < std :: string , double > > & m ) #1"
    ],
    "cls": "decl",
@@ -14988,7 +14988,7 @@
    "symbol": "keys",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "inline void hash_token_owned_map ( BrokerStateHashSink & f , const std :: unordered_map < uint64_t , std :: unordered_map < std :: string , double > > & m ) #1"
    ],
    "cls": "grow",
@@ -15000,7 +15000,7 @@
    "symbol": "keys",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "inline void hash_token_owned_map ( BrokerStateHashSink & f , const std :: unordered_map < uint64_t , std :: unordered_map < std :: string , double > > & m ) #1"
    ],
    "cls": "grow",
@@ -15012,7 +15012,7 @@
    "symbol": "v",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "inline void hash_str_set ( BrokerStateHashSink & f , const std :: unordered_set < std :: string > & s ) #1"
    ],
    "cls": "decl",
@@ -16209,7 +16209,7 @@
    "symbol": "syminfo_metadata_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void BacktestEngine :: set_syminfo_metadata ( const std :: string & key , double value ) #1"
    ],
    "cls": "subscript",
@@ -16891,7 +16891,7 @@
    "symbol": "result",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct TradeLedger :: State #1",
     "struct HistoryBacking #1",
     "void transfer ( bool write , std :: uint64_t offset , void * data , size_type length ) const #1",
@@ -16906,7 +16906,7 @@
    "symbol": "directory",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct TradeLedger :: State #1"
    ],
    "cls": "decl",
@@ -16918,7 +16918,7 @@
    "symbol": "materialized",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct TradeLedger :: State #1"
    ],
    "cls": "decl",
@@ -16930,7 +16930,7 @@
    "symbol": "result",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct TradeLedger :: State #1",
     "void * allocate_cache_storage ( size_type bytes ) const noexcept #1"
    ],
@@ -16943,7 +16943,7 @@
    "symbol": "operator new",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct TradeLedger :: State #1",
     "void * allocate_cache_storage ( size_type bytes ) const noexcept #1"
    ],
@@ -16956,7 +16956,7 @@
    "symbol": "new:?",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct TradeLedger :: State #1",
     "bool ensure_cache ( ) const noexcept #1",
     "if ( ! cache ) #1"
@@ -16970,7 +16970,7 @@
    "symbol": "new:?",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct TradeLedger :: State #1",
     "CacheEntry * ensure_cache_entry ( size_type global ) const noexcept #1",
     "if ( ! page ) #1"
@@ -16984,7 +16984,7 @@
    "symbol": "string_field",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct TradeLedger :: State #1"
    ],
    "cls": "decl",
@@ -16996,7 +16996,7 @@
    "symbol": "<temp:string>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct TradeLedger :: State #1",
     "template < StringExtent Record :: * Member > std :: string string_field ( size_type global ) const #1"
    ],
@@ -17009,7 +17009,7 @@
    "symbol": "get_string",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct TradeLedger :: State #1"
    ],
    "cls": "decl",
@@ -17021,7 +17021,7 @@
    "symbol": "result",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct TradeLedger :: State #1",
     "std :: string get_string ( StringExtent text ) const #1"
    ],
@@ -17034,7 +17034,7 @@
    "symbol": "values",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct TradeLedger :: State #1",
     "Record store ( size_type global , const Trade & row , const Record * previous = nullptr ) #1",
     "if ( history . bound ( ) ) #1"
@@ -17048,7 +17048,7 @@
    "symbol": "history",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct TradeLedger :: State #1",
     "Record store ( size_type global , const Trade & row , const Record * previous = nullptr ) #1",
     "if ( history . bound ( ) ) #1"
@@ -17062,7 +17062,7 @@
    "symbol": "texts",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct TradeLedger :: State #1",
     "static Trade decode_cached ( const CacheEntry & entry ) #1"
    ],
@@ -17075,7 +17075,7 @@
    "symbol": "texts",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct TradeLedger :: State #1",
     "static Trade decode_cached ( const CacheEntry & entry ) #1",
     "+ + i ) #1"
@@ -17089,7 +17089,7 @@
    "symbol": "state_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1"
+    "inline namespace engine_script_run_v21 #1"
    ],
    "cls": "alloc",
    "spelling": "make_unique",
@@ -17100,7 +17100,7 @@
    "symbol": "next",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void TradeLedger :: clear ( ) #1"
    ],
    "cls": "alloc",
@@ -17112,7 +17112,7 @@
    "symbol": "directory",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void TradeLedger :: clear ( ) #1"
    ],
    "cls": "assign",
@@ -17124,7 +17124,7 @@
    "symbol": "directory",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void TradeLedger :: set_scratch_directory ( const std :: string & directory ) #1"
    ],
    "cls": "assign",
@@ -17136,7 +17136,7 @@
    "symbol": "materialized",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "const Trade & TradeLedger :: materialize ( size_type global ) const #1"
    ],
    "cls": "grow",
@@ -17148,7 +17148,7 @@
    "symbol": "make_unique",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: unique_ptr < report :: TradeSourceV1 > TradeLedger :: retained_trade_source ( ) const #1"
    ],
    "cls": "alloc",
@@ -17951,7 +17951,7 @@
    "symbol": "trade_rows",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct LiveReportAccumulator :: State #1"
    ],
    "cls": "decl",
@@ -17963,7 +17963,7 @@
    "symbol": "ratio_curve",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct LiveReportAccumulator :: State #1"
    ],
    "cls": "decl",
@@ -17975,7 +17975,7 @@
    "symbol": "scratch_curve",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct LiveReportAccumulator :: State #1"
    ],
    "cls": "alloc",
@@ -17987,7 +17987,7 @@
    "symbol": "writer",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct LiveReportAccumulator :: State #1",
     "void stage_append ( const pf_equity_point_t & point ) #1"
    ],
@@ -18000,7 +18000,7 @@
    "symbol": "ratio_curve",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct LiveReportAccumulator :: State #1",
     "void stage_append ( const pf_equity_point_t & point ) #1"
    ],
@@ -18013,7 +18013,7 @@
    "symbol": "state_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1"
+    "inline namespace engine_script_run_v21 #1"
    ],
    "cls": "alloc",
    "spelling": "make_unique",
@@ -18024,7 +18024,7 @@
    "symbol": "state_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1"
+    "inline namespace engine_script_run_v21 #1"
    ],
    "cls": "alloc",
    "spelling": "make_unique",
@@ -18035,7 +18035,7 @@
    "symbol": "prefix",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
     "const auto fallback = [ & ] #1",
     "if ( state . retired ) #1"
@@ -18049,7 +18049,7 @@
    "symbol": "curve",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
     "const auto fallback = [ & ] #1",
     "if ( state . retired ) #1"
@@ -18063,7 +18063,7 @@
    "symbol": "rows",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
     "const auto fallback = [ & ] #1",
     "const auto suffix = [ ] ( auto & to , const auto * rows , std :: size_t n , std :: size_t start , std :: uint64_t & counter ) #1",
@@ -18078,7 +18078,7 @@
    "symbol": "rows",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
     "const auto fallback = [ & ] #1",
     "+ + i ) #1"
@@ -18092,7 +18092,7 @@
    "symbol": "all",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
     "if ( ! state . owner ) #1"
    ],
@@ -18105,7 +18105,7 @@
    "symbol": "longs",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
     "if ( ! state . owner ) #1"
    ],
@@ -18118,7 +18118,7 @@
    "symbol": "shorts",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
     "if ( ! state . owner ) #1"
    ],
@@ -18131,7 +18131,7 @@
    "symbol": "rows",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1"
    ],
    "cls": "grow",
@@ -18143,7 +18143,7 @@
    "symbol": "rows",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
     "const auto append = [ & ] ( const Trade & row ) #1"
    ],
@@ -18156,7 +18156,7 @@
    "symbol": "rows",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
     "+ + i ) #2"
    ],
@@ -18169,7 +18169,7 @@
    "symbol": "rows",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
     "for ( const auto & row : rows ) #1"
    ],
@@ -18182,7 +18182,7 @@
    "symbol": "rows",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
     "for ( const auto & s : engine . security_eval_states_ ) #1"
    ],
@@ -18195,7 +18195,7 @@
    "symbol": "rows",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
     "+ + i ) #4"
    ],
@@ -18208,7 +18208,7 @@
    "symbol": "rows",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "report :: LiveReportPatch NativeExecutionConsumer :: fill_live_report_patch ( const BacktestEngine & engine , LiveReportAccumulator & accumulator , std :: uint64_t input_index , bool final_input ) try #1",
     "+ + i ) #5"
    ],
@@ -18916,7 +18916,7 @@
    "symbol": "calc_group_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: calc_group_enable ( ) noexcept #1"
    ],
    "cls": "grow",
@@ -20290,7 +20290,7 @@
    "symbol": "values",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "namespace #1",
     "template < class T > void reserve_next ( std :: vector < T > & values ) #1"
    ],
@@ -20303,7 +20303,7 @@
    "symbol": "lots",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "namespace #1",
     "struct FeeBook final : NativeHostState #1"
    ],
@@ -20316,7 +20316,7 @@
    "symbol": "store",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "struct NativeExecutionConsumer :: RunCommandScratch #1"
    ],
    "cls": "alloc",
@@ -20328,7 +20328,7 @@
    "symbol": "run",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: provision_run_command_scratch ( CommandScratchBinding binding , detail :: ScratchKeyOrder order , detail :: CommandScratchStore * & borrower ) #1"
    ],
    "cls": "alloc",
@@ -20340,7 +20340,7 @@
    "symbol": "make_unique",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: unique_ptr < IExecutionConsumer > make_native_execution_consumer ( ) #1"
    ],
    "cls": "alloc",
@@ -20352,7 +20352,7 @@
    "symbol": "state_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: latch_failure ( NativeFailure failure ) noexcept #1"
    ],
    "cls": "grow",
@@ -20364,7 +20364,7 @@
    "symbol": "last_error_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: store_rendered ( BacktestEngine & engine , const char * text , RunFailureValue value ) const #1"
    ],
    "cls": "assign",
@@ -20376,7 +20376,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: store_rendered ( BacktestEngine & engine , const char * text , RunFailureValue value ) const #1"
    ],
    "cls": "assign",
@@ -20388,7 +20388,7 @@
    "symbol": "text",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: store_rendered ( BacktestEngine & engine , const char * text , RunFailureValue value ) const #1"
    ],
    "cls": "assign",
@@ -20400,7 +20400,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: clear_rendered ( BacktestEngine & engine ) const noexcept #1"
    ],
    "cls": "assign",
@@ -20412,7 +20412,7 @@
    "symbol": "text",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1"
+    "inline namespace engine_script_run_v21 #1"
    ],
    "cls": "decl",
    "spelling": "std :: string",
@@ -20423,7 +20423,7 @@
    "symbol": "last_error_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: note_failure_record ( BacktestEngine & engine , std :: string text , RunFailureValue value ) #1"
    ],
    "cls": "assign",
@@ -20435,7 +20435,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: note_failure_record ( BacktestEngine & engine , std :: string text , RunFailureValue value ) #1"
    ],
    "cls": "assign",
@@ -20447,7 +20447,7 @@
    "symbol": "text",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: note_failure_record ( BacktestEngine & engine , std :: string text , RunFailureValue value ) #1"
    ],
    "cls": "assign",
@@ -20459,7 +20459,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: latch_void_setter_refusal ( BacktestEngine & engine , const std :: exception * error ) noexcept #1",
     "try #1"
    ],
@@ -20472,7 +20472,7 @@
    "symbol": "last_error_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: latch_void_setter_refusal ( BacktestEngine & engine , const std :: exception * error ) noexcept #1",
     "try #1",
     "try #1"
@@ -20486,7 +20486,7 @@
    "symbol": "text",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: latch_void_setter_refusal ( BacktestEngine & engine , const std :: exception * error ) noexcept #1",
     "try #1",
     "try #1"
@@ -20500,7 +20500,7 @@
    "symbol": "last_error_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: latch_void_setter_refusal ( BacktestEngine & engine , const std :: exception * error ) noexcept #1",
     "try #1",
     "catch ( . . . ) #1"
@@ -20514,7 +20514,7 @@
    "symbol": "text",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: latch_void_setter_refusal ( BacktestEngine & engine , const std :: exception * error ) noexcept #1",
     "try #1",
     "catch ( . . . ) #1"
@@ -20528,7 +20528,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1"
+    "inline namespace engine_script_run_v21 #1"
    ],
    "cls": "decl",
    "spelling": "std :: string",
@@ -20539,7 +20539,7 @@
    "symbol": "args_json",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1"
+    "inline namespace engine_script_run_v21 #1"
    ],
    "cls": "decl",
    "spelling": "std :: string",
@@ -20550,7 +20550,7 @@
    "symbol": "run_warning_records_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: record_run_warning ( int sec_id , std :: string code , std :: string args_json ) #1"
    ],
    "cls": "grow",
@@ -20562,7 +20562,7 @@
    "symbol": "json",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: finish_run_warnings ( ) #1"
    ],
    "cls": "decl",
@@ -20574,7 +20574,7 @@
    "symbol": "json",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: finish_run_warnings ( ) #1",
     "for ( const auto & record : run_warning_records_ ) #1"
    ],
@@ -20587,7 +20587,7 @@
    "symbol": "json",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: finish_run_warnings ( ) #1",
     "for ( const auto & record : run_warning_records_ ) #1"
    ],
@@ -20600,7 +20600,7 @@
    "symbol": "json",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: finish_run_warnings ( ) #1",
     "for ( const auto & record : run_warning_records_ ) #1"
    ],
@@ -20613,7 +20613,7 @@
    "symbol": "json",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: finish_run_warnings ( ) #1",
     "for ( const auto & record : run_warning_records_ ) #1"
    ],
@@ -20626,7 +20626,7 @@
    "symbol": "json",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: finish_run_warnings ( ) #1",
     "for ( const auto & record : run_warning_records_ ) #1"
    ],
@@ -20639,7 +20639,7 @@
    "symbol": "json",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: finish_run_warnings ( ) #1"
    ],
    "cls": "grow",
@@ -20651,7 +20651,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: close_open_epoch_at_exit ( BacktestEngine & engine , bool unwinding , bool allow_live ) noexcept #1",
     "if ( ! failed ( ) && run_failure_ . code = = RunFailureCode :: none && engine . last_error_ . empty ( ) ) #1"
    ],
@@ -20664,7 +20664,7 @@
    "symbol": "text",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: prepare_public_begin ( BacktestEngine & engine , const NativeBeginArgs & args ) #1",
     "if ( preparing_begin_ || in_callback_ || processing_input_ || std :: holds_alternative < NativeRunning > ( state_ ) ) #1"
    ],
@@ -20677,7 +20677,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: refuse_source_mutation ( const char * operation ) #1"
    ],
    "cls": "assign",
@@ -20689,7 +20689,7 @@
    "symbol": "<temp:string>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: refuse_source_mutation ( const char * operation ) #1"
    ],
    "cls": "temp",
@@ -20701,7 +20701,7 @@
    "symbol": "descriptors",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: stage_instrument_feed_views ( const NativeInstrumentFeedView * const * views , std :: size_t count ) #1"
    ],
    "cls": "decl",
@@ -20713,7 +20713,7 @@
    "symbol": "slots",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: stage_instrument_feed_views ( const NativeInstrumentFeedView * const * views , std :: size_t count ) #1"
    ],
    "cls": "decl",
@@ -20725,7 +20725,7 @@
    "symbol": "replacement",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: stage_account_currency_fx_series ( const std :: vector < std :: int64_t > & timestamps , const std :: vector < double > & rates ) #1",
     "try #2"
    ],
@@ -20738,7 +20738,7 @@
    "symbol": "subscriptions",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "const NativeExecutionConsumer :: SpecBarDigests & NativeExecutionConsumer :: spec_bar_digests ( const NativeRunSpec & spec ) const noexcept #1",
     "if ( ! spec_bar_digests_ ) #1"
    ],
@@ -20751,7 +20751,7 @@
    "symbol": "day_labels_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: prepare_day_labels ( const BacktestEngine & engine , const Bar * input_bars , int n_input ) #1",
     "for ( const Bar & bar : * daily ) #1"
    ],
@@ -20764,7 +20764,7 @@
    "symbol": "account_currency_fx_timestamps_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: apply_spec ( BacktestEngine & engine , const NativeRunSpec & spec ) #1",
     "if ( ! engine . account_fx_identity_ ) #1",
     "if ( staged_fx_curve_ ) #1"
@@ -20778,7 +20778,7 @@
    "symbol": "account_currency_fx_rates_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: apply_spec ( BacktestEngine & engine , const NativeRunSpec & spec ) #1",
     "if ( ! engine . account_fx_identity_ ) #1",
     "if ( staged_fx_curve_ ) #1"
@@ -20792,7 +20792,7 @@
    "symbol": "chart_timezone_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: apply_spec ( BacktestEngine & engine , const NativeRunSpec & spec ) #1"
    ],
    "cls": "assign",
@@ -20804,7 +20804,7 @@
    "symbol": "input_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: apply_spec ( BacktestEngine & engine , const NativeRunSpec & spec ) #1",
     "if ( ! spec . timeframe_undetected ) #1"
    ],
@@ -20817,7 +20817,7 @@
    "symbol": "script_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: apply_spec ( BacktestEngine & engine , const NativeRunSpec & spec ) #1",
     "if ( ! spec . timeframe_undetected ) #1"
    ],
@@ -20830,7 +20830,7 @@
    "symbol": "input_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: apply_spec ( BacktestEngine & engine , const NativeRunSpec & spec ) #1",
     "else #1"
    ],
@@ -20843,7 +20843,7 @@
    "symbol": "script_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: apply_spec ( BacktestEngine & engine , const NativeRunSpec & spec ) #1",
     "else #1"
    ],
@@ -20856,7 +20856,7 @@
    "symbol": "copied",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeSetupResult NativeExecutionConsumer :: configure_spec ( BacktestEngine & engine , const NativeRunSpec * borrowed , NativeRunSpec * owned ) #1"
    ],
    "cls": "grow",
@@ -20868,7 +20868,7 @@
    "symbol": "input_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeSetupResult NativeExecutionConsumer :: configure_spec ( BacktestEngine & engine , const NativeRunSpec * borrowed , NativeRunSpec * owned ) #1",
     "if ( ! candidate . timeframe_undetected ) #1"
    ],
@@ -20881,7 +20881,7 @@
    "symbol": "script_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeSetupResult NativeExecutionConsumer :: configure_spec ( BacktestEngine & engine , const NativeRunSpec * borrowed , NativeRunSpec * owned ) #1",
     "if ( ! candidate . timeframe_undetected ) #1"
    ],
@@ -20894,7 +20894,7 @@
    "symbol": "input_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeSetupResult NativeExecutionConsumer :: configure_spec ( BacktestEngine & engine , const NativeRunSpec * borrowed , NativeRunSpec * owned ) #1",
     "else #1"
    ],
@@ -20907,7 +20907,7 @@
    "symbol": "script_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeSetupResult NativeExecutionConsumer :: configure_spec ( BacktestEngine & engine , const NativeRunSpec * borrowed , NativeRunSpec * owned ) #1",
     "else #1"
    ],
@@ -20920,7 +20920,7 @@
    "symbol": "replacement",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeFxCurveSetupResult NativeExecutionConsumer :: configure_fx_curve ( const NativeFxCurve & curve ) #1",
     "try #1"
    ],
@@ -20933,7 +20933,7 @@
    "symbol": "bound_session_key_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_ready ( BacktestEngine & engine , NativeRunPhase phase , int64_t initial_floor_ms ) #1"
    ],
    "cls": "assign",
@@ -20945,7 +20945,7 @@
    "symbol": "run_warnings_json_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_ready ( BacktestEngine & engine , NativeRunPhase phase , int64_t initial_floor_ms ) #1"
    ],
    "cls": "assign",
@@ -20957,7 +20957,7 @@
    "symbol": "<temp:vector>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_ready ( BacktestEngine & engine , NativeRunPhase phase , int64_t initial_floor_ms ) #1",
     "if ( kept ! = NativeEventRetention :: Full ) #1"
    ],
@@ -20970,7 +20970,7 @@
    "symbol": "<temp:vector>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_ready ( BacktestEngine & engine , NativeRunPhase phase , int64_t initial_floor_ms ) #1",
     "if ( kept = = NativeEventRetention :: Window ) #1"
    ],
@@ -20983,7 +20983,7 @@
    "symbol": "closed_trade_report_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_ready ( BacktestEngine & engine , NativeRunPhase phase , int64_t initial_floor_ms ) #1",
     "if ( streams_closed_rows ( engine ) ) #1"
    ],
@@ -20996,7 +20996,7 @@
    "symbol": "book",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_ready ( BacktestEngine & engine , NativeRunPhase phase , int64_t initial_floor_ms ) #1",
     "if ( const auto * running = spec_ptr ( ) ) #1",
     "if ( running -> fee_value > 0 && ! engine . lot_excursion_hook_ ) #1"
@@ -21010,7 +21010,7 @@
    "symbol": "lots",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_ready ( BacktestEngine & engine , NativeRunPhase phase , int64_t initial_floor_ms ) #1",
     "if ( const auto * running = spec_ptr ( ) ) #1",
     "if ( running -> fee_value > 0 && ! engine . lot_excursion_hook_ ) #1"
@@ -21024,7 +21024,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: preflight_bars ( BacktestEngine & engine , const Bar * bars , int n , bool stream , bool preserve_status ) #1"
    ],
    "cls": "assign",
@@ -21036,7 +21036,7 @@
    "symbol": "message",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: preflight_bars ( BacktestEngine & engine , const Bar * bars , int n , bool stream , bool preserve_status ) #1",
     "const auto indexed = [ & ] ( const char * field , const char * detail , const char * reason ) #1"
    ],
@@ -21049,7 +21049,7 @@
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: preflight_bars ( BacktestEngine & engine , const Bar * bars , int n , bool stream , bool preserve_status ) #1",
     "const auto indexed = [ & ] ( const char * field , const char * detail , const char * reason ) #1"
    ],
@@ -21062,7 +21062,7 @@
    "symbol": "message",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: preflight_bars ( BacktestEngine & engine , const Bar * bars , int n , bool stream , bool preserve_status ) #1",
     "const auto indexed = [ & ] ( const char * field , const char * detail , const char * reason ) #1"
    ],
@@ -21075,7 +21075,7 @@
    "symbol": "message",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: preflight_bars ( BacktestEngine & engine , const Bar * bars , int n , bool stream , bool preserve_status ) #1",
     "switch ( result . error ) #1",
     "case NativeInputPreflightError :: StructuralInvalid : if ( bars ! = nullptr && result . index > = 0 && result . index < n ) #1",
@@ -21090,7 +21090,7 @@
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: preflight_bars ( BacktestEngine & engine , const Bar * bars , int n , bool stream , bool preserve_status ) #1",
     "switch ( result . error ) #1",
     "case NativeInputPreflightError :: StructuralInvalid : if ( bars ! = nullptr && result . index > = 0 && result . index < n ) #1",
@@ -21105,7 +21105,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: preflight_intrabar_path ( BacktestEngine & engine ) #1",
     "NativeRunSpec path_spec = [ & ] #1",
     "struct Aside #1"
@@ -21119,7 +21119,7 @@
    "symbol": "driver_log_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: record_driver ( const NativeDriverPoint & point ) #1"
    ],
    "cls": "grow",
@@ -21131,7 +21131,7 @@
    "symbol": "driver_log_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: reserve_driver_log ( std :: size_t expected_points ) #1"
    ],
    "cls": "grow",
@@ -21143,7 +21143,7 @@
    "symbol": "lots",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: apply_excursion ( BacktestEngine & engine , double price , Mark kind ) #1"
    ],
    "cls": "assign",
@@ -21155,7 +21155,7 @@
    "symbol": "lots",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: apply_excursion ( BacktestEngine & engine , double price , Mark kind ) #1",
     "if ( book && kind = = Mark :: OpeningFill && lots . back ( ) . entry_commission_account > 0 ) #1"
    ],
@@ -21168,7 +21168,7 @@
    "symbol": "handles",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "native_order :: TargetObservation NativeExecutionConsumer :: read_target ( const BacktestEngine & engine , const native_order :: LiveRequest * live ) const #1"
    ],
    "cls": "decl",
@@ -21180,7 +21180,7 @@
    "symbol": "handles",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: read_target_into ( const BacktestEngine & engine , const native_order :: LiveRequest * live , native_order :: TargetObservation & out , std :: vector < native_order :: RequestHandle > & handles ) const #1",
     "else if ( const auto * cohort = std :: get_if < native_order :: CohortClose > ( & live -> authority ) ) #1"
    ],
@@ -21193,7 +21193,7 @@
    "symbol": "handles",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: read_target_into ( const BacktestEngine & engine , const native_order :: LiveRequest * live , native_order :: TargetObservation & out , std :: vector < native_order :: RequestHandle > & handles ) const #1",
     "else if ( const auto * cohort = std :: get_if < native_order :: CohortClose > ( & live -> authority ) ) #1",
     "for ( const auto & lot : engine . pyramid_entries_ ) #1",
@@ -21208,7 +21208,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer :: CommandOpeningObservations final : public native_order :: OpeningObservationReadback #1",
     "detail :: ScratchStatus observation_at ( std :: uint64_t i , native_order :: OpeningObservation & out ) const noexcept override #1"
    ],
@@ -21221,7 +21221,7 @@
    "symbol": "reason",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: admit_opening_inspect ( const BacktestEngine & engine , double resolved_price , double fx , const execution :: SettlementInspection & inspect , bool skip_initial_margin , native_order :: MatchRejectReason * reason ) const #1",
     "if ( risk_blocked ( ) ) #1"
    ],
@@ -21234,7 +21234,7 @@
    "symbol": "reason",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: admit_opening_inspect ( const BacktestEngine & engine , double resolved_price , double fx , const execution :: SettlementInspection & inspect , bool skip_initial_margin , native_order :: MatchRejectReason * reason ) const #1",
     "if ( inspect . incoming_short && ( mask & 2 u ) = = 0 ) #1"
    ],
@@ -21247,7 +21247,7 @@
    "symbol": "reason",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: admit_opening_inspect ( const BacktestEngine & engine , double resolved_price , double fx , const execution :: SettlementInspection & inspect , bool skip_initial_margin , native_order :: MatchRejectReason * reason ) const #1",
     "if ( ! inspect . incoming_short && ( mask & 1 u ) = = 0 ) #1"
    ],
@@ -21260,7 +21260,7 @@
    "symbol": "reason",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: admit_opening_inspect ( const BacktestEngine & engine , double resolved_price , double fx , const execution :: SettlementInspection & inspect , bool skip_initial_margin , native_order :: MatchRejectReason * reason ) const #1",
     "if ( spec -> max_abs_units && inspect . resulting_abs_units > * spec -> max_abs_units ) #1"
    ],
@@ -21273,7 +21273,7 @@
    "symbol": "reason",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: admit_opening_inspect ( const BacktestEngine & engine , double resolved_price , double fx , const execution :: SettlementInspection & inspect , bool skip_initial_margin , native_order :: MatchRejectReason * reason ) const #1",
     "if ( spec -> max_open_lots && inspect . resulting_lot_count > * spec -> max_open_lots ) #1"
    ],
@@ -21286,7 +21286,7 @@
    "symbol": "reason",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: admit_opening_inspect ( const BacktestEngine & engine , double resolved_price , double fx , const execution :: SettlementInspection & inspect , bool skip_initial_margin , native_order :: MatchRejectReason * reason ) const #1",
     "if ( ! skip_initial_margin && fraction > 0 . 0 ) #1",
     "if ( ! std :: isfinite ( equity ) || ! std :: isfinite ( required ) || required > equity ) #1"
@@ -21300,7 +21300,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < double > NativeExecutionConsumer :: margin_call_units ( const BacktestEngine & engine , double mark , const native_order :: MatchCursor & cursor , NativeMarginCheckKind kind , double * out_equity , double * out_required ) const #1"
    ],
    "cls": "assign",
@@ -21312,7 +21312,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: kernel_submit_liquidation ( BacktestEngine & engine , double level , double units , std :: int64_t decision_time_ms , int decision_bar_index , native_order :: RequestHandle * out_handle , native_order :: RequestOrigin origin , const char * label , const char * comment , std :: optional < order_action :: Transact > transaction , std :: uint64_t sent ) #1"
    ],
    "cls": "assign",
@@ -21324,7 +21324,7 @@
    "symbol": "adopt_host_state",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void collect_fill_stretches ( NativeExecutionConsumer & consumer ) #1"
    ],
    "cls": "alloc",
@@ -21336,7 +21336,7 @@
    "symbol": "state",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: set_position_margin ( BacktestEngine & engine , order_action :: MaintenanceTerms terms , const native_order :: ExecutionAppliedEvent & opening ) #1",
     "if ( ! host_state_ || host_state_ -> kind ( ) ! = & PositionMarginState :: tag ) #1"
    ],
@@ -21349,7 +21349,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: settle_point_margin ( BacktestEngine & engine , const NativeDriverPoint & point ) #1"
    ],
    "cls": "assign",
@@ -21361,7 +21361,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < native_order :: RequestHandle > NativeExecutionConsumer :: queue_waiting_margin ( BacktestEngine & engine , const NativeCoordinate & at ) #1"
    ],
    "cls": "assign",
@@ -21373,7 +21373,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: risk_fire ( BacktestEngine & engine , native_order :: RiskLimitKind kind , double limit , double observed , const NativeCurrentPointView & point , CallbackPhase phase , bool owns_frame ) #1"
    ],
    "cls": "assign",
@@ -21385,7 +21385,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: fail_preparation ( BacktestEngine & engine , const native_order :: PreparationError & error , NativeFailureOperation operation ) #1"
    ],
    "cls": "assign",
@@ -21397,7 +21397,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: fail_preparation ( BacktestEngine & engine , const native_order :: PreparationError & error , NativeFailureOperation operation ) #1",
     "switch ( error . code ) #1"
    ],
@@ -21410,7 +21410,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: fail_preparation ( BacktestEngine & engine , const native_order :: PreparationError & error , NativeFailureOperation operation ) #1",
     "switch ( error . code ) #1"
    ],
@@ -21423,7 +21423,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: fail_preparation ( BacktestEngine & engine , const native_order :: PreparationError & error , NativeFailureOperation operation ) #1",
     "switch ( error . code ) #1"
    ],
@@ -21436,7 +21436,7 @@
    "symbol": "seeds",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: drain_parent_terminal ( BacktestEngine & engine , const native_order :: EventId & cause , const native_order :: RequestHandle & parent , NativeFailureOperation operation ) #1"
    ],
    "cls": "decl",
@@ -21448,7 +21448,7 @@
    "symbol": "seeds",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: drain_parent_terminal ( BacktestEngine & engine , const native_order :: EventId & cause , const native_order :: RequestHandle & parent , NativeFailureOperation operation ) #1",
     "try #1"
    ],
@@ -21461,7 +21461,7 @@
    "symbol": "seeds",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: drain_after_applied ( BacktestEngine & engine , const native_order :: EventId & applied , const native_order :: RequestHandle & filler ) #1",
     "try #1"
    ],
@@ -21474,7 +21474,7 @@
    "symbol": "seeds",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: drain_after_applied ( BacktestEngine & engine , const native_order :: EventId & applied , const native_order :: RequestHandle & filler ) #1",
     "try #1",
     "auto note_absent = [ & ] ( const native_order :: RequestHandle & parent ) #1"
@@ -21488,7 +21488,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: drain_after_applied ( BacktestEngine & engine , const native_order :: EventId & applied , const native_order :: RequestHandle & filler ) #1",
     "try #1",
     "for ( const auto & handle : bound ) #1"
@@ -21502,7 +21502,7 @@
    "symbol": "seeds",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: drain_after_applied ( BacktestEngine & engine , const native_order :: EventId & applied , const native_order :: RequestHandle & filler ) #1",
     "try #1"
    ],
@@ -21515,7 +21515,7 @@
    "symbol": "handles",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: observe_trails ( BacktestEngine & engine , const NativeDriverPoint & point , const native_order :: MatchCursor & cursor , bool continuous , double price ) #1"
    ],
    "cls": "assign",
@@ -21527,7 +21527,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: observe_trails ( BacktestEngine & engine , const NativeDriverPoint & point , const native_order :: MatchCursor & cursor , bool continuous , double price ) #1",
     "for ( const auto & handle : handles ) #1"
    ],
@@ -21540,7 +21540,7 @@
    "symbol": "pre_open_births_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: record_pre_open_birth ( const native_order :: Request & request , const native_order :: RequestHandle & handle ) #1",
     "if ( std :: find ( pre_open_births_ . begin ( ) , pre_open_births_ . end ( ) , handle ) = = pre_open_births_ . end ( ) ) #1"
    ],
@@ -21553,7 +21553,7 @@
    "symbol": "activation_births_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: record_activation_birth ( BacktestEngine & engine , const native_order :: RequestHandle & handle ) #1",
     "try #1"
    ],
@@ -21566,7 +21566,7 @@
    "symbol": "activation_births_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: grant_bar_open_liquidation ( BacktestEngine & engine , const native_order :: RequestHandle & handle , const NativeCoordinate & at ) #1",
     "try #1"
    ],
@@ -21579,7 +21579,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: vector < native_order :: OpeningObservation > NativeExecutionConsumer :: read_openings ( const BacktestEngine & engine , const std :: vector < native_order :: RequestHandle > & handles , int64_t cycle ) const #1"
    ],
    "cls": "decl",
@@ -21591,7 +21591,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: read_openings_into ( const BacktestEngine & engine , const std :: vector < native_order :: RequestHandle > & handles , int64_t cycle , std :: vector < native_order :: OpeningObservation > & out , const native_order :: OpeningReadback * frozen ) const #1",
     "if ( frozen ) #1"
    ],
@@ -21604,7 +21604,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: read_openings_into ( const BacktestEngine & engine , const std :: vector < native_order :: RequestHandle > & handles , int64_t cycle , std :: vector < native_order :: OpeningObservation > & out , const native_order :: OpeningReadback * frozen ) const #1",
     "if ( frozen ) #1",
     "+ + i ) #1"
@@ -21618,7 +21618,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: read_openings_into ( const BacktestEngine & engine , const std :: vector < native_order :: RequestHandle > & handles , int64_t cycle , std :: vector < native_order :: OpeningObservation > & out , const native_order :: OpeningReadback * frozen ) const #1"
    ],
    "cls": "grow",
@@ -21630,7 +21630,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: read_openings_into ( const BacktestEngine & engine , const std :: vector < native_order :: RequestHandle > & handles , int64_t cycle , std :: vector < native_order :: OpeningObservation > & out , const native_order :: OpeningReadback * frozen ) const #1",
     "for ( const auto & handle : handles ) #1"
    ],
@@ -21643,7 +21643,7 @@
    "symbol": "incarnations",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeExecutionTermsFacts NativeExecutionConsumer :: build_terms_facts ( const BacktestEngine & engine , const native_order :: LiveRequest & live , const native_order :: EvaluationContext & evaluation , ExecutionBooks & books , native_order :: NativeCandidatePriceKind price_kind , NativeCurrentPriceRule price_rule , double raw_price , double default_resolved_price , bool shared_cursor_collision ) const #1",
     "else if ( const auto * openings = std :: get_if < native_order :: OpeningsClose > ( & live . authority ) ) #1",
     "for ( const auto & row : target . openings ) #1"
@@ -21657,7 +21657,7 @@
    "symbol": "incarnations",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeExecutionTermsFacts NativeExecutionConsumer :: build_terms_facts ( const BacktestEngine & engine , const native_order :: LiveRequest & live , const native_order :: EvaluationContext & evaluation , ExecutionBooks & books , native_order :: NativeCandidatePriceKind price_kind , NativeCurrentPriceRule price_rule , double raw_price , double default_resolved_price , bool shared_cursor_collision ) const #1",
     "else if ( std :: holds_alternative < native_order :: CohortClose > ( live . authority ) ) #1",
     "for ( const auto & row : target . openings ) #1"
@@ -21671,7 +21671,7 @@
    "symbol": "incarnations",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeExecutionConsumer :: ResolvedCandidate NativeExecutionConsumer :: inspect_candidate ( const BacktestEngine & engine , const native_order :: LiveRequest & live , const native_order :: MatchCursor & cursor , double resolved , double fx , const native_order :: ExecutionPlan * plan_override ) const #1",
     "else if ( const auto * openings = std :: get_if < native_order :: OpeningsClose > ( & live . authority ) ) #1"
    ],
@@ -21684,7 +21684,7 @@
    "symbol": "incarnations",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeExecutionConsumer :: ResolvedCandidate NativeExecutionConsumer :: inspect_candidate ( const BacktestEngine & engine , const native_order :: LiveRequest & live , const native_order :: MatchCursor & cursor , double resolved , double fx , const native_order :: ExecutionPlan * plan_override ) const #1",
     "else if ( const auto * openings = std :: get_if < native_order :: OpeningsClose > ( & live . authority ) ) #1",
     "for ( const auto & row : candidate . target . openings ) #1"
@@ -21698,7 +21698,7 @@
    "symbol": "incarnations",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeExecutionConsumer :: ResolvedCandidate NativeExecutionConsumer :: inspect_candidate ( const BacktestEngine & engine , const native_order :: LiveRequest & live , const native_order :: MatchCursor & cursor , double resolved , double fx , const native_order :: ExecutionPlan * plan_override ) const #1",
     "else if ( std :: holds_alternative < native_order :: CohortClose > ( live . authority ) ) #1"
    ],
@@ -21711,7 +21711,7 @@
    "symbol": "incarnations",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeExecutionConsumer :: ResolvedCandidate NativeExecutionConsumer :: inspect_candidate ( const BacktestEngine & engine , const native_order :: LiveRequest & live , const native_order :: MatchCursor & cursor , double resolved , double fx , const native_order :: ExecutionPlan * plan_override ) const #1",
     "else if ( std :: holds_alternative < native_order :: CohortClose > ( live . authority ) ) #1",
     "for ( const auto & row : candidate . target . openings ) #1"
@@ -21725,7 +21725,7 @@
    "symbol": "plans",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < double > NativeExecutionConsumer :: unclaimed_units ( const BacktestEngine & engine , const native_order :: LiveRequest & live , double exposure , double basis ) const #1"
    ],
    "cls": "decl",
@@ -21737,7 +21737,7 @@
    "symbol": "plans",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < double > NativeExecutionConsumer :: unclaimed_units ( const BacktestEngine & engine , const native_order :: LiveRequest & live , double exposure , double basis ) const #1",
     "for ( const auto & other : requests_ . live ( ) ) #1",
     "if ( const auto * units = std :: get_if < native_order :: RemainingUnits > ( & other . remaining ) ) #1"
@@ -21751,7 +21751,7 @@
    "symbol": "plans",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < double > NativeExecutionConsumer :: unclaimed_units ( const BacktestEngine & engine , const native_order :: LiveRequest & live , double exposure , double basis ) const #1",
     "for ( const auto & other : requests_ . live ( ) ) #1",
     "else if ( std :: holds_alternative < native_order :: RemainingFlattenAll > ( other . remaining ) ) #1"
@@ -21765,7 +21765,7 @@
    "symbol": "plans",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < double > NativeExecutionConsumer :: unclaimed_units ( const BacktestEngine & engine , const native_order :: LiveRequest & live , double exposure , double basis ) const #1",
     "for ( const auto & other : requests_ . live ( ) ) #1",
     "else if ( const auto * fraction = scope_fraction_intent ( other ) ) #1"
@@ -21779,7 +21779,7 @@
    "symbol": "incarnations",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < double > NativeExecutionConsumer :: placement_scope_units ( const BacktestEngine & engine , const native_order :: Request & request ) const #1",
     "const auto sum_incarnations = [ & ] ( const std :: vector < native_order :: OpeningObservation > & rows ) #1"
    ],
@@ -21792,7 +21792,7 @@
    "symbol": "incarnations",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < double > NativeExecutionConsumer :: placement_scope_units ( const BacktestEngine & engine , const native_order :: Request & request ) const #1",
     "const auto sum_incarnations = [ & ] ( const std :: vector < native_order :: OpeningObservation > & rows ) #1"
    ],
@@ -21805,7 +21805,7 @@
    "symbol": "incarnations",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < double > NativeExecutionConsumer :: placement_scope_units ( const BacktestEngine & engine , const native_order :: Request & request ) const #1",
     "const auto sum_incarnations = [ & ] ( const std :: vector < native_order :: OpeningObservation > & rows ) #1",
     "for ( const auto & row : rows ) #1"
@@ -21819,7 +21819,7 @@
    "symbol": "handles",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < double > NativeExecutionConsumer :: placement_scope_units ( const BacktestEngine & engine , const native_order :: Request & request ) const #1",
     "else if ( const auto * bind = std :: get_if < native_order :: BindCohort > ( & request . owner ) ) #1"
    ],
@@ -21832,7 +21832,7 @@
    "symbol": "handles",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < double > NativeExecutionConsumer :: placement_scope_units ( const BacktestEngine & engine , const native_order :: Request & request ) const #1",
     "else if ( const auto * bind = std :: get_if < native_order :: BindCohort > ( & request . owner ) ) #1"
    ],
@@ -21845,7 +21845,7 @@
    "symbol": "handles",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < double > NativeExecutionConsumer :: placement_scope_units ( const BacktestEngine & engine , const native_order :: Request & request ) const #1",
     "else if ( const auto * bind = std :: get_if < native_order :: BindCohort > ( & request . owner ) ) #1",
     "for ( const auto & lot : engine . pyramid_entries_ ) #1"
@@ -21859,7 +21859,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < NativeCurrentExecutionResult > NativeExecutionConsumer :: consume_matched_request ( BacktestEngine & engine , const native_order :: RequestHandle & handle , const native_order :: EvaluationContext & evaluation , double raw_price , double default_resolved_price , const NativeCurrentPointView & notification_point , native_order :: NativeCandidatePriceKind price_kind , NativeCurrentPriceRule price_rule , bool shared_cursor_collision ) #1",
     "try #1"
    ],
@@ -21872,7 +21872,7 @@
    "symbol": "token",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < NativeCurrentExecutionResult > NativeExecutionConsumer :: consume_matched_request ( BacktestEngine & engine , const native_order :: RequestHandle & handle , const native_order :: EvaluationContext & evaluation , double raw_price , double default_resolved_price , const NativeCurrentPointView & notification_point , native_order :: NativeCandidatePriceKind price_kind , NativeCurrentPriceRule price_rule , bool shared_cursor_collision ) #1",
     "try #1",
     "else #1",
@@ -21887,7 +21887,7 @@
    "symbol": "lots",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < NativeCurrentExecutionResult > NativeExecutionConsumer :: consume_matched_request ( BacktestEngine & engine , const native_order :: RequestHandle & handle , const native_order :: EvaluationContext & evaluation , double raw_price , double default_resolved_price , const NativeCurrentPointView & notification_point , native_order :: NativeCandidatePriceKind price_kind , NativeCurrentPriceRule price_rule , bool shared_cursor_collision ) #1",
     "try #1",
     "if ( inspect . would_open ) #1"
@@ -21901,7 +21901,7 @@
    "symbol": "entries",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < NativeCurrentExecutionResult > NativeExecutionConsumer :: consume_matched_request ( BacktestEngine & engine , const native_order :: RequestHandle & handle , const native_order :: EvaluationContext & evaluation , double raw_price , double default_resolved_price , const NativeCurrentPointView & notification_point , native_order :: NativeCandidatePriceKind price_kind , NativeCurrentPriceRule price_rule , bool shared_cursor_collision ) #1",
     "try #1"
    ],
@@ -21914,7 +21914,7 @@
    "symbol": "entries",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < NativeCurrentExecutionResult > NativeExecutionConsumer :: consume_matched_request ( BacktestEngine & engine , const native_order :: RequestHandle & handle , const native_order :: EvaluationContext & evaluation , double raw_price , double default_resolved_price , const NativeCurrentPointView & notification_point , native_order :: NativeCandidatePriceKind price_kind , NativeCurrentPriceRule price_rule , bool shared_cursor_collision ) #1",
     "try #1",
     "if ( has_position_margin ( ) && inspect . closed_units > 0 . 0 ) #1"
@@ -21928,7 +21928,7 @@
    "symbol": "entries",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < NativeCurrentExecutionResult > NativeExecutionConsumer :: consume_matched_request ( BacktestEngine & engine , const native_order :: RequestHandle & handle , const native_order :: EvaluationContext & evaluation , double raw_price , double default_resolved_price , const NativeCurrentPointView & notification_point , native_order :: NativeCandidatePriceKind price_kind , NativeCurrentPriceRule price_rule , bool shared_cursor_collision ) #1",
     "try #1",
     "if ( has_position_margin ( ) && inspect . closed_units > 0 . 0 ) #1",
@@ -21943,7 +21943,7 @@
    "symbol": "rows_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: MatchRows :: keep ( const MatchCandidate & row ) #1",
     "if ( ascending_ ) #1",
     "if ( head_ = = rows_ . size ( ) || ! precedes ( row , rows_ . back ( ) ) ) #1"
@@ -21957,7 +21957,7 @@
    "symbol": "rows_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: MatchRows :: keep ( const MatchCandidate & row ) #1"
    ],
    "cls": "grow",
@@ -21969,7 +21969,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: match_path ( BacktestEngine & engine , const NativeDriverPoint & point , bool continuous , double from_price , double to_price ) #1",
     "auto provenance_still_matches = [ & ] ( const CandidateProvenance & row ) #1"
    ],
@@ -21982,7 +21982,7 @@
    "symbol": "skipped",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: match_path ( BacktestEngine & engine , const NativeDriverPoint & point , bool continuous , double from_price , double to_price ) #1",
     "auto skip = [ & ] ( const std :: pair < uint64_t , std :: uint8_t > & key ) #1"
    ],
@@ -21995,7 +21995,7 @@
    "symbol": "candidate_provenance",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: match_path ( BacktestEngine & engine , const NativeDriverPoint & point , bool continuous , double from_price , double to_price ) #1",
     "while ( ! failed ( ) ) #1",
     "+ + snapshot_index ) #1",
@@ -22011,7 +22011,7 @@
    "symbol": "candidate_provenance",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: match_path ( BacktestEngine & engine , const NativeDriverPoint & point , bool continuous , double from_price , double to_price ) #1",
     "while ( ! failed ( ) ) #1",
     "+ + snapshot_index ) #1",
@@ -22027,7 +22027,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: match_path ( BacktestEngine & engine , const NativeDriverPoint & point , bool continuous , double from_price , double to_price ) #1",
     "while ( ! failed ( ) ) #1",
     "+ + snapshot_index ) #1",
@@ -22043,7 +22043,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: match_path ( BacktestEngine & engine , const NativeDriverPoint & point , bool continuous , double from_price , double to_price ) #1",
     "while ( ! failed ( ) ) #1",
     "+ + snapshot_index ) #1",
@@ -22059,7 +22059,7 @@
    "symbol": "candidate_provenance",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: match_path ( BacktestEngine & engine , const NativeDriverPoint & point , bool continuous , double from_price , double to_price ) #1",
     "while ( ! failed ( ) ) #1",
     "if ( ! is_fill ( winner -> kind ) ) #1",
@@ -22075,7 +22075,7 @@
    "symbol": "due",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: match_path ( BacktestEngine & engine , const NativeDriverPoint & point , bool continuous , double from_price , double to_price ) #1",
     "while ( ! failed ( ) ) #1",
     "for ( const auto & reached : candidate_provenance ) #1"
@@ -22089,7 +22089,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < NativeTrailState > NativeExecutionConsumer :: trail_state ( const BacktestEngine & engine , const native_order :: RequestHandle & target ) const #1"
    ],
    "cls": "assign",
@@ -22101,7 +22101,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeCurrentExecutionPreview NativeExecutionConsumer :: inspect_current_execution ( const BacktestEngine & engine , const NativeCurrentExecution & command ) const #1"
    ],
    "cls": "assign",
@@ -22113,7 +22113,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeCurrentExecutionResult NativeExecutionConsumer :: execute_current ( BacktestEngine & engine , const NativeCurrentExecution & command ) #1",
     "try #1"
    ],
@@ -22126,7 +22126,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeCurrentExecutionResult NativeExecutionConsumer :: execute_current ( BacktestEngine & engine , const NativeCurrentExecution & command ) #1",
     "try #1"
    ],
@@ -22139,7 +22139,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: optional < NativeCurrentRefusal > NativeExecutionConsumer :: activate_current_stop_limit ( BacktestEngine & engine , const native_order :: RequestHandle & target ) #1",
     "try #1"
    ],
@@ -22152,7 +22152,7 @@
    "symbol": "account_log_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeAccountObservation NativeExecutionConsumer :: record_execution_account ( const BacktestEngine & engine , const native_order :: ExecutionAppliedEvent & event , double execution_fx ) #1"
    ],
    "cls": "grow",
@@ -22164,7 +22164,7 @@
    "symbol": "events",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: publish_settled_execution ( BacktestEngine & engine , native_order :: ExecutionAppliedEvent event , double execution_fx ) #1"
    ],
    "cls": "grow",
@@ -22176,7 +22176,7 @@
    "symbol": "applied_notifications_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: enqueue_applied_notification ( AppliedNotification notification ) #1"
    ],
    "cls": "grow",
@@ -22188,7 +22188,7 @@
    "symbol": "current_frame_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: invoke_applied_callback ( BacktestEngine & engine , const AppliedNotification & notification ) #1",
     "try #1"
    ],
@@ -22201,7 +22201,7 @@
    "symbol": "applied_notifications_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: drain_queued_notifications ( BacktestEngine & engine , std :: optional < double > * pending_look ) #1",
     "if ( notification_head_ > 1 ) #1"
    ],
@@ -22214,7 +22214,7 @@
    "symbol": "current_frame_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: invoke_bar_open_callback ( BacktestEngine & engine , const Bar & bar , const NativeDriverPoint & point ) #1"
    ],
    "cls": "grow",
@@ -22226,7 +22226,7 @@
    "symbol": "current_frame_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: invoke_tick_callback ( BacktestEngine & engine , const Bar & bar , const NativeTickContext & context ) #1"
    ],
    "cls": "grow",
@@ -22238,7 +22238,7 @@
    "symbol": "current_frame_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: invoke_callback ( BacktestEngine & engine , const Bar & bar , const NativeCoordinate & coordinate ) #1"
    ],
    "cls": "grow",
@@ -22250,7 +22250,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: present_session_day ( NativeDecisionContext & context , int64_t label ) const #1"
    ],
    "cls": "assign",
@@ -22262,7 +22262,7 @@
    "symbol": "spans",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "[ [ gnu :: noinline ] ] const NativeExecutionConsumer :: CertifiedCycle * NativeExecutionConsumer :: certify_cycle ( int64_t ms ) const #1",
     "try #1"
    ],
@@ -22275,7 +22275,7 @@
    "symbol": "spans",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "[ [ gnu :: noinline ] ] const NativeExecutionConsumer :: CertifiedCycle * NativeExecutionConsumer :: certify_cycle ( int64_t ms ) const #1",
     "try #1",
     "if ( certificate ) #1"
@@ -22289,7 +22289,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeExecutionConsumer :: SessionPoint NativeExecutionConsumer :: session_point_resolved ( int64_t ms ) const #1",
     "return calendar_answer ( [ & ] #1"
    ],
@@ -22302,7 +22302,7 @@
    "symbol": "sub_bars",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: deliver_intrabar_script ( BacktestEngine & engine , const Bar & bar , const NativeCoordinate & base ) #1",
     "if ( lower ) #1",
     "if ( active_bar_views_ . lower_path ! = nullptr ) #1"
@@ -22316,7 +22316,7 @@
    "symbol": "sub_bars",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: deliver_intrabar_script ( BacktestEngine & engine , const Bar & bar , const NativeCoordinate & base ) #1",
     "if ( lower ) #1",
     "else #1",
@@ -22331,7 +22331,7 @@
    "symbol": "sub_bars",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: deliver_intrabar_script ( BacktestEngine & engine , const Bar & bar , const NativeCoordinate & base ) #1",
     "else #1"
    ],
@@ -22344,7 +22344,7 @@
    "symbol": "samples",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: deliver_intrabar_script ( BacktestEngine & engine , const Bar & bar , const NativeCoordinate & base ) #1",
     "+ + sub_index ) #1",
     "if ( ! distribution_samples || direct_sub_bar_corners ) #1",
@@ -22359,7 +22359,7 @@
    "symbol": "samples",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: deliver_intrabar_script ( BacktestEngine & engine , const Bar & bar , const NativeCoordinate & base ) #1",
     "+ + sub_index ) #1",
     "if ( ! distribution_samples || direct_sub_bar_corners ) #1",
@@ -22374,7 +22374,7 @@
    "symbol": "broker_state_hashes_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: record_script_report_point ( BacktestEngine & engine , int64_t script_open_ms ) #1",
     "if ( engine . broker_state_hash_recording_ ) #1"
    ],
@@ -22387,7 +22387,7 @@
    "symbol": "completes",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: script_bucket_completions ( const Bar * bars , std :: size_t n , std :: vector < unsigned char > & completes , std :: vector < unsigned char > & boundary_completes ) const #1"
    ],
    "cls": "grow",
@@ -22399,7 +22399,7 @@
    "symbol": "boundary_completes",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: script_bucket_completions ( const Bar * bars , std :: size_t n , std :: vector < unsigned char > & completes , std :: vector < unsigned char > & boundary_completes ) const #1"
    ],
    "cls": "grow",
@@ -22411,7 +22411,7 @@
    "symbol": "security_input_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_timeframe_subscriptions ( BacktestEngine & engine , const NativeRunSpec & spec , const Bar * input_bars , int n_input , bool is_stream ) #1",
     "try #1"
    ],
@@ -22424,7 +22424,7 @@
    "symbol": "subscriptions_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_timeframe_subscriptions ( BacktestEngine & engine , const NativeRunSpec & spec , const Bar * input_bars , int n_input , bool is_stream ) #1",
     "try #1"
    ],
@@ -22437,7 +22437,7 @@
    "symbol": "declared",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_timeframe_subscriptions ( BacktestEngine & engine , const NativeRunSpec & spec , const Bar * input_bars , int n_input , bool is_stream ) #1",
     "try #1",
     "+ + i ) #1"
@@ -22451,7 +22451,7 @@
    "symbol": "subscriptions_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_timeframe_subscriptions ( BacktestEngine & engine , const NativeRunSpec & spec , const Bar * input_bars , int n_input , bool is_stream ) #1",
     "try #1",
     "+ + i ) #1",
@@ -22466,7 +22466,7 @@
    "symbol": "subscriptions_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_timeframe_subscriptions ( BacktestEngine & engine , const NativeRunSpec & spec , const Bar * input_bars , int n_input , bool is_stream ) #1",
     "try #1",
     "+ + i ) #1"
@@ -22480,7 +22480,7 @@
    "symbol": "security_input_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_timeframe_subscriptions ( BacktestEngine & engine , const NativeRunSpec & spec , const Bar * input_bars , int n_input , bool is_stream ) #1",
     "try #1",
     "+ + i ) #1"
@@ -22494,7 +22494,7 @@
    "symbol": "security_input_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_timeframe_subscriptions ( BacktestEngine & engine , const NativeRunSpec & spec , const Bar * input_bars , int n_input , bool is_stream ) #1",
     "try #1",
     "+ + i ) #1"
@@ -22508,7 +22508,7 @@
    "symbol": "reason",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_timeframe_subscriptions ( BacktestEngine & engine , const NativeRunSpec & spec , const Bar * input_bars , int n_input , bool is_stream ) #1",
     "try #1",
     "+ + i ) #1",
@@ -22523,7 +22523,7 @@
    "symbol": "<temp:string>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_timeframe_subscriptions ( BacktestEngine & engine , const NativeRunSpec & spec , const Bar * input_bars , int n_input , bool is_stream ) #1",
     "try #1",
     "+ + i ) #1",
@@ -22538,7 +22538,7 @@
    "symbol": "subscription_feed_tfs_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: begin_timeframe_subscriptions ( BacktestEngine & engine , const NativeRunSpec & spec , const Bar * input_bars , int n_input , bool is_stream ) #1",
     "try #1",
     "+ + i ) #1"
@@ -22552,7 +22552,7 @@
    "symbol": "declared",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1"
+    "inline namespace engine_script_run_v21 #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < NativeTimeframeSubscription >",
@@ -22563,7 +22563,7 @@
    "symbol": "subscriptions",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeSetupResult NativeExecutionConsumer :: declare_timeframe_subscriptions ( std :: vector < NativeTimeframeSubscription > declared ) #1"
    ],
    "cls": "assign",
@@ -22575,7 +22575,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeAuxiliaryAppendResult NativeExecutionConsumer :: append_auxiliary_bars ( BacktestEngine & engine , const Bar * bars , std :: size_t n ) #1"
    ],
    "cls": "assign",
@@ -22587,7 +22587,7 @@
    "symbol": "auxiliary_appended_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeAuxiliaryAppendResult NativeExecutionConsumer :: append_auxiliary_bars ( BacktestEngine & engine , const Bar * bars , std :: size_t n ) #1",
     "try #1"
    ],
@@ -22600,7 +22600,7 @@
    "symbol": "declared",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: size_t NativeExecutionConsumer :: auxiliary_bar_count ( ) const noexcept #1"
    ],
    "cls": "assign",
@@ -22612,7 +22612,7 @@
    "symbol": "declared",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "const Bar & NativeExecutionConsumer :: auxiliary_bar ( std :: size_t at ) const noexcept #1"
    ],
    "cls": "assign",
@@ -22624,7 +22624,7 @@
    "symbol": "projected_bars",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: project_timeframe_subscription ( BacktestEngine & engine , TimeframeSubscription & subscription , const Bar * input_bars , int n_input ) #1",
     "if ( subscription . auxiliary ) #1",
     "+ + i ) #1",
@@ -22639,7 +22639,7 @@
    "symbol": "projected_first_index",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: project_timeframe_subscription ( BacktestEngine & engine , TimeframeSubscription & subscription , const Bar * input_bars , int n_input ) #1",
     "if ( subscription . auxiliary ) #1",
     "+ + i ) #1",
@@ -22654,7 +22654,7 @@
    "symbol": "projected_first_ms",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: project_timeframe_subscription ( BacktestEngine & engine , TimeframeSubscription & subscription , const Bar * input_bars , int n_input ) #1",
     "if ( subscription . auxiliary ) #1",
     "+ + i ) #1",
@@ -22669,7 +22669,7 @@
    "symbol": "projected_completion",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: project_timeframe_subscription ( BacktestEngine & engine , TimeframeSubscription & subscription , const Bar * input_bars , int n_input ) #1",
     "if ( subscription . auxiliary ) #1",
     "+ + i ) #1",
@@ -22684,7 +22684,7 @@
    "symbol": "projected_bars",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: project_timeframe_subscription ( BacktestEngine & engine , TimeframeSubscription & subscription , const Bar * input_bars , int n_input ) #1",
     "if ( engine . native_fixed_security_clock ( state ) ) #1",
     "const auto record = [ & subscription ] ( const Bar & bucket , int first_index , std :: int64_t first_ms , NativeCompletionKind kind ) #1"
@@ -22698,7 +22698,7 @@
    "symbol": "projected_first_index",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: project_timeframe_subscription ( BacktestEngine & engine , TimeframeSubscription & subscription , const Bar * input_bars , int n_input ) #1",
     "if ( engine . native_fixed_security_clock ( state ) ) #1",
     "const auto record = [ & subscription ] ( const Bar & bucket , int first_index , std :: int64_t first_ms , NativeCompletionKind kind ) #1"
@@ -22712,7 +22712,7 @@
    "symbol": "projected_first_ms",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: project_timeframe_subscription ( BacktestEngine & engine , TimeframeSubscription & subscription , const Bar * input_bars , int n_input ) #1",
     "if ( engine . native_fixed_security_clock ( state ) ) #1",
     "const auto record = [ & subscription ] ( const Bar & bucket , int first_index , std :: int64_t first_ms , NativeCompletionKind kind ) #1"
@@ -22726,7 +22726,7 @@
    "symbol": "projected_completion",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: project_timeframe_subscription ( BacktestEngine & engine , TimeframeSubscription & subscription , const Bar * input_bars , int n_input ) #1",
     "if ( engine . native_fixed_security_clock ( state ) ) #1",
     "const auto record = [ & subscription ] ( const Bar & bucket , int first_index , std :: int64_t first_ms , NativeCompletionKind kind ) #1"
@@ -22740,7 +22740,7 @@
    "symbol": "projected_bars",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: project_timeframe_subscription ( BacktestEngine & engine , TimeframeSubscription & subscription , const Bar * input_bars , int n_input ) #1",
     "+ + i ) #1",
     "+ + delivery ) #1"
@@ -22754,7 +22754,7 @@
    "symbol": "projected_first_index",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: project_timeframe_subscription ( BacktestEngine & engine , TimeframeSubscription & subscription , const Bar * input_bars , int n_input ) #1",
     "+ + i ) #1",
     "+ + delivery ) #1"
@@ -22768,7 +22768,7 @@
    "symbol": "projected_first_ms",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: project_timeframe_subscription ( BacktestEngine & engine , TimeframeSubscription & subscription , const Bar * input_bars , int n_input ) #1",
     "+ + i ) #1",
     "+ + delivery ) #1"
@@ -22782,7 +22782,7 @@
    "symbol": "projected_completion",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: project_timeframe_subscription ( BacktestEngine & engine , TimeframeSubscription & subscription , const Bar * input_bars , int n_input ) #1",
     "+ + i ) #1",
     "+ + delivery ) #1"
@@ -22796,7 +22796,7 @@
    "symbol": "requests_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: pump_batch ( BacktestEngine & engine , const Bar * bars , int n ) #1",
     "const auto presize_logs = [ & ] ( std :: size_t consumed_inputs ) #1",
     "if ( const std :: size_t events = presize ( history_base , history . size ( ) , history . capacity ( ) , consumed , history . max_size ( ) ) ) #1",
@@ -22811,7 +22811,7 @@
    "symbol": "runtime_lease",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: run_simple ( BacktestEngine & engine , const Bar * bars , int n ) #1",
     "try #1",
     "if ( engine . runtime_contexts ( ) . history_enabled ( ) ) #1"
@@ -22825,7 +22825,7 @@
    "symbol": "runtime_lease",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: run_tf ( BacktestEngine & engine , const Bar * input_bars , int n_input , const std :: string & input_tf , const std :: string & script_tf , bool bar_magnifier , int magnifier_samples , MagnifierDistribution magnifier_dist ) #1",
     "try #1",
     "if ( engine . runtime_contexts ( ) . history_enabled ( ) ) #1"
@@ -22839,7 +22839,7 @@
    "symbol": "runtime_lease",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: run_rich ( BacktestEngine & engine , const Bar * input_bars , int n_input , const std :: string & input_tf , const std :: string & script_tf , const std :: unordered_map < std :: string , std :: string > & inputs , const SymInfo & syminfo , const void * overrides , bool bar_magnifier , int magnifier_samples , MagnifierDistribution magnifier_dist ) #1",
     "try #1",
     "if ( engine . runtime_contexts ( ) . history_enabled ( ) ) #1"
@@ -22853,7 +22853,7 @@
    "symbol": "state_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: stream_end ( BacktestEngine & engine , bool finalize_partial_input_bar ) #1",
     "try #1"
    ],
@@ -22866,7 +22866,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: vector < NativeWorkingRequest > NativeExecutionConsumer :: working_requests ( ) const #1"
    ],
    "cls": "decl",
@@ -22878,7 +22878,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: vector < NativeWorkingRequest > NativeExecutionConsumer :: working_requests ( ) const #1"
    ],
    "cls": "grow",
@@ -22890,7 +22890,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: vector < NativeWorkingRequest > NativeExecutionConsumer :: working_requests ( ) const #1",
     "for ( const auto & live : requests_ . live ( ) ) #1"
    ],
@@ -22903,7 +22903,7 @@
    "symbol": "handles",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: size_t NativeExecutionConsumer :: cancel_all ( BacktestEngine & engine ) #1"
    ],
    "cls": "decl",
@@ -22915,7 +22915,7 @@
    "symbol": "handles",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: size_t NativeExecutionConsumer :: cancel_all ( BacktestEngine & engine ) #1"
    ],
    "cls": "grow",
@@ -22927,7 +22927,7 @@
    "symbol": "handles",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: size_t NativeExecutionConsumer :: cancel_all ( BacktestEngine & engine ) #1"
    ],
    "cls": "grow",
@@ -22939,7 +22939,7 @@
    "symbol": "handles",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: size_t NativeExecutionConsumer :: cancel_where ( BacktestEngine & engine , std :: string_view text , NativeRequestField field ) #1"
    ],
    "cls": "decl",
@@ -22951,7 +22951,7 @@
    "symbol": "handles",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: size_t NativeExecutionConsumer :: cancel_where ( BacktestEngine & engine , std :: string_view text , NativeRequestField field ) #1",
     "for ( const auto & live : requests_ . live ( ) ) #1"
    ],
@@ -22964,7 +22964,7 @@
    "symbol": "<temp:vector>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: release_run_results ( ) noexcept #1"
    ],
    "cls": "temp",
@@ -22976,7 +22976,7 @@
    "symbol": "<temp:vector>",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: release_run_results ( ) noexcept #1"
    ],
    "cls": "temp",
@@ -22988,7 +22988,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: vector < NativeMarketEvent > NativeExecutionConsumer :: events_after ( uint64_t after_ordinal ) const #1"
    ],
    "cls": "decl",
@@ -23000,7 +23000,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: vector < NativeMarketEvent > NativeExecutionConsumer :: events_after ( uint64_t after_ordinal ) const #1"
    ],
    "cls": "grow",
@@ -23012,7 +23012,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: vector < NativeMarketEvent > NativeExecutionConsumer :: events_after ( uint64_t after_ordinal ) const #1",
     "+ + it ) #1"
    ],
@@ -23025,7 +23025,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: vector < NativeMarketEvent > NativeExecutionConsumer :: events_after ( uint64_t after_ordinal ) const #1",
     "+ + it ) #2"
    ],
@@ -23038,7 +23038,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: vector < NativeMarketEvent > NativeExecutionConsumer :: events_after ( uint64_t after_ordinal ) const #1",
     "+ + it ) #3"
    ],
@@ -23051,7 +23051,7 @@
    "symbol": "closed_row_prefix_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: advance_closed_rows_prefix ( const TradeLedger & rows ) const #1",
     "+ + index ) #1"
    ],
@@ -23064,7 +23064,7 @@
    "symbol": "closed_row_prefix_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: rewind_closed_rows ( std :: size_t first ) const #1",
     "if ( first > checkpoint_base ) #1"
    ],
@@ -23077,7 +23077,7 @@
    "symbol": "subscriptions",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1"
+    "inline namespace engine_script_run_v21 #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < NativeTimeframeSubscription >",
@@ -23088,7 +23088,7 @@
    "symbol": "subscriptions",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1"
+    "inline namespace engine_script_run_v21 #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < NativeTimeframeSubscription >",
@@ -23099,7 +23099,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: vector < NativeOpenLot > NativeExecutionConsumer :: open_lots ( const BacktestEngine & engine , double mark ) const #1"
    ],
    "cls": "decl",
@@ -23111,7 +23111,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: vector < NativeOpenLot > NativeExecutionConsumer :: open_lots ( const BacktestEngine & engine , double mark ) const #1"
    ],
    "cls": "grow",
@@ -23123,7 +23123,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "std :: vector < NativeOpenLot > NativeExecutionConsumer :: open_lots ( const BacktestEngine & engine , double mark ) const #1",
     "+ + i ) #1"
    ],
@@ -23136,7 +23136,7 @@
    "symbol": "reason",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "NativeRiskState NativeExecutionConsumer :: risk_state ( ) const #1"
    ],
    "cls": "assign",
@@ -23148,7 +23148,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: capture_presentation ( BacktestEngine & engine ) #1",
     "try #1",
     "if ( selected_epoch_ . admitted_selected ) #1",
@@ -23163,7 +23163,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: capture_presentation ( BacktestEngine & engine ) #1",
     "try #1",
     "if ( selected_epoch_ . admitted_selected ) #1",
@@ -23179,7 +23179,7 @@
    "symbol": "metric_curve",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: capture_presentation ( BacktestEngine & engine ) #1",
     "try #1",
     "if ( selected_epoch_ . admitted_selected ) #1",
@@ -23195,7 +23195,7 @@
    "symbol": "metric_curve",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: capture_presentation ( BacktestEngine & engine ) #1",
     "try #1",
     "if ( selected_epoch_ . admitted_selected ) #1",
@@ -23213,7 +23213,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: capture_presentation ( BacktestEngine & engine ) #1",
     "try #1",
     "else if ( engine . report_sink_state_ . equity_scratch ) #1"
@@ -23227,7 +23227,7 @@
    "symbol": "new:pf_equity_point_t",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: capture_presentation ( BacktestEngine & engine ) #1",
     "try #1",
     "else if ( engine . report_sink_state_ . equity_scratch ) #1"
@@ -23241,7 +23241,7 @@
    "symbol": "equity_curve",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: capture_presentation ( BacktestEngine & engine ) #1",
     "try #1",
     "else #1",
@@ -23256,7 +23256,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: capture_presentation ( BacktestEngine & engine ) #1",
     "try #1",
     "if ( sink_window ) #1",
@@ -23271,7 +23271,7 @@
    "symbol": "metric_curve",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: capture_presentation ( BacktestEngine & engine ) #1",
     "try #1",
     "if ( sink_window ) #1",
@@ -23287,7 +23287,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: refuse_report_in_dispatch ( const BacktestEngine & engine , ReportC * out ) noexcept #1"
    ],
    "cls": "assign",
@@ -23299,7 +23299,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: fill_selected_report ( const BacktestEngine & engine , ReportC * out ) #1",
     "if ( consumer = = nullptr || ! consumer -> capture_readable ( ) ) #1"
    ],
@@ -23312,7 +23312,7 @@
    "symbol": "trades",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: fill_selected_report ( const BacktestEngine & engine , ReportC * out ) #1",
     "try #1",
     "else if ( captured . trades ! = nullptr && captured . trades_len > 0 ) #1",
@@ -23327,7 +23327,7 @@
    "symbol": "equity_curve",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: fill_selected_report ( const BacktestEngine & engine , ReportC * out ) #1",
     "try #1",
     "if ( captured . equity_curve ! = nullptr && equity_storage_len > 0 && ! sink_equity && ! ordinary_sink ) #1"
@@ -23341,7 +23341,7 @@
    "symbol": "equity_curve",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: fill_selected_report ( const BacktestEngine & engine , ReportC * out ) #1",
     "try #1",
     "if ( scratch_equity && ! sink_equity && equity_storage_len > 0 ) #1"
@@ -23355,7 +23355,7 @@
    "symbol": "new:uint64_t",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: fill_selected_report ( const BacktestEngine & engine , ReportC * out ) #1",
     "try #1"
    ],
@@ -23368,7 +23368,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: fill_selected_report ( const BacktestEngine & engine , ReportC * out ) #1"
    ],
    "cls": "assign",
@@ -23380,7 +23380,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "int NativeExecutionConsumer :: gate_selected_setter ( BacktestEngine * engine , bool bind_missing , NativeExecutionConsumer * * out ) noexcept #1"
    ],
    "cls": "assign",
@@ -23392,7 +23392,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "int NativeExecutionConsumer :: gate_selected_setter ( BacktestEngine * engine , bool bind_missing , NativeExecutionConsumer * * out ) noexcept #1"
    ],
    "cls": "assign",
@@ -23404,7 +23404,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "int NativeExecutionConsumer :: execution_observation_v1 ( const BacktestEngine * engine , pf_execution_observation_v1 * out ) noexcept #1"
    ],
    "cls": "assign",
@@ -23416,7 +23416,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "int NativeExecutionConsumer :: selected_window_counts_v1 ( const BacktestEngine * engine , pf_selected_window_counts_v1 * out ) noexcept #1"
    ],
    "cls": "assign",
@@ -23428,7 +23428,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: selected_window_pending ( const BacktestEngine & engine , pf_selected_window_config_v1 * out ) noexcept #1"
    ],
    "cls": "assign",
@@ -23440,7 +23440,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: selected_window_admitted ( const BacktestEngine & engine , pf_selected_window_config_v1 * out ) noexcept #1"
    ],
    "cls": "assign",
@@ -23452,7 +23452,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "metrics :: MetricsStreamingStatusV1 BacktestEngine :: admit_metrics_plain_v1 ( const MetricsPlainInputsV1 & inputs , const metrics :: MetricsExtentPlanV1 & plan , metrics :: MetricsExtentReceiptV1 * out ) #1"
    ],
    "cls": "assign",
@@ -23464,7 +23464,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: restore_report_sink_equity_curve ( BacktestEngine & engine ) #1"
    ],
    "cls": "assign",
@@ -23476,7 +23476,7 @@
    "symbol": "restored",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: restore_report_sink_equity_curve ( BacktestEngine & engine ) #1"
    ],
    "cls": "decl",
@@ -23488,7 +23488,7 @@
    "symbol": "captured_curve",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: restore_report_sink_equity_curve ( BacktestEngine & engine ) #1",
     "if ( captured ) #1",
     "if ( count > 0 ) #1"
@@ -23502,7 +23502,7 @@
    "symbol": "equity_curve_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void BacktestEngine :: store_equity_point ( const pf_equity_point_t & point ) #1"
    ],
    "cls": "grow",
@@ -23514,7 +23514,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "bool BacktestEngine :: prepare_equity_point ( ) #1"
    ],
    "cls": "assign",
@@ -23526,7 +23526,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void BacktestEngine :: refold_equity_tail ( ) #1",
     "if ( report_sink_state_ . enabled && ( last_equity_point ( ) || report_sink_state_ . equity_scratch ) ) #1"
    ],
@@ -23539,7 +23539,7 @@
    "symbol": "held",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void BacktestEngine :: refold_equity_tail ( ) #1",
     "if ( report_sink_state_ . enabled && ( last_equity_point ( ) || report_sink_state_ . equity_scratch ) ) #1",
     "if ( report_sink_state_ . selected_equity_stream ) #1"
@@ -23553,7 +23553,7 @@
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: fill_streamed_report ( const BacktestEngine & engine , ReportC * out ) const #1"
    ],
    "cls": "assign",
@@ -23565,7 +23565,7 @@
    "symbol": "next",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "void BacktestEngine :: prepare_scratch_table_run ( const detail :: ScratchTableConfig & config , std :: uint64_t live_order_ids_limit ) #1",
     "switch ( config . backend ) #1"
    ],
@@ -23589,7 +23589,7 @@
    "file": "src/native_execution_consumer.cpp",
    "symbol": "resident_",
    "scope": [
-    "namespace pineforge :: engine_script_run_v20 #1",
+    "namespace pineforge :: engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: MatchDormantPoint :: scan ( ) #1",
     "if ( fast_ ) #1"
    ],
@@ -23601,7 +23601,7 @@
    "file": "src/native_execution_consumer.cpp",
    "symbol": "closed_",
    "scope": [
-    "namespace pineforge :: engine_script_run_v20 #1",
+    "namespace pineforge :: engine_script_run_v21 #1",
     "void NativeExecutionConsumer :: MatchDormantPoint :: complete ( ) #1"
    ],
    "cls": "assign",
@@ -23612,7 +23612,7 @@
    "file": "src/native_execution_consumer.cpp",
    "symbol": "handles",
    "scope": [
-    "namespace pineforge :: engine_script_run_v20 #1",
+    "namespace pineforge :: engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: collect_match_trails ( const NativeDriverPoint & point , const native_order :: MatchCursor & cursor , bool continuous ) #1"
    ],
    "cls": "assign",
@@ -23623,7 +23623,7 @@
    "file": "src/native_execution_consumer.cpp",
    "symbol": "handles",
    "scope": [
-    "namespace pineforge :: engine_script_run_v20 #1",
+    "namespace pineforge :: engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: collect_match_trails ( const NativeDriverPoint & point , const native_order :: MatchCursor & cursor , bool continuous ) #1",
     "if ( resident_only ) #1"
    ],
@@ -23635,7 +23635,7 @@
    "file": "src/native_execution_consumer.cpp",
    "symbol": "handles",
    "scope": [
-    "namespace pineforge :: engine_script_run_v20 #1",
+    "namespace pineforge :: engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: collect_match_trails ( const NativeDriverPoint & point , const native_order :: MatchCursor & cursor , bool continuous ) #1",
     "if ( resident_only ) #1",
     "+ + i ) #2"
@@ -23648,7 +23648,7 @@
    "file": "src/native_execution_consumer.cpp",
    "symbol": "handles",
    "scope": [
-    "namespace pineforge :: engine_script_run_v20 #1",
+    "namespace pineforge :: engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: collect_match_trails ( const NativeDriverPoint & point , const native_order :: MatchCursor & cursor , bool continuous ) #1",
     "else #1"
    ],
@@ -23660,7 +23660,7 @@
    "file": "src/native_execution_consumer.cpp",
    "symbol": "handles",
    "scope": [
-    "namespace pineforge :: engine_script_run_v20 #1",
+    "namespace pineforge :: engine_script_run_v21 #1",
     "bool NativeExecutionConsumer :: collect_match_trails ( const NativeDriverPoint & point , const native_order :: MatchCursor & cursor , bool continuous ) #1",
     "else #1"
    ],
@@ -23672,7 +23672,7 @@
    "file": "src/native_execution_consumer.cpp",
    "symbol": "make_unique",
    "scope": [
-    "namespace pineforge :: engine_script_run_v20 #1",
+    "namespace pineforge :: engine_script_run_v21 #1",
     "namespace #1",
     "std :: unique_ptr < detail :: ScratchBacking > make_book_scratch_backing ( std :: size_t page_size , CacheCapacity capacity ) #1"
    ],
@@ -23684,7 +23684,7 @@
    "file": "src/native_execution_consumer.cpp",
    "symbol": "cohort_opening_index_",
    "scope": [
-    "namespace pineforge :: engine_script_run_v20 #2",
+    "namespace pineforge :: engine_script_run_v21 #2",
     "bool NativeExecutionConsumer :: read_indexed_cohort_target ( const BacktestEngine & engine , native_order :: CohortHandle cohort , const native_order :: PositionNonflat & position , std :: vector < native_order :: OpeningObservation > & out ) const #1",
     "if ( ! cohort_opening_index_current ( ) ) #1",
     "try #1"
@@ -23697,7 +23697,7 @@
    "file": "src/native_execution_consumer.cpp",
    "symbol": "cohort_opening_index_",
    "scope": [
-    "namespace pineforge :: engine_script_run_v20 #2",
+    "namespace pineforge :: engine_script_run_v21 #2",
     "bool NativeExecutionConsumer :: read_indexed_cohort_target ( const BacktestEngine & engine , native_order :: CohortHandle cohort , const native_order :: PositionNonflat & position , std :: vector < native_order :: OpeningObservation > & out ) const #1",
     "if ( ! cohort_opening_index_current ( ) ) #1",
     "for ( const auto & lot : engine . pyramid_entries_ ) #1"
@@ -23710,7 +23710,7 @@
    "file": "src/native_execution_consumer.cpp",
    "symbol": "out",
    "scope": [
-    "namespace pineforge :: engine_script_run_v20 #2",
+    "namespace pineforge :: engine_script_run_v21 #2",
     "bool NativeExecutionConsumer :: read_indexed_cohort_target ( const BacktestEngine & engine , native_order :: CohortHandle cohort , const native_order :: PositionNonflat & position , std :: vector < native_order :: OpeningObservation > & out ) const #1",
     "for ( const auto & origin : roster -> second . origins ) #1",
     "+ + it ) #1"
@@ -23723,7 +23723,7 @@
    "file": "src/native_execution_consumer.cpp",
    "symbol": "code",
    "scope": [
-    "namespace pineforge :: engine_script_run_v20 #2"
+    "namespace pineforge :: engine_script_run_v21 #2"
    ],
    "cls": "decl",
    "spelling": "std :: string",
@@ -23733,7 +23733,7 @@
    "file": "src/native_execution_consumer.cpp",
    "symbol": "args_json",
    "scope": [
-    "namespace pineforge :: engine_script_run_v20 #2"
+    "namespace pineforge :: engine_script_run_v21 #2"
    ],
    "cls": "decl",
    "spelling": "std :: string",
@@ -23743,7 +23743,7 @@
    "file": "src/native_execution_consumer.cpp",
    "symbol": "run_warning_records_",
    "scope": [
-    "namespace pineforge :: engine_script_run_v20 #2",
+    "namespace pineforge :: engine_script_run_v21 #2",
     "void NativeExecutionConsumer :: record_live_run_warning ( int site_id , std :: string code , std :: string args_json ) #1"
    ],
    "cls": "grow",
@@ -23754,7 +23754,7 @@
    "file": "src/native_execution_consumer.cpp",
    "symbol": "run_warnings_live_",
    "scope": [
-    "namespace pineforge :: engine_script_run_v20 #2",
+    "namespace pineforge :: engine_script_run_v21 #2",
     "void NativeExecutionConsumer :: record_live_run_warning ( int site_id , std :: string code , std :: string args_json ) #1"
    ],
    "cls": "grow",
@@ -23766,7 +23766,7 @@
    "symbol": "run_warning_records_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -23778,7 +23778,7 @@
    "symbol": "run_warnings_json_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -23790,7 +23790,7 @@
    "symbol": "working_requests",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -23802,7 +23802,7 @@
    "symbol": "open_lots",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -23814,7 +23814,7 @@
    "symbol": "text",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -23826,7 +23826,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -23838,7 +23838,7 @@
    "symbol": "args_json",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -23850,7 +23850,7 @@
    "symbol": "events_after",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -23862,7 +23862,7 @@
    "symbol": "declared",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -23874,7 +23874,7 @@
    "symbol": "read_openings",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -23886,7 +23886,7 @@
    "symbol": "tf_literal",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1",
     "struct TimeframeSubscription #1"
    ],
@@ -23899,7 +23899,7 @@
    "symbol": "projected_bars",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1",
     "struct TimeframeSubscription #1"
    ],
@@ -23912,7 +23912,7 @@
    "symbol": "projected_first_index",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1",
     "struct TimeframeSubscription #1"
    ],
@@ -23925,7 +23925,7 @@
    "symbol": "projected_first_ms",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1",
     "struct TimeframeSubscription #1"
    ],
@@ -23938,7 +23938,7 @@
    "symbol": "projected_completion",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1",
     "struct TimeframeSubscription #1"
    ],
@@ -23951,7 +23951,7 @@
    "symbol": "rows_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1",
     "class MatchRows #1"
    ],
@@ -23964,7 +23964,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "assign",
@@ -23976,7 +23976,7 @@
    "symbol": "args",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "assign",
@@ -23988,7 +23988,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1",
     "struct RunFailureRecord #1"
    ],
@@ -24001,7 +24001,7 @@
    "symbol": "args",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1",
     "struct RunFailureRecord #1"
    ],
@@ -24014,7 +24014,7 @@
    "symbol": "text",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1",
     "struct RunFailureRecord #1"
    ],
@@ -24027,7 +24027,7 @@
    "symbol": "day_labels_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24039,7 +24039,7 @@
    "symbol": "spans",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1",
     "struct CertifiedCycle #1"
    ],
@@ -24052,7 +24052,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "assign",
@@ -24064,7 +24064,7 @@
    "symbol": "args",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "assign",
@@ -24076,7 +24076,7 @@
    "symbol": "bound_session_key_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24088,7 +24088,7 @@
    "symbol": "descriptors",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1",
     "struct BarViewBinding #1"
    ],
@@ -24101,7 +24101,7 @@
    "symbol": "slots",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1",
     "struct BarViewBinding #1"
    ],
@@ -24114,7 +24114,7 @@
    "symbol": "pre_open_births_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24126,7 +24126,7 @@
    "symbol": "activation_births_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24138,7 +24138,7 @@
    "symbol": "applied_notifications_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24150,7 +24150,7 @@
    "symbol": "subscriptions_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24162,7 +24162,7 @@
    "symbol": "subscription_feed_tfs_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24174,7 +24174,7 @@
    "symbol": "auxiliary_appended_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24186,7 +24186,7 @@
    "symbol": "driver_log_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24198,7 +24198,7 @@
    "symbol": "account_log_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24210,7 +24210,7 @@
    "symbol": "closed_row_prefix_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24222,7 +24222,7 @@
    "symbol": "values",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1",
     "mutable std :: vector < std :: uint64_t > closed_row_prefix_ = [ ] #1"
    ],
@@ -24235,7 +24235,7 @@
    "symbol": "values",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1",
     "mutable std :: vector < std :: uint64_t > closed_row_prefix_ = [ ] #1"
    ],
@@ -24248,7 +24248,7 @@
    "symbol": "match_provenance_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24260,7 +24260,7 @@
    "symbol": "match_skipped_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24272,7 +24272,7 @@
    "symbol": "match_trail_handles_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24284,7 +24284,7 @@
    "symbol": "match_target_handles_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24296,7 +24296,7 @@
    "symbol": "intrabar_sub_bars_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24308,7 +24308,7 @@
    "symbol": "intrabar_samples_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24320,7 +24320,7 @@
    "symbol": "drain_handles_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24332,7 +24332,7 @@
    "symbol": "drain_seeds_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24344,7 +24344,7 @@
    "symbol": "closed_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1",
     "class MatchDormantPoint #1"
    ],
@@ -24357,7 +24357,7 @@
    "symbol": "cohort_opening_index_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24369,7 +24369,7 @@
    "symbol": "run_warnings_live_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24381,7 +24381,7 @@
    "symbol": "code",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24393,7 +24393,7 @@
    "symbol": "args_json",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class NativeExecutionConsumer final : public IExecutionConsumer #1"
    ],
    "cls": "decl",
@@ -24405,7 +24405,7 @@
    "symbol": "script_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class ScriptBucketCursor #1"
    ],
    "cls": "decl",
@@ -24417,7 +24417,7 @@
    "symbol": "input_tf_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class ScriptBucketCursor #1"
    ],
    "cls": "decl",
@@ -24429,7 +24429,7 @@
    "symbol": "timezone_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class ScriptBucketCursor #1"
    ],
    "cls": "decl",
@@ -24441,7 +24441,7 @@
    "symbol": "session_",
    "scope": [
     "namespace pineforge #1",
-    "inline namespace engine_script_run_v20 #1",
+    "inline namespace engine_script_run_v21 #1",
     "class ScriptBucketCursor #1"
    ],
    "cls": "decl",
