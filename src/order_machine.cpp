@@ -219,9 +219,10 @@ Terms terms(const Order& order) {
 }
 
 bool same_member(Terms before, Terms next) {
-    // At market the kind is None, but the last name still identifies the order.
+    // The last name identifies a correction even if the saved call
+    // carries the original group request (rule 5c).
     return before.call.function == next.call.function && before.price.kind == next.price.kind
-        && before.call.group.kind == next.call.group.kind
+        && (next.price.kind == Price::Market || before.call.group.kind == next.call.group.kind)
         && before.call.group.name == next.call.group.name;
 }
 
@@ -842,7 +843,7 @@ std::vector<Outcome> Machine::place(Order next, std::optional<std::size_t> cap) 
         result.push_back({what, next.call.key, 0, 0, why, state_.here});
     }
     if (found) {
-        if (old->call.group.kind == Group::Cancel && !(next.steps && same)) {
+        if (old->team && old->call.group.kind == Group::Cancel && !(next.steps && same)) {
             const auto group = old->call.group;
             Withdrawals withdrawals{result, state_.here, &*old};
             act(group, nullptr, nullptr, &withdrawals);
@@ -862,7 +863,7 @@ std::vector<Outcome> Machine::place(Order next, std::optional<std::size_t> cap) 
 // The filling order has already left the queue. Only working members
 // participate; a call that covers future lots is not itself an order.
 bool Machine::act(const Group& group, const Turn* filled, Round* round, Withdrawals* withdrawals) {
-    if (group.kind == Group::None || (!filled && group.kind == Group::Reduce)) return false;
+    if (filled ? !filled->order.team : group.kind != Group::Cancel) return false;
     const auto belongs = [&](const auto& item) {
         return item.team && (filled ? item.team == filled->order.team : item.call.group == group);
     };
