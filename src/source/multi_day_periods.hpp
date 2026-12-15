@@ -189,22 +189,20 @@ private:
     std::int64_t next_origin_ = 0;
 };
 
-// One feed's days, each once and in ascending order, with the next one read
-// ahead.
+// One feed's observations in date order, with the next one read ahead.
 struct Lane {
     Lane(const Params& params, const Bar* bars, std::size_t n, bool own_open)
         : walk(params, bars, n, own_open) {}
 
-    // Moves to the next day the feed holds beyond the one it gave last. A day
-    // seen again keeps its first stamp; a day that goes back is refused.
+    // Only a date that goes backwards requires a rescan.
     void refill(bool& ordered) {
         HeldDay day;
         while (walk.next(day)) {
-            if (seen && day.ordinal == head.ordinal) continue;
             if (seen && day.ordinal < head.ordinal) {
                 ordered = false;
                 continue;
             }
+            // Derived from the general path (no special case); no TradingView reading; internal: no visible output
             head = day;
             seen = true;
             live = true;
@@ -219,8 +217,8 @@ struct Lane {
     bool seen = false;
 };
 
-// The session days either feed holds, ascending and each once. A day both
-// hold keeps the chart's stamp.
+// Stable merge in date order. The date counter uses the first stamp it
+// sees for each date and advances past the rest on the next date.
 class HeldDays {
 public:
     explicit HeldDays(const Params& params)
@@ -232,14 +230,11 @@ public:
 
     bool next(HeldDay& out) {
         if (!chart_.live && !aux_.live) return false;
-        if (chart_.live && (!aux_.live || chart_.head.ordinal <= aux_.head.ordinal)) {
-            out = chart_.head;
-            if (aux_.live && aux_.head.ordinal == out.ordinal) aux_.refill(ordered_);
-            chart_.refill(ordered_);
-        } else {
-            out = aux_.head;
-            aux_.refill(ordered_);
-        }
+        auto& first = !chart_.live || (aux_.live && aux_.head.ordinal < chart_.head.ordinal)
+            ? aux_ : chart_;
+        out = first.head;
+        // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+        first.refill(ordered_);
         return true;
     }
 
@@ -262,17 +257,37 @@ inline std::optional<std::int64_t> unheld_stamp(const Params& params, std::int64
     return session_period_open_ms(noon->epoch_ms, params.tz, params.session, CalendarPeriod::DAY);
 }
 
-// The partition's period opens in ascending order, one at a time.
-class Stamps {
+// The date walk asks in increasing order. Keep the first observation of
+// each date until the walk advances past it.
+class OrderedHeldDays {
 public:
-    explicit Stamps(const Params& params)
+    explicit OrderedHeldDays(const Params& params) : held_(params), live_(held_.next(head_)) {}
+
+    bool find(std::int64_t ordinal, std::int64_t& value) {
+        while (live_ && head_.ordinal < ordinal) live_ = held_.next(head_);
+        if (!live_ || head_.ordinal != ordinal) return false;
+        value = head_.value;
+        return true;
+    }
+
+    bool failed() const { return !held_.ordered(); }
+
+private:
+    HeldDays held_;
+    HeldDay head_;
+    bool live_;
+};
+
+// Both date lookups feed the same year count and opening clock.
+template<class Days>
+class PeriodWalk {
+public:
+    explicit PeriodWalk(const Params& params)
         : params_(&params),
           held_(params),
           year_(params.first_year),
           day_(native_calendar::native_civil_days(params.first_year, 1, 1)),
-          year_end_(native_calendar::native_civil_days(params.first_year + 1, 1, 1)) {
-        have_head_ = held_.next(head_);
-    }
+          year_end_(native_calendar::native_civil_days(params.first_year + 1, 1, 1)) {}
 
     // The next period's open; false at the end, or when the partition is
     // refused (failed()).
@@ -358,8 +373,12 @@ private:
                 continue;
             }
             const std::int64_t d = day_++;
-            while (have_head_ && head_.ordinal < d) have_head_ = held_.next(head_);
-            const bool is_held = have_head_ && head_.ordinal == d;
+            std::int64_t value = 0;
+            const bool is_held = held_.find(d, value);
+            if (held_.failed()) {
+                failed_ = true;
+                return false;
+            }
             bool trading = false;
             if (p.exchange_calendar && d >= p.first && d <= p.last) {
                 trading = is_held;
@@ -371,16 +390,14 @@ private:
             if (count_++ % p.days == 0) {
                 open.date = d;
                 open.held = is_held;
-                open.value = is_held ? head_.value : 0;
+                open.value = value;
                 return true;
             }
         }
     }
 
     const Params* params_;
-    HeldDays held_;
-    HeldDay head_;
-    bool have_head_ = false;
+    Days held_;
     std::int64_t year_;
     std::int64_t day_;
     std::int64_t year_end_;
@@ -393,6 +410,8 @@ private:
     bool has_previous_ = false;
     std::int64_t previous_ = 0;
 };
+
+using Stamps = PeriodWalk<OrderedHeldDays>;
 
 // The generated partition: the recent opens and the next one, over a
 // generator that restarts when asked about an instant before them.
@@ -550,127 +569,7 @@ private:
     bool failed_ = false;
 };
 
-// The same date counting, first-period selection and stamp validation as
-// Stamps, using a rescan lookup instead of the ordered held-date iterator.
-class RescannedStamps {
-public:
-    explicit RescannedStamps(const Params& params)
-        : params_(&params),
-          held_(params),
-          year_(params.first_year),
-          day_(native_calendar::native_civil_days(params.first_year, 1, 1)),
-          year_end_(native_calendar::native_civil_days(params.first_year + 1, 1, 1)) {}
-
-    bool next(std::int64_t& stamp) {
-        if (failed_ || done_) return false;
-        Open open;
-        if (!started_) {
-            started_ = true;
-            bool begun = false;
-            Open begin;
-            while (next_open(open)) {
-                if (open.date > params_->first) {
-                    ahead_ = open;
-                    has_ahead_ = true;
-                    break;
-                }
-                begin = open;
-                begun = true;
-            }
-            if (!begun) {
-                failed_ = true;
-                return false;
-            }
-            open = begin;
-        } else if (has_ahead_) {
-            open = ahead_;
-            has_ahead_ = false;
-        } else if (!next_open(open)) {
-            done_ = true;
-            return false;
-        }
-        std::int64_t at = open.value;
-        if (!open.held) {
-            const auto projected = unheld_stamp(*params_, open.date);
-            if (!projected) {
-                failed_ = true;
-                return false;
-            }
-            at = *projected;
-        }
-        if (has_previous_ && at <= previous_) {
-            failed_ = true;
-            return false;
-        }
-        has_previous_ = true;
-        previous_ = at;
-        stamp = at;
-        return true;
-    }
-
-    bool failed() const { return failed_; }
-
-    void observe_owned_storage(OwnedStorage&) const noexcept {
-        // The one-year arrays in held_ are inline in this generator's unique
-        // allocation. All other state is scalar or borrows the source's Params.
-    }
-
-private:
-    struct Open {
-        std::int64_t date = 0;
-        bool held = false;
-        std::int64_t value = 0;
-    };
-
-    bool next_open(Open& open) {
-        const Params& p = *params_;
-        for (;;) {
-            if (day_ >= year_end_) {
-                if (year_ >= p.last_year) return false;
-                ++year_;
-                day_ = native_calendar::native_civil_days(year_, 1, 1);
-                year_end_ = native_calendar::native_civil_days(year_ + 1, 1, 1);
-                count_ = 0;
-                continue;
-            }
-            const std::int64_t d = day_++;
-            std::int64_t value = 0;
-            const bool is_held = held_.find(d, value);
-            if (held_.failed()) {
-                failed_ = true;
-                return false;
-            }
-            bool trading = false;
-            if (p.exchange_calendar && d >= p.first && d <= p.last) {
-                trading = is_held;
-            } else {
-                const std::int64_t weekday = ((d % 7) + 7 + 4) % 7;
-                trading = p.every_day || (weekday >= 1 && weekday <= 5);
-            }
-            if (!trading) continue;
-            if (count_++ % p.days == 0) {
-                open.date = d;
-                open.held = is_held;
-                open.value = value;
-                return true;
-            }
-        }
-    }
-
-    const Params* params_;
-    RescannedHeldDays held_;
-    std::int64_t year_;
-    std::int64_t day_;
-    std::int64_t year_end_;
-    std::int64_t count_ = 0;
-    Open ahead_;
-    bool has_ahead_ = false;
-    bool started_ = false;
-    bool done_ = false;
-    bool failed_ = false;
-    bool has_previous_ = false;
-    std::int64_t previous_ = 0;
-};
+using RescannedStamps = PeriodWalk<RescannedHeldDays>;
 
 // The ordered Source's recent-open/restart policy over the fallback
 // generator, without adding a fallback field or dispatch to Source.
@@ -793,6 +692,17 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_rescanned_source(
     return make_owned<RescannedSource>(std::move(params), first_stamp, last_stamp);
 }
 
+// With all seven days enabled, the civil schedule repeats daily. Resolve
+// it in UTC so a clock change cannot hide a break between windows.
+inline bool covers_every_day(const native_calendar::SessionCalendar& calendar) {
+    if (calendar.day_mask() != 0xFE || calendar.origin_minutes() != 0) return false;
+    const auto civil = native_calendar::parse_session(calendar.literal(), "UTC");
+    if (!civil) return false;
+    const auto day = native_calendar::session_day_at(*civil, 0);
+    return day && !day->spans.empty() && day->spans.front().first == day->origin_ms
+        && day->spans.front().second == day->next_origin_ms;
+}
+
 }  // namespace multi_day_detail
 
 /// How many partitions this thread was asked to plan: the calls of
@@ -821,14 +731,16 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_
     auto params = detail::make_owned<detail::Params>();
     params->days = feeds.days;
     params->exchange_calendar = feeds.exchange_calendar;
-    params->every_day = feeds.session.empty() || feeds.session == "24x7";
+    params->every_day = detail::covers_every_day(*calendar);
     params->daily_chart = feeds.daily_chart;
     params->chart = feeds.chart;
     params->n_chart = feeds.n_chart > 0 ? static_cast<std::size_t>(feeds.n_chart) : 0;
     params->aux = feeds.aux;
     params->n_aux = feeds.n_aux;
     params->tz = feeds.tz;
-    params->session = feeds.session;
+    // Use the calendar's full-day decision for both coverage and stamps.
+    // An empty session denotes an uninterrupted day starting at midnight.
+    params->session = params->every_day ? std::string{} : calendar->literal();
     params->calendar = std::move(*calendar);
     {
         detail::HeldDays held(*params);

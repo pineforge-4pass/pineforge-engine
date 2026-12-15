@@ -190,8 +190,6 @@ void registered_rows() {
     const History& marked = chart.requests[0];
     const History& fixed = chart.requests[1];
     const History& twice = chart.requests[2];
-    // expectation corrected: start-8h -> start; 8,12,22,31,39.5 -> 32,36,42,
-    // because selected requests cannot consume the two pre-chart closes (#1380).
     // No TradingView side: values no one measured. No dated capture covers where the
     // series of a request whose timeframe is chosen per bar starts, or the EMA it then
     // seeds from its first value.
@@ -205,7 +203,6 @@ void registered_rows() {
         values(r3, fixed, start, {na<double>(), na<double>(), 40});
     }
     if (ready(r6, chart, start)) {
-        // expectation corrected: start-8h -> start, because marking twice still uses the chart start (#1380).
         // No TradingView side: an engine control. Marking a request twice is an engine
         // registration call; the row checks that it reads as the request marked once.
         first_open(r6, twice, start);

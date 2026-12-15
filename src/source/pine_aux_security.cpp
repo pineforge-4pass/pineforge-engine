@@ -277,17 +277,14 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
     }
     // Earlier inputs belong to each selected timeframe's history. Feed them
     // in time order before publishing even the first native chart value.
-    // On a chart that takes the chart-start rules, this interval starts at the
-    // first chart input.
+    // Replay uses the same input start check as the rest of the feed.
     const bool chart_start = chart_takes_pre_chart_rules();
     if (idx == 0 && (!chart_start || security_first_chart_bar_ms_ < calling_bar->timestamp)
         && std::any_of(pine_security_states_.begin(), pine_security_states_.end(),
             [](const auto& entry) { return entry.second.series_selected_timeframe; })) {
         const auto next = security_next_input_ms_;
-        auto it = !chart_start ? aux_security_bars_.begin()
-            : std::lower_bound(aux_security_bars_.begin(), aux_security_bars_.end(),
-                security_first_chart_bar_ms_, [](const Bar& b, int64_t t) { return b.timestamp < t; });
-        for (; it != aux_security_bars_.end() && it->timestamp < calling_bar->timestamp; ++it) {
+        for (auto it = aux_security_bars_.begin();
+             it != aux_security_bars_.end() && it->timestamp < calling_bar->timestamp; ++it) {
             security_next_input_ms_ = it + 1 == aux_security_bars_.end() ? 0 : (it + 1)->timestamp;
             for (auto& state : security_eval_states_) {
                 const auto& site = pine_security_state(state.sec_id);
