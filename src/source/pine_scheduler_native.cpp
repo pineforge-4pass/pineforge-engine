@@ -354,9 +354,9 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     }
     host.scheduler_prepare_script_run(chart_input, static_eligible, expected_source_bars_,
                                       !needs_aggregation);
-    // Register the script's requests before routing them, including when
-    // the chart timeframe was inferred from the input.
-    host.scheduler_configure_security_evaluators();
+    // A timed run can infer both timeframes. Only the plain run skips
+    // request registration.
+    if (!retained_.simple_run) host.scheduler_configure_security_evaluators();
     uses_aux_security_feed_ = host.scheduler_uses_aux_security_feed();
     host.scheduler_prepare_security_sequence(retained_.bars);
 
@@ -932,6 +932,13 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     language_.is_last_tick_ = context.is_terminal_sub_bar;
     language_.history_slot_is_new_ = context.is_terminal_sub_bar;
     if (!context.is_terminal_sub_bar) return;
+    // A carried slot can precede the last warm-up bar. Compare with the
+    // last close so the running bar can still be read again and closed.
+    if (retained_.is_stream && current_script_bar_valid_
+        && context.script_bar_open_ms <= last_published_script_open_ms_) {
+        host.scheduler_record_broker_hash();
+        return;
+    }
     const bool evaluate_chart = evaluates_chart_at(context.script_bar_open_ms);
     const bool coof = host.scheduler_coof_enabled();
     current_script_bar_ = script_bar;

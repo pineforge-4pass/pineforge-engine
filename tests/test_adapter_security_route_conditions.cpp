@@ -290,9 +290,10 @@ void test_request_registration_with_inferred_timeframe() {
     bare.run(bars.data(), n);
     CHECK(inferred.last_error().empty());
     CHECK(bare.last_error().empty());
+    CHECK(inferred.kernel_routed());
     CHECK(inferred.series_seen);
-    CHECK(bare.kernel_routed() == inferred.kernel_routed());
-    CHECK(bare.series_seen == inferred.series_seen);
+    CHECK(!bare.kernel_routed());
+    CHECK(!bare.series_seen);
 }
 
 // ---- 2. run-shape conditions ------------------------------------------------

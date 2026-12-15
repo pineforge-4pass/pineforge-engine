@@ -12941,7 +12941,7 @@ bool NativeExecutionConsumer::preflight_ticks(BacktestEngine& engine, const Trad
             volume.reset(step);
         }
         volume.add(tick.quantity);
-        const auto script_interval = script_interval_at(tick.timestamp);
+        const auto script_interval = script_interval_at(interval->open_ms);
         const int64_t script_open = script_interval ? script_interval->open_ms : interval->open_ms;
         if (!partial_slot || *partial_slot != script_open) {
             partial_slot = script_open;
@@ -13184,7 +13184,7 @@ bool NativeExecutionConsumer::deliver_tick(BacktestEngine& engine, const TradeTi
     NativeTickContext tick_context;
     tick_context.decision.coordinate = point.coordinate;
     tick_context.decision.input_interval = *interval;
-    if (const auto script_interval = script_interval_at(tick.timestamp)) {
+    if (const auto script_interval = script_interval_at(interval->open_ms)) {
         tick_context.decision.script_interval = *script_interval;
         tick_context.decision.script_bar_open_ms = script_interval->open_ms;
     } else {

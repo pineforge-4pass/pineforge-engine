@@ -721,6 +721,33 @@ void test_every_modeled_point_stream() {
     CHECK(got == want);
 }
 
+void test_running_bar_with_matching_timeframes() {
+    scenario = "running bar with matching timeframes";
+    struct Host final : NativeStrategyHost, StreamCalculationSchedule {
+        Bar last{};
+        bool accepts_running_calculation() override { return true; }
+        void finish_stream_prices(const Bar&) override {}
+        void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+        void on_native_recalculate(const Bar& bar, const NativeDecisionContext&,
+                                   NativeCalculationReason,
+                                   const native_order::ExecutionAppliedEvent*) override {
+            last = bar;
+        }
+    } host;
+    auto spec = base_spec("running-bar");
+    spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    const Bar warmup{40, 40, 40, 40, 1, 0};
+    CHECK(host.stream_begin(&warmup, 1, "1", "1"));
+    const TradeTick trades[] = {{61000, 1, 41, 2}, {63000, 2, 56, 3}, {66000, 3, 47, 4}};
+    CHECK(host.stream_push_ticks(trades, 3));
+    CHECK(host.stream_push_calculation(47, 66000));
+    const auto& bar = host.last;
+    CHECK(bar.timestamp == 60000 && bar.open == 41 && bar.high == 56
+          && bar.low == 41 && bar.close == 47 && bar.volume == 9);
+    CHECK(host.stream_end(false));
+}
+
 // ---- 5. the open-bar view --------------------------------------------------
 
 class ViewHost final : public NativeStrategyHost {
@@ -867,6 +894,7 @@ int main() {
     test_marketable_at_birth_fills_at_placement_quote();
     test_sub_bar_hook_needs_a_lower_feed();
     test_every_modeled_point_stream();
+    test_running_bar_with_matching_timeframes();
     test_open_bar_view();
     test_recalculations_add_no_report_points();
     std::printf("native calculation timing: %d checks, %d failures\n", checks, failures);

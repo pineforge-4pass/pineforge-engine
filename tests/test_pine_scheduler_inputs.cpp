@@ -49,7 +49,10 @@ void terminal_dispatches() {
     if (!started) return;
     CHECK(host.terminal());
     // Deliver driver callbacks directly: the public feed requires increasing stamps.
-    const std::vector<std::int64_t> opens{warmup.timestamp, 180000, 180000, 120000};
+    // A quiet slot before the warm-up close must not advance the script.
+    host.on_native_bar({100, 100, 100, 100, 0, 0}, {});
+    CHECK(host.terminal());
+    const std::vector<std::int64_t> opens{warmup.timestamp, 180000};
     int index = 0;
     for (const auto open : {180000, 180000, 120000}) {
         NativeDecisionContext point{};
