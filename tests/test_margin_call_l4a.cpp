@@ -94,16 +94,16 @@ public:
 
 class StreamShortHost final : public MarginHost {
 public:
+    static constexpr double kQtyStep = 0.0001;
     StreamShortHost() {
         initial_capital_ = 1000.0;
         default_qty_type_ = QtyType::FIXED;
         default_qty_value_ = 10.0;
         margin_short_ = 100.0;
         process_orders_on_close_ = true;
-        qty_step_ = 0.0001;
+        syminfo_.qty_step = qty_step_ = kQtyStep;
         syminfo_mintick_ = 0.01;
     }
-
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) strategy_entry("S", false, kNaN, kNaN, 10.0);
     }
@@ -235,7 +235,8 @@ void test_leveraged_long_adverse_low() {
 }
 
 void test_stream_tick_margin_checkpoint() {
-    // Read the account immediately after the adverse print.
+    // The first print of the next minute opens the bar. Read the account
+    // before another print or the close can move the walk forward.
     const Bar warmup[] = {
         bar(0, 100.0, 100.0, 100.0, 100.0),
         bar(60000, 100.0, 100.0, 100.0, 100.0),
@@ -252,10 +253,9 @@ void test_stream_tick_margin_checkpoint() {
         CHECK(host.row(0).exit_id == "__margin_call__");
         CHECK(host.row(0).exit_comment == "Margin call");
         CHECK(near(host.row(0).exit_price, 105.0));
-        // Derived from rule 17, rule 18 and rule 21 (machine play); no TradingView reading
-        // expectation corrected: 3.80952381 -> 3.8092, because the
-        // deficit buys 9,523 whole steps before the fourfold cut.
-        CHECK(host.trade_size(0) == 4 * 9523 * 0.0001);
+        // Derived from rule 2, rule 17, rule 18 and rule 21 (machine play); no TradingView reading
+        // The deficit buys 9,523 whole steps before the fourfold cut.
+        CHECK(host.trade_size(0) == 4 * 9523 * StreamShortHost::kQtyStep);
     } else {
         std::fprintf(stderr, "NOT COMPARED adverse print: expected one trade, got %d\n",
                      host.trade_count());

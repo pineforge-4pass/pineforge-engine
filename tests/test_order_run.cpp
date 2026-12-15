@@ -1153,9 +1153,33 @@ void passed_alone(Side side) {
     b.move(4);
     b.expect(__LINE__, {});
     require(b.run.kept().called, "host order waiting");
-    b.move(-3);
+    b.run.reply();
+    // Derived from rule 2 and rule 21 (machine play); no TradingView reading
+    b.expect(__LINE__, {{"host", 4, 2}});
+    b.run.move_after_reply(b.price(-3));
     b.close(1);
     b.expect(__LINE__, {{"host", 4, 2}, calc(-3, 2, 1), closing(1, 2, 1)});
+}
+
+// A jump visits only the landing price. Its reply precedes departure.
+void jump_reply(Side side) {
+    struct Path : Bar {
+        using Bar::Bar;
+        void leaving(pineforge::NativePathPhase) override {
+            events.push_back({"leave", offset(machine.state().here), 0});
+        }
+    };
+    Path b(side, {true});
+    b.run.jump(b.price(0));
+    b.machine.start();
+    b.machine.order(call("stop"), side, 1, {Price::Stop, b.price(2)});
+    b.script = {[&] { b.machine.order(call("reply"), side, 2); }};
+    b.run.jump(b.price(4));
+    // Derived from rule 1 and rule 2 (machine play); no TradingView reading
+    b.expect(__LINE__, {{"leave", 0, 0}, {"stop", 4, 1}, calc(4, 1, 1),
+                        {"reply", 4, 2}, {"leave", 4, 0}});
+    require(b.passes == std::vector<double>{0, 4}, "one point per jump");
+    require(b.run.kept().traded && !b.run.kept().called, "jump reply still pending");
 }
 
 // Derived, not measured. A refusal is delivered in place. Alone
@@ -1488,6 +1512,7 @@ int main() {
             only_touched(side);
             same_price(side);
             passed_alone(side);
+            jump_reply(side);
             refusals(side);
             waiting_after_loss(side);
             flat_during_loss(side);

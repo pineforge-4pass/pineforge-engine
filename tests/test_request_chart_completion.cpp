@@ -205,6 +205,35 @@ bool successor_wait(bool magnify) {
     std::cerr << " magnifier=" << magnify << '\n';
     return false;
 }
+
+// The session ends at minute 45, before the second half hour ends.
+// The first input of the next day must wait for that chart callback.
+bool pending_close(bool magnify) {
+    Requests run;
+    run.set_syminfo_session("0000-0045:1234567");
+    run.tuple();
+    run.direct();
+    std::vector<Bar> bars;
+    for (int m : {0, 5, 10, 15, 20, 25, 30, 35, 40, 1440, 1445, 1450, 1455, 1460, 1465})
+        bars.push_back({100, 101, 99, 100, 1, start + m * minute});
+    run.run(bars.data(), static_cast<int>(bars.size()), "5", "30", magnify);
+    if (!run.last_error().empty() || run.chart.size() != 3) {
+        std::cerr << "NOT COMPARED: expected three chart closes without errors, got "
+                  << run.chart.size() << " " << run.last_error() << " magnifier=" << magnify << '\n';
+        return false;
+    }
+    // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+    if (run.chart[1].direct == std::vector<std::int64_t>{30, 35, 40}
+        && run.chart[2].direct == std::vector<std::int64_t>{1440, 1445, 1450, 1455, 1460, 1465})
+        return true;
+    std::cerr << "FAIL pending close: expected 30..40 then 1440..1465 by 5, got";
+    for (auto i : {1, 2}) {
+        std::cerr << " |";
+        for (auto m : run.chart[i].direct) std::cerr << ' ' << m;
+    }
+    std::cerr << " magnifier=" << magnify << '\n';
+    return false;
+}
 } // namespace
 
 int main() {
@@ -216,6 +245,7 @@ int main() {
         failed += !full_endpoint(magnify);
         failed += !independent_array(magnify);
         failed += !successor_wait(magnify);
+        failed += !pending_close(magnify);
     }
     return failed != 0;
 }

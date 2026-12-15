@@ -413,7 +413,7 @@
       "baseAssertions": 416,
       "reason": "Keep the immediate trade count at the adverse print. On the declared 0.0001 step, rule 21b cuts the deficit to whole steps before multiplying by four. A run with margin disabled has no liquidation price.",
       "twin": "test_margin_call_l4a.cpp",
-      "twinAssertionSha256": "340a3c846593ca88d2c9a4ebb689b161655effc089911a08203217a368803968",
+      "twinAssertionSha256": "fe97e442c8079dc6c7b400d0d0c9d50d0eeb436d68a2df637f956efcdffc20a8",
       "twinAssertions": 56
     },
     "test_margin_call_1x_long_entry_fill": {

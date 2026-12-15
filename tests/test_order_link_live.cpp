@@ -130,6 +130,25 @@ void resting_limit() {
     expect(s.actions() == 1, "limit replayed at seal");
 }
 
+void limit_after_calculation() {
+    Strategy s([](Strategy& host, int i) {
+        if (i == 1) host.strategy_entry("ask", false, 102, none, 1);
+    });
+    s.begin();
+    s.trade(2, 100);
+    s.seal(2);
+    expect(s.calls.size() == 3 && s.calls.back().position == 0,
+           "the limit must rest through a calculation");
+    s.trade(3, 100);
+    s.trade(3, 105);
+    s.seal(3);
+    // Derived from rule 13 (machine play); no TradingView reading
+    expect(s.calls.size() == 4 && s.calls.back().position == -1
+           && s.physical_position().average_price == 102,
+           "a resting limit crossed from 100 to 105 must sell at 102");
+    s.finish();
+}
+
 void protect(Strategy& host, int i) {
     if (i == 0) host.strategy_entry("held", true, none, none, 1);
     if (i == 1) host.strategy_exit("guard", "held", none, 48);
@@ -237,6 +256,7 @@ int main() {
     };
     run("close only", close_only);
     run("resting limit", resting_limit);
+    run("limit after a calculation", limit_after_calculation);
     run("resting exit", resting_exit);
     run("next open", next_open);
     run("confirmed bar", confirmed_bar);

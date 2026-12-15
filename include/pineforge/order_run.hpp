@@ -26,7 +26,7 @@ public:
     // Each fill and refusal in order, before the next price.
     // A round always goes on to its end.
     virtual void filled(const Fill& fill) = 0;
-    // The point's reply is complete. Crossings now belong to the move.
+    // The point's reply is complete. None means no modeled leg follows.
     virtual void leaving(NativePathPhase) {}
 };
 
@@ -57,10 +57,20 @@ class Run {
 public:
     Run(Machine& machine, When when, Host& host);
 
-    void open(double price);   // a jump to an opening, a smaller bar's too
+    // A jump has one point at the new price, including its reply and
+    // departure. Use open alone to pause before the reply, for example
+    // at a separate chart open whose orders wait for the next jump.
+    void jump(double price, NativePathPhase next = NativePathPhase::None);
+    void open(double price);
     void move(double price, NativePathPhase destination = NativePathPhase::None);
     void close(double price);  // a move to the bar's closing print
     void jump_to_close(double price);  // a jump to the bar's closing print
+
+    // A move or close normally finishes the previous point first.
+    // After jump or an explicit reply, resume directly on the next leg.
+    void reply(NativePathPhase next = NativePathPhase::None);
+    void move_after_reply(double price);
+    void close_after_reply(double price);
 
     // Save and put back between points, never from inside a Host's
     // function. The machine's State first, then the money side, then
@@ -79,7 +89,7 @@ private:
     Kept kept_;
 
     void deliver(const std::vector<Fill>& fills);
-    void advance(double price, bool high_or_low, NativePathPhase destination);
+    void advance(double price, bool high_or_low);
     void point(double price, bool closing);
     void closing_print(double price);
 };

@@ -206,11 +206,17 @@ const Bar* OrderLink::first_source_bar(const NativeDecisionContext& context, con
 
 void OrderLink::walk_piece(const Bar& piece, std::size_t index, double chart_close,
                            const Calculate& calculate, const Calculate& at_close) {
-    open(piece.open, calculate);
     const bool high_first = detail::run_consumer(host_).path_high_first(piece);
+    {
+        auto& run = *run_;
+        Run::ScriptScope script(run, calculate);
+        run.at_point = true;
+        run.phase = NativePathPhase::Open;
+        run.walk.jump(piece.open, high_first ? NativePathPhase::High : NativePathPhase::Low);
+        run.destination = high_first ? piece.high : piece.low;
+        run.walk.move_after_reply(run.destination);
+    }
     // Equal prices still have distinct destinations on the walk.
-    move(high_first ? piece.high : piece.low, calculate,
-         high_first ? NativePathPhase::High : NativePathPhase::Low);
     move(high_first ? piece.low : piece.high, calculate,
          high_first ? NativePathPhase::Low : NativePathPhase::High);
     // Equal closes share a calculation. Otherwise the jump takes any
