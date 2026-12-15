@@ -190,6 +190,7 @@ FLEET_JOB_IDS = {
     'corpus-parity.yml': ('authz', 'corpus-parity', 'corpus-parity-subset'),
     'docs.yml': ('authz', 'build'),
     'rerun-preempted.yml': ('rerun',),
+    'build-all-targets.yml': ('build-all-targets',),
     'docs-post.yml': ('authz', 'build'),
     'release.yml': ('release', 'prebuilt', 'notify-hub'),
     'release-ruleset-probe.yml': ('authz', 'probe'),
@@ -202,6 +203,7 @@ LIGHT_JOB_IDS = {
     'corpus-parity.yml': ('authz',),
     'docs.yml': ('authz', 'build'),
     'rerun-preempted.yml': ('rerun',),
+    'build-all-targets.yml': ('build-all-targets',),
     'docs-post.yml': ('authz',),
     'native-live.yml': ('authz', 'native-live-native', 'native-live-gate'),
     'release-ruleset-probe.yml': ('authz',),
@@ -2583,7 +2585,7 @@ def hosted_suffix(name, job):
     The exact-pin tables (EXPECTED_GKE_JOBS and EXPECTED_LIGHT_GKE_JOBS, historical
     names for the hosted per-job pins) report the bare label. A job pinned only
     through the hosted table (ci.yml authz, the gke-pr admission jobs, docs, the
-    docs-post build and the rerun controller) reports ' (hosted)'.
+    docs-post build, the rerun controller and the all-targets build) reports ' (hosted)'.
     """
     exact = {**EXPECTED_GKE_JOBS.get(name, {}), **EXPECTED_LIGHT_GKE_JOBS.get(name, {})}
     return '' if job in exact else ' (hosted)'
@@ -5383,11 +5385,12 @@ class PreflightFailures(unittest.TestCase):
 
     def test_light_jobs_accept_exactly_the_requested_routing(self):
         workflows = self.light_workflows()
-        # CI 1 + admission 3 + post 3 + parity 1 + docs 3 + rerun 1 + native 3 + probe 1.
+        # CI 1 + admission 3 + post 3 + parity 1 + docs 3 + rerun 1 + all targets 1 + native 3
+        # + probe 1.
         # expectation corrected: 20 -> 16, because ci-post.yml's four leg aggregates
         # (build-release-gate, build-debug-gate, sanitizers-gate, kernel-only-gate) went
         # with their shard matrices: post keeps authz, changes and build-gate.
-        self.assertEqual(sum(map(len, LIGHT_JOB_IDS.values())), 16)
+        self.assertEqual(sum(map(len, LIGHT_JOB_IDS.values())), 17)
         self.assertEqual(ci_preflight.runner_findings(workflows), [])
         self.assertEqual(ci_preflight.workflow_fleet_findings(workflows), [])
         for name in ('corpus-parity.yml', 'docs.yml', 'docs-post.yml'):
@@ -7602,6 +7605,7 @@ exit "$lookup_exit"
                                                  **EXPECTED_GKE_JOBS['corpus-parity.yml']},
                           'docs.yml': {'authz': 'ubuntu-24.04', 'build': 'ubuntu-24.04'},
                           'rerun-preempted.yml': {'rerun': 'ubuntu-24.04'},
+                          'build-all-targets.yml': {'build-all-targets': 'ubuntu-24.04'},
                           'prebuilt-hosted-diagnostic.yml': {'observe': 'ubuntu-24.04'},
                           'docs-post.yml': {'authz': HOSTED_X86, 'build': HOSTED_X86},
                           'native-live.yml': {'authz': HOSTED_X86,
