@@ -449,7 +449,7 @@ bool OrderLink::Run::book_children() {
             while (amended.size() < slices.size() && slices[amended.size()].child == lot) {
                 const auto& slice = slices[amended.size()];
                 const auto& original = whole[slice.lot];
-                auto& row = amended.emplace_back(original);
+                Trade& row = amended.emplace_back(original);
                 row.qty = step_units(slice.steps, market.step);
                 const double share = row.qty / original.qty;
                 const bool last = amended.size() == slices.size() || slices[amended.size()].child != lot;
@@ -500,7 +500,7 @@ bool OrderLink::Run::book_children() {
                 row.max_drawdown = excursion.adverse;
             });
         } else {
-            auto& transaction = whole[lot];
+            Trade& transaction = whole[lot];
             transaction = host.trades_[start];
             transaction.max_runup = excursion.favorable;
             transaction.max_drawdown = excursion.adverse;
