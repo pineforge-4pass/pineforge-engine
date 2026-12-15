@@ -95,8 +95,8 @@ ABSENT_FLOOR = {name: entry[0] - entry[1]
 # Removing public rows lowers both floors equally. The gap is the number
 # of pinned placeholders that skip without the overlay.
 # Do not derive these from stage/floor helpers: mutations must turn them red.
-# The source layer adds two public order tests in both fixture modes.
-LAB_SHARD_FLOORS = {'release': {False: 597, True: 906}, 'kernel': {False: 292, True: 323}}
+# Three public account tests in both profiles and one source mark.
+LAB_SHARD_FLOORS = {'release': {False: 601, True: 910}, 'kernel': {False: 295, True: 326}}
 # Transcribed ctestExcludeLabel(CI_VERIFY_PROFILES[profile]) results from
 # pineforge-workflow campaign/src/remote/recipes.mjs:38-53, consumed by
 # campaign/src/remote/shards.mjs, merged in b53dba5e44 (PR #211).
@@ -5750,9 +5750,10 @@ class PrivateFixtureFloors(unittest.TestCase):
         # feeds them. A profile outside the table keeps its declared value, and
         # PRIVATE_FIXTURE_ROW_COUNT bounds the pinned half by construction.
         self.assertEqual(ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS,
-                         {'release': (906, 309), 'kernel': (323, 31)})
-        self.assertEqual(FULL_FLOOR, {'release': 906, 'kernel': 323})
-        self.assertEqual(ABSENT_FLOOR, {'release': 597, 'kernel': 292})
+                         # Public registrations affect both fixture modes.
+                         {'release': (910, 309), 'kernel': (326, 31)})
+        self.assertEqual(FULL_FLOOR, {'release': 910, 'kernel': 326})
+        self.assertEqual(ABSENT_FLOOR, {'release': 601, 'kernel': 295})
         self.assertEqual(
             {name for name in ci_verify.PINNED_SLOW_TEST_ROWS
              if name.startswith('test_native_command_after')},
@@ -6100,8 +6101,7 @@ class PrivateFixtureFloors(unittest.TestCase):
                               f'placeholder rows (full floor {FULL_FLOOR[profile]})', log)
 
     def test_the_heads_real_absent_shapes_at_the_fixed_rule(self):
-        # expectation corrected: 317 - 31 = 286 -> 323 - 31 = 292, because
-        # the extra resident map, trade and dormant cost rows run without the overlay.
+        # All public account rows run with or without the overlay.
         code, summary, _, _ = self.absent_run(
             'kernel', FULL_FLOOR['kernel'], self.pinned_probe(31))
         self.assertEqual(code, 0, summary['failures'])
@@ -6121,8 +6121,6 @@ class PrivateFixtureFloors(unittest.TestCase):
     def test_min_tests_values_are_never_lowered(self):
         # Use the same absent run throughout. Requesting the full count must
         # fail even though the default and an explicit absent count both pass.
-        # expectation corrected: 317/286 -> 323/292, because the resident map,
-        # trade and dormant cost splits raise both kernel floors by six.
         full = FULL_FLOOR['kernel']
         absent = ABSENT_FLOOR['kernel']
         pinned = self.pinned_probe(full - absent)
@@ -6829,7 +6827,8 @@ class FloorDocsPointAtTheTable(unittest.TestCase):
                 self.assertIsInstance(value, ast.Constant)
                 self.assertIsInstance(value.value, int)
                 self.assertEqual(value.value, {
-                    'RELEASE_MIN_TESTS': 906, 'KERNEL_MIN_TESTS': 323,
+                    # Three common rows and one source row.
+                    'RELEASE_MIN_TESTS': 910, 'KERNEL_MIN_TESTS': 326,
                 }[name])
         self.assertIsInstance(table, ast.Dict)
         entries = {}

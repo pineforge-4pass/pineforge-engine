@@ -194,7 +194,8 @@ Walk walk_curve(const ReportC& report) {
     double trough = peak;
     for (std::int64_t i = 0; i < report.equity_curve_len; ++i) {
         const double equity = report.equity_curve[i].equity;
-        if (equity > peak) { peak = equity; trough = equity; }
+        // Derived from rule 17 (machine play); no TradingView reading
+        if (equity >= peak) { peak = equity; trough = equity; }
         if (equity < trough) trough = equity;
         if (peak - equity > out.drawdown) out.drawdown = peak - equity;
         if (equity - trough > out.runup) out.runup = equity - trough;

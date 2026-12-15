@@ -1112,11 +1112,9 @@ std::vector<Bar> bars_for(Mode mode) {
 //
 //   R1' Under process_orders_on_close a market order fills at the close of
 //       the bar that placed it: docs/pine-adapter-kernel-notes.md:239.
-//   R8  On a quantity step a share below the whole is floored onto the step:
-//       docs/pages/pine-to-native.md:291 says it of a fractional close, and
-//       quantize_percent_exit_units in src/source/pine_adapter.cpp floors
-//       the requested share, keeping one step for a smaller positive share
-//       when a whole step is available.
+//   R8  Machine::amount takes the requested share of the entry's step
+//       count and drops the fractional part. A positive share smaller
+//       than one step claims one step when available.
 //
 // A 50% partial exit of three steps has a share of one and a half steps.  By
 // R8 it closes one, and by R4 and R5 the full exit closes what that leaves,

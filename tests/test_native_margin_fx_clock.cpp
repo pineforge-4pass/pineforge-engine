@@ -1,5 +1,5 @@
 /*
- * test_native_margin_fx_clock.cpp — R5 follow-up lane E3: a margin check point
+ * A margin check point
  * converts at the open of its cursor's chart bar on the declared FX curve.
  *
  * Every term of the maintenance test is FX-bearing — the requirement
@@ -12,7 +12,7 @@
  * A sized request, execution terms and the margin model all use the rate
  * at the chart open, in batch and stream alike.
  *
- * R5 lane E21 holds the opening gate to the same rule (section 8): its
+ * The opening gate uses the same rate as the inspection. Its
  * placement site, run when a Sized{SizeTime::AtAcceptance} is accepted, read
  * the presented clock while its freeze converted at the acceptance point. It
  * also folds the rate-explicit equity into the engine's own accessor, and
@@ -561,7 +561,7 @@ void the_tick_route_keeps_its_refusal() {
 //
 // Hand arithmetic (point_value = 1, capital 1000, fraction f):
 //   required(fx) = resulting_units * price * fx * f
-//   equity(fx)   = 1000 + sum (price - entry) * q * fx - open entry fees - ticket(fx)
+//   equity(fx)   = 1000 + (price - average) * q * fx - open entry fees - ticket(fx)
 
 // Transact openings at chosen script bars' calculations, and one kernel-sized
 // opening submitted from the applied callback of a chosen fill: the frame whose
@@ -775,13 +775,12 @@ void placement_gate_takes_its_equity_at_its_point() {
     near(host.physical_position().signed_units, 11.5);
 }
 
-// The ticket netted from the equity is FX-bearing too under a percent fee.
+// The paid ticket keeps the rate at the opening.
 // LONG 5 at 100 (T+1m, rate 1.0) paid 100 * 5 * 1.0 * 1 % = 5, so the equity is
 // 995; the curve steps to 3.0 at T+2m. Sized{CashValue 1450} freezes 14.5 units:
 //   required 19.5 * 100 * 1.0 * 0.5 = 975
-//   ticket at the point  100 * 14.5 * 1.0 * 1 % = 14.5 -> 995 - 14.5 = 980.5: placed
-//   ticket at the clock  100 * 14.5 * 3.0 * 1 % = 43.5 -> 951.5 would refuse it
-// The candidate at T+2m converts at 3.0 and refuses: 2925 > 951.5.
+// The inspected fee is 14.5 at acceptance. At the next event the
+// requirement of 2925 exceeds the 951.5 left after the new ticket.
 void placement_gate_nets_its_ticket_at_its_point() {
     const std::vector<Bar> bars = {calm(0), calm(1), calm(2), calm(3)};
     const NativeFxCurve curve{{T + 2 * kMinute}, {3.0}};
@@ -803,6 +802,366 @@ void placement_gate_nets_its_ticket_at_its_point() {
     REQUIRE(rejected.size() == 1);
     CHECK(rejected[0].reason == no::MatchRejectReason::InitialMargin);
     near(host.physical_position().signed_units, 5.0);
+}
+
+void crossed_limits_use_the_execution_price() {
+    auto s = clock_spec("limit-funds");
+    s.initial_capital = 100;
+    s.initial_margin_fraction = 1;
+    for (bool activate : {false, true}) {
+        Host host;
+        host.calculation = [activate](Host& book) {
+            if (book.calculations != 1) return;
+            auto buy = tx(2);
+            if (activate) buy.trigger = no::StopLimit{101, 40};
+            else buy.trigger = no::Limit{40};
+            const auto placed = book.submit(buy);
+            // An explicit quantity reaches the candidate gate at its own price.
+            CHECK(placed.status == no::SubmitStatus::Accepted);
+        };
+        run_bars(host, s, std::nullopt, {calm(0), ohlc(1, 100, 102, 39, 40)});
+        // Two at 40 fit the broker's 100 at execution.
+        CHECK(host.physical_position().signed_units == 2);
+        CHECK(events<no::MatchRejectedEvent>(host).empty());
+    }
+}
+
+void frozen_units_are_checked_at_acceptance() {
+    Host host;
+    auto s = clock_spec("call-funds");
+    s.initial_capital = 100;
+    s.initial_margin_fraction = 1;
+    host.calculation = [](Host& book) {
+        if (book.calculations != 1) return;
+        // Only a size frozen at acceptance is checked at placement.
+        const auto placed = book.submit(no::Request{at_acceptance(no::CashValue{200}), "buy", ""});
+        CHECK(placed.reason == no::RequestRejectReason::PlacementAdmission);
+        CHECK(book.native_working_requests().empty());
+    };
+    run_bars(host, s, std::nullopt, {calm(0), calm(1)});
+    CHECK(events<no::MatchRejectedEvent>(host).empty());
+}
+
+void a_small_addition_reaches_the_broker() {
+    Host host;
+    auto s = clock_spec("small-addition");
+    s.initial_capital = 200;
+    s.fee_value = 100;
+    s.initial_margin_fraction = 1;
+    host.calculation = [](Host& book) {
+        if (book.calculations != 1) return;
+        apply(book, put(book, tx(1)));
+        // An explicit transaction is not a frozen size, even below the
+        // precision of the existing position. It can still be cancelled.
+        CHECK(book.submit(tx(0x1p-55)).status == no::SubmitStatus::Accepted);
+        CHECK(book.native_working_requests().size() == 1);
+    };
+    run_bars(host, s, std::nullopt, {calm(0)});
+    CHECK(host.physical_position().signed_units == 1);
+}
+
+void an_activated_limit_already_inside_its_price() {
+    Host host;
+    auto s = clock_spec("limit-activation");
+    s.initial_capital = 106;
+    s.initial_margin_fraction = 0.5;
+    host.calculation = [](Host& book) {
+        if (book.calculations != 1) return;
+        apply(book, put(book, tx(1)));
+        auto buy = tx(1);
+        buy.trigger = no::StopLimit{110, 112};
+        put(book, buy);
+    };
+    // Repricing both units at 1.10 would require 121 against 117.
+    run_bars(host, s, NativeFxCurve{{T + kMinute}, {1.10}},
+             {calm(0), ohlc(1, 100, 111, 100, 110)});
+    // The broker checks the resulting notional at the activation event.
+    CHECK(host.physical_position().signed_units == 1);
+    const auto rejected = events<no::MatchRejectedEvent>(host);
+    REQUIRE(rejected.size() == 1);
+    CHECK(rejected.front().reason == no::MatchRejectReason::InitialMargin);
+}
+
+void a_payment_uses_the_opening_rate() {
+    Host host;
+    auto s = clock_spec("payment-clock", "3");
+    s.input_tf = "3";
+    s.fee_kind = NativeFeeKind::Percent;
+    s.fee_value = 1;
+    IntrabarPath::lower_tf path;
+    path.tf = "1";
+    path.bars = {calm(0), calm(1), calm(2), calm(3), calm(4), ohlc(5, 99, 101, 99, 100)};
+    s.intrabar.value = path;
+    host.calculation = [](Host& book) {
+        if (book.calculations != 1) return;
+        auto order = tx(1);
+        order.trigger = no::Stop{101};
+        put(book, order);
+    };
+    run_bars(host, s, NativeFxCurve{{T + 4 * kMinute}, {1.05}},
+             {calm(0), ohlc(3, 100, 101, 99, 100)});
+    REQUIRE(host.lots().size() == 1);
+    // A rate change inside the interval takes effect at the next open.
+    near(host.lots().front().entry_commission_account, 101 * 0.01);
+}
+
+void a_small_remainder_uses_the_book_quantity() {
+    for (const auto step : {0.01, 0.0}) {
+        Host host;
+        auto s = clock_spec("cut-or-turn");
+        // The resulting cent of exposure costs one, plus the current ticket.
+        s.initial_capital = 20000000001.50;
+        s.fee_value = 0.25;
+        s.initial_margin_fraction = 0.5;
+        if (step) s.quantity_grid = step;
+        host.calculation = [step](Host& book) {
+            if (book.calculations == 1) apply(book, put(book, tx(100000000)));
+            if (book.calculations == 2) {
+                const auto amount = step ? no::Transact{-99999999.99}
+                                         : no::Transact::sum(-100000000, -0.01);
+                put(book, no::Request{amount, "sell", ""});
+            }
+        };
+        run_bars(host, s, std::nullopt, {calm(0, 400), calm(1, 200), calm(2, 200)});
+        // The reduction and the turn preserve a cent on opposite sides.
+        CHECK(host.physical_position().signed_units == (step ? 0.01 : -0.01));
+    }
+}
+
+void resolved_terms_set_the_whole_opening() {
+    struct Turn final : Host {
+        no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
+            auto terms = Host::resolve_execution_terms(facts);
+            if (std::holds_alternative<no::Sized>(facts.definition->request.intent))
+                terms.shape = no::OpeningShape::ReverseTo;
+            return terms;
+        }
+    } host;
+    auto s = clock_spec("resolved-target");
+    s.initial_capital = 150;
+    s.initial_margin_fraction = 1;
+    host.calculation = [](Host& book) {
+        if (book.calculations != 1) return;
+        apply(book, put(book, tx(1)));
+        auto sell = at_acceptance(no::CashValue{200});
+        sell.side = no::Side::Short;
+        put(book, no::Request{sell, "turn", ""});
+    };
+    // The target costs 100 against 100 when it is resolved at the fill.
+    run_bars(host, s, std::nullopt, {calm(0), calm(1, 50)});
+    CHECK(host.physical_position().signed_units == -2);
+    CHECK(events<no::MatchRejectedEvent>(host).empty());
+}
+
+void each_partial_fill_uses_the_bound_total() {
+    Host host;
+    auto s = clock_spec("partial-size");
+    // At the second fill 325 carries both units at 150.
+    s.initial_capital = 275;
+    s.initial_margin_fraction = 1;
+    host.calculation = [](Host& book) {
+        if (book.calculations != 1) return;
+        no::Sized buy;
+        buy.price = no::SizePrice::Signal;
+        buy.basis = no::CashValue{200};
+        no::Request request{buy, "two", ""};
+        request.capacity = no::PointBudget{1};
+        put(book, request);
+    };
+    run_bars(host, s, std::nullopt, {calm(0), ohlc(1, 100, 150, 100, 150), calm(2, 150)});
+    CHECK(host.physical_position().signed_units == 2);
+    CHECK(events<no::MatchRejectedEvent>(host).empty());
+}
+
+void placement_uses_executable_levels() {
+    Host host;
+    auto s = clock_spec("placement-levels");
+    s.initial_capital = 100.005;
+    s.initial_margin_fraction = 1;
+    s.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
+    host.calculation = [](Host& book) {
+        if (book.calculations != 1) return;
+        auto sell = tx(-1);
+        sell.trigger = no::Limit{100.001};
+        auto pair = sell;
+        pair.trigger = no::StopLimit{99, 100.001};
+        auto buy = tx(1);
+        buy.trigger = no::Stop{100.001};
+        // All three explicit orders wait for an actual execution price.
+        for (const auto& request : {sell, pair, buy})
+            CHECK(book.submit(request).status == no::SubmitStatus::Accepted);
+        CHECK(book.native_working_requests().size() == 3);
+    };
+    run_bars(host, s, std::nullopt, {calm(0)});
+}
+
+void admission_prices_each_side_on_the_declared_tick() {
+    auto s = clock_spec("first-price");
+    s.initial_capital = 100.005;
+    s.initial_margin_fraction = 1;
+    for (auto mode : {NativePriceGrid::None, NativePriceGrid::QuantizeFillsAndTriggers}) {
+        s.price_grid = mode;
+        Host host;
+        host.set_syminfo_metadata("pricescale", 100);
+        host.calculation = [](Host& book) {
+            if (book.calculations != 1) return;
+            auto buy = tx(1);
+            buy.trigger = no::Stop{100.001};
+            CHECK(book.submit(buy).status == no::SubmitStatus::Accepted);
+            auto sell = tx(-1);
+            sell.trigger = no::Limit{100.0000005};
+            CHECK(book.submit(sell).status == no::SubmitStatus::Accepted);
+        };
+        run_bars(host, s, std::nullopt, {calm(0)});
+    }
+
+    // A native request uses the run's tick. Metadata alone cannot
+    // turn placement into an opening-margin inspection.
+    s.price_tick = .125;
+    for (int scale : {1000, 8}) {
+        Host host;
+        host.set_syminfo_metadata("pricescale", scale);
+        host.calculation = [](Host& book) {
+            if (book.calculations != 1) return;
+            auto buy = tx(1);
+            buy.trigger = no::Stop{100.00001};
+            const auto placed = book.submit(buy);
+            CHECK(placed.status == no::SubmitStatus::Accepted);
+        };
+        run_bars(host, s, std::nullopt, {calm(0)});
+    }
+}
+
+void deferred_quantity_uses_the_candidate_mark() {
+    Host host;
+    auto s = clock_spec("deferred-funds");
+    s.initial_capital = 100;
+    s.initial_margin_fraction = 0.5;
+    host.calculation = [](Host& book) {
+        if (book.calculations != 1) return;
+        apply(book, put(book, tx(1)));
+        no::Sized add;
+        add.price = no::SizePrice::Signal;
+        add.basis = no::CashValue{100};
+        put(book, no::Request{add, "add", ""});
+    };
+    run_bars(host, s, std::nullopt, {calm(0), calm(1, 110)});
+    // The first unit's gain leaves 110 to carry two at half margin.
+    CHECK(host.physical_position().signed_units == 2);
+    CHECK(events<no::MatchRejectedEvent>(host).empty());
+}
+
+void opening_depends_on_the_position_at_execution() {
+    auto s = clock_spec("opposite-funds");
+    s.initial_capital = 150;
+    s.initial_margin_fraction = 1;
+    Host turn;
+    turn.calculation = [](Host& book) {
+        if (book.calculations != 1) return;
+        apply(book, put(book, tx(1)));
+        no::Sized sell;
+        sell.side = no::Side::Short;
+        sell.price = no::SizePrice::Signal;
+        sell.basis = no::CashValue{200};
+        put(book, no::Request{sell, "turn", ""});
+        apply(book, put(book, flat()));
+    };
+    run_bars(turn, s, std::nullopt, {calm(0), calm(1, 80)});
+    // Flat at the fill: both units would open, and 160 exceeds 150.
+    CHECK(turn.physical_position().signed_units == 0);
+    const auto refused = events<no::MatchRejectedEvent>(turn);
+    REQUIRE(refused.size() == 1);
+    CHECK(refused.front().reason == no::MatchRejectReason::InitialMargin);
+    Host cut;
+    cut.calculation = [](Host& book) {
+        if (book.calculations != 1) return;
+        apply(book, put(book, tx(3)));
+        put(book, tx(-1));
+        apply(book, put(book, flat()));
+    };
+    run_bars(cut, s, std::nullopt, {calm(0, 50), calm(1, 149)});
+    // From flat the one-unit sale needs only 149.
+    CHECK(cut.physical_position().signed_units == -1);
+    CHECK(events<no::MatchRejectedEvent>(cut).empty());
+
+    // A reduction opens nothing. No initial requirement applies.
+    auto side = clock_spec("held-side");
+    side.initial_capital = 100;
+    side.margin = gated_model(0.5);
+    side.margin->initial_short = 0;
+    Host held;
+    held.calculation = [](Host& book) {
+        if (book.calculations != 1) return;
+        apply(book, put(book, tx(3)));
+        put(book, tx(-1));
+    };
+    run_bars(held, side, std::nullopt, {calm(0, 50), calm(1, 101)});
+    CHECK(held.physical_position().signed_units == 2);
+    CHECK(events<no::MatchRejectedEvent>(held).empty());
+}
+
+void call_uses_the_printed_tick_and_open_rate() {
+    auto s = clock_spec("call-basis");
+    s.initial_margin_fraction = 1;
+    AdmitHost tick;
+    tick.entries = {{0, 1}};
+    s.initial_capital = 100;
+    s.fee_value = 1;
+    run_bars(tick, s, std::nullopt, {calm(0, 100.004), calm(1)});
+    // The execution ticket leaves 99, short of the required 100.
+    CHECK(tick.physical_position().signed_units == 0);
+    Host rate;
+    rate.calculation = [](Host& book) {
+        if (book.calculations == 1)
+            put(book, no::Request{at_acceptance(no::CashValue{100}), "freeze", ""});
+    };
+    s.fee_value = 0;
+    s.initial_capital = 250;
+    const NativeFxCurve curve{{T + 30000}, {2}};
+    run_bars(rate, s, curve, {calm(0), calm(1)});
+    // The size froze at the interval's opening rate of one.
+    CHECK(rate.physical_position().signed_units == 1);
+}
+
+void stop_uses_the_opening_rate() {
+    Host host;
+    auto s = clock_spec("stop-rate", "3");
+    s.input_tf = "3";
+    s.initial_capital = 107;
+    s.initial_margin_fraction = 0.5;
+    s.fee_value = 2;
+    IntrabarPath::lower_tf path;
+    path.tf = "1";
+    path.bars = {calm(0), calm(1), calm(2), calm(3), calm(4), ohlc(5, 100, 111, 100, 110)};
+    s.intrabar.value = path;
+    host.calculation = [](Host& book) {
+        if (book.calculations != 1) return;
+        apply(book, put(book, tx(1)));
+        auto add = tx(1);
+        add.trigger = no::Stop{110};
+        put(book, add);
+    };
+    const NativeFxCurve curve{{T + 4 * kMinute}, {1.05}};
+    run_bars(host, s, curve, {calm(0), ohlc(3, 100, 111, 100, 110)});
+    // At the opening rate, 107 + 10 - 2 - 2 covers 2 * 110 * 0.5.
+    CHECK(host.physical_position().signed_units == 2);
+    CHECK(events<no::MatchRejectedEvent>(host).empty());
+}
+
+void reversal_preserves_the_exact_target() {
+    Host host;
+    auto s = clock_spec("turn-funds");
+    // Fund both tickets and exactly one unit of margin on the new side.
+    s.initial_capital = 20000000001.50;
+    s.fee_value = 0.25;
+    s.initial_margin_fraction = 0.5;
+    host.calculation = [](Host& book) {
+        if (book.calculations == 1) apply(book, put(book, tx(100000000)));
+        if (book.calculations == 2)
+            put(book, no::Request{no::ReverseTo{-0.01}, "turn", ""});
+    };
+    run_bars(host, s, std::nullopt, {calm(0, 400), calm(1, 200), calm(2, 200)});
+    CHECK(host.physical_position().signed_units == -0.01);
 }
 
 // The freeze's own equity basis. The same two lots with no margin at all, and
@@ -1229,6 +1588,21 @@ int main() {
          placement_gate_takes_its_equity_at_its_point);
     test("placement gate nets its ticket at its point",
          placement_gate_nets_its_ticket_at_its_point);
+    test("a crossed limit uses its fill price", crossed_limits_use_the_execution_price);
+    test("check frozen units before queuing", frozen_units_are_checked_at_acceptance);
+    test("small additions reach the broker", a_small_addition_reaches_the_broker);
+    test("an activated limit needs margin", an_activated_limit_already_inside_its_price);
+    test("fund the precise remainder", a_small_remainder_uses_the_book_quantity);
+    test("fund the resolved target", resolved_terms_set_the_whole_opening);
+    test("partial fills keep the bound size", each_partial_fill_uses_the_bound_total);
+    test("placement checks the executable trigger", placement_uses_executable_levels);
+    test("the first price uses directional ticks", admission_prices_each_side_on_the_declared_tick);
+    test("deferred size uses the candidate mark", deferred_quantity_uses_the_candidate_mark);
+    test("opening depends on the current position", opening_depends_on_the_position_at_execution);
+    test("call tick and chart open rate", call_uses_the_printed_tick_and_open_rate);
+    test("stop price uses the opening rate", stop_uses_the_opening_rate);
+    test("paid fees use the opening rate", a_payment_uses_the_opening_rate);
+    test("the turn keeps the target at equality", reversal_preserves_the_exact_target);
     test("the freeze takes its equity at the same point",
          the_freeze_takes_its_equity_at_the_same_point);
     test("a gate without a curve is untouched", a_gate_without_a_curve_is_untouched);

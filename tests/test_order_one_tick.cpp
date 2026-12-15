@@ -90,6 +90,7 @@ void round_trip(Script& host, int bar) {
 int open_position(double close) {
     struct Short final : source::PineStrategyHost {
         double profit = none, liquidation = none;
+        double lot_profit_at_close = none;
         double first_tick = none, second_tick = none, mark = none, rounded = none;
 
         void on_source_bar(const Bar& bar) override {
@@ -102,6 +103,7 @@ int open_position(double close) {
                 mark = script_mark_price(bar.close);
                 rounded = round_to_mintick(bar.close);
                 profit = open_profit(bar.close);
+                lot_profit_at_close = open_trade_profit(0);
                 liquidation = margin_liquidation_price();
             }
         }
@@ -134,6 +136,11 @@ int open_position(double close) {
                   << ' ' << host.mark << ' ' << host.rounded << '\n';
         return 1;
     }
+    // Derived from rule 1 (machine play); no TradingView reading
+    if (host.lot_profit_at_close != 1) {
+        std::cerr << "FAIL expected open lot profit 1, got " << host.lot_profit_at_close << '\n';
+        return 1;
+    }
     const auto row = host.get_report_trade(0);
     if (host.profit == 1 && host.liquidation == 102 && row.open_at_end
         && row.entry_price == 100 && row.exit_price == 99 && row.pnl == 1) return 0;
@@ -144,10 +151,36 @@ int open_position(double close) {
               << row.pnl << '\n';
     return 1;
 }
+int quantity_step_per_run() {
+    struct Long final : source::PineStrategyHost {
+        void on_source_bar(const Bar&) override {
+            if (pine_bar_index() == 0) strategy_entry("in", true, none, none, 1.625);
+        }
+    } host;
+    const Bar bars[] = {{10, 11, 9, 10, 1, 0}, {10, 11, 9, 10, 1, 60000}};
+    const auto check_run = [&](double step, double expected) {
+        SymInfo info;
+        info.qty_step = step;
+        host.run(bars, 2, "1", "1", InputsMap{}, info);
+        if (host.last_run_status() != 0 || !host.last_error().empty()) {
+            std::cerr << "NOT COMPARED expected completed run, got " << host.last_run_status()
+                      << ' ' << host.last_error() << '\n';
+            return 1;
+        }
+        if (host.live_position_size() == expected) return 0;
+        std::cerr << "FAIL expected size " << expected << ", got " << host.live_position_size() << '\n';
+        return 1;
+    };
+    host.set_syminfo_metadata("qty_step", 0.25);
+    // Derived from rule 18 (machine play); no TradingView reading
+    // The input specifies whole units, then the handle supplies quarters.
+    return check_run(1, 1) || check_run(0, 1.5);
+}
 } // namespace
 
 int main() {
     int failed = open_position(98.5);
+    failed += quantity_step_per_run();
     // Rule 1: a close just below the tick still marks the short at 99.
     failed += open_position(98.99999995);
     // The buy limit rounds down and the sell limit rounds up.

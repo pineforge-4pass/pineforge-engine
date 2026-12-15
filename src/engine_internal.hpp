@@ -213,12 +213,6 @@ SettlementPathCounts settlement_path_counts() noexcept;
 // (defined beside the row builder in engine_orders.cpp).
 bool closed_row_all_finite(const Trade& trade) noexcept;
 
-// A partial close spends exactly the charge saved on its row. Adding
-// it back to the remainder need not recover the original paid fee.
-inline double remaining_entry_commission(double paid, const Trade& row) {
-    return paid - row.entry_commission;
-}
-
 // READ-running-1215: a closed row shows the account's result at its
 // close. Add its profit to the signed sum, then deduct the entry fees
 // still held, including the share left after a partial close.

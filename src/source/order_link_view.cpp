@@ -59,6 +59,7 @@ PineCancellationReceipt* OrderLink::mutable_cancellation(std::uint64_t place) {
 }
 
 int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& visit) const {
+    using order_action::step_units;
     using order_machine::Order;
     using order_machine::Side;
     using order_machine::Steps;
@@ -103,12 +104,13 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
         // A margin call has no script note and takes its side at its turn.
         Row row = order.margin ? Row{} : describe(order);
         if (order.margin) {
+            const std::string_view number = order.terms.lot_id;
             row.family = PineOrderFamily::Margin;
-            row.id = kMarginCallLabel;
+            row.id = order.close || number.empty() ? kMarginCallLabel : number;
             row.comment = "Margin call";
         }
         row.buy = order.margin ? held < 0 : order.side == Side::Buy;
-        row.units = order.steps * step;
+        row.units = step_units(order.steps, step);
         row.armed = order.armed;
         row.place = order.place;
         row.cancellation = run.machine.receipt<PineCancellationReceipt>(order);
@@ -119,7 +121,7 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
         levels.give(row, price.limit);
         if (!order.close && !order.margin) {
             const auto opposite = std::max<Steps>(0, row.buy ? -held : held);
-            row.opening = std::max<Steps>(0, order.steps - opposite) * step;
+            row.opening = step_units(std::max<Steps>(0, order.steps - opposite), step);
             row.partition = run.notes[run.machine.sender(order).ref].partition;
         }
         return emit(row);
@@ -157,9 +159,9 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
                 row.from_entry = lot.id;
                 if (cover) request(row, *cover);
                 row.buy = lot.steps < 0;
-                row.units = units * step;
-                row.plan = exit.plan * step;
-                row.basis = lot.size * step;
+                row.units = step_units(units, step);
+                row.plan = step_units(exit.plan, step);
+                row.basis = step_units(lot.size, step);
                 return row;
             };
             // Show the grant once if none of its legs has a place yet.

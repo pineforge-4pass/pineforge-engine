@@ -482,7 +482,7 @@ void test_limit_route_slippage() {
     double qs = 0, ql = 0; int close_only = -1, ps = -1, pl = -1;
     CHECK(s.probe_fill_qty(is, 100.0, &qs, &close_only, &ps) == 0);
     CHECK(s.probe_fill_qty(il, 100.0, &ql, &close_only, &pl) == 0);
-    // Derived, not measured: the pending query below the stop keeps the slipped size.
+    // The stop size includes two ticks of slippage even when queried below the stop.
     CHECK(ps == kFrozenPlacement);
     // Derived from rule 18 (machine play); no TradingView reading
     CHECK(near(qs, 9.8990, 1e-9));

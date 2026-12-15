@@ -47,6 +47,7 @@ struct Client : PineStrategyHost {
         double entry_price;
         int entry_bar;
         bool first, last, push, fill_recalculation;
+        double lot_profit, gross;
     };
     std::vector<Read> reads;
     std::vector<native_order::ExecutionAppliedEvent> fills;
@@ -69,7 +70,8 @@ struct Client : PineStrategyHost {
                          source_series("close")[1], signed_position_size(), position_entry_price_,
                          position_entry_count_, open_trade_entry_price(0), open_trade_entry_bar_index(0),
                          is_first_tick(), is_last_tick(), history_advances_new_bar(),
-                         adapter_.fixture_coof_recalc_active()});
+                         adapter_.fixture_coof_recalc_active(), open_trade_profit(0),
+                         open_profit(bar.close)});
         if (place) place(*this, static_cast<int>(reads.size()));
     }
     void walk(const std::vector<Bar>& bars, const char* input = "1",
@@ -388,6 +390,31 @@ void projected_timing() {
         CHECK(actual.exact_waypoint_execution);
         CHECK(adapter.history_tick_coverage().size() == chart.size());
     }
+}
+
+void fill_calculation_mark() {
+    PineStrategyConfig config{};
+    config.calc_on_order_fills = true;
+    config.process_orders_on_close = false;
+    Client client(config);
+    client.place = [](Client& h, int execution) {
+        if (execution == 1) h.strategy_entry("long", true, na<double>(), na<double>(), 1);
+    };
+    auto bars = chart;
+    bars[1].close = 103.4;
+    client.walk(bars);
+    // Derived from rule 3 (machine play); no TradingView reading
+    CHECK(client.last_error().empty());
+    if (!expect_count("three closes and one opening fill", client.reads.size(), 4)) return;
+    CHECK(client.reads[0].index == 0 && !client.reads[0].fill_recalculation);
+    CHECK(client.reads[1].index == 1 && client.reads[1].fill_recalculation);
+    CHECK(client.reads[1].size == 1 && client.reads[1].entry_price == chart[1].open);
+    // Derived from rule 1 and rule 23 (machine play); no TradingView reading
+    CHECK(client.reads[1].quote == bars[1].close);
+    CHECK(client.reads[1].lot_profit == 0 && client.reads[1].gross == 0);
+    CHECK(client.reads[2].index == 1 && !client.reads[2].fill_recalculation);
+    CHECK(client.reads[2].lot_profit == -1 && client.reads[2].gross == -1);
+    CHECK(client.reads[3].index == 2 && !client.reads[3].fill_recalculation);
 }
 
 void magnifier_coverage_rows() {
@@ -1081,21 +1108,26 @@ const std::vector<Bar> minute_bars{
     {110, 114, 109, 112, 10, 180000}  // Open -> low -> high -> close.
 };
 
-// Both scripts send the same orders on chart closes. The history script
-// also sees the other three prices, even on a bar that has no trade.
-void compare_chart_orders(Client& off, Client& actual, const std::vector<Bar>& bars,
+// Send orders on chart closes. Compare every history point to the full
+// walk and every close and fill to the run with history disabled.
+void compare_chart_orders(Client& off, Client& reference, Client& actual, const std::vector<Bar>& bars,
                           const std::vector<double>& closing_sizes) {
     CHECK(off.last_error().empty() && off.last_run_status() == 0);
+    CHECK(reference.last_error().empty() && reference.last_run_status() == 0);
     CHECK(actual.last_error().empty() && actual.last_run_status() == 0);
     const auto* off_warnings = strategy_get_run_warnings(static_cast<BacktestEngine*>(&off));
     const auto* warnings = strategy_get_run_warnings(static_cast<BacktestEngine*>(&actual));
     CHECK(off_warnings && std::string(off_warnings) == "[]");
+    CHECK(off.history_tick_coverage().empty());
+    CHECK(warnings && std::string(warnings).find("PF-W1554") == std::string::npos);
     // Derived from rule 24; the old value had no TradingView reading
     CHECK(warnings && std::string(warnings).find("history_tick_coverage") != std::string::npos);
     const auto& rows = actual.history_tick_coverage();
     if (!expect_count("chart rows", rows.size(), bars.size())
         || !expect_count("closing positions", closing_sizes.size(), bars.size())
         || !expect_count("script executions", actual.reads.size(), 4 * bars.size())
+        || !expect_count("reference executions", reference.reads.size(), actual.reads.size())
+        || !expect_count("reference fills", reference.fills.size(), actual.fills.size())
         || !expect_count("applied fills", actual.fills.size(), off.fills.size())) return;
     for (std::size_t i = 0; i < bars.size(); ++i) {
         const auto& b = bars[i];
@@ -1105,6 +1137,11 @@ void compare_chart_orders(Client& off, Client& actual, const std::vector<Bar>& b
         const double prices[]{b.open, low_first ? b.low : b.high, low_first ? b.high : b.low, b.close};
         for (std::size_t j = 0; j < 4; ++j) {
             const auto& a = actual.reads[4 * i + j];
+            const auto& r = reference.reads[4 * i + j];
+            CHECK(a.index == r.index && a.quote == r.quote && a.size == r.size);
+            CHECK(a.ordinary == r.ordinary && a.persistent == r.persistent);
+            CHECK(a.first == r.first && a.last == r.last && a.push == r.push);
+            CHECK(a.fill_recalculation == r.fill_recalculation);
             CHECK(a.index == static_cast<int>(i) && a.quote == prices[j]);
             CHECK(a.first && a.last && !a.fill_recalculation);
         }
@@ -1115,18 +1152,21 @@ void compare_chart_orders(Client& off, Client& actual, const std::vector<Bar>& b
         CHECK(close.index == read.index && close.quote == read.quote && close.size == read.size);
     }
     // Derived from rule 1, rule 3, rule 7, rule 9, rule 13 and rule 24 (machine play); no TradingView reading
-    for (std::size_t i = 0; i < off.fills.size(); ++i) {
-        const auto& a = actual.fills[i];
-        const auto& b = off.fills[i];
-        CHECK(a.request().label == b.request().label && a.resolved_price == b.resolved_price);
-        CHECK(a.interval_open_ms() == b.interval_open_ms() && a.cursor.point.path_phase == b.cursor.point.path_phase);
-        CHECK(a.opened_units == b.opened_units && a.closed_units == b.closed_units);
+    for (const auto* run : {&off, &reference}) {
+        for (std::size_t i = 0; i < run->fills.size(); ++i) {
+            const auto& a = actual.fills[i];
+            const auto& b = run->fills[i];
+            CHECK(a.request().label == b.request().label && a.resolved_price == b.resolved_price);
+            CHECK(a.interval_open_ms() == b.interval_open_ms() && a.cursor.point.path_phase == b.cursor.point.path_phase);
+            CHECK(a.opened_units == b.opened_units && a.closed_units == b.closed_units);
+        }
     }
 }
 
-void window_walk() {
+void window_history() {
     auto config = history_config();
     Client actual(config);
+    Client reference(config);
     config.calc_on_every_history_tick = false;
     Client off(config);
     pf_selected_window_config_v1 window{};
@@ -1134,8 +1174,9 @@ void window_walk() {
     window.version = 1;
     window.start_ms = minute_bars.front().timestamp;
     window.end_ms = minute_bars.back().timestamp + 60000;
-    for (auto* host : {&off, &actual}) {
+    for (auto* host : {&off, &actual})
         CHECK(strategy_set_selected_window_v1(static_cast<BacktestEngine*>(host), &window) == 0);
+    for (auto* host : {&off, &actual, &reference}) {
         host->place = [calls = host == &off ? 1 : 4](Client& h, int execution) {
             if (execution == calls) h.strategy_entry("stop", true, na<double>(), 108, 1);
             if (execution == 3 * calls) h.strategy_close("stop");
@@ -1143,7 +1184,7 @@ void window_walk() {
         host->walk(minute_bars);
     }
     // Derived from rule 1, rule 3, rule 7, rule 13 and rule 24 (machine play); no TradingView reading
-    compare_chart_orders(off, actual, minute_bars, {0, 1, 1, 0});
+    compare_chart_orders(off, reference, actual, minute_bars, {0, 1, 1, 0});
     if (!expect_count("window fills", actual.fills.size(), 2)) return;
     CHECK(actual.fills[0].resolved_price == 108 && actual.fills[0].interval_open_ms() == minute_bars[1].timestamp);
     CHECK(actual.fills[1].resolved_price == 110 && actual.fills[1].interval_open_ms() == minute_bars[3].timestamp);
@@ -1157,12 +1198,14 @@ void override_walk_pooc_coof() {
     auto config = history_config();
     config.process_orders_on_close = config.calc_on_order_fills = true;
     Client actual(config);
+    config.initial_capital = 10000;
+    Client reference(config);
     config.calc_on_every_history_tick = false;
     Client off(config);
     StrategyOverrides overrides{};
     overrides.initial_capital = 10000;
-    for (auto* host : {&off, &actual}) {
-        host->set_strategy_override(overrides);
+    actual.set_strategy_override(overrides);
+    for (auto* host : {&off, &reference, &actual}) {
         host->place = [calls = host == &off ? 1 : 4](Client& h, int execution) {
             if (execution % calls != 0) return;
             if (h.reads.back().index == 0) h.strategy_entry("market", true);
@@ -1171,7 +1214,7 @@ void override_walk_pooc_coof() {
         host->walk(minute_bars);
     }
     // Derived from rule 1, rule 3, rule 9, rule 13 and rule 24 (machine play); no TradingView reading
-    compare_chart_orders(off, actual, minute_bars, {0, 1, 0, 0});
+    compare_chart_orders(off, reference, actual, minute_bars, {0, 1, 0, 0});
     if (!expect_count("history market and stop", actual.fills.size(), 2)) return;
     CHECK(actual.fills[0].resolved_price == 101 && actual.fills[0].interval_open_ms() == minute_bars[0].timestamp);
     CHECK(actual.fills[1].resolved_price == 99 && actual.fills[1].interval_open_ms() == minute_bars[2].timestamp);
@@ -1207,12 +1250,14 @@ void calendar_walk() {
     const auto run_case = [](const std::vector<Bar>& bars, const char* tf) {
         auto config = history_config();
         Client actual(config);
+        config.initial_capital = 10000;
+        Client reference(config);
         config.calc_on_every_history_tick = false;
         Client off(config);
         StrategyOverrides overrides{};
         overrides.initial_capital = 10000;
-        for (auto* host : {&off, &actual}) {
-            host->set_strategy_override(overrides);
+        actual.set_strategy_override(overrides);
+        for (auto* host : {&off, &reference, &actual}) {
             host->place = [calls = host == &off ? 1 : 4](Client& h, int execution) {
                 if (execution == calls) h.strategy_entry("long", true);
                 if (execution == 3 * calls) h.strategy_close("long");
@@ -1220,15 +1265,18 @@ void calendar_walk() {
             host->walk(bars, tf, tf, false);
         }
         // Derived from rule 1, rule 3, rule 7 and rule 24 (machine play); no TradingView reading
-        compare_chart_orders(off, actual, bars, {0, 1, 1, 0});
+        compare_chart_orders(off, reference, actual, bars, {0, 1, 1, 0});
         if (!expect_count("calendar fills", actual.fills.size(), 2)) return;
         CHECK(actual.fills[0].resolved_price == 103 && actual.fills[0].interval_open_ms() == bars[1].timestamp);
         CHECK(actual.fills[1].resolved_price == 110 && actual.fills[1].interval_open_ms() == bars[3].timestamp);
         const std::string name = std::string(tf) + " override";
-        if (!expect_count(name + " reference bars", off.reads.size(), bars.size())
-            || !expect_count(name + " reference entry and exit", off.fills.size(), 2)) return;
+        if (!expect_count(name + " disabled bars", off.reads.size(), bars.size())
+            || !expect_count(name + " disabled entry and exit", off.fills.size(), 2)) return;
         for (std::size_t i = 0; i < off.reads.size(); ++i) CHECK(off.reads[i].index == static_cast<int>(i));
         CHECK(off.fills.front().opened_units > 0 && off.fills.back().closed_units > 0);
+        // Derived from rule 24 (machine play); no TradingView reading
+        if (!expect_count(name + " reference entry and exit", reference.fills.size(), 2)) return;
+        CHECK(reference.fills.front().opened_units > 0 && reference.fills.back().closed_units > 0);
     };
     run_case(daily_bars, "1D");
     run_case(weekly_bars, "1W");
@@ -1408,6 +1456,7 @@ int main(int argc, char** argv) {
     if (argc != 2) return 2;
     const std::string row = argv[1];
     if (row == "projection") projected_timing();
+    else if (row == "fill_mark") fill_calculation_mark();
     else if (row == "omitted_and_disabled") omitted_and_disabled();
     else if (row == "chart_transaction") chart_transaction_and_terminal_market();
     else if (row == "stop_next_crossing") stop_next_crossing();
@@ -1436,7 +1485,7 @@ int main(int argc, char** argv) {
     else if (row == "daily_market_fill_point") daily_market_fill_point();
     else if (row == "weekly_market_fill_point") weekly_market_fill_point();
     else if (row == "monthly_market_fill_point") monthly_market_fill_point();
-    else if (row == "window_fallback") window_walk();
+    else if (row == "window_history") window_history();
     else if (row == "override_fallback_pooc_coof") override_walk_pooc_coof();
     else if (row == "calendar_fallback") calendar_walk();
     else if (row == "controls") history_tick_controls();

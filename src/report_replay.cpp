@@ -248,7 +248,8 @@ void ReportReplay::write_r(std::size_t global, bool terminal) {
             "trades.recut.whole_pnl", "trades.recut.whole_commission",
             "trades.recut.whole_max_runup", "trades.recut.whole_max_drawdown"};
         for (std::size_t i = 0; i < 6; ++i) line += "," + real(values[i], fields[i]);
-        line += row.fees ? "," + real(row.whole_exit_fee, "trades.recut.whole_exit_fee")
+        // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+        line += row.fifo ? "," + real(row.whole_exit_fee, "trades.recut.whole_exit_fee")
             + "," + real(row.transaction_fee, "trades.recut.transaction_fee") : ",null,null";
     }
     line += "]";
@@ -335,7 +336,11 @@ void BacktestEngine::record_report_replay_close(std::size_t global) {
     if (auto* replay = report_replay_state()) replay->close(global);
 }
 void BacktestEngine::record_report_replay_point(const pf_equity_point_t& point) {
-    if (auto* replay = report_replay_state()) replay->point(point, net_profit_sum_);
+    if (auto* replay = report_replay_state()) {
+        // Replay needs the actual addend, while the curve displays the gross move.
+        replay->point({point.time_ms, point.equity, net_open_profit(point.open_profit)},
+                      net_profit_sum_);
+    }
 }
 
 void BacktestEngine::amend_report_replay_point(

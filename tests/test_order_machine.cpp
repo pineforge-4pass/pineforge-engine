@@ -3162,10 +3162,12 @@ void orders_at_open() {
 void opening_balance(Side side) {
     const auto other = opposite(side);
     const Steps direction = side == Side::Buy ? 1 : -1;
+    // Derived from rule 21 (machine play); no TradingView reading
+    // The call from the second lot has no number until collection.
     const struct { Steps against, call, left; bool second; } rows[] = {
         {0, 80, 40, true}, {10, 40, 70, true}, {25, 80, 15, true},
-        {35, 80, 5, true}, {45, 80, -5, true}, {60, 80, -20, true},
-        {75, 80, -35, true}, {110, 80, 40, true}, {90, 0, -30, false},
+        {35, 80, 5, true}, {45, 75, 0, true}, {60, 60, 0, true},
+        {75, 45, 0, true}, {110, 80, 40, true}, {90, 0, -30, false},
     };
     for (const auto& row : rows) {
         Account money({1, 1}, 10000);
@@ -3479,6 +3481,7 @@ void call_and_stops(Side side) {
         } else {
             expect_fills(m.margin_call(100), {margin_trade(other, 20, 100)});
             // "The exits of other lots stay asleep until something looks at them (rule 10)."
+            expect(m.lots().at(1).exits.at(0).asleep, "untouched exit woke on collection");
             expect_fills(m.point(stop), {{"X", other, 40, stop}});
             expect(m.lots().at(0).exits.at(0).asleep, "the untouched stop woke up");
         }
@@ -3504,6 +3507,7 @@ void renewed_claim(Side side) {
     expect_fills(fills, {margin_trade(other, 20, stop), {"X", other, 5, stop}});
     expect_fills(m.point(stop), {});
     expect(m.lots().at(1).exits.at(0).asleep, "the call woke the uncut lot");
+    expect(m.held() == (side == Side::Buy ? 80 : -80), "unexpected second cut");
 }
 
 // Derived, not measured: the call's slipped price exceeds its ceiling.
@@ -3623,6 +3627,34 @@ void missing_exit_levels() {
 
     closing.close({"C", "C"}, {"lot"}, all, true);
     expect_fills(closing.jump(100), {{"C", Side::Sell, 1, 100}});
+}
+
+// Derived from the locked text: an infinite distance gives no level; no TradingView reading
+void infinite_distances(Side side) {
+    pineforge::order_machine::Machine broker({1, 1, 1}, lot_rank);
+    const int d = side == Side::Buy ? 1 : -1;
+    broker.start();
+    broker.place(broker.quote({"lot", "lot"}, side, 1, {}));
+    const auto opening = broker.jump(100);
+    expect_fills(opening, {{"lot", side, 1, 100.0 + d}});
+    broker.start();
+    const auto lot = opening.front().lot;
+    const auto all = QuantityIntent::all();
+    const double inf = std::numeric_limits<double>::infinity();
+    for (double distance : {inf, -inf}) {
+        auto loss = broker;
+        loss.protect({{"loss", "loss"}, {"lot"}, all, {{Price::Stop, distance, true}}}, {{lot, 0}});
+        expect_fills(loss.jump(100 - d * 50), {});
+        expect(loss.held() == d && loss.lots().front().exits.at(0).work.empty(),
+               "an infinite loss made a working stop");
+
+        auto profit = broker;
+        profit.protect({{"profit", "profit"}, {"lot"}, all, {{Price::Limit, distance, true}}}, {{lot, 0}});
+        const auto fills = profit.jump(100);
+        expect_fills(fills, {{"profit", opposite(side), 1, 100.0 - d}});
+        expect(fills.front().price_order.kind == Price::Market && !profit.held(),
+               "an infinite profit did not close at the next open");
+    }
 }
 
 void caller_values() {
@@ -4023,6 +4055,7 @@ bool calls_and_points() {
         {"held lots", held_lots},
         {"market neighbours", market_neighbours},
         {"market priority", market_priority},
+        {"infinite distances", infinite_distances},
         {"fill prices", fill_prices},
         {"highest price", highest_price},
         {"refused fill", refused_fill},

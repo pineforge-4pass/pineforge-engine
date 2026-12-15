@@ -46,7 +46,8 @@ void old_stop(bool buy,bool marketable,bool remove_current){
     // Short: equity840, margin1080 -> 4*floor(240/.5/108)=16.
     const double sliced=buy?4:16;
     CHECK(!b.rows().empty());if(b.rows().empty())return;
-    CHECK(b.rows()[0].exit_id=="__margin_call__"&&b.rows()[0].qty==sliced);
+    // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
+    CHECK(b.rows()[0].exit_id=="Close position order"&&b.rows()[0].qty==sliced);
     CHECK(b.rows()[0].exit_price==(buy?92:108));
     if(marketable){
         CHECK(b.qty()==0&&b.rows().size()==2&&!b.has("X"));
@@ -66,7 +67,8 @@ void vector_first_and_oca(bool buy){
     // Validate the exact existing execution request and untouched OCA path via IDs.
     CHECK(!b.has("A")&&b.has("B"));
     CHECK(b.has("B")&&!b.get("B").legs.dormant());
-    for(const auto& row:b.rows())CHECK(row.exit_id=="__margin_call__"||row.exit_id=="A");
+    // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
+    for(const auto& row:b.rows())CHECK(row.exit_id=="Close position order"||row.exit_id=="A");
 }
 }
 int main(){try{for(bool buy:{false,true}){old_stop(buy,true,false);old_stop(buy,false,false);old_stop(buy,true,true);vector_first_and_oca(buy);}}

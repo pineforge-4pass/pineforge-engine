@@ -39,14 +39,6 @@ void require_applied(execution::Status status, const char* part, std::uint64_t i
         std::string("Could not ") + part + " fill " + std::to_string(incarnation) + ": " + name);
 }
 
-double take_flat_fee(double ticket, double& left, order_machine::Steps steps,
-                     order_machine::Steps total, bool last) {
-    const double share = last ? left : ticket * (static_cast<double>(steps) / total);
-    const double cost = std::clamp(share, std::min(0.0, left), std::max(0.0, left));
-    left -= cost;
-    return cost;
-}
-
 report::ReplayTrade original_trade(const Trade& row, std::uint64_t settlement,
                                    std::uint64_t parent, std::size_t slice,
                                    std::size_t slices, std::size_t child, double units) {
@@ -72,6 +64,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
         const order_machine::Fill& fill, const execution::Fill& part, Note::Kind kind) const {
     using order_machine::Price;
     native_order::ExecutionAppliedEvent event;
+    event.filled_working = order_action::step_units(fill.steps, market.step);
     const auto& consumer = NativeExecutionConsumer::bound(host);
     if (!consumer.running()) return event; // A standalone book has no run journal.
     const auto* current = consumer.current_point();
@@ -89,8 +82,8 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     request.comment = part.comment;
     request.call_ordinal = fill.place;
     const bool buy = fill.side == order_machine::Side::Buy;
-    const double before = (static_cast<double>(fill.steps) + fill.left) * market.step;
-    const double left = fill.left * market.step;
+    const double before = order_action::step_units(static_cast<double>(fill.steps) + fill.left, market.step);
+    const double left = order_action::step_units(fill.left, market.step);
     request.intent = native_order::Transact{buy ? before : -before};
     const auto& price = fill.price_order;
     switch (price.kind) {
@@ -152,7 +145,6 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
             }
         }
     }
-    event.filled_working = fill.steps * market.step;
     event.remaining_before = native_order::RemainingProjectionUnits{before};
     event.remaining_after = native_order::RemainingProjectionUnits{left};
     event.allowance_before = native_order::AllowanceUnits{point.ordinal, before, before};
@@ -168,13 +160,13 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
                                                            bool whole_child) {
     if (fill.refused) return {};
 
-    const Note margin{Note::MarginCall, {}, {}};
+    const Note margin{Note::MarginCall, kMarginCallLabel, "Margin call"};
     const auto& note = fill.margin ? margin : notes.at(sender.ref);
     execution::Fill part{fill.price, note.id, note.comment};
     using Intent = Trade::ExitIntent;
     auto intent = Intent::Unspecified;
+    std::string_view exit_id = note.id;
 
-    // A fill uses the same name for the rows it closes and the lot it opens.
     switch (note.kind) {
     case Note::Entry:
     case Note::Order:
@@ -183,17 +175,19 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     case Note::Close:
         intent = note.id.empty() ? Intent::ClosePosition : Intent::CloseEntry;
         part.id = note.id.empty() ? "__pine_close_all" : "__close__" + note.id;
+        exit_id = part.id;
         break;
     case Note::CloseAll:
         intent = Intent::ClosePosition;
         part.id = "__close__";
+        exit_id = part.id;
         break;
     case Note::Exit:
         part.comment = texts.at(sender.text);
         break;
     case Note::MarginCall:
-        part.id = kMarginCallLabel;
-        part.comment = "Margin call";
+        // Rule 21c numbers the order. Its exit signal is the comment.
+        part.id = fill.terms.lot_id;
         part.close_cause = execution::CloseCause::Liquidation;
         break;
     case Note::Limit:
@@ -239,10 +233,9 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     left.reserve(entry_lots.size());
     for (auto ticket : entry_lots) left.push_back(held.at(ticket).steps);
 
-    // A flat fee belongs to the whole fill, including any new opening.
-    // Split it by steps, leaving the last row the rest of the money.
-    const bool flat_fee = host.commission_type_ == CommissionType::CASH_PER_ORDER;
-    double fee_left = flat_fee ? host.commission_value_ : 0.0;
+    // The ticket and its shares use the sizes booked on this fill.
+    const double whole = event.filled_working;
+    stage.ticket = host.execution_ticket(part, whole, rate);
     Steps due = closing_steps;
     const auto take = [&](std::size_t i, Steps count) {
         if (count <= 0 || count > left.at(i) || count > due)
@@ -258,10 +251,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
             kept.scale_excursions(remaining / kept.qty);
             kept.qty = remaining;
         }
-        if (flat_fee) {
-            stage.current_costs.push_back(take_flat_fee(host.commission_value_, fee_left,
-                                                       count, fill.steps, !due && !fill.opened));
-        }
+        stage.current_costs.push_back(order_action::commission_share(stage.ticket, quantity, whole));
     };
     // Rule 15. What a fill closes. Rule 17. Equity.
     if (whole_child) {
@@ -284,31 +274,22 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     // Give the host the rows and the surviving lots together. Its ordinary
     // quantity walk would split the same order a second time in units.
     Steps total = fill.opened;
-    double weighted = 0.0;
+    order_machine::EntryValue entries;
     std::size_t survivors = 0;
     for (std::size_t i = 0; i < left.size(); ++i) {
         if (!left[i]) continue;
         total += left[i];
         auto& kept = stage.survivors[i];
-        weighted += kept.price * kept.qty;
+        entries.add(host.accounting_price(kept.price), kept.qty);
         if (survivors != i) stage.survivors[survivors] = std::move(kept);
         ++survivors;
     }
     stage.survivors.resize(survivors);
     stage.after_qty = step_units(total, market.step);
-    if (fill.opened) weighted += part.price * stage.opening;
-    // Weight even a single surviving lot. A fresh opening starts at the fill price.
-    if (stage.survivors.empty()) stage.after_price = fill.opened ? part.price : 0.0;
-    else stage.after_price = weighted / stage.after_qty;
+    if (fill.opened) entries.add(host.accounting_price(part.price), stage.opening);
+    stage.after_price = entries.average(stage.after_qty);
 
-    if (flat_fee) {
-        stage.current_costs.push_back(fee_left);
-        stage.ticket = host.commission_value_;
-    } else {
-        stage.current_costs = host.quote_execution_commissions(
-            stage.closing_quantities, stage.opening, part, rate);
-        for (double cost : stage.current_costs) stage.ticket += cost;
-    }
+    stage.current_costs.push_back(order_action::commission_share(stage.ticket, stage.opening, whole));
     if (!std::isfinite(stage.ticket))
         require_applied(Status::InvalidAccounting, action, part.incarnation);
     stage.phase = PineStrategyHost::NativeSettlementStage::Phase::Ready;
@@ -327,13 +308,12 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         exit_intent_digest.u(result.closed_trade_count);
         exit_intent_digest.u(static_cast<std::uint8_t>(intent));
     }
-    if (intent != Intent::Unspecified || note.kind == Note::Exit) {
-        for (std::size_t j = 0; j < result.closed_trade_count; ++j) {
-            host.trades_.modify(result.first_trade_index + j, [&](Trade& row) {
-                row.exit_from_bracket = note.kind == Note::Exit;
-                row.exit_intent = intent;
-            });
-        }
+    for (std::size_t j = 0; j < result.closed_trade_count; ++j) {
+        host.trades_.modify(result.first_trade_index + j, [&](Trade& row) {
+            row.exit_id = exit_id;
+            row.exit_from_bracket = note.kind == Note::Exit;
+            row.exit_intent = intent;
+        });
     }
     if (closing_steps) {
         std::size_t next = 0;
@@ -436,7 +416,7 @@ bool OrderLink::Run::book_children() {
         const auto& original = originals[i];
         const auto& lot = lots[i];
         const auto& child = children[original.turn];
-        const auto exit_fee = host.calc_commission_at(std::abs(child.price), lot.qty, rate);
+        const auto exit_fee = host.execution_commission_at(child.price, lot.qty, rate);
         whole[i] = host.build_close_trade_with_costs(lot, lot.qty, child.price,
             child.side == order_machine::Side::Sell, host.open_entry_commission(lot),
             exit_fee, context, &original.excursion, false);
@@ -452,32 +432,24 @@ bool OrderLink::Run::book_children() {
         auto sums = host.closed_profit_sums();
         for (const auto lot : order) {
             const auto& transaction = whole[lot];
-            const auto& child = children[originals[lot].turn];
             const double ticket = transaction.exit_commission;
-            double fee_left = ticket;
             while (amended.size() < slices.size() && slices[amended.size()].child == lot) {
                 auto& slice = slices[amended.size()];
                 const auto& original = whole[slice.lot];
                 Trade& row = amended.emplace_back(original);
                 row.qty = step_units(slice.steps, market.step);
-                const double share = row.qty / original.qty;
-                const bool last = amended.size() == slices.size() || slices[amended.size()].child != lot;
-                // Spend the fee on the units still held. Rebuild the quantity
-                // from steps so the last slice takes the entire remainder.
                 auto& open = remaining[slice.lot];
-                row.entry_commission = host.allocated_entry_commission(open, row.qty);
-                open.entry_commission_account = internal::remaining_entry_commission(
-                    host.open_entry_commission(open), row);
+                row.entry_commission = open.entry_fee(row.qty);
                 open.qty = step_units(slice.left, market.step);
-                row.exit_commission = host.commission_type_ == CommissionType::CASH_PER_ORDER
-                    ? take_flat_fee(ticket, fee_left, slice.steps, child.steps, last)
-                    : ticket * row.qty / transaction.qty;
+                row.exit_commission = order_action::commission_share(ticket, row.qty, transaction.qty);
                 row.commission = row.entry_commission + row.exit_commission;
-                row.pnl = (original.pnl + original.commission) * share - row.commission;
+                const double gross = host.lot_profit(row.entry_price, row.exit_price, row.qty, row.is_long, rate);
+                row.pnl = order_action::after_fees(gross, row.entry_commission, row.exit_commission);
                 const double cost = row.entry_price * row.qty * settings.point_value * rate;
                 row.pnl_pct = internal::return_percent(row.pnl, cost, 0.0);
-                row.max_runup *= share;
-                row.max_drawdown *= share;
+                const auto& cut = rows[amended.size() - 1];
+                row.max_runup = cut.run_up;
+                row.max_drawdown = std::abs(cut.drawdown);
                 sums.add(row.pnl);
                 slice.outstanding = host.open_entry_fees(remaining);
                 internal::set_close_total(row, prefix, slice.outstanding);
@@ -519,7 +491,10 @@ bool OrderLink::Run::book_children() {
             });
         } else {
             Trade& transaction = whole[lot];
+            const double ticket = transaction.exit_commission;
             transaction = host.trades_[start];
+            // Replay needs the order's charge before it was shared.
+            transaction.exit_commission = ticket;
             transaction.max_runup = excursion.favorable;
             transaction.max_drawdown = excursion.adverse;
 
@@ -566,8 +541,8 @@ bool OrderLink::Run::book_children() {
                     recut ? whole[slice.lot] : host.trades_.numeric_at(first + j),
                     settlement + slice.lot, parent, j, slices.size(), slice.child, units);
                 marker.fifo = recut;
-                marker.fees = recut && host.commission_value_ != 0;
-                if (marker.fees) {
+                // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+                if (recut) {
                     marker.whole_exit_fee = whole[slice.lot].exit_commission;
                     marker.transaction_fee = whole[slice.child].exit_commission;
                 }

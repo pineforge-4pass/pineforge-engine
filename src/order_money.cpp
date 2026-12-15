@@ -11,6 +11,7 @@ namespace pineforge::order_machine {
 namespace {
 
 using order_action::money_round;
+using order_action::step_units;
 
 constexpr double restore_multiple = 4.0; // Rule 21b, after cutting to whole steps.
 
@@ -18,13 +19,17 @@ double mark(double price, const Market& market) {
     return order_action::nearest_tick(price, market.tick, 0).mark;
 }
 
+double margin_share(const Terms& terms, Steps direction) {
+    return direction > 0 ? terms.long_margin : terms.short_margin;
+}
+
 double margin(const Terms& terms, double rate, Steps direction) {
-    return terms.point_value * rate * (direction > 0 ? terms.long_margin : terms.short_margin);
+    return terms.point_value * rate * margin_share(terms, direction);
 }
 
 double highest(double free, double rate, Steps steps, const Market& market) {
     if (steps <= 0 || !rate) return std::numeric_limits<double>::infinity();
-    return order_action::price_budget(free, steps * market.step, rate, market.step);
+    return order_action::opening_price_limit(free, step_units(steps, market.step), rate);
 }
 
 struct BookMark {
@@ -39,27 +44,28 @@ struct BookMark {
 BookMark weighted_mark(const std::vector<Account::Lot>& lots, const Market& market,
                        const Terms& terms, double fx, double price) {
     Steps position = 0;
-    double entries = 0, fees = 0;
+    EntryValue entries;
+    double fees = 0;
     for (const auto& lot : lots) {
         position += lot.steps;
-        entries += std::abs(lot.steps) * market.step * lot.price;
-        fees += lot.fee;
+        const double size = step_units(std::abs(lot.steps), market.step);
+        entries.add(lot.price, size);
+        fees += lot.entry_fee(size, market.step);
     }
     if (!position) return {0, 0, fees};
-    const double units = position * market.step;
-    const double average = entries / std::abs(units);
-    const double open = (price - average) * units * terms.point_value * fx;
+    const double units = step_units(position, market.step);
+    const double open = position_profit(
+        entries.average(std::abs(units)), price, units, terms.point_value, fx);
     return {position, open, fees};
 }
 
 // The fee is that of the whole fill. Each trade bears its share of it.
-double commission(const Terms& terms, const Market& market, double rate, double price,
-                  Steps whole) {
-    const double units = whole * market.step;
-    if (terms.fee_kind == Terms::PerUnit) return terms.fee * units;
-    if (terms.fee_kind == Terms::Percent)
-        return terms.fee / 100 * units * price * terms.point_value * rate;
-    return terms.fee;
+double commission(const Terms& terms, double rate, double price, double units) {
+    static_assert(static_cast<CommissionType>(Terms::Percent) == CommissionType::PERCENT
+               && static_cast<CommissionType>(Terms::PerOrder) == CommissionType::CASH_PER_ORDER
+               && static_cast<CommissionType>(Terms::PerUnit) == CommissionType::CASH_PER_CONTRACT);
+    return order_action::fill_commission(static_cast<CommissionType>(terms.fee_kind), terms.fee,
+                                         price, terms.point_value, rate, units);
 }
 
 // The opening fee of a cut has left the lot but is still paid.
@@ -83,14 +89,13 @@ Due assess(const std::vector<Account::Lot>& lots, const Market& market, const Te
     const double equity = book.equity(closed) - paid;
     if (observe) observe(equity);
     if (!held || !rate) return {waiting, ceiling(0)};
-    // Rule 21a: price is already the tick product. Apply the point value
-    // after multiplying the units by that price, then the margin fraction.
-    const double fraction = position > 0 ? terms.long_margin : terms.short_margin;
-    const double required = held * market.step * price * terms.point_value * fx * fraction;
+    const double required = terms.required(position, market.step, price, fx);
     const double missing = order_action::margin_shortfall(required, equity);
     if (missing > 0.0) {
-        const double steps = std::floor(missing / (price * rate) / market.step);
-        const double cut = steps ? restore_multiple * steps : std::round(1 / market.step);
+        const double fraction = margin_share(terms, position);
+        const double unit_margin = order_action::margin_per_unit(price, terms.point_value, fx, fraction);
+        const double cut = order_action::margin_steps(missing / unit_margin, market.step,
+                                                      restore_multiple);
         // Rule 21c caps the order at issue. Only bound the conversion to
         // the largest count the book can represent here.
         constexpr Steps maximum = std::numeric_limits<Steps>::max();
@@ -108,28 +113,20 @@ double Account::equity(double price) const {
 }
 
 std::optional<double> Account::liquidation_price() const {
-    // Solve assess's need = equity before rounding. Only closed trades
-    // contribute fees to the level; the look itself also charges open fees.
+    // Solve the look's need = equity before rounding.
     const auto at_zero = weighted_mark(state_.lots, market_, terms_, rate_, 0);
     const Steps position = at_zero.position;
     const double rate = margin(terms_, rate_, position);
     if (!position || !(rate > 0) || !std::isfinite(rate)) return std::nullopt;
 
-    // Per unit, one price point adds rate to need and a signed point to equity.
-    const double point = terms_.point_value * rate_;
-    const double slope = rate - (position > 0 ? point : -point);
-    if (slope == 0) return std::nullopt;
-    const double level = (closed_equity() + at_zero.open)
-        / (std::abs(position) * market_.step * slope);
-    if (!std::isfinite(level)) return std::nullopt;
-    return level;
+    return margin_level(at_zero.equity(closed_equity()), step_units(position, market_.step),
+                        terms_.point_value * rate_, margin_share(terms_, position));
 }
 
 Allowed Account::asked(const Asked& call, Steps available) {
     // No price can fund the requested steps, including any that would
     // close the other side. An entry can be cut; a plain order cannot.
-    if (call.units > available)
-        return {0, !call.entry, -std::numeric_limits<double>::infinity()};
+    if (call.units > available) return {0, !call.entry};
 
     const Steps direction = call.side == Side::Buy ? 1 : -1;
     const double rate = margin(terms_, rate_, direction);
@@ -138,12 +135,13 @@ Allowed Account::asked(const Asked& call, Steps available) {
 
     const double here = mark(call.here, market_);
     const double funds = equity(here);
+    if (funds < 0 && (terms_.long_margin > 0 || terms_.short_margin > 0)) return {0, true};
     // Rule 19: skip the entry clip and both tests only at a zero own rate
     // with nonpositive funds. Otherwise rule 19b prices the remainder.
     if (funds <= 0 && !rate) return {call.units};
 
     const Steps same = std::max<Steps>(0, along);
-    const auto cost = [&](Steps steps) { return steps * market_.step * here * rate; };
+    const auto cost = [&](Steps steps) { return step_units(steps, market_.step) * here * rate; };
     Steps units = call.units;
     if (call.entry && money_round(cost(same + call.own)) > funds) units -= call.own;
     if (!units) return {};
@@ -153,7 +151,7 @@ Allowed Account::asked(const Asked& call, Steps available) {
     const Steps net = units - opposite;
     const double price_rate = net < 0 ? margin(terms_, rate_, call.held) : rate;
     const double dearer = std::max(rate, price_rate);
-    if (money_round(std::abs(along + units) * market_.step * here * dearer) > funds)
+    if (money_round(step_units(std::abs(along + units), market_.step) * here * dearer) > funds)
         return {0, true};
 
     const double ceiling = highest(funds - cost(same), price_rate, std::abs(net), market_);
@@ -196,39 +194,39 @@ Due Account::booked(const Booked& lot, Steps waiting) {
 Due Account::booked(const Booked& lot, Steps waiting, const ObserveEquity& observe) {
     const double price = mark(lot.price, market_);
     if (price != state_.last) count(price);
-    const double fee = commission(terms_, market_, rate_, price, lot.whole);
-    const auto share = [&](Steps units) {
-        return fee * (static_cast<double>(units) / lot.whole);
-    };
+    const double whole = step_units(lot.whole, market_.step);
+    const double fee = commission(terms_, rate_, price, whole);
     auto& lots = state_.lots;
     if (lot.opened) {
-        double opening_fee = share(std::abs(lot.steps));
+        const double size = step_units(std::abs(lot.steps), market_.step);
+        double opening_fee = order_action::commission_share(fee, size, whole);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
         opening_fee = internal::fixture_execution_value("fee.opening", opening_fee);
 #endif
         checked_execution_fee(opening_fee);
         lots.push_back({lot.lot, lot.steps, price, 0});
         const Due due = assess(lots, market_, terms_, rate_, price, waiting, closed_equity(), 0, observe);
-        lots.back().fee = opening_fee;
+        // Each later part divides the written ticket, not its rounded full share.
+        lots.back().fee = std::abs(lot.steps) == lot.whole ? fee : opening_fee;
         return due;
     }
 
     Due due{waiting};
     const auto close = [&](auto held, Steps units) {
         const Steps steps = lot.steps > 0 ? units : -units;
-        const double paid = held->fee * (static_cast<double>(steps) / held->steps);
-        const double profit = steps * market_.step * terms_.point_value
-            * (price - held->price) * rate_;
-        const double exit_fee = share(units);
-        const double net = profit - paid - exit_fee;
-        const double size = units * market_.step;
+        const double size = step_units(units, market_.step);
+        const double paid = held->entry_fee(size, market_.step);
+        const double profit = position_profit(held->price, price, steps > 0 ? size : -size,
+                                              terms_.point_value, rate_);
+        const double exit_fee = order_action::commission_share(fee, size, whole);
+        const double net = order_action::after_fees(profit, paid, exit_fee);
+        const double per_unit = held->unit_fee(market_.step);
         // The slice ends at this fill. Only its opening fee counts in the
         // money extrema. The rest of the lot keeps both pairs of extrema.
         closed_.push_back({held->number, steps, held->price, price, paid, exit_fee, net,
-                           held->run_up(size, paid), held->drawdown(size, paid),
+                           held->run_up(size, per_unit), held->drawdown(size, per_unit),
                            held->best_move, held->worst_move});
         held->steps -= steps;
-        held->fee -= paid;
         if (!held->steps) lots.erase(held);
 
         // Each look sees earlier trades, but not this trade's own result or closing fee.

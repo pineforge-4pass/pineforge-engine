@@ -2,6 +2,7 @@
 #pragma once
 
 #include <pineforge/order_machine.hpp>
+#include <pineforge/order_money.hpp>
 
 #include <algorithm>
 #include <any>
@@ -27,7 +28,6 @@ inline constexpr double none = std::numeric_limits<double>::quiet_NaN();
 inline constexpr double infinity = std::numeric_limits<double>::infinity();
 
 enum class SizeKind { Units, PercentOfEquity, Cash };
-enum class FeeKind { Percent, PerOrder, PerUnit };
 enum Function : std::uint8_t { Entry = 1, Order, Close, Exit };
 
 struct Sender {
@@ -169,11 +169,17 @@ public:
     }
 
     void start() override;
-    Results entry(const Call& call, om::Side side, double units, std::size_t cap, Price price = {}) {
-        return send(call, side, units, price, cap);
+    Results entry(const Call& call, om::Side side, double units, std::size_t cap, Price price = {},
+                  std::optional<om::Steps> room = {}) {
+        return send(call, side, units, price, cap, room);
     }
     Results order(const Call& call, om::Side side, double units, Price price = {}) {
         return send(call, side, units, price, {});
+    }
+    Results offset_holding(const Call& call) {
+        const auto position = held();
+        const auto side = position > 0 ? om::Side::Sell : om::Side::Buy;
+        return issue(call, address(call), {{call.terms(), side, std::abs(position), {}, {}}});
     }
     Results close(const Call& call, om::Scope scope, Wish wish, bool by_id = false);
     Results exit(const Call& call, om::Scope scope, Wish wish, const std::vector<Leg>& legs);
@@ -192,7 +198,8 @@ private:
     Ticket cover_ticket(const std::string& key, const om::Scope&) const;
     Targets targets(const Call&, const om::Scope&) const;
     om::Cover bracket(const Call&, om::Scope, Wish, const std::vector<Leg>&);
-    Results send(const Call&, om::Side, double, Price, std::optional<std::size_t>);
+    Results send(const Call&, om::Side, double, Price, std::optional<std::size_t>,
+                 std::optional<om::Steps> room = {});
     Results issue(const Call&, Address, Quote);
     void retire();
     void reserved(Ticket old, Ticket number) override {
@@ -232,9 +239,9 @@ inline om::Machine::Address Desk::address(const Call& call) const {
 }
 
 inline Desk::Results Desk::send(const Call& call, om::Side side, double units, Price price,
-                               std::optional<std::size_t> cap) {
+                               std::optional<std::size_t> cap, std::optional<om::Steps> room) {
     const auto target = address(call);
-    return issue(call, target, quote(call.terms(), side, units, price, cap, target));
+    return issue(call, target, quote(call.terms(), side, units, price, cap, target, room));
 }
 
 inline Desk::Results Desk::issue(const Call& call, Address target, Quote quoted) {
@@ -426,15 +433,36 @@ struct Settings {
     std::size_t entries = 1;
     SizeKind size_kind = SizeKind::Units;
     double size = 1;
-    FeeKind fee_kind = FeeKind::Percent;
-    double fee = 0;
+    double share_limit = infinity;
+    double factor = 1;
+    double digits = none;
+    double fee_per_unit = 0;
+    double fee_per_order = 0;
     double slippage = 0;  // In ticks.
-    bool margins_off = false;
     bool longs = true, shorts = true;
     double most_units = infinity;
     bool close_by_id = false;
     double slack = om::Market{}.slack;  // A level this far past a tick lies on it.
     double unit = 0;  // The price step, 1 / pricescale; 0 = the tick is the price step.
+
+    // Rule 18b: only a share of equity reserves commission. A call can
+    // replace the declared size, so set every operand on each declaration.
+    void declare_size(SizeKind kind, double value, om::Terms::Fee charge = om::Terms::Percent,
+                      double fee = 0, double limit = infinity) noexcept {
+        size_kind = kind;
+        size = value;
+        share_limit = limit;
+        factor = 1;
+        digits = none;
+        fee_per_unit = kind == SizeKind::PercentOfEquity && charge == om::Terms::PerUnit ? fee : 0;
+        fee_per_order = kind == SizeKind::PercentOfEquity && charge == om::Terms::PerOrder ? fee : 0;
+        if (kind != SizeKind::PercentOfEquity) return;
+        if (limit != infinity) size = std::min(limit, value);
+        if (charge == om::Terms::Percent && fee > 0) {
+            factor = 1 + fee / 100;
+            digits = 10;
+        }
+    }
 };
 
 struct Moment {

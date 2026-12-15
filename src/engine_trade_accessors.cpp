@@ -12,13 +12,20 @@
  */
 
 #include <pineforge/engine.hpp>
+#include "native_execution_consumer.hpp"
 
 namespace pineforge {
+
+double BacktestEngine::calculation_mark(double chart_price) const {
+    // A fill reply publishes its own point while the chart retains its close.
+    const double price = NativeExecutionConsumer::bound(*this).calculation_price(chart_price);
+    return order_action::nearest_tick(price, syminfo_.mintick, 0).mark;
+}
 
 double BacktestEngine::open_trade_profit(int idx) const {
     const auto* lot = open_trade_lot(idx);
     if (!lot) return na<double>();
-    return lot_profit(lot->price, current_bar_.close, lot->qty,
+    return lot_profit(lot->price, chart_close_mark(), lot->qty,
                       position_side_ == PositionSide::LONG, active_account_currency_fx())
         - open_entry_commission(*lot);
 }

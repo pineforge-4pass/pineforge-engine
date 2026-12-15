@@ -77,7 +77,8 @@ bool check(const Row& row) {
     }
     if (row.liquidated) {
         const auto& cut = book.fills.back();
-        if (cut.id != "__margin_call__" || cut.bar != 3 || cut.phase != NativePathPhase::Open
+        // Rule 21c: the first order is Margin call 0.
+        if (cut.id != "Margin call 0" || cut.bar != 3 || cut.phase != NativePathPhase::Open
             || cut.price != row.open || cut.closed != row.liquidated || cut.opened != 0) {
             std::fprintf(stderr, "%s FAIL: expected margin close of %g at %g, got %s %g at %g\n",
                          row.name, row.liquidated, row.open, cut.id.c_str(), cut.closed, cut.price);

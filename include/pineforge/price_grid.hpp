@@ -9,7 +9,7 @@ namespace pineforge::internal {
 inline double decimal_tick_price(double count, double tick) noexcept {
     const double inverse = 1.0 / tick;
     const double scale = std::floor(inverse + 0.5);
-    if (scale > 0.0 && std::abs(inverse - scale) <= 1e-6 * scale)
+    if (scale > 0.0 && 1.0 / scale == tick)
         return count / scale;
     return count * tick;
 }

@@ -13,6 +13,7 @@
 #include <pineforge/map_capacity.hpp>
 #include "native_calendar_memo.hpp"
 #include "native_selected_epoch.hpp"
+#include "presentation_capture_window.hpp"
 #include "runtime_ambient.hpp"
 #include "native_calc_plan.hpp"
 #include "run_cache_diagnostics.hpp"
@@ -354,6 +355,9 @@ public:
             return nullptr;
         return published_point_ ? published_point_ : &current_frame_->point;
     }
+    double calculation_price(double chart_price) const noexcept {
+        return published_point_ ? published_point_->price : chart_price;
+    }
     // A calculation can share an execution's callback. Present its decision
     // to host reads without changing the anchor commands execute against.
     class CalculationScope {
@@ -387,6 +391,8 @@ public:
     void set_position_margin(BacktestEngine&, order_action::MaintenanceTerms,
                              const native_order::ExecutionAppliedEvent&);
     bool has_position_margin() const noexcept;
+    void observe_margin_cut(const BacktestEngine&, const PyramidEntry* prefix, std::size_t kept,
+                            std::size_t index, double cut, double price, double fx);
     void withdraw_waiting_margin(BacktestEngine& engine);
     // Retirement can still refer to the last opened cycle after its final
     // lot closes. The allocator already carries that history across flat.
@@ -406,35 +412,18 @@ public:
         const auto n = engine.pyramid_entries_.size();
         out.lot_count = n;
         if (n == 0) return out;
-        if (n == 1) {
-            const auto& lot = engine.pyramid_entries_[0];
-            out.signed_units = engine.position_side_ == PositionSide::SHORT ? -lot.qty : lot.qty;
-            // R4-D L10z review fix 5: the single-lot fast path keeps the
-            // weighted path's zero-quantity guard, so an empty lot reports no
-            // average.
-            out.average_price = lot.qty > 0.0 ? lot.price : 0.0;
-            return out;
-        }
-        return weighted_position(engine);
-    }
-
-    // An account mark uses the products in fill order and one division,
-    // even when the only entry is a single fill for several units.
-    NativePhysicalPosition weighted_position(const BacktestEngine& engine) const {
-        NativePhysicalPosition out;
-        out.lot_count = engine.pyramid_entries_.size();
         double qty = 0.0;
-        double weighted = 0.0;
+        order_machine::EntryValue entries;
         const auto* spec = spec_ptr();
         order_action::BookSteps book{spec ? spec->quantity_grid.value_or(0.0) : 0.0};
         for (const auto& lot : engine.pyramid_entries_) {
             qty += lot.qty;
-            weighted += lot.qty * lot.price;
+            entries.add(engine.accounting_price(lot.price), lot.qty);
             book.add(lot.qty);
         }
         const double units = book.units(qty);
         out.signed_units = engine.position_side_ == PositionSide::SHORT ? -units : units;
-        out.average_price = qty > 0.0 ? weighted / qty : 0.0;
+        out.average_price = entries.average(units);
         return out;
     }
     std::vector<NativeOpenLot> open_lots(const BacktestEngine& engine, double mark) const;
@@ -1037,13 +1026,8 @@ private:
     std::optional<double> placement_scope_units(
         const BacktestEngine& engine, const native_order::Request& request) const;
     bool admit_placement_units(const BacktestEngine& engine, double signed_units,
-                               double price, double fx, native_order::CommandContext& ctx) const;
-    std::optional<native_order::MatchRejectReason> check_lot_limit(
-        const BacktestEngine& engine, const native_order::Request& request,
-        native_order::CommandContext& context) const;
-    void finish_placement(BacktestEngine& engine, const native_order::Request& request,
-                          const native_order::RequestHandle& handle,
-                          std::optional<native_order::MatchRejectReason> refusal);
+                               double price, double fx) const;
+    bool check_lot_limit(const BacktestEngine& engine, const native_order::Request& request) const;
     std::optional<NativeCurrentExecutionResult> consume_matched_request(
         BacktestEngine& engine, const native_order::RequestHandle& handle,
         const native_order::EvaluationContext& evaluation, double raw_price,
@@ -3282,7 +3266,8 @@ private:
 
 // Selected-sink presentation borrows only this many final points. The logical
 // metric length and the published count belong to the capture, never ReportC.
-inline constexpr std::int64_t kSelectedPresentationWindowPoints = 2;
+inline constexpr std::int64_t kSelectedPresentationWindowPoints =
+    report::PresentationCaptureWindow::kPoints;
 
 inline NativeExecutionConsumer& as_native_consumer(IExecutionConsumer& consumer) {
     return static_cast<NativeExecutionConsumer&>(consumer);

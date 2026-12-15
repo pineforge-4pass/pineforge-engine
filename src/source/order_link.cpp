@@ -15,6 +15,8 @@
 namespace pineforge::source {
 namespace {
 
+// Host default, used only when the symbol info gives no step; no TradingView reading
+// (every TradingView symbol declares a step).
 constexpr double undeclared_step = 0.0001;
 
 std::size_t rank_id(const std::string& id, std::size_t count, std::size_t younger) {
@@ -24,8 +26,8 @@ std::size_t rank_id(const std::string& id, std::size_t count, std::size_t younge
     return slot * count + younger;
 }
 
-template<class Kind>
-Kind fee_kind(int type) {
+order_machine::Terms::Fee fee_kind(int type) {
+    using Kind = order_machine::Terms::Fee;
     switch (static_cast<CommissionType>(type)) {
     case CommissionType::CASH_PER_ORDER: return Kind::PerOrder;
     case CommissionType::CASH_PER_CONTRACT: return Kind::PerUnit;
@@ -38,12 +40,10 @@ pine::orders::Settings order_settings(const PineStrategyConfig& config,
     using namespace pine::orders;
     Settings settings{market.step, market.tick, point_value};
     settings.entries = std::max(1, config.pyramiding);
-    settings.size_kind = size_kind(config.default_qty_type);
-    settings.size = config.default_qty_value;
-    settings.fee_kind = fee_kind<FeeKind>(config.commission_type);
-    settings.fee = config.commission_value;
+    settings.declare_size(size_kind(config.default_qty_type), config.default_qty_value,
+                          fee_kind(config.commission_type), config.commission_value,
+                          config.margin_long == 0 && config.margin_short == 0 ? 100.0 : infinity);
     settings.slippage = config.slippage;
-    settings.margins_off = config.margin_long == 0 && config.margin_short == 0;
     settings.close_by_id = config.close_entries_rule_any;
     settings.slack = market.slack;
     settings.unit = market.unit;
@@ -78,6 +78,10 @@ void OrderLink::begin() {
     run_ = std::make_unique<Run>(host_, host_.config_);
 }
 
+const pine::orders::Settings& OrderLink::sizing_settings() const {
+    return run_->settings;
+}
+
 OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config)
     : Run(owner, config, [&] {
         const double tick = owner.syminfo_.mintick;
@@ -103,7 +107,7 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
       settings(order_settings(config, market, host.syminfo_.pointvalue)),
       terms{config.initial_capital, settings.point_value,
             config.margin_long / 100, config.margin_short / 100,
-            fee_kind<order_machine::Terms::Fee>(config.commission_type), settings.fee,
+            fee_kind(config.commission_type), config.commission_value,
             !settings.close_by_id},
       account(market, terms),
       // Version 5 rule 22: a stopped call keeps its claim.
@@ -128,14 +132,11 @@ bool OrderLink::started() const {
 void OrderLink::start(double open, Stamp stamp) {
     auto& run = *run_;
     if (!run.risk.day_equity() || run.bar.day != stamp.day) {
-        // All the last closing fills have posted. Queue a plain market
-        // behind the script's orders for exactly the units held now.
-        const auto held = run.machine.held();
-        if (run.risk.day_equity() && run.risk.end_day(run.account.equity(run.so_far.close)) && held) {
+        // Preserve the booked step count when queuing the overnight close.
+        if (run.risk.day_equity() && run.risk.end_day(run.account.equity(run.so_far.close))
+            && run.machine.held()) {
             auto call = run.close_for(pine::orders::Risk::Reason::LosingDays);
-            run.machine.order(std::move(*call),
-                              held > 0 ? order_machine::Side::Sell : order_machine::Side::Buy,
-                              std::abs(held) * run.settings.step);
+            run.machine.offset_holding(*call);
         }
         run.send_account_close(run.risk.day());
     }
@@ -321,9 +322,14 @@ std::optional<pine::orders::Call> OrderLink::Run::close_for(pine::orders::Risk::
     return Risk::close(reason, ref);
 }
 
+// Rule 22: a cut can leave a balance to observe but no position to close.
+bool OrderLink::Run::watching_position_loss() const {
+    return risk.watching_loss() && !account.state().lots.empty();
+}
+
 void OrderLink::Run::arrive(double price) {
     risk.arrive(machine.state().tick, price);
-    if (risk.watching_loss() && !account.state().lots.empty())
+    if (watching_position_loss())
         risk.look_loss(account.equity(price));
 }
 
@@ -331,14 +337,16 @@ order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
                                          order_machine::Steps waiting) {
     // Rule 21: the lot sees earlier results and fees, never its own.
     return risk.watching_loss()
-        ? account.booked(lot, waiting, [this](double equity) { risk.look_loss(equity); })
+        ? account.booked(lot, waiting, [this](double equity) {
+            if (watching_position_loss()) risk.look_loss(equity);
+        })
         : account.booked(lot, waiting);
 }
 
 void OrderLink::Run::traded(const order_machine::Fill& fill) {
     const auto tick = machine.state().tick;
     risk.count_fill(fill.taken.size(), tick);
-    if (risk.watching_loss() && !account.state().lots.empty())
+    if (watching_position_loss())
         risk.post_loss(account.equity(fill.price), fill.price, tick);
 }
 
@@ -442,12 +450,13 @@ std::optional<double> OrderLink::liquidation_price() const {
     return run_->account.liquidation_price();
 }
 
-ClosedLotExcursion OrderLink::excursion(std::uint64_t opening, double units, double fee) const {
+ClosedLotExcursion OrderLink::excursion(std::uint64_t opening, double units, double) const {
     for (const auto& lot : run_->account.state().lots) {
         // The account books a whole round before the host's first fill of it.
         const auto known = run_->openings.find(lot.number);
         if (known == run_->openings.end() || known->second != opening) continue;
-        return {lot.run_up(units, fee), std::abs(lot.drawdown(units, fee))};
+        const double per_unit = lot.unit_fee(run_->market.step);
+        return {lot.run_up(units, per_unit), std::abs(lot.drawdown(units, per_unit))};
     }
     return {};
 }
@@ -549,6 +558,11 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
             f.b(exit.asleep);
         }
     }
+    const auto& account_lots = run.account.state().lots;
+    f.u(account_lots.size());
+    for (const auto& lot : account_lots) {
+        f.u(lot.number); f.i(lot.opening_steps); f.d(lot.fee);
+    }
     f.u(state.book.size());
     for (const auto& lot : state.book) {
         f.s(lot.id); f.i(lot.steps); f.u(lot.lot);
@@ -557,6 +571,10 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     for (const auto& id : state.seen) f.s(id);
     f.u(state.name_places);
     f.u(state.tail); f.d(state.here);
+    if (state.margin_calls) {
+        f.s("margin-orders");
+        f.u(state.margin_calls);
+    }
     if (run.risk.limits.loss_per_day.active()) {
         f.s("daily-loss");
         optional_price(run.risk.day_equity());

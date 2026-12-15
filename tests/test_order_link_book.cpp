@@ -1,4 +1,5 @@
 #include "../src/source/order_link_run.hpp"
+#include "../src/report_replay.hpp"
 
 #include <cassert>
 #include <cmath>
@@ -51,9 +52,12 @@ struct Host final : source::PineStrategyHost {
     }
     void on_source_bar(const Bar&) override {}
     const auto& lots() const { return pyramid_entries_; }
+    using BacktestEngine::open_entry_commission;
     using BacktestEngine::position_entry_name;
     using PineStrategyHost::closed_trade_exit_id;
     using PineStrategyHost::closed_trade_exit_id_equals;
+    report::ReportReplay* replay() const { return report_replay_state(); }
+    void paid(std::size_t i, double amount) { pyramid_entries_.at(i).entry_commission_account = amount; }
     std::uint64_t fills() const { return broker_fill_event_seq_; }
     using source::PineStrategyHost::open_trade_max_runup_percent;
     using source::PineStrategyHost::open_trade_max_drawdown_percent;
@@ -84,6 +88,13 @@ struct Host final : source::PineStrategyHost {
         // Recorded on TradingView (2026-12-15): the cash extremes swap sides at negative cost after closing too.
         assert(closed_trade_max_runup_percent(0) == 12.5);
         assert(closed_trade_max_drawdown_percent(0) == 25.0);
+    }
+
+    void observe_actions() { stream_observe_actions_ = true; }
+    mutable std::string opening_id;
+    void source_stream_entry_comment(const PyramidEntry& lot, std::string& text) const override {
+        source::PineStrategyHost::source_stream_entry_comment(lot, text);
+        opening_id = lot.entry_id;
     }
 };
 
@@ -129,7 +140,7 @@ struct Book {
         assert(entry.entry_incarnation == opening);
         assert(entry.entry_id == id && entry.entry_comment == comment);
         assert(entry.price == price && entry.qty == units);
-        assert(entry.entry_commission_account == fee);
+        assert(host.open_entry_commission(entry) == fee);
     }
 
     void row(std::size_t index, const char* entry, const char* entry_comment, double from,
@@ -145,7 +156,20 @@ struct Book {
     }
 };
 
-// Derived from the book's rule, not measured.
+// Recorded on TradingView (2026-12-15): weight even one entry and divide by position size, derived numbers
+void weighted_entry_after_cut() {
+    Book b(CommissionType::CASH_PER_CONTRACT, 0, false, 0.0001);
+    constexpr double average = 0.10000000000000002;
+    b.settle({b.call(Note::Entry, "first", ""), Side::Buy, 30000, .10, {}, 30000, 17});
+    b.position(3, average, 1, 0, 1);
+    // Recorded on TradingView (2026-12-15): a size returns as the same step count, derived numbers
+    b.settle({b.call(Note::Entry, "second", ""), Side::Buy, 43000, .10, {}, 43000, 23});
+    b.position(7.3, (3 * .10 + 4.3 * .10) / 7.3, 2, 0, 2);
+    assert(order_action::whole_steps(b.host.BacktestEngine::live_position_size(), 0.0001) == 73000);
+    b.settle({b.call(Note::Order, "cut", ""), Side::Sell, 43000, .20, {{17, 30000}, {23, 13000}}});
+    b.position(3, average, 1, 2, 3);
+}
+
 void exit_names_younger_lot(bool close_by_id) {
     Book b(CommissionType::CASH_PER_CONTRACT, 1, close_by_id);
     b.settle({b.call(Note::Entry, "older", "first"), Side::Buy, 2, 10, {}, 2, 17});
@@ -206,7 +230,7 @@ void excursion_percent_at_a_constant_rate() {
     // lot carries the amount in account currency.
     constexpr double per_unit = 3.0 * 0.1;
     constexpr double open_pct = per_unit * (3.0 / 0.1) / 12.0 * 100.0;
-    constexpr double closed_pct = per_unit * 3.0 / 12.0 * 100.0;
+    constexpr double closed_pct = 0.9 / 12.0 * 100.0;
     assert(b.host.open_trade_max_runup_percent(0) == open_pct);
     assert(b.host.open_trade_max_drawdown_percent(0) == open_pct);
     const auto close = b.call(Note::Close, "lot", "");
@@ -252,16 +276,112 @@ void fifo_slices_keep_ticket_and_profit_precision() {
     const auto first = b.host.closed_trade(0);
     const auto second = b.host.closed_trade(1);
     const auto last = b.host.closed_trade(2);
-    assert(first.commission == fee * 1.5);
-    assert(second.commission == fee);
-    assert(last.commission == fee * 1.5);
-    assert(first.pnl == 2 * rate - first.commission);
-    assert(second.pnl == 2 * rate - second.commission);
-    assert(last.pnl == 2 * rate - last.commission);
+    // Recorded on TradingView (2026-12-15): cut each share but keep the profit, derived numbers
+    assert(first.commission == 1.5);
+    assert(second.commission == 1);
+    assert(last.commission == 1.5);
+    assert(first.pnl == 2 * rate - 0.5 - 1);
+    assert(second.pnl == 2 * rate - 0.5 - 0.5);
+    assert(last.pnl == 2 * rate - 1 - 0.5);
     // Recorded on TradingView (2026-12-15): a closed slice uses its own signed entry cost.
     // "A commission in percent counts from the booked price, one per contract from the units,
     // one per order is shared out among what the order closes and opens, by units."
-    assert(first.pnl_pct == (2 * rate - fee * 1.5) / (-8 * 2 * rate) * 100);
+    assert(first.pnl_pct == (2 * rate - 0.5 - 1) / (-8 * 2 * rate) * 100);
+}
+
+void fifo_children_keep_the_paid_entry_amount() {
+    Book b(CommissionType::CASH_PER_ORDER, 6, false);
+    b.settle({b.call(Note::Entry, "older", ""), Side::Buy, 1, 8, {}, 1, 13});
+    b.host.paid(0, -2); // The earlier execution received a rebate.
+    b.settle({b.call(Note::Entry, "younger", ""), Side::Buy, 2, 12, {}, 2, 29});
+
+    const auto exit = b.call(Note::Exit, "out", "take");
+    Fill younger{exit, Side::Sell, 2, 16, {{29, 2}}};
+    Fill older{exit, Side::Sell, 1, 16, {{13, 1}}};
+    younger.owner = 29;
+    older.owner = 13;
+    b.run.children = {younger, older};
+    b.run.rows = {{13, 1, 8, 16, -2, 3, 7, 0, 0, 0, 0},
+                  {29, 1, 12, 16, 3, 3, -2, 0, 0, 0, 0},
+                  {29, 1, 12, 16, 3, 6, -5, 0, 0, 0, 0}};
+    b.run.child_rows = b.run.rows.size();
+    const bool booked = b.run.book_children();
+    assert(booked);
+    // Derived from rule 17 (machine play); no TradingView reading
+    // FIFO gives the older lot half the first exit ticket, less its rebate.
+    b.row(0, "older", "", 8, "out", "take", 16, 1, 1, CloseCause::Unspecified, true);
+
+    // The one-point gain is lost when the entry credit is applied.
+    // The exit then takes that credit back.
+    Book large(CommissionType::CASH_PER_ORDER, 0x1p55, false);
+    large.settle({large.call(Note::Entry, "older", ""), Side::Buy, 1, 15, {}, 1, 13});
+    large.host.paid(0, -0x1p54);
+    large.settle({large.call(Note::Entry, "younger", ""), Side::Buy, 2, 16, {}, 2, 29});
+    younger.label = older.label = large.call(Note::Exit, "out", "take");
+    large.run.children = {younger, older};
+    large.run.rows = {{13, 1, 15, 16, -0x1p54, 0x1p54, 0, 0, 0, 0, 0},
+                      {29, 1, 16, 16, 0x1p54, 0x1p54, -0x1p55, 0, 0, 0, 0},
+                      {29, 1, 16, 16, 0x1p54, 0x1p55, -0x1.8p55, 0, 0, 0, 0}};
+    large.run.child_rows = large.run.rows.size();
+    const bool split = large.run.book_children();
+    assert(split && large.host.closed_trade_count() == 3);
+    assert(large.host.closed_trade(0).commission == 0);
+    assert(large.host.closed_trade(0).pnl == 0);
+}
+
+struct TicketParts {
+    double ticket, paid, one_in, two_in, one_out, two_out;
+};
+
+// Recorded on TradingView (2026-12-15): share each order independently, derived numbers
+constexpr TicketParts thirds{1.0000000004, 1, 0.3333333335, 0.6666666669, 0.3333333335, 0.6666666669};
+
+void book_fifo_children(Book& b, const TicketParts& parts, double price) {
+    b.settle({b.call(Note::Entry, "older", ""), Side::Buy, 1, 10, {}, 1, 13});
+    b.settle({b.call(Note::Entry, "younger", ""), Side::Buy, 3, 10, {}, 3, 29});
+    const auto exit = b.call(Note::Exit, "out", "take");
+    Fill younger{exit, Side::Sell, 3, price, {{29, 3}}};
+    Fill older{exit, Side::Sell, 1, price, {{13, 1}}};
+    younger.owner = 29;
+    older.owner = 13;
+    b.run.children = {younger, older};
+    const double gross = price - 10;
+    b.run.rows = {{13, 1, 10, price, parts.paid, parts.one_out, gross - parts.paid - parts.one_out, 0, 0, 0, 0},
+                  {29, 2, 10, price, parts.two_in, parts.two_out, 2 * gross - parts.two_in - parts.two_out, 0, 0, 0, 0},
+                  {29, 1, 10, price, parts.one_in, parts.paid, gross - parts.one_in - parts.paid, 0, 0, 0, 0}};
+    b.run.child_rows = b.run.rows.size();
+    const bool booked = b.run.book_children();
+    assert(booked && b.host.closed_trade_count() == 3);
+}
+
+void fifo_children_keep_full_precision() {
+    constexpr double price = 11.33333333;
+    Book b(CommissionType::CASH_PER_ORDER, thirds.ticket, false);
+    book_fifo_children(b, thirds, price);
+    const double gross = price - 10;
+    assert(b.host.closed_trade(0).commission == 1 + 0.3333333335);
+    assert(b.host.closed_trade(0).pnl == gross - 1 - 0.3333333335);
+    assert(b.host.closed_trade(1).commission == 0.6666666669 + 0.6666666669);
+    assert(b.host.closed_trade(2).commission == 0.3333333335 + 1);
+}
+
+void fifo_replay_preserves_the_ticket() {
+    // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+    // A negative zero distinguishes the booked zero from an empty slot.
+    constexpr TicketParts zero{-0.0, -0.0, -0.0, -0.0, -0.0, -0.0};
+    for (const auto& parts : {thirds, zero}) {
+        const double ticket = parts.ticket;
+        Book b(CommissionType::CASH_PER_ORDER, ticket, false);
+        const int configured = b.host.set_report_replay_v1("recut", "recut");
+        assert(configured == 0 && b.host.replay());
+        book_fifo_children(b, parts, 12);
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto row = b.host.replay()->trade(i);
+            assert(row.fifo && row.whole_exit_fee == ticket && row.transaction_fee == ticket);
+            assert(std::signbit(row.whole_exit_fee) == std::signbit(ticket));
+            assert(std::signbit(row.transaction_fee) == std::signbit(ticket));
+        }
+    }
 }
 
 void selected_lots_and_turn() {
@@ -302,10 +422,33 @@ void selected_lots_and_turn() {
 
     Fill margin{{}, Side::Buy, 2, 8, {{71, 2}}};
     margin.margin = true;
+    margin.terms.lot_id = b.run.margin_call_id(0);
     b.settle(margin);
     b.position(0, 0, 0, 4, 6);
     b.row(3, "short", "turn", 9, "__margin_call__", "Margin call", 8, -2, 8,
           CloseCause::Liquidation);
+}
+
+void margin_order_names_across_a_turn() {
+    Book b(CommissionType::PERCENT, 0, true);
+    b.settle({b.call(Note::Entry, "held", ""), Side::Sell, 1, 128, {}, 1, 17});
+    b.host.observe_actions();
+    // Rule 16: the remainder opens with the issuing order's name.
+    Fill call{{}, Side::Buy, 5, 131, {{17, 1}}, 4, 23};
+    call.margin = true;
+    call.terms.lot_id = b.run.margin_call_id(0);
+    b.settle(call);
+    assert(b.host.opening_id == "Margin call 0");
+    assert(b.host.position_entry_name() == "Margin call 0");
+    assert(b.host.stream_order_actions_len() == 2);
+    assert(b.host.stream_order_action_at(0).order_id == "Margin call 0");
+    assert(b.host.stream_order_action_at(1).order_id == "Margin call 0");
+    assert(b.host.closed_trade(0).exit_id == "__margin_call__");
+    assert(b.host.closed_trade_exit_id(0) == "__margin_call__");
+    assert(b.host.closed_trade(0).exit_comment == "Margin call");
+    assert(b.host.stream_order_action_at(0).comment == "Margin call");
+    b.settle({b.call(Note::CloseAll, "", ""), Side::Sell, 4, 131, {{23, 4}}});
+    assert(b.host.closed_trade(1).entry_id == "Margin call 0");
 }
 
 void one_exit_over_three_lots() {
@@ -355,9 +498,7 @@ void last_step(bool close_by_id) {
     b.position(0.010, 8, 1, 0, 1);
     const auto cut = b.call(Note::Close, "small", "part");
     b.settle({cut, Side::Sell, 1, 9, {{37, 1}}});
-    // Derived from the rule, not measured.
-    // expectation corrected: 0.010 - 0.001 -> 9 * step, because one of ten steps closed.
-    b.position(9 * step, 8, 1, 1, 2);
+    b.position(900000 * 0.00000001, 8, 1, 1, 2);
     b.row(0, "small", "", 8, "__close__small", "part", 9, 0.001, 0);
     b.settle({cut, Side::Sell, 8, 10, {{37, 8}}});
     // expectation corrected: 0.010 - 0.001 - 0.008 -> step, because nine minus eight leaves one.
@@ -479,14 +620,11 @@ void split_exit(Book& b, double entry, double exit,
 }
 
 void split_exit_spends_the_remaining_entry_fee() {
-    // TradingView reading READ-running-1215: deduct "the entry fees that
+    // Recorded on TradingView: deduct "the entry fees that
     // lots still open have already paid". Matching the two routes bit
     // for bit is our own arithmetic.
-    // The three units paid 1. The first takes a = fl(1/3), leaving
-    // fl(1 - a) = 0.6666666666666667. Charging the original lot again
-    // gave 2a = 0.6666666666666666 and a final balance of 1.6666666666666667.
-    // The first two profits sum to 1. With the fee left and a 2a exit
-    // fee the last profit is 2 - 1.3333333333333335, giving 1.6666666666666665.
+    // The three units paid 1. One carries 0.3333333333, two carry
+    // 0.6666666667, whatever the order of the cuts.
     constexpr double fee = 1.0 / 3;
     Book grouped(CommissionType::CASH_PER_CONTRACT, fee, false);
     split_exit(grouped, 1, 2, 2, 3);
@@ -560,14 +698,11 @@ void failed_part_ends_the_fill() {
 int main() {
     weighted_survivor_and_reversal();
     split_exit_spends_the_remaining_entry_fee();
-    constexpr double rate = 0.12345 / 100.0;
-    constexpr double small = 12345 * 0.0001, large = 31471 * 0.0001, rest = (31471 - 12345) * 0.0001;
-    // The book adds each slice's entry and exit fee shares without rounding either one.
-    split_fees(2944.62, 2944.63, 1, (2944.62 * large * rate) * (rest / large)
-                                      + (2944.63 * large * rate) * rest / large);
-    split_fees(2946.45, 2937.8, 2, (2946.45 * large * rate) * (small / large)
-                                     + (2937.8 * small * rate) * small / small);
+    // Recorded on TradingView (2026-12-15): add the two cut shares without another cut, derived numbers
+    split_fees(2944.62, 2944.63, 1, 6.952556121 + 6.952579731);
+    split_fees(2946.45, 2937.8, 2, 4.490361074 + 4.477178556);
     split_returns();
+    weighted_entry_after_cut();
     exit_names_younger_lot(false);
     exit_names_younger_lot(true);
     one_taken_lot_closes_two_trades();
@@ -575,7 +710,11 @@ int main() {
     excursion_percent_at_a_constant_rate();
     negative_entry_cost_percentages();
     fifo_slices_keep_ticket_and_profit_precision();
+    fifo_replay_preserves_the_ticket();
+    fifo_children_keep_the_paid_entry_amount();
+    fifo_children_keep_full_precision();
     selected_lots_and_turn();
+    margin_order_names_across_a_turn();
     one_exit_over_three_lots();
     one_fee_across_a_turn(false);
     one_fee_across_a_turn(true);

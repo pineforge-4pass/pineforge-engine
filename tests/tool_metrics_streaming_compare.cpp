@@ -307,10 +307,11 @@ void allowed_curve_writers() {
         {"src/native_execution_consumer.cpp:equity_curve_.push_back(point);", 1},
         {"include/pineforge/engine.hpp:if (equity_curve_.empty()) equity_curve_.push_back(p);", 1},
         {"include/pineforge/engine.hpp:else equity_curve_.back() = p;", 1},
-        {"src/source/pine_strategy_host.cpp:last.open_profit = 0.0;", 2},
-        {"src/source/pine_strategy_host.cpp:last.equity = initial_capital_ + net_profit_sum_ + range_end_pnl;", 2},
+        {"include/pineforge/engine.hpp:last.open_profit = open_profit_at(price, fx);", 1},
+        {"include/pineforge/engine.hpp:last.equity = current_equity() + open;", 1},
+        {"src/source/pine_strategy_host.cpp:last.open_profit = 0.0;", 1},
         {"src/source/pine_strategy_host.cpp:last.time_ms = report_quote_time_ms_;", 1},
-        {"src/source/pine_strategy_host.cpp:last.equity = initial_capital_ + marked_profit;", 1},
+        {"src/source/pine_strategy_host.cpp:last.equity = initial_capital_ + result;", 1},
     };
     STREAM_CHECK(observed == allowed);
     // Mutation of the inventory, without editing a working-tree source.

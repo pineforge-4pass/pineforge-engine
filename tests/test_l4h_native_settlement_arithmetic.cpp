@@ -19,7 +19,8 @@ std::uint64_t bits(double value) {
 }
 
 constexpr double kCashPerOrder = 5.1494;
-constexpr double kInspectedTicket = 5.1494000000000009;
+// Derived from rule 17; the old value had no TradingView reading
+constexpr double kInspectedTicket = kCashPerOrder;
 constexpr double kRecomputedTicket = 5.1494000000000018;
 constexpr std::array<double, 3> kTicketOpeningUnits{0.0001, 0.0001, 0.001};
 constexpr double kTicketClosedUnits =

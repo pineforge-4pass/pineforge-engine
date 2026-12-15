@@ -1426,7 +1426,7 @@ typedef enum pf_fill_qty_partition_e {
  *  limit leg takes the unslipped limit-or-better route). @p partition
  *  receives which sizing rule produced the value, a #pf_fill_qty_partition_t:
  *    - `0` EXPLICIT -- a script-supplied qty: for `strategy.entry` the
- *      lot-floored contracts (`apply_qty_step`) of a fixed qty, or the
+ *      fixed quantity cut down to whole steps, or the
  *      explicit percent/cash budget converted at the call. A market call uses
  *      its sending close; a resting stop uses its own price and the equity
  *      and FX available at the call. The magnified percent stop retains its

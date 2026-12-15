@@ -10,6 +10,7 @@ version number follows semantic versioning over the surfaces the
 - Pine risk limits now keep one count across windows joined by `U` in `session`. A comma starts a new risk day.
 - 2.0.0: Native accounts convert at the rate in force at each chart bar's open. Before matching, the opening margin check comes first, then the roll check, both at the same price for the same position.
 - 2.0.0: `strategy_stream_push_calculation` and `BacktestEngine::stream_push_calculation` mark a live calculation at the latest trade price. Scripts declaring `calc_on_every_tick` read the running bar at these points. The ordinary closing calculation still runs.
+- `strategy.default_entry_qty` and orders round the same budget before commission. A waiting margin call takes the oldest open lots first.
 - 2.0.0: For a standing order, `strategy_pending_order_get` reports `NaN` in `frozen_default_qty`, `sizing_equity` and `sizing_price`.
 - Withdrawing a resting entry or order with `strategy.cancel` withdraws its whole cancel group, even on a later bar. In a reduce group, a fill lowers orders on its side by the filled units and cancels orders on the other side.
 - A second `strategy.cancel` of an entry that the same calculation already cancelled no longer changes how a later entry of that name and its waiting exit fill.

@@ -556,10 +556,10 @@ bool close_names_and_lots() {
         };
     };
     const Sale all{position, position, 100, 1, 2, 2};
-    // Recorded on TradingView (2026-12-15): After close_all, cancelling zero stops the unsized close.
-    check(__LINE__, after_all(none, first), {all}, 2);
-    // Recorded on TradingView (2026-12-15): Cancelling one leaves the whole close with the position name.
+    // Neither number names the unsized position close.
+    check(__LINE__, after_all(none, first), {all, {position, position, 100, 3, 4, 2}}, 0);
     check(__LINE__, after_all(none, second), {all, {position, position, 100, 3, 4, 2}}, 0);
+    check(__LINE__, after_all(none, position), {all}, 2);
     // Recorded on TradingView (2026-12-15): After close_all, cancelling zero stops the sized close.
     check(__LINE__, after_all(1, first), {all}, 2);
     // Recorded on TradingView (2026-12-15): Cancelling one leaves a unit with the position name in both fields.

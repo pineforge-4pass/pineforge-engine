@@ -268,7 +268,7 @@ void check_path(const Outcome& out) {
     int margins = 0;
     int anchor_closes = 0;
     for (const auto& trade : out.trades) {
-        if (trade.exit_id == "__margin_call__") {
+        if (trade.close_cause == execution::CloseCause::Liquidation) {
             ++margins;
             // At 175: equity 9800 - 40*75 = 6800; maintenance 7000.
             // The retained engine's 4x shortfall slice is 4*200/175 = 32/7.

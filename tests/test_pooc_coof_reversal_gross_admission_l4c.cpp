@@ -359,19 +359,17 @@ static void test_green_mutated_two_order_books_fail_closed() {
     // Derived, not measured: the refused extra order contributes no units, so only the next buy fits.
     run("signal-rejected extra call stays on ordinary path",
         MutationProbe::Shape::RejectedExtra, 55.0, false, 0);
-    // An infinite quantity is the default quantity (R5 lane TAIL-C,
-    // tests/fixtures/nonfinite_entry_qty), so the call the signal refuses is
-    // a finite quantity whose notional overflows.
-    // expectation corrected (#1208: TradingView stops the run on an explicit quantity above 1e12)
+    // Derived from rule 18c; no TradingView reading of these numbers
+    // A size above 1,000,000,000,000 units after the cut to whole steps stops the script.
     {
         std::printf("an explicit quantity above 1e12 stops the run\n");
         MutationProbe probe(MutationProbe::Shape::RejectedOverflowExtra);
         auto bars = flat_feed();
         probe.run(bars.data(), static_cast<int>(bars.size()));
         CHECK(!probe.last_error().empty());
-        CHECK(std::string(run_failure_code_of(probe)) == "strategy_value_invalid");
+        CHECK(std::string(run_failure_code_of(probe)) == "pine_invalid_argument");
         CHECK(std::string(run_failure_args_of(probe))
-              == "{\"field\":\"entry.qty\",\"reason\":\"numeric_overflow\"}");
+              == "{\"argument\":\"RE10024\",\"function\":\"strategy.entry\",\"rule\":\"must_be_positive\"}");
         CHECK(probe.trade_count() == 0);
     }
     // Derived, not measured: cancelling all orders leaves a fresh buy followed by a sale too large for the account.

@@ -360,7 +360,7 @@ struct FirstPrefix {
         };
         const double eq = check(point.equity, "equity_curve.equity");
         check(point.open_profit, "equity_curve.open_profit");
-        if (eq > peak) { peak = eq; trough = eq; }
+        if (eq >= peak) { peak = eq; trough = eq; }
         if (eq < trough) trough = eq;
         const double dd = check(peak - eq, "metrics.equity.max_equity_drawdown");
         if (dd > s.max_drawdown) {

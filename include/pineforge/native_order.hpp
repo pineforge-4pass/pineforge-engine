@@ -937,8 +937,6 @@ struct LiveRequest {
     std::optional<double> sizing_units;   // SizeTime::AtAcceptance
     std::optional<double> sizing_scope;   // ScopeBasis::AtAcceptance
     std::optional<double> sizing_price;   // SizePrice::Signal / SignalOnTick
-    // The price the money and units at placement can carry, across fills.
-    std::optional<double> price_limit;
 
     const RequestHandle& handle() const noexcept { return definition->handle; }
     const Request& request() const noexcept { return definition->request; }
@@ -972,11 +970,11 @@ inline bool quantity_on_grid(double q, double step) noexcept {
     return order_action::on_quantity_grid(q, step);
 }
 
-/// Why an acceptance was refused, on a Rejected SubmitResult. These are decided at
-/// submit, before any request record exists: an invalid quantity or basis, an
-/// off-grid quantity, an owner the intent may not take, a trigger spelling the run
-/// cannot resolve, or a frozen quantity the run's own opening admission refuses
-/// (PlacementAdmission).
+/// Why a command was refused. The decision is made at submit or replace,
+/// before any new request record exists. The request may have an invalid
+/// quantity or basis, an off-grid quantity, an owner the intent may not take,
+/// a trigger the run cannot resolve, or an opening the run refuses at
+/// placement (PlacementAdmission).
 enum class RequestRejectReason : std::uint8_t {
     InvalidQuantity = 0,
     OffGrid = 1,
@@ -985,9 +983,9 @@ enum class RequestRejectReason : std::uint8_t {
     InvalidOwner = 4,
     InvalidQuantityBasis = 5,
     InvalidGroup = 6,
-    /// A Sized{SizeTime::AtAcceptance} whose acceptance-resolved quantity does
-    /// not pass the run's opening admission (allowed directions, max_abs_units,
-    /// max_open_lots, initial margin) at the sizing price.
+    /// Filled lots on the requested side have reached max_open_lots, or a
+    /// frozen quantity fails the direction, max_abs_units or initial margin
+    /// check. A refused replacement keeps its target, priority and children.
     PlacementAdmission = 7,
 };
 
@@ -1021,9 +1019,9 @@ struct CancelResult {
 
 /// Why a CANDIDATE was refused at a matching point. Every refusal is terminal:
 /// the MatchRejectedEvent ends the request, and a host that still wants it
-/// submits again. OpeningDirection, MaxAbsUnits, MaxOpenLots, InitialMargin and
-/// RiskLimit are the run's admission gates; TermsUnresolved is a host-sized or
-/// basis-sized quantity that could not be resolved; NoOppositeExposure and
+/// submits again. OpeningDirection, MaxAbsUnits, InitialMargin and RiskLimit
+/// are admission gates; TermsUnresolved is a host-sized or basis-sized
+/// quantity that could not be resolved; NoOppositeExposure and
 /// InvalidTerms are shapes the answered terms cannot take;
 /// UnrepresentableQuantity is a quantity the settlement cannot book exactly on
 /// the book it met.
@@ -1031,6 +1029,7 @@ enum class MatchRejectReason : std::uint8_t {
     NonpositivePrice = 0,
     OpeningDirection = 1,
     MaxAbsUnits = 2,
+    /// Retained for older journals; the lot limit no longer rejects matches.
     MaxOpenLots = 3,
     InitialMargin = 4,
     TermsUnresolved = 5,
@@ -1633,8 +1632,8 @@ struct CommandContext {
     ///   Reduce{ScopeFraction{ScopeBasis::AtAcceptance}}.
     /// sizing_price: the frozen signal price, for a Sized whose SizePrice is
     ///   Signal or SignalOnTick.
-    /// sizing_admissible: false when the acceptance-resolved quantity of a
-    ///   Sized{SizeTime::AtAcceptance} fails the run's placement admission.
+    /// sizing_admissible: false when the lot limit or a frozen quantity
+    ///   prevents opening at placement.
     std::optional<double> sizing_scope;
     std::optional<double> sizing_price;
     bool sizing_admissible = true;
@@ -1655,7 +1654,6 @@ struct CommandContext {
     /// RejectedEvent / ReplaceRejectedEvent; negative bar index means unset.
     int decision_bar_index = -1;
     std::optional<int64_t> decision_event_time_ms;
-    std::optional<double> price_limit;
 };
 
 struct EvaluationContext {

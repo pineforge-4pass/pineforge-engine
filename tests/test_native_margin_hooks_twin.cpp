@@ -271,11 +271,8 @@ NativeRunSpec tv_spec(const char* key, const TvConfig& config) {
     m.sizing = NativeLiquidationSizing::RestoreMinimum;
     m.liquidation_min_units = 1.0;
     m.check = NativeLiquidationCheck::PathAdverseExtremeMark;   // MG-H
-    // MG-A: TradingView's margin equity charges only PERCENT entry commission
-    // against the account; a cash or per-contract fee is added back.
-    m.basis = (config.commission == CommissionType::PERCENT && config.commission_value > 0.0)
-        ? NativeMarginEquityBasis::MarkedEquity
-        : NativeMarginEquityBasis::MarkedEquityBeforeOpenCommission;
+    // Rule 21: every charge already paid reduces the available equity.
+    m.basis = NativeMarginEquityBasis::MarkedEquity;
     m.level_base = NativeLiquidationLevelBase::RealizedOnly;    // MG-D
     s.margin = m;
     return s;
@@ -500,13 +497,6 @@ void twin_rounded_money_and_whole_drop() {
 //   restore = (20*93.9*0.5 - (1000 + 20*(93.9-100))) / (93.9*0.5)
 //           = 1.2992545260915842
 //   TradingView = floor(1.2992...) * 4 = 4 lots, floored again = 4
-//   the kernel's own ShortfallMultiple 4 = 4 * 1.2992... = 5.197..., onto the
-//   grid = 5 -- executed here, no longer a comment.
-// So the units hook keeps answering on a gridded tape. On the no-grid tape of
-// twin_leveraged_long the kernel's multiple books the adapter's units bit for
-// bit, which does not buy handing it the knob there: NativeMarginModel::sizing
-// is folded into every margin run's identity, so declaring it for the no-grid
-// runs alone is an epoch decision this lane does not take.
 void twin_gridded_shortfall() {
     TvConfig config;
     config.capital = 1000.0;
@@ -523,7 +513,8 @@ void twin_gridded_shortfall() {
     REQUIRE(plain.size() == 1);
     std::printf("  MG-F3  TradingView %.17g | kernel ShortfallMultiple 4 %.17g\n",
                 rows[0].units, plain[0].units);
-    CHECK(plain[0].units == 5.0);
+    // Rule 21b: four times one whole step.
+    CHECK(plain[0].units == 4.0);
 }
 
 // MG-FX (R5 lane F7, M9). The account FX roll. A carried 1x long, 100 at 100

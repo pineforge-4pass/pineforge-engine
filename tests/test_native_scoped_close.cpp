@@ -278,7 +278,6 @@ void long_non_oldest() {
         same_lot(book.lots()[2], initial[2]);
         auto expected = initial[1];
         expected.qty = 2;
-        expected.entry_commission_account = 4;
         expected.max_runup = 40;
         expected.max_drawdown = 20;
         same_lot(book.lots()[1], expected);
@@ -299,7 +298,6 @@ void short_non_oldest() {
         same_lot(book.lots()[2], initial[2]);
         auto expected = initial[1];
         expected.qty = 2;
-        expected.entry_commission_account = 4;
         expected.max_runup = 40;
         expected.max_drawdown = 20;
         same_lot(book.lots()[1], expected);
@@ -320,7 +318,6 @@ void repeated_fragments_partial() {
         same_lot(book.lots()[1], initial[2]);
         auto expected = initial[3];
         expected.qty = 1;
-        expected.entry_commission_account = 2;
         expected.max_runup = 20;
         expected.max_drawdown = 10;
         same_lot(book.lots()[2], expected);
@@ -393,7 +390,7 @@ void historical_rebate_waiver() {
     near(book.marked(120), 10122);
     applied(book, order_action::Reduce{1}, owner(), fill(120, -6), {1, 8, 3, 112.5, 1920, -6, 1});
     check_row(book, 0, "B", 1, 110, -4, 24, 2000, 20);
-    if (book.lots().size() == 3) near(book.lots()[1].entry_commission_account, 4);
+    if (book.lots().size() == 3) near(book.lots()[1].entry_commission_account, 6);
     near(book.marked(120), 10128);
     book.fx(3);
     book.fee(77);

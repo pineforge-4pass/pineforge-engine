@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <orders/sizes.hpp>
+#include <orders/entries.hpp>
+#include <orders/plain.hpp>
 #include <pineforge/order_money.hpp>
+#include <pineforge/run_failure.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
 
 #include <iomanip>
 #include <iostream>
+#include <stdexcept>
+#include <string>
 
 namespace {
 using namespace pineforge::order_machine;
-using pine::orders::FeeKind;
 using pine::orders::Settings;
 using pine::orders::SizeKind;
 
@@ -27,13 +31,12 @@ bool short_margin_high() {
     return check("short margin high", account.look(0.35, 0).sent, true);
 }
 
-// Derived, not measured: apply the point value to the units before the move.
+// Derived: (0.2 - 0.1) × 3 × 3 keeps the last bit of the first product.
 bool realized_profit() {
     Account account({1, 0.1}, {1, 3});
     account.booked({1, 3, 0.1, true, 0, 3, {}}, 0);
     account.booked({1, 3, 0.2, false, 0, 3, {{1, 3}}}, 0);
-    // The three units earn nine per point, applied to a move of 0.1.
-    return check("realized profit", account.state().gain, 0.9);
+    return check("realized profit", account.state().gain, 0.9000000000000001);
 }
 
 // Recorded on TradingView, 2026-12-13: a short margin call fires iff E + Q × (A − H) < R, with no tolerance.
@@ -82,20 +85,37 @@ bool funded_long() {
     return ok;
 }
 
+// Derived from rule 21a and rule 21b (machine play); no TradingView reading
 bool margin_cut() {
+    // Rule 21b: .18 divided by the price times the complete rate
+    // counts two steps, so the order requests eight.
+    Account priced({1, 0.1}, {1.62, 3, 0.3, 0.3});
+    priced.booked({1, 20, 0.1, true, 0, 20, {}}, 0);
+    if (!check("price times rate", priced.look(0.1, 0).steps, 8)) return false;
     constexpr Steps held = 7'000'000'050;
     Account account({1, 0.01}, {2'030'000'015, 1, 1, 1, Terms::PerOrder, 29});
     account.booked({1, -held, 0.29, true, 0, held, {}}, 0);
-    // Derived from rule 21b (machine play); no TradingView reading
+    // The tick product puts the requirement just below the half.
+    // Need rounds to 2,030,000,014. The fee leaves 28 to cover.
     return check("margin cut", account.look(0.29, 0).steps, 4 * 96);
 }
 
-// Kept at the earlier value: no TradingView reading yet.
-// A one-unit fallback rounds to zero steps when a step is five units.
+// Derived from rule 21b; no TradingView reading of these numbers.
+// The smallest tradable amount on this grid is one step of five units.
 bool coarse_quantity_step() {
     Account account({5, 1}, {500, 1, 1, 1, Terms::PerOrder, 1});
     account.booked({1, 1, 100, true, 0, 1, {}}, 0);
-    return check("one unit on a five-unit grid", account.look(100, 0).steps, 0);
+    return check("one unit on a five-unit grid", account.look(100, 0).steps, 1);
+}
+
+bool fractional_shortfall() {
+    // Required 4.5e-301 less equity 4.2e-301 restores 0.08 units.
+    // Below one step, one unit rounds to three steps of 0.3.
+    Account account({0.3, 0.25}, {7.2e-301, 1e-300, 0.5, 0.5});
+    account.booked({1, 4, 1.0, true, 0, 4, {}}, 0);
+    const auto due = account.look(0.75, 0);
+    return check("fractional shortfall", due.sent, true)
+        && check("fractional steps", due.steps, 3);
 }
 
 double size(const Settings& settings, double price, double equity) {
@@ -105,16 +125,194 @@ double size(const Settings& settings, double price, double equity) {
 
 // Derived, not measured: take the percentage of equity before dividing by 100.
 bool percent_budget() {
-    const Settings settings{1, 1, 1, 1, SizeKind::PercentOfEquity, 29};
+    Settings settings{1, 1, 1};
+    settings.declare_size(SizeKind::PercentOfEquity, 29);
     // Multiplying first puts the budget exactly on the half.
     return check("percent budget", size(settings, 1, 7'000'000'050), 2'030'000'015);
 }
 
-// Deduct the fee before rounding the budget.
-bool per_order_fee() {
-    const Settings settings{1, 1, 1, 1, SizeKind::PercentOfEquity, 100, FeeKind::PerOrder, 0.75};
-    // Only the net budget is on the half. It rounds up to the next unit.
-    return check("per-order fee", size(settings, 1, 2'000'000'000.25), 2'000'000'000);
+bool fee_on_converted_price() {
+    Settings settings{1, 0.01, 2};
+    settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::Percent, 0.00000004);
+    // Derived from rule 18b; no TradingView reading of these numbers
+    // 1 / r(.50 * 2 * 1.0000000004) = 1; 1 / (r(.50 * 1.0000000004) * 2) falls below one.
+    return check("converted price", size(settings, 0.50, 1), 1);
+}
+
+bool fee_and_step_boundaries() {
+    // Derived from rule 18b; no TradingView reading of these numbers
+    // Only a positive percentage rounds the fee-inclusive price.
+    Settings settings{1, 1e-10, 1};
+    settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::Percent, 4e-8);
+    bool ok = check("positive percent", size(settings, 1, 1), 1);
+    settings.declare_size(SizeKind::PercentOfEquity, 100);
+    ok &= check("zero percent preserves price", size(settings, 1.0000000004, 1), 0);
+    settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerUnit, 4e-10);
+    ok &= check("unit charge preserves sum", size(settings, 1, 1), 0);
+    // Derived from rule 18b; no TradingView reading of these numbers
+    // Cutting after subtraction would round 1,999,999,999.50 up a unit.
+    settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerOrder, 0.75);
+    ok &= check("per-order fee", size(settings, 1, 2'000'000'000.25), 1'999'999'999);
+    return ok;
+}
+
+// Derived from rule 18a and rule 18c (machine play); no TradingView reading
+// The fee cannot make a zero or negative sizing price positive.
+bool straight_line_price() {
+    Settings settings{1, 1, 1};
+    settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerUnit, 1e307);
+    const pine::orders::Moment moment{1, 1e307, 1, true};
+    const auto sell = [&](double qty) {
+        return pine::orders::own_units(settings, moment, Side::Sell, {}, qty);
+    };
+    settings.slippage = 1;
+    bool ok = check("zero price before fee", sell(pine::orders::none), 0);
+    settings.slippage = 2;
+    ok &= check("supplied size", sell(1), 1);
+    try {
+        (void)sell(pine::orders::none);
+    } catch (const std::runtime_error& error) {
+        const auto failure = pineforge::classify_run_failure(error);
+        ok &= check("negative price before fee",
+                    failure.code == pineforge::RunFailureCode::pine_invalid_argument &&
+                    failure.args && failure.args->find("RE10024") != std::string::npos, true);
+        return ok;
+    }
+    return check("negative price did not stop", false, true);
+}
+
+namespace orders = pine::orders;
+
+orders::Desk desk(double step) {
+    return orders::Desk({step, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+}
+
+// Derived from rule 18c; no TradingView reading of these numbers
+bool signed_cash_size() {
+    Settings tiny{1, 1e-300, 1};
+    tiny.declare_size(SizeKind::Cash, 1e-300);
+    bool ok = check("tiny budget buys a unit", size(tiny, 1e-300, 1), 1);
+
+    struct Quotes final : pineforge::source::PineStrategyHost {
+        Quotes() {
+            pineforge::source::PineStrategyConfig config;
+            config.default_qty_type = static_cast<int>(pineforge::QtyType::CASH);
+            config.default_qty_value = 10;
+            configure_pine_strategy(config);
+            set_syminfo_mintick(1);
+            set_syminfo_metadata("qty_step", 1);
+        }
+        void on_source_bar(const pineforge::Bar&) override {
+            matched = check("positive quote", default_entry_qty(2), 5);
+            matched &= check("zero quote", default_entry_qty(0), 0);
+            matched &= check("negative quote", default_entry_qty(-2), -5);
+        }
+        bool matched = false;
+    } quotes;
+    const pineforge::Bar bar{2, 2, 2, 2, 1, 0};
+    quotes.run(&bar, 1);
+    ok &= check("cash quotes", quotes.last_error().empty() && quotes.matched, true);
+    return ok;
+}
+
+bool quantity_at_call() {
+    bool ok = true;
+    // Below zero either positive margin stops written and sized orders alike.
+    for (const auto side : {Side::Buy, Side::Sell}) {
+        Account account({1, 1}, {-1, 1, 0, 1});
+        for (bool entry : {false, true}) {
+            const auto allowed = account.asked({entry, side, 1, 1, {}, 0, 1});
+            ok &= check("no units below zero", allowed.units, 0);
+        }
+    }
+    for (const auto submit : {orders::entry, orders::order}) {
+        const char* name = submit == orders::entry ? "strategy.entry" : "strategy.order";
+        const auto compare = [&](double step, double cash, double price, double qty, double expected) {
+            Settings settings{step, 1, 1};
+            settings.declare_size(SizeKind::Cash, cash);
+            auto book = desk(step);
+            book.jump(price);
+            book.start();
+            try {
+                submit(book, settings, {price, 10, 1, true}, {"in", Side::Buy, qty});
+            } catch (const std::runtime_error& error) {
+                const auto failure = pineforge::classify_run_failure(error);
+                const auto args = std::string("{\"argument\":\"RE10024\",\"function\":\"")
+                                + name + "\",\"rule\":\"must_be_positive\"}";
+                return check(name, std::isnan(expected) &&
+                    failure.code == pineforge::RunFailureCode::pine_invalid_argument &&
+                    failure.args && *failure.args == args && book.orders().empty(), true);
+            }
+            if (std::isnan(expected)) return check(name, false, true);
+            if (!expected) return check(name, book.orders().empty(), true);
+            return check(name, book.orders().size(), 1)
+                && check(name, book.orders().front().steps * step, expected);
+        };
+        // Derived from rule 18c; no TradingView reading of these numbers
+        ok &= compare(1, 10, 2, orders::none, 5);
+        ok &= compare(1, 10, 0, orders::none, 0);
+        ok &= compare(1, 10, -2, orders::none, orders::none);
+        // Recorded on TradingView (2026-12-15): a size below 0 after the cut to whole steps stops the script at the call.
+        ok &= compare(1, 10, 1, -1, orders::none);
+        ok &= compare(0.5, 10, 1, -0.5, orders::none);
+        ok &= compare(1, 10, 1, -0.5, 0);
+        // Recorded on TradingView (2026-12-15): the upper limit applies to whole steps.
+        ok &= compare(1, 1'000'000'000'000.4, 1, orders::none, 1'000'000'000'000);
+        ok &= compare(1, 1'000'000'000'001.4, 1, orders::none, orders::none);
+        ok &= compare(1, 10, 1, 1'000'000'000'000.4, 1'000'000'000'000);
+        ok &= compare(1, 10, 1, 1'000'000'000'001.4, orders::none);
+
+        for (double limit : {100.0, orders::infinity}) {
+            Settings settings{1, 1, 1};
+            settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerOrder, 2, limit);
+            auto book = desk(1);
+            book.jump(1);
+            book.start();
+            try {
+                submit(book, settings, {1, -1, 1, true}, {"in", Side::Buy});
+                ok &= check(name, limit == orders::infinity && book.orders().empty(), true);
+            } catch (const std::runtime_error& error) {
+                const auto failure = pineforge::classify_run_failure(error);
+                const auto args = std::string("{\"argument\":\"RE10141\",\"function\":\"")
+                                + name + "\",\"rule\":\"must_be_positive\"}";
+                ok &= check(name, limit == 100 && book.orders().empty() &&
+                    failure.code == pineforge::RunFailureCode::pine_invalid_argument &&
+                    failure.args && *failure.args == args, true);
+            }
+        }
+    }
+    return ok;
+}
+
+bool zero_own_size() {
+    Settings settings{1, 1, 1};
+    settings.declare_size(SizeKind::Cash, 10);
+    auto flat = desk(1);
+    flat.jump(2);
+    flat.start();
+    flat.entry({"in", "in", orders::Entry}, Side::Buy, 1, 1, {Price::Limit, 1});
+    if (!check("standing entry", flat.orders().size(), 1)) return false;
+    // Derived from rule 5a and rule 18c; no TradingView reading of these numbers
+    orders::entry(flat, settings, {0, 10, 1, true}, {"in", Side::Buy});
+    bool ok = check("no replacement", flat.orders().empty() && flat.jump(2).empty(), true);
+    const auto closes_three = [&](double price, double qty) {
+        auto book = desk(1);
+        book.jump(2);
+        book.start();
+        book.order({"short", "short"}, Side::Sell, 3);
+        book.jump(2);
+        if (!check("short before entry", book.held(), -3)) return false;
+        book.start();
+        orders::entry(book, settings, {price, 10, 1, true}, {"in", Side::Buy, qty});
+        const auto fills = book.jump(2);
+        return check("one close", fills.size(), 1) && check("closed", fills[0].steps, 3)
+            && check("opened", fills[0].opened, 0) && check("flat after entry", book.held(), 0);
+    };
+    // Derived from the general path (no special case); no TradingView reading
+    ok &= closes_three(0, orders::none);
+    // Recorded on TradingView (2026-12-15): a negative half cut to zero closes the opposite three.
+    ok &= closes_three(2, -0.5);
+    return ok;
 }
 
 } // namespace
@@ -128,7 +326,13 @@ int main() {
     ok &= funded_long();
     ok &= margin_cut();
     ok &= coarse_quantity_step();
+    ok &= fractional_shortfall();
     ok &= percent_budget();
-    ok &= per_order_fee();
+    ok &= fee_on_converted_price();
+    ok &= fee_and_step_boundaries();
+    ok &= straight_line_price();
+    ok &= signed_cash_size();
+    ok &= quantity_at_call();
+    ok &= zero_own_size();
     return ok ? 0 : 1;
 }

@@ -113,6 +113,7 @@ void compare(bool long_side, bool stream, bool magnifier = true,
                       before.broker_state_hash_len * sizeof(std::uint64_t)) == 0);
     double change = 0.0;
     int marks = 0;
+    // Kept at the earlier value: no TradingView reading yet.
     const bool presented = !stream && magnifier && (quote_offset == -900000 || quote_offset == 0);
     CHECK(quoted.report_terminal_quote_applied(after) == presented);
     CHECK(!baseline.report_terminal_quote_applied(before));
@@ -147,9 +148,16 @@ void compare(bool long_side, bool stream, bool magnifier = true,
         auto normalized = after.equity_curve[index];
         if (presented && index + 1 == before.equity_curve_len) {
             CHECK(normalized.time_ms == quote_time);
-            CHECK(normalized.equity == 10000.0 + row_net_profit);
+            // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+            const auto position = quoted.physical_position();
+            CHECK(normalized.open_profit == (112.0 - position.average_price) * position.signed_units);
+            double paid = 0.0;
+            for (const auto& lot : quoted.native_open_lots(112.0)) paid += lot.entry_commission;
+            CHECK(normalized.equity == 10000.0 + (quoted.raw_net_profit_sum()
+                                                  + (normalized.open_profit - paid)));
             normalized.time_ms = before.equity_curve[index].time_ms;
             normalized.equity = before.equity_curve[index].equity;
+            normalized.open_profit = before.equity_curve[index].open_profit;
         }
         CHECK(std::memcmp(&normalized, &before.equity_curve[index], sizeof(normalized)) == 0);
     }

@@ -80,7 +80,7 @@ bool waiting_bid() {
     return b.expect("W", f.size() == 2
         && f[0].label == "bid" && f[0].bar == 1 && f[0].price == 11
         && f[0].opened == 10 && f[0].closed == 0
-        && f[1].label == source::kMarginCallLabel && f[1].bar == 1 && f[1].price == 9
+        && f[1].label == "Margin call 0" && f[1].bar == 1 && f[1].price == 9
         && f[1].opened == 0 && f[1].closed == 4, 1, 6);
 }
 
@@ -107,7 +107,7 @@ bool market_pair() {
     return b.expect("F", f.size() == 3
         && f[0].label == "first" && f[0].bar == 1 && f[0].price == 10 && f[0].opened == 6
         && f[1].label == "second" && f[1].bar == 1 && f[1].price == 10 && f[1].opened == 5
-        && f[2].label == source::kMarginCallLabel && f[2].bar == 1 && f[2].closed == 4, 1, 7);
+        && f[2].label == "Margin call 0" && f[2].bar == 1 && f[2].closed == 4, 1, 7);
 }
 } // namespace
 

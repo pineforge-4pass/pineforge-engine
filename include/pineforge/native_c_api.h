@@ -1060,9 +1060,8 @@ typedef enum pf_native_reject_reason_e {
     PF_NATIVE_REJECT_INVALID_OWNER          = 4,
     PF_NATIVE_REJECT_INVALID_QUANTITY_BASIS = 5,
     PF_NATIVE_REJECT_INVALID_GROUP          = 6,
-    PF_NATIVE_REJECT_PLACEMENT_ADMISSION    = 7  /**< A SIZED request resolved at acceptance
-                                                  *   that the run's opening admission
-                                                  *   refuses at the sizing price. */
+    PF_NATIVE_REJECT_PLACEMENT_ADMISSION    = 7  /**< The lot limit or a frozen quantity
+                                                  *   prevents opening at placement. */
 } pf_native_reject_reason_t;
 
 /** Why a live request left the book unfilled — `native_order::CancelReason`:
@@ -1083,7 +1082,7 @@ typedef enum pf_native_match_reject_e {
     PF_NATIVE_MATCH_REJECT_NONPOSITIVE_PRICE     = 0,
     PF_NATIVE_MATCH_REJECT_OPENING_DIRECTION     = 1, /**< `allowed_open_directions`. */
     PF_NATIVE_MATCH_REJECT_MAX_ABS_UNITS         = 2,
-    PF_NATIVE_MATCH_REJECT_MAX_OPEN_LOTS         = 3,
+    PF_NATIVE_MATCH_REJECT_MAX_OPEN_LOTS         = 3, /**< Kept for older journals; no longer emitted. */
     PF_NATIVE_MATCH_REJECT_INITIAL_MARGIN        = 4,
     PF_NATIVE_MATCH_REJECT_TERMS_UNRESOLVED      = 5,
     PF_NATIVE_MATCH_REJECT_INVALID_TERMS         = 6,

@@ -222,6 +222,10 @@ public:
         account_currency_fx_timestamps_ = spec.fx_times;
         account_currency_fx_rates_ = spec.fx_rates;
         current_bar_.timestamp = spec.clock;
+        // Give synthetic lots without a quote their opening rate now.
+        // Later marks and closes only read the paid amount.
+        for (auto& lot : pyramid_entries_)
+            if (std::isnan(lot.entry_commission_account)) snapshot_entry_commission(lot);
         stream_observe_actions_ = spec.stream;
         stream_action_sequence_ = spec.stream_sequence;
         stream_order_actions_.clear();

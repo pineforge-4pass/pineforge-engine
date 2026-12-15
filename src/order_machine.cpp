@@ -219,7 +219,7 @@ std::vector<Working> resolve(const Lot& lot, const std::vector<Leg>& legs, doubl
     return work;
 }
 
-// A margin call takes its terms until it gets its number (rule 21c).
+// A call gets its number when it joins the round (rule 21c).
 bool awaiting_number(const Order& order) {
     return !order.close && order.terms.lot_id.empty();
 }
@@ -523,9 +523,11 @@ Price Machine::trigger(Price price, Side side) const {
     return price;
 }
 
-Steps Machine::cut(double units) const {
+Steps Machine::cut(double units, std::optional<Steps> room) const {
     const auto count = order_action::whole_steps(units, market_.step);
-    if (!count) throw std::overflow_error("quantity exceeds the whole step count");
+    // Even an unrepresentably large request can fit after clipping.
+    if (room && (!count || *count > *room)) return std::max<Steps>(0, *room);
+    if (!count) throw StepCountOverflow(units);
     return *count;
 }
 
@@ -553,14 +555,13 @@ Steps Machine::waiting() const {
     return total;
 }
 
-void Machine::update(Due due, Steps direction, Steps available) {
+void Machine::update(Due due, Steps direction) {
     check(due.steps >= 0, "Due::steps", "at least 0", due.steps);
     if (due.steps > 0 && due.highest)
         check(!std::isnan(*due.highest), "Due::highest", "a number other than NaN", *due.highest);
-    due.steps = std::min(due.steps, available);
     auto& orders = state_.orders;
-    // A carried call keeps its places and owners. A point can cut the
-    // total still waiting, but a later fill cannot redistribute it.
+    // An unissued call has only an amount. Once issued, its parts
+    // keep their places and owners until collection.
     if (due.steps && !due.sent) {
         Steps left = due.steps;
         for (auto& order : orders) {
@@ -579,27 +580,14 @@ void Machine::update(Due due, Steps direction, Steps available) {
         return true;
     });
     if (!due.steps) return;
-    const auto send = [&](Steps steps, Ticket owner) {
-        Order call;
-        call.margin = true;
-        call.side = direction > 0 ? Side::Sell : Side::Buy;
-        call.steps = steps;
-        call.terms.highest = due.highest;
-        call.place = ++state_.tail;
-        call.owner = owner;
-        orders.push_back(std::move(call));
-    };
-    if (due.highest) {
-        send(due.steps, 0);
-    } else {
-        // One call spends one size across the lots in exit order.
-        Steps left = due.steps;
-        for (const auto* lot : ranked({})) {
-            if (!left) break;
-            const Steps part = reserve(left, std::abs(lot->steps));
-            if (part) send(part, lot->number);
-        }
-    }
+    // A fill records one shortage, without spending or splitting it.
+    Order call;
+    call.margin = true;
+    call.side = direction > 0 ? Side::Sell : Side::Buy;
+    call.steps = due.steps;
+    call.terms.highest = due.highest;
+    call.place = ++state_.tail;
+    orders.push_back(std::move(call));
 }
 
 void Machine::booked(const Booked& lot) {
@@ -607,54 +595,62 @@ void Machine::booked(const Booked& lot) {
     // there is no book to cap a new order against. A covered fill also
     // leaves the quantity of an earlier order alone.
     const auto due = money_->booked(lot, waiting());
-    const Steps available = due.sent ? std::abs(held()) : 0;
-    update(due, lot.steps, available ? available : due.steps);
+    update(due, lot.steps);
 }
 
 // Rule 21c. A shortage found while booking becomes an order only at
 // the halt look or at collection. Its parts share a name and one cover.
-void Machine::number(Order& order, std::string& call_name) {
-    if (!awaiting_number(order)) return;
-    if (call_name.empty()) {
-        const auto number = state_.margin_calls++;
-        call_name = money_ ? money_->margin_call_id(number) : std::to_string(number);
-        order.terms.lot_id = call_name;
-        // Rule 21c: the first part issues the whole call. A shortage
-        // found while booking has not touched the book or the exits.
-        for (auto& lot : state_.lots) sleep_exits(lot);
-        if (!order.owner) {
-            reset_book();
-            return;
-        }
-        // A new lot gets its own market exit until the first part trades (rule 21d).
-        keep_cover({order.terms, {}, QuantityIntent::all(), {{Price::Market}},
-                    false, order.place}, state_.cover.end());
-    } else {
-        order.terms.lot_id = call_name;
+void Machine::issue_waiting_call() {
+    const auto pending = std::find_if(state_.orders.begin(), state_.orders.end(),
+        [](const Order& o) { return o.margin && awaiting_number(o); });
+    if (pending == state_.orders.end()) return;
+    const Steps position = held();
+    if (!position) {
+        state_.orders.erase(pending);
+        return;
     }
-    // Rule 7: play each part once, against its own lot first.
-    play(order, sign(order.side) * order.steps, order.owner);
+    auto& order = *pending;
+    order.steps = std::min(order.steps, std::abs(position));
+    order.side = position > 0 ? Side::Sell : Side::Buy;
+    // Rule 21c: the order, not the shortage, puts every exit to sleep.
+    for (auto& lot : state_.lots) sleep_exits(lot);
+    const auto number = state_.margin_calls++;
+    order.terms.lot_id = money_ ? money_->margin_call_id(number) : std::to_string(number);
+    if (order.terms.highest) {
+        reset_book();
+        return;
+    }
+    // Rule 21d: the open book is already in age order at issue.
+    keep_cover({order.terms, {}, QuantityIntent::all(), {{Price::Market}},
+                false, order.place}, state_.cover.end());
+    Steps left = order.steps;
+    Order part = order;
+    for (const auto& lot : state_.lots) {
+        if (!left) break;
+        if (!lot.steps) continue;
+        const bool first = !part.owner;
+        part.steps = reserve(left, std::abs(lot.steps));
+        part.owner = lot.number;
+        if (first) order = part;
+        else {
+            part.place = ++state_.tail;
+            state_.orders.push_back(part);
+        }
+        play(part, sign(part.side) * part.steps, part.owner);
+    }
 }
 
 void Machine::look(double price) {
     check_finite("price", price);
     if (!money_) return;
     const Steps position = held();
-    const Steps available = std::abs(position);
     auto due = money_->look(mark(price), waiting());
     if (due.close) {
         account_close(std::move(*due.close));
         return; // The account close replaces any waiting or new margin call.
     }
-    update(due, position, available);
-    if (due.steps) {
-        std::string call_name;
-        for (auto& order : state_.orders) {
-            if (!order.margin) continue;
-            order.side = position > 0 ? Side::Sell : Side::Buy;
-            number(order, call_name);
-        }
-    }
+    update(due, position);
+    issue_waiting_call();
 }
 
 // Rule 2d and rule 2f: send at the account look and
@@ -674,7 +670,7 @@ void Machine::account_close(Instruction terms) {
 
 void Machine::take_call(std::vector<Turn>& turns) {
     // Collect the whole call before its first fill can send another.
-    std::string call_name;
+    issue_waiting_call();
     for (auto& order : state_.orders) {
         if (!order.margin) continue;
         Order call = std::move(order);
@@ -683,8 +679,6 @@ void Machine::take_call(std::vector<Turn>& turns) {
             call.steps = std::abs(held());
             call.side = exit_side(lots().front());
             call.margin = false; // the caller's close keeps its own fill reason
-        } else {
-            number(call, call_name);
         }
         const Ticket owner = call.owner;
         turns.push_back({std::move(call), owner, 0});
@@ -781,10 +775,11 @@ bool Machine::member(Address target, const Order& old, const Order& next) {
 }
 
 Machine::Quote Machine::quote(Instruction terms, Side side, double units, Price price,
-                              std::optional<std::size_t> cap, Address target) {
+                              std::optional<std::size_t> cap, Address target,
+                              std::optional<Steps> room) {
     check_order(terms, units, price);
     if (price.kind == Price::Market) terms.group.kind = Group::None;
-    Order next{std::move(terms), side, cut(units),
+    Order next{std::move(terms), side, cut(units, room),
                on_tick(price, side, market_.tick, grid_), {}};
     const Steps own = next.steps;
     const Steps on_side = cap ? projected() * sign(next.side) : 0;
@@ -824,10 +819,6 @@ std::vector<Outcome> Machine::replace(Ticket ticket, Quote next) {
 std::vector<Outcome> Machine::amend(Address target, Quote next) {
     const auto old = previous(target.place);
     check(old != state_.orders.end(), "ticket", "a working order", target.place);
-    // With no admissible price there are no replacement terms. Address
-    // the slot alone, leaving the other members of its group in place.
-    if (!next.order.steps && next.order.terms.highest == -std::numeric_limits<double>::infinity())
-        return submit(std::move(next), target, target.place);
     if (!member(target, *old, next.order)) return replace(target.place, std::move(next));
     const Ticket continuing = next.order.steps ? target.place : 0;
     return submit(std::move(next), target, continuing);
@@ -1233,9 +1224,12 @@ Outcome Machine::reserve_cover(Cover next, Ticket replace, const Targets& target
     if (!has_exit_target(next.scope)) return result;
     check_reduction(next.terms, next.wish);
     const auto project = money_ ? money_->exit_level() : nullptr;
-    for (const auto& leg : next.legs) {
+    for (auto& leg : next.legs) {
         check(leg.kind != Price::StopLimit, "Leg::kind", "Market, Limit, Stop or Trail", leg.kind);
-        if (!project && leg.kind != Price::Market) check_finite("Leg::level", leg.level);
+        if (leg.from_opening)
+            leg.level = std::isfinite(leg.level) ? leg.level : std::numeric_limits<double>::quiet_NaN();
+        else if (!project && leg.kind != Price::Market)
+            check_finite("Leg::level", leg.level);
         if (leg.kind == Price::Trail && !std::isnan(leg.offset)) check_amount("Leg::offset", leg.offset);
     }
     const auto mine = ranked(next.scope);

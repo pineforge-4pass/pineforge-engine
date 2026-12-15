@@ -148,7 +148,14 @@ inline void require_quote_rows(const QuoteHost& host, const ReportC& report) {
     // Derived from rule 25 (machine play); no TradingView reading
     require(same_bits(report.metrics.all.net_profit, net), "FULL trade statistics lost a mark");
     require(report.equity_curve_len > 1, "L8c fixture has no equity history");
-    require(same_bits(report.equity_curve[report.equity_curve_len - 1].equity,
-                      10000.0 + net), "FULL terminal equity lost open PnL");
+    // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+    const auto position = host.physical_position();
+    const auto& last = report.equity_curve[report.equity_curve_len - 1];
+    require(same_bits(last.open_profit, (112.0 - position.average_price) * position.signed_units),
+            "FULL terminal mark lost the held units");
+    double paid = 0.0;
+    for (const auto& lot : host.native_open_lots(112.0)) paid += lot.entry_commission;
+    require(same_bits(last.equity, 10000.0 + (host.raw_net_profit_sum() + (last.open_profit - paid))),
+            "FULL terminal equity differs from the held account");
 }
 } // namespace report_modes_fix

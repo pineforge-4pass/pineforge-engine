@@ -19,22 +19,22 @@ struct Check {
 
 // The rule with every amount rounded, whatever the equity is.
 double by_rounding(const Check& c) {
-    const double unit_value = c.mark * c.point_value * c.fx;
+    // Rule 21b: price multiplies the complete rate.
+    const double unit_value = c.mark * (c.point_value * c.fx * c.rate);
     if (!std::isfinite(unit_value) || !(unit_value > 0.0) || !std::isfinite(c.held)
-        || !std::isfinite(c.equity)) return 0.0;
+        || !c.held || !std::isfinite(c.equity)) return 0.0;
     const double need = order::money_round(std::abs(c.held) * c.mark * c.point_value * c.fx * c.rate);
     // Derived from rule 21 (machine play); no TradingView reading
     const double shortfall = order::money_round(need - c.equity);
     if (!(shortfall > 0.0)) return 0.0;
-    const double restore = shortfall / (unit_value * c.rate);
-    if (!c.step) return std::min(std::abs(c.held), c.multiple * restore);
+    const double restore = shortfall / unit_value;
+    // Derived from rule 21 (machine play); no TradingView reading
+    if (!c.step) return c.multiple * restore;
     const double steps = std::floor(restore / *c.step);
     const double count = steps > 0.0 ? c.multiple * steps
                                      : std::max(1.0, std::round(1.0 / *c.step));
-    // The capped whole-book value is derived from the whole-step rule, not measured.
-    if (order::on_quantity_grid(c.held, *c.step))
-        return std::min(count, order::held_step_count(c.held, *c.step)) * *c.step;
-    return std::min(std::abs(c.held), count * *c.step);
+    // Recorded on TradingView (2026-12-15): size is a whole number of 1e-8 units.
+    return std::round(count * *c.step / 1e-8) * 1e-8;
 }
 
 std::uint64_t bits(double value) {

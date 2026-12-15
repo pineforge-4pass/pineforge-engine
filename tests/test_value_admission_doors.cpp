@@ -254,11 +254,13 @@ void run_and_check(DoorHost& host, Placement placement, const char* field,
     if (invalid) {
         CHECK(host.native_state().kind == NativeLifecycleKind::Failed);
         CHECK(!host.last_error().empty());
-        CHECK(std::string(run_failure_code_of(host))
-              == (reserved_id ? "pine_invalid_argument" : "strategy_value_invalid"));
         const std::string name(field);
+        CHECK(std::string(run_failure_code_of(host))
+              == (reserved_id || name == "entry.qty" ? "pine_invalid_argument" : "strategy_value_invalid"));
         const auto dot = name.find('.');
-        const std::string expected = reserved_id
+        const std::string expected = name == "entry.qty"
+            ? "{\"argument\":\"RE10024\",\"function\":\"strategy.entry\",\"rule\":\"must_be_positive\"}"
+            : reserved_id
             ? std::string("{\"argument\":\"") + name.substr(dot + 1)
                 + "\",\"function\":\"strategy." + name.substr(0, dot)
                 + "\",\"rule\":\"unsupported_combination\"}"
@@ -346,9 +348,10 @@ void argument_rows() {
                     // "Without an open lot of that id it waits for an entry or plain
                     // order of that id; if there's none, the call is nothing."
                     // "What the script orders before it counts for nothing and isn't kept for later; from there on every bar counts."
-                    const bool accepted = row.door == Door::Exit;
-                    run_and_check(host, placement, row.field, "nonfinite", must_fail && !accepted);
-                    if (accepted) {
+                    // Derived from the locked text: an infinite opening price isn't given; no TradingView reading
+                    run_and_check(host, placement, row.field, "", false,
+                                  row.door == Door::Entry || row.door == Door::Order);
+                    if (row.door == Door::Exit) {
                         CHECK(host.signed_position_size() == 0.0);
                         CHECK(host.trade_count() == 0);
                     }
@@ -362,6 +365,43 @@ void argument_rows() {
             }
         }
     }
+}
+
+// Derived from the locked text: an infinite opening price isn't given; no TradingView reading
+void entry_prices() {
+    if (!begin_row("opening.prices", Placement::Ordinary, "infinite")) return;
+    const auto path = row_name;
+    auto bars = feed();
+    bars[3].open = bars[3].high = 102;
+    bars[4].low = 94;
+    const auto check = [&](const char* name, Door door, double limit, double stop,
+                           int bar, double price) {
+        row_name = path + "/" + name;
+        Raw call;
+        call.limit = limit;
+        call.stop = stop;
+        call.qty = 1;
+        call.comment = name;
+        DoorHost host(door, Placement::Ordinary, call);
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
+        CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
+        const int count = host.report_trade_count();
+        CHECK(count == 1);
+        if (count != 1) {
+            std::fprintf(stderr, "NOT COMPARED %s: expected one entry, got %d: %s\n",
+                         row_name.c_str(), count, host.last_error().c_str());
+            return;
+        }
+        const auto trade = host.get_report_trade(0);
+        CHECK(trade.entry_id == call.id && trade.entry_comment == name);
+        CHECK(trade.is_long && trade.qty == 1);
+        CHECK(trade.entry_bar_index == bar && trade.entry_time == bars[bar].timestamp);
+        CHECK(trade.entry_price == price);
+    };
+    check("long limit +inf", Door::Entry, kInf, kNaN, 3, 102);
+    check("long limit -inf", Door::Entry, -kInf, kNaN, 3, 102);
+    check("limit with stop +inf", Door::Order, 95, kInf, 4, 95);
+    check("limit with stop -inf", Door::Order, 95, -kInf, 4, 95);
 }
 
 struct ExitHost : source::PineStrategyHost {
@@ -805,7 +845,8 @@ void entry_qty_rows() {
         {"zero", 0.0, -1, false, false},
         {"tiny", 1e-9, -1, false, false},
         {"cash_1e13", 1e13, static_cast<int>(QtyType::CASH), false, false},
-        {"percent_1e13", 1e13, static_cast<int>(QtyType::PERCENT_OF_EQUITY), false, false},
+        // At full margin, 1e6 * 1e13 / 100 at 100 gives 1e15 whole units.
+        {"percent_1e13", 1e13, static_cast<int>(QtyType::PERCENT_OF_EQUITY), true, false},
         {"na", kNaN, -1, false, true},
         {"+inf", kInf, -1, false, true},
         {"-inf", -kInf, -1, false, true},
@@ -818,8 +859,8 @@ void entry_qty_rows() {
             Raw raw;
             put_number(raw, row.arg, value.value);
             raw.qty_type = value.qty_type;
-            DoorHost probe(row.door, placement, raw);
-            run_and_check(probe, placement, row.field, value.invalid ? "numeric_overflow" : "",
+            DoorHost host(row.door, placement, raw);
+            run_and_check(host, placement, row.field, "",
                           value.invalid && must_fail, value.default_fill);
         }
     }
@@ -834,6 +875,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     argument_rows();
+    entry_prices();
     trail_sales();
     exit_distances();
     competing_limits();
@@ -843,9 +885,9 @@ int main(int argc, char** argv) {
     // Pin the full authored population as well as each individual row. The
     // order.comment row is 5 placements of 13 invalid and 4 valid texts: 85.
     // entry.qty adds 5 placements of 17 quantity cases: 85.
-    // Two trail paths, five comparisons per side and a competing exit.
+    // One opening table, two trail paths, five comparisons per side and a competing exit.
     // Derived from the general path (no special case); no TradingView reading; internal: no visible output
-    if (only_row.empty()) CHECK(rows_run == 1938);
+    if (only_row.empty()) CHECK(rows_run == 1939);
     else CHECK(rows_run == 1);
     std::printf("%d rows, %d checks, %d failures\n", rows_run, checks, failures);
     return failures == 0 ? 0 : 1;

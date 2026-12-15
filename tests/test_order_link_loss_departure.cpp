@@ -109,11 +109,19 @@ bool flat_after_cut() {
                   << " at " << (s.closed_trade_count() ? s.closed_trade(0).exit_price : none) << '\n';
         return false;
     }
-    // Kept at the earlier value: no TradingView reading yet.
-    // PROBE: Does the entry at 96 trade after the stop leaves the account flat?
+    // Rule 22: the flat loss admits the next entry. That opening
+    // meets the loss limit before the price recovers.
     const auto open = s.native_open_lots(108);
-    if (s.closed_trade_count() == 1 && open.empty()) return true;
-    std::cerr << "FAIL expected one closed trade and no open lots, got "
+    if (s.closed_trade_count() == 2 && open.empty()) {
+        const auto retry = s.closed_trade(1);
+        if (retry.entry_id == "again" && retry.entry_price == 96
+            && retry.close_cause == execution::CloseCause::RiskLimit) return true;
+        std::cerr << "FAIL expected loss close of again at entry 96, got "
+                  << retry.entry_id << " at " << retry.entry_price << " closed by "
+                  << retry.exit_comment << '\n';
+        return false;
+    }
+    std::cerr << "FAIL expected two closed trades and no open lots, got "
               << s.closed_trade_count() << " closed and " << open.size() << " open\n";
     return false;
 }
@@ -122,9 +130,8 @@ bool flat_after_cut() {
 int main() {
     bool ok = true;
     for (double high : {115.0, 116.0}) {
-        // Kept at the earlier value: no TradingView reading yet.
-        // PROBE: Does the entry at 96 trade after the sale at 115 with a 9.99 limit?
-        ok &= sale(high, 9.99, 1, 0);
+        // Rule 22: leaving the book flat cannot spend the loss allowance.
+        ok &= sale(high, 9.99, 1, 1);
         ok &= sale(high, 10.01, 1, 1);
     }
     ok &= sale(115, 10.01, 2, 1);

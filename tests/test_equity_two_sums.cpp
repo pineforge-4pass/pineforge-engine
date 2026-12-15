@@ -215,7 +215,7 @@ void check_commission() {
     for (const auto& trade : row.history) {
         const double entry = std::round(trade.entry * 100) * tick;
         const double exit = std::round(trade.exit * 100) * tick;
-        const double pnl = (exit - entry) * trade.units - 2 * fee;
+        const double pnl = (exit - entry) * trade.units - fee - fee;
         (pnl > 0 ? gains : losses) += pnl;
     }
     const double capital = row.capital + 2 * fee * row.history.size();
@@ -486,29 +486,43 @@ void check_open_lots() {
     constexpr double last = 2 * (102.00 - 101.75);
     expect("open lots", "first profit", book.lots[0].unrealized_pnl, first);
     expect("open lots", "second profit", book.lots[1].unrealized_pnl, last);
-    expect("open lots", "open profit", book.open, first + last);
+    // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+    // The average stays in double precision until the reported result.
+    constexpr double average = (3 * 100.25 + 2 * 101.75) / 5;
+    expect("open lots", "open profit", book.open, (102 - average) * 5);
+    expect("open lots", "reported open profit", static_cast<float>(book.open), first + last);
     expect("open lots", "marked equity", book.marked, 1000 + (first + last));
 }
 
-// Rule 17: a one-step opening pays the full per-order fee.
+// Derived: round(1e-11 / 1e-8) is zero. A thousand such steps buy
+// the smallest size and pay the whole ticket.
 class OneStep final : public Book {
 public:
     OneStep() : Book(1000, 1.5) { set_syminfo_metadata("qty_step", 1e-11); }
 
-    void on_source_bar(const Bar&) override {
+    void on_source_bar(const Bar& bar) override {
         if (seen++ == 0) {
             strategy_order("Q", false, 1e-11);
             return;
         }
-        const double fee = open_trade_commission(0);
-        if (position() != -1e-11 || fee != 1.5) {
-            ++failures;
-            std::fprintf(stderr, "one step NOT COMPARED: position %.17g expected -1e-11, "
-                         "lot fee %.17g expected 1.5\n", position(), fee);
+        const auto lots = native_open_lots(bar.close).size();
+        if (seen == 2) {
+            expect("one step", "position", position(), 0);
+            expect("one step", "open lots", lots, 0);
+            expect("one step", "net profit", net_profit(), 0);
+            expect("one step", "equity", current_equity(), 1000);
+            strategy_order("Q", false, 1e-8);
             return;
         }
-        expect("one step", "net profit", net_profit(), -1.5);
-        expect("one step", "equity at entry price", current_equity(), 998.5);
+        if (position() != -1e-8 || lots != 1) {
+            ++failures;
+            std::fprintf(stderr, "ticket NOT COMPARED: position %.17g expected -1e-8, "
+                         "lots %zu expected 1\n", position(), lots);
+            return;
+        }
+        expect("ticket", "lot fee", open_trade_commission(0), 1.5);
+        expect("ticket", "net profit", net_profit(), -1.5);
+        expect("ticket", "equity at entry price", current_equity(), 998.5);
     }
 };
 } // namespace
@@ -520,6 +534,6 @@ int main() {
     check_history();
     check_open_lots();
     OneStep book;
-    book.play("one step", {level(100), level(100)});
+    book.play("one step", {level(100), level(100), level(100)});
     return failures != 0;
 }

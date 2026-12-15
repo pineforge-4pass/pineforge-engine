@@ -131,7 +131,7 @@ void stop_moved_by_last_look() {
             && w.exit().trail.best == 10.25 && w.exit().work.at(0).level == 10
             && w.balances.back() == 1, "a final look traded the moved stop");
     w.run.open(8);
-    require(w.fills.size() == 2 && w.fills.back().call.key == "trail"
+    require(w.fills.size() == 2 && w.fills.back().terms.key == "trail"
             && w.fills.back().price == 8, "the next opening missed the stop");
 }
 

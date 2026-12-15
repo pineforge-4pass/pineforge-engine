@@ -5186,6 +5186,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'native-c-surface-tests', 'native-x86-release-tests', 'kernel-residuals-tests',
             'retired-test-sources-tests',
             'corpus-parity-identity-tests',
+            'seeded-risk-experiment-tests',
             'verify-corpus-metrics-tests', 'verify-corpus-money-tests', 'verify-corpus-limits-tests',
             'corpus-parity-subset-cover-tests', 'corpus-sha-validation-tests',
             'corpus-gitlink-result-tests', 'corpus-file-digest-tests',
@@ -5226,8 +5227,9 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # because run-strategy-settings-source-tests runs in the full and
             # fast tiers.
             # Corpus limits and both strategy option suites run on every platform.
-            self.assertEqual(len(expected) + 1, 81)
-            self.assertEqual(len(check_commands(ROOT, tier='fast')), 74)
+            # seeded-risk-experiment-tests runs in the full and fast tiers: full 82, fast 75 (73 off Linux).
+            self.assertEqual(len(expected) + 1, 82)
+            self.assertEqual(len(check_commands(ROOT, tier='fast')), 75)
             self.assertEqual(len(check_commands(ROOT, tier='slow')), 6)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
@@ -5236,7 +5238,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
                                      if name not in ('prebuilt-bookworm-tests', 'prebuilt-glibc-tests')]
                 self.assertEqual([entry[0] for entry in check_commands(ROOT, env={})],
                                  expected_platform)
-                self.assertEqual(len(check_commands(ROOT, tier='fast')), 72)
+                self.assertEqual(len(check_commands(ROOT, tier='fast')), 73)
 
 
 class PrebuiltGlibcRegistration(unittest.TestCase):

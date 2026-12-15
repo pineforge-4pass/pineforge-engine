@@ -20,6 +20,7 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -47,7 +48,8 @@ struct OrderLinkTest {
         for (const auto& order : run.machine.orders()) {
             if (order.terms.key != id || order.price.kind != order_machine::Price::Market) continue;
             const auto along = order.side == order_machine::Side::Buy ? before : -before;
-            return (order.steps + std::min<order_machine::Steps>(0, along)) * run.market.step;
+            return order_action::step_units(order.steps + std::min<order_machine::Steps>(0, along),
+                                            run.market.step);
         }
         return std::numeric_limits<double>::quiet_NaN();
     }
@@ -271,6 +273,7 @@ struct Program {
     std::vector<Calls> script;
     order_words::ProgramCycle cycle;
     std::size_t history = 0, seed_count = 0, start = 0;
+    pineforge::order_machine::Ticket next_call = 0;
 
     // One round trip per earlier id, in first-open order.
     void remember(const std::string& id) {
@@ -571,6 +574,10 @@ inline std::vector<Fill> read_fills(const std::string& text, int bars) {
 class FillPlayer : public Player {
     std::uint64_t prior_events_ = 0;
     mutable std::vector<std::uint64_t> action_fills_;
+    std::map<std::uint64_t, std::string> call_ids_;
+    mutable std::map<pineforge::order_machine::Ticket, std::string> issued_;
+    mutable Words opening_ids_;
+    mutable std::string number_error_;
 
     void number_booked_actions() const {
         if (!stream_observe_actions_) return;
@@ -584,9 +591,53 @@ class FillPlayer : public Player {
         }
     }
 
-    void on_native_applied_event(const pineforge::native_order::ExecutionAppliedEvent&,
+    void check_number(const std::string& expected, const std::string& actual) const {
+        if (expected != actual && number_error_.empty())
+            number_error_ = "expected " + expected + ", got " + actual;
+    }
+
+    static std::string call_id(pineforge::order_machine::Ticket number) {
+        return "Margin call " + std::to_string(number);
+    }
+
+    // Count issues independently of the broker, before cancellation or refusal.
+    std::string margin_call_id(std::uint64_t number) const override {
+        const auto actual = Player::margin_call_id(number);
+        const auto expected = call_id(program().next_call + issued_.size());
+        check_number(expected, actual);
+        const auto& orders = source::OrderLinkTest::active(link_).machine.orders();
+        const auto first = std::find_if(orders.begin(), orders.end(),
+            [](const auto& order) { return order.margin && !order.close; });
+        if (first == orders.end()) throw NotPlayed("no queued order for " + expected);
+        if (!issued_.emplace(first->place, expected).second)
+            throw NotPlayed("second issue at place " + std::to_string(first->place));
+        return actual;
+    }
+
+protected:
+    Words applied_calls;
+    std::vector<double> balances;
+
+private:
+    void on_native_applied_event(const pineforge::native_order::ExecutionAppliedEvent& event,
                                  const pineforge::NativeDecisionContext&) override {
         number_booked_actions();
+        if (event.definition->origin != pineforge::native_order::RequestOrigin::KernelLiquidation)
+            return;
+        const auto place = event.request().call_ordinal;
+        const auto past = issued_.upper_bound(place);
+        if (past == issued_.begin())
+            throw NotPlayed("no margin order issued at place " + std::to_string(place));
+        const auto& expected = std::prev(past)->second;
+        check_number(expected, event.request().label);
+        call_ids_.emplace(broker_fill_event_seq_, expected);
+        applied_calls.push_back(event.request().label);
+        balances.push_back(live_position_size());
+        if (event.opened_units) {
+            const auto id = position_entry_name();
+            if (id != event.request().label)
+                throw NotPlayed("expected the numbered order on the applied lot, got " + id);
+        }
     }
 
     // A standalone open has no applied events. Collect the preceding fill
@@ -596,6 +647,7 @@ class FillPlayer : public Player {
                                      std::string& text) const override {
         Player::source_stream_entry_comment(lot, text);
         number_booked_actions();
+        opening_ids_.push_back(lot.entry_id);
     }
 
     pineforge::ClosedLotExcursion closed_lot_excursion(
@@ -626,8 +678,15 @@ protected:
 public:
     using Player::Player;
 
+    void on_source_bar(const Bar& bar) override {
+        Player::on_source_bar(bar);
+        const auto issued = source::OrderLinkTest::active(link_).machine.state().margin_calls;
+        check_number(call_id(program().next_call + issued_.size()), call_id(issued));
+    }
+
     std::vector<Fill> fills() const {
         number_booked_actions();
+        if (!number_error_.empty()) throw NotPlayed(number_error_);
         if (action_fills_.size() != stream_order_actions_.size())
             throw NotPlayed("expected a fill number for each of " +
                             std::to_string(stream_order_actions_.size()) + " actions, got " +
@@ -635,11 +694,23 @@ public:
         const auto& p = program();
         std::vector<Fill> result;
         auto serial = prior_events_;
+        std::size_t opened = 0;
         for (std::size_t i = 0; i < stream_order_actions_.size(); ++i) {
             const auto& action = stream_order_actions_[i];
             const auto number = action_fills_[i];
-            auto name = action.order_id == source::kMarginCallLabel ? "Margin" :
-                label(action.comment, action.order_id);
+            const auto call = call_ids_.find(number);
+            const bool margin = call != call_ids_.end();
+            if (action.is_entry && opening_ids_.at(opened++) != action.order_id)
+                throw NotPlayed("opening hook disagrees with " + action.order_id);
+            if (!action.is_entry && margin != (trades_.at(action.closed_trade_index).close_cause
+                    == pineforge::execution::CloseCause::Liquidation))
+                throw NotPlayed("close cause disagrees with fill " + std::to_string(number));
+            if (margin && action.order_id != call->second)
+                throw NotPlayed("expected numbered margin action for " + call->second +
+                                ", got " + action.order_id);
+            if (margin && !action.is_entry && action.comment != "Margin call")
+                throw NotPlayed("expected Margin call signal, got " + action.comment);
+            auto name = margin ? "Margin" : label(action.comment, action.order_id);
             std::string kind = "mkt";
             if (const auto leg = name.find(':'); leg != std::string::npos) {
                 kind = name.substr(leg + 1);
@@ -660,6 +731,9 @@ public:
                                 " or its successor, got " + std::to_string(number));
             }
         }
+        if (opened != opening_ids_.size())
+            throw NotPlayed("opening actions " + std::to_string(opened) +
+                            ", opening hooks " + std::to_string(opening_ids_.size()));
         const auto events = broker_fill_event_seq_ - prior_events_;
         if (result.size() != events)
             throw NotPlayed("expected fills " + std::to_string(events) + ", got " +
@@ -676,7 +750,6 @@ struct AccountProgram : Program {
     };
     Words seen;
     std::vector<Holding> held;
-    pineforge::order_machine::Ticket next_call = 0;
 
     std::map<std::string, std::string> account(const std::string& text) {
         std::map<std::string, std::string> settings;
@@ -758,7 +831,7 @@ class AccountPlayer : public FillPlayer {
             const auto ticket = ++orders.tail;
             const auto opening = ++active.last_opening;
             const auto size = std::abs(lot.steps);
-            const double units = lot.steps * p_.quantity_step;
+            const double units = pineforge::order_action::step_units(lot.steps, p_.quantity_step);
             const pineforge::execution::Fill fill{lot.price, lot.id, {}, opening, 0.0};
             const auto result = settle_native_execution_at(
                 pineforge::order_action::Transact{units}, fill,
@@ -783,7 +856,7 @@ class AccountPlayer : public FillPlayer {
         for (std::size_t i = 0; i < actual.size(); ++i) {
             const auto& a = actual[i];
             const auto& lot = p_.held[i];
-            const auto units = lot.steps * p_.quantity_step;
+            const auto units = pineforge::order_action::step_units(lot.steps, p_.quantity_step);
             if (a.entry_label != lot.id || a.entry_price != lot.price ||
                 a.signed_units != units || a.entry_commission != 0)
                 throw NotPlayed("expected " + lot.id + ":" + value(units) + "@" +

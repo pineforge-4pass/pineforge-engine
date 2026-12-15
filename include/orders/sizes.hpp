@@ -3,11 +3,11 @@
 
 #include <orders/call.hpp>
 #include <pineforge/order_action.hpp>
+#include <pineforge/run_failure.hpp>
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
-#include <cstdint>
+#include <stdexcept>
 #include <string>
 
 namespace pine::orders {
@@ -40,81 +40,75 @@ inline double size_price(const Settings& settings, const Moment& moment, om::Sid
 
 namespace detail {
 
-// Scientific notation keeps the shortest digits separate from the scale,
-// even when the price and the quantity step are many powers of ten apart.
-struct SizeDecimal {
-    std::string digits;
-    int power = 0;
-
-    explicit SizeDecimal(double value) {
-        char text[32];
-        const auto end = std::to_chars(text, text + sizeof text, value,
-                                       std::chars_format::scientific).ptr;
-        const auto e = std::find(text, end, 'e');
-        std::from_chars(e + (e[1] == '+' ? 2 : 1), end, power);
-        digits.assign(text, e);
-        if (digits.size() > 1) digits.erase(1, 1);
-        power -= static_cast<int>(digits.size()) - 1;
-    }
-};
+using pineforge::order_action::SizeDecimal;
+using pineforge::order_action::rounded_money;
 
 inline double whole_step_units(double units, double step) {
     if (!(units >= step) || !std::isfinite(units)) return 0;
-    SizeDecimal amount(units);
-    const SizeDecimal grid(step);
-    const int places = static_cast<int>(amount.digits.size()) + amount.power - grid.power;
-    amount.digits.resize(places, '0');
-
-    // The scaled amount can exceed 64 bits. Only the remainder needs to
-    // fit: the step has at most 17 significant digits in binary64.
-    std::uint64_t divisor = 0;
-    for (char digit : grid.digits) divisor = divisor * 10 + (digit - '0');
-    std::uint64_t remainder = 0;
-    for (char digit : amount.digits)
-        remainder = (remainder * 10 + (digit - '0')) % divisor;
-
-    // Subtract in decimal so three steps of 0.1 read back as 0.3.
-    for (auto digit = amount.digits.rbegin(); remainder; ++digit) {
-        int value = *digit - '0' - static_cast<int>(remainder % 10);
-        remainder /= 10;
-        if (value < 0) {
-            value += 10;
-            ++remainder;
-        }
-        *digit = static_cast<char>('0' + value);
-    }
-    amount.digits += 'e';
-    amount.digits += std::to_string(grid.power);
-    double result = 0;
-    std::from_chars(amount.digits.data(), amount.digits.data() + amount.digits.size(), result);
-    return result;
+    const auto count = SizeDecimal(units).whole<double>(SizeDecimal(step));
+    // An overflowing count is out of range, not a request for zero.
+    return pineforge::order_action::step_units(count.value_or(infinity), step);
 }
 
 } // namespace detail
 
+inline int sign(double value) noexcept {
+    return (value > 0) - (value < 0);
+}
+
+// Rule 18b and rule 18c. Price the magnitude, then sign the quantity.
+template<class Convert>
+inline double money_quotient(const Settings& settings, double price, double equity,
+                             double rate, Convert convert, const char* function) {
+    if (settings.size_kind == SizeKind::PercentOfEquity && equity < 0) {
+        if (settings.share_limit == 100)
+            throw pineforge::coded<std::runtime_error>(
+                pineforge::RunFailureCode::pine_invalid_argument,
+                {{"function", function}, {"argument", "RE10141"}, {"rule", "must_be_positive"}},
+                "RE10141: Cannot create an order with negative quantity. "
+                "Current qty_type is percent_of_equity and equity is less than 0.");
+        return 0.0;
+    }
+    // Cash is already the base amount. Multiplying it by 100 first
+    // could overflow, and dividing a percentage first changes ties.
+    const double budget = settings.size_kind == SizeKind::PercentOfEquity
+        ? equity * settings.size / 100 : settings.size;
+    const double bare = std::abs(price) * settings.point_value * rate;
+    const double unit = detail::rounded_money(bare * settings.factor, settings.digits)
+                      + settings.fee_per_unit;
+    const double money = detail::rounded_money(budget) - settings.fee_per_order;
+    return sign(price) * convert(money, pineforge::order_action::UnitCost{bare, unit});
+}
+
+inline double cut_units(double quantity, double step) {
+    return sign(quantity) * detail::whole_step_units(std::abs(quantity), step);
+}
+
+inline double order_units(const Settings& settings, const Moment& moment,
+                          om::Side side, const om::Price& price, double qty,
+                          const char* function, const om::PriceSteps* grid = nullptr) {
+    const auto purchase = [&settings](double cash, pineforge::order_action::UnitCost cost) {
+        if (std::isfinite(settings.digits)) cost.total = detail::checked_grossed_unit(cost.total);
+        return cost.units(cash);
+    };
+    const double quantity = std::isfinite(qty) ? qty
+        : settings.size_kind == SizeKind::Units ? settings.size
+        : money_quotient(settings, size_price(settings, moment, side, price, grid),
+                         moment.equity, moment.rate, purchase, function);
+    const double units = cut_units(quantity, settings.step);
+    // Recorded on TradingView (2026-12-15): a size above 1,000,000,000,000 units after the cut to whole steps stops the script.
+    constexpr double maximum_units = 1'000'000'000'000;
+    if (!std::isfinite(quantity) || units < 0 || units > maximum_units)
+        throw pineforge::coded<std::runtime_error>(
+            pineforge::RunFailureCode::pine_invalid_argument,
+            {{"function", function}, {"argument", "RE10024"}, {"rule", "must_be_positive"}},
+            "RE10024: quantity must be between 0 and 1,000,000,000,000 units after the cut to whole steps.");
+    return units;
+}
+
 inline double own_units(const Settings& settings, const Moment& moment, om::Side side,
                         const om::Price& price, double qty, const om::PriceSteps* grid = nullptr) {
-    if (std::isfinite(qty)) return qty;
-    if (settings.size_kind == SizeKind::Units) return settings.size;
-
-    using pineforge::order_action::money_round;
-    double unit = size_price(settings, moment, side, price, grid) * settings.point_value * moment.rate;
-    double money = settings.size;
-    if (settings.size_kind == SizeKind::PercentOfEquity) {
-        const double share = settings.margins_off ? std::min(100.0, settings.size) : settings.size;
-        money = moment.equity * share / 100;
-        switch (settings.fee_kind) {
-        case FeeKind::Percent:
-            // TradingView adds a percent fee to the price and rounds the sum; without a fee the price stays ticks x tick.
-            if (settings.fee > 0)
-                unit = detail::checked_grossed_unit(money_round(unit * (1 + settings.fee/100)));
-            break;
-        case FeeKind::PerUnit: unit += settings.fee; break;
-        case FeeKind::PerOrder: money -= settings.fee; break;
-        }
-    }
-    money = money_round(money);
-    return money > 0 ? detail::whole_step_units(money / unit, settings.step) : 0;
+    return order_units(settings, moment, side, price, qty, "strategy.entry", grid);
 }
 
 } // namespace pine::orders

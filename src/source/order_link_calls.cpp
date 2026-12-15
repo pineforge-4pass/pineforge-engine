@@ -57,8 +57,24 @@ pf_fill_qty_partition_t sizing_source(double qty) {
                               : PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT;
 }
 
-void check_direction(order_machine::Outcome::Why why, const pine::orders::OrderCall& call,
-                     const char* function) {
+template<class Submit>
+void submit_order(Submit submit, pine::orders::Desk& machine,
+                  const pine::orders::Settings& settings, const pine::orders::Moment& moment,
+                  const order_machine::Terms& terms, const pine::orders::OrderCall& call,
+                  const char* function) {
+    order_machine::Outcome::Why why;
+    try {
+        why = submit(machine, settings, moment, call);
+    } catch (const order_machine::StepCountOverflow& overflow) {
+        const order_action::SubmitFunds funds(moment.price, terms.point_value, moment.rate,
+                                              terms.long_margin, terms.short_margin, moment.equity);
+        const double opening = call.side == order_machine::Side::Buy ? overflow.units : -overflow.units;
+        const double held = order_action::step_units(machine.held(), settings.step);
+        if (!std::isfinite(funds.required(held, opening)))
+            engine_command_value_invalid_or_count("margin.required", EngineValueStage::margin,
+                                                  EngineValueReason::nonfinite);
+        throw;
+    }
     if (why != order_machine::Outcome::Why::DirectionChange) return;
     // Only two directions exist. The refusal means the standing side was
     // the opposite of the one requested, even for an already armed limit.
@@ -93,12 +109,12 @@ struct Prices {
     double limit = pine::orders::none, stop = pine::orders::none;
 };
 
-void admit_strategy_order_levels(const pine::orders::Settings& settings, Prices entry,
-                                 Prices order) {
+void admit_strategy_order_levels(double tick, const order_machine::PriceSteps& grid,
+                                 Prices entry, Prices order) {
     using order_machine::Price;
     const auto level = [&](order_machine::Side side, Price::Kind kind) {
         return [&, side, kind](double price) {
-            return order_machine::on_tick({kind, price}, side, settings.tick, settings.slack).level;
+            return order_machine::on_tick({kind, price}, side, tick, grid).level;
         };
     };
     admit_scaled(entry.limit, value_field::entry_limit_price, level(entry.side, Price::Limit));
@@ -182,18 +198,18 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
     auto settings = run.settings;
     const auto source = sizing_source(qty);
     if (std::isfinite(qty) && size_kind(qty_kind) != pine::orders::SizeKind::Units) {
-        // For this one call its own cash or share is the declared size.
-        settings.size_kind = size_kind(qty_kind);
-        settings.size = qty;
+        // The account retains the schedule even when the default is cash.
+        settings.declare_size(size_kind(qty_kind), qty, run.terms.fee_kind,
+                              run.terms.fee, run.settings.share_limit);
         qty = std::numeric_limits<double>::quiet_NaN();
     }
     const auto side = order_side(is_long);
-    admit_strategy_order_levels(settings, {side, limit, stop}, {});
+    admit_strategy_order_levels(settings.tick, run.machine.price_steps(), {side, limit, stop}, {});
     const pine::orders::OrderCall call{
         id, side, qty, limit, stop, pine::orders::oca_group(group, group_kind),
         run.text(comment), run.note(Run::Note::Entry, id, comment, source)};
-    check_direction(pine::orders::entry(run.machine, settings, run.moment(), call),
-                    call, "strategy.entry");
+    submit_order(pine::orders::entry, run.machine, settings, run.moment(), run.terms, call,
+                 "strategy.entry");
 }
 
 void OrderLink::order(const std::string& id, bool is_long, double limit, double stop, double qty,
@@ -202,17 +218,16 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
     auto& run = *run_;
     run.require_live_id(id);
     const auto side = order_side(is_long);
-    admit_strategy_order_levels(run.settings, {}, {side, limit, stop});
+    admit_strategy_order_levels(run.settings.tick, run.machine.price_steps(), {}, {side, limit, stop});
     const pine::orders::OrderCall call{
         id, side, qty, limit, stop, pine::orders::oca_group(group, group_kind),
         run.text(comment), run.note(Run::Note::Order, id, comment, sizing_source(qty))};
-    check_direction(pine::orders::order(run.machine, run.settings, run.moment(), call),
-                    call, "strategy.order");
+    submit_order(pine::orders::order, run.machine, run.settings, run.moment(), run.terms, call,
+                 "strategy.order");
 }
 
-pine::orders::Call OrderLink::Run::admit_close(const pine::orders::CloseCall& call,
-                                              std::uint64_t place) const {
-    auto event = pine::orders::close_event(call, closing, place);
+pine::orders::Call OrderLink::Run::admit_close(const pine::orders::CloseCall& call) const {
+    auto event = pine::orders::close_event(call, closing);
     // Derived from the general path (no special case); no TradingView reading; internal: no visible output
     require_live_id(event.key);
     return event;
@@ -224,7 +239,7 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
     const std::size_t number = place ? place - 1 : 0;
     const pine::orders::CloseCall call{
         entry_id, number, finite_amount(qty), finite_amount(percent), immediately};
-    auto event = run.admit_close(call, place);
+    auto event = run.admit_close(call);
     event.text = run.text(comment);
     event.ref = run.note(Run::Note::Close, entry_id, comment);
     pine::orders::send_close(run.machine, run.settings, call, std::move(event));
@@ -233,7 +248,7 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
 void OrderLink::close_all(const std::string& comment) {
     auto& run = *run_;
     const pine::orders::CloseCall call{};
-    auto event = run.admit_close(call, 0);
+    auto event = run.admit_close(call);
     event.text = run.text(comment);
     event.ref = run.note(Run::Note::CloseAll, "", comment);
     pine::orders::send_close(run.machine, run.settings, call, std::move(event));

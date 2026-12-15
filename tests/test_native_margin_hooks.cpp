@@ -7,8 +7,7 @@
  * opens the POLICY the mechanism runs on, exactly as resolve_execution_terms
  * opens the fill price:
  *
- *   1. NativeMarginModel::basis        — whether open-entry commissions
- *      reduce the margin equity (MG-A).
+ *   1. NativeMarginModel::basis        — paid fees in maintenance equity.
  *   2. NativeMarginModel::level_base   — whether the reported level is solved
  *      from marked equity or from realized money alone (MG-D).
  *   3. resolve_margin_requirement()    — the two numbers of the breach test,
@@ -57,7 +56,6 @@ namespace {
 // this test's own fold over the observable closed rows. Both are observed on
 // THIS tree for the L4 default surface and guard that this lane moved
 // neither. The continuation itself is compared between two runs in process.
-// expectation corrected: 16781023430602848315 -> 11251058089389769594, because v19-B: this host keeps NativeEventRetention::Full to read its whole event record back, and the spec digest folds a retention that is not the default Window.
 constexpr std::uint64_t kL4DefaultSpecDigest = 11251058089389769594ULL;
 constexpr std::uint64_t kL4DefaultReportDigest = 17348290694371301405ULL;
 
@@ -276,9 +274,7 @@ void equity_basis_changes_the_restore() {
     for (const auto& row : cases) {
         auto s = margin_spec(row.key);
         // 0.5 per unit: the 20-unit entry pays 10, and the slice's own fee is
-        // small enough that one restore is the whole cascade. The initial
-        // fraction is 0.4 because the entry's own admission equity is already
-        // net of its ticket: 20 * 100 * 0.4 = 800 <= 990.
+        // small enough that one restore is the whole cascade.
         s.fee_kind = NativeFeeKind::CashPerUnit;
         s.fee_value = 0.5;
         auto m = model(0.48, NativeLiquidationSizing::ShortfallMultiple, 4.0, 0.4);
@@ -289,8 +285,7 @@ void equity_basis_changes_the_restore() {
         host.open_units = 20.0;
         drive(host, s, tape());
 
-        // Neither basis breaches at the entry mark (2000 * 0.48 = 960 against
-        // 990 / 1000); both breach at 95, where required = 20 * 95 * 0.48.
+        // At entry the two bases give 990 and 1000 against 960 required.
         const auto* entry_view = view_at(host, 100.0, 20.0);
         REQUIRE(entry_view != nullptr);
         near(entry_view->required, 960.0);
@@ -315,15 +310,74 @@ void equity_basis_changes_the_restore() {
 
         // Recorded on TradingView (2026-12-15): the open fee reduces the equity at the look.
         // "If something is missing, the call is for `4 × floor(missing / (price × rate) / step)` steps; if that is zero, for one whole unit."
-        s.quantity_grid = .01;
+        auto stepped_spec = s;
+        stepped_spec.quantity_grid = .01;
         HookHost stepped;
         stepped.open_units = 20;
-        drive(stepped, s, tape());
+        drive(stepped, stepped_spec, tape());
         const auto cuts = liquidations(stepped);
         REQUIRE(cuts.size() == 1);
         CHECK(cuts.front().closed_units ==
               (row.basis == NativeMarginEquityBasis::MarkedEquity ? 1.92 : 1.04));
+
+        // The minimum restore uses the same basis without a multiplier.
+        const double shortage = 912.0 - row.equity;
+        s.margin->sizing = NativeLiquidationSizing::RestoreMinimum;
+        s.margin->shortfall_multiple = 1;
+        HookHost minimum;
+        minimum.open_units = 20;
+        drive(minimum, s, tape());
+        const auto restored = liquidations(minimum);
+        REQUIRE(!restored.empty());
+        near(restored.front().closed_units, shortage / 45.6);
     }
+}
+
+void round_shortfall_before_counting_steps() {
+    auto s = margin_spec("shortfall-steps");
+    s.initial_capital = 900.000000004;
+    s.quantity_grid = 1;
+    s.margin = model(0.5, NativeLiquidationSizing::ShortfallMultiple, 4, 0.4);
+    s.margin->check = NativeLiquidationCheck::PathAdverseExtremeMark;
+    const std::vector<Bar> bars{ohlc(0, 100, 100, 100, 100), ohlc(1, 100, 100, 100, 100)};
+    HookHost host;
+    host.open_units = 20;
+    drive(host, s, bars);
+    const auto rows = liquidations(host);
+    REQUIRE(rows.size() == 1);
+    // Derived from rule 21 (machine play); no TradingView reading
+    CHECK(rows.front().closed_units == 8);
+
+    s.initial_capital = 990;
+    s.quantity_grid = 0.4;
+    HookHost fractional;
+    fractional.open_units = 20;
+    drive(fractional, s, bars);
+    const auto cuts = liquidations(fractional);
+    REQUIRE(cuts.size() == 1);
+    // Derived from rule 21b: one unit rounds to three steps on this grid.
+    CHECK(cuts.front().closed_units == 1.2);
+
+    // Rule 21a: both shortages round to ten before sizing. This checks
+    // equality without choosing a new minimum for a fractional grid.
+    s.initial_capital = 990.0000000004;
+    HookHost below;
+    below.open_units = 20;
+    drive(below, s, bars);
+    const auto smaller = liquidations(below);
+    REQUIRE(!smaller.empty());
+    CHECK(smaller.front().closed_units == cuts.front().closed_units);
+
+    // A broker that declares three times the two-unit restore gets six.
+    s.initial_capital = 900;
+    s.quantity_grid = 1;
+    s.margin->shortfall_multiple = 3;
+    HookHost triple;
+    triple.open_units = 20;
+    drive(triple, s, bars);
+    const auto scaled = liquidations(triple);
+    REQUIRE(scaled.size() == 1);
+    CHECK(scaled.front().closed_units == 6);
 }
 
 // ------------------------------------------------------------------- 3
@@ -669,6 +723,7 @@ void configuration_is_validated() {
 int main() {
     test("defaults-byte-identical", defaults_are_byte_identical);
     test("equity-basis", equity_basis_changes_the_restore);
+    test("round the shortage before counting steps", round_shortfall_before_counting_steps);
     test("level-base", level_base_changes_the_reported_level);
     test("requirement-raises", requirement_hook_raises_a_call);
     test("requirement-vetoes", requirement_hook_vetoes_a_call);

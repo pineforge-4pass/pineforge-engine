@@ -139,7 +139,8 @@ void covered_control(bool coof, bool funded, int slip = 2, int pyramid_limit = 0
     if (fire) {
         const auto& call = *p.rows().begin();
         CHECK(call.exit_comment == "Margin call");
-        CHECK(call.exit_id == "__margin_call__");
+        // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
+        CHECK(call.exit_id == "Close position order");
         CHECK(call.qty == 1.0);
         CHECK(near(call.exit_price, 1.13590));
         CHECK(near(call.pnl, -0.00005, 1e-10));
@@ -202,7 +203,7 @@ void compatibility_scopes() {
                 // fill -- tests/fixtures/margin_v6 w5-c2-pooc-flat-explicit-*).
                 // None of these unproven classes acquires the new next-O money
                 // event.
-                if (row.exit_comment == "Margin call")
+                if (row.close_cause == execution::CloseCause::Liquidation)
                     CHECK(row.exit_time == (guard == Guard::Fee && !coof ? 2000 : 1000));
             }
             CHECK(near(total, qty));

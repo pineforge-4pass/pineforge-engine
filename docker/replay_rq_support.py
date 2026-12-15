@@ -428,6 +428,9 @@ def assert_q_schedule(document, shape, *, selected_anchor=False):
         assert points[0]["equity_basis"] == "anchor"
     assert [point["time_ms"] for point in points] == [
         START + minute * MINUTE for minute in expected_minutes]
+    # These fixtures pay a fixed amount per unit on each leg. Each
+    # remaining slice carries its own entry half of the quoted charge.
+    trades = document["trades"]
     for index, point in enumerate(points):
         if point["equity_basis"] == "anchor":
             assert selected_anchor and index == 0, "only the synthetic first point is an anchor"
@@ -438,16 +441,25 @@ def assert_q_schedule(document, shape, *, selected_anchor=False):
         assert point["equity_basis"] == (
             "terminal_quote" if terminal and shape == "quote"
             else "range_end" if terminal else "kernel_open")
-        term = ((144.0 - 128.0) - (1.0 + 1.0)) if terminal else 0.0
-        if terminal and shape == "nondyadic":
-            term = nondyadic_source(1, 103.7, 104.9)["pnl"]
-        if terminal and shape == "quote":
-            term = ((128.0 - 128.0) - (1.0 + 1.0)) + term
+        # Derived from rule 15 and rule 17 (machine play); no TradingView reading
+        slot = index - int(selected_anchor)
+        held = [row for row in trades if row["entry_bar_index"] <= slot
+                and (row["open_at_end"] or slot < row["exit_bar_index"])]
+        paid = sum(row["commission"] / 2 for row in held)
+        gross = 144.0 - 128.0 if terminal else 0.0
+        if shape == "nondyadic" and held:
+            mark = (1007, 1007, 1009, 1017, 1019, 1029, 1027, 1037, 1049)[bar] * .1
+            units = held[0]["qty"]
+            entry = round(held[0]["entry_price"] * 10) * .1
+            gross = (mark - (units * entry) / units) * units
         if shape == "cancellation":
             large = float(1 << 54)
             if bar == 2:
-                term = (large - 1.0) + (large - large)
+                gross = (large - (1.0 + large) / 2) * 2
             if bar == 3:
                 mark = large * 2.0
-                term = (mark - 1.0) + (mark - large) + (mark - mark)
+                gross = (mark - (1.0 + large + mark) / 3) * 3
+        term = gross - paid
+        if terminal and shape == "quote":
+            term = -2. + term
         same(point["equity_term"], term)

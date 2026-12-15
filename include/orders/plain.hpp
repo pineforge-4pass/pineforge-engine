@@ -10,7 +10,8 @@ inline om::Outcome::Why order(Desk& machine, const Settings& settings, const Mom
                               const OrderCall& call) {
     const auto price = terms(call.limit, call.stop);
     // Even a quantity below one step replaces the older order with this id.
-    const auto units = own_units(settings, moment, call.side, price, call.qty, &machine.price_steps());
+    const auto units = order_units(settings, moment, call.side, price, call.qty, "strategy.order",
+                                   &machine.price_steps());
     const auto result = machine.order({call.id, call.id, Function::Order, call.ref,
                                        om::From::NextPoint, call.group, call.text, {}},
                                       call.side, units, price);

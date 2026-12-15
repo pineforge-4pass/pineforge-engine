@@ -304,22 +304,18 @@ void per_side_initial_margin() {
         auto s = margin_spec(units > 0 ? "l4-init-long" : "l4-init-short");
         s.margin = model(0.5, 2.0, std::nullopt);
         MarginHost host;
-        // “The price in a and b is the one where the calculation stands.”
-        // At the call ten units require 500 on one side and 2000 on the other.
-        host.calculation = [units](Host& h) {
-            if (h.calculations != 1) return;
-            const auto result = h.submit(tx(units, "entry"));
-            if (units > 0) CHECK(result.status == no::SubmitStatus::Accepted);
-            else CHECK(!result.handle && result.reason == no::RequestRejectReason::PlacementAdmission);
-        };
+        host.open_units = units;
         drive(host, s, twin_tape());
         const auto fills = events<no::ExecutionAppliedEvent>(host);
-        CHECK(events<no::MatchRejectedEvent>(host).empty());
+        const auto rejects = events<no::MatchRejectedEvent>(host);
         if (units > 0) {
             CHECK(fills.size() == 1);
+            CHECK(rejects.empty());
             near(host.physical_position().signed_units, 10.0);
         } else {
             CHECK(fills.empty());
+            REQUIRE(rejects.size() == 1);
+            CHECK(rejects.front().reason == no::MatchRejectReason::InitialMargin);
             near(host.physical_position().signed_units, 0.0);
         }
     }
@@ -345,7 +341,7 @@ void count_steps_before_multiplying() {
     // (300 - 295) / 50 = .1. With step .3 the minimum is three steps.
     struct Row { double capital, step, expected; };
     for (const Row row : {Row{220, 1, 4}, Row{275, 1, 1}, Row{295, 1, 1},
-                          Row{295, .3, 3 * .3}}) {
+                          Row{295, .3, .9}}) {
         auto s = margin_spec("shortage-in-steps");
         s.quantity_grid = row.step;
         s.initial_capital = row.capital;

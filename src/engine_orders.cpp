@@ -113,8 +113,8 @@ Trade BacktestEngine::build_close_trade_with_costs(const PyramidEntry& pe, doubl
     // clock's when it names none (PhysicalExecutionContext::account_fx).
     const double fx = context.account_fx ? *context.account_fx
                                          : active_account_currency_fx();
-    double pnl = lot_profit(pe.price, fill_price, close_qty, was_long, fx);
-    pnl -= entry_commission + exit_commission;
+    const double gross = lot_profit(pe.price, fill_price, close_qty, was_long, fx);
+    const double pnl = order_action::after_fees(gross, entry_commission, exit_commission);
     // Percent P&L is the NET pnl (after both commissions, so computed AFTER
     // the subtraction above -- order matters) over the entry cost,
     // entry_price * qty * pointvalue at the same account-currency rate, so
@@ -147,19 +147,6 @@ Trade BacktestEngine::build_close_trade_with_costs(const PyramidEntry& pe, doubl
     trade.commission = entry_commission + exit_commission;
     trade.entry_commission = entry_commission;
     trade.exit_commission = exit_commission;
-    // Excursions: a closing row's excursion includes its own exit fill -- a
-    // stop-out's adverse excursion is at least the loss at the stop fill and
-    // a take-profit's favorable excursion includes the move to the limit
-    // fill. The per-lot sampler (NativeExecutionConsumer::apply_excursion)
-    // cannot see it: the exit fills inside request matching and the lot
-    // leaves the book before the next sample, so a same-bar entry and exit
-    // would otherwise report 0/0. Fold the fill price in here. The carried
-    // per-lot extreme is scaled to the closed slice (close_qty/pe.qty), so a
-    // partial close reports its own slice. Both fields stay >= 0
-    // (magnitudes); a signed export is its writer's business.
-    const double slice = (pe.qty > 0.0) ? (close_qty / pe.qty) : 1.0;
-    const double fill_fav = (was_long ? (fill_price - pe.price) : (pe.price - fill_price))
-                      * close_qty;
     if (retained_excursion != nullptr) {
         trade.max_runup = retained_excursion->favorable;
         trade.max_drawdown = retained_excursion->adverse;
@@ -196,37 +183,24 @@ Trade BacktestEngine::build_close_trade_with_costs(const PyramidEntry& pe, doubl
     if (entry_commission > 0 && execution_consumer_slot_.ptr && !pyramid_entries_.empty())
         marks = as_native_consumer(*execution_consumer_slot_.ptr).fee_marks(
             static_cast<std::size_t>(&pe - pyramid_entries_.data()));
-    const bool repeat = marks && marks->last == fill_price;
-    const auto adverse = [&](double carried) {
-        if (!marks) return std::max(carried * slice, -fill_fav);
-        // Before the first losing or flat mark, the worst move can be
-        // a gain. An immediate exit at entry leaves no mark at all.
-        const double worst = marks->least_gain * close_qty;
-        return repeat ? -worst : std::max(-worst, -fill_fav);
+    // Every slice comes from a live lot with positive units. Its closing
+    // fill leaves the book before the next path sample can see it.
+    const auto move = [&](double price) {
+        return was_long ? price - pe.price : pe.price - price;
     };
-    double runup = repeat ? pe.max_runup * slice : std::max(pe.max_runup * slice, fill_fav);
-    const double drawdown = adverse(pe.max_drawdown);
-    // A priced (stop / limit / trail) exit fills mid-bar, before that bar's
-    // own per-trade extreme sampling, so a bar-path extreme the modeled path
-    // reaches ahead of the fill is seen by nothing else. The one such extreme
-    // the settling path carries is the trail's: the peak that armed the
-    // trailing stop (fill +/- offset) is a pre-fill favorable excursion no
-    // bar-boundary sample ever sees.
-    if (context.preceding_exit_trail_peak) {
-        const double peak = *context.preceding_exit_trail_peak;
-        double peak_fav = (was_long ? (peak - pe.price) : (pe.price - peak)) * close_qty;
-        runup = std::max(runup, peak_fav);
+    double runup = pe.max_runup / pe.qty;
+    double drawdown = marks ? -marks->least_gain : pe.max_drawdown / pe.qty;
+    if (!marks || marks->last != fill_price) {
+        const double fill = move(fill_price);
+        runup = std::max(runup, fill);
+        drawdown = std::max(drawdown, -fill);
     }
-    // The kernel's own model only -- an excursion owner's answer is recorded
-    // above as given, on whatever basis the owner reports.
-    // Subtract the closed units' entry fee from each move before
-    // flooring the two reported magnitudes. The exit fee affects P&L only.
-    // runup/drawdown are quote-currency (price-diff × qty); convert to
-    // account currency via account_currency_fx_ (default 1.0, no-op) before
-    // combining with entry_commission, which is already account-currency
-    // (see calc_commission) — same convention as pnl above.
-    trade.max_runup = order_action::runup_after_fee(runup * pv * fx, entry_commission);
-    trade.max_drawdown = order_action::drawdown_after_fee(drawdown * pv * fx, entry_commission);
+    if (context.preceding_exit_trail_peak)
+        runup = std::max(runup, move(*context.preceding_exit_trail_peak));
+    // Convert before applying the entry fee. The exit fee affects P&L only.
+    const double per_unit = pe.unit_fee();
+    trade.max_runup = order_action::runup_after_fee(runup * pv * fx, per_unit, close_qty);
+    trade.max_drawdown = order_action::drawdown_after_fee(drawdown * pv * fx, per_unit, close_qty);
     return trade;
 }
 
@@ -316,13 +290,14 @@ void BacktestEngine::reset_position_state_to_flat() {
 // or a same-bar close. Resets all per-position state and seeds the first
 // pyramid entry. Used by every entry path that opens a brand-new position
 // (FLAT entry, close-only-opposite remainder, opposite flip).
-void BacktestEngine::open_quoted_position(PositionSide requested, PyramidEntry lot) {
+void BacktestEngine::open_quoted_position(
+        PositionSide requested, PyramidEntry lot, double average_price) {
     if (next_position_cycle_seq_ <= 0
         || next_position_cycle_seq_ == std::numeric_limits<int64_t>::max())
         throw std::overflow_error("position cycle sequence exhausted");
     position_side_ = requested;
     position_cycle_seq_ = next_position_cycle_seq_++;
-    position_entry_price_ = lot.price;
+    position_entry_price_ = average_price;
     // The shared post-dispatch lifecycle hook queues the new fill's event.
     // Clear prior-cycle provenance now so reversals cannot expose it even
     // transiently.

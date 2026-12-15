@@ -133,8 +133,7 @@ void check_trade(const Probe& probe, int index, int entry, double price, int exi
     const auto trade = probe.get_trade(index);
     // The tick stream's one warmup bar precedes constructed input index zero.
     entry += probe.input_offset();
-    // expectation corrected: j+1 -> j, because the last print prices the
-    // match at the end of the slot. Only the warmup shifts the index.
+    // The exit fills on the bar that submits it, counting the warmup in tick mode.
     const int exit = exit_submission + probe.input_offset();
     if (trade.entry_bar_index != entry || trade.entry_price != price) {
         char diagnostic[200];
@@ -158,9 +157,7 @@ void check_close_entries(Input mode, Entry kind, bool is_long = true, int slippa
     // the final exit is at 90 instead of 110, still on bar 110.
     // Unequal reached levels are stop=C-direction*0.5, limit=C+direction.
     // A pure stop alone slips by direction*slippage*tick; a limit never does.
-    // expectation corrected: tick entries 1,51,101 (stops) or 1,51,104
-    // (limits) -> 0,50,100, because the closing match reaches their
-    // levels before the next open can gap away from 100.
+    // Both input modes fill the reached entries at the close before the next open can gap away.
     Probe probe(kind, is_long, slippage);
     const auto input = bars(is_long);
     run(probe, input, mode);
@@ -199,18 +196,16 @@ void check_unreached_stop(Input mode) {
     // bar 100 are 100. At open 101=110 the last same-id request activates,
     // but 110 exceeds its 100+1=101 limit. Lows 109 on 101..103 cannot fill;
     // bar 104 first crosses 101 on its way to low 100. The next exit is 110.
-    // Tick input has no print at 101. Its first print below 101 is 100.
+    // Tick input also crosses 101 on the way from 112 to 100.
     Probe probe(Entry::UnreachedStop);
     run(probe, bars(), mode);
     require(probe.trade_count() == 1, "unreached stop must wait for the gap and return");
-    // Kept at the earlier value: no TradingView reading yet.
-    // PROBE P-LL-gap-limit: Does the live buy fill at 101 or at the print of 100?
-    check_trade(probe, 0, 104, mode == Input::Ticks ? 100 : 101, 110);
+    // Derived from rule 13 (machine play): the limit rested through closes 101..103 and fills at its level.
+    check_trade(probe, 0, 104, 101, 110);
     require(probe.remaining() == 0, "expected a flat final book");
 
     // Input mutant: low103=limit101 reaches the limit one bar earlier.
-    // Ticks now book the actual print101, so both entry104 and price100
-    // are falsifiable bounds; modeled matching still books limit101.
+    // A direct touch changes the entry bar but pays the same limit.
     auto earlier_input = bars();
     earlier_input[103].low = 101;
     Probe earlier(Entry::UnreachedStop);
@@ -230,8 +225,7 @@ void check_gap(Input mode) {
     check_trade(probe, 0, 104, 100, 110);
 
     // Input mutant: low103=limit100 moves the first touch from104 to103.
-    // expectation corrected: 111 -> 110, because the market exit fills
-    // at close110 even when the next open is a point higher.
+    // The market exit takes bar 110's close even when the next bar opens a point higher.
     auto earlier_input = bars();
     earlier_input[103].low = 100;
     auto& next_open = earlier_input[111];
@@ -272,9 +266,8 @@ void check_activated_stop_limit_rests_as_limit(Input mode, bool is_long) {
     // so ordinary limit matching enters at that price on 1. Neither side's
     // stop can be reached again. The first scheduled close is 10, at the same
     // price, leaving one closed unit trade, no pending order and a flat book.
-    // expectation corrected: 0 trades, 1 pending -> 1 trade, 0 pending,
-    // because the closing match activates the stop even on tick input.
-    // No later print reaches that stop again.
+    // Rule 13 applies at the close in both modes: "A stop-limit whose stop is reached
+    // becomes a limit at the back of the queue, each time the round collects."
     auto input = activated_limit_bars(is_long);
     Probe probe(Entry::BelowLimit, is_long);
     run(probe, input, mode);

@@ -179,11 +179,89 @@ bool check(const Recording& r) {
     }
     return false;
 }
+
+// Each invented example sends an unsized entry at the quoted price.
+// Compare both answers with an independent whole-step count.
+struct QuotedEntry final : FillPlayer {
+    using FillPlayer::FillPlayer;
+    double quote = omitted;
+
+    void calculation(std::size_t i, const Bar& bar) override {
+        FillPlayer::calculation(i, bar);
+        if (i == 0) {
+            quote = default_entry_qty(bar.close);
+            strategy_entry("entry", true);
+        }
+    }
+};
+
+bool converted_size(const char* name, double money, double price, double point,
+                    double rate, CommissionType kind, double fee, std::int64_t steps) {
+    Program p;
+    p.config.initial_capital = money;
+    p.config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+    p.config.default_qty_value = 100;
+    p.config.commission_type = static_cast<int>(kind);
+    p.config.commission_value = fee;
+    p.config.margin_long = p.config.margin_short = 0;
+    p.config.process_orders_on_close = false;
+    p.point_value = point;
+    p.price_tick = price;
+    p.quantity_step = 0.000001;
+    constexpr std::int64_t start = 1'735'689'600'000LL;
+    p.bars = {{price, price, price, price, 1, start},
+              {price, price, price, price, 1, start + interval}};
+    p.script.resize(p.bars.size());
+    try {
+        QuotedEntry host(p);
+        if (!host.set_account_currency_fx_series(&start, &rate, 1)) {
+            std::cerr << "NOT COMPARED " << name << ": expected rate " << rate
+                      << ", got no installed rate\n";
+            return false;
+        }
+        host.play();
+        const auto fills = host.fills();
+        if (fills.size() != 1) {
+            std::cerr << "NOT COMPARED " << name << ": expected one fill, got " << fills.size() << '\n';
+            return false;
+        }
+        const double expected = steps / 1'000'000.0;
+        if (host.quote == expected && fills.front().units == expected) return true;
+        std::cerr << "FAIL " << name << ": expected " << steps << " steps, got quote "
+                  << host.quote << " and fill " << fills.front().units << '\n';
+    } catch (const std::exception& error) {
+        std::cerr << "NOT COMPARED " << name << ": expected quote and fill, got " << error.what() << '\n';
+    }
+    return false;
+}
 } // namespace
 
 int main() {
     std::cerr << std::setprecision(17);
     bool ok = rounded_cash_order();
     for (const auto& r : recordings) ok &= check(r);
+    // Derived from rule 18b; no TradingView reading of these numbers
+    // 60.00000004 / r(10.000000006 * 5 * 1.2) = 60.00000004 / 60.00000004 = 1.
+    // Cutting the price first gives 10.00000001 * 5 * 1.2 = 60.00000006;
+    // cutting the fee-inclusive price first gives 12.00000001 * 5 = 60.00000005.
+    // Either leaves only 999999 steps for the quote and the order.
+    ok &= converted_size("point before fee", 60.00000004, 10.000000006, 5, 1,
+                         CommissionType::PERCENT, 20, 1'000'000);
+    // Derived from rule 18b; no TradingView reading of these numbers
+    // V = 40 * 1.00000000015 = 40.000000006. 64.00000001 / r(V * 1.6) = 1.
+    // r(40.00000001 * 1.6) = 64.00000002; 64.00000001 / 64.00000002 gives 999999 steps.
+    ok &= converted_size("rate before fee", 64.00000001, 40, 1, 1.00000000015,
+                         CommissionType::PERCENT, 60, 1'000'000);
+    // Derived from rule 18b; no TradingView reading of these numbers
+    // 500 / (8 * 3 * 2 + 2) = 10. Scaling the fee by 3 gives 500 / 54 = 9259259 steps;
+    // scaling it by 2 gives 500 / 52 = 9615384 steps.
+    ok &= converted_size("contract fee", 500, 8, 3, 2, CommissionType::CASH_PER_CONTRACT, 2, 10'000'000);
+    // Derived from rule 18b; no TradingView reading of these numbers
+    // (260 - 10) / (20 * 1.25) = 10. Converting the ticket gives (260 - 12.5) / 25 = 9.9.
+    ok &= converted_size("order fee", 260, 20, 1, 1.25, CommissionType::CASH_PER_ORDER, 10, 10'000'000);
+    // Derived from rule 18b; no TradingView reading of these numbers
+    // 40 / (40 * 1.0000000001) = 40 / 40.000000004, just below one.
+    // Cutting V gives 40 / 40 = 1, or 1000000 steps instead of 999999.
+    ok &= converted_size("no fee", 40, 40, 1, 1.0000000001, CommissionType::PERCENT, 0, 999'999);
     return ok ? 0 : 1;
 }

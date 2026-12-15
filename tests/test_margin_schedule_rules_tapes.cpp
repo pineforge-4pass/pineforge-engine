@@ -38,11 +38,8 @@
  * first bar, stream_push_bar() for every later one -- whose closed trades
  * must be the backtest's, every field bit for bit.
  *
- * Three mechanism cases pin the engine's own rows (not TradingView's) on
- * synthetic or patched bars, for branches no tape reaches: the walk's close
- * call owing the next open (which also separates the gate, the path points
- * and the lagged follow-up), the pending veto on the open's segment, and the
- * pending veto standing down beside another resting order.
+ * Three synthetic cases check two calls at the close and a call before
+ * a stop exit at the first extreme, with and without a waiting entry.
  */
 
 #include <pineforge/bar.hpp>
@@ -50,6 +47,7 @@
 #include <pineforge/source/pine_adapter.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -439,34 +437,61 @@ int main() {
                 "forward == backtest on %zu/%zu\n", matched, specs.size(), known.size(), tv_rows,
                 forward_checked, specs.size());
 
-    // Mechanism cases: engine rows, not TradingView's, on synthetic or patched
-    // bars, for the branches no tape reaches.
+    // Repeat the recorded short with a distant buy stop beside the exit.
+    // The two margin calls still precede the final stop at the same high.
+    constexpr std::int64_t first = 1774035000000, high = 1774035900000;
+    const auto original = std::find_if(specs.begin(), specs.end(), [](const Spec& spec) {
+        return spec.events.size() == 3 && spec.events[0].kind == "entry"
+            && spec.events[0].b == "short" && spec.events[0].c == "516"
+            && spec.events[1].ms == first && spec.events[1].kind == "exit"
+            && spec.events[2].kind == "close_all";
+    });
+    if (original == specs.end()) {
+        std::fprintf(stderr, "NOT COMPARED: expected one short with a stop and a close, got none\n");
+        ++tests_failed;
+    } else {
+        auto companion = *original;
+        companion.events.push_back({first, "stopentry", "L", "long", "10@12.5", "notflat"});
+        const auto result = replay(companion, feeds.at(original->bars));
+        if (!result.error.empty() || result.closed.size() != 3 || result.rows.size() != 3) {
+            std::fprintf(stderr, "NOT COMPARED: expected 3 closed and 3 reported, got %zu and %zu: %s\n",
+                         result.closed.size(), result.rows.size(), result.error.c_str());
+            ++tests_failed;
+        } else {
+            const auto& rows = result.rows;
+            CHECK(rows[0].exit_ms == first && rows[0].qty_lots == 1 && rows[0].exit_ticks == 1142);
+            CHECK(rows[1].exit_ms == high && rows[1].qty_lots == 32 && rows[1].exit_ticks == 1153);
+            CHECK(rows[2].exit_ms == high && rows[2].qty_lots == 483 && rows[2].exit_ticks == 1153);
+            CHECK(result.closed[0].exit_comment == "Margin call");
+            CHECK(result.closed[1].exit_comment == "Margin call");
+            CHECK(result.closed[2].exit_id == original->events[1].a);
+        }
+    }
+
+    // All three cases use inline bars. The last two differ only by a
+    // buy stop above the high.
     {
         struct Mechanism {
             const char* name;
             std::string spec;
-            std::vector<Bar> bars;  // inline bars, or empty: the spec's bars file
-            std::int64_t patch_ms;  // a bar of the bars file whose low is replaced, or 0
-            double patch_low;
+            std::vector<Bar> bars;
             std::vector<std::tuple<std::int64_t, double, double>> rows;  // exit ms, price, qty
         };
         const std::int64_t t0 = 1744934400000;  // 2025-04-18 00:00 UTC
         const std::int64_t q = 900000;          // one 15-minute bar
-        const std::string veto_spec =
-            "config 5894.868194999993 0.01 1.0 1 0.04 100.0 0 1\n"
-            "bars f-2026-03-20-2026-03-21.csv\n"
-            "session America/New_York 0930-1600:23456\n"
-            "ev 1774034100000 entry Short short 516 any\n"
-            "ev 1774035000000 exit SE Short 11.49014940701492 notflat\n"
-            "ev 1774036800000 close_all - - - any\n";
-        const std::int64_t v30 = 1774035000000, v45 = 1774035900000;
+        const std::string stop_spec =
+            "config 925 1 1 1 0 100 0 1\nbars -\n"
+            "ev " + std::to_string(t0) + " entry S short 11 any\n"
+            "ev " + std::to_string(t0 + q) + " exit X S 112 notflat\n";
+        const std::vector<Bar> stop_bars = {
+            {80, 80, 80, 80, 100, t0},
+            {80, 86, 80, 85, 100, t0 + q},
+            {111, 113, 107, 110, 100, t0 + 2 * q},
+        };
         const std::vector<Mechanism> mechanisms = {
-            // A carried process_orders_on_close short at slippage 10: the high's
-            // call (4 lots) fails the gate, the close's own check (the walk's
-            // close call) passes it, and its lagged follow-up is owed to the
-            // next bar's open. Separates the gate, the path points and the
-            // lagged follow-up.
-            {"walk-close-call-owes-next-open",
+            // The close admits the first call and its fill brings a
+            // second call that trades at the same close.
+            {"both-margin-calls-fill-at-the-close",
              "config 302.618 1e-05 0.01 10 0.0 100.0 1 1\nbars -\n"
              "ev 1744934400000 entry S short 275 any\n"
              "ev 1744937100000 close_all - - - any\n",
@@ -474,26 +499,26 @@ int main() {
               {1.10019, 1.10019, 1.10019, 1.10019, 100, t0 + 2 * q},
               {1.10019, 1.10019, 1.10019, 1.10019, 100, t0 + 3 * q},
               {1.10019, 1.10019, 1.10019, 1.10019, 100, t0 + 4 * q}},
-             0, 0.0,
-             {{t0 + q, 1.10029, 0.04}, {t0 + 2 * q, 1.10029, 0.08}, {t0 + 3 * q, 1.10029, 274.88}}},
-            // veto/pending-call-before-stop with its 19:45 bar made high-first
-            // (low 11.30): the stop is touched on the open's segment to the
-            // high, and the pending veto still checks the high first.
-            {"veto-open-to-first-extreme", veto_spec, {}, v45, 11.30,
-             {{v30, 11.42, 1}, {v45, 11.53, 32}, {v45, 11.53, 483}}},
-            // The same with a long stop entry resting at 12.50: another order
-            // the path could reach, so the pending veto stands down.
-            {"veto-fenced-by-resting-entry",
-             veto_spec + "ev 1774035000000 stopentry L long 10@12.5 notflat\n", {}, 0, 0.0,
-             {{v30, 11.42, 1}, {v45, 11.51, 515}}},
+             {{t0 + q, 1.10029, 0.04},
+              // Both rounds are at the close. The exact timing has no reading.
+              {t0 + q, 1.10029, 0.08},
+              {t0 + 3 * q, 1.10029, 274.88}}},
+            // The opening call leaves the stop asleep past 112. The high
+            // comes first and the cut there wakes the stop for the rest.
+            // Derived from the margin and exit order; the same order is recorded on TradingView (2026-12-15)
+            {"margin-call-before-stop-exit-at-the-first-high", stop_spec, stop_bars,
+             {{t0 + q, 87, 4}, {t0 + 2 * q, 114, 4}, {t0 + 2 * q, 114, 3}}},
+            // The distant buy stop leaves both fills at the same price.
+            // Derived from the margin and exit order; the same order is recorded on TradingView (2026-12-15)
+            {"margin-call-before-stop-exit-with-another-entry-waiting",
+             stop_spec + "ev " + std::to_string(t0 + q) + " stopentry L long 2@150 notflat\n",
+             stop_bars,
+             {{t0 + q, 87, 4}, {t0 + 2 * q, 114, 4}, {t0 + 2 * q, 114, 3}}},
         };
         for (const Mechanism& m : mechanisms) {
             std::istringstream text(m.spec);
             Spec spec = parse_spec(m.name, text);
-            std::vector<Bar> bars = m.bars.empty() ? load_bars(spec.bars) : m.bars;
-            for (Bar& bar : bars)
-                if (bar.timestamp == m.patch_ms) bar.low = m.patch_low;
-            const Outcome got = replay(spec, bars);
+            const Outcome got = replay(spec, m.bars);
             bool same = got.error.empty() && got.rows.size() == m.rows.size();
             for (std::size_t i = 0; same && i < got.rows.size(); ++i) {
                 const Row& r = got.rows[i];

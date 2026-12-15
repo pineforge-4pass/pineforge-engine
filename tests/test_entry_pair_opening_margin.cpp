@@ -35,7 +35,7 @@ public:
     void on_native_applied_event(const no::ExecutionAppliedEvent& e,
                                  const NativeDecisionContext& context) override {
         Host::on_native_applied_event(e, context);
-        const bool call = e.request().label == source::kMarginCallLabel;
+        const bool call = e.definition->origin == no::RequestOrigin::KernelLiquidation;
         at_open &= e.cursor.point.path_phase == NativePathPhase::Open
             && e.cursor.point.provenance == (call ? NativePriceProvenance::CurrentExecution
                                                   : NativePriceProvenance::ModeledOHLCOpen);
@@ -74,7 +74,7 @@ bool check(Amount a, bool buy) {
     const auto* first = buy ? opening : peer;
     const auto* second = buy ? peer : opening;
     const double position = buy ? units - 1 : 1 - units;
-    const auto* call = p.only_fill(source::kMarginCallLabel);
+    const auto* call = p.only_fill("Margin call 0");
     const bool ok = p.at_open && !call
         && p.pending_order_count() == 0
         && opening->bar == 1 && opening->price == 100 && peer->bar == 1 && peer->price == 100

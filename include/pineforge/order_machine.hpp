@@ -12,6 +12,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -47,6 +48,13 @@ inline double price_scale(double tick, double declared, double move) {
     }
     return 0;
 }
+
+// The size after any position limit, before conversion to the book count.
+struct StepCountOverflow : std::overflow_error {
+    explicit StepCountOverflow(double amount)
+        : std::overflow_error("quantity exceeds the whole step count"), units(amount) {}
+    double units;
+};
 
 struct Price {
     enum Kind { Market, Stop, Limit, StopLimit, Trail } kind = Market;
@@ -120,7 +128,7 @@ struct Scope {
 
 struct Leg {
     Price::Kind kind = Price::Stop; // Market: a close on every lot of its scope
-    // With a host grid, NaN means a supplied term without a level.
+    // A nonfinite distance has no level. The reservation stores it as NaN.
     // A price of the same kind takes precedence. An unpriced limit is
     // met at once; an unpriced stop or trail start is never met.
     double level = 0; // Trail: activation on the winning side
@@ -366,7 +374,7 @@ public:
     // Mark the position carried to a halt, before its first round trades.
     // Orders from the account still take their turn at look().
     virtual void arrive(double) {}
-    // Without a projection, require finite exit levels, compare raw
+    // Without a projection, require finite absolute prices, compare raw
     // levels and round the winner.
     virtual ExitLevel exit_level() const { return nullptr; }
 };
@@ -398,7 +406,8 @@ public:
         Address(Ticket slot, Ticket member) : place(slot), owner(member) {}
     };
     Quote quote(Instruction terms, Side side, double units, Price price,
-                std::optional<std::size_t> cap = {}, Address target = {});
+                std::optional<std::size_t> cap = {}, Address target = {},
+                std::optional<Steps> room = {});
     Quote closing(Instruction terms, Scope scope, QuantityIntent wish);
     std::vector<Outcome> place(Quote next, Ticket replace = 0);
     std::vector<Outcome> replace(Ticket ticket, Quote next);
@@ -512,12 +521,12 @@ private:
     }
     void remember(const std::string& id);
     Price trigger(Price price, Side side) const;
-    Steps cut(double units) const;
+    Steps cut(double units, std::optional<Steps> room = {}) const;
     Steps amount(const QuantityIntent& wish, Steps basis) const;
     void reset_book();
     Steps waiting() const;
-    void update(Due due, Steps direction, Steps available = std::numeric_limits<Steps>::max());
-    void number(Order& order, std::string& call_name);
+    void update(Due due, Steps direction);
+    void issue_waiting_call();
     void booked(const Booked& lot);
     void take_call(std::vector<Turn>& turns);
     void keep_cover(Cover next, std::vector<Cover>::iterator old);

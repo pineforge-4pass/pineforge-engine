@@ -12,6 +12,8 @@
 #include <type_traits>
 #include <vector>
 
+namespace pine::orders { struct Settings; }
+
 namespace pineforge {
 struct ClosedLotExcursion; // engine.hpp
 class QuantityIntent;
@@ -168,6 +170,7 @@ private:
     PineCancellationReceipt* mutable_cancellation(std::uint64_t place);
 
     static int losing_day_count(double days);
+    const pine::orders::Settings& sizing_settings() const;
 
     // Settlement notifies the host before the walk leaves the piece.
     int source_index() const;

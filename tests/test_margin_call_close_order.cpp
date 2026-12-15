@@ -69,10 +69,10 @@ public:
           walk_(machine_, {false, false, terms.on_close}, *this),
           watch_(watch), script_(script) {
         settings_.slippage = terms.slip;
-        settings_.size_kind = orders::SizeKind::PercentOfEquity;
-        settings_.size = 100;
-        settings_.fee_kind = terms.fee_per_unit ? orders::FeeKind::PerUnit : orders::FeeKind::Percent;
-        settings_.fee = terms.fee_per_unit ? terms.fee_per_unit : terms.percent_fee;
+        settings_.declare_size(orders::SizeKind::PercentOfEquity, 100,
+            terms.fee_per_unit ? om::Terms::PerUnit : om::Terms::Percent,
+            terms.fee_per_unit ? terms.fee_per_unit : terms.percent_fee,
+            terms.margin == 0 ? 100.0 : orders::infinity);
     }
 
     void play(const Bar& bar) {

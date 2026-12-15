@@ -106,10 +106,12 @@ public:
     bool filled_then_called(const char* row, std::initializer_list<Fill> orders) const {
         if (!filled(row, orders, 1)) return false;
         const auto& last = fills_.back();
-        if (last.label == source::kMarginCallLabel && last.bar == 1
+        // Rule 21c: the first order is Margin call 0.
+        constexpr char order_id[] = "Margin call 0";
+        if (last.label == order_id && last.bar == 1
             && last.opened == 0 && last.closed > 0) return true;
         std::fprintf(stderr, "%s FAIL: last fill %s/%s bar %d/1 opened %g/0 closed %g/positive\n",
-                     row, last.label.c_str(), source::kMarginCallLabel, last.bar, last.opened, last.closed);
+                     row, last.label.c_str(), order_id, last.bar, last.opened, last.closed);
         return false;
     }
 

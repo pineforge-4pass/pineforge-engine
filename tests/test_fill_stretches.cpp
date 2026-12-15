@@ -1,8 +1,12 @@
 #include <pineforge/bar.hpp>
+#include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace {
@@ -19,6 +23,10 @@ struct Event {
     double units;  // signed opening or position, positive reduction
 };
 
+struct Observed : Event {
+    std::string call_id{};
+};
+
 enum class Begin {
     Long, Short, Market, Stops, HeldShort, StopShort, LimitExit, StopExit, Gap, Leveraged,
     Entries, Exits, Five, Together, InTurn, LateCall, LateCallOnClose,
@@ -31,7 +39,7 @@ struct Levels {
     double first_limit = absent, second_limit = absent;
 };
 
-class Book final : public source::PineStrategyHost {
+class Book : public source::PineStrategyHost {
 public:
     Book(Begin start, double capital, Levels levels) : start_(start), levels_(levels) {
         attach_pine_execution_adapter();
@@ -63,24 +71,27 @@ public:
         set_syminfo_metadata("qty_step", 1);
     }
 
-    std::vector<Event> events;
+    std::vector<Observed> events;
+    // Rule 21c: the first order is Margin call 0.
+    std::string expected_call = "Margin call 0";
     double chart_close = absent;
     int resting = -1;
 
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
                                  const NativeDecisionContext&) override {
-        const bool call = fill.request().label == source::kMarginCallLabel;
+        const bool call = fill.definition->origin == native_order::RequestOrigin::KernelLiquidation;
         const bool open = fill.opened_units != 0;
         const bool follow = fill.request().label == "M";
-        events.push_back({follow ? 'F' : call ? 'M' : open ? 'E' : 'X', fill.cursor.point.path_phase,
-                          fill.resolved_price, open ? fill.opened_units : fill.closed_units});
+        events.push_back({{follow ? 'F' : call ? 'M' : open ? 'E' : 'X', fill.cursor.point.path_phase,
+                           fill.resolved_price, open ? fill.opened_units : fill.closed_units},
+                          call ? fill.request().label : ""});
     }
 
     void on_source_bar(const Bar& bar) override {
         const auto point = current_execution_point();
         const double held = signed_position_size();
-        events.push_back({'C', point ? point->decision.coordinate.path_phase : Phase::None,
-                          point ? point->price : absent, held});
+        events.push_back({{'C', point ? point->decision.coordinate.path_phase : Phase::None,
+                           point ? point->price : absent, held}});
         if (start_ == Begin::BuyWithCall || start_ == Begin::BuyBeforeCall
             || start_ == Begin::CancelCall || start_ == Begin::RestingWithCall) {
             call_at_high(events.back().phase);
@@ -158,8 +169,11 @@ private:
             // after the sales is the closing calculation.
             strategy_order("M", true, 1);
         } else if (phase == Phase::High) {
-            if (start_ == Begin::CancelCall) strategy_cancel_all();
-            else strategy_order("M", true, 1);
+            if (start_ == Begin::CancelCall) {
+                strategy_cancel_all();
+                // Rule 21c: the cancelled order at the high already took the first number.
+                expected_call = "Margin call 1";
+            } else strategy_order("M", true, 1);
         }
     }
 
@@ -210,6 +224,73 @@ private:
     bool reentered_ = false;
 };
 
+// The pending copy has text and a hash, but no queue place. Join the
+// two views by index before the next order can change the queue.
+struct PendingBook final : Book {
+    using Book::Book;
+    struct Snapshot {
+        std::uint64_t place, hash;
+        std::string id;
+        char moment;
+        double price;
+    };
+    std::vector<Snapshot> snapshots;
+
+    void snapshot(char moment, double price) {
+        int index = 0;
+        link_.standing_orders([&](const source::OrderLink::StandingOrder& row) {
+            const int slot = index++;
+            if (row.family != source::PineOrderFamily::Margin) return true;
+            pf_pending_order_v1_t copy{};
+            if (observe_pending_copy_v1(slot, &copy) != 0 || copy.id_truncated
+                || row.id != copy.id)
+                throw std::logic_error("pending copy disagrees with the standing order");
+            snapshots.push_back({row.place, copy.id_hash64, copy.id, moment, price});
+            return true;
+        });
+    }
+
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext& context) override {
+        snapshot('F', fill.resolved_price);
+        Book::on_native_applied_event(fill, context);
+    }
+
+    void on_source_bar(const Bar& bar) override {
+        const auto point = current_execution_point();
+        if (point) snapshot('C', point->price);
+        Book::on_source_bar(bar);
+    }
+};
+
+bool pending_order_names() {
+    const Bar bars[] = {{100, 100, 100, 100, 1, 60'000}, {100, 110, 99, 109, 1, 120'000}};
+    PendingBook buys(Begin::BuyBeforeCall, 1000, {});
+    PendingBook capped(Begin::Market, 1000, {});
+    capped.set_pine_risk_max_intraday_filled_orders(1);
+    buys.run(bars, 2, "1", "1");
+    capped.run(bars, 2, "1", "1");
+    const auto& orders = buys.snapshots;
+    const auto& closes = capped.snapshots;
+    if (buys.last_run_status() || capped.last_run_status() || orders.size() < 2 || closes.empty()) {
+        std::fprintf(stderr, "NOT COMPARED: pending snapshots %zu/at least 2, cap snapshots %zu/at least 1, "
+                     "status %d/0 and %d/0\n", orders.size(), closes.size(),
+                     buys.last_run_status(), capped.last_run_status());
+        return false;
+    }
+    const auto& waiting = orders.front();
+    const auto& made = orders[1];
+    const auto& cap = closes.front();
+    // Preserve the original pending display before a number is assigned.
+    if (waiting.moment == 'F' && waiting.price == 102 && made.moment == 'C' && made.price == 110
+        && waiting.place && waiting.place == made.place && cap.moment == 'F' && cap.price == 100
+        && waiting.id == "__margin_call__" && cap.id == waiting.id && cap.hash == waiting.hash
+        && made.id == "Margin call 0" && made.hash != waiting.hash) return true;
+    std::fprintf(stderr, "FAIL pending ids: waiting '%s', made '%s', cap '%s'\n",
+                 waiting.id.c_str(), made.id.c_str(), cap.id.c_str());
+    return false;
+}
+
 bool check(const char* name, Begin start, double capital, Bar path,
            const std::vector<Event>& expected, Levels levels = {}, const Bar* later = nullptr) {
     const double initial = start == Begin::Gap ? 110 : 100;
@@ -236,12 +317,14 @@ bool check(const char* name, Begin start, double capital, Bar path,
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto& a = book.events[i];
         const auto& e = expected[i];
-        if (a.kind == e.kind && a.phase == e.phase && a.price == e.price && a.units == e.units)
+        const auto* id = e.kind == 'M' ? book.expected_call.c_str() : "";
+        if (a.kind == e.kind && a.phase == e.phase && a.price == e.price && a.units == e.units
+            && a.call_id == id)
             continue;
-        std::fprintf(stderr, "%s FAIL event %zu: expected %c phase %d at %g units %g; "
-                     "got %c phase %d at %g units %g\n", name, i, e.kind,
-                     static_cast<int>(e.phase), e.price, e.units, a.kind,
-                     static_cast<int>(a.phase), a.price, a.units);
+        std::fprintf(stderr, "%s FAIL event %zu: expected %c phase %d at %g units %g id '%s'; "
+                     "got %c phase %d at %g units %g id '%s'\n", name, i, e.kind,
+                     static_cast<int>(e.phase), e.price, e.units, id, a.kind,
+                     static_cast<int>(a.phase), a.price, a.units, a.call_id.c_str());
         return false;
     }
     if ((start == Begin::LimitExit || start == Begin::StopExit) && book.chart_close != path.close) {
@@ -460,5 +543,6 @@ int main() {
     ok &= check("R23 funded path", Begin::RestingWithCall, 2600, peak, {
         signal, {'E', H, 101, -10}, {'E', H, 102, -10},
         {'X', L, 98, 1}, {'C', end, 97, -19}, {'F', O, 101, 1}, {'C', end, 99, -18}}, {}, &later);
+    ok &= pending_order_names();
     return ok ? 0 : 1;
 }

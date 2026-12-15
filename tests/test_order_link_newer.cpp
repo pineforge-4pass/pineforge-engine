@@ -1182,6 +1182,98 @@ bool margin_readings() {
         "3, played 3, equal 3, different 0, not played 0, open 0, positions only 0");
 }
 
+// Rule 21c. Two successive looks cut four units each. Give the machine
+// a wrong starting number or rewind it between cuts. The resulting ids
+// agree on every view of each fill, so agreement alone cannot catch this.
+bool successive_margin_numbers() {
+    struct Replay final : AccountPlayer {
+        using AccountPlayer::AccountPlayer;
+        std::optional<std::size_t> rewind_at;
+        machine::Ticket restart = 0;
+        Words pending;
+        using AccountPlayer::applied_calls;
+        using AccountPlayer::balances;
+
+        void calculation(std::size_t index, const Bar& bar) override {
+            AccountPlayer::calculation(index, bar);
+            for (const auto& row : source_pending_view()) pending.emplace_back(row.id);
+            if (index != rewind_at) return;
+            auto& orders = source::OrderLinkTest::active(link_).machine;
+            auto state = orders.snapshot();
+            state.broker.margin_calls = restart;
+            orders.restore(std::move(state));
+        }
+    };
+    AccountProgram p;
+    p.account("capital=1024;long=0.5;short=0.5;fee=unit 0;slippage=0;tick=1;step=1;point=1");
+    // The first four cover two lots; the next four cover only the second.
+    p.config.close_entries_rule_any = true;
+    p.before("A,B", "A:-2@128,B:-14@128");
+    p.bars = {point(128, interval), point(132, 2 * interval), point(146, 3 * interval)};
+    p.script.resize(p.bars.size());
+    const auto play = [&](machine::Ticket first, std::optional<std::size_t> at, machine::Ticket restart,
+                          const std::string& expected_error) {
+        p.next_call = first;
+        Replay replay(p);
+        replay.rewind_at = at;
+        replay.restart = restart;
+        replay.play();
+        if (replay.trade_count() != 3 || replay.live_position_size() != -8) {
+            std::cerr << "NOT COMPARED: trades " << replay.trade_count()
+                      << "/3, position " << replay.live_position_size() << "/-8\n";
+            return false;
+        }
+        std::string error;
+        try {
+            replay.fills();
+        } catch (const NotPlayed& mismatch) {
+            error = mismatch.what();
+        }
+        if (error != expected_error) {
+            std::cerr << "FAIL: expected '" << expected_error << "', got '" << error << "'\n";
+            return false;
+        }
+        if (!error.empty()) return true;
+        const Words expected{"Margin call 17", "Margin call 17", "Margin call 18"};
+        if (replay.applied_calls == expected && replay.balances == std::vector<double>{-14, -12, -8})
+            return true;
+        std::cerr << "FAIL: expected " << order_words::join(expected)
+                  << " at -14, -12, -8; got " << order_words::join(replay.applied_calls) << " at";
+        for (double balance : replay.balances) std::cerr << ' ' << balance;
+        std::cerr << '\n';
+        return false;
+    };
+    bool ok = play(17, std::nullopt, 0, "");
+    ok &= play(0, 0, 7, "expected Margin call 0, got Margin call 7");
+    ok &= play(0, 1, 0, "expected Margin call 1, got Margin call 0");
+
+    // Cancel the call seen at the high. Only the new call at the low
+    // can fill, but the cancelled one took a number too.
+    AccountProgram cancel;
+    cancel.account("capital=1800;long=1;short=1;fee=unit 0;slippage=0;tick=1;step=1;point=1");
+    cancel.config.calc_on_order_fills = true;
+    cancel.config.pyramiding = 2;
+    cancel.bars = {point(100, interval), {100, 103, 96, 97, 1, 2 * interval}};
+    cancel.script = {{{Kind::Order, "near", "near", {}, false, 10, omitted, 101},
+                      {Kind::Order, "far", "far", {}, false, 10, omitted, 102}},
+                     {{Kind::CancelAll, {}, {}}}};
+    Replay cancelled(cancel);
+    cancelled.play();
+    const auto fills = cancelled.fills();
+    if (fills.size() != 3 || cancelled.live_position_size() != -19) {
+        std::cerr << "NOT COMPARED: fills " << fills.size() << "/3, position "
+                  << cancelled.live_position_size() << "/-19\n";
+        return false;
+    }
+    if (cancelled.pending != Words{"Margin call 0"} || cancelled.applied_calls != Words{"Margin call 1"}) {
+        std::cerr << "FAIL: pending " << order_words::join(cancelled.pending)
+                  << "/Margin call 0, fills " << order_words::join(cancelled.applied_calls)
+                  << "/Margin call 1\n";
+        return false;
+    }
+    return ok;
+}
+
 // The rule was recorded; the prices here are our own.
 bool carried_readings() {
     const std::string setup =
@@ -1237,6 +1329,7 @@ bool open_readings() {
 int main() {
     bool good = chart_readings();
     good &= margin_readings();
+    good &= successive_margin_numbers();
     good &= carried_readings();
     good &= raw_readings();
     good &= lowering_readings();

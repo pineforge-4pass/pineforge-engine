@@ -101,6 +101,7 @@ set(TEST_SOURCES
     test_native_open_lots
     test_native_market_call_order
     test_native_margin_model
+    test_native_fee_admission
     test_native_margin_hooks
     test_native_margin_hooks_twin
     test_native_margin_fx_roll
@@ -8093,6 +8094,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     target_link_libraries(test_history_tick_adapter PRIVATE pineforge)
     target_compile_options(test_history_tick_adapter PRIVATE -ffp-contract=off)
     add_test(NAME test_history_tick_projection COMMAND test_history_tick_adapter projection)
+    add_test(NAME test_fill_calculation_mark COMMAND test_history_tick_adapter fill_mark)
     add_test(NAME test_history_tick_omitted_and_disabled COMMAND test_history_tick_adapter omitted_and_disabled)
     add_test(NAME test_history_tick_chart_transaction COMMAND test_history_tick_adapter chart_transaction)
     add_test(NAME test_history_tick_stop_fills_next_crossing COMMAND test_history_tick_adapter stop_next_crossing)
@@ -8122,7 +8124,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_history_tick_weekly_market_fill_point COMMAND test_history_tick_adapter weekly_market_fill_point)
     add_test(NAME test_history_tick_monthly_market_fill_point
         COMMAND test_history_tick_adapter monthly_market_fill_point)
-    add_test(NAME test_history_tick_window_fallback COMMAND test_history_tick_adapter window_fallback)
+    add_test(NAME test_history_tick_window_fallback COMMAND test_history_tick_adapter window_history)
     add_test(NAME test_history_tick_override_fallback_pooc_coof COMMAND test_history_tick_adapter override_fallback_pooc_coof)
     add_test(NAME test_history_tick_calendar_fallback COMMAND test_history_tick_adapter calendar_fallback)
     add_test(NAME test_history_tick_controls COMMAND test_history_tick_adapter controls)
@@ -9509,6 +9511,10 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
         "${PROJECT_SOURCE_DIR}/src/live_report.cpp")
 endif()
 # --- lane report-envelope-summary-counts end ---
+
+list(APPEND TEST_SOURCES test_weighted_position_mark test_equity_peak_return)
+pineforge_add_unit_test(test_weighted_position_mark)
+pineforge_add_unit_test(test_equity_peak_return)
 
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)

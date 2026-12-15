@@ -43,6 +43,7 @@ from fractions import Fraction
 from math import isfinite
 from pathlib import Path
 
+from corpus_trades_identity import entry_identity
 from parity_paths import resolve_paths
 
 # THIS FILE IS THE CANONICAL PARITY RUBRIC (single source of truth).
@@ -584,13 +585,7 @@ def parse_trades(csv_path: Path, *, tz) -> list[TradePair]:
                 r["entry_time"] = parse_dt(time_field, tz)
                 r["entry_price"] = price
                 r["entry_signal"] = row.get("Signal") or ""
-                raw_identity = str(
-                    row.get("Engine entry incarnation")
-                    or row.get("Engine entry ID")
-                    or ""
-                ).strip()
-                r["entry_identity"] = (
-                    raw_identity if raw_identity not in {"", "0"} else "")
+                r["entry_identity"] = entry_identity(row)
             else:
                 r["exit_time"] = parse_dt(time_field, tz)
                 r["exit_price"] = price
@@ -674,8 +669,6 @@ def pair_range_end_marks(
     """
     tv_marks = [t for t in tv if t.open_mark]
     eng_marks = [e for e in eng if e.open_mark]
-    if not tv_marks or not eng_marks:
-        return [], tv, eng
     pairs = align_by_time(tv_marks, eng_marks)
     paired = {id(t) for t, _ in pairs} | {id(e) for _, e in pairs}
     return (pairs,
@@ -1671,10 +1664,32 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     else:
         tv_gate, eng_gate = tv_cmp, eng_cmp
 
+    # A paired terminal row has an entry but no closing execution. Put
+    # those entries back before counting, keeping the close schedule apart.
+    def _split_interior(pairs: list[tuple[TradePair, TradePair]]) -> list[tuple[TradePair, TradePair]]:
+        if bounds is None:
+            return pairs
+        return [(t, e) for t, e in pairs if is_interior(t.entry_time * 1000, bounds)]
+
+    gating_matched = _split_interior(matched)
+    gate_marks = _split_interior(mark_pairs)
+    entry_pairs = gating_matched + gate_marks
+    tv_entries = tv_gate + [t for t, _ in gate_marks]
+    eng_entries = eng_gate + [e for _, e in gate_marks]
+    tv_gate_n, eng_gate_n = len(tv_entries), len(eng_entries)
+
+    # Coverage uses the served range, or the whole tape if no range was
+    # recorded. Only an unmatched open row is outside that population.
+    tv_population = tv if served_range is None else tv_cmp
+    matched_tv_ids = {id(t) for t, _ in matched + mark_pairs}
+    cov_denom_n = sum(
+        (not t.open_mark or id(t) in matched_tv_ids)
+        and (bounds is None or is_interior(t.entry_time * 1000, bounds))
+        for t in tv_population + [t for t, _ in mark_pairs]
+    )
+
     if not matched and not mark_pairs:
-        tv_gate_n, eng_gate_n = len(tv_gate), len(eng_gate)
         count_abs_delta = tv_gate_n + eng_gate_n
-        closed_tv = sum(not t.open_mark for t in tv_gate)
         count_ok = count_abs_delta == 0
         label = _apply_declared_tier_override("minimal", meta)
         return VerificationResult(
@@ -1696,8 +1711,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
             warmup_bars=warmup_bars,
             bounds=bounds,
             common_window_start=window_start,
-            coverage_tv_count=closed_tv,
-            unmatched_total=closed_tv,
+            coverage_tv_count=cov_denom_n,
+            unmatched_total=cov_denom_n,
             unmatched_in_window=max(tv_gate_n, eng_gate_n),
             count_delta=count_abs_delta / max(tv_gate_n, eng_gate_n, 1),
             count_abs_delta=count_abs_delta,
@@ -1723,28 +1738,13 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     }
     grade_percentile = grading_policy["percentile"]
 
-    def _split_interior(pairs: list[tuple[TradePair, TradePair]]) -> list[tuple[TradePair, TradePair]]:
-        if bounds is None:
-            return pairs
-        return [(t, e) for (t, e) in pairs if is_interior(t.entry_time * 1000, bounds)]
-
-    gating_matched = _split_interior(matched)
-    # The mark pairs are matched trades on both sides of every count: the
-    # gate pools, the gated matches, the coverage numerator and denominator.
-    # Their rows left the lists above, so they are added back as a number —
-    # the same number on each side, interior-trimmed like the pools.
-    gate_marks = _split_interior(mark_pairs)
-    n_gate_marks = len(gate_marks)
-    tv_gate_n = len(tv_gate) + n_gate_marks
-    eng_gate_n = len(eng_gate) + n_gate_marks
-
     net_count_abs_delta = abs(tv_gate_n - eng_gate_n)
     # Each unmatched gated trade counts, even when the two list sizes agree.
     # Count only pairs with both rows in the gated pools.
-    tv_gate_ids = {id(t) for t in tv_gate}
-    eng_gate_ids = {id(e) for e in eng_gate}
-    count_matched_n = n_gate_marks + sum(
-        id(t) in tv_gate_ids and id(e) in eng_gate_ids for t, e in matched
+    tv_gate_ids = {id(t) for t in tv_entries}
+    eng_gate_ids = {id(e) for e in eng_entries}
+    count_matched_n = sum(
+        id(t) in tv_gate_ids and id(e) in eng_gate_ids for t, e in entry_pairs
     )
     unmatched_tv = tv_gate_n - count_matched_n
     unmatched_engine = eng_gate_n - count_matched_n
@@ -1756,15 +1756,12 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     # closed trade's entry must. The pairs are added back to the gate
     # pools they left, trimmed like them.
     distinct_entry_mismatches = distinct_entry_fill_mismatches(
-        tv_gate + [t for t, _ in gate_marks],
-        eng_gate + [e for _, e in gate_marks],
-        distinct_tv_entry_keys)
+        tv_entries, eng_entries, distinct_tv_entry_keys)
     distinct_entry_identity_ok = distinct_entry_mismatches == 0
     # The entry of a mark pair is a fill on both sides and is gated with the
     # others; appended after the matched pairs so the diagnostic display
     # (zip with ``matched``) keeps its alignment.
-    entry_deltas = ([_price_delta(t.entry_price, e.entry_price) for t, e in gating_matched]
-                    + [_price_delta(t.entry_price, e.entry_price) for t, e in gate_marks])
+    entry_deltas = [_price_delta(t.entry_price, e.entry_price) for t, e in entry_pairs]
     # A TV Open row with no engine mark to pair with (the engine never
     # opened the lot, or closed it for real before the range's end) is an
     # ordinary row from here on: matched by entry, it carries its exit and
@@ -1855,8 +1852,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     # qty is a fill's and is compared; its pnl_pct / MFE / MAE are the mark's
     # and stay out, like its P&L, which is reported at TradingView's precision
     # below: the engine's exact P&L rounded to cents against TV's cents.
-    qty_deltas    = ([relative_max(t.qty, e.qty) for t, e in gating_matched]
-                     + [relative_max(t.qty, e.qty) for t, e in gate_marks])
+    qty_deltas = [relative_max(t.qty, e.qty) for t, e in entry_pairs]
     # A pair whose percent is missing on either side (None: the export does
     # not carry it) is not observed, so it is skipped rather than compared.
     pnlpct_deltas = [abs(t.pnl_pct - e.pnl_pct)  # pct-points
@@ -1903,29 +1899,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     exit_ok  = exit_p90 < thresh["exit"]
     pnl_ok   = pnl_p90 < thresh["pnl"]
 
-    # Coverage: matched fraction of ALL closed TV trades (interior-trimmed when
-    # declared), NOT of the self-selected common match window — the
-    # anti-window-collapse gate. A recorded served range is not self-selected:
-    # the window covers that whole range, so coverage reads the windowed list
-    # the matcher paired, and a pair on the range's last bar is in both counts.
-    # VARIANT: drop STILL-OPEN TV trades from the coverage denominator ONLY
-    # when they are UNMATCHED (no engine trade opened at that entry). A matched
-    # open row (engine opened AND closed the position for real past window) is
-    # a legitimate matched trade and is kept. This never touches the matcher,
-    # the count gate, or entry/exit/pnl -- only the coverage denominator.
-    _matched_tv_ids = {id(t) for t, _ in matched}
-    def _is_dropped_open(t):
-        return t.open_mark and id(t) not in _matched_tv_ids
-    tv_cov_pool = tv if served_range is None else tv_cmp
-    if bounds is not None:
-        tv_cov_denom = [t for t in tv_cov_pool
-                        if is_interior(t.entry_time * 1000, bounds) and not _is_dropped_open(t)]
-        cov_matched = count_matched_n
-        cov_denom_n = len(tv_cov_denom) + n_gate_marks
-    else:
-        tv_cov_denom = [t for t in tv_cov_pool if not _is_dropped_open(t)]
-        cov_matched = len(matched) + len(mark_pairs)
-        cov_denom_n = len(tv_cov_denom) + len(mark_pairs)
+    cov_matched = count_matched_n
     unmatched_total = max(cov_denom_n - cov_matched, 0)
     coverage = _coverage_fraction(cov_matched, cov_denom_n)
     cov_excellent = coverage >= COVERAGE_EXCELLENT
@@ -1933,12 +1907,9 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     # Quantities are compared only in same-bar groups with as many entries on
     # each side; the gated pools and the mark pairs make up those groups.
     qty_mismatches = _find_qty_mismatches(
-        gating_matched + gate_marks,
+        entry_pairs,
         qty_step=_declared_qty_step(meta),
-        unequal_groups=_unequal_entry_groups(
-            tv_gate + [t for t, _ in gate_marks],
-            eng_gate + [e for _, e in gate_marks],
-        ),
+        unequal_groups=_unequal_entry_groups(tv_entries, eng_entries),
     )
     qty_mismatch_count = len(qty_mismatches)
     qty_ok = qty_mismatch_count == 0

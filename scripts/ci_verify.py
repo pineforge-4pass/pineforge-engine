@@ -822,9 +822,10 @@ PRIVATE_FIXTURE_SKIP_LITERAL = 'SKIP private fixtures not present: '
 # expectation corrected: Release 943/307 -> 945/309 for test_entry_runner_explicit and test_entry_runner_all_equity.
 # expectation corrected: Release 945 -> 950 -> 952 -> 949 and Kernel 368 -> 365, because five history tick rows and two fallback rows are public, then the documentation revert check's three rows are removed.
 # expectation corrected: Release 949 -> 954, because five same-bar history rows are public; Release 954 -> 955 and Kernel 365 -> 366, because one public map row registers in both profiles.
-# The two source order tests run with and without the fixture overlay.
-RELEASE_MIN_TESTS = 906
-KERNEL_MIN_TESTS = 323
+# Both profiles add fee admission, weighted marks and peak returns.
+# The release profile also adds the fill calculation mark.
+RELEASE_MIN_TESTS = 910
+KERNEL_MIN_TESTS = 326
 PRIVATE_FIXTURE_PROFILE_FLOORS = {
     'release': (RELEASE_MIN_TESTS, 309),
     'kernel': (KERNEL_MIN_TESTS, 31),

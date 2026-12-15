@@ -311,22 +311,19 @@ void order_price_and_equity_mark() {
     margin.initial_short = 1;
     expensive.calculation = [](Host& h) {
         if (h.calculations == 1) apply(h, put(h, tx(10)));
-        else CHECK(h.submit(sized_open(no::CashValue{79}, no::Side::Short, no::SizeTime::AtAcceptance,
-                                     no::SizePrice::Signal, "cut")).reason ==
-                   no::RequestRejectReason::PlacementAdmission);
+        else put(h, sized_open(no::CashValue{79}, no::Side::Short, no::SizeTime::AtAcceptance,
+                               no::SizePrice::Signal, "cut"));
     };
     run(expensive, s, {99, 80});
     completed(expensive);
-    CHECK(expensive.physical_position().signed_units == 10);
+    CHECK(expensive.physical_position().signed_units == 9);
 }
 
-// "At an open, and for a stop at its price with slippage, the price test runs again at the booked price, with the money and the units of the call."
-void a_working_opening_keeps_its_budget() {
+void a_working_opening_uses_the_live_book() {
     auto s = spec("opening-budget");
     s.initial_margin_fraction = 1;
     s.quantity_grid = 1;
-    // Both orders have 110 at the call. Booking the first at 100
-    // cannot consume the second order's allowance on the gap to 105.
+    // The first unit gains five. The two units would require 210.
     s.initial_capital = 110;
     Host gap;
     gap.calculation = [](Host& h) {
@@ -336,12 +333,13 @@ void a_working_opening_keeps_its_budget() {
     };
     run(gap, s, {100, 105});
     completed(gap);
-    CHECK(gap.physical_position().signed_units == 2);
-    CHECK(events<no::MatchRejectedEvent>(gap).empty());
+    CHECK(gap.physical_position().signed_units == 1);
+    const auto rejected = events<no::MatchRejectedEvent>(gap);
+    REQUIRE(rejected.size() == 1);
+    CHECK(rejected.front().reason == no::MatchRejectReason::InitialMargin);
 }
 
-// "At an open, and for a stop at its price with slippage, the price test runs again at the booked price, with the money and the units of the call."
-void each_slice_uses_the_original_price_ceiling() {
+void each_slice_uses_the_supplied_price() {
     for (bool direct : {false, true}) {
         auto s = spec("opening-slices");
         s.initial_capital = 200;
@@ -358,17 +356,17 @@ void each_slice_uses_the_original_price_ceiling() {
         };
         run(host, s, {100, 80, 105});
         completed(host);
-        // 200 / 2 = 100, even after the first unit bought at 80.
-        CHECK(host.physical_position().signed_units == 1);
-        const auto denied = events<no::MatchRejectedEvent>(host);
-        REQUIRE(denied.size() == 1);
-        CHECK(denied[0].reason == no::MatchRejectReason::InitialMargin);
-        CHECK(denied[0].cursor.point.interval_index == 2);
+        // At 105 the existing unit has gained 25; 225 covers 210.
+        CHECK(host.physical_position().signed_units == 2);
+        CHECK(events<no::MatchRejectedEvent>(host).empty());
+        const auto fills = events<no::ExecutionAppliedEvent>(host);
+        REQUIRE(fills.size() == 2);
+        CHECK(fills[0].resolved_price == 80 && fills[1].resolved_price == 105);
+        CHECK(fills[1].cursor.point.interval_index == 2);
     }
 }
 
-// "If the test fails, nothing fills, the order is gone, its cancel group with it, and the exits it had put to sleep stay asleep."
-void a_cut_keeps_its_price_budget() {
+void a_cut_spends_only_its_cancel_group() {
     auto s = spec("cut-gap");
     s.initial_capital = 500;
     s.initial_margin_fraction = .5;
@@ -392,21 +390,20 @@ void a_cut_keeps_its_price_budget() {
             cut.group = no::Member{1, 3, no::GroupEffect::Reduce};
             put(h, cut);
         };
-        // At 80 the five remaining units have 300 / .5 / 5 = 120.
+        // Neither cut opens a lot. The first takes its sibling away.
         run(host, s, {100, 80, 130, 75});
         completed(host);
-        CHECK(host.physical_position().signed_units == 5);
+        CHECK(host.physical_position().signed_units == 0);
         const auto fills = events<no::ExecutionAppliedEvent>(host);
-        REQUIRE(fills.size() == 2);
+        REQUIRE(fills.size() == 3);
+        CHECK(fills[1].request().label == "cut" && fills[1].resolved_price == 130);
         CHECK(fills.back().request().label == "separate" && fills.back().resolved_price == 75);
-        const auto rejected = events<no::MatchRejectedEvent>(host);
-        REQUIRE(rejected.size() == 1);
-        CHECK(rejected[0].reason == no::MatchRejectReason::InitialMargin);
+        CHECK(events<no::MatchRejectedEvent>(host).empty());
         const auto removed = events<no::CancelledEvent>(host);
         REQUIRE(removed.size() == 1);
         CHECK(removed[0].reason == no::CancelReason::Group);
         CHECK(removed[0].request().label == "sibling");
-        CHECK(removed[0].cause && removed[0].cause->ordinal == rejected[0].ordinal);
+        CHECK(removed[0].cause && removed[0].cause->ordinal == fills[1].ordinal);
     }
 }
 
@@ -445,8 +442,7 @@ void a_stop_sizes_at_its_working_tick() {
     CHECK(sell.physical_position().signed_units == 0);
 }
 
-// "An order that only cuts the position: units = what it leaves; money = E; the rate of the position's side."
-void price_test_uses_the_remaining_position() {
+void cuts_need_no_opening_margin() {
     auto setup = spec("cut-at-call");
     setup.initial_capital = 500;
     setup.initial_margin_fraction = .5;
@@ -456,17 +452,17 @@ void price_test_uses_the_remaining_position() {
             apply(h, put(h, tx(10)));
             return;
         }
-        // At 80 equity is 300. Nine units require 360, seven require 280.
+        // Neither frozen sale opens a position.
         const auto cut = [&](double cash) {
             return h.submit(sized_open(no::CashValue{cash}, no::Side::Short, no::SizeTime::AtAcceptance,
                                        no::SizePrice::Resolved, "reduce"));
         };
-        CHECK(cut(80).reason == no::RequestRejectReason::PlacementAdmission);
+        CHECK(cut(80).status == no::SubmitStatus::Accepted);
         CHECK(cut(240).status == no::SubmitStatus::Accepted);
     };
     run(host, setup, {100, 80});
     completed(host);
-    CHECK(host.physical_position().signed_units == 7);
+    CHECK(host.physical_position().signed_units == 6);
 }
 
 void the_acceptance_quantity_is_an_admission_input_at_placement() {
@@ -765,12 +761,12 @@ void the_defaults_leave_every_established_resolution_alone() {
 
 int main() {
     test("order price and equity mark", order_price_and_equity_mark);
-    test("a working opening keeps its budget", a_working_opening_keeps_its_budget);
-    test("partial fills share the original ceiling", each_slice_uses_the_original_price_ceiling);
-    test("a cut keeps its price budget", a_cut_keeps_its_price_budget);
+    test("a working opening uses the live book", a_working_opening_uses_the_live_book);
+    test("partial fills use the supplied price", each_slice_uses_the_supplied_price);
+    test("a cut spends only its cancel group", a_cut_spends_only_its_cancel_group);
     test("a stop sizes at its working tick", a_stop_sizes_at_its_working_tick);
     test("lot and unit caps use their own clocks", lot_and_unit_caps_use_their_own_clocks);
-    test("remaining position price test", price_test_uses_the_remaining_position);
+    test("cuts need no opening margin", cuts_need_no_opening_margin);
     test("the signal rule sizes against the expected fill price",
          the_signal_rule_sizes_against_the_expected_fill_price);
     test("the signal price carries the run slippage",

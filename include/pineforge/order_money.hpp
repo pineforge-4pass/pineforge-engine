@@ -12,6 +12,33 @@
 
 namespace pineforge::order_machine {
 
+// Rule 17: accumulate booked prices in lot order. The caller supplies
+// the quantity from its book, including when it counts in whole steps.
+struct EntryValue {
+    double weighted = 0.0;
+
+    void add(double price, double units) { weighted += units * price; }
+
+    double average(double units) const {
+        return units > 0.0 ? weighted / units : 0.0;
+    }
+};
+
+inline double position_profit(double average, double price, double signed_units,
+                              double point_value, double fx) {
+    return (price - average) * signed_units * point_value * fx;
+}
+
+// At the level the requirement equals equity, before either is rounded.
+inline std::optional<double> margin_level(double equity_at_zero, double signed_units,
+                                          double point, double fraction) {
+    const double slope = point * fraction - std::copysign(point, signed_units);
+    if (!signed_units || !std::isfinite(slope) || slope == 0.0) return std::nullopt;
+    const double level = equity_at_zero / (std::abs(signed_units) * slope);
+    if (!std::isfinite(level)) return std::nullopt;
+    return level;
+}
+
 // What an account starts with, what it charges and which share of a
 // position's value it has to cover itself.
 struct Terms {
@@ -23,6 +50,12 @@ struct Terms {
     Fee fee_kind = Percent;
     double fee = 0; // Percent: 0.1 is a tenth of a percent of the value
     bool oldest_first = true; // book a close on the oldest lots, otherwise on those it took
+
+    // Rule 21a. Apply the point value to the position at the tick price.
+    double required(Steps position, double step, double price, double fx) const {
+        const double fraction = position > 0 ? long_margin : short_margin;
+        return order_action::step_units(std::abs(position), step) * price * point_value * fx * fraction;
+    }
 };
 
 // A loss is measured between completed days, before the next opening gap.
@@ -61,8 +94,8 @@ public:
     // Everything booked so far, with the open lots at this price.
     double equity(double price) const;
 
-    // Where the current lots meet their margin requirement, before open
-    // fees and rounding. No price for a flat book or parallel slopes.
+    // Use the same equity as the margin look, including open fees.
+    // A flat book or parallel slopes give no price.
     std::optional<double> liquidation_price() const;
 
     Allowed asked(const Asked& call) override {
@@ -93,25 +126,38 @@ public:
         Ticket number = 0;
         Steps steps = 0; // signed
         double price = 0;
-        double fee = 0;  // what is left of the fee paid at its opening
+        double fee = 0;  // paid for the whole opening
         // Its best and worst result per unit at a price seen since then,
         // before any fee. Without such a price there is no worst one.
         double best = 0, worst = std::numeric_limits<double>::infinity();
         // The same observations before conversion. A different price can
         // give the largest result in money when the rate changes.
         double best_move = 0, worst_move = std::numeric_limits<double>::infinity();
+        Steps opening_steps = steps;
+
+        double opening_units(double step) const {
+            return order_action::step_units(std::abs(opening_steps), step);
+        }
+
+        double entry_fee(double units, double step) const {
+            return order_action::commission_share(fee, units, opening_units(step));
+        }
+
+        double unit_fee(double step) const {
+            return order_action::entry_fee_per_unit(fee, opening_units(step));
+        }
 
         // Both a close and a mark use the money observed along the path.
-        // Charge only this slice's opening fee. Losses carry a minus sign.
-        double run_up(double units, double paid) const {
-            return order_action::runup_after_fee(best * units, paid);
+        // Losses carry a minus sign.
+        double run_up(double units, double per_unit) const {
+            return order_action::runup_after_fee(best, per_unit, units);
         }
-        double drawdown(double units, double paid) const {
-            return -order_action::drawdown_after_fee(-worst * units, paid);
+        double drawdown(double units, double per_unit) const {
+            return -order_action::drawdown_after_fee(-worst, per_unit, units);
         }
     };
 
-    // Lots: the machine's own know neither their price nor their fee left.
+    // The account keeps the opening price and charge with each lot.
     // Two sums: one sum of all results ends in other last bits.
     struct State {
         std::vector<Lot> lots;

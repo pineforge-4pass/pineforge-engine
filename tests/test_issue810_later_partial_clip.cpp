@@ -27,12 +27,10 @@
 //
 // Every expected value is computed here from two order rules, in whole
 // steps; none is read from a run.
-//   RQ  A percentage exit's quantity is its percentage of what the entry
-//       opens, rounded down to the quantity step (src/source/pine_adapter.cpp:
-//       quantize_percent_exit_units, quantize_close_units).
-//   RO  The exits of one entry take its quantity in the order they were
-//       placed, each taking what the ones before it leave (the rule comment
-//       of compute_exit_reservation; exit_queue_rank).
+//   RQ  Machine::amount takes the percentage of the entry's step count,
+//       drops the fractional part and requests at least one step.
+//   RO  Machine::review reserves those steps in placement order, giving
+//       each exit at most what the earlier exits left.
 // So the partial exit closes floor(50% of n) steps, the later exit
 // min(floor(75% of n), n - floor(50% of n)) steps, and every fill is a whole
 // number of steps.  The prices follow the fill rules the adapter states: a

@@ -8,8 +8,7 @@
 // 442d497b) with the project's own test flags
 //   c++ -O3 -DNDEBUG -std=c++17 -arch arm64 -ffp-contract=off -UNDEBUG
 // and run with PF_DUMP=1; the rows below are that run's output transcribed
-// verbatim, to seventeen significant digits. Re-harvest with PF_DUMP=1 on
-// this binary if a scenario is ever added.
+// to seventeen significant digits, except for the paid-fee case below.
 //
 // The four rows that overlap the L4b twin (tests/test_native_margin_hooks.cpp
 // twin_leveraged_long / twin_short_adverse_high / twin_forced_execution_price
@@ -52,8 +51,14 @@ const Expected kLeveragedShort{
 const Expected kSlippedLong{
     "MG-H2", 1, kSlippedLongUnits, kSlippedLongPrices, kOneCall,
     17.440000000000012, 2};
-// MG-A: TradingView makes no call at all on this book.
-const Expected kCashFeeLong{"MG-A", 0, kNone, kNone, "", 20.0, 1};
+constexpr double kMarginUnitStep = 0.0001;
+// Derived from rule 21b (machine play); no TradingView reading
+const double kCashFeeLongUnits[1] = {8000 * kMarginUnitStep};
+const double kCashFeeLongPrices[1] = {100.0};
+// Recorded on TradingView (fee-equity reading): the open entry's paid fee counts in margin equity, so the call trades.
+const Expected kCashFeeLong{
+    "MG-A", 1, kCashFeeLongUnits, kCashFeeLongPrices, kOneCall,
+    192000 * kMarginUnitStep, 2};
 const Expected kRoundedMoneyLong{
     "MG-B/G", 1, kRoundedMoneyUnits, kRoundedMoneyPrices, kOneCall, 19.0, 2};
 const Expected kMoneyLong{

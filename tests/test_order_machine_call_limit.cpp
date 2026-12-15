@@ -82,23 +82,23 @@ void long_gap_fifo() {
     CHECK(d.fills.size() == 1 && d.machine.held() == 80 && d.machine.orders().empty());
 }
 
-// The rule is recorded on TradingView; the prices here are our own.
+// Rule 21d: it takes the oldest lots first. Rule 21e: under ANY
+// the call is never tested. The synthetic gap asks for four of 78.
 void short_gap_any() {
     Desk d(Side::Sell, false, 242);
     d.run.open(251);
-    CHECK(d.fills.size() == 2);
-    CHECK(d.fills[0].owner == d.second && d.fills[1].owner == d.first);
-    for (const auto& fill : d.fills) {
-        CHECK(fill.margin && !fill.refused && !fill.terms.highest);
-        CHECK(fill.side == Side::Buy && fill.steps == 2 && fill.price == 251);
-        CHECK(fill.taken.size() == 1 && fill.taken[0].lot == fill.owner);
-    }
+    CHECK(d.fills.size() == 1);
+    const auto& fill = d.fills.front();
+    CHECK(fill.owner == d.first);
+    CHECK(fill.margin && !fill.refused && !fill.terms.highest);
+    CHECK(fill.side == Side::Buy && fill.steps == 4 && fill.price == 251);
+    CHECK(fill.taken.size() == 1 && fill.taken[0].lot == fill.owner);
     CHECK(d.machine.held() == -76);
 }
 
 // The rule is recorded on TradingView; the prices here are our own.
 void call_at_most_held() {
-    // Supply the raw shortfall from a host account.
+    // Supply the raw shortfall from a host account and check the issued amount.
     struct Funds final : Money {
         Allowed asked(const Asked& call) override { return {call.units}; }
         Due booked(const Booked&, Steps waiting) override { return {waiting}; }
@@ -171,6 +171,85 @@ void issue_after_recovery() {
         CHECK(m.projected() == (fifo ? 20 : 12));
     }
 }
+
+void growth_before_collection() {
+    for (bool fifo : {true, false}) {
+        Market grid{1, 1};
+        Account account(grid, {300, 1, 0.5, 0.5, Terms::Percent, 0, fifo});
+        Machine m(grid, order_words::lot_rank, &account);
+        m.jump(100);
+        m.start();
+        m.order({"first", "first"}, Side::Buy, 5);
+        m.order({"second", "second"}, Side::Buy, 5);
+        // Derived from rule 21 (machine play); no TradingView reading
+        // Ten need 500 against 300. Four times four steps wait.
+        CHECK(m.jump(100).size() == 2 && m.held() == 10);
+        CHECK(m.orders().size() == 1 && m.orders().front().steps == 16);
+        // At 200 the gain covers two more units without a fresh shortage.
+        CHECK(m.point(200).empty());
+        m.start();
+        m.order({"add", "add"}, Side::Buy, 2);
+        CHECK(m.point(200).size() == 1 && m.held() == 12);
+        const auto calls = m.margin_call(200);
+        CHECK(calls.size() == (fifo ? 1u : 3u));
+        Steps cut = 0;
+        for (const auto& fill : calls) {
+            CHECK(fill.margin && !fill.refused && !fill.opened);
+            cut += fill.steps;
+        }
+        CHECK(cut == 12 && m.held() == 0);
+    }
+}
+
+void oldest_before_id_order() {
+    Account account({1, 1}, {450, 1, 0.5, 0.5, Terms::Percent, 0, false});
+    Machine m({1, 1}, order_words::lot_rank, &account);
+    m.jump(100);
+    m.start();
+    m.order({"C", "C"}, Side::Buy, 5);
+    m.order({"B", "B"}, Side::Buy, 5);
+    const auto opened = m.jump(100);
+    CHECK(opened.size() == 2 && m.held() == 10);
+    // Rule 21b: 500 required less 450 funds one step, so four wait.
+    CHECK(m.orders().size() == 1 && m.orders().front().steps == 4);
+    CHECK(m.point(200).empty());
+    m.start();
+    m.order({"A", "A"}, Side::Buy, 2);
+    CHECK(m.point(200).size() == 1 && m.held() == 12);
+    const auto fills = m.margin_call(200);
+    // Rule 21d: it takes the oldest lots first, even when B ranks before C.
+    CHECK(fills.size() == 1 && fills.front().steps == 4);
+    CHECK(fills.front().taken.at(0).lot == opened.front().lot);
+    CHECK(m.lots().size() == 3);
+    CHECK(m.lots()[0].id == "C" && m.lots()[0].steps == 1);
+    CHECK(m.lots()[1].id == "B" && m.lots()[1].steps == 5);
+    CHECK(m.lots()[2].id == "A" && m.lots()[2].steps == 2);
+}
+
+void partial_call_after_growth() {
+    Account account({1, 1}, {300, 1, 0.5, 0.5, Terms::Percent, 0, false});
+    Machine m({1, 1}, order_words::lot_rank, &account);
+    m.jump(100);
+    m.start();
+    m.order({"C", "C"}, Side::Buy, 5);
+    m.order({"B", "B"}, Side::Buy, 5);
+    const auto first = m.jump(100);
+    CHECK(first.size() == 2 && m.held() == 10);
+    // Rule 21b: sixteen wait. At 500 the gain funds seven more units.
+    CHECK(m.point(500).empty());
+    m.start();
+    m.order({"A", "A"}, Side::Buy, 7);
+    const auto added = m.point(500);
+    CHECK(added.size() == 1 && m.held() == 17);
+    const auto fills = m.margin_call(500);
+    // Rule 21d: the oldest ten leave before six of the new seven.
+    CHECK(fills.size() == 3);
+    CHECK(fills[0].taken.at(0).lot == first[0].lot && fills[0].steps == 5);
+    CHECK(fills[1].taken.at(0).lot == first[1].lot && fills[1].steps == 5);
+    CHECK(fills[2].taken.at(0).lot == added[0].lot && fills[2].steps == 6);
+    CHECK(m.lots().size() == 1 && m.lots().front().number == added[0].lot && m.held() == 1);
+}
+
 } // namespace
 
 int main() {
@@ -182,6 +261,9 @@ int main() {
         {"count before issue", count_before_issue},
         {"amount only", amount_only},
         {"issue after recovery", issue_after_recovery},
+        {"growth before collection", growth_before_collection},
+        {"oldest before id order", oldest_before_id_order},
+        {"partial call after growth", partial_call_after_growth},
     };
     bool good = true;
     for (const auto& test : cases) {

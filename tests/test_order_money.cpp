@@ -415,7 +415,7 @@ void fees(Side side, Terms::Fee kind, double fee, double opened, double first, d
     fills(d.m.jump(win), {{"one", opposite(side), 1, win}});
     const double gain = 16 - opened / 4 - first;
     CHECK(d.account.state().gain == gain);
-    CHECK(d.account.state().lots.at(0).fee == opened * 3 / 4);
+    CHECK(d.account.state().lots.at(0).fee == opened);
     CHECK(d.account.equity(win) == 1000 + 4 * 16 - opened - first);
     d.m.start();
     d.m.close({"rest", "rest"}, {}, QuantityIntent::all());
@@ -446,7 +446,7 @@ void oldest_trade(Side side) {
     Desk d({1000, 1, 1, 1, Terms::PerOrder, 4});
     cut_second(d, side);
     const auto& book = d.account.state();
-    CHECK(book.lots.at(0).steps == sign(side) * 3 && book.lots[0].fee == 3);
+    CHECK(book.lots.at(0).steps == sign(side) * 3 && book.lots[0].fee == 4);
     CHECK(book.lots.at(1).steps == sign(side) * 2 && book.lots[1].fee == 4);
     CHECK(book.gain == 8 - 1 - 4 && book.loss == 0);
 }
@@ -467,7 +467,9 @@ void call_between_trades(Side side) {
     // After four: 600 fits in 700, including the first half of the fee.
     CHECK(waiting(m).steps == 1 && waiting(m).terms.highest == 700 / (6 - 1));
     // Derived from rule 21c (machine play); no TradingView reading
-    CHECK(m.projected() == sign(side) * 10 && m.held() == sign(side) * 6);
+    CHECK(m.held() == sign(side) * 6);
+    // Before issue the book still holds both openings. Only the live lots lost four.
+    CHECK(m.projected() == sign(side) * 10);
     CHECK(d.account.state().lots.size() == 1 && d.account.state().lots[0].steps == m.held());
     m.look(100);
     CHECK(m.projected() == m.held());
@@ -483,7 +485,7 @@ void taken_trade(Side side) {
     cut_second(d, side);
     const auto& book = d.account.state();
     CHECK(book.lots.at(0).steps == sign(side) * 4 && book.lots[0].fee == 4);
-    CHECK(book.lots.at(1).steps == sign(side) && book.lots[1].fee == 2);
+    CHECK(book.lots.at(1).steps == sign(side) && book.lots[1].fee == 4);
     CHECK(book.loss == 4 + 2 + 4 && book.gain == 0);
 }
 
@@ -564,6 +566,26 @@ void currency(Side side) {
     fills(d.m.jump(p), {{"both", opposite(side), 2, p}});
     d.account.rate(2);
     CHECK(d.account.equity(100) == 5000 + 100 - 50 - p / 4); // 1% of 2 * p * 50 / 4
+}
+
+// Recorded on TradingView (2026-12-15): the level includes open fees, derived numbers
+void level_after_ticket() {
+    Desk long_book({900, 2, 0.5, 1, Terms::PerOrder, 10});
+    long_book.hold(Side::Buy, 5);
+    CHECK(long_book.account.liquidation_price() == 22);
+    CHECK(long_book.account.equity(22) == 110);
+
+    Account short_book({1, 1}, {900, 10, 1, 0.6, Terms::PerOrder, 10});
+    short_book.booked({1, -5, 14, true, 0, 5, {}}, 0);
+    CHECK(short_book.liquidation_price() == 19.875);
+}
+
+// Recorded on TradingView (2026-12-15): cut the percent per unit before the total, derived numbers
+void percent_per_unit() {
+    Account account({1, 1}, {100, 1.2345678946, 1, 1, Terms::Percent, 100});
+    account.booked({1, 3, 1, true, 0, 3, {}}, 0);
+    // 1.234567895 × 3, not a single cut of 3.7037036838.
+    CHECK(account.state().lots.at(0).fee == 3.703703685);
 }
 
 // Derived: one unit at 100 with a point worth 2 leaves an intercept of 2.
@@ -1100,6 +1122,8 @@ int main() {
         quoted_levels();
         inside_limit();
         margin_call_unit_value();
+        level_after_ticket();
+        percent_per_unit();
         parallel_slopes();
         second_market_entry();
         zero_margin_from_flat();

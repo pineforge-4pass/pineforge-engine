@@ -194,29 +194,16 @@ double nearest_tick(double value, double tick) noexcept {
     return order_action::nearest_tick(value, tick, 0.0).mark;
 }
 
-double floor_quantity_grid(double units, const std::optional<double>& grid) noexcept {
-    if (!std::isfinite(units) || units <= 0.0) return 0.0;
-    if (!grid || !std::isfinite(*grid) || *grid <= 0.0) return units;
-    const double floored = std::floor(units / *grid + 1e-6) * *grid;
-    // Preserve the caller's exact representation when quantization is a
-    // no-op.  Reconstructing an already-on-grid value can move it by one ULP
-    // (ab9714be:engine.hpp:1547-1570).
-    return floored < units ? floored : units;
-}
-
-
-double source_money_round(double value) noexcept {
-    return order_action::money_round(value);
-}
-
-
 NativeFeeKind fee_kind_for(int commission_type) noexcept {
     switch (static_cast<CommissionType>(commission_type)) {
     case CommissionType::CASH_PER_CONTRACT: return NativeFeeKind::CashPerUnit;
     case CommissionType::CASH_PER_ORDER: return NativeFeeKind::CashPerExecution;
-    case CommissionType::PERCENT:
-    default: return NativeFeeKind::Percent;
+    case CommissionType::PERCENT: return NativeFeeKind::Percent;
     }
+    // The two enums cover the same three values. Leave an unknown value
+    // for the run spec's fee-kind validation.
+    // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+    return static_cast<NativeFeeKind>(commission_type);
 }
 
 
@@ -1101,7 +1088,9 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.account_fx = staged.account_fx;
     // The run and the order book count every distance in the declared tick.
     spec.price_tick = staged.syminfo.mintick;
-    spec.slippage_ticks = config.slippage < 0 ? 0U : static_cast<std::uint32_t>(config.slippage);
+    // Rule 13: a negative declaration lies above the run spec's signed
+    // tick limit after conversion, so the normal range check rejects it.
+    spec.slippage_ticks = static_cast<std::uint32_t>(config.slippage);
     if (config.backtest_fill_limits_assumption > 0) {
         spec.limit_fill_penetration_ticks =
             static_cast<std::uint32_t>(config.backtest_fill_limits_assumption);
@@ -1211,29 +1200,9 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     // Pine's request_abort surface reports a cooperative cancellation through
     // status, not through last_error(). Native-only hosts retain Error.
     spec.abort_reporting = NativeAbortReporting::Quiet;
-    // RP3/RP9 (L2): the kernel records the equity curve and its extremes; the
-    // source host keeps only the Pine cadence that marks where the points
-    // fall (pine_strategy_host.cpp scheduler_mark_report_point). TradingView's
-    // range-end report — which re-marks the curve's last point and re-folds
-    // every extreme from it (pine_strategy_host.cpp scheduler_record_range_end)
-    // — is report shape, not a mark-to-market row, so the kernel's own
-    // range-end producer stays off and report_open_position_at_end with it.
-    //
-    // R5 audit lane Q6 measured what that costs. The ROWS are no longer
-    // duplicated: scheduler_record_range_end calls the kernel's generic
-    // producer (NativeExecutionConsumer::append_open_position_report_rows),
-    // and tests/test_adapter_range_end_relower.cpp asserts both sides get
-    // the identical rows out of it (RE1 pnl=500/300 with no fee; RE2
-    // pnl=479.5 comm=20.5 and 279.30000000000001/20.700000000000003 at
-    // 0.1 %). What this policy value keeps out is the SHAPE, and each piece
-    // is a named divergence in docs/design/native-feature-parity.md §3.7:
-    // the equity re-mark off the NET row P&L (RE2: the curve's last point
-    // reads eq=100758.8 op=0 here against the kernel's eq=100800 op=800 —
-    // 41.2 apart, the round-trip commission of both lots), the extreme
-    // re-fold that follows it (RE3: maxru=1758.8000000000029 against 1800),
-    // the same-bar bracket re-sort, and three marks on the terminal bar
-    // against the kernel's one at run end. RE4, the flat control, agrees on
-    // both sides, so every divergence above belongs to the range end.
+    // The host chooses when to mark the curve. At range end it asks the
+    // kernel for the sale rows and refolds the last point. The rows quote
+    // both fees; equity values the units still held with only paid fees.
     spec.report_policy = NativeReportPolicy::KernelRecordedAtHostMarks;
     // The link supplies the entry limits and allowed direction to the machine.
     spec.allowed_open_directions = NativeOpenDirections::Both;
@@ -1271,132 +1240,44 @@ std::uint64_t PineExecutionAdapter::key_for(const SourceId& left, const SourceId
     return source_key(left, right);
 }
 
-// Rule 18b: only a percentage default with both margins off has a ceiling.
-double PineExecutionAdapter::default_percent_of_equity() const noexcept {
-    if (config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
-        && margins_disabled()) {
-        // Rule 18b: cap the share of equity at 100% before reserving fees.
-        return std::min(config_.default_qty_value, 100.0);
-    }
-    return config_.default_qty_value;
-}
-
-// The money a default-quantity declaration converts is either the declared
-// cash or a percentage of the equity the snapshot marked. That money,
-// not the equity it is a percentage of, is rounded before buying whole lots
-// (lab tv tapes tests/fixtures/margin_residual w5b-sz-eur-p50-10m and -p33-10m:
-// on ten million, whose equity carries more decimals than ten digits keep,
-// rounding the equity first floors 44 of the 504 quantities at 50 % and 37 at
-// 33 % one lot off TradingView's, and no rounding at all 8 and 18; at 100 %
-// the two roundings are one number, w5b-sz-eur-p100-10m-0410, where no
-// rounding misses 98 of 130; lane W5B-ENG-MARGIN-RESIDUAL). Which equity that
-// is (ab9714be pine_fills.cpp:1411-1426, restated in
-// percent_commission_live_equity) and this rounding are source policy the
-// generic EquityFraction basis deliberately does not model, so the source
-// hands the core the money and the core converts it. Other declarations
-// have no cash basis.
-//
-// Under a cash commission the percentage is taken of strategy.equity -- every
-// open entry fee charged, the cash fees percent_commission_live_equity
-// restores included -- and the fee the order itself pays is left out of the
-// money: the value per order, or the value per unit, so that the units' notional
-// and their fee together spend the money (units = pct * E / (price * pointvalue
-// + fee)).  The cash-sizing fee correction, `lab tv` tapes tests/fixtures/cash_fee_sizing:
-// every sized entry of the thirteen tapes there (percentages 50, 100 and 200,
-// long and short, flat, pyramided, after a partial close, reversing, priced
-// entries and strategy.order, point values 1 and 50) and all 366 trades of
-// corpus order-percent-equity-cash-commission-01.
-std::optional<double> PineExecutionAdapter::default_sizing_quotient(
-        const PineSizingSnapshot& sizing) const {
+// The order link supplies the same margin ceiling and fee schedule for a quote.
+double PineExecutionAdapter::default_sizing_quotient(
+        const PineSizingSnapshot& sizing, const pine::orders::Settings& settings) const {
     if (!std::isfinite(sizing.price) || !std::isfinite(sizing.fx)) {
         engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
                                              EngineValueReason::nonfinite);
-        return std::nullopt;
+        return 0.0;
     }
-    native_order::Sized sized;
-    sized.time = native_order::SizeTime::AtAcceptance;
-    sized.price = native_order::SizePrice::SignalOnTick;
-    sized.grid_policy = native_order::ExecutionGridPolicy::ExplicitUnits;
-    const auto from_cash = [&](double cash) -> std::optional<double> {
-        if (!finite_positive(cash)) return std::nullopt;
-        sized.basis = native_order::CashValue{cash};
-        return require_host().native_sized_units(sized, sizing.price, sizing.equity, sizing.fx);
-    };
-    if (config_.default_qty_type == static_cast<int>(QtyType::CASH)) {
-        if (!std::isfinite(config_.default_qty_value)) {
+    if (settings.size_kind == ::pine::orders::SizeKind::PercentOfEquity && !std::isfinite(sizing.equity)) {
+        engine_command_value_invalid_or_count("sizing.basis", EngineValueStage::sizing,
+                                             EngineValueReason::nonfinite);
+        return 0.0;
+    }
+    const auto from_cash = [](double cash, order_action::UnitCost cost) {
+        if (!std::isfinite(cash) || !std::isfinite(cost.total)) {
             engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
                                                  EngineValueReason::nonfinite);
+            return 0.0;
         }
-        return from_cash(source_money_round(config_.default_qty_value));
-    }
-    if (config_.default_qty_type != static_cast<int>(QtyType::PERCENT_OF_EQUITY)) return std::nullopt;
-    // The share includes fees. The core applies the reserve to percent fees only.
-    sized.reserve_percent_fee = true;
-    return from_cash(percent_sizing_cash(sizing, default_percent_of_equity()));
+        const double units = cost.units(cash);
+        if (std::isinf(units)) {
+            engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
+                                                 EngineValueReason::numeric_overflow);
+            return 0.0;
+        }
+        return units;
+    };
+    return ::pine::orders::money_quotient(settings, sizing.price, sizing.equity, sizing.fx,
+                                          from_cash, "strategy.default_entry_qty");
 }
 
-// The default percentage and a typed one take their money from this one sum.
-double PineExecutionAdapter::percent_sizing_cash(
-        const PineSizingSnapshot& sizing, double percent) const {
-    if (charges_cash_fee()) {
-        if (!finite_positive(sizing.strategy_equity)) {
-            if (!std::isfinite(sizing.strategy_equity)) {
-                engine_command_value_invalid_or_count("sizing.basis", EngineValueStage::sizing,
-                                                     EngineValueReason::nonfinite);
-            }
-            return kNaN;
-        }
-        const double equity = staged_.quantity_grid ? source_money_round(sizing.strategy_equity)
-                                                    : sizing.strategy_equity;
-        const double money = percent / 100.0 * equity;
-        if (!std::isfinite(money)) {
-            engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
-                                                 EngineValueReason::nonfinite);
-        }
-        if (config_.commission_type == static_cast<int>(CommissionType::CASH_PER_ORDER)) {
-            const double cash = money - config_.commission_value;
-            if (!std::isfinite(cash)) {
-                engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
-                                                     EngineValueReason::nonfinite);
-            }
-            return cash;
-        }
-        // The core converts cash / unit_cost; this cash leaves
-        // units * (unit_cost + fee) == money.
-        const double unit_cost = sizing.price * staged_.syminfo.pointvalue * sizing.fx;
-        if (!finite_positive(unit_cost)) {
-            if (!std::isfinite(unit_cost)) {
-                engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
-                                                     EngineValueReason::nonfinite);
-            }
-            return kNaN;
-        }
-        const double divisor = unit_cost + config_.commission_value;
-        if (!std::isfinite(divisor)) {
-            engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
-                                                 EngineValueReason::nonfinite);
-        }
-        const double cash = money * unit_cost / divisor;
-        if (!std::isfinite(cash)) {
-            engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
-                                                 EngineValueReason::nonfinite);
-        }
-        return cash;
-    }
-    if (!finite_positive(sizing.equity)) {
-        if (!std::isfinite(sizing.equity)) {
-            engine_command_value_invalid_or_count("sizing.basis", EngineValueStage::sizing,
-                                                 EngineValueReason::nonfinite);
-        }
-        return kNaN;
-    }
-    const double money = percent / 100.0 * sizing.equity;
-    const double cash = staged_.quantity_grid ? source_money_round(money) : money;
-    if (!std::isfinite(money) || !std::isfinite(cash)) {
-        engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
-                                             EngineValueReason::nonfinite);
-    }
-    return cash;
+double PineExecutionAdapter::default_sizing_units(const PineSizingSnapshot& sizing) const {
+    const auto* host = pine_view_of(&require_host());
+    if (!host) return 0.0;
+    const auto& settings = host->link_.sizing_settings();
+    const double quantity = settings.size_kind == ::pine::orders::SizeKind::Units
+        ? settings.size : default_sizing_quotient(sizing, settings);
+    return ::pine::orders::cut_units(quantity, settings.step);
 }
 
 bool PineExecutionAdapter::charges_cash_fee() const noexcept {
@@ -1408,22 +1289,6 @@ bool PineExecutionAdapter::charges_cash_fee() const noexcept {
 bool PineExecutionAdapter::default_sizing_reserves_cash_fee() const noexcept {
     return config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
         && charges_cash_fee();
-}
-
-// The query and the order count the same whole steps of the quotient.
-double PineExecutionAdapter::default_sizing_lot_floor(double units) const noexcept {
-    if (staged_.quantity_grid)
-        return ::pine::orders::detail::whole_step_units(units, *staged_.quantity_grid);
-    return units;
-}
-
-// Rule 18: reserve fees and count whole steps at the price magnitude.
-// Only a converted quantity carries the hypothetical price's sign.
-double PineExecutionAdapter::default_sizing_units(PineSizingSnapshot sizing) const {
-    const double price = sizing.price;
-    sizing.price = std::abs(price);
-    const auto quotient = default_sizing_quotient(sizing);
-    return quotient ? std::copysign(default_sizing_lot_floor(*quotient), price) : 0.0;
 }
 
 namespace detail {
@@ -1879,25 +1744,6 @@ PineExecutionAdapter::cohort_heap_estimate() const noexcept {
     return result;
 }
 
-double PineExecutionAdapter::percent_commission_live_equity(double marked) const noexcept {
-    if (!std::isfinite(marked)) return marked;
-    // `marked_equity()` accounts for every open entry fee.  The legacy money
-    // gates read an equity that subtracts only surviving PERCENT entry
-    // commissions, so restore the adapter-recorded
-    // cash-per-order/contract fees without changing generic accounting or
-    // marked equity itself.  A percent-of-equity default QUANTITY does not
-    // read this: TradingView sizes it from strategy.equity, cash fees charged
-    // (percent_sizing_cash, the cash-sizing fee correction).
-    double restored = 0.0;
-    for (const auto& fact : open_entry_fees_) {
-        if (!std::isfinite(fact.nonpercent_fee))
-            return std::numeric_limits<double>::quiet_NaN();
-        restored += fact.nonpercent_fee;
-    }
-    return std::isfinite(restored) ? marked + restored
-                                   : std::numeric_limits<double>::quiet_NaN();
-}
-
 // R4-D L10z review fix 6: the exit's placement row is selected by the
 // (exit id, from_entry) pair, so two exits sharing a source id over different
 // entries no longer tie-break on the wrong command sequence.  The pair-less
@@ -1977,12 +1823,6 @@ void PineExecutionAdapter::set_exit_phase(std::size_t trade_index, std::uint8_t 
         if (host_) detail::run_consumer(*host_).restart_exit_phases();
     }
     trade_exit_phase_.set(offset, phase);
-}
-
-
-// Rule 18b: a positive margin on either side keeps the requested percentage.
-bool PineExecutionAdapter::margins_disabled() const noexcept {
-    return config_.margin_long == 0.0 && config_.margin_short == 0.0;
 }
 
 
@@ -2619,8 +2459,7 @@ double PineStrategyHost::default_entry_qty(double fill_price) const {
     // money sizing returns zero for NaN/zero and a signed grid quantity for
     // a negative price. Observation only: no order or driver state changes.
     if (adapter_.config_.default_qty_type == static_cast<int>(QtyType::FIXED)) {
-        return floor_quantity_grid(adapter_.config_.default_qty_value,
-                                   adapter_.staged_.quantity_grid);
+        return ::pine::orders::cut_units(adapter_.config_.default_qty_value, link_.sizing_settings().step);
     }
     PineSizingSnapshot sizing;
     sizing.placement_evaluation = adapter_.history_evaluation_;
@@ -2631,12 +2470,11 @@ double PineStrategyHost::default_entry_qty(double fill_price) const {
         sizing.mark = nearest_tick(point->price, adapter_.staged_.syminfo.mintick);
         sizing.fx = account_currency_fx_at(point->decision.script_bar_open_ms);
         sizing.strategy_equity = marked_equity_at(sizing.mark, sizing.fx);
-        sizing.equity = adapter_.percent_commission_live_equity(sizing.strategy_equity);
+        sizing.equity = sizing.strategy_equity;
     }
-    if (!std::isfinite(fill_price) || fill_price == 0.0) return 0.0;
+    if (!std::isfinite(fill_price)) return 0.0;
     const double rounded_price =
         nearest_tick(std::abs(fill_price), adapter_.staged_.syminfo.mintick);
-    if (!finite_positive(rounded_price)) return 0.0;
     sizing.price = std::copysign(rounded_price, fill_price);
     return adapter_.default_sizing_units(sizing);
 }

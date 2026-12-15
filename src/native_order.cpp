@@ -1899,7 +1899,6 @@ template <class Ar> void archive_io(Ar& ar, LiveRequest& item) {
     ar(item.definition); ar(item.remaining); ar(item.authority); ar(item.trigger_state);
     ar(item.allowance); ar(item.pending);
     ar(item.sizing_units); ar(item.sizing_scope); ar(item.sizing_price);
-    ar(item.price_limit);
 }
 template <class Ar> void archive_io(Ar& ar, AcceptedEvent& item) {
     ar(item.ordinal); ar(item.definition); ar(item.surface);
@@ -4282,18 +4281,11 @@ std::optional<RequestRejectReason> WorkingRequestCore::validate_request(
         } else if (!basis_fraction_ok(std::get<EquityFraction>(sized->basis).fraction)) {
             return RequestRejectReason::InvalidQuantityBasis;
         }
-        // An acceptance-time basis is an admission input at placement: the
-        // producer measured the frozen quantity against the run's opening
-        // caps and margin before this validation ran.
-        if (!context.sizing_admissible) {
-            return RequestRejectReason::PlacementAdmission;
-        }
     } else if (const auto* transact = as_transact(request.intent)) {
         if (!finite_nonzero(transact->signed_units)) return RequestRejectReason::InvalidQuantity;
         if (!on_optional_grid(transact->signed_units, context.quantity_grid)) {
             return RequestRejectReason::OffGrid;
         }
-        if (!context.sizing_admissible) return RequestRejectReason::PlacementAdmission;
     } else if (reverse_to) {
         if (!finite_nonzero(reverse_to->signed_units)) return RequestRejectReason::InvalidQuantity;
         if (!on_optional_grid(reverse_to->signed_units, context.quantity_grid)) {
@@ -4310,6 +4302,8 @@ std::optional<RequestRejectReason> WorkingRequestCore::validate_request(
     } else {
         return RequestRejectReason::InvalidQuantity;
     }
+
+    if (!context.sizing_admissible) return RequestRejectReason::PlacementAdmission;
 
     const bool market_only = context.surface == CommandSurface::MarketOnly;
     // The market-only surface mirrors execution::Action, which cannot carry
@@ -4572,7 +4566,6 @@ LiveRequest WorkingRequestCore::make_live(const std::shared_ptr<RequestDefinitio
                                           const CommandContext& context, EventId accepted) const {
     LiveRequest live;
     live.definition = definition;
-    live.price_limit = context.price_limit;
     const Request& request = live.request();
     live.trigger_state = trigger_state_from(request.trigger);
     live.allowance = AllowanceUnset{};
@@ -6564,6 +6557,14 @@ Preparation<Installed> WorkingRequestCore::apply_risk_event(
     return Installed{finish_direct(first)};
 }
 
+namespace {
+void bind_terms(LiveRequest& live, double remaining, const Allowance& allowance) {
+    live.remaining = RemainingUnits{remaining};
+    live.allowance = allowance;
+    live.pending = PendingNone{};
+}
+} // namespace
+
 Preparation<PreparedMutation> WorkingRequestCore::prepare_terms(
         const RequestHandle& target,
         const EvaluationContext& context,
@@ -6646,9 +6647,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_terms(
 
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     LiveRequest updated = live;
-    updated.remaining = RemainingUnits{after};
-    updated.allowance = bound_allowance;
-    updated.pending = PendingNone{};
+    bind_terms(updated, after, bound_allowance);
 
     TermsResolvedEvent receipt;
     receipt.ordinal = ordinal;
@@ -6806,9 +6805,7 @@ Preparation<Installed> WorkingRequestCore::apply_terms(
         // The terminal reads the row as the receipt left it: bound to `after`
         // units, the pending chain spent. Built from that copy, as the plan does.
         LiveRequest updated = live;
-        updated.remaining = RemainingUnits{after};
-        updated.allowance = bound_allowance;
-        updated.pending = PendingNone{};
+        bind_terms(updated, after, bound_allowance);
         std::optional<NoEffectEvent> none;
         std::optional<CancelledEvent> cancelled;
         if (*input.terms.units == 0.0) {
@@ -6841,10 +6838,8 @@ Preparation<Installed> WorkingRequestCore::apply_terms(
     const std::size_t first = history_end();
     append_direct(std::move(receipt), false);
     if (chain.external) note_chain_segment(ordinal, chain.offset, chain.count);
-    live.remaining = RemainingUnits{after};
-    live.allowance = bound_allowance;
     note_chain_loss(live);
-    live.pending = PendingNone{};
+    bind_terms(live, after, bound_allowance);
     return Installed{finish_direct(first)};
 }
 
@@ -8771,22 +8766,15 @@ NativeWorkingRequest reader_working_row(const native_order::LiveRequest& live) {
 }
 }
 
-std::optional<native_order::MatchRejectReason> NativeExecutionConsumer::check_lot_limit(
-        const BacktestEngine& engine, const native_order::Request& request,
-        native_order::CommandContext& context) const {
+bool NativeExecutionConsumer::check_lot_limit(
+        const BacktestEngine& engine, const native_order::Request& request) const {
     const auto* spec = spec_ptr();
     if (!spec || !spec->max_open_lots || engine.position_side_ == PositionSide::FLAT)
-        return std::nullopt;
+        return true;
     const auto incoming = native_order::declared_side(request.intent);
     const auto side = engine.position_side_ == PositionSide::SHORT
         ? native_order::Side::Short : native_order::Side::Long;
-    if (incoming != side || engine.pyramid_entries_.size() < *spec->max_open_lots)
-        return std::nullopt;
-
-    // Frozen quantities report admission through command validation.
-    // Other requests get their ordinary handle and a terminal reason.
-    if (context.sizing_units) context.sizing_admissible = false;
-    return native_order::MatchRejectReason::MaxOpenLots;
+    return incoming != side || engine.pyramid_entries_.size() < *spec->max_open_lots;
 }
 
 detail::ScratchStatus NativeStrategyHost::visit_native_working_requests(

@@ -225,13 +225,12 @@ void close_call_keys(int d) {
         pine::orders::close(machine, settings, now, call);
         if (!check("NOT COMPARED: working closes", 1u, machine.orders().size())) return;
         const auto& order = machine.orders().front();
-        const std::string numbered = "Close entry(s) order strategy.close_7";
-        check("direct key", numbered, order.terms.key);
-        check("direct opening ID", numbered, order.terms.lot_id);
+        check("direct key", generated, order.terms.key);
+        check("direct opening ID", generated, order.terms.lot_id);
         check("scope", true, order.close && order.close->id == call.entry_id);
         check("units", steps, order.steps);
-        machine.cancel(numbered);
-        check("withdraw by number", 0u, machine.orders().size());
+        machine.cancel(generated);
+        check("withdraw by key", 0u, machine.orders().size());
     };
     verify({"", 7}, "Close position order", 4);
     verify({"", 7, 1}, "Close entry(s) order strategy.close_7", 1);
@@ -274,6 +273,27 @@ OrderLink::Exit whole_exit(const char* id, const char* from_entry) {
     exit.qty = exit.limit = exit.stop = exit.profit = exit.loss = none;
     exit.trail_price = exit.trail_points = exit.trail_offset = none;
     return exit;
+}
+
+template<class Send>
+void closing_magnitude(int d, Send send) {
+    for (double qty : {-1.0, -0.5}) {
+        Strategy s;
+        s.step(1);
+        s.begin();
+        s.play(flat(0, 40), [&](const Piece&, bool) { s.enter("lot", d, 3); });
+        s.play(flat(1, 40), [&](const Piece&, bool) {
+            if (check("NOT COMPARED: opening units", 3 * d, s.signed_position_size()))
+                send(s.link, qty);
+        });
+        s.play(flat(2, 40 + 2 * d));
+        const int closed = qty == -1 ? 1 : 3;
+        if (check("NOT COMPARED: closes", 1u, s.closed_trade_count())) {
+            check("closed units", closed, s.closed_trade(0).qty);
+            check("remaining units", d * (3 - closed), s.signed_position_size());
+        }
+        s.link.end();
+    }
 }
 
 void hash_before_general_exit(int) {
@@ -447,13 +467,75 @@ void sized_calls(int d) {
     }
 }
 
+void declared_size_overrides(int d) {
+    // Derived from rule 18b; no TradingView reading of these numbers
+    // Only a share of equity reserves commission. Both margins off cap it at 100%.
+    struct Example {
+        QtyType declared, requested;
+        double margin, amount, expected;
+    };
+    const Example examples[] = {
+        // At 40 plus 10 per unit, 10000 buys 200 and 15000 buys 300.
+        {QtyType::CASH, QtyType::PERCENT_OF_EQUITY, 0, 150, 200},
+        {QtyType::CASH, QtyType::PERCENT_OF_EQUITY, 1, 150, 300},
+        // Cash buys 400 / 40 = 10; retaining the default's fee would give 8.
+        {QtyType::PERCENT_OF_EQUITY, QtyType::CASH, 0, 400, 10},
+    };
+    for (const auto& e : examples) {
+        Strategy s;
+        auto& config = s.declaration();
+        config.default_qty_type = static_cast<int>(e.declared);
+        config.default_qty_value = 100;
+        config.margin_long = config.margin_short = e.margin;
+        config.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
+        config.commission_value = 10;
+        s.begin();
+        s.play(flat(0, 40), [&](const Piece&, bool) {
+            s.link.entry("override", d > 0, none, none, e.amount, {}, {}, 0,
+                         static_cast<int>(e.requested));
+        });
+        s.play(flat(1, 40));
+        check("units from the call", d * e.expected, s.signed_position_size());
+        s.link.end();
+    }
+}
+
 void unit_sizes(int d) {
     pine::orders::Settings settings{0.5, 0.25, 1};
-    settings.size = 2.5;
+    settings.declare_size(pine::orders::SizeKind::Units, 2.5);
     const pine::orders::Moment moment{40, 10'000, 1, true};
     const auto direction = d > 0 ? order_machine::Side::Buy : order_machine::Side::Sell;
-    check("explicit units", 1.25, pine::orders::own_units(settings, moment, direction, {}, 1.25));
+    // Derived from rule 18c; no TradingView reading of these numbers
+    check("explicit units", 1.0, pine::orders::own_units(settings, moment, direction, {}, 1.25));
     check("declared units", settings.size, pine::orders::own_units(settings, moment, direction, {}, none));
+}
+
+void position_room_in_steps(int d) {
+    // Rule 22 leaves three steps after seven of ten are booked.
+    // Rule 18c cuts the request itself, even if it spells the binary
+    // product of those three steps.
+    constexpr double step = 0.3;
+    const auto add = [=](double requested, double added, double total) {
+        Strategy s;
+        s.step(step);
+        s.declaration().pyramiding = 2;
+        s.begin();
+        s.link.most_units(3);
+        s.play(flat(0, 100), [&](const Piece&, bool) { s.enter("first", d, 2.1); });
+        s.play(flat(1, 100), [&](const Piece&, bool) {
+            check("first holding", d * 2.1, s.signed_position_size());
+            s.enter("add", d, requested);
+        });
+        s.play(flat(2, 100));
+        const auto lots = s.native_open_lots(100);
+        if (check("both entries filled", 2u, lots.size()))
+            check("added units", d * added, lots[1].signed_units);
+        check("total units", d * total, s.signed_position_size());
+        s.link.end();
+    };
+    // Booked units are multiples of 0.00000001, even for three tenths.
+    add(1.2, 0.9, 3.0);
+    add(0.8999999999999999, 0.6, 2.7);
 }
 
 void replace_plain_order(int d) {
@@ -481,6 +563,39 @@ void undeclared_step(int d) {
     // 5,000.7 steps of 0.0001: the order trades 5,000 of them.
     check("whole steps", true, std::abs(s.signed_position_size() - d * 0.5) < 1e-9);
     s.link.end();
+}
+
+// Derived from the general path (no special case); no TradingView reading
+void undeclared_step_quotes(int d) {
+    struct Host final : source::PineStrategyHost {
+        Host(QtyType kind, double size, bool buy) : buy(buy) {
+            source::PineStrategyConfig config;
+            config.default_qty_type = static_cast<int>(kind);
+            config.default_qty_value = size;
+            config.process_orders_on_close = false;
+            configure_pine_strategy(config);
+            set_syminfo_mintick(1);
+            qty_step_ = 0;
+        }
+        void on_source_bar(const Bar& bar) override {
+            if (pine_bar_index() != 0) return;
+            shown = default_entry_qty(bar.close);
+            strategy_entry("in", buy);
+        }
+        bool buy;
+        double shown = none;
+    };
+    const Bar bars[] = {{3, 3, 3, 3, 1, 0}, {3, 3, 3, 3, 1, 60000}};
+    const auto compare = [&](QtyType kind, double size, int steps) {
+        Host host(kind, size, d > 0);
+        host.run(bars, 2, "1", "1");
+        check("completed", std::string{}, host.last_error());
+        // The quote reads back the decimal; the book reports the step product.
+        check("shown units", steps / 10000.0, host.shown);
+        check("filled units", d * steps * 0.0001, host.live_position_size());
+    };
+    compare(QtyType::CASH, 1, 3333);
+    compare(QtyType::FIXED, 0.50007, 5000);
 }
 
 void bracket(int d, bool tie) {
@@ -643,7 +758,7 @@ void refused_plain_recall(int) {
     s.link.end();
 }
 
-// No reading for the group: removing a member leaves its peers in place.
+// No reading for peers after a refusal. Use ordinary group removal.
 void refused_group_member(int) {
     Strategy s;
     s.declaration().pyramiding = 3;
@@ -660,31 +775,37 @@ void refused_group_member(int) {
         const auto& desk = source::OrderLinkTest::machine(s.link);
         const auto& pending = desk.orders();
         if (!check("NOT COMPARED: waiting members", 4u, pending.size())) return;
-        const auto stop = pending[2];
-        const auto peer = pending[3];
+        // Rule 5: a change of side is refused before any replacement.
+        const auto opposite = [&](auto recall) {
+            try {
+                recall();
+                check("opposite recall refused", true, false);
+            } catch (const std::runtime_error& e) {
+                const auto failure = classify_run_failure(e);
+                check("opposite side", true, failure.code == RunFailureCode::pine_invalid_argument
+                      && failure.args && failure.args->find("RE10028") != std::string::npos);
+            }
+            check("original group", 4u, pending.size());
+        };
+        opposite([&] { s.link.entry("entry", false, 45, none, 3, "opposite", "new", 1); });
+        opposite([&] { s.link.entry("plain", false, 45, none, 3, "opposite", "new", 1); });
+        opposite([&] { s.link.order("stop", false, 45, none, 3, "opposite", "new", 1); });
         const auto labels = source::OrderLinkTest::label_counts(s.link);
         const auto projected = desk.projected();
         const auto lots = desk.book().size();
         s.link.entry("entry", true, 45, none, 3, "later", "new", 1);
-        if (!check("entry removes entry", 3u, pending.size())) return;
-        check("plain member still waiting", "plain", pending.front().terms.key);
+        check("entry removes cancel group", 0u, pending.size());
         s.link.entry("plain", true, 45, none, 3, "later", "new", 1);
-        if (!check("entry removes plain order", 2u, pending.size())) return;
+        check("entry cannot replace the plain order", 0u, pending.size());
         s.link.order("stop", true, 45, none, 3, "later", "new", 1);
         check("book size", lots, desk.book().size());
         check("projected units", projected, desk.projected());
         const auto after = source::OrderLinkTest::label_counts(s.link);
         check("one note per call", labels.first + 3, after.first);
         check("one shared text", labels.second + 1, after.second);
-        if (!check("NOT COMPARED: surviving members", 2u, pending.size())) return;
-        check("stop key", "stop", pending[0].terms.key);
-        check("stop place", stop.place, pending[0].place);
-        check("stop units", stop.steps, pending[0].steps);
-        check("stop price", 60, pending[0].price.level);
-        check("stop kind", true, pending[0].price.kind == order_machine::Price::Stop);
-        check("stop group", true, pending[0].terms.group == stop.terms.group);
-        check("peer place", peer.place, pending[1].place);
-        check("peer still in group", stop.team, pending[1].team);
+        check("no surviving members", 0u, pending.size());
+        const auto too_large = error([&] { s.enter("oversize", 1, 2e12); });
+        check("size before risk", true, too_large.find("RE10024") != std::string::npos);
     });
     s.link.end();
 }
@@ -904,6 +1025,27 @@ void losing_day(int d) {
         }
         s.link.end();
     }
+
+    // A request below 0.9 buys two steps. The day close offsets all
+    // three booked steps after the addition.
+    Strategy held;
+    held.step(0.3);
+    held.declaration().pyramiding = 2;
+    held.declaration().commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+    held.declaration().commission_value = 1;
+    held.begin();
+    held.play(flat(0, 51), [&](const Piece&, bool) {
+        held.link.most_losing_days(1);
+        held.enter("held", d, 0.8999999999999999);
+    });
+    held.play(flat(1, 51), [&](const Piece&, bool) {
+        held.enter("add", d, 0.3);
+    });
+    held.play(flat(2, 51));
+    check("three steps carried", d * 0.9, held.signed_position_size());
+    held.play(flat(3, 51, 1));
+    check("all three steps closed", 0, held.signed_position_size());
+    held.link.end();
 }
 
 void untracked_trade(int d) {
@@ -981,11 +1123,20 @@ void sizing_uses_working_tick(int direction) {
     const double working = machine.orders().front().price.level;
     // Derived from rule 12a and rule 18a (machine play); no TradingView reading
     check("price for sizing", working, pine::orders::size_price(settings, now, side, stop));
-    check("price before placement", working, om::on_tick(stop, side, tick, settings.slack).level);
+    check("price before placement", working, om::on_tick(stop, side, tick, machine.price_steps()).level);
 }
 
 void exact_quotient_sizes() {
     using pine::orders::SizeKind;
+    run("a supplied grid without a declared price step", [](int) {
+        pine::orders::Settings settings{1, 1, 1};
+        settings.declare_size(SizeKind::Cash, 100);
+        pine::orders::Desk desk({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+        const order_machine::Price stop{order_machine::Price::Stop, 10.005};
+        check("units inside the tick allowance", 10,
+              pine::orders::own_units(settings, {10, 100, 1, true}, order_machine::Side::Buy,
+                                      stop, none, &desk.price_steps()));
+    }, 1);
     run("sizing with the tick as the price step", [](int) {
         constexpr double tick = 0x1p-30;
         const pine::orders::Settings settings{1, tick, 1};
@@ -1024,8 +1175,7 @@ void exact_quotient_sizes() {
     for (const auto& e : examples) {
         run(e.name, [&](int) {
             pine::orders::Settings settings{0.01, e.tick, 1};
-            settings.size_kind = e.kind;
-            settings.size = e.size;
+            settings.declare_size(e.kind, e.size);
             const pine::orders::Moment moment{e.price, e.equity, 1, true};
             check("own units", e.expected,
                   pine::orders::own_units(settings, moment, order_machine::Side::Buy, {}, none));
@@ -1033,10 +1183,7 @@ void exact_quotient_sizes() {
     }
     run("exact quotient with a percent fee", [](int) {
         pine::orders::Settings settings{0.01, 0.00001, 1};
-        settings.size_kind = pine::orders::SizeKind::PercentOfEquity;
-        settings.size = 100;
-        settings.fee_kind = pine::orders::FeeKind::Percent;
-        settings.fee = 0.0375;
+        settings.declare_size(SizeKind::PercentOfEquity, 100, order_machine::Terms::Percent, 0.0375);
         const pine::orders::Moment moment{1.23402, 61724.13788, 1, true};
         // 123402 * 0.00001 * 1.000375 is 1.2344827575000001 in binary64.
         // The unit rounds to ten digits: 61724.13788 / 1.234482758 =
@@ -1331,12 +1478,28 @@ int main() {
         run("resting orders", resting_orders, d);
         run("close call keys", close_call_keys, d);
         run("named close", named_close, d);
+        run("close takes the magnitude", [](int dir) {
+            closing_magnitude(dir, [](OrderLink& link, double qty) {
+                link.close("lot", {}, qty, none, false, 1);
+            });
+        }, d);
+        run("exit takes the magnitude", [](int dir) {
+            closing_magnitude(dir, [dir](OrderLink& link, double qty) {
+                auto exit = whole_exit("out", "lot");
+                exit.qty = qty;
+                exit.limit = 40 + dir;
+                link.exit(exit);
+            });
+        }, d);
         run("exit of a younger lot", younger_exit, d);
         run("size kind of a call", sized_calls, d);
+        run("fee and cap of an overriding size", declared_size_overrides, d);
         run("sizing on a fine tick", sizing_uses_working_tick, d);
-        run("unit sizes before rounding", unit_sizes, d);
+        run("unit sizes on the declared step", unit_sizes, d);
+        run("position room in steps", position_room_in_steps, d);
         run("infinite quantity on a plain replacement", replace_plain_order, d);
         run("no declared step", undeclared_step, d);
+        run("shown and filled size without a declared step", undeclared_step_quotes, d);
         run("limit first", [](int dir) { bracket(dir, false); }, d);
         run("equal distances", [](int dir) { bracket(dir, true); }, d);
         run("turn", turn, d);

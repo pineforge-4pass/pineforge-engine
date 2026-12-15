@@ -58,9 +58,7 @@ inline std::vector<pine::orders::Leg> exit_legs(const pine::orders::ExitCall& ca
                          double offset = 0) {
         if (!std::isnan(price)) legs.push_back({kind, price, false, offset, text});
         if (std::isnan(ticks)) return;
-        const double distance = ticks * tick;
-        legs.push_back({kind, std::isfinite(distance) ? distance : pine::orders::none,
-                        true, offset, text});
+        legs.push_back({kind, ticks * tick, true, offset, text});
     };
     add(om::Price::Limit, call.limit, call.profit, call.limit_text);
     add(om::Price::Stop, call.stop, call.loss, call.stop_text);

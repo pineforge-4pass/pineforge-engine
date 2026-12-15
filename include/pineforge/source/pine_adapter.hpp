@@ -2048,8 +2048,6 @@ private:
     void set_exit_phase(std::size_t trade_index, std::uint8_t phase);
     double cohort_exposure_for(const SourceId&) const noexcept;
     double cohort_exposure_for(const CohortFacts&) const noexcept;
-    // Restore nonpercent entry fees to the account mark for sizing.
-    double percent_commission_live_equity(double marked) const noexcept;
     compat::pine::CapClock cap_clock(const NativeDecisionContext&) const;
     compat::pine::Calculation cap_calculation(const NativeDecisionContext&) const;
     IExecutionConsumer* bound_consumer() const noexcept;
@@ -2060,26 +2058,13 @@ private:
         double operand_ticks = 0.0;
     };
     void reset_projection() noexcept;
-    // A hypothetical price carries the sign of the answer. Compute the
-    // budget and whole steps at its magnitude before applying that sign.
-    double default_sizing_units(PineSizingSnapshot) const;
-    // The three pieces of the default quantity the source keeps as its own
-    // policy: the money the percentage is taken of (with its equity mark and
-    // its ten-significant-digit rounding), whether a percentage fee is
-    // reserved out of it, and the lot floor applied to the core's quotient.
-    double default_percent_of_equity() const noexcept;
-    // The money behind a percentage of the equity, default or typed. Under a
-    // cash commission the equity counts every fee already paid, and the fee
-    // of the order itself is left out of the money.
-    double percent_sizing_cash(const PineSizingSnapshot&, double percent) const;
+    double default_sizing_quotient(const PineSizingSnapshot&, const pine::orders::Settings&) const;
+    double default_sizing_units(const PineSizingSnapshot&) const;
     bool charges_cash_fee() const noexcept;
     // A percent-of-equity default quantity under a cash commission (per
     // order or per contract) takes its percentage of strategy.equity and
     // leaves out the fee its own order pays.
     bool default_sizing_reserves_cash_fee() const noexcept;
-    double default_sizing_lot_floor(double units) const noexcept;
-    // The native conversion at the price magnitude, before the lot floor.
-    std::optional<double> default_sizing_quotient(const PineSizingSnapshot&) const;
     std::uint64_t key_for(const SourceId&, const SourceId& = {}) const noexcept;
     void refresh_pending_view() noexcept;
     using ReceiptHighWaterReader = std::uint64_t (*)(const NativeStrategyHost&) noexcept;
@@ -2104,7 +2089,6 @@ private:
                                   native_order::RequestHandle& handle) const noexcept;
     static bool same_projected_order(const PlacementSnapshot& left,
                                      const PlacementSnapshot& right) noexcept;
-    bool margins_disabled() const noexcept;
     // What became of a call that places an order.
     enum class CallResult { Accepted, Refused, RefusedAtPrice };
 

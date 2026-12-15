@@ -290,6 +290,41 @@ void test_override_sentinels_and_caller_infinity_stay() {
     }
 }
 
+void test_unknown_fee_kind_reaches_validation() {
+    row = "unknown fee kind";
+    DeclarationHost host;
+    PineStrategyConfig config{};
+    config.commission_type = 3;
+    if (!configure_ok(host, config)) return;
+    bool rejected = false;
+    try {
+        (void)project(host);
+    } catch (const std::exception& error) {
+        rejected = true;
+        check_failure(error, RunFailureCode::strategy_settings_rejected, "{\"field\":\"fee_kind\"}");
+    }
+    // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+    CHECK(rejected);
+}
+
+void test_negative_slippage_declaration() {
+    row = "negative slippage declaration";
+    DeclarationHost host;
+    PineStrategyConfig config{};
+    config.slippage = -1;
+    if (!configure_ok(host, config)) return;
+    bool rejected = false;
+    try {
+        (void)project(host);
+    } catch (const std::exception& error) {
+        rejected = true;
+        check_failure(error, RunFailureCode::strategy_settings_rejected,
+                      "{\"field\":\"slippage_ticks\"}");
+    }
+    // Recorded on TradingView: a negative slippage declaration is rejected.
+    CHECK(rejected);
+}
+
 void test_existing_financial_refusals_stay() {
     const double inf = std::numeric_limits<double>::infinity();
     const double values[] = {inf, -inf, std::numeric_limits<double>::quiet_NaN(), -1.0};
@@ -446,6 +481,8 @@ int main() {
         test_override_default_qty_finite_stays();
         test_override_default_qty_begin_infinity_rejected();
         test_override_sentinels_and_caller_infinity_stay();
+        test_unknown_fee_kind_reaches_validation();
+        test_negative_slippage_declaration();
         test_existing_financial_refusals_stay();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "unexpected exception [%s]: %s\n", row, error.what());

@@ -13,17 +13,35 @@ namespace {
 namespace order = pineforge::order_action;
 constexpr double infinity = std::numeric_limits<double>::infinity();
 
-// The rule written with a logarithm and a power, independent of the table.
-double by_logarithm(double value) noexcept {
+// Round the printed digits by hand, carrying through each trailing nine.
+double by_digits(double value) {
     if (!std::isfinite(value) || value == 0.0) return value;
-    if (std::abs(value) >= 10000000000.0) return std::round(value);
-    const double magnitude = std::floor(std::log10(std::abs(value)));
-    const double exponent = 9.0 - magnitude;
-    const double extra = std::max(0.0, exponent - std::numeric_limits<double>::max_exponent10);
-    const double scale = std::pow(10.0, exponent - extra);
-    const double rest = std::pow(10.0, extra);
-    const double rounded = std::floor(std::abs(value) * scale * rest + 0.5) / rest / scale;
-    return value < 0.0 ? -rounded : rounded;
+    char text[32];
+    const auto end = std::to_chars(text, text + sizeof text, std::abs(value),
+                                   std::chars_format::scientific).ptr;
+    std::string printed(text, end);
+    const auto e = printed.find('e');
+    const int exponent = std::stoi(printed.substr(e + 1));
+    const auto cut = static_cast<std::size_t>(std::max(10, exponent + 1) + 1);
+    if (cut >= e) return value;
+    const bool carry = printed[cut] >= '5';
+    printed.erase(cut, e - cut);
+    if (carry) {
+        auto i = cut;
+        while (i > 0) {
+            char& digit = printed[--i];
+            if (digit == '.') continue;
+            if (digit != '9') {
+                ++digit;
+                break;
+            }
+            digit = '0';
+        }
+        if (printed.front() == '0') printed.insert(0, "1");
+    }
+    double result = 0;
+    std::from_chars(printed.data(), printed.data() + printed.size(), result);
+    return std::copysign(result, value);
 }
 
 std::uint64_t bits(double value) {
@@ -46,8 +64,8 @@ struct Checks {
     }
 
     void both_signs(double value) {
-        money(value, by_logarithm(value));
-        money(-value, by_logarithm(-value));
+        money(value, by_digits(value));
+        money(-value, by_digits(-value));
     }
 
     void neighbours(double value, int distance) {
@@ -68,14 +86,23 @@ struct Checks {
 };
 
 bool check_money(Checks& checks) {
-    // "x to ten significant digits, half up, but never coarser than one whole unit of money"
+    // Recorded on TradingView (2026-12-15): ten significant digits, half up,
+    // never coarser than one whole unit of money.
     using Limits = std::numeric_limits<double>;
+    checks.money(10000000.075, 10000000.08);
+    checks.money(-10000000.075, -10000000.08);
+    checks.money(0.00012345678905, 0.0001234567891);
+    checks.money(1.0000000005, 1.000000001);
+    checks.money(10000000000.5, 10000000001.0);
     checks.money(1.99999999996e-300, 2e-300);
     checks.money(-1.99999999996e-300, -2e-300);
     checks.money(1e-300, 1e-300);
     checks.money(-1e-300, -1e-300);
-    checks.money(1e-200, 1e9 / 1e209);
+    checks.both_signs(1.0000000004e-300);
+    checks.money(1e-200, 1e-200);
+    checks.money(1e300, 1e300);
     checks.money(0.0, 0.0);
+    checks.money(-0.0, -0.0);
     checks.money(Limits::denorm_min(), Limits::denorm_min());
     checks.report("ten significant digits across the scale limit");
 

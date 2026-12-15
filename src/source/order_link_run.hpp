@@ -18,6 +18,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -66,11 +67,12 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         return account.asked(call, machine.call_steps());
     }
     order_machine::ExitLevel exit_level() const override;
+    bool watching_position_loss() const;
     void arrive(double price) override;
     order_machine::Due booked(const order_machine::Booked& lot, order_machine::Steps waiting) override;
     order_machine::Due look(double price, order_machine::Steps waiting) override;
     std::string margin_call_id(order_machine::Ticket number) const override {
-        return "Margin call " + std::to_string(number);
+        return host.margin_call_id(number);
     }
     void traded(const order_machine::Fill& fill) override;
     std::optional<pine::orders::Call> close_for(pine::orders::Risk::Reason reason);
@@ -78,7 +80,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
 
     // Check the proposed working key before keeping any part of its call.
     void require_live_id(const std::string& id) const;
-    pine::orders::Call admit_close(const pine::orders::CloseCall& call, std::uint64_t place = 0) const;
+    pine::orders::Call admit_close(const pine::orders::CloseCall& call) const;
 
     // Ticket records index the notes. Equal notes share one number,
     // so a call in every bar adds nothing.

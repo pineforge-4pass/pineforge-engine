@@ -72,7 +72,8 @@ void nonzero_range_end_lot() {
     require(out.value.equity_curve_len > 1, "range run has no equity history");
     const auto& last = out.value.equity_curve[out.value.equity_curve_len - 1];
     require(same_bits(last.equity, expected), "range-end equity regrouped the operands");
-    require(same_bits(last.open_profit, 0.0), "range-end point retained open profit");
+    // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+    require(same_bits(last.open_profit, 1.0), "range-end point lost open profit");
 }
 
 void terminal_quote_with_open_lots() {
@@ -88,11 +89,19 @@ void terminal_quote_with_open_lots() {
     require(std::strcmp(row.basis, "terminal_quote") == 0
                 && row.net != 0.0 && row.term != 0.0, "terminal Q lacks nonzero operands");
     // Derived from rule 25 (machine play); no TradingView reading
-    require(same_bits(row.term, out.value.metrics.all.net_profit), "terminal term is not marked net");
     require(same_bits(row.net, host.raw_net_profit_sum()), "terminal quote changed realized profit");
+    // Derived from rule 17 (machine play); no TradingView reading
+    const auto& first_open = out.value.equity_curve[1];
+    require(same_bits(first_open.equity, 10000.0 + (first_open.open_profit - 2 * 101.88 * .001)),
+            "ordinary quote point lost the opening fee");
+    // Derived from rule 17 and rule 25 (machine play); no TradingView reading
     const auto& last = out.value.equity_curve[out.value.equity_curve_len - 1];
+    double paid = 0.0;
+    for (const auto& lot : host.native_open_lots(112.0)) paid += lot.entry_commission;
+    require(same_bits(row.term, row.net + (last.open_profit - paid)),
+            "terminal term lost the closed balance or the held position");
     require(same_bits(last.equity, 10000.0 + row.term),
-            "terminal quote did not use capital plus presented net");
+            "terminal quote did not use capital plus the account result");
     require(!same_bits(last.equity, (10000.0 + row.net) + row.term),
             "terminal quote inputs do not expose double counting");
 }

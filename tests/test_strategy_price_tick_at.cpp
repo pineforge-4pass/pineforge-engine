@@ -38,6 +38,15 @@ public:
 }  // namespace
 
 int main() {
+    // Derived from rule 1 (machine play); no TradingView reading
+    constexpr double tick = 0.010000005;
+    const double grid = pineforge::internal::nearest_grid_price(1.0, tick);
+    const double booked = pineforge::internal::accounting_price(1.0, tick);
+    if (grid != 100 * tick || booked != 1.0) {
+        std::cerr << std::setprecision(17) << "expected tick product " << 100 * tick
+                  << " and booked price 1, got " << grid << " and " << booked << '\n';
+        return 1;
+    }
     Strategy strategy;
     strategy.set_syminfo_mintick(kDeclaredTick);
     if (!strategy.check_prices()) return 1;

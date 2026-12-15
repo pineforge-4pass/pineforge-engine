@@ -153,6 +153,51 @@ void terminal_reports() {
     }
 }
 
+void held_lot_after_partial_close() {
+    struct Partial final : source::PineStrategyHost {
+        Partial() {
+            source::PineStrategyConfig config;
+            config.initial_capital = 10000;
+            config.default_qty_value = 2;
+            config.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
+            config.commission_value = 1;
+            configure_pine_strategy(config);
+        }
+        void on_source_bar(const Bar&) override {
+            if (bar_index_ == 0) strategy_entry("held", true);
+            if (bar_index_ == 1) strategy_close("held", {}, 1.0);
+        }
+    };
+    const Bar bars[] = {{100, 100, 100, 100, 1, 0}, {100, 100, 100, 100, 1, 60000},
+                        {104, 104, 104, 104, 1, 120000}, {110, 110, 110, 110, 1, 180000}};
+    for (bool stream : {false, true}) {
+        Partial host;
+        if (stream) {
+            CHECK(host.stream_begin(bars, 1, "1", "1"));
+            for (int i = 1; i < 4; ++i) CHECK(host.stream_push_bar(bars[i]));
+            CHECK(host.stream_end(false));
+        } else {
+            host.run(bars, 4, "1", "1");
+        }
+        ReportC report{};
+        host.fill_report(&report);
+        if (report.equity_curve_len != 4 || report.trades_len != 2) {
+            std::fprintf(stderr, "NOT COMPARED: expected 4 points and 2 rows, got %lld and %d\n",
+                         static_cast<long long>(report.equity_curve_len), report.trades_len);
+            ++failures;
+        } else {
+            const auto& last = report.equity_curve[3];
+            // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+            // One unit earned four less two fees. The other paid only its entry fee.
+            CHECK(report.trades[0].pnl == 2 && report.trades[1].open_at_end);
+            CHECK(last.open_profit == 10);
+            CHECK(last.equity == 10000 + 2 + (10 - 1));
+            CHECK(report.metrics.equity.open_pl == last.open_profit);
+        }
+        BacktestEngine::free_report(&report);
+    }
+}
+
 void already_flat_curve_marks() {
     std::vector<Bar> bars;
     for (int index = 0; index < 3; ++index) bars.push_back(input(index));
@@ -336,6 +381,7 @@ int main() {
     confirmed_period_closure();
     confirmed_cap_prices();
     terminal_reports();
+    held_lot_after_partial_close();
     already_flat_curve_marks();
     stale_flat_curve_marks();
     std::printf("confirmed source state: %d checks, %d failures\n", checks, failures);

@@ -379,8 +379,14 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
     restore_caller_fx_series();
     if (args.syminfo) {
         syminfo_ = *args.syminfo;
-        if (std::isfinite(syminfo_.qty_step) && syminfo_.qty_step > 0.0)
-            qty_step_ = syminfo_.qty_step;
+        // A missing declaration leaves the installed step in effect.
+        double step = syminfo_.qty_step;
+        if (!std::isfinite(step) || step <= 0.0) {
+            const auto declared = syminfo_metadata_.find("qty_step");
+            step = declared != syminfo_metadata_.end()
+                ? declared->second : get_syminfo_metadata("mincontract");
+        }
+        if (std::isfinite(step) && step > 0.0) qty_step_ = step;
     }
     if (args.inputs) inputs_ = *args.inputs;
     if (args.is_stream && native_security_feed_enabled()) {
@@ -1271,16 +1277,16 @@ double source::PineStrategyHost::closed_trade_profit_percent(int idx) const {
 double source::PineStrategyHost::open_trade_max_runup(int idx) const {
     return read_sample(open_sample(idx), 0.0, [&](const PyramidEntry& lot) {
         return order_action::runup_after_fee(
-            lot.max_runup * syminfo_.pointvalue * active_account_currency_fx(),
-            open_entry_commission(lot));
+            lot.max_runup / lot.qty * syminfo_.pointvalue * active_account_currency_fx(),
+            lot.unit_fee(), lot.qty);
     });
 }
 
 double source::PineStrategyHost::open_trade_max_drawdown(int idx) const {
     return read_sample(open_sample(idx), 0.0, [&](const PyramidEntry& lot) {
         return order_action::drawdown_after_fee(
-            lot.max_drawdown * syminfo_.pointvalue * active_account_currency_fx(),
-            open_entry_commission(lot));
+            lot.max_drawdown / lot.qty * syminfo_.pointvalue * active_account_currency_fx(),
+            lot.unit_fee(), lot.qty);
     });
 }
 
@@ -1487,7 +1493,7 @@ double source::PineStrategyHost::signed_position_size() const {
 }
 
 double source::PineStrategyHost::script_mark_price(double price) const {
-    return round_to_mintick(price);
+    return calculation_mark(price);
 }
 
 const Series<double>& source::PineStrategyHost::source_series(const std::string& key) const {
@@ -1567,6 +1573,22 @@ void source::PineStrategyHost::attach_pine_execution_adapter() {
     adapter_.enable_intraday_cap();
 }
 
+namespace {
+// Quote timestamps cross the metadata boundary as binary64. Keep
+// consecutive integer milliseconds distinguishable on both input paths.
+constexpr std::int64_t max_quote_time_ms =
+    (std::int64_t{1} << std::numeric_limits<double>::digits) - 1;
+
+bool valid_quote_time(double value) {
+    return value >= 0 && value <= max_quote_time_ms && std::floor(value) == value;
+}
+
+bool valid_quote_close(double value) {
+    return std::isfinite(value) && value > 0.0;
+}
+
+} // namespace
+
 void source::PineStrategyHost::set_syminfo_metadata(
         const std::string& key, double value) {
     if (key == "session_legs") {
@@ -1578,8 +1600,7 @@ void source::PineStrategyHost::set_syminfo_metadata(
         if (NativeExecutionConsumer::selected_query_closed(*this)) {
             throw SelectedWindowQueryAfterSeal();
         }
-        report_quote_time_ms_ = std::isfinite(value) && value >= 0.0
-            && value <= 9007199254740991.0 && std::floor(value) == value
+        report_quote_time_ms_ = valid_quote_time(value)
             ? static_cast<std::int64_t>(value) : -1;
         return;
     }
@@ -1587,7 +1608,7 @@ void source::PineStrategyHost::set_syminfo_metadata(
         if (NativeExecutionConsumer::selected_query_closed(*this)) {
             throw SelectedWindowQueryAfterSeal();
         }
-        report_quote_close_ = std::isfinite(value) && value > 0.0
+        report_quote_close_ = valid_quote_close(value)
             ? value : std::numeric_limits<double>::quiet_NaN();
         return;
     }
@@ -1677,8 +1698,8 @@ void source::PineStrategyHost::set_syminfo_metadata(
 }
 
 bool source::PineStrategyHost::set_report_terminal_quote(std::int64_t time_ms, double close) {
-    if (NativeExecutionConsumer::selected_query_closed(*this) || time_ms < 0
-        || time_ms > 9007199254740991LL || !std::isfinite(close) || close <= 0.0) return false;
+    if (NativeExecutionConsumer::selected_query_closed(*this)
+        || !valid_quote_time(static_cast<double>(time_ms)) || !valid_quote_close(close)) return false;
     report_quote_time_ms_ = time_ms;
     report_quote_close_ = close;
     return true;
@@ -3007,19 +3028,14 @@ void source::PineStrategyHost::present_report(ReportC* out) const {
     const auto state = as_native_consumer(execution_consumer()).view();
     if (!state.spec
         || state.spec->report_policy != NativeReportPolicy::KernelRecordedAtHostMarks) return;
-    const auto position = physical_position();
     auto& last = out->equity_curve[out->equity_curve_len - 1];
-    if ((stream_phase_ == StreamPhase::REALTIME
-         || state.completion == NativeCompletion::StreamEnded)
-        && (!range_end_trades_.empty()
-            || (position.signed_units == 0.0 && position.lot_count == 0
-                && last.open_profit != 0.0))) {
-        last.open_profit = 0.0;
-        if (!range_end_trades_.empty()) {
-            const double range_end_pnl = range_end_trades_.pnl();
-            last.equity = initial_capital_ + net_profit_sum_ + range_end_pnl;
-            amend_report_replay_point(last.time_ms, report::EquityBasis::range_end, range_end_pnl);
-        }
+    if (stream_phase_ == StreamPhase::REALTIME || state.completion == NativeCompletion::StreamEnded) {
+        // Presentation borrows a copy. A later stream input still needs
+        // the original point, including a mark taken before a closing fill.
+        if (!range_end_trades_.empty())
+            mark_range_end_equity(last, report::EquityBasis::range_end);
+        else if (position_side_ == PositionSide::FLAT && last.open_profit != 0.0)
+            last.open_profit = 0.0;
     }
     if (!report_terminal_quote_eligible()) return;
     const double price = round_to_mintick(report_quote_close_);
@@ -3046,13 +3062,11 @@ void source::PineStrategyHost::present_report(ReportC* out) const {
         row.pnl_pct = mark.pnl_pct;
         row.commission = mark.commission;
     }
-    auto sums = out->total_trades == out->trades_len
-        ? internal::ProfitSums{} : report_closed_profit_sums();
-    for (int index = 0; index < out->trades_len; ++index) sums.add(out->trades[index].pnl);
-    const double marked_profit = sums.net();
     last.time_ms = report_quote_time_ms_;
-    last.equity = initial_capital_ + marked_profit;
-    amend_report_replay_point(last.time_ms, report::EquityBasis::terminal_quote, marked_profit);
+    // The quote replay stores the whole result before adding capital.
+    const double result = net_profit_sum_ + mark_open_position(last, price, fx);
+    last.equity = initial_capital_ + result;
+    amend_report_replay_point(last.time_ms, report::EquityBasis::terminal_quote, result);
 }
 
 void source::PineStrategyHost::record_applied_range_end() {
@@ -3071,23 +3085,14 @@ void source::PineStrategyHost::scheduler_record_range_end(const Bar& terminal_ba
         || position_side_ == PositionSide::FLAT || !last_equity_point()
         || !std::isfinite(terminal_bar.close)) return range_end_trades_.clear();
     const double fill_price = round_to_mintick(terminal_bar.close);
-    // R5 audit lane Q6 (duplicate D5): the row loop itself is the kernel's
-    // generic producer, called here at TradingView's own mark instead of
-    // being restated. What stays below is the part that is report SHAPE and
-    // not a mark-to-market row — the reason the kernel's run-end producer is
-    // gated out of every Pine run (pine_adapter.cpp project()). The rows are
-    // dated on the curve's last point and convert at that instant's rate,
-    // handed to the producer: the presented clock is never rewritten (R5
-    // lane B-ADAPTER; E21's rule -- thread the rate, never the clock).
+    // Both the trade rows and the held account use the curve's final
+    // timestamp and conversion rate. Only the rows price a sale.
     const std::int64_t mark_time = last_equity_point()->time_ms;
-    const double range_end_pnl = as_native_consumer(execution_consumer())
+    as_native_consumer(execution_consumer())
         .append_open_position_report_rows(*this, fill_price, mark_time,
             bar_index_ + scheduler_.chart_prefix_bars(), account_currency_fx_at(mark_time));
     if (stream_phase_ != StreamPhase::REALTIME) {
-        auto& last = *last_equity_point();
-        last.open_profit = 0.0;
-        last.equity = initial_capital_ + net_profit_sum_ + range_end_pnl;
-        amend_report_replay_point(last.time_ms, report::EquityBasis::range_end, range_end_pnl);
+        mark_range_end_equity(*last_equity_point(), report::EquityBasis::range_end);
         // Restore the fold before the held point, then fold its replacement.
         // Debug checks all four resulting doubles against a complete walk.
         // The sink-off helper keeps the existing walk and initial seed.

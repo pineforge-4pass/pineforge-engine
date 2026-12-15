@@ -166,7 +166,7 @@ const NativeOpenLot* find_lot(const std::vector<NativeOpenLot>& rows, const char
 // whose close it exited at (the mark is that close, so the fold is the
 // fill). `closed` is the row's quantity, `share` = closed / lot units.
 void row_from_lot(const Trade& row, const NativeOpenLot& lot, double closed,
-                  double* exit_fee_seen) {
+                  double expected_runup, double* exit_fee_seen) {
     const double share = closed / std::abs(lot.signed_units);
     CHECK(row.is_long == (lot.side == no::Side::Long));
     CHECK(bits_eq(row.qty, closed));
@@ -189,7 +189,7 @@ void row_from_lot(const Trade& row, const NativeOpenLot& lot, double closed,
     // basis (kernel row builder): favorable less the entry share, floored at
     // zero; adverse plus the entry share. The snapshot reports the gross
     // price excursion in account currency, mark folded in.
-    near(row.max_runup, std::max(0.0, lot.favorable_excursion * share - entry_share));
+    CHECK(row.max_runup == expected_runup);
     near(row.max_drawdown, std::max(0.0, lot.adverse_excursion * share + entry_share));
 }
 
@@ -209,6 +209,41 @@ void expect_lot(const NativeOpenLot& row, no::Side side, const char* label,
     near(row.unrealized_pnl, pnl);
     near(row.favorable_excursion, fav);
     near(row.adverse_excursion, adv);
+}
+
+void equal_exit_shares() {
+    for (int count : {3, 6}) {
+        Host book{};
+        for (int i = 1; i <= count; ++i) book.seed(1, 1, i);
+        book.seed(-count, 2, count + 1, 1);
+        REQUIRE(book.rows().size() == static_cast<std::size_t>(count));
+        for (int i = 0; i < count; ++i)
+            CHECK(book.rows()[i].exit_commission == (count == 3 ? 0.3333333333 : 0.1666666667));
+    }
+}
+
+void equal_entry_shares() {
+    LotHost book{};
+    book.seed(3, 1, 1, 1);
+    book.seed(-1, 2, 2);
+    CHECK(book.p_commission(0) == 0.6666666667);
+    book.seed(-1, 2, 3);
+    CHECK(book.p_commission(0) == 0.3333333333);
+    book.seed(-1, 2, 4);
+    REQUIRE(book.rows().size() == 3);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(book.rows()[i].entry_commission == 0.3333333333);
+        CHECK(book.rows()[i].max_runup == 0.6666666667);
+    }
+}
+
+void profit_after_both_fees() {
+    Host book{};
+    book.seed(1, 1, 1, 0.3);
+    book.seed(-1, 2, 2, 0.3);
+    REQUIRE(book.rows().size() == 1);
+    CHECK(book.rows()[0].commission == 0.6);
+    CHECK(book.rows()[0].pnl == 0.39999999999999997);
 }
 
 void balance_at_each_close() {
@@ -232,13 +267,10 @@ void balance_at_each_close() {
 }
 
 void grouped_close_keeps_the_fee_until_its_lot_is_cut() {
-    // Put u = 2^-52. The second lot pays 7/4 + u for eight units.
-    // Three take 21/32 + 3u/8, stored as 21/32 + u/2 in binary64.
-    // The other five keep 35/32 + u/2, a tie that goes to 35/32.
-    // Adding the two pieces back gives 7/4 + u/2, another tie, hence
-    // 7/4. At the first close all eight still hold the full 7/4 + u.
+    // Recorded on TradingView (2026-12-15): the lot keeps its opening charge, derived numbers
+    // The eight units take ten(7/4 + 2^-52) = 7/4.
     constexpr double paid = 1.75 + 0x1p-52;
-    constexpr double share = 21.0 / 32 + 0x1p-53;
+    constexpr double share = 21.0 / 32;
     constexpr double kept = 35.0 / 32;
     Host grouped{}, separate{};
     for (auto* h : {&grouped, &separate}) {
@@ -252,7 +284,7 @@ void grouped_close_keeps_the_fee_until_its_lot_is_cut() {
     separate.seed(-3, 1.5, 4);
     for (auto* h : {&grouped, &separate}) {
         REQUIRE(h->lots().size() == 1);
-        CHECK(h->lots()[0].entry_commission_account == kept);
+        CHECK(h->lots()[0].entry_commission_account == paid);
         h->seed(-5, 1, 5);
         REQUIRE(h->rows().size() == 3);
         CHECK(h->rows()[1].entry_commission == share);
@@ -260,7 +292,7 @@ void grouped_close_keeps_the_fee_until_its_lot_is_cut() {
     }
     // Gross gains are 0, 3/2 and 0. Adding back only the fee still
     // open at each close recovers the signed profits through that row.
-    const double held[] = {paid, kept, 0.0};
+    const double held[] = {1.75, kept, 0.0};
     double profit = 0.0;
     for (std::size_t i = 0; i < 3; ++i) {
         const auto& row = grouped.rows()[i];
@@ -487,7 +519,7 @@ void pyramided_partial_reversal() {
     // of 3.5 units (2.5 closed, 1 opened), and its one cash ticket is split by
     // units over every slice: the short lot carries 2 × (1 / 3.5) of it.
     //   REV @101 ×-1: 101 99 -> fav 2, adv 0; pnl 2 - 4/7
-    const double kRevFee = kFee * (1.0 / 3.5);
+    const double kRevFee = 0.5714285714;
     {
         const auto& rows = h.snaps.at(8);
         REQUIRE(rows.size() == 1);
@@ -514,10 +546,9 @@ void pyramided_partial_reversal() {
     // TradingView reading READ-running-1215: a closed row shows profits
     // so far less the entry fees still held. At the first close
     // the two other lots hold 2 + 2 = 4. By the second, the two rows
-    // earned 3 + 0.5 - (2 + 0.5) - 2 = -1 after both entry shares and
-    // one exit fee. The lots still hold 1.5 + 2, so -1 - 3.5 = -4.5.
+    // earned 1 - 1.333333333 - 0.6666666667. The lots hold 1.5 + 2.
     CHECK(h.rows()[0].cumulative_pnl == h.rows()[0].pnl - 4.0);
-    CHECK(h.rows()[1].cumulative_pnl == -4.5);
+    CHECK(h.rows()[1].cumulative_pnl == 1 - 1.333333333 - 0.6666666667 - 3.5);
 
     // Every closed row against the snapshot of its lot at the calculation it
     // exited in: the partial's two rows (idx 6), the reversal's two (idx 7),
@@ -527,15 +558,16 @@ void pyramided_partial_reversal() {
     // rows AND the short lot it opened.
     {
         double exit_fee = 0.0;
-        row_from_lot(h.rows()[0], *find_lot(h.snaps.at(6), "L1"), 1.0, &exit_fee);
-        row_from_lot(h.rows()[1], *find_lot(h.snaps.at(6), "L2"), 0.5, &exit_fee);
-        near(exit_fee, kFee);
+        row_from_lot(h.rows()[0], *find_lot(h.snaps.at(6), "L1"), 1.0, 4, &exit_fee);
+        row_from_lot(h.rows()[1], *find_lot(h.snaps.at(6), "L2"), 0.5, 1.5, &exit_fee);
+        near(exit_fee, 1.333333333 + 0.6666666667);
         exit_fee = 0.0;
-        row_from_lot(h.rows()[2], *find_lot(h.snaps.at(7), "L2"), 1.5, &exit_fee);
-        row_from_lot(h.rows()[3], *find_lot(h.snaps.at(7), "L3"), 1.0, &exit_fee);
-        near(exit_fee + h.snaps.at(8)[0].entry_commission, kFee);
+        row_from_lot(h.rows()[2], *find_lot(h.snaps.at(7), "L2"), 1.5, 4.5, &exit_fee);
+        row_from_lot(h.rows()[3], *find_lot(h.snaps.at(7), "L3"), 1.0, 0, &exit_fee);
+        near(exit_fee + h.snaps.at(8)[0].entry_commission,
+             0.8571428571 + 0.5714285714 + 0.5714285714);
         exit_fee = 0.0;
-        row_from_lot(h.rows()[4], *find_lot(h.snaps.at(9), "REV"), 1.0, &exit_fee);
+        row_from_lot(h.rows()[4], *find_lot(h.snaps.at(9), "REV"), 1.0, 1.428571429, &exit_fee);
         near(exit_fee, kFee);
         // The reversal's close and its opening are one execution: the rows it
         // closed and the lot it opened share the exit / entry point.
@@ -770,6 +802,12 @@ void liquidation_shrinks_the_lot() {
 }  // namespace
 
 int main() {
+    test("Recorded on TradingView (2026-12-15): each lot takes its own exit share, derived numbers",
+         equal_exit_shares);
+    test("Recorded on TradingView (2026-12-15): each close uses the whole opening, derived numbers",
+         equal_entry_shares);
+    test("Recorded on TradingView (2026-12-15): subtract entry then exit from profit, derived numbers",
+         profit_after_both_fees);
     test("paid entry costs at each close", balance_at_each_close);
     test("a grouped close keeps the fee until its lot is cut",
          grouped_close_keeps_the_fee_until_its_lot_is_cut);

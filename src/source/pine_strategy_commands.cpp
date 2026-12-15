@@ -4,11 +4,17 @@
 #include "pine_value_admission.hpp"
 #include "pine_value_admit_doors.hpp"
 
+#include <cmath>
 #include <limits>
 
 namespace pineforge::source {
 
 namespace {
+
+// Derived from the locked text: an infinite opening price isn't given; no TradingView reading
+double opening_price(double price) noexcept {
+    return std::isinf(price) ? std::numeric_limits<double>::quiet_NaN() : price;
+}
 
 // The validator deliberately warms Pine state before the first reportable
 // trade.  The legacy source command path ignored commands during that span,
@@ -31,6 +37,8 @@ void PineStrategyHost::strategy_entry(const std::string& id, bool is_long,
                                       const std::string& comment,
                                       const std::string& oca_name, int oca_type,
                                       int qty_type) {
+    limit_price = opening_price(limit_price);
+    stop_price = opening_price(stop_price);
     // Save pre-roll calls for replay before the trading-window gate and
     // before sending them to the link. Unguarded calls are saved too.
     if (detail::capture_pre_roll_command(*this, current_bar_.timestamp, config_, [&] {
@@ -196,6 +204,8 @@ void PineStrategyHost::strategy_order(const std::string& id, bool is_long, doubl
                                       double limit_price, double stop_price,
                                       const std::string& oca_name, int oca_type,
                                       const std::string& comment) {
+    limit_price = opening_price(limit_price);
+    stop_price = opening_price(stop_price);
     if (detail::capture_pre_roll_command(*this, current_bar_.timestamp, config_, [&] {
             return detail::IntentOrder{id, is_long, qty, limit_price, stop_price, oca_name,
                                        oca_type, comment};

@@ -161,7 +161,7 @@ void market_funds_at_call() {
 // can be requested, never the comparison against the quoted price.
 void price_budget_at_the_limit() {
     const double limit = 11.11111111;
-    CHECK(price_budget(100, 3, 3, std::nullopt) == limit);
+    CHECK(opening_price_limit(100, 3, 3) == limit);
     CHECK(price_fits(100, 3, 3, limit, std::nullopt));
     CHECK(!price_fits(100, 3, 3, std::nextafter(limit, Inf), std::nullopt));
 }
@@ -172,11 +172,12 @@ void maintenance_shortfall_at_mark() {
     CHECK(terms.slice(12, 10, 2, 1, 120) == 0);
     CHECK(terms.slice(-12, 10, 2, 1, 119) == 1);
     // TradingView, 2026-12-11: size the call by the margin each unit releases.
-    // The position caps both quantities below. Each replacement is
-    // derived from the rule; the old value had no TradingView reading.
-    CHECK(terms.slice(-12, 10, 2, 1, 81) == 12);  // 4 → 12: 3 whole units × 4
-    CHECK(terms.slice(12, 10, 2, 1, 80) == 12);   // 8 → 12: 4 × 4, capped at 12
-    CHECK(terms.slice(-12, 10, 2, 1, -100) == 12);
+    // Derived from rule 21 (machine play); no TradingView reading
+    // The look counts the shortage. Holdings limit the later order.
+    CHECK(terms.slice(-12, 10, 2, 1, 81) == 12);
+    CHECK(terms.slice(12, 10, 2, 1, 80) == 16);
+    CHECK(terms.slice(-12, 10, 2, 1, -100) == 88);
+    CHECK(terms.slice(12, 10, 2, 1, 80, std::nullopt) == 16);
 
     // TradingView, 2026-12-11: a short at half margin buys back four times
     // the whole units needed to cover the shortfall at the fill-bar high.

@@ -40,15 +40,13 @@
  *      last close 258.503 books 258.50 even with slippage 2 ticks set (a
  *      script close on the same bar would have booked 258.48).
  *   F. Equity curve: points before the shorter run's final bar are identical
- *      to a run that stops one bar earlier; the last point is re-marked to the
- *      flat account. The mark enters trade statistics and the logical
+ *      to a run that stops one bar earlier. The last point values the
+ *      held units. The mark enters trade statistics and the logical
  *      count, while net_profit includes booked closes only.
  *   J. Drawdown / run-up: the compute_equity_stats curve walk reproduces the
  *      engine's scalar extremes with commission and a position open at the
  *      end whose last bar is the trough (or ends a recovery from it) — the
- *      scalars are re-folded from the re-marked curve. A first cut re-marked
- *      the point and left the scalars at the gross fold, and the two
- *      disagreed by the row's commissions exactly there.
+ *      scalars are re-folded from the re-marked curve.
  *   G. Pyramiding: two open slices produce two flagged rows, one per entry,
  *      like every other full close.
  *   H. Aggregated path (1m input -> 5m script): the exit is dated on the
@@ -213,8 +211,8 @@ static void test_open_long_at_end() {
     CHECK_NEAR(rep.metrics.all.net_profit, 258.50 - 252.00, 1e-9);
     CHECK(rep.metrics.all.num_trades == 1);
     CHECK(rep.metrics.longs.num_trades == 1);
-    // The last point is the flat account: the row is closed, nothing is open.
-    CHECK_NEAR(rep.metrics.equity.open_pl, 0.0, 1e-12);
+    // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+    CHECK_NEAR(rep.metrics.equity.open_pl, 258.50 - 252.00, 1e-12);
     CHECK_NEAR(eng.curve().back().equity, 100000.0 + (258.50 - 252.00), 1e-9); // 100,006.50
     BacktestEngine::free_report(&rep);
 }
@@ -283,16 +281,14 @@ static void test_commission_applied_like_a_close() {
         CHECK_NEAR(t.pnl, (258.50 - 252.00) - expect_comm, 1e-12);
         CHECK(t.open_at_end);
     }
-    // The last equity point is the flat account: net of both legs'
-    // commission, like TV's own curve after the range-end close.
+    // The row prices both legs, but the held position paid only for entry.
     ReportC rep{};
     eng.fill_report(&rep);
     const pf_equity_point_t& last = eng.curve().back();
-    CHECK_NEAR(last.open_profit, 0.0, 1e-12);
-    // Derived from rule 25 (machine play); no TradingView reading
-    CHECK_NEAR(last.equity, 100000.0 + rep.metrics.all.net_profit, 1e-9);
-    // Capital + 6.50 gross - 0.5105 commission = 100,005.9895.
-    CHECK_NEAR(last.equity, 100000.0 + (258.50 - 252.00) - (252.00 * 0.001 + 258.50 * 0.001), 1e-9);
+    // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+    CHECK_NEAR(last.open_profit, 258.50 - 252.00, 1e-12);
+    CHECK_NEAR(last.equity, 100000.0 + rep.metrics.all.net_profit + 258.50 * 0.001, 1e-9);
+    CHECK_NEAR(last.equity, 100000.0 + (258.50 - 252.00) - 252.00 * 0.001, 1e-9);
     CHECK_NEAR(rep.metrics.all.commission_paid, 252.00 * 0.001 + 258.50 * 0.001, 1e-12);
     BacktestEngine::free_report(&rep);
 }
@@ -314,10 +310,9 @@ static void test_mark_is_rounded_close_without_slippage() {
     }
 }
 
-// F. Equity curve before the last bar is untouched; the last point is the
-//    flat account.
+// F. Ending the feed marks the held position and its paid fee.
 static void test_equity_curve_earlier_points_unchanged() {
-    std::printf("-- F: earlier equity points unchanged, last point re-marked flat --\n");
+    std::printf("-- F: the last point includes the paid entry fee --\n");
     auto bars = daily_bars(6, 262.00);
     bars[3].close = 248.00; bars[3].low = 246.00;      // an interior drawdown bar
     bars[4].close = 256.00; bars[4].high = 266.00;
@@ -335,25 +330,23 @@ static void test_equity_curve_earlier_points_unchanged() {
         CHECK_NEAR(full.curve()[i].equity, shorter.curve()[i].equity, 1e-12);
         CHECK_NEAR(full.curve()[i].open_profit, shorter.curve()[i].open_profit, 1e-12);
     }
-    // Point 4 of the full run is the bar the shorter run ended on: the full
-    // run's copy still carries the mark-to-market (the position was open at
-    // that bar's close), i.e. the pre-fix reading, since nothing was
-    // flattened there.
+    // The same held unit paid its entry fee in both runs. The length
+    // of the feed cannot affect the account at this mark.
+    // Derived from rule 17 (machine play); no TradingView reading
+    const double paid = 252.00 * 0.001;
     CHECK_NEAR(full.curve()[4].open_profit, 256.00 - 252.00, 1e-9); // gross mark = 4.00
-    CHECK_NEAR(full.curve()[4].equity, 100000.0 + (256.00 - 252.00), 1e-9);
-    // The shorter run flattened on ITS last bar (bar 4): its last point is
-    // flat at the net of commission.
-    // Commission 0.252 + 0.256 = 0.508; shorter net PnL = 4 - 0.508 = 3.492.
-    const double comm4 = 252.00 * 0.001 + 256.00 * 0.001;
-    CHECK_NEAR(shorter.curve()[4].open_profit, 0.0, 1e-12);
-    CHECK_NEAR(shorter.curve()[4].equity, 100000.0 + (256.00 - 252.00) - comm4, 1e-9);
+    CHECK_NEAR(full.curve()[4].equity, 100000.0 + (256.00 - 252.00) - paid, 1e-9);
+    // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+    // The shorter run marks the same position at the same price.
+    CHECK_NEAR(shorter.curve()[4].open_profit, 256.00 - 252.00, 1e-12);
+    CHECK_NEAR(shorter.curve()[4].equity, 100000.0 + (256.00 - 252.00) - paid, 1e-9);
     // Report identities on the full run.
     ReportC rep{};
     full.fill_report(&rep);
     const pf_equity_point_t& last = full.curve().back();
-    CHECK_NEAR(last.open_profit, 0.0, 1e-12);
-    // Derived from rule 25 (machine play); no TradingView reading
-    CHECK_NEAR(last.equity, 100000.0 + rep.metrics.all.net_profit + last.open_profit, 1e-9);
+    // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+    CHECK_NEAR(last.open_profit, 262.00 - 252.00, 1e-12);
+    CHECK_NEAR(last.equity, 100000.0 + last.open_profit - paid, 1e-9);
     // Full net PnL = 10 - (0.252 + 0.262) = 9.486.
     // Derived from rule 25 (machine play); no TradingView reading
     CHECK_NEAR(rep.metrics.all.net_profit, (262.00 - 252.00) - (252.00 * 0.001 + 262.00 * 0.001), 1e-9);
@@ -526,17 +519,13 @@ static void test_walk_reproduces_scalar_extremes_at_the_end() {
         eng.fill_report(&rep);
         CHECK_NEAR(rep.metrics.equity.max_equity_drawdown, eng.max_dd(), 1e-9);
         CHECK_NEAR(rep.metrics.equity.max_equity_runup, eng.max_ru(), 1e-9);
-        // The drawdown runs from the peak mark (266.00, gross) to the
-        // re-marked last point (236.00 net of both legs' commission): the
-        // first cut's scalars still read the gross 266.00 - 236.00 here.
-        // Peak-to-final loss 30 + commissions (0.252 + 0.236) = 30.488.
-        CHECK_NEAR(eng.max_dd(), (266.00 - 236.00) + (252.00 * 0.001 + 236.00 * 0.001), 1e-9);
+        // Derived from rule 17 (machine play); no TradingView reading
+        CHECK_NEAR(eng.max_dd(), 266.00 - 236.00, 1e-9);
         BacktestEngine::free_report(&rep);
     }
     // Mirrored: peak on bar 2, trough on bar 3, and the run-up from that
     // trough ends on the LAST bar (below the peak, so the trough is not
-    // reset): the scalar reads the re-marked last point, net of the row's
-    // commissions, where the first cut still read the gross mark.
+    // reset). The last point includes only the paid fee.
     {
         auto bars = daily_bars(6, 262.00);
         bars[2].close = 266.00; bars[2].high = 268.00;
@@ -551,10 +540,8 @@ static void test_walk_reproduces_scalar_extremes_at_the_end() {
         eng.fill_report(&rep);
         CHECK_NEAR(rep.metrics.equity.max_equity_drawdown, eng.max_dd(), 1e-9);
         CHECK_NEAR(rep.metrics.equity.max_equity_runup, eng.max_ru(), 1e-9);
-        // Run-up from the trough mark (244.00, gross) to the re-marked last
-        // point (262.00 net of commission).
-        // Trough-to-final gain 18 - commissions (0.252 + 0.262) = 17.486.
-        CHECK_NEAR(eng.max_ru(), (262.00 - 244.00) - (252.00 * 0.001 + 262.00 * 0.001), 1e-9);
+        // Derived from rule 17 (machine play); no TradingView reading
+        CHECK_NEAR(eng.max_ru(), 262.00 - 244.00, 1e-9);
         BacktestEngine::free_report(&rep);
     }
 }

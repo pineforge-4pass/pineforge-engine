@@ -1145,9 +1145,9 @@ public:
     void complete_script(const std::vector<Bar>& bars) {
         reconcile();
         if (!coof_ && !script.final.empty()) {
-            // Independently reconstruct the final gross append-time mark:
-            // 100 units at 100, 100 at 102, terminal close 105. Net M05
-            // equity is 100758.8; R's equity is 100800.
+            // Independently reconstruct the final append-time mark:
+            // 100 units at 100, 100 at 102, terminal close 105.
+            // The final account mark takes out 20.20 in paid fees.
             auto final = script.final;
             script = {};
             for (std::size_t i = 0; i < final.size(); ++i) {
@@ -1155,7 +1155,8 @@ public:
                 if (i + 1 == final.size()) {
                     p.open_profit = (bars.back().close - bars[0].close) * 100.
                         + (bars.back().close - bars[2].close) * 100.;
-                    p.equity = 100000. + p.open_profit;
+                    // Derived from rule 17 (machine play); no TradingView reading
+                    p.equity = 100000. + (p.open_profit - (10. + 10.20));
                 }
                 script.append(p);
             }
@@ -1196,9 +1197,11 @@ void amended_pine_rows() {
         STREAM_CHECK(host.last_error().empty());
         const auto report = mt::capture(host);
         STREAM_CHECK(report.curve.size() == bars.size());
-        const double net = (105. - 100.) * 100. - (100. + 105.) * 100. * .1 / 100.
-                         + (105. - 102.) * 100. - (102. + 105.) * 100. * .1 / 100.;
-        STREAM_CHECK(mt::same(report.curve.back().equity, 100000. + net));
+        // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+        const double gross = (105. - 101.) * 200.;
+        const double paid = (100. + 102.) * 100. * .1 / 100.;
+        STREAM_CHECK(mt::same(report.curve.back().open_profit, gross));
+        STREAM_CHECK(mt::same(report.curve.back().equity, 100000. + (gross - paid)));
         if (coof) STREAM_CHECK(host.terminal_amendments >= 2);
     }
 }

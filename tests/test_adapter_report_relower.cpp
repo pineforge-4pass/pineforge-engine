@@ -237,16 +237,18 @@ void emit(const char* symbol, const Observed& got) {
 // each); every curve point, row, drawdown, runup, script-bar and source-body value moved 0. Cause: the exit and trade
 // scratch folds of 3c6f46d159 and the provider's context.versions of 4b5ef3dd28; design, not a bug. The harvest owns
 // these values, never edit one by hand.
+// Derived from rule 17 (machine play); no TradingView reading
+// Each open order paid two. Closing the order moves that cost into its row.
 constexpr Point kOrdinary_curve[] = {
     {1736121600000LL, 10000, 0},
     {1736121660000LL, 10000, 0},
     {1736121720000LL, 10000, 0},
-    {1736121780000LL, 10000.5, 0.5},
-    {1736121840000LL, 10002, 2},
-    {1736121900000LL, 10001.5, 1.5},
-    {1736121960000LL, 9999.5, -0.5},
-    {1736122020000LL, 9999, -1},
-    {1736122080000LL, 9998.5, -1.5},
+    {1736121780000LL, 9998.5, 0.5},
+    {1736121840000LL, 10000, 2},
+    {1736121900000LL, 9999.5, 1.5},
+    {1736121960000LL, 9997.5, -0.5},
+    {1736122020000LL, 9997, -1},
+    {1736122080000LL, 9996.5, -1.5},
     {1736122140000LL, 9994, 0},
     {1736122200000LL, 9994, 0},
     {1736122260000LL, 9994, 0},
@@ -257,11 +259,12 @@ constexpr Point kOrdinary_curve[] = {
     {1736122560000LL, 9994, 0},
     {1736122620000LL, 9994, 0},
     {1736122680000LL, 9994, 0},
-    {1736122740000LL, 9994.5, 0.5},
-    {1736122800000LL, 9996.5, 2.5},
-    {1736122860000LL, 9992.5, -1.5},
-    {1736122920000LL, 9991.5, -2.5},
-    {1736122980000LL, 9982.5, 0},
+    {1736122740000LL, 9992.5, 0.5},
+    {1736122800000LL, 9992.5, 2.5},
+    {1736122860000LL, 9988.5, -1.5},
+    {1736122920000LL, 9987.5, -2.5},
+    // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+    {1736122980000LL, 9986.5, -3.5},
 };
 // expectation corrected (kOrdinary_hashes, 24 of 24 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the curves, rows and marks did not move:
 //   14428523588319070169ull -> 12639766645888297560ull
@@ -465,36 +468,39 @@ constexpr Row kOrdinary_rows[] = {
     {1736122740000LL, 1736122980000LL, 101.75, 101.25, 2, -5, 4, 0.5, 4.5, 1, 1},
     {1736122800000LL, 1736122980000LL, 102.5, 101.25, 2, -6.5, 4, 0, 6, 1, 1},
 };
-constexpr double kOrdinary_max_drawdown = 19.5;
-constexpr double kOrdinary_max_runup = 2.5;
+// Derived from rule 17 (machine play); no TradingView reading
+constexpr double kOrdinary_max_drawdown = 13.5;
+constexpr double kOrdinary_max_runup = 0;
 constexpr std::int64_t kOrdinary_script_bars = 24LL;
 constexpr int kOrdinary_source_bodies = 24;
 
+// Derived from rule 17 (machine play); no TradingView reading
 constexpr Point kCalcOnOrderFills_curve[] = {
     {1736121600000LL, 10000, 0},
     {1736121660000LL, 10000, 0},
     {1736121720000LL, 10000, 0},
-    {1736121780000LL, 10000.5, 0.5},
-    {1736121840000LL, 10002, 2},
-    {1736121900000LL, 10001.5, 1.5},
-    {1736121960000LL, 9999.5, -0.5},
-    {1736122020000LL, 9999, -1},
+    {1736121780000LL, 9998.5, 0.5},
+    {1736121840000LL, 10000, 2},
+    {1736121900000LL, 9999.5, 1.5},
+    {1736121960000LL, 9997.5, -0.5},
+    {1736122020000LL, 9997, -1},
     {1736122080000LL, 9994, 0},
     {1736122140000LL, 9994, 0},
     {1736122200000LL, 9994, 0},
-    {1736122260000LL, 9994.5, 0.5},
-    {1736122320000LL, 9994.5, 0.5},
-    {1736122380000LL, 9994, 0},
-    {1736122440000LL, 9993.5, -0.5},
-    {1736122500000LL, 9991.5, -2.5},
-    {1736122560000LL, 9991.5, -2.5},
-    {1736122620000LL, 9994.5, 0.5},
-    {1736122680000LL, 9994.5, 0.5},
-    {1736122740000LL, 9997.5, 3.5},
-    {1736122800000LL, 10000.5, 6.5},
-    {1736122860000LL, 9996.5, 2.5},
-    {1736122920000LL, 9995.5, 1.5},
-    {1736122980000LL, 9986.5, 0},
+    {1736122260000LL, 9992.5, 0.5},
+    {1736122320000LL, 9992.5, 0.5},
+    {1736122380000LL, 9992, 0},
+    {1736122440000LL, 9991.5, -0.5},
+    {1736122500000LL, 9989.5, -2.5},
+    {1736122560000LL, 9987.5, -2.5},
+    {1736122620000LL, 9990.5, 0.5},
+    {1736122680000LL, 9990.5, 0.5},
+    {1736122740000LL, 9993.5, 3.5},
+    {1736122800000LL, 9996.5, 6.5},
+    {1736122860000LL, 9992.5, 2.5},
+    {1736122920000LL, 9991.5, 1.5},
+    // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+    {1736122980000LL, 9990.5, 0.5},
 };
 // expectation corrected (kCalcOnOrderFills_hashes, 24 of 24 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the curves, rows and marks did not move:
 //   5884693225938450662ull -> 13161340968273075943ull
@@ -712,21 +718,23 @@ constexpr Row kCalcOnOrderFills_rows[] = {
     {1736122260000LL, 1736122980000LL, 102, 101.25, 2, -5.5, 4, 0, 6.5, 1, 1},
     {1736122560000LL, 1736122980000LL, 100.25, 101.25, 2, -2, 4, 3.5, 3, 1, 1},
 };
-constexpr double kCalcOnOrderFills_max_drawdown = 15.5;
+// Derived from rule 17 (machine play); no TradingView reading
+constexpr double kCalcOnOrderFills_max_drawdown = 12.5;
 constexpr double kCalcOnOrderFills_max_runup = 9;
 constexpr std::int64_t kCalcOnOrderFills_script_bars = 24LL;
 constexpr int kCalcOnOrderFills_source_bodies = 28;
 
+// Derived from rule 17 (machine play); no TradingView reading
 constexpr Point kSuppressedTail_curve[] = {
     {1736121600000LL, 10000, 0},
     {1736121660000LL, 10000, 0},
     {1736121720000LL, 10000, 0},
-    {1736121780000LL, 10000.5, 0.5},
-    {1736121840000LL, 10002, 2},
-    {1736121900000LL, 10001.5, 1.5},
-    {1736121960000LL, 9999.5, -0.5},
-    {1736122020000LL, 9999, -1},
-    {1736122080000LL, 9998.5, -1.5},
+    {1736121780000LL, 9998.5, 0.5},
+    {1736121840000LL, 10000, 2},
+    {1736121900000LL, 9999.5, 1.5},
+    {1736121960000LL, 9997.5, -0.5},
+    {1736122020000LL, 9997, -1},
+    {1736122080000LL, 9996.5, -1.5},
     {1736122140000LL, 9994, 0},
     {1736122200000LL, 9994, 0},
     {1736122260000LL, 9994, 0},
@@ -737,11 +745,12 @@ constexpr Point kSuppressedTail_curve[] = {
     {1736122560000LL, 9994, 0},
     {1736122620000LL, 9994, 0},
     {1736122680000LL, 9994, 0},
-    {1736122740000LL, 9994.5, 0.5},
-    {1736122800000LL, 9996.5, 2.5},
-    {1736122860000LL, 9992.5, -1.5},
-    {1736122920000LL, 9991.5, -2.5},
-    {1736122980000LL, 9982.5, 0},
+    {1736122740000LL, 9992.5, 0.5},
+    {1736122800000LL, 9992.5, 2.5},
+    {1736122860000LL, 9988.5, -1.5},
+    {1736122920000LL, 9987.5, -2.5},
+    // Derived from rule 17 and rule 25 (machine play); no TradingView reading
+    {1736122980000LL, 9986.5, -3.5},
 };
 // expectation corrected (kSuppressedTail_hashes, 24 of 24 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19); the curves, rows and marks did not move:
 //   14428523588319070169ull -> 12639766645888297560ull
@@ -945,8 +954,9 @@ constexpr Row kSuppressedTail_rows[] = {
     {1736122740000LL, 1736122980000LL, 101.75, 101.25, 2, -5, 4, 0.5, 4.5, 1, 1},
     {1736122800000LL, 1736122980000LL, 102.5, 101.25, 2, -6.5, 4, 0, 6, 1, 1},
 };
-constexpr double kSuppressedTail_max_drawdown = 19.5;
-constexpr double kSuppressedTail_max_runup = 2.5;
+// Derived from rule 17 (machine play); no TradingView reading
+constexpr double kSuppressedTail_max_drawdown = 13.5;
+constexpr double kSuppressedTail_max_runup = 0;
 constexpr std::int64_t kSuppressedTail_script_bars = 24LL;
 constexpr int kSuppressedTail_source_bodies = 23;
 

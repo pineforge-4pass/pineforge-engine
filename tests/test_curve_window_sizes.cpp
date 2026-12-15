@@ -132,7 +132,8 @@ void extremes_read_cost(const pineforge::metrics::ScratchCurveRegion& region,
     held.equity = points.back().equity + 17.0;
     double expected[] = {10000.0, 10000.0, 0.0, 0.0};
     const auto fold = [&](double equity) {
-        if (equity > expected[0]) {
+        // Derived from rule 17 (machine play); no TradingView reading
+        if (equity >= expected[0]) {
             expected[0] = equity;
             expected[1] = equity;
         }

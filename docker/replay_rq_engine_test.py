@@ -216,7 +216,8 @@ def test_unamended_and_terminal_rows_have_neutral_markers_and_terminal_equity_op
     rq.assert_q_schedule(result.document, "ordinary")
     last = result.document["equity_curve"][-1]
     assert last["equity_basis"] == "range_end"
-    rq.same(last["open_profit"], 0.0)
+    # Derived from rule 17 and rule 25 (machine play); no TradingView reading
+    rq.same(last["open_profit"], 144.0 - 128.0)
     assert rq.bits(last["equity"]) != rq.bits(10000.0 + result.document["replay"]["net_profit_sum"])
 
 

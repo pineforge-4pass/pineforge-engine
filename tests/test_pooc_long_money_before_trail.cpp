@@ -72,7 +72,8 @@ void test_rounding_slice_precedes_resolved_trail() {
                 if (engine.rows().size() != 2) continue;
                 const auto& margin = engine.rows()[0];
                 const auto& trail = engine.rows()[1];
-                CHECK(margin.exit_id == "__margin_call__");
+                // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
+                CHECK(margin.exit_id == "Close position order");
                 CHECK(near(margin.qty, 1.0));
                 CHECK(margin.entry_time == 1000 && margin.exit_time == 2000);
                 CHECK(near(margin.entry_price, 1.15226));
@@ -145,7 +146,8 @@ void test_later_waypoint_cannot_precede_the_trail_fill() {
         const auto& first = *engine.rows().begin();
         CHECK(first.exit_time == 2000);
         if (no_exit) {
-            CHECK(first.exit_id == "__margin_call__");
+            // Recorded on TradingView (margin-call names reading): order id "Margin call N", exit id "Close position order", comment "Margin call".
+            CHECK(first.exit_id == "Close position order");
             CHECK(near(first.qty, 1.0));
             CHECK(near(first.exit_price, 1.15285));
             CHECK(near(engine.rows().back().qty, 866830.25));

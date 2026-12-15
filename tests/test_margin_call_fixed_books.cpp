@@ -235,9 +235,7 @@ int main() {
     ok &= beside_close("R5", 8,
         {{"N", 1, 40, 110}, {"K", 2, -8, 100}, {call, 2, -16, 100}}, 16);
 
-    // R6, recording 3: a covered next point keeps the fill's call.
-    // Derived, not measured: turning at 100 leaves 940 against 1000.
-    // At the high 1340 covers 1200. The old limit of 117.5 would fail.
+    // Recorded on TradingView (recovery reading).
     Book inside(1040, .5, [](Book& b, int i) {
         if (i == 0) b.send({no::Transact{-10}, "first", ""}, false);
         if (i == 1) b.send({no::Transact{30}, "turn", "", no::Stop{100}}, true);

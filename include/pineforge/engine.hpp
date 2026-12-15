@@ -32,6 +32,7 @@
 #include "position_close_obligation.hpp"
 #include "order_action.hpp"
 #include "price_grid.hpp"
+#include "order_money.hpp"
 #include "order_cancellation.hpp"
 #include "leg_activation.hpp"
 #include "exit_leg_lifecycle.hpp"
@@ -190,7 +191,7 @@ enum class OpenedLotFillPoint : std::uint8_t {
 struct PyramidEntry {
     double price;
     int64_t time;
-    double qty;
+    double qty = 0.0;
     std::string entry_id;
     int entry_bar_index = -1;
     std::string entry_comment;
@@ -205,15 +206,9 @@ struct PyramidEntry {
     // them. Both default false (nothing declared masks nothing).
     bool skip_entry_bar_high = false;
     bool skip_entry_bar_low = false;
-    // Entry-leg commission in account currency at this slice's actual fill
-    // boundary. Percentage commission depends on quote->account FX, so an
-    // effective-time provider must not retroactively reprice this already-paid
-    // fee when a later rate becomes active. Partial realization allocates this
-    // paid cost proportionally and leaves only the unconsumed cost on the lot,
-    // independently of the current fee schedule. NaN is reserved for legacy/
-    // synthetic injection; every production entry path captures a real quote.
-    double entry_commission_account =
-        std::numeric_limits<double>::quiet_NaN();
+    // Charge paid at the opening rate. A cut changes only the quantity
+    // held, never the price paid for the original lot.
+    double entry_commission_account = 0.0;
     // Monotonic per-run identity of the request record object whose broker fill
     // created this physical lot. Unlike Pine's user-visible entry_id, an
     // incarnation is never reused by same-id replacements or later calls.
@@ -230,6 +225,19 @@ struct PyramidEntry {
     double sampled_max_drawdown = std::numeric_limits<double>::quiet_NaN();
     // Number of rows already closed when this lot entered, even on a tie.
     uint64_t closes_before_entry = 0;
+    double opening_qty = qty;
+
+    // A host can supply a whole lot by assigning qty after construction.
+    double opening_units() const { return std::max(opening_qty, qty); }
+
+    double unit_fee() const {
+        return order_action::entry_fee_per_unit(entry_commission_account, opening_units());
+    }
+
+    double entry_fee(double part) const {
+        if (part <= 0.0) return 0.0;
+        return order_action::commission_share(entry_commission_account, part, opening_units());
+    }
 
     void scale_excursions(double share) noexcept {
         max_runup *= share;
@@ -536,9 +544,6 @@ using ExitLegLifecycle = exit_legs::Lifecycle;
 
 // default_qty_type constants (matches TradingView)
 enum class QtyType { FIXED = 0, PERCENT_OF_EQUITY = 1, CASH = 2 };
-
-// commission_type constants
-enum class CommissionType { PERCENT = 0, CASH_PER_ORDER = 1, CASH_PER_CONTRACT = 2 };
 
 // A tick size that depends on the price (issue #1189), for any market:
 // ascending price thresholds, the tick below each, and the tick at and above
@@ -1139,7 +1144,7 @@ protected:
         const execution::ReverseTo& reversal,
         const execution::Fill& fill,
         const execution::LifecycleEffects& lifecycle);
-    // Native account value: realized balance plus marked physical lots minus
+    // Native account value: realized balance plus the marked position minus
     // their remaining paid entry costs, for every fee type. No Pine sizing or
     // end-of-range reporting convention participates in this value.
     double marked_equity(double price) const;
@@ -1177,6 +1182,8 @@ protected:
     double accounting_price(double price) const {
         return internal::accounting_price(price, syminfo_.mintick);
     }
+    double calculation_mark(double chart_price) const;
+    double chart_close_mark() const { return calculation_mark(current_bar_.close); }
     double round_to_mintick(double price) const {
         return order_action::nearest_tick(price, price_tick_at(price), 0).mark;
     }
@@ -1276,31 +1283,23 @@ protected:
     // calc_commission at an explicit account-currency rate `fx`: what a row
     // that converts at a rate of its own charges.
     double calc_commission_at(double fill_price, double qty, double fx) const {
-        switch (commission_type_) {
-            case CommissionType::PERCENT:
-                return fill_price * qty * syminfo_.pointvalue
-                       * fx
-                       * (commission_value_ / 100.0);
-            case CommissionType::CASH_PER_ORDER:
-                return commission_value_;
-            case CommissionType::CASH_PER_CONTRACT:
-                return commission_value_ * qty;
-        }
-        return 0.0;
+        return order_action::fill_commission(commission_type_, commission_value_, fill_price,
+                                             syminfo_.pointvalue, fx, qty);
     }
 
-    // Read the paid entry fee for a still-open pyramid slice. Production entry
-    // paths always initialize the snapshot. The fallback keeps hand-constructed
-    // PyramidEntry fixtures source-compatible without weakening real lifecycle
-    // behavior.
+    double execution_commission_at(double price, double units, double fx) const {
+        // Kept at the earlier value: no TradingView reading yet.
+        return calc_commission_at(std::abs(price), units, fx);
+    }
+
+    // Quote the entire order before dividing it among the trades.
+    double execution_ticket(const execution::Fill& fill, double units, double fx) const;
+
     double open_entry_commission(const PyramidEntry& pe) const {
-        return std::isfinite(pe.entry_commission_account)
-            ? pe.entry_commission_account
-            : calc_commission(pe.price, pe.qty);
+        return allocated_entry_commission(pe, pe.qty);
     }
 
-    // READ-running-1215 gives the amount, not an order of addition.
-    // We add the fees in book order.
+    // Add paid entry charges in book order.
     double open_entry_fees(const std::vector<PyramidEntry>& lots) const {
         double paid = 0.0;
         for (const auto& lot : lots) paid += open_entry_commission(lot);
@@ -1308,22 +1307,20 @@ protected:
     }
 
     double allocated_entry_commission(const PyramidEntry& pe, double units) const {
-        if (units <= 0.0) return 0.0;
-        const double paid = open_entry_commission(pe);
-        return units >= pe.qty ? paid : paid * (units / pe.qty);
+        return pe.entry_fee(units);
     }
 
     void snapshot_entry_commission(PyramidEntry& pe) const {
+        pe.opening_qty = pe.qty;
         pe.entry_commission_account = calc_commission(pe.price, pe.qty);
     }
 
     // --- Lot-increment floors ---
-    // Rule 18c: count whole steps from the decimal request. Convert back
-    // with the decimal step so a binary product cannot add a fraction.
+    // Rule 18c: count whole steps from the decimal request.
     double apply_qty_step(double qty) const {
         if (qty_step_ <= 0.0 || !std::isfinite(qty) || qty <= 0.0) return qty;
         const double steps = order_action::asked_step_count(qty, qty_step_);
-        return std::min(qty, static_cast<double>(steps * order_action::decimal_amount(qty_step_)));
+        return order_action::step_units(steps, qty_step_);
     }
 
     // A separate floor for a percent-derived exit leg: 50% of an on-grid
@@ -1342,7 +1339,7 @@ protected:
     // such rows); the exact-fraction bracket probe's 30%-of-1 legs pin the no-op.
     double apply_exit_qty_step(double qty) const {
         if (qty_step_ <= 0.0 || !std::isfinite(qty) || qty <= 0.0) return qty;
-        double floored = std::floor(qty / qty_step_ + 1e-6) * qty_step_;
+        const double floored = order_action::step_units(std::floor(qty / qty_step_ + 1e-6), qty_step_);
         return floored < qty ? floored : qty;
     }
 
@@ -1420,22 +1417,41 @@ protected:
         return std::abs(position_qty_ * position_entry_price_) * syminfo_.pointvalue;
     }
 
-    // Mark-to-market open profit in account currency. The point-value
-    // multiplier keeps this consistent with realized PnL
-    // (build_close_trade_with_costs)
-    // so equity = capital + net_profit + open_profit stays in one unit.
+    // The average already weights the booked prices. It need not be on
+    // the tick grid. Only the new mark needs the accounting price here.
+    double position_profit_at(PositionSide side, double average, double qty,
+                              double price, double fx) const {
+        if (side == PositionSide::FLAT) return 0.0;
+        return order_machine::position_profit(average, accounting_price(price),
+            side == PositionSide::SHORT ? -qty : qty, syminfo_.pointvalue, fx);
+    }
+
+    // Gross open profit. Paid entry fees belong to the account, once.
     double open_profit(double current_price) const {
         if (position_side_ == PositionSide::FLAT) return 0.0;
         return open_profit_at(current_price, active_account_currency_fx());
     }
     // open_profit at an explicit account-currency rate `fx`.
     double open_profit_at(double current_price, double fx) const {
-        if (position_side_ == PositionSide::FLAT) return 0.0;
-        double open = 0.0;
-        for (const auto& lot : pyramid_entries_)
-            open += lot_profit(lot.price, current_price, lot.qty,
-                               position_side_ == PositionSide::LONG, fx);
-        return open;
+        return position_profit_at(position_side_, position_entry_price_, position_qty_,
+                                  current_price, fx);
+    }
+
+    // Rule 17: the account carries the entry fees on the remaining units.
+    double net_open_profit(double gross) const {
+        return gross - open_entry_fees(pyramid_entries_);
+    }
+
+    double mark_open_position(pf_equity_point_t& last, double price, double fx) const {
+        last.open_profit = open_profit_at(price, fx);
+        return net_open_profit(last.open_profit);
+    }
+
+    void mark_range_end_equity(pf_equity_point_t& last, report::EquityBasis basis) const {
+        const double open = mark_open_position(
+            last, range_end_trades_.mark_price_, range_end_trades_.account_fx_);
+        last.equity = current_equity() + open;
+        amend_report_replay_point(last.time_ms, basis, open);
     }
 
     int count_wintrades() const { return win_trades_count_; }
@@ -1781,21 +1797,19 @@ protected:
     // not the report. A policy that also records the curve folds and appends
     // at one instant, so a re-walk of the curve through fold_equity_extreme
     // reproduces the scalars bit for bit (scheduler_record_range_end uses it).
+    static void fold_equity_point(double eq, double& peak, double& trough,
+                                  double& drawdown, double& runup) {
+        // Returning to the peak ends the recovery before this point scores.
+        if (eq >= peak) peak = trough = eq;
+        if (eq < trough) trough = eq;
+        drawdown = std::max(drawdown, peak - eq);
+        runup = std::max(runup, eq - trough);
+    }
     void fold_equity_extreme(double eq) {
-        if (eq > max_equity_) {
-            max_equity_ = eq;
-            min_equity_ = eq;  // reset trough on new peak
-        }
-        if (eq < min_equity_) {
-            min_equity_ = eq;
-        }
-        double dd = max_equity_ - eq;
-        if (dd > max_drawdown_) max_drawdown_ = dd;
-        double ru = eq - min_equity_;
-        if (ru > max_runup_) max_runup_ = ru;
+        fold_equity_point(eq, max_equity_, min_equity_, max_drawdown_, max_runup_);
     }
     void update_equity_extremes() {
-        fold_report_equity_extreme(current_equity() + open_profit(current_bar_.close));
+        fold_report_equity_extreme(current_equity() + net_open_profit(open_profit(chart_close_mark())));
 
         // --- Update max_contracts_held_* running peaks ---
         double abs_qty = std::abs(position_qty_);
@@ -1831,21 +1845,15 @@ protected:
             first_bar_open_ = current_bar_.open;
         pf_equity_point_t p;
         p.time_ms = script_bar_ts;
-        p.open_profit = open_profit(current_bar_.close);
-        p.equity = current_equity() + p.open_profit;
+        const double open = mark_open_position(p, chart_close_mark(), active_account_currency_fx());
+        p.equity = current_equity() + open;
         if (summary) {
             if (!equity_curve_.empty()) {
                 const auto& held = equity_curve_.back();
                 summary_equity_fold_.replace_last(
                     held, report_equity_month_key(held.time_ms));
                 auto& prefix = summary_broker_equity_prefix_;
-                const double eq = held.equity;
-                if (eq > prefix[0]) prefix[0] = prefix[1] = eq;
-                if (eq < prefix[1]) prefix[1] = eq;
-                const double dd = prefix[0] - eq;
-                if (dd > prefix[2]) prefix[2] = dd;
-                const double ru = eq - prefix[1];
-                if (ru > prefix[3]) prefix[3] = ru;
+                fold_equity_point(held.equity, prefix[0], prefix[1], prefix[2], prefix[3]);
             }
             summary_equity_fold_.fold(
                 p, report_equity_month_key(p.time_ms),
@@ -2090,7 +2098,7 @@ protected:
     void append_quoted_lot(PyramidEntry lot, double total_qty, double average_price);
     // Opens a new position cycle with `lot` as its only lot: a fresh cycle
     // id, the per-position state reset, and the stream observation recorded.
-    void open_quoted_position(PositionSide requested, PyramidEntry lot);
+    void open_quoted_position(PositionSide requested, PyramidEntry lot, double average_price);
 
     void record_close_trade(Trade trade, double outstanding);
     void validate_close_trade_counters(const Trade* rows, size_t count) const;
@@ -2100,7 +2108,11 @@ protected:
     // order followed by the opening share (zero when there is no opening).
     std::vector<double> quote_execution_commissions(
         const std::vector<double>& closed_units, double opening_units,
-        const execution::Fill& fill, double fx) const;
+        const execution::Fill& fill, double fx, double& ticket) const;
+    double quote_execution_costs(const execution::Fill& fill, double fx,
+        const double* closed_units, size_t count, double opening_units,
+        double* close_costs, double& open_cost,
+        const char* units_site, const char* ticket_site) const;
     // The Trade row a close of ``close_qty`` of ``pe`` at ``fill_price`` on
     // the current bar would record (pnl, pnl_pct, commission, excursions, bar
     // indexes), without its bookkeeping: the settlement builds it here and
@@ -3043,7 +3055,7 @@ private:
     void compute_report_sink_trade_metrics(ReportC* out,
                                            const TradeC* open_rows, int count) const;
     void write_report_sink_trades(const TradeC* open_rows, int count) const;
-    // READ-running-1215: each open row starts with closed profits less
+    // Each open row starts with closed profits less
     // the entry fees of all lots still open at the end. Add only this
     // row's profit, which already includes its own entry fee.
     double total_at_mark(double pnl) const {
@@ -3111,7 +3123,8 @@ public:
     double lot_profit(double entry, double mark, double units, bool is_long, double fx) const {
         const double start = accounting_price(entry);
         const double end = accounting_price(mark);
-        return (is_long ? end - start : start - end) * units * syminfo_.pointvalue * fx;
+        return order_machine::position_profit(start, end, is_long ? units : -units,
+                                              syminfo_.pointvalue, fx);
     }
 
     // The additive C ABI delegates here; receipt queries never bind a consumer.

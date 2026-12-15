@@ -1334,7 +1334,7 @@ int main() {
         arts.push_back(make_art(id, spec, host, fed_three, kOpen104, before));
     }
 
-    // F4: adding a same-side lot would exceed the resulting-book lot limit.
+    // F4: the filled lot already occupies the last place at the second call.
     {
         const int before = failures;
         FixtureHost host;
@@ -1342,18 +1342,25 @@ int main() {
         spec.max_open_lots = 1;
         host.script = [](FixtureHost& h, const Bar&, const NativeDecisionContext&) {
             if (h.callbacks == 1) h.submit_market(tx(1.0, "first"));
-            if (h.callbacks == 2) h.submit_market(tx(1.0, "second"));
+            if (h.callbacks == 2) {
+                const auto result = h.submit_market(tx(1.0, "second"));
+                CHECK(result.status == SubmitStatus::Rejected && !result.handle);
+                CHECK(result.reason == RequestRejectReason::PlacementAdmission);
+            }
         };
         require_applied_setup(host, spec);
         host.run(three_cross, 3);
         expect_completed(host);
         const auto events = copy_commands(host);
         CHECK(count_applied(events) == 1);
-        CHECK(count_kind(events, "MatchRejected") == 1);
+        CHECK(count_kind(events, "Accepted") == 1);
+        CHECK(count_kind(events, "Rejected") == 1);
+        CHECK(count_kind(events, "MatchRejected") == 0);
         bool lots_reason = false;
         for (const auto& e : events) {
-            if (const auto* mr = as_event<MatchRejectedEvent>(e))
-                lots_reason = mr->reason == MatchRejectReason::MaxOpenLots;
+            if (const auto* refused = as_event<RejectedEvent>(e))
+                lots_reason = refused->request.label == "second"
+                    && refused->reason == RequestRejectReason::PlacementAdmission;
         }
         CHECK(lots_reason);
         CHECK(host.trade_count() == 0);
