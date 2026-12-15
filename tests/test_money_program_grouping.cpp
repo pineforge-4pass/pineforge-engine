@@ -68,6 +68,20 @@ bool average_at_call() {
         && check("buy across the tie", buy.units, 8);
 }
 
+// Derived from rule 17 and rule 21 (machine play); no TradingView reading
+bool funded_long() {
+    Account account({1, 0.01}, {0.30});
+    // (3 * 0.10) / 3 gives 0.10000000000000002. At the fill and the
+    // next look, equity is one double below the required 0.30.
+    const auto entry = account.booked({1, 3, 0.10, true, 0, 3, {}}, 0);
+    bool ok = check("equity at entry", account.equity(0.10), 0.29999999999999993);
+    ok &= check("long at entry", entry.sent, true);
+    ok &= check("long at entry mark", account.look(0.10, 0).sent, true);
+    // At nine ticks equity is still just below the required 0.27.
+    ok &= check("long at low", account.look(0.09, 0).steps, 1);
+    return ok;
+}
+
 bool margin_cut() {
     constexpr Steps held = 7'000'000'050;
     Account account({1, 0.01}, {2'030'000'015, 1, 1, 1, Terms::PerOrder, 29});
@@ -111,6 +125,7 @@ int main() {
     ok &= realized_profit();
     ok &= short_margin_tie();
     ok &= average_at_call();
+    ok &= funded_long();
     ok &= margin_cut();
     ok &= coarse_quantity_step();
     ok &= percent_budget();

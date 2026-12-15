@@ -33,16 +33,11 @@ struct Price {
     bool reached(Side side, double price) const;
 };
 
-// The two adjacent ticks must have disjoint bands. Sizing and placement
-// both use the exact tick when the default band spans half a tick.
-inline double level_slack(double tick, double slack) {
-    return 2 * slack < tick ? slack : 0;
-}
+using internal::level_slack;
 
 inline Price on_tick(Price price, Side side, double tick, double slack, double unit = 0) {
     if (price.kind == Price::Market) return price;
     const internal::PriceGrid grid{tick, unit};
-    slack = level_slack(tick, slack);
     const bool above = price.reached_above(side);
     price.level = grid.directional(price.level, above, slack);
     if (price.kind == Price::StopLimit) price.limit = grid.directional(price.limit, !above, slack);

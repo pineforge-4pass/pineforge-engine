@@ -14,6 +14,11 @@ inline double decimal_tick_price(double count, double tick) noexcept {
     return count * tick;
 }
 
+// Adjacent levels must have disjoint bands.
+inline double level_slack(double tick, double slack) noexcept {
+    return 2 * slack < tick ? slack : 0;
+}
+
 struct PriceGrid {
     double tick;
     double unit = 0; // Without a separate price step, one tick is one step.
@@ -24,6 +29,7 @@ struct PriceGrid {
 
     // Rule 12a: compare the difference in price steps before rounding.
     double directional(double price, bool above, double slack) const noexcept {
+        slack = level_slack(tick, slack);
         return project(price, [&](double points) {
             const double direction = above ? 1 : -1;
             const double y = direction * points;
@@ -48,6 +54,38 @@ private:
     double project(double price, Projection convert) const noexcept {
         if (!active() || !std::isfinite(price)) return price;
         return convert(price / step());
+    }
+};
+
+// Order placement uses the declared scale for all levels, including
+// trail starts. Only an absent declaration uses the order grid fallback.
+struct LevelSpacing {
+    static constexpr double band_points = 0.01;
+    double unit, slack;
+
+    static int decimals(double tick) noexcept {
+        if (tick <= 0.0) return -1;
+        double scaled = tick;
+        for (int n = 0; n <= 10; ++n) {
+            const double k = std::floor(scaled + 0.5);
+            if (k >= 1.0 && std::abs(scaled - k) <= 1e-6 * k) return n;
+            scaled *= 10.0;
+        }
+        return -1;
+    }
+
+    static double inferred_scale(double tick) noexcept {
+        const int n = decimals(tick);
+        const double inverse = std::round(1.0 / tick);
+        if (inverse > 0 && 1.0 / inverse == tick && (n < 0 || n > 2))
+            return inverse;
+        return n < 0 ? 0 : std::pow(10.0, n);
+    }
+
+    static LevelSpacing for_tick(double tick, double declared) noexcept {
+        const double scale = declared > 0 ? declared : inferred_scale(tick);
+        if (!(scale > 0)) return {};
+        return {1.0 / scale, band_points / (scale * scale)};
     }
 };
 

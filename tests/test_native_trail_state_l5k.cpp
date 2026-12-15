@@ -1,6 +1,7 @@
 // A35 pure-native witness for read-only trail-state observation.
 // No generated source host or adapter participates.
 #include "native_current_fixture.hpp"
+#include <pineforge/order_machine.hpp>
 
 #include <array>
 #include <optional>
@@ -80,11 +81,33 @@ void observes_activation_best_level_and_ordinal() {
     completed(host);
 }
 
+// Rule 12a: at scale 100 the allowance is 0.0001 price steps.
+void trail_start_near_tick() {
+    namespace om = pineforge::order_machine;
+    using om::Side;
+    const auto start = [](double level, Side side, double tick, double scale) {
+        const auto spacing = pineforge::internal::LevelSpacing::for_tick(tick, scale);
+        return om::on_tick({om::Price::Trail, level}, side, tick, spacing.slack, spacing.unit).level;
+    };
+    CHECK(start(100.0000005, Side::Sell, 0.01, 100) == 100.00);
+    CHECK(start(99.9999995, Side::Buy, 0.01, 100) == 100.00);
+    // A three-step tick has the same price allowance. Only the farther
+    // start moves to the next tick on each side.
+    CHECK(start(99.000005, Side::Sell, 0.03, 100)
+          == start(99.0000005, Side::Sell, 0.03, 100) + 0.03);
+    CHECK(start(98.999995, Side::Buy, 0.03, 100)
+          == start(98.9999995, Side::Buy, 0.03, 100) - 0.03);
+    // At scale 1000 the same tick spans thirty steps and the near sell is outside.
+    CHECK(start(99.0000005, Side::Sell, 0.03, 1000)
+          == start(99.000005, Side::Sell, 0.03, 100));
+}
+
 }  // namespace
 
 int main() {
     test("trail state at open and after retrace",
          observes_activation_best_level_and_ordinal);
+    test("trail starts within and beyond the tick allowance", trail_start_near_tick);
     std::printf("L5k native trail state: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

@@ -1231,16 +1231,9 @@ protected:
     // 1e-12 on EURUSD (pricescale 1e5); comparing the raw level against the
     // tick-quantized bar instead cost 148 of the 179 exit-time mismatches of
     // the F@15 lane.
-    static constexpr double kLevelGridBandPoints = 0.01;  // Rule 12a: divide by pricescale in points.
+    static constexpr double kLevelGridBandPoints = internal::LevelSpacing::band_points;
     int price_grid_decimals() const {
-        if (syminfo_.mintick <= 0.0) return -1;
-        double scaled = syminfo_.mintick;
-        for (int n = 0; n <= 10; ++n) {
-            const double k = std::floor(scaled + 0.5);
-            if (k >= 1.0 && std::abs(scaled - k) <= 1e-6 * k) return n;
-            scaled *= 10.0;
-        }
-        return -1;
+        return internal::LevelSpacing::decimals(syminfo_.mintick);
     }
     double level_on_price_grid(double level) const {
         const int n = price_grid_decimals();

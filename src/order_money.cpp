@@ -32,8 +32,8 @@ struct BookMark {
     double equity(double closed) const { return closed + (open - fees); }
 };
 
-// Rule 17: accumulate the booked tick products in fill order, then divide
-// once. Summing lot profits instead can move equity across a funding tie.
+// Rule 17: weight booked prices by units in fill order, then divide once.
+// Summing lot profits instead can move equity across a funding tie.
 BookMark weighted_mark(const std::vector<Account::Lot>& lots, const Market& market,
                        const Terms& terms, double fx, double price) {
     Steps position = 0;

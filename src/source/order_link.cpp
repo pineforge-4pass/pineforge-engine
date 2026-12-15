@@ -32,14 +32,6 @@ double declared_scale(double tick, double declared, double move) {
     return 0;
 }
 
-// Without either field the tick alone does not identify the scale.
-double inferred_scale(double tick, int decimals) {
-    const double inverse = std::round(1.0 / tick);
-    if (inverse > 0 && 1.0 / inverse == tick && (decimals < 0 || decimals > 2))
-        return inverse;
-    return decimals < 0 ? 0 : std::pow(10.0, decimals);
-}
-
 std::size_t rank_id(const std::string& id, std::size_t count, std::size_t younger) {
     std::uint32_t hash = 0;
     for (unsigned char c : id) hash = 31U * hash + c;
@@ -107,14 +99,14 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config)
           const double tick = host.syminfo_.mintick;
           const double declared = declared_scale(tick, host.get_syminfo_metadata("pricescale"),
                                                   host.get_syminfo_metadata("minmove"));
-          const double scale = declared > 0 ? declared : inferred_scale(tick, host.price_grid_decimals());
+          const auto spacing = internal::LevelSpacing::for_tick(tick, declared);
           order_machine::Market result{
               host.qty_step_ > 0 ? host.qty_step_ : undeclared_step, tick,
               config.slippage * tick,
               config.backtest_fill_limits_assumption * tick};
-          if (scale > 0) {
-              result.slack = host.kLevelGridBandPoints / (scale * scale);
-              result.unit = 1.0 / scale;
+          if (spacing.unit > 0) {
+              result.slack = spacing.slack;
+              result.unit = spacing.unit;
           }
           return result;
       }()),
