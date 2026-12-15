@@ -335,14 +335,15 @@ class ManifestCheckerTests(unittest.TestCase):
                 text = path.read_text(encoding="utf-8")
                 start = text.index(signature)
                 end = text.index("\n}", start)
-                # Keep the literal in other functions and in a comment at
-                # this site: neither may satisfy the function's code anchor.
-                self.assertIn(literal, text[:start] + text[end:])
+                # Supply the other function ourselves: 4d87266e7 removed the
+                # last unrelated isfinite calls. Neither its code nor a
+                # comment at the original site may satisfy the anchor.
+                other = f"\nstatic bool unrelated(bool {literal}) {{ return {literal}; }}\n"
                 body, changed = re.subn(r"\b" + re.escape(literal) + r"\b",
                                         replacement, text[start:end])
                 self.assertGreater(changed, 0)
                 body += f"\n    // Previous KEEP anchor: {literal}\n"
-                path.write_text(text[:start] + body + text[end:], encoding="utf-8")
+                path.write_text(text[:start] + body + text[end:] + other, encoding="utf-8")
                 try:
                     self.reject("kept-branch-anchor",
                                 f"{name}: anchor {literal} absent in {function}", copied_tree=True)
