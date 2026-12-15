@@ -566,42 +566,41 @@ inline std::vector<Fill> read_fills(const std::string& text, int bars) {
     return fills;
 }
 
-// An entry is observed during settlement. The applied event arrives
-// after the link counts the fill, so all its closes share the number
-// already assigned to the opening part of a turn.
+// A fill can emit several actions. FIFO can then split one of those
+// actions into several trade rows without emitting another action.
 class FillPlayer : public Player {
     std::uint64_t prior_events_ = 0;
-    mutable std::vector<std::uint64_t> entries_, closes_;
-    mutable std::size_t settled_rows_ = 0;
+    mutable std::vector<std::uint64_t> action_fills_;
 
-    void on_native_applied_event(const pineforge::native_order::ExecutionAppliedEvent& event,
-                                 const pineforge::NativeDecisionContext&) override {
+    void number_booked_actions() const {
         if (!stream_observe_actions_) return;
-        closes_.insert(closes_.end(), event.closed_trade_count, broker_fill_event_seq_);
-        settled_rows_ = event.first_trade_index + event.closed_trade_count;
-    }
-
-    // A standalone open after the batch has no event journal. Read the
-    // link's settled count before each new fill and at the final read.
-    // Marking open lots can ask for excursions too, but adds no rows.
-    void collect_standalone_closes() const {
-        if (!stream_observe_actions_ || native_state().kind != pineforge::NativeLifecycleKind::Completed)
-            return;
         const auto closed = source::OrderLinkTest::active(link_).closed;
-        closes_.insert(closes_.end(), closed - settled_rows_, broker_fill_event_seq_);
-        settled_rows_ = closed;
+        while (action_fills_.size() < stream_order_actions_.size()) {
+            const auto& action = stream_order_actions_[action_fills_.size()];
+            // The entry hook runs before the entry is appended. Any closes
+            // already emitted by this same fill are not yet in the link's book.
+            if (!action.is_entry && action.closed_trade_index >= closed) break;
+            action_fills_.push_back(broker_fill_event_seq_);
+        }
     }
 
+    void on_native_applied_event(const pineforge::native_order::ExecutionAppliedEvent&,
+                                 const pineforge::NativeDecisionContext&) override {
+        number_booked_actions();
+    }
+
+    // A standalone open has no applied events. Collect the preceding fill
+    // before each new settlement and the last one at readout. Marking open
+    // lots also asks for excursions but appends no actions.
     void source_stream_entry_comment(const pineforge::PyramidEntry& lot,
                                      std::string& text) const override {
         Player::source_stream_entry_comment(lot, text);
-        collect_standalone_closes();
-        entries_.push_back(broker_fill_event_seq_ + 1);
+        number_booked_actions();
     }
 
     pineforge::ClosedLotExcursion closed_lot_excursion(
             const pineforge::ClosedLotExcursionFacts&) const override {
-        collect_standalone_closes();
+        number_booked_actions();
         // The link writes the account's excursions after settlement.
         return {};
     }
@@ -621,7 +620,6 @@ protected:
     void calculation(std::size_t index, const Bar&) override {
         if (index != program().start || calculation_number() != 1) return;
         prior_events_ = broker_fill_event_seq_;
-        settled_rows_ = closed_trade_count();
         stream_observe_actions_ = true;
     }
 
@@ -629,16 +627,17 @@ public:
     using Player::Player;
 
     std::vector<Fill> fills() const {
-        collect_standalone_closes();
+        number_booked_actions();
+        if (action_fills_.size() != stream_order_actions_.size())
+            throw NotPlayed("expected a fill number for each of " +
+                            std::to_string(stream_order_actions_.size()) + " actions, got " +
+                            std::to_string(action_fills_.size()));
         const auto& p = program();
         std::vector<Fill> result;
         auto serial = prior_events_;
-        std::size_t opened = 0, closed = 0;
-        for (const auto& action : stream_order_actions_) {
-            if (!action.is_entry && closed == closes_.size())
-                throw NotPlayed("expected a fill number for every closing action, got " +
-                                std::to_string(closed));
-            const auto number = action.is_entry ? entries_.at(opened++) : closes_[closed++];
+        for (std::size_t i = 0; i < stream_order_actions_.size(); ++i) {
+            const auto& action = stream_order_actions_[i];
+            const auto number = action_fills_[i];
             auto name = action.order_id == source::kMarginCallLabel ? "Margin" :
                 label(action.comment, action.order_id);
             std::string kind = "mkt";
@@ -662,10 +661,9 @@ public:
             }
         }
         const auto events = broker_fill_event_seq_ - prior_events_;
-        if (result.size() != events || closed != closes_.size())
-            throw NotPlayed("expected fills " + std::to_string(events) + ", closing rows " +
-                            std::to_string(closes_.size()) + "; got " +
-                            std::to_string(result.size()) + ", " + std::to_string(closed));
+        if (result.size() != events)
+            throw NotPlayed("expected fills " + std::to_string(events) + ", got " +
+                            std::to_string(result.size()));
         return result;
     }
 };
