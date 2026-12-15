@@ -2080,7 +2080,7 @@ protected:
     // id, the per-position state reset, and the stream observation recorded.
     void open_quoted_position(PositionSide requested, PyramidEntry lot);
 
-    void record_close_trade(Trade trade);
+    void record_close_trade(Trade trade, double outstanding);
     void validate_close_trade_counters(const Trade* rows, size_t count) const;
     // Quote one resolved execution's current charges, a percent schedule at
     // the account-currency rate `fx` its stage converts at. Entry costs on the

@@ -259,6 +259,8 @@ public:
     /// Append at the logical global end (3.4:613-616).
     void push_back(const Trade& trade);
     void push_back(Trade&& trade);
+    // Keep the fees still held at this close for later amendments.
+    void push_back(const Trade& trade, double outstanding);
 
     // A rewind can cross the resident window, but not the published base.
     void resize(size_type global_end);
@@ -300,6 +302,7 @@ public:
 
 private:
     friend class BacktestEngine;
+    friend class NativeStrategyHost;
     friend struct detail::TradeLedgerStorageProbe;
     struct PercentFold {
         // Keep the signed list sum with the ordered percentage sums so a
@@ -316,6 +319,7 @@ private:
         }
     };
     const PercentFold& percent_fold() const;
+    void rebuild_close_totals(size_type first_row);
 
     // Run-begin policy and non-public storage census; neither changes this
     // installed object's layout or the logical trade/hash representation.

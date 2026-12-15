@@ -248,11 +248,11 @@ bool internal::closed_row_all_finite(const Trade& trade) noexcept {
 
 
 
-void BacktestEngine::record_close_trade(Trade trade) {
+void BacktestEngine::record_close_trade(Trade trade, double outstanding) {
     validate_close_trade_counters(&trade, 1);
     const double trade_pnl = trade.pnl;
     if (report_replay_state()) record_report_replay_close(trades_.size());
-    trades_.push_back(std::move(trade));
+    trades_.push_back(trade, outstanding);
     if (stream_observe_actions_) stream_observe_exit(trades_.size() - 1);
     add_closed_profit(trade_pnl);
     if (trade_pnl > 0) ++win_trades_count_;
@@ -352,6 +352,17 @@ struct TradeLedger::State {
     // Updating an old mutable row replaces its descriptor after its new
     // payload has been written. No in-memory vector of offsets is needed.
     struct StringExtent { std::uint64_t offset = 0, length = 0; };
+    // The count cannot exceed a row index addressable by absolute_record_offset.
+    // Pack the close facts together to keep the fixed descriptor width.
+    static_assert(std::numeric_limits<std::uint64_t>::max() / kRecordBytes < (std::uint64_t{1} << 58));
+    static_assert(static_cast<unsigned>(execution::CloseCause::RangeEnd) < 8);
+    struct CloseFacts {
+        std::uint64_t closes_before_entry : 58;
+        std::uint64_t cause : 3;
+        std::uint64_t is_long : 1;
+        std::uint64_t exit_from_bracket : 1;
+        std::uint64_t open_at_end : 1;
+    };
     struct Record {
         std::int64_t entry_time = 0, exit_time = 0;
         double entry_price = 0, exit_price = 0, qty = 0, pnl = 0, pnl_pct = 0;
@@ -359,11 +370,9 @@ struct TradeLedger::State {
         StringExtent entry_id, entry_comment, exit_comment, exit_id;
         double max_runup = 0, max_drawdown = 0, commission = 0;
         std::uint64_t entry_incarnation = 0;
-        execution::CloseCause close_cause = execution::CloseCause::Unspecified;
-        bool is_long = false, exit_from_bracket = false, open_at_end = false;
+        CloseFacts close{};
         double entry_commission = 0, exit_commission = 0;
-        double cumulative_pnl = 0.0;
-        std::uint64_t closes_before_entry = 0;
+        double cumulative_pnl = 0.0, outstanding = 0.0;
     };
     static_assert(std::is_trivially_copyable_v<Record>);
     static_assert(TradeLedger::kRecordBytes == sizeof(Record));
@@ -1097,7 +1106,8 @@ struct TradeLedger::State {
         payload_end = offset;
         return true;
     }
-    Record store(size_type global, const Trade& row, const Record* previous = nullptr) {
+    Record store(size_type global, const Trade& row, double outstanding,
+                 const Record* previous = nullptr) {
         if (rollback_failure) std::rethrow_exception(rollback_failure);
         index.open("pineforge-trade-index");
         payload.open("pineforge-trade-payload");
@@ -1147,10 +1157,13 @@ struct TradeLedger::State {
             record.entry_commission = row.entry_commission;
             record.exit_commission = row.exit_commission;
             record.cumulative_pnl = row.cumulative_pnl;
-            record.closes_before_entry = row.closes_before_entry;
+            record.outstanding = outstanding;
+            record.close.closes_before_entry = row.closes_before_entry;
             record.commission = row.commission; record.entry_incarnation = row.entry_incarnation;
-            record.close_cause = row.close_cause; record.is_long = row.is_long;
-            record.exit_from_bracket = row.exit_from_bracket; record.open_at_end = row.open_at_end;
+            record.close.cause = static_cast<std::uint64_t>(row.close_cause);
+            record.close.is_long = row.is_long;
+            record.close.exit_from_bracket = row.exit_from_bracket;
+            record.close.open_at_end = row.open_at_end;
             // Skip only a descriptor whose whole representation already matches.
             if (!previous || std::memcmp(previous, &record, sizeof(record)) != 0) {
                 descriptor_attempted = true;
@@ -1309,10 +1322,12 @@ struct TradeLedger::State {
         row.entry_commission = record.entry_commission;
         row.exit_commission = record.exit_commission;
         row.cumulative_pnl = record.cumulative_pnl;
-        row.closes_before_entry = record.closes_before_entry;
+        row.closes_before_entry = record.close.closes_before_entry;
         row.commission = record.commission; row.entry_incarnation = record.entry_incarnation;
-        row.close_cause = record.close_cause; row.is_long = record.is_long;
-        row.exit_from_bracket = record.exit_from_bracket; row.open_at_end = record.open_at_end;
+        row.close_cause = static_cast<execution::CloseCause>(record.close.cause);
+        row.is_long = record.close.is_long;
+        row.exit_from_bracket = record.close.exit_from_bracket;
+        row.open_at_end = record.close.open_at_end;
         return row;
     }
     Trade decode(const Record& record) const {
@@ -1429,10 +1444,10 @@ TradeLedger::TradeLedger(const TradeLedger& other)
     }
     for (size_type i = state_->end; i < other.size(); ++i) {
         const auto* entry = other.state_->cached(i);
-        push_back(entry && entry->strings_valid()
-                      ? State::decode_cached(*entry)
-                      : other.state_->decode(entry ? entry->record
-                                                   : other.state_->descriptor(i)));
+        const auto record = entry ? entry->record : other.state_->descriptor(i);
+        push_back(entry && entry->strings_valid() ? State::decode_cached(*entry)
+                                                  : other.state_->decode(record),
+                  record.outstanding);
     }
     seal(other.base());
     // Fresh owner: a source's optional allocation failure is not a failure
@@ -1778,7 +1793,7 @@ double TradeLedger::max_drawdown_at(size_type global) const {
     return state_->numeric_field<&State::Record::max_drawdown>(global);
 }
 bool TradeLedger::is_long_at(size_type global) const {
-    return state_->numeric_field<&State::Record::is_long>(global);
+    return state_->numeric_field<&State::Record::close>(global).is_long;
 }
 
 void TradeLedger::replace(size_type global, const Trade& row) {
@@ -1792,7 +1807,7 @@ void TradeLedger::replace_deferred(size_type global, const Trade& row) {
     const auto legacy = state_->materialized.find(global);
     Trade legacy_value{};
     if (legacy != state_->materialized.end()) legacy_value = row;
-    const auto record = state_->store(global, row, &previous);
+    const auto record = state_->store(global, row, previous.outstanding, &previous);
     // Even a change between profits of the same sign affects the list sum.
     // Metadata edits do not change either fold.
     if (std::memcmp(&previous.pnl_pct, &record.pnl_pct, sizeof(double)) != 0
@@ -1827,6 +1842,17 @@ void TradeLedger::finish_replacements() {
     state_->first_percent_replacement = std::numeric_limits<size_type>::max();
 }
 
+void TradeLedger::rebuild_close_totals(size_type first_row) {
+    if (first_row >= size()) return;
+    // The displayed balance already deducts fees. Resume the signed profit
+    // fold, including any sealed prefix, then charge each close's own fees.
+    auto prefix = state_->percent_through(first_row);
+    for (auto i = first_row; i < size(); ++i) {
+        const double outstanding = state_->numeric_field<&State::Record::outstanding>(i);
+        modify(i, [&](Trade& row) { internal::set_close_total(row, prefix, outstanding); });
+    }
+}
+
 const TradeLedger::PercentFold& TradeLedger::percent_fold() const {
     if (state_->rollback_failure && state_->first != state_->end)
         std::rethrow_exception(state_->rollback_failure);
@@ -1841,14 +1867,16 @@ void TradeLedger::modify(size_type global, const std::function<void(Trade&)>& ed
     replace(global, row);
 }
 
-void TradeLedger::push_back(const Trade& trade) {
+void TradeLedger::push_back(const Trade& trade) { push_back(trade, 0.0); }
+
+void TradeLedger::push_back(const Trade& trade, double outstanding) {
     state_->check_not_released();
     state_->check_percent_replacements_finished();
     if (size() == std::numeric_limits<size_type>::max())
         throw std::length_error("trade ledger: logical end exhausted");
     // Copies and write-only runs keep a cold cache unallocated. Optional
     // cache fills follow backing publication and cannot refuse the append.
-    const auto record = state_->store(size(), trade);
+    const auto record = state_->store(size(), trade, outstanding);
     if (state_->count == kResidentRows) {
         const auto& oldest = state_->rows[state_->head];
         state_->before_resident_percent.add(oldest.pnl, oldest.pnl_pct);

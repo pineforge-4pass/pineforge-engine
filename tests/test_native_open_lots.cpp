@@ -290,6 +290,65 @@ void list_profit_after_cancellation() {
     CHECK(rows[2].cumulative_pnl == 1.0);
 }
 
+// Recorded on TradingView (2026-12-15): a close shows profits so far less the entry fees that lots still open have already paid.
+// Host amendment: "the kernel folds the rows from there again" (include/pineforge/native_host.hpp:1418-1422).
+struct AmendingHost : Host {
+    void amend_profit(std::size_t index, double profit) {
+        trades_.modify(index, [profit](Trade& row) { row.pnl = profit; });
+        native_closed_rows_amended(index);
+    }
+    void amend_text(std::size_t index) {
+        trades_.modify(index, [](Trade& row) { row.exit_comment = "updated"; });
+        native_closed_rows_amended(index);
+    }
+};
+
+void amended_close_totals() {
+    AmendingHost host{};
+    for (int i = 0; i < 3; ++i) {
+        host.seed(1, 1, 2 * i + 1);
+        host.seed(-1, 2, 2 * i + 2);
+    }
+    const auto& rows = host.rows();
+    REQUIRE(rows.size() == 3);
+    host.amend_profit(1, 2.0);
+    CHECK(rows[0].cumulative_pnl == 1.0);
+    CHECK(rows[1].cumulative_pnl == 3.0);
+    CHECK(rows[2].cumulative_pnl == 4.0);
+
+    host.seed(1, 1, 7);
+    host.seed(-1, 2, 8);
+    REQUIRE(rows.size() == 4);
+    CHECK(rows[3].cumulative_pnl == 5.0);
+}
+
+void amended_partial_close_totals() {
+    AmendingHost first{}, second{};
+    for (auto* host : {&first, &second}) {
+        host->seed(8, 100, 1, 1);
+        host->seed(-2, 99, 2, 1);
+        host->seed(-6, 98, 3, 1);
+        REQUIRE(host->rows().size() == 2);
+        REQUIRE(host->rows()[0].pnl == -3.25);
+        REQUIRE(host->rows()[1].pnl == -13.75);
+    }
+    first.amend_text(0);
+    CHECK(first.rows()[0].cumulative_pnl == -4.0);
+    CHECK(first.rows()[1].cumulative_pnl == -17.0);
+
+    first.amend_profit(0, -2.25);
+    CHECK(first.rows()[0].cumulative_pnl == -3.0);
+    CHECK(first.rows()[1].cumulative_pnl == -16.0);
+
+    second.amend_profit(1, -12.75);
+    CHECK(second.rows()[0].cumulative_pnl == -4.0);
+    CHECK(second.rows()[1].cumulative_pnl == -16.0);
+    second.seed(1, 1, 4);
+    second.seed(-1, 2, 5);
+    REQUIRE(second.rows().size() == 3);
+    CHECK(second.rows()[2].cumulative_pnl == -15.0);
+}
+
 void independent_open_marks() {
     // TradingView reading READ-running-1215: an open row shows the result
     // at the end of the run plus that row's own open profit.
@@ -716,6 +775,8 @@ int main() {
          grouped_close_keeps_the_fee_until_its_lot_is_cut);
     test("the trade list cancels earlier profits before adding the last dollar",
          list_profit_after_cancellation);
+    test("an amended profit updates this close and later totals", amended_close_totals);
+    test("amended totals deduct fees held at each close", amended_partial_close_totals);
     test("each open mark adds only its own profit", independent_open_marks);
     test("each open mark includes the fees held after the last close",
          open_marks_after_a_partial_close_and_an_addition);

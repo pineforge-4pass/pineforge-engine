@@ -392,7 +392,11 @@ bool OrderLink::Run::book_children() {
     }
 
     const bool reordered = !std::is_sorted(order.begin(), order.end());
-    struct Slice { std::size_t lot, child; Steps steps, left; };
+    struct Slice {
+        std::size_t lot, child;
+        Steps steps, left;
+        double outstanding = 0.0;
+    };
     std::vector<Slice> slices;
     slices.reserve(child_rows);
 
@@ -447,7 +451,7 @@ bool OrderLink::Run::book_children() {
             const double ticket = transaction.exit_commission;
             double fee_left = ticket;
             while (amended.size() < slices.size() && slices[amended.size()].child == lot) {
-                const auto& slice = slices[amended.size()];
+                auto& slice = slices[amended.size()];
                 const auto& original = whole[slice.lot];
                 Trade& row = amended.emplace_back(original);
                 row.qty = step_units(slice.steps, market.step);
@@ -470,7 +474,8 @@ bool OrderLink::Run::book_children() {
                 row.max_runup *= share;
                 row.max_drawdown *= share;
                 sums.add(row.pnl);
-                internal::set_close_total(row, prefix, host.open_entry_fees(remaining));
+                slice.outstanding = host.open_entry_fees(remaining);
+                internal::set_close_total(row, prefix, slice.outstanding);
                 if (!internal::closed_row_all_finite(row) || !(row.qty > 0) || !sums.finite()
                     || !std::isfinite(row.cumulative_pnl)) {
                     // The fills stand. Keep the unsplit closes in opening
@@ -522,7 +527,7 @@ bool OrderLink::Run::book_children() {
             host.trades_.resize(start);
             --closed;
             while (next < slices.size() && slices[next].child == lot) {
-                auto& row = amended[next++];
+                auto& row = amended[next];
                 row.exit_time = transaction.exit_time;
                 row.exit_id = transaction.exit_id;
                 row.exit_comment = transaction.exit_comment;
@@ -531,7 +536,8 @@ bool OrderLink::Run::book_children() {
                 if (row.pnl > 0) ++host.win_trades_count_;
                 else if (row.pnl < 0) ++host.loss_trades_count_;
                 else ++host.eventrades_count_;
-                host.trades_.push_back(std::move(row));
+                host.trades_.push_back(row, slices[next].outstanding);
+                ++next;
                 ++closed;
             }
             if (replay) replay->resize_trades(first + next);

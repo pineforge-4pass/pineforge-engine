@@ -14673,6 +14673,7 @@ uint64_t NativeStrategyHost::native_order_fill_digest() const {
 void NativeStrategyHost::native_closed_rows_amended(std::size_t first_row) {
     auto& consumer = as_native_consumer(execution_consumer());
     consumer.closed_rows_amended(first_row);
+    trades_.rebuild_close_totals(first_row);
     // Recover the exact sums before the changed rows. Subtracting the old
     // suffix would not undo rounding. A retired prefix has its own seed.
     const auto& prefix = consumer.closed_trade_prefix();
