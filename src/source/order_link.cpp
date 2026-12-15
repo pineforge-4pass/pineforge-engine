@@ -478,8 +478,9 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     const auto texts = run.text_hash.apply(f, run.texts,
         [](BrokerStateHashSink& hash, const std::string& text) { hash.s(text); });
     f.u(run.close_numbers.size());
-    for (const auto& [site, number] : run.close_numbers) {
-        f.u(site.first); f.s(site.second); f.u(number);
+    for (const auto& [entry, number] : run.close_numbers) {
+        // Keep the zero place in the hash of calls that omitted it.
+        f.u(0); f.s(entry); f.u(number);
     }
 
     const auto optional_price = [&](const std::optional<double>& price) {

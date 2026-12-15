@@ -93,9 +93,8 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
 
     mutable ::pineforge::detail::HashPrefix note_hash, text_hash;
 
-    // strategy.close calls by their place in the script, counted from 0 as
-    // they first come up. Without a place every entry id is one of its own.
-    std::map<std::pair<std::uint64_t, std::string>, std::size_t> close_numbers;
+    // Only callers without a written place need an entry-to-number lookup.
+    std::map<std::string, std::size_t> close_numbers;
 
     // Pine reads the chart open by the ledger's bar index. Remember each
     // bar with a fill once, even when several lots change on that bar.

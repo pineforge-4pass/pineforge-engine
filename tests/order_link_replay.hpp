@@ -178,14 +178,12 @@ inline Call seed(const std::string& lot, const std::string& name) {
 struct Reader {
     Prices prices;
     std::map<std::string, std::uint64_t> sites;
-    int last_line = 0;
 
     std::uint64_t site(const std::string& line) {
         if (line.compare(0, 4, "line") == 0 && line.size() > 4 &&
             line.find_first_not_of("0123456789", 4) == std::string::npos) {
             const int n = number<int>(line.substr(4));
             if (n == 0) recording_fault("the recorded close line is zero", line);
-            last_line = std::max(last_line, n);
             return n;
         }
         // Earlier tables also have symbolic sites, such as Q and lineQ.
@@ -273,7 +271,6 @@ struct Program {
     std::vector<Calls> script;
     order_words::ProgramCycle cycle;
     std::size_t history = 0, seed_count = 0, start = 0;
-    int last_line = 0;
 
     // One round trip per earlier id, in first-open order.
     void remember(const std::string& id) {
@@ -376,7 +373,6 @@ struct Program {
                     script.push_back(reader.list(rounds.front(), "", bars[script.size()].close));
             }
         }
-        last_line = reader.last_line;
         if (window) {
             script.resize(bars.size());
             // Z reports what is left open. Cancel without trading it again.
@@ -492,13 +488,6 @@ public:
         ++calculation_number_;
         if (next_ == program_.start && calculation_number_ == 1) check_start(bar.close);
         if (!problem_.empty()) return;
-        // The link numbers sites in first-use order. Visit the numbered
-        // lines while still flat, before even the first seed order. A
-        // close with no held lot has nothing to close and cannot wait.
-        if (!next_ && calculation_number_ == 1) {
-            for (int i = 0; i < program_.last_line; ++i)
-                strategy_close("unheld", {}, omitted, omitted, false, i + 1);
-        }
         calculation(next_, bar);
         for (const auto& call : commands(next_)) send(call);
         if (source::OrderLinkTest::active(link_).closing) {

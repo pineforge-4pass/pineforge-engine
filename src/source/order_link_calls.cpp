@@ -231,15 +231,19 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
 void OrderLink::close(const std::string& entry_id, const std::string& comment, double qty,
                       double percent, bool immediately, std::uint64_t place) {
     auto& run = *run_;
-    auto& numbers = run.close_numbers;
-    auto key = std::make_pair(place, place == 0 ? entry_id : "");
-    const auto known = numbers.find(key);
-    const auto number = known == numbers.end() ? numbers.size() : known->second;
+    std::size_t number;
+    if (place) {
+        number = place - 1;
+    } else {
+        const auto& numbers = run.close_numbers;
+        const auto known = numbers.find(entry_id);
+        number = known == numbers.end() ? numbers.size() : known->second;
+    }
     pine::orders::CloseCall call{
         entry_id, number, finite_amount(qty), finite_amount(percent), immediately};
     const auto send = [&](const std::string& id, auto submit) {
         run.require_live_id(id);
-        if (known == numbers.end()) numbers.emplace(std::move(key), number);
+        if (!place) run.close_numbers.try_emplace(entry_id, number);
         call.text = run.text(comment);
         call.ref = run.note(Run::Note::Close, entry_id, comment);
         submit(run.machine, run.settings, run.moment(), call);

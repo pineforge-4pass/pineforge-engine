@@ -54,7 +54,6 @@ struct MoneyProgram : AccountProgram {
             [&](order_words::Moment at, const std::string& name, const std::string& word) {
                 schedule[at].push_back(reader.parse(word, name, prices, true));
             });
-        last_line = reader.last_line;
     }
 
     // The link chooses the nearer extreme using the chart quotes, but

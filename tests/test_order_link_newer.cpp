@@ -197,7 +197,6 @@ ChartProgram read_program(const Row& row) {
             }
         }
     }
-    p.last_line = reader.last_line;
     p.prepend_setup(spacing);
     if (magnified) {
         // Give each flat setup bar a full set of smaller bars before the first recorded open.
