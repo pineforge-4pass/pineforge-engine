@@ -8086,7 +8086,7 @@ static int reserved_slot_on_bar(void* user, const pf_bar_t* bar, const pf_native
     return 0;
 }
 
-static void check_reserved_precommit_slot(void) {
+static void check_precommit_slot(void) {
     pf_native_run_spec_v1 spec = twin_spec();
     reserved_slot_state state = {0};
     pf_native_callbacks_v1 table = blank_callbacks(&state);
@@ -8096,18 +8096,20 @@ static void check_reserved_precommit_slot(void) {
     table.on_bar = reserved_slot_on_bar;
     table.on_precommit = reserved_slot_on_precommit;
     state.host = strategy_native_host_create_v1(&table);
-    CHECK(state.host != NULL, "a table with the reserved slot filled was not accepted");
+    CHECK(state.host != NULL, "the full table with on_precommit was not accepted");
     if (!state.host) return;
     spec.session_key = "native-c-api-reserved-slot";
-    CHECK_EQ_INT(strategy_configure_native_v1(state.host, &spec), 0, "reserved-slot configure");
+    CHECK_EQ_INT(strategy_configure_native_v1(state.host, &spec), 0, "precommit configure");
     CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, 6, NULL), PF_NATIVE_OK,
-                 "reserved-slot run");
-    CHECK_EQ_INT(state.failures, 0, "reserved-slot entry failed in callback");
-    CHECK(state.entry != 0, "the reserved-slot entry was never sent");
-    CHECK_EQ_INT(state.calls, 0, "the reserved settlement-admission slot was called");
+                 "precommit run");
+    CHECK_EQ_INT(state.failures, 0, "precommit entry failed in callback");
+    CHECK(state.entry != 0, "the precommit entry was never sent");
+    /* Host contract (native_c_api.h on_precommit): one call per execution ready to settle. */
+    CHECK_EQ_INT(state.calls, 1, "expected one on_precommit call before settlement");
     CHECK_EQ_INT(strategy_native_position_v1(state.host, &units, NULL, NULL), PF_NATIVE_OK,
-                 "reserved-slot position read");
-    CHECK(fabs(units - 2.0) < 1e-9, "the reserved slot kept the order from filling");
+                 "precommit position read");
+    /* Host contract (native_c_api.h on_precommit): a veto rejects the entry without a fill. */
+    CHECK(units == 0.0, "the vetoed entry changed the position");
     strategy_native_host_free(state.host);
 }
 
@@ -8375,7 +8377,7 @@ static void check_hash_extension_hook(void) {
 static void check_policy_hooks(void) {
     check_execution_terms_hook();
     check_initial_margin();
-    check_reserved_precommit_slot();
+    check_precommit_slot();
     check_anchored_level_hook();
     check_hash_extension_hook();
 }
