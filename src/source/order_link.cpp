@@ -136,7 +136,7 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
       account(market, terms),
       // Version 5 rule 22: a stopped call keeps its claim.
       // Ask again when a new lot or a moving trail makes an order.
-      machine(market, rank_id, this, [this] { return !risk.refuses(); }, pricing.declared),
+      machine(market, rank_id, this, [this] { return risk.call_steps(); }, pricing.declared),
       walk(machine, {config.calc_on_order_fills, config.calc_on_every_history_tick,
                      config.process_orders_on_close}, *this),
       risk(terms.capital) {
@@ -493,6 +493,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     f.s("pine-order-link/v3");
     f.u(run.fill_bar_opens.size());
     f.u(run.fill_bar_digest.h);
+    if (run.exit_intent_digest.h != BrokerStateHashSink{}.h) f.u(run.exit_intent_digest.h);
 
     // A call's ref and text, and each leg's text, index these vectors.
     // Keep their sizes and contents in number order, never the reverse lookups.

@@ -8,6 +8,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace {
@@ -32,6 +33,9 @@ struct Walk : Host, Money {
         : machine(market, [](const auto&, auto, auto) { return std::size_t{0}; }, this),
           run(machine, when, *this) {}
 
+    std::string margin_call_id(Ticket number) const override {
+        return "Margin call " + std::to_string(number);
+    }
     Allowed asked(const Asked& order) override { return {order.units}; }
     Due booked(const Booked&, Steps waiting) override {
         return {waiting, std::numeric_limits<double>::infinity()};

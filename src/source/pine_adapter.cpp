@@ -78,26 +78,6 @@
 
 namespace pineforge::source {
 
-namespace {
-constexpr std::string_view kClosePrefix = "__close__";
-constexpr std::string_view kCloseExitTextPrefix = "Close entry(s) order ";
-} // namespace
-
-std::string PineExecutionAdapter::script_exit_id(std::string id) {
-    if (id.size() > kClosePrefix.size() && id.compare(0, kClosePrefix.size(), kClosePrefix) == 0)
-        id.replace(0, kClosePrefix.size(), kCloseExitTextPrefix);
-    return id;
-}
-
-bool PineExecutionAdapter::script_exit_id_is(const TradeLedger& trades, int index,
-                                             std::string_view rhs) {
-    const auto suffix = rhs.compare(0, kCloseExitTextPrefix.size(), kCloseExitTextPrefix) == 0
-        ? rhs.substr(kCloseExitTextPrefix.size()) : std::string_view{};
-    if (const auto result = trades.exit_id_suffix_matches(index, kClosePrefix, suffix))
-        return *result;
-    return trades.exit_id_matches(index, rhs);
-}
-
 bool PineExecutionAdapter::modeled_input() const {
     if (input_scheduler_ && input_scheduler_->input_is_observed_ticks()) {
         return false;

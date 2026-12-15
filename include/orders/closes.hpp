@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -42,11 +43,12 @@ inline Call close_event(const CloseCall& call, bool bar_closing, const std::stri
 
 } // namespace detail
 
-// The generator spells close_all as an unsized close with no target.
-inline Call close_event(const CloseCall& call, bool bar_closing) {
-    const auto& key = call.entry_id.empty() && std::isnan(call.qty) && std::isnan(call.percent)
-        ? close_all_id : close_id(call.number);
-    return detail::close_event(call, bar_closing, key);
+// A written close keeps its number even when it targets every lot.
+// The generator sends close_all without a place, a target or a size.
+inline Call close_event(const CloseCall& call, bool bar_closing, std::uint64_t place = 0) {
+    if (!place && call.entry_id.empty() && std::isnan(call.qty) && std::isnan(call.percent))
+        return detail::close_event(call, bar_closing, close_all_id);
+    return detail::close_event(call, bar_closing, close_id(call.number));
 }
 
 inline void send_close(Desk& machine, const Settings& settings,

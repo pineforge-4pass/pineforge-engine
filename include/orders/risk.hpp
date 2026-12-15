@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -134,11 +135,13 @@ public:
         return held ? due : Reason::None;
     }
 
-    bool refuses() const {
-        return fills_reached_ || (day_equity_ && loss_reached_) || drawdown_reached_ ||
-               !streak_.allows(limits.losing_days) || at_cap();
+    om::Steps call_steps() const {
+        if (fills_reached_ || (day_equity_ && loss_reached_) || drawdown_reached_ ||
+            !streak_.allows(limits.losing_days) || at_cap()) return 0;
+        return std::numeric_limits<om::Steps>::max();
     }
 
+    bool refuses() const { return call_steps() == 0; }
     std::optional<double> day_equity() const { return day_equity_; }
     double previous_close() const { return streak_.previous_close(); }
     std::size_t losing_days() const { return streak_.count(); }

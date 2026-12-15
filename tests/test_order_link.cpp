@@ -21,6 +21,9 @@ namespace pineforge::source {
 struct OrderLinkTest {
     static auto& machine(OrderLink& link) { return link.run_->machine; }
     static auto& account(OrderLink& link) { return link.run_->account; }
+    static auto label_counts(const OrderLink& link) {
+        return std::make_pair(link.run_->notes.size(), link.run_->texts.size());
+    }
     static const auto& note(const OrderLink& link, std::size_t ref) { return link.run_->notes.at(ref); }
     static const auto& orders(const OrderLink& link) {
         return link.run_->machine.orders();
@@ -611,9 +614,7 @@ void declared_band_edge(int) {
     s.link.end();
 }
 
-// "A refused call still takes the older waiting order of its name away,
-// unless both are plain orders (rule 4; strategy.order sends one): only
-// an older plain order stays when a plain order is refused"
+// Recorded on TradingView (2026-12-15): after a limit a refused plain order leaves an older plain order in place; in the other three cases the older order goes
 void refused_plain_recall(int) {
     Strategy s;
     s.declaration().pyramiding = 3;
@@ -627,12 +628,63 @@ void refused_plain_recall(int) {
     s.play(flat(1, 50), [&](const Piece&, bool) {
         const auto& pending = source::OrderLinkTest::orders(s.link);
         if (!check("NOT COMPARED: two earlier orders", 2u, pending.size())) return;
-        for (const auto* id : {"entry", "plain"})
-            s.link.order(id, true, 45, none, 1, {}, {}, 0);
+        const auto plain = pending.back();
+        s.link.order("entry", true, 45, none, 1, {}, {}, 0);
+        if (!check("plain order removes entry", 1u, pending.size())) return;
+        check("plain order still waiting", "plain", pending.front().terms.key);
+        s.link.order("plain", true, 45, none, 3, {}, {}, 0);
         if (check("only the plain order stays", 1u, pending.size())) {
             check("surviving order", "plain", pending.front().terms.key);
             check("earlier price", 40, pending.front().price.level);
+            check("earlier place", plain.place, pending.front().place);
+            check("earlier units", plain.steps, pending.front().steps);
         }
+    });
+    s.link.end();
+}
+
+// No reading for the group: removing a member leaves its peers in place.
+void refused_group_member(int) {
+    Strategy s;
+    s.declaration().pyramiding = 3;
+    s.begin();
+    s.play(flat(0, 50), [&](const Piece&, bool) {
+        s.link.most_fills_per_day(1);
+        s.link.entry("entry", true, 40, none, 1, {}, "old", 1);
+        s.link.order("plain", true, 40, none, 1, {}, "old", 1);
+        s.link.order("stop", true, none, 60, 2, {}, "old", 1);
+        s.link.order("peer", true, 35, none, 1, {}, "old", 1);
+        s.enter("trigger", 1, 1);
+    });
+    s.play(flat(1, 50), [&](const Piece&, bool) {
+        const auto& desk = source::OrderLinkTest::machine(s.link);
+        const auto& pending = desk.orders();
+        if (!check("NOT COMPARED: waiting members", 4u, pending.size())) return;
+        const auto stop = pending[2];
+        const auto peer = pending[3];
+        const auto labels = source::OrderLinkTest::label_counts(s.link);
+        const auto projected = desk.projected();
+        const auto lots = desk.book().size();
+        s.link.entry("entry", true, 45, none, 3, "later", "new", 1);
+        if (!check("entry removes entry", 3u, pending.size())) return;
+        check("plain member still waiting", "plain", pending.front().terms.key);
+        s.link.entry("plain", true, 45, none, 3, "later", "new", 1);
+        if (!check("entry removes plain order", 2u, pending.size())) return;
+        s.link.order("stop", true, 45, none, 3, "later", "new", 1);
+        check("book size", lots, desk.book().size());
+        check("projected units", projected, desk.projected());
+        const auto after = source::OrderLinkTest::label_counts(s.link);
+        check("one note per call", labels.first + 3, after.first);
+        check("one shared text", labels.second + 1, after.second);
+        if (!check("NOT COMPARED: surviving members", 2u, pending.size())) return;
+        check("stop key", "stop", pending[0].terms.key);
+        check("stop place", stop.place, pending[0].place);
+        check("stop units", stop.steps, pending[0].steps);
+        check("stop price", 60, pending[0].price.level);
+        check("stop kind", true, pending[0].price.kind == order_machine::Price::Stop);
+        check("stop group", true, pending[0].terms.group == stop.terms.group);
+        check("peer place", peer.place, pending[1].place);
+        check("peer still in group", stop.team, pending[1].team);
     });
     s.link.end();
 }
@@ -1273,6 +1325,7 @@ int main() {
     run("exit leg text admission", [](int) { exit_leg_text_admission(); }, 1);
     run("declared band edge", declared_band_edge, 1);
     run("refused plain recall", refused_plain_recall, 1);
+    run("refused group member", refused_group_member, 1);
     for (int d : {1, -1}) {
         run("market and reuse", market_and_reuse, d);
         run("resting orders", resting_orders, d);

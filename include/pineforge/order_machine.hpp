@@ -3,6 +3,7 @@
 #include <pineforge/price_grid.hpp>
 #include <pineforge/quantity_intent.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -100,7 +101,7 @@ struct Leg {
     double level = 0; // Trail: activation on the winning side
     bool from_opening = false; // level is a distance from the lot's opening price
     double offset = 0; // Trail: distance behind the best price; NaN leaves the stop unpriced
-    Ticket client = 0; // client order id within the reservation
+    Ticket client_terms = 0; // Equal numbers identify equal terms for the client.
 };
 
 struct Cover {
@@ -131,12 +132,12 @@ struct TrailState {
 struct Grant {
     std::optional<double> level;
     Steps units;
-    Ticket client = 0;
+    Ticket client_terms = 0;
     double limit = 0;
 
     bool operator==(const Grant& other) const {
         return level == other.level && units == other.units
-            && client == other.client && limit == other.limit;
+            && client_terms == other.client_terms && limit == other.limit;
     }
 };
 
@@ -149,7 +150,7 @@ struct Working {
     Steps steps = 0;
     // A reduced price can stand beside the reservation that funded it.
     std::optional<Grant> reservation = {}, valuation = {};
-    Ticket client = 0;
+    Ticket client_terms = 0;
 };
 
 struct Exit {
@@ -278,8 +279,8 @@ struct Market {
 using Rank = std::function<std::size_t(const std::string& id, std::size_t count,
                                        std::size_t younger)>;
 
-// A reservation can survive while no new order can be made.
-using CanMakeOrder = std::function<bool()>;
+// A reservation can survive when no steps are available to trade.
+using CallSteps = std::function<Steps()>;
 
 // booked comes once for what a fill closes: steps is the total with
 // the sign of the lots, lot is the first taken. It comes once for what
@@ -327,6 +328,7 @@ public:
     virtual Allowed asked(const Asked& call) = 0;
     virtual Due booked(const Booked& lot, Steps waiting) = 0;
     virtual Due look(double price, Steps waiting) = 0;
+    virtual std::string margin_call_id(Ticket number) const { return std::to_string(number); }
     virtual void traded(const Fill&) {}
     // Mark the position carried to a halt, before its first round trades.
     // Orders from the account still take their turn at look().
@@ -341,7 +343,7 @@ public:
 class Machine {
 public:
     Machine(Market market, Rank rank, Money* money = nullptr,
-            CanMakeOrder can_make_order = [] { return true; },
+            CallSteps call_steps = [] { return std::numeric_limits<Steps>::max(); },
             std::optional<PriceSteps> declared = {});
     virtual ~Machine() = default;
 
@@ -397,8 +399,12 @@ public:
     const std::vector<Cover>& cover() const { return state_.cover; }
     Steps held() const;
     Steps projected() const;
+    Steps call_steps() const { return call_steps_(); }
 
 protected:
+    // The address identifies the slot and its owner. A continuing place
+    // leaves the other members of its group standing.
+    std::vector<Outcome> submit(Quote next, Address target, Ticket continuing);
     // Notifications carry tickets only. The broker resolves all prices,
     // quantities and queue positions before announcing a working leg.
     virtual void attached(Ticket, Ticket) {}
@@ -406,7 +412,8 @@ protected:
     virtual void reserved(Ticket, Ticket) {}
     virtual void requeued(Ticket, Ticket) {}
     virtual void collected(const Exit&, const Working&) {}
-    virtual void reduced(const Lot&, const Order&) {}
+    virtual std::set<Ticket> reduced(const Lot&, const Order&) { return {}; }
+    virtual Ticket general_twin(const Order&) const { return 0; }
     virtual void executed(const Fill&) {}
     virtual void closing_order(Ticket) {}
     virtual void withdrawn(const Cover&, std::vector<Outcome>&);
@@ -454,11 +461,14 @@ private:
     PriceSteps grid_;
     Rank rank_;
     Money* money_;
-    CanMakeOrder can_make_order_;
+    CallSteps call_steps_;
     State state_;
     Names names_;
 
-    Steps reducible() const { return can_make_order_() ? projected() : 0; }
+    Steps reducible() const {
+        const Steps available = call_steps();
+        return std::clamp(projected(), -available, available);
+    }
     void remember(const std::string& id);
     Price trigger(Price price, Side side, double through) const;
     Steps cut(double units) const;
@@ -479,7 +489,6 @@ private:
     void displace(std::vector<Order>::iterator old, Ticket continuing,
                   std::vector<Outcome>& result);
     static bool member(Address target, const Order& old, const Order& next);
-    std::vector<Outcome> submit(Quote next, Ticket replace, Ticket amend);
     Outcome reserve_cover(Cover next, Ticket ticket, const Targets& targets);
     bool act(const Group& group, const Turn* filled, Round* round,
              Withdrawals* withdrawals = nullptr);

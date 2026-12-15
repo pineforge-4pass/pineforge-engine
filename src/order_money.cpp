@@ -125,7 +125,12 @@ std::optional<double> Account::liquidation_price() const {
     return level;
 }
 
-Allowed Account::asked(const Asked& call) {
+Allowed Account::asked(const Asked& call, Steps available) {
+    // No price can fund the requested steps, including any that would
+    // close the other side. An entry can be cut; a plain order cannot.
+    if (call.units > available)
+        return {0, !call.entry, -std::numeric_limits<double>::infinity()};
+
     const Steps direction = call.side == Side::Buy ? 1 : -1;
     const double rate = margin(terms_, rate_, direction);
     const Steps along = direction * call.held;

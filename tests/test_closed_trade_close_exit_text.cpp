@@ -1,6 +1,8 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
+#include <initializer_list>
 #include <limits>
 #include <string>
 
@@ -61,9 +63,243 @@ void check(bool ok, const char* expression, int line) {
 
 #define CHECK(expr) check((expr), #expr, __LINE__)
 
+constexpr auto first = "Close entry(s) order strategy.close_0";
+constexpr auto second = "Close entry(s) order strategy.close_1";
+constexpr auto third = "Close entry(s) order strategy.close_2";
+constexpr auto position = "Close position order";
+constexpr auto close_b = "Close entry(s) order B";
+constexpr auto literal = "__close__B";
+
+struct Lot {
+    const char* id;
+    double units;
+};
+
+struct Sale {
+    const char* entry;
+    double units;
+    const char* id;
+    const char* comment;
+    const char* raw;
+    double price = 100;
+};
+
+struct Script final : pineforge::source::PineStrategyHost {
+    using Calls = std::function<void(Script&)>;
+    std::initializer_list<Lot> lots;
+    const Calls& calls;
+    std::initializer_list<Sale> expected;
+    int line;
+    bool read = false;
+
+    Script(std::initializer_list<Lot> held, const Calls& send, std::initializer_list<Sale> sales,
+           int where, bool by_id) : lots(held), calls(send), expected(sales), line(where) {
+        pineforge::source::PineStrategyConfig config;
+        config.pyramiding = 2;
+        config.close_entries_rule_any = by_id;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(1);
+        set_syminfo_metadata("qty_step", 1);
+    }
+
+    void close_at(int number, const char* target, double units = kNaN, const char* text = "") {
+        strategy_close(target, text, units, kNaN, false, number + 1);
+    }
+
+    void sell(const char* id, const char* text = "", const char* group = "", double price = 110) {
+        strategy_order(id, false, 1, price, kNaN, group, *group ? 1 : 0, text);
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) {
+            for (const auto& lot : lots)
+                strategy_entry(lot.id, true, kNaN, kNaN, lot.units);
+        } else if (pine_bar_index() == 1) {
+            calls(*this);
+        } else {
+            read = true;
+            if (trade_count() != static_cast<int>(expected.size())) {
+                std::fprintf(stderr, "NOT COMPARED line %d: expected %zu trades, got %d\n",
+                             line, expected.size(), trade_count());
+                ++failures;
+                return;
+            }
+            int i = 0;
+            for (const auto& sale : expected) {
+                check(closed_trade_entry_id(i) == sale.entry, "entry", line);
+                check(closed_trade_size(i) == sale.units, "units", line);
+                check(closed_trade_exit_price(i) == sale.price, "price", line);
+                check(BacktestEngine::closed_trade_exit_id(i) == sale.raw, "raw id", line);
+                check(closed_trade_exit_id(i) == sale.id, "exit id", line);
+                check(closed_trade_exit_comment(i) == sale.comment, "exit comment", line);
+                for (const auto* rhs : {sale.id, sale.comment, sale.raw, literal, close_b, position, ""}) {
+                    check(closed_trade_exit_id_equals(i, rhs) == (std::string(sale.id) == rhs),
+                          "id comparison", line);
+                    check(closed_trade_exit_comment_equals(i, rhs) == (std::string(sale.comment) == rhs),
+                          "comment comparison", line);
+                }
+                ++i;
+            }
+        }
+    }
+};
+
+void play(int line, std::initializer_list<Lot> lots, const Script::Calls& calls,
+          std::initializer_list<Sale> expected, bool by_id = false) {
+    const std::array<Bar, 3> bars{
+        make_bar(101, 60000), make_bar(101, 120000), make_bar(120, 180000)
+    };
+    Script script(lots, calls, expected, line, by_id);
+    script.run(bars.data(), static_cast<int>(bars.size()));
+    check(script.last_error().empty(), "run", line);
+    check(script.read, "last bar", line);
+}
+
+void shared_order_names() {
+    const Sale sold{"B", 1, close_b, "sold", literal};
+    const Sale waiting{"B", 1, second, "first", second, 110};
+    const Sale other{"B", 1, "U", "other", "U", 110};
+    // Recorded on TradingView (2026-12-15): The close replaces the waiting order of its name.
+    play(__LINE__, {{"B", 2}}, [](Script& s) {
+        // Close zero is not called here.
+        s.sell(second, "first");
+        s.close_at(1, "B", 1, "sold");
+    }, {sold});
+    // Recorded on TradingView (2026-12-15): Only the repeated order with its new comment trades.
+    play(__LINE__, {{"B", 2}}, [](Script& s) {
+        s.sell(second, "first");
+        s.close_at(1, "B", 1, "sold");
+        s.sell(second, "second");
+    }, {{"B", 1, second, "second", second, 110}});
+    // Recorded on TradingView (2026-12-15): A group member sent after the close trades after it.
+    play(__LINE__, {{"B", 2}}, [](Script& s) {
+        s.sell(second, "first", "G", 150);
+        s.close_at(1, "B", 1, "sold");
+        s.sell("U", "other", "G");
+    }, {sold, other});
+    // Recorded on TradingView (2026-12-15): Replacing a member removes its waiting group too.
+    play(__LINE__, {{"B", 2}}, [](Script& s) {
+        s.sell(second, "first", "G", 150);
+        s.sell("U", "other", "G");
+        s.close_at(1, "B", 1, "sold");
+    }, {sold});
+    // Recorded on TradingView (2026-12-15): A close without units leaves its namesake working.
+    play(__LINE__, {{"B", 2}}, [](Script& s) {
+        s.sell(first, "first");
+        s.close_at(0, "absent");
+        s.close_at(1, "B", 1, "sold");
+    }, {sold, {"B", 1, first, "first", first, 110}});
+    const auto reverse = [](Script& s) {
+        s.sell(second, "first");
+        s.close_at(2, "B", 1, "sold");
+        s.close_at(1, "absent");
+        s.close_at(0, "absent");
+    };
+    // Recorded on TradingView (2026-12-15): Close two and the order named for close one both trade.
+    play(__LINE__, {{"B", 2}}, reverse, {sold, waiting});
+    // Recorded on TradingView (2026-12-15): Cancelling number one removes only the plain order.
+    play(__LINE__, {{"B", 2}}, [&](Script& s) { reverse(s); s.strategy_cancel(second); }, {sold});
+    // Recorded on TradingView (2026-12-15): Cancelling number two removes only the close.
+    play(__LINE__, {{"B", 2}}, [&](Script& s) { reverse(s); s.strategy_cancel(third); }, {waiting});
+}
+
+void written_order() {
+    const std::initializer_list<Lot> lots{{"X", 1}, {"Y", 1}};
+    const Sale x{"X", 1, "Close entry(s) order X", "x", "__close__X"};
+    const Sale y{"Y", 1, "Close entry(s) order Y", "y", "__close__Y"};
+    const auto both = [](Script& s) {
+        s.close_at(2, "X", kNaN, "x");
+        s.close_at(1, "Y", kNaN, "y");
+    };
+    // Recorded on TradingView (2026-12-15): Cancelling the first call made leaves Y.
+    play(__LINE__, lots, [&](Script& s) { both(s); s.strategy_cancel(third); }, {y}, true);
+    // Recorded on TradingView (2026-12-15): Cancelling the second call made leaves X.
+    play(__LINE__, lots, [&](Script& s) { both(s); s.strategy_cancel(second); }, {x}, true);
+    // Recorded on TradingView (2026-12-15): Two uncalled closes keep their places before X.
+    play(__LINE__, lots, [](Script& s) {
+        s.close_at(2, "X", kNaN, "x");
+        s.strategy_cancel(first);
+    }, {x}, true);
+    // Recorded on TradingView (2026-12-15): Cancelling number zero reaches the first written close.
+    play(__LINE__, lots, [](Script& s) {
+        s.close_at(0, "X", kNaN, "x");
+        s.strategy_cancel(first);
+    }, {}, true);
+    // Recorded on TradingView (2026-12-15): Cancelling number one leaves number zero to trade.
+    play(__LINE__, lots, [](Script& s) {
+        s.close_at(0, "X", kNaN, "x");
+        s.strategy_cancel(second);
+    }, {x}, true);
+}
+
+void empty_target() {
+    const std::initializer_list<Lot> lots{{"X", 1}, {"Y", 2}};
+    const Sale x{"X", 1, position, position, "__pine_close_all"};
+    const Sale y{"Y", 2, position, position, "__pine_close_all"};
+    // Recorded on TradingView (2026-12-15): An empty target closes every lot.
+    play(__LINE__, lots, [](Script& s) { s.close_at(1, ""); }, {x, y});
+    // Recorded on TradingView (2026-12-15): One unit comes from the oldest lot.
+    play(__LINE__, lots, [](Script& s) { s.close_at(1, "", 1); }, {x});
+    // Recorded on TradingView (2026-12-15): Cancelling the displayed name leaves both lots to close.
+    play(__LINE__, lots, [](Script& s) { s.close_at(1, ""); s.strategy_cancel(position); }, {x, y});
+    // Recorded on TradingView (2026-12-15): Cancelling its own number stops the whole close.
+    play(__LINE__, lots, [](Script& s) { s.close_at(1, ""); s.strategy_cancel(second); }, {});
+    // Recorded on TradingView (2026-12-15): Cancelling an unused number leaves the partial close.
+    play(__LINE__, lots, [](Script& s) { s.close_at(1, "", 1); s.strategy_cancel(first); }, {x});
+    // Recorded on TradingView (2026-12-15): Cancelling its own number stops the partial close.
+    play(__LINE__, lots, [](Script& s) { s.close_at(1, "", 1); s.strategy_cancel(second); }, {});
+    // Rule 5 gives the sized call the same working name.
+    play(__LINE__, lots, [](Script& s) { s.close_at(1, "", 1); s.strategy_cancel(position); }, {x});
+}
+
+void exit_text() {
+    const std::initializer_list<Lot> lots{{"B", 1}};
+    const Sale named{"B", 1, close_b, close_b, literal};
+    // Recorded on TradingView (2026-12-15): A close without a comment reads its displayed id twice.
+    play(__LINE__, lots, [](Script& s) { s.close_at(0, "B"); }, {named});
+    // Recorded on TradingView (2026-12-15): A close accepts its own displayed id as a comment.
+    play(__LINE__, lots, [](Script& s) { s.close_at(0, "B", kNaN, close_b); }, {named});
+    // Recorded on TradingView (2026-12-15): An order, an exit and an entry keep the written close name.
+    // Recorded on TradingView (2026-12-15): All three also keep the literal comment __close__B.
+    for (const auto* text : {close_b, literal}) {
+        play(__LINE__, lots, [=](Script& s) { s.sell("order", text); },
+             {{"B", 1, "order", text, "order", 110}});
+        play(__LINE__, lots, [=](Script& s) {
+            s.strategy_exit("exit", "B", 110, kNaN, kNaN, kNaN, kNaN, kNaN, text);
+        }, {{"B", 1, "exit", text, "exit", 110}});
+        play(__LINE__, lots, [=](Script& s) { s.strategy_entry("entry", false, kNaN, kNaN, 1, text); },
+             {{"B", 1, "entry", text, "entry"}});
+    }
+    // Recorded on TradingView (2026-12-15): A plain order keeps each spelling of the position comment.
+    for (const auto* text : {"__close__", "__pine_close_all", position})
+        play(__LINE__, lots, [=](Script& s) { s.sell("order", text); },
+             {{"B", 1, "order", text, "order", 110}});
+    // Recorded on TradingView (2026-12-15): A close of the position uses its name for both fields.
+    play(__LINE__, lots, [](Script& s) { s.strategy_close(""); },
+         {{"B", 1, position, position, "__pine_close_all"}});
+    play(__LINE__, lots, [](Script& s) { s.strategy_close_all(); },
+         {{"B", 1, position, position, "__close__"}});
+    // Recorded on TradingView (2026-12-15): A plain order or exit without a comment reads its own id.
+    for (const auto* id : {"ordinary", literal, "__close__", "__pine_close_all"}) {
+        const Sale own{"B", 1, id, id, id, 110};
+        play(__LINE__, lots, [=](Script& s) { s.sell(id); }, {own});
+        play(__LINE__, lots, [=](Script& s) { s.strategy_exit(id, "B", 110, kNaN); }, {own});
+    }
+    // The same sender distinction applies when the entry turns the position.
+    play(__LINE__, lots, [](Script& s) { s.strategy_entry(literal, false, kNaN, kNaN, 1); },
+         {{"B", 1, literal, literal, literal}});
+    play(__LINE__, lots, [](Script& s) { s.close_at(0, "B", kNaN, literal); },
+         {{"B", 1, close_b, literal, literal}});
+}
+
 }  // namespace
 
 int main() {
+    shared_order_names();
+    written_order();
+    empty_target();
+    exit_text();
+
     const std::array<Bar, 3> bars{
         make_bar(101.0, 1000), make_bar(101.0, 2000), make_bar(111.0, 3000)
     };

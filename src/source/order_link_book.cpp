@@ -177,16 +177,21 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     const Note margin{Note::MarginCall, {}, {}};
     const auto& note = fill.margin ? margin : notes.at(sender.ref);
     execution::Fill part{fill.price, note.id, note.comment};
+    using Intent = Trade::ExitIntent;
+    auto intent = Intent::Unspecified;
 
     // A fill uses the same name for the rows it closes and the lot it opens.
     switch (note.kind) {
     case Note::Entry:
     case Note::Order:
+        intent = Intent::Transact;
         break;
     case Note::Close:
+        intent = note.id.empty() ? Intent::ClosePosition : Intent::CloseEntry;
         part.id = note.id.empty() ? "__pine_close_all" : "__close__" + note.id;
         break;
     case Note::CloseAll:
+        intent = Intent::ClosePosition;
         part.id = "__close__";
         break;
     case Note::Exit:
@@ -324,10 +329,16 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     event.closed_units = result.closed_units;
     event.current_ticket = result.current_ticket;
     closed += result.closed_trade_count;
-    if (note.kind == Note::Exit) {
+    if (intent != Intent::Unspecified && result.closed_trade_count) {
+        exit_intent_digest.u(result.first_trade_index);
+        exit_intent_digest.u(result.closed_trade_count);
+        exit_intent_digest.u(static_cast<std::uint8_t>(intent));
+    }
+    if (intent != Intent::Unspecified || note.kind == Note::Exit) {
         for (std::size_t j = 0; j < result.closed_trade_count; ++j) {
-            host.trades_.modify(result.first_trade_index + j, [](Trade& row) {
-                row.exit_from_bracket = true;
+            host.trades_.modify(result.first_trade_index + j, [&](Trade& row) {
+                row.exit_from_bracket = note.kind == Note::Exit;
+                row.exit_intent = intent;
             });
         }
     }
@@ -533,6 +544,7 @@ bool OrderLink::Run::book_children() {
                 row.exit_id = transaction.exit_id;
                 row.exit_comment = transaction.exit_comment;
                 row.exit_from_bracket = true;
+                row.exit_intent = transaction.exit_intent;
                 host.add_closed_profit(row.pnl);
                 if (row.pnl > 0) ++host.win_trades_count_;
                 else if (row.pnl < 0) ++host.loss_trades_count_;

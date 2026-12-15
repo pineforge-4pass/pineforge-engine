@@ -18,10 +18,22 @@ using pineforge::QuantityIntent;
 #define CHECK(test) \
     do { if (!(test)) throw std::runtime_error(std::to_string(__LINE__) + ": " #test); } while (false)
 
+struct ScriptMoney final : Money {
+    Account account;
+
+    ScriptMoney(const Market& prices, const Terms& terms) : account(prices, terms) {}
+    std::string margin_call_id(Ticket number) const override {
+        return "Margin call " + std::to_string(number);
+    }
+    Allowed asked(const Asked& call) override { return account.asked(call); }
+    Due booked(const Booked& lot, Steps waiting) override { return account.booked(lot, waiting); }
+    Due look(double price, Steps waiting) override { return account.look(price, waiting); }
+};
+
 // The rule is recorded on TradingView; the prices here are our own.
 struct Desk {
     Market market;
-    Account account;
+    ScriptMoney account;
     Machine machine;
 
     explicit Desk(bool fifo, double slip = 0)
@@ -123,7 +135,7 @@ void call_names() {
 // The rule is recorded on TradingView; the prices here are our own.
 void split_call_names() {
     Market market{1, 1};
-    Account account(market, {816, 1, 0.5, 0.5, Terms::Percent, 0, false});
+    ScriptMoney account(market, {816, 1, 0.5, 0.5, Terms::Percent, 0, false});
     Machine m(market, order_words::lot_rank, &account);
     m.jump(96);
     m.start();

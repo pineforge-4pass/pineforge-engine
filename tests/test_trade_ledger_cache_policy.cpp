@@ -88,6 +88,7 @@ void emit(std::FILE* out, Size index, const Trade& value) {
     emit(out, value.cumulative_pnl);
     emit(out, value.closes_before_entry);
     emit(out, static_cast<std::uint8_t>(value.close_cause));
+    emit(out, static_cast<std::uint8_t>(value.exit_intent));
     emit(out, static_cast<std::uint8_t>(value.is_long));
     emit(out, static_cast<std::uint8_t>(value.exit_from_bracket));
     emit(out, static_cast<std::uint8_t>(value.open_at_end));
@@ -98,6 +99,16 @@ Trade original(Size index) {
     value.open_at_end = index % 5 == 0;
     value.cumulative_pnl = -0.25 * index;
     value.closes_before_entry = index / 2;
+    // A directed close and a plain order can share the same stored id.
+    using Intent = Trade::ExitIntent;
+    constexpr std::array senders{Intent::CloseEntry, Intent::ClosePosition, Intent::Transact};
+    if (index < senders.size()) {
+        value.exit_intent = senders[index];
+        value.exit_id = value.exit_intent == Intent::ClosePosition ? "__close__" : "__close__B";
+        value.exit_from_bracket = false;
+        value.close_cause = ex::CloseCause::Script;
+        value.open_at_end = false;
+    }
     // Exercise strings wider than a cache entry as well as the exact boundary.
     if (index % 257 == 3) value.exit_comment.append(TradeLedger::kCacheStringBytes + 1, 'W');
     if (index % 257 == 4) {
@@ -360,7 +371,10 @@ void workload(Size rows, bool fail_allocation, std::FILE* out) {
     Size visited = 0;
     Measure traversal_measure;
     ledger.visit(0, population, [&](Size index, const Trade& value) {
-        same_trade(value, expected(index));
+        const auto wanted = expected(index);
+        same_trade(value, wanted);
+        CHECK(value.exit_intent == wanted.exit_intent);
+        CHECK(value.closes_before_entry == wanted.closes_before_entry);
         if (index % 4096 == 0) {
             same_trade(ledger.read(population - 1), expected(population - 1));
             same_trade(value, expected(index));

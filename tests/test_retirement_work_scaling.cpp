@@ -311,8 +311,11 @@ public:
             }
         }
         if (i == 11) {
+            // The partial sale took a unit from the same lot as the target.
+            std::vector<std::string> spent{"target"};
+            if (change_ == Change::Publication) spent.push_back("partial");
             require(s.lots.size() == 1 && s.lots.front().number == lot_
-                    && run.machine.done(s.lots.front()) == std::vector<std::string>{"target"}
+                    && run.machine.done(s.lots.front()) == spent
                     && s.lots.front().exits.empty()
                     && s.cover.size() == (change_ == Change::Withdrawal ? 0u : 1u),
                     "change lost the spent target or left a withdrawn cover");

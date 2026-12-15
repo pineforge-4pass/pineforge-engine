@@ -50,7 +50,7 @@ private:
 
 // The account behind the machine. It says what a call may cost, books
 // every lot itself, and asks for a margin call when a look finds too
-// little money. The caller gives it nothing but the currency's rate.
+// little money. The caller supplies the currency rate and the room for calls.
 class Account final : public Money {
 public:
     Account(const Market& market, const Terms& terms) : market_(market), terms_(terms) {}
@@ -65,7 +65,10 @@ public:
     // fees and rounding. No price for a flat book or parallel slopes.
     std::optional<double> liquidation_price() const;
 
-    Allowed asked(const Asked& call) override;
+    Allowed asked(const Asked& call) override {
+        return asked(call, std::numeric_limits<Steps>::max());
+    }
+    Allowed asked(const Asked& call, Steps available);
     Due booked(const Booked& lot, Steps waiting) override;
     // At each cut or opening, observe the equity used by the account
     // before this lot's result and commission are posted.

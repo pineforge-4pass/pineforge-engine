@@ -369,7 +369,9 @@ void last_step(bool close_by_id) {
     b.position(0, 0, 0, 3, 4);
     assert(b.run.held.empty());
     b.row(2, "small", "", 8, "__close__", "", 11, step, 0);
-    assert(b.host.closed_trade_exit_id_equals(2, b.host.closed_trade(2).exit_id));
+    // Recorded on TradingView (2026-12-15): A close of every lot shows the position name.
+    assert(b.host.closed_trade_exit_id_equals(2, "Close position order"));
+    assert(!b.host.closed_trade_exit_id_equals(2, b.host.closed_trade(2).exit_id));
 }
 
 void bracket_and_close_names() {
@@ -380,11 +382,13 @@ void bracket_and_close_names() {
     b.settle({b.call(Note::Exit, id, ""), Side::Sell, 1, 12, {{17, 1}}});
     b.settle({b.call(Note::Exit, wide, ""), Side::Sell, 1, 14, {{17, 1}}});
     b.settle({b.call(Note::Close, "A", ""), Side::Sell, 1, 16, {{17, 1}}});
-    assert(b.host.closed_trade_exit_id(0) == "Close entry(s) order A");
-    assert(b.host.closed_trade_exit_id(0) == b.host.closed_trade_exit_id(2));
-    assert(b.host.closed_trade_exit_id(1) == "Close entry(s) order A" + std::string(256, 'x'));
-    assert(!b.host.closed_trade_exit_id_equals(0, id));
-    assert(b.host.closed_trade_exit_id_equals(0, b.host.closed_trade_exit_id(2)));
+    // Recorded on TradingView (2026-12-15): An exit keeps its own id even when it names a close.
+    assert(b.host.closed_trade_exit_id(0) == id);
+    assert(b.host.closed_trade_exit_id(2) == "Close entry(s) order A");
+    assert(b.host.closed_trade_exit_id(1) == wide);
+    assert(b.host.closed_trade_exit_id_equals(0, id));
+    assert(b.host.closed_trade_exit_id_equals(1, wide));
+    assert(!b.host.closed_trade_exit_id_equals(0, b.host.closed_trade_exit_id(2)));
 }
 
 void close_surplus_and_limits() {

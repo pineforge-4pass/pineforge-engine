@@ -278,6 +278,10 @@ struct Trade {
     // leaves closed_trade_close_cause() to the generic facts above
     // (open_at_end, exit_from_bracket).
     execution::CloseCause close_cause = execution::CloseCause::Unspecified;
+    // A transaction and a directed close can have the same label and
+    // cause. Keep the sender's intent even when FIFO takes another lot.
+    enum class ExitIntent : std::uint8_t { Unspecified, Transact, CloseEntry, ClosePosition };
+    ExitIntent exit_intent = ExitIntent::Unspecified;
     // Keep the two paid portions of commission in the former secondary
     // excursion slots. A partial close owns just its share of each fee.
     double entry_commission = 0.0;

@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cmath>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <utility>
@@ -25,7 +26,12 @@ constexpr std::array<Bar, 6> bars{{
 
 struct Script final : source::PineStrategyHost {
     using Body = std::function<void(Script&, int)>;
+    using source::PineStrategyHost::closed_trade_entry_bar_index;
+    using source::PineStrategyHost::closed_trade_exit_bar_index;
+    using source::PineStrategyHost::closed_trade_exit_comment;
     using source::PineStrategyHost::closed_trade_exit_id;
+    using source::PineStrategyHost::closed_trade_exit_price;
+    using source::PineStrategyHost::closed_trade_size;
 
     explicit Script(Body body, const source::PineStrategyConfig& config = {})
         : body(std::move(body)) {
@@ -380,6 +386,186 @@ bool close_places() {
     });
     return ok;
 }
+struct Sale {
+    const char* id;
+    const char* comment;
+    double price;
+    int entry_bar = 1;
+    int exit_bar = 4;
+    double units = 1;
+};
+
+bool close_names_and_lots() {
+    constexpr auto first = "Close entry(s) order strategy.close_0";
+    constexpr auto second = "Close entry(s) order strategy.close_1";
+    constexpr auto third = "Close entry(s) order strategy.close_2";
+    constexpr auto position = "Close position order";
+    auto feed = bars;
+    for (auto& bar : feed) bar.open = bar.high = bar.low = bar.close = 100;
+    feed[4].high = 120;
+    source::PineStrategyConfig config;
+    config.pyramiding = 2;
+    config.close_entries_rule_any = true;
+    bool ok = true;
+    const auto check = [&](int line, const Script::Body& send, std::initializer_list<Sale> sales,
+                           double left) {
+        Script s(send, config);
+        s.run(feed.data(), static_cast<int>(feed.size()));
+        if (s.last_run_status() || !s.last_error().empty() || s.positions.size() != feed.size()
+            || s.trade_count() != static_cast<int>(sales.size())) {
+            std::cerr << "FAIL line " << line << ": status " << s.last_run_status() << "/0, error '"
+                      << s.last_error() << "'/'', bars " << s.positions.size() << "/" << feed.size()
+                      << ", trades " << s.trade_count() << "/" << sales.size()
+                      << "; NOT COMPARED: sale fields\n";
+            ok = false;
+            return;
+        }
+        if (s.positions.back() != left) {
+            std::cerr << "FAIL line " << line << ": position " << s.positions.back() << "/" << left << '\n';
+            ok = false;
+        }
+        int i = 0;
+        for (const auto& sale : sales) {
+            if (s.closed_trade_exit_id(i) != sale.id || s.closed_trade_exit_comment(i) != sale.comment
+                || s.closed_trade_exit_price(i) != sale.price || s.closed_trade_size(i) != sale.units
+                || s.closed_trade_entry_bar_index(i) != sale.entry_bar
+                || s.closed_trade_exit_bar_index(i) != sale.exit_bar) {
+                std::cerr << "FAIL line " << line << ": trade " << i << ", id "
+                          << s.closed_trade_exit_id(i) << "/" << sale.id << ", comment "
+                          << s.closed_trade_exit_comment(i) << "/" << sale.comment << ", price "
+                          << s.closed_trade_exit_price(i) << "/" << sale.price << ", units "
+                          << s.closed_trade_size(i) << "/" << sale.units << ", entry "
+                          << s.closed_trade_entry_bar_index(i) << "/" << sale.entry_bar << ", exit "
+                          << s.closed_trade_exit_bar_index(i) << "/" << sale.exit_bar << '\n';
+                ok = false;
+            }
+            ++i;
+        }
+    };
+    const auto hold = [](Script& s, int bar) {
+        if (bar == 0) s.strategy_entry("B", true, none, none, 2);
+    };
+    const auto close = [](Script& s) { s.strategy_close("B", "cut", 1, none, false, 2); };
+    const auto sell = [=](Script& s, const char* text) {
+        s.strategy_order(second, false, 1, 110, none, "", 0, text);
+    };
+    const Sale cut{"Close entry(s) order B", "cut", 100};
+    const Sale plain{second, "first", 110};
+    // Recorded on TradingView (2026-12-15): A close by entry id leaves its plain namesake working.
+    check(__LINE__, [&](Script& s, int bar) {
+        hold(s, bar);
+        if (bar == 3) { sell(s, "first"); close(s); }
+    }, {cut, plain}, 0);
+    // Recorded on TradingView (2026-12-15): Placing the plain order second leaves the close working.
+    check(__LINE__, [&](Script& s, int bar) {
+        hold(s, bar);
+        if (bar == 3) { close(s); sell(s, "first"); }
+    }, {cut, plain}, 0);
+    // Recorded on TradingView (2026-12-15): The repeat replaces only the plain order's comment.
+    check(__LINE__, [&](Script& s, int bar) {
+        hold(s, bar);
+        if (bar == 3) { sell(s, "first"); close(s); sell(s, "second"); }
+    }, {cut, {second, "second", 110}}, 0);
+    const auto member = [=](Script& s) { s.strategy_order(second, false, 1, 115, none, "G", 1, "far"); };
+    const auto other = [](Script& s) { s.strategy_order("U", false, 1, 110, none, "G", 1, "near"); };
+    const Sale near{"U", "near", 110};
+    // Recorded on TradingView (2026-12-15): A group member placed before the close trades after it.
+    check(__LINE__, [&](Script& s, int bar) {
+        hold(s, bar);
+        if (bar == 3) { member(s); other(s); close(s); }
+    }, {cut, near}, 0);
+    // Recorded on TradingView (2026-12-15): A member placed after the close still cancels its peer.
+    check(__LINE__, [&](Script& s, int bar) {
+        hold(s, bar);
+        if (bar == 3) { member(s); close(s); other(s); }
+    }, {cut, near}, 0);
+    // Recorded on TradingView (2026-12-15): The plain order from the previous bar still trades.
+    check(__LINE__, [&](Script& s, int bar) {
+        hold(s, bar);
+        if (bar == 2) sell(s, "first");
+        if (bar == 3) close(s);
+    }, {cut, plain}, 0);
+
+    const auto turn = [=](Script& s) { s.strategy_entry(second, false, 110, none, 1, "turn"); };
+    const Sale entry{second, "turn", 110};
+    // Rule 4 sizes the turn from two units before the close and one after it.
+    // Recorded on TradingView (2026-12-15): An entry sent first trades alongside the close of its name.
+    check(__LINE__, [&](Script& s, int bar) {
+        hold(s, bar);
+        if (bar == 3) { turn(s); close(s); }
+    }, {cut, entry}, -2);
+    // Recorded on TradingView (2026-12-15): An entry sent second also leaves the close to trade.
+    check(__LINE__, [&](Script& s, int bar) {
+        hold(s, bar);
+        if (bar == 3) { close(s); turn(s); }
+    }, {cut, entry}, -1);
+
+    const auto take = [](Script& s, const char* id) {
+        s.strategy_order(id, false, 1, none, none, "", 0, "early");
+    };
+    const Sale early{second, "early", 100, 1, 3};
+    // Recorded on TradingView (2026-12-15): A close cannot take more from the lot its namesake cut.
+    check(__LINE__, [&](Script& s, int bar) {
+        hold(s, bar);
+        if (bar == 2) take(s, second);
+        if (bar == 3) close(s);
+    }, {early}, 1);
+    // Recorded on TradingView (2026-12-15): The same name can still close the second lot.
+    check(__LINE__, [&](Script& s, int bar) {
+        if (bar == 0 || bar == 1) s.strategy_entry("B", true, none, none, 1);
+        if (bar == 2) take(s, second);
+        if (bar == 3) close(s);
+    }, {early, {cut.id, cut.comment, 100, 2}}, 0);
+    // Recorded on TradingView (2026-12-15): A sale under another name leaves the rest for the close.
+    check(__LINE__, [&](Script& s, int bar) {
+        hold(s, bar);
+        if (bar == 2) take(s, "other");
+        if (bar == 3) close(s);
+    }, {{"other", "early", 100, 1, 3}, cut}, 0);
+
+    const auto pair = [&](const char* cancel) {
+        return [&, cancel](Script& s, int bar) {
+            hold(s, bar);
+            if (bar != 3) return;
+            sell(s, "first");
+            s.strategy_close("B", "cut", 1, none, false, 3);
+            s.strategy_cancel(cancel);
+        };
+    };
+    // Recorded on TradingView (2026-12-15): Cancelling number one leaves the close at number two.
+    check(__LINE__, pair(second), {cut}, 1);
+    // Recorded on TradingView (2026-12-15): Cancelling number two leaves the plain order at number one.
+    check(__LINE__, pair(third), {plain}, 1);
+
+    config.close_entries_rule_any = false;
+    // Rule 9: the same spent id also bars a later priced exit on that lot under FIFO.
+    check(__LINE__, [&](Script& s, int bar) {
+        hold(s, bar);
+        if (bar == 2) take(s, "reduce");
+        if (bar == 3) s.strategy_exit("reduce", "B", 110, none);
+    }, {{"reduce", "early", 100, 1, 3}}, 1);
+
+    const auto after_all = [](double units, const char* cancel) {
+        return [=](Script& s, int bar) {
+            if (bar == 0 || bar == 2) s.strategy_entry("B", true, none, none, 2);
+            if (bar == 1) s.strategy_close("");
+            if (bar == 3) {
+                s.strategy_close("", "", units, none, false, 1);
+                s.strategy_cancel(cancel);
+            }
+        };
+    };
+    const Sale all{position, position, 100, 1, 2, 2};
+    // Recorded on TradingView (2026-12-15): After close_all, cancelling zero stops the unsized close.
+    check(__LINE__, after_all(none, first), {all}, 2);
+    // Recorded on TradingView (2026-12-15): Cancelling one leaves the whole close with the position name.
+    check(__LINE__, after_all(none, second), {all, {position, position, 100, 3, 4, 2}}, 0);
+    // Recorded on TradingView (2026-12-15): After close_all, cancelling zero stops the sized close.
+    check(__LINE__, after_all(1, first), {all}, 2);
+    // Recorded on TradingView (2026-12-15): Cancelling one leaves a unit with the position name in both fields.
+    check(__LINE__, after_all(1, second), {all, {position, position, 100, 3}}, 1);
+    return ok;
+}
 } // namespace
 
 int main() {
@@ -395,5 +581,6 @@ int main() {
         turn_and_stay_open(buy);
         open_in_the_last_bar(buy);
     }
-    return exit_ranges_follow_scope() && close_places() ? 0 : 1;
+    const bool names = close_names_and_lots();
+    return exit_ranges_follow_scope() && close_places() && names ? 0 : 1;
 }

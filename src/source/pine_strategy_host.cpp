@@ -5,6 +5,7 @@
 #include <pineforge/source/exit_scratch.hpp>
 #include <pineforge/ta.hpp>
 #include <pineforge/timeframe.hpp>
+#include <orders/closes.hpp>
 #include "multi_day_periods.hpp"
 #include "../engine_internal.hpp"
 #include "../report_replay.hpp"
@@ -1088,6 +1089,42 @@ std::string trade_text(const Sample& sample, Read read) {
     return read_sample(sample, missing_text(), read);
 }
 
+// The fill tells us which text the script sees. Only an entry close
+// has a target to extract from the report id, even when FIFO took a
+// different entry. A supplied comment always belongs to its writer.
+struct ExitText {
+    const TradeLedger& trades;
+    std::size_t index;
+    enum Field { Id, Comment, EntryClose, PositionClose } field;
+
+    ExitText(const TradeLedger& ledger, std::size_t i, Field requested)
+        : trades(ledger), index(i), field(requested) {
+        using Intent = Trade::ExitIntent;
+        const auto row = trades.numeric_at(index);
+        if (requested == Comment) {
+            const bool from_script = row.exit_from_bracket || row.exit_intent != Intent::Unspecified;
+            if (!from_script || !trades.exit_comment_equals(index, {})) return;
+        }
+        field = row.exit_intent == Intent::CloseEntry ? EntryClose
+              : row.exit_intent == Intent::ClosePosition ? PositionClose : Id;
+    }
+
+    std::string value() const {
+        if (field == Comment) return trades.exit_comment_at(index);
+        if (field == PositionClose) return pine::orders::close_all_id;
+        auto text = trades.exit_id_at(index);
+        if (field == EntryClose)
+            text.replace(0, sizeof("__close__") - 1, "Close entry(s) order ");
+        return text;
+    }
+
+    bool equals(std::string_view rhs) const {
+        if (field == Comment) return trades.exit_comment_equals(index, rhs);
+        if (field == Id) return trades.exit_id_equals(index, rhs);
+        return value() == rhs;
+    }
+};
+
 template<class Sample, class Read>
 std::int64_t trade_time(const Sample& sample, Read read) {
     return read_sample(sample, na<std::int64_t>(), read);
@@ -1289,7 +1326,9 @@ std::string source::PineStrategyHost::closed_trade_entry_comment(int idx) const 
 }
 
 std::string source::PineStrategyHost::closed_trade_exit_comment(int idx) const {
-    return trade_text(closed_sample(idx), [&](auto i) { return trades_.exit_comment_at(i); });
+    return trade_text(closed_sample(idx), [&](auto i) {
+        return ExitText{trades_, i, ExitText::Comment}.value();
+    });
 }
 
 bool source::PineStrategyHost::closed_trade_entry_id_equals(int idx, std::string_view rhs) const {
@@ -1304,7 +1343,9 @@ bool source::PineStrategyHost::closed_trade_entry_comment_equals(int idx, std::s
 }
 
 bool source::PineStrategyHost::closed_trade_exit_comment_equals(int idx, std::string_view rhs) const {
-    return read_sample(closed_sample(idx), false, [&](auto i) { return trades_.exit_comment_equals(i, rhs); });
+    return read_sample(closed_sample(idx), false, [&](auto i) {
+        return ExitText{trades_, i, ExitText::Comment}.equals(rhs);
+    });
 }
 
 int source::PineStrategyHost::open_trade_entry_bar_index(int idx) const {
@@ -1399,13 +1440,13 @@ int source::PineStrategyHost::last_bar_dual_entry_path() const {
 
 std::string source::PineStrategyHost::closed_trade_exit_id(int idx) const {
     return trade_text(closed_sample(idx), [&](auto i) {
-        return PineExecutionAdapter::script_exit_id(trades_.exit_id_at(i));
+        return ExitText{trades_, i, ExitText::Id}.value();
     });
 }
 
 bool source::PineStrategyHost::closed_trade_exit_id_equals(int idx, std::string_view rhs) const {
     return read_sample(closed_sample(idx), false, [&](auto i) {
-        return PineExecutionAdapter::script_exit_id_is(trades_, static_cast<int>(i), rhs);
+        return ExitText{trades_, i, ExitText::Id}.equals(rhs);
     });
 }
 

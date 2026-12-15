@@ -61,7 +61,7 @@ struct Leg {
     double offset = 0;
     std::size_t text = 0;
 
-    om::Leg price() const { return {kind, level, from_opening, offset}; }
+    om::Leg price() const { return {kind, level, from_opening, offset, text}; }
 };
 
 // Keep the adapter data in the same object as the broker so a copied
@@ -98,7 +98,6 @@ class Desk : public om::Machine {
     };
     struct Records {
         std::map<std::pair<std::string, std::uint8_t>, Ticket> ids;
-        std::map<std::pair<std::size_t, std::size_t>, Ticket> clients;
         std::unordered_map<Ticket, Placement> orders;
         std::unordered_map<Ticket, Labels> covers;
         std::unordered_map<Ticket, Bracket> exits;
@@ -179,11 +178,6 @@ public:
     Results close(const Call& call, om::Scope scope, Wish wish, bool by_id = false);
     Results exit(const Call& call, om::Scope scope, Wish wish, const std::vector<Leg>& legs);
     Results refuse(const std::string& key);
-    void refuse_call(const std::string& key, Function function) {
-        // Rule 22: only a plain call replacing another plain call
-        // leaves the waiting ticket in place after a risk refusal.
-        if (function != Function::Order || !records_.ids.count({key, Function::Order})) refuse(key);
-    }
     Results cancel(const std::string& key);
     Results cancel_all();
 
@@ -195,7 +189,7 @@ public:
 
 private:
     Address address(const Call&) const;
-    Ticket cover_ticket(const Call&, const om::Scope&) const;
+    Ticket cover_ticket(const std::string& key, const om::Scope&) const;
     Targets targets(const Call&, const om::Scope&) const;
     om::Cover bracket(const Call&, om::Scope, Wish, const std::vector<Leg>&);
     Results send(const Call&, om::Side, double, Price, std::optional<std::size_t>);
@@ -206,10 +200,17 @@ private:
         records_.covers[number] = std::move(pending_);
     }
     void closing_order(Ticket place) override { records_.orders[place].sender = balance_; }
-    void reduced(const om::Lot& lot, const om::Order& order) override {
+    std::set<Ticket> reduced(const om::Lot& lot, const om::Order& order) override {
         auto& opening = records_.lots[lot.number];
         opening.done.push_back(order.terms.key);
         opening.filled[order.terms.key] = order.place;
+        std::set<Ticket> matches;
+        for (const auto& x : lot.exits)
+            if (x.terms.key == order.terms.key) matches.insert(x.number);
+        return matches;
+    }
+    Ticket general_twin(const om::Order& order) const override {
+        return cover_ticket(order.terms.key, {});
     }
     void requeued(Ticket old, Ticket place) override;
     void collected(const om::Exit&, const om::Working&) override;
@@ -253,7 +254,7 @@ inline Desk::Results Desk::issue(const Call& call, Address target, Quote quoted)
 
 inline Desk::Results Desk::close(const Call& call, om::Scope scope, Wish wish, bool by_id) {
     if (by_id) {
-        const auto ticket = cover_ticket(call, scope);
+        const auto ticket = cover_ticket(call.key, scope);
         const auto owners = targets(call, scope);
         auto next = bracket(call, std::move(scope), wish, {{Price::Market, 0, false, 0, call.text}});
         return {close_lots(ticket, std::move(next), owners)};
@@ -261,9 +262,9 @@ inline Desk::Results Desk::close(const Call& call, om::Scope scope, Wish wish, b
     return issue(call, address(call), closing(call.terms(), std::move(scope), wish));
 }
 
-inline om::Ticket Desk::cover_ticket(const Call& call, const om::Scope& scope) const {
+inline om::Ticket Desk::cover_ticket(const std::string& key, const om::Scope& scope) const {
     for (const auto& c : cover()) {
-        if (c.terms.key != call.key || c.scope.id != scope.id || queued(c)) continue;
+        if (c.terms.key != key || c.scope.id != scope.id || queued(c)) continue;
         return c.number;
     }
     return 0;
@@ -292,10 +293,7 @@ inline om::Cover Desk::bracket(const Call& call, om::Scope scope, Wish wish,
     next.legs.reserve(legs.size());
     pending_.texts.reserve(legs.size());
     for (const auto& leg : legs) {
-        auto level = leg.price();
-        const auto id = std::make_pair(call.text, leg.text);
-        level.client = records_.clients.try_emplace(id, records_.clients.size() + 1).first->second;
-        next.legs.push_back(level);
+        next.legs.push_back(leg.price());
         pending_.texts.push_back(leg.text);
     }
     return next;
@@ -303,7 +301,7 @@ inline om::Cover Desk::bracket(const Call& call, om::Scope scope, Wish wish,
 
 inline Desk::Results Desk::exit(const Call& call, om::Scope scope, Wish wish,
                                const std::vector<Leg>& legs) {
-    const auto ticket = cover_ticket(call, scope);
+    const auto ticket = cover_ticket(call.key, scope);
     const auto owners = targets(call, scope);
     auto next = bracket(call, std::move(scope), wish, legs);
     return {ticket ? amend(ticket, std::move(next), owners) : protect(std::move(next), owners)};

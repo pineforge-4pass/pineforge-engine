@@ -435,9 +435,9 @@ bool Price::reached(Side side, double price) const {
     return reached_above(side) ? price >= level : price <= level;
 }
 
-Machine::Machine(Market market, Rank rank, Money* money, CanMakeOrder can_make_order,
+Machine::Machine(Market market, Rank rank, Money* money, CallSteps call_steps,
                  std::optional<PriceSteps> declared)
-    : market_(market), rank_(std::move(rank)), money_(money), can_make_order_(std::move(can_make_order)) {
+    : market_(market), rank_(std::move(rank)), money_(money), call_steps_(std::move(call_steps)) {
     check(std::isfinite(market.step) && market.step > 0,
           "Market::step", "a finite number above 0", market.step);
     check(internal::PriceGrid{market.tick}.active(),
@@ -575,7 +575,8 @@ void Machine::booked(const Booked& lot) {
 void Machine::number(Order& order, std::string& call_name) {
     if (!awaiting_number(order)) return;
     if (call_name.empty()) {
-        call_name = "Margin call " + std::to_string(state_.margin_calls++);
+        const auto number = state_.margin_calls++;
+        call_name = money_ ? money_->margin_call_id(number) : std::to_string(number);
         order.terms.lot_id = call_name;
         // Rule 21c: the first part issues the whole call. A shortage
         // found while booking has not touched the book or the exits.
@@ -762,7 +763,7 @@ Machine::Quote Machine::quote(Instruction terms, Side side, double units, Price 
 }
 
 std::vector<Outcome> Machine::place(Quote next, Ticket replace) {
-    return submit(std::move(next), replace, 0);
+    return submit(std::move(next), {replace, 0}, 0);
 }
 
 std::vector<Outcome> Machine::replace(Ticket ticket, Quote next) {
@@ -772,15 +773,21 @@ std::vector<Outcome> Machine::replace(Ticket ticket, Quote next) {
 std::vector<Outcome> Machine::amend(Address target, Quote next) {
     const auto old = previous(target.place);
     check(old != state_.orders.end(), "ticket", "a working order", target.place);
+    // With no admissible price there are no replacement terms. Address
+    // the slot alone, leaving the other members of its group in place.
+    if (!next.order.steps && next.order.terms.highest == -std::numeric_limits<double>::infinity())
+        return submit(std::move(next), target, target.place);
     if (!member(target, *old, next.order)) return replace(target.place, std::move(next));
-    return submit(std::move(next), 0, target.place);
+    const Ticket continuing = next.order.steps ? target.place : 0;
+    return submit(std::move(next), target, continuing);
 }
 
-std::vector<Outcome> Machine::submit(Quote quote, Ticket replace, Ticket amend) {
+std::vector<Outcome> Machine::submit(Quote quote, Address target, Ticket continuing) {
     auto& orders = state_.orders;
     auto& next = quote.order;
     const auto why = quote.why;
-    const Ticket before = amend ? amend : replace;
+    const Ticket before = target.place;
+    const bool amend = before && before == target.owner;
     const auto old = previous(before);
     const bool found = old != orders.end();
     check(found == (before != 0), "ticket", "a working order or zero", before);
@@ -815,7 +822,7 @@ std::vector<Outcome> Machine::submit(Quote quote, Ticket replace, Ticket amend) 
         const auto what = found && why == Why::NoUnits ? What::Cancelled : What::Refused;
         result.push_back({what, next.terms.key, 0, 0, why, state_.here});
     }
-    if (found) displace(old, next.steps ? amend : 0, result);
+    if (found) displace(old, continuing, result);
     if (!next.steps) return result;
     next.place = ++state_.tail;
     next.team = join(next.terms.group, next.place);
@@ -1030,9 +1037,9 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
         const auto prev = std::find_if(x.work.begin(), x.work.end(),
             [&](const Working& w) { return w.kind == p.kind; });
         const bool same = !x.asleep && prev != x.work.end() && x.terms.group == instruction.group;
-        p.client = legs[p.leg].client;
+        p.client_terms = legs[p.leg].client_terms;
         p.steps = units;
-        if (units && p.level) p.valuation = Grant{p.level, units, p.client};
+        if (units && p.level) p.valuation = Grant{p.level, units, p.client_terms};
         p.reservation = p.valuation;
         // Rule 11b: compare the grant recorded before the group cut.
         if (same && p.valuation && prev->reservation == p.valuation
@@ -1040,12 +1047,12 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
             p.reservation = prev->reservation;
             p.place = prev->place;
             p.steps = prev->steps;
-            if (Grant{prev->level, prev->steps, prev->client} == *p.valuation) {
+            if (Grant{prev->level, prev->steps, prev->client_terms} == *p.valuation) {
                 priced(x.number, p);
             } else {
                 p.level = prev->level;
                 p.leg = prev->leg;
-                p.client = prev->client;
+                p.client_terms = prev->client_terms;
             }
             continue;
         }
@@ -1308,24 +1315,24 @@ Fill Machine::fill(const Turn& due, Round& round) {
             lot.exits.clear();
             // Rule 9: a named exit keeps its scope even after another
             // fill ended the call. Only spending its own lot ends its twin.
+            const Ticket twin = due.exit && due.owner == lot.number && !order.close->id.empty()
+                ? general_twin(order) : 0;
             erase_if(state_.cover, [&](const Cover& c) {
                 if (!c.scope.id.empty()) return c.scope.id == lot.id;
-                return due.exit && due.owner == lot.number && !order.close->id.empty()
-                    && c.terms.key == order.terms.key && !queued(c);
+                return twin && c.number == twin && !queued(c);
             });
             return;
         }
-        if (due.exit) {
-            reduced(lot, order);
-            if (lot.number != due.owner) {
-                const auto same_id = [&](const Exit& x) { return x.terms.key == order.terms.key; };
-                for (auto& x : lot.exits)
-                    if (same_id(x)) {
-                        release_start(x.cover, x.trail);
-                        leave(x.terms.group, std::exchange(x.team, 0), &round);
-                    }
-                erase_if(lot.exits, same_id);
-            }
+        // Rule 9: a later exit cannot take more from this lot under the same id.
+        const auto matches = reduced(lot, order);
+        if (due.exit && lot.number != due.owner) {
+            const auto matched = [&](const Exit& x) { return matches.count(x.number) != 0; };
+            for (auto& x : lot.exits)
+                if (matched(x)) {
+                    release_start(x.cover, x.trail);
+                    leave(x.terms.group, std::exchange(x.team, 0), &round);
+                }
+            erase_if(lot.exits, matched);
         }
         // A standing exit spends its own reservation even if its group
         // took the working units to zero after collection.

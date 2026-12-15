@@ -12,6 +12,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace {
@@ -127,6 +128,9 @@ private:
     // Replies still belong to the point until the walk starts the stretch.
     void leaving(Phase phase) override { phase_ = phase; }
 
+    std::string margin_call_id(om::Ticket number) const override {
+        return "Margin call " + std::to_string(number);
+    }
     om::Allowed asked(const om::Asked& call) override { return account_.asked(call); }
     om::Due booked(const om::Booked& lot, om::Steps waiting) override {
         return account_.booked(lot, waiting);

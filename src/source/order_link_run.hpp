@@ -63,18 +63,21 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     // The account checks every fill and mark. Its rates determine the
     // requirement; both daily limits use the same account turn.
     order_machine::Allowed asked(const order_machine::Asked& call) override {
-        return account.asked(call);
+        return account.asked(call, machine.call_steps());
     }
     void arrive(double price) override;
     order_machine::Due booked(const order_machine::Booked& lot, order_machine::Steps waiting) override;
     order_machine::Due look(double price, order_machine::Steps waiting) override;
+    std::string margin_call_id(order_machine::Ticket number) const override {
+        return "Margin call " + std::to_string(number);
+    }
     void traded(const order_machine::Fill& fill) override;
     std::optional<pine::orders::Call> close_for(pine::orders::Risk::Reason reason);
     void send_account_close(pine::orders::Risk::Reason reason);
 
     // Check the proposed working key before keeping any part of its call.
     void require_live_id(const std::string& id) const;
-    pine::orders::Call admit_close(const pine::orders::CloseCall& call) const;
+    pine::orders::Call admit_close(const pine::orders::CloseCall& call, std::uint64_t place = 0) const;
 
     // Ticket records index the notes. Equal notes share one number,
     // so a call in every bar adds nothing.
@@ -105,7 +108,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     // Pine reads the chart open by the ledger's bar index. Remember each
     // bar with a fill once, even when several lots change on that bar.
     std::unordered_map<int, std::int64_t> fill_bar_opens;
-    BrokerStateHashSink fill_bar_digest;
+    BrokerStateHashSink fill_bar_digest, exit_intent_digest;
 
     // A modeled quote belongs to the smaller bar being walked.
     Stamp bar{};

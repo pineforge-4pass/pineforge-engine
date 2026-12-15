@@ -352,13 +352,14 @@ struct TradeLedger::State {
     // Updating an old mutable row replaces its descriptor after its new
     // payload has been written. No in-memory vector of offsets is needed.
     struct StringExtent { std::uint64_t offset = 0, length = 0; };
-    // The count cannot exceed a row index addressable by absolute_record_offset.
-    // Pack the close facts together to keep the fixed descriptor width.
-    static_assert(std::numeric_limits<std::uint64_t>::max() / kRecordBytes < (std::uint64_t{1} << 58));
+    // The global row index bounds the close count even after retiring a prefix.
+    static constexpr std::uint64_t kMaxRowIndex = (std::uint64_t{1} << 56) - 1;
     static_assert(static_cast<unsigned>(execution::CloseCause::RangeEnd) < 8);
+    static_assert(static_cast<unsigned>(Trade::ExitIntent::ClosePosition) < 4);
     struct CloseFacts {
-        std::uint64_t closes_before_entry : 58;
+        std::uint64_t closes_before_entry : 56;
         std::uint64_t cause : 3;
+        std::uint64_t exit_intent : 2;
         std::uint64_t is_long : 1;
         std::uint64_t exit_from_bracket : 1;
         std::uint64_t open_at_end : 1;
@@ -376,6 +377,7 @@ struct TradeLedger::State {
     };
     static_assert(std::is_trivially_copyable_v<Record>);
     static_assert(TradeLedger::kRecordBytes == sizeof(Record));
+    static_assert(kMaxRowIndex <= std::numeric_limits<std::uint64_t>::max() / sizeof(Record));
     static_assert(sizeof(int) == sizeof(std::int32_t));
     // A supplied run-lifetime capability, separate from the optional decoded
     // cache. Descriptors grow from its start; byte-reversed payload grows from
@@ -945,7 +947,7 @@ struct TradeLedger::State {
                              static_cast<size_type>(text.length), rhs);
     }
     static std::uint64_t absolute_record_offset(size_type global) {
-        if (global > std::numeric_limits<std::uint64_t>::max() / sizeof(Record))
+        if (global > kMaxRowIndex)
             throw detail::ScratchIoError(EFBIG, "trade ledger offset");
         return static_cast<std::uint64_t>(global) * sizeof(Record);
     }
@@ -1161,6 +1163,7 @@ struct TradeLedger::State {
             record.close.closes_before_entry = row.closes_before_entry;
             record.commission = row.commission; record.entry_incarnation = row.entry_incarnation;
             record.close.cause = static_cast<std::uint64_t>(row.close_cause);
+            record.close.exit_intent = static_cast<std::uint64_t>(row.exit_intent);
             record.close.is_long = row.is_long;
             record.close.exit_from_bracket = row.exit_from_bracket;
             record.close.open_at_end = row.open_at_end;
@@ -1325,6 +1328,7 @@ struct TradeLedger::State {
         row.closes_before_entry = record.close.closes_before_entry;
         row.commission = record.commission; row.entry_incarnation = record.entry_incarnation;
         row.close_cause = static_cast<execution::CloseCause>(record.close.cause);
+        row.exit_intent = static_cast<Trade::ExitIntent>(record.close.exit_intent);
         row.is_long = record.close.is_long;
         row.exit_from_bracket = record.close.exit_from_bracket;
         row.open_at_end = record.close.open_at_end;

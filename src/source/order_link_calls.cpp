@@ -199,10 +199,6 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
                       int qty_kind) {
     require_order_id(id, "strategy.entry", "RE10131");
     auto& run = *run_;
-    if (run.risk.refuses()) {
-        pine::orders::refuse_entry(run.machine, id);
-        return;
-    }
     run.require_live_id(id);
     auto settings = run.settings;
     const auto source = sizing_source(qty);
@@ -225,10 +221,6 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
                       const std::string& comment, const std::string& group, int group_kind) {
     require_order_id(id, "strategy.order", "RE10129");
     auto& run = *run_;
-    if (run.risk.refuses()) {
-        run.machine.refuse_call(id, pine::orders::Order);
-        return;
-    }
     run.require_live_id(id);
     const auto side = order_side(is_long);
     admit_strategy_order_levels(run.settings, {}, {side, limit, stop});
@@ -239,8 +231,9 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
                     call, "strategy.order");
 }
 
-pine::orders::Call OrderLink::Run::admit_close(const pine::orders::CloseCall& call) const {
-    auto event = pine::orders::close_event(call, closing);
+pine::orders::Call OrderLink::Run::admit_close(const pine::orders::CloseCall& call,
+                                              std::uint64_t place) const {
+    auto event = pine::orders::close_event(call, closing, place);
     // Derived from the general path (no special case); no TradingView reading; internal: no visible output
     require_live_id(event.key);
     return event;
@@ -252,7 +245,7 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
     const std::size_t number = place ? place - 1 : 0;
     const pine::orders::CloseCall call{
         entry_id, number, finite_amount(qty), finite_amount(percent), immediately};
-    auto event = run.admit_close(call);
+    auto event = run.admit_close(call, place);
     event.text = run.text(comment);
     event.ref = run.note(Run::Note::Close, entry_id, comment);
     pine::orders::send_close(run.machine, run.settings, call, std::move(event));
@@ -261,7 +254,7 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
 void OrderLink::close_all(const std::string& comment) {
     auto& run = *run_;
     const pine::orders::CloseCall call{};
-    auto event = run.admit_close(call);
+    auto event = run.admit_close(call, 0);
     event.text = run.text(comment);
     event.ref = run.note(Run::Note::CloseAll, "", comment);
     pine::orders::send_close(run.machine, run.settings, call, std::move(event));
