@@ -130,6 +130,25 @@ public:
     double before = omitted, equity = omitted;
 };
 
+// "x to ten significant digits, half up, but never coarser than one whole unit of money"
+// "r(money) divided by price × point value, then cut down to whole steps by its decimal digits"
+bool rounded_cash_order() {
+    const Recording r{"rounded cash",
+        {QtyType::CASH, 1.99999999996e-300, 1, 100, 100, 0, CommissionType::PERCENT, 0, 1, 1, 1e-300},
+        1, {{1,1,1,1}, {1,1,1,1}}, "A", true, 1, 2, 1};
+    const auto p = program_for(r);
+    Host host(p, r);
+    host.play();
+    const auto fills = host.fills();
+    if (fills.size() != 1) {
+        std::cerr << "NOT COMPARED rounded cash: expected 1 fill, got " << fills.size() << '\n';
+        return false;
+    }
+    if (fills.front().units == r.units && fills.front().ticks == r.fill_ticks) return true;
+    std::cerr << "FAIL rounded cash: expected 2 units at 1, got " << describe(fills.front()) << '\n';
+    return false;
+}
+
 bool check(const Recording& r) {
     try {
         const auto p = program_for(r);
@@ -164,7 +183,7 @@ bool check(const Recording& r) {
 
 int main() {
     std::cerr << std::setprecision(17);
-    bool ok = true;
+    bool ok = rounded_cash_order();
     for (const auto& r : recordings) ok &= check(r);
     return ok ? 0 : 1;
 }

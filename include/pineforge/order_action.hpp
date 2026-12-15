@@ -82,10 +82,12 @@ inline bool finite(double value) noexcept { return std::isfinite(value); }
 inline double money_round(double value) noexcept {
     if (!std::isfinite(value) || value == 0.0) return value;
     if (std::abs(value) >= 10000000000.0) return std::round(value);
-    double scale;
+    double scale, rest = 1.0;
     if (std::abs(value) < 1e-13) {
-        const double magnitude = std::floor(std::log10(std::abs(value)));
-        scale = std::pow(10.0, 9.0 - magnitude);
+        const double exponent = 9.0 - std::floor(std::log10(std::abs(value)));
+        const double first = std::min<double>(exponent, std::numeric_limits<double>::max_exponent10);
+        scale = std::pow(10.0, first);
+        rest = std::pow(10.0, exponent - first);
     } else {
         // Every scale up to 1e22 is an exact double. At a boundary both
         // neighbouring scales round the amount to the same power of ten.
@@ -103,7 +105,7 @@ inline double money_round(double value) noexcept {
             [](double amount, const Band& band) { return amount < band.start; });
         scale = (next - 1)->scale;
     }
-    const double rounded = std::floor(std::abs(value) * scale + 0.5) / scale;
+    const double rounded = std::floor(std::abs(value) * scale * rest + 0.5) / rest / scale;
     return value < 0.0 ? -rounded : rounded;
 }
 

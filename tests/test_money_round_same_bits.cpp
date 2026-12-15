@@ -18,8 +18,11 @@ double by_logarithm(double value) noexcept {
     if (!std::isfinite(value) || value == 0.0) return value;
     if (std::abs(value) >= 10000000000.0) return std::round(value);
     const double magnitude = std::floor(std::log10(std::abs(value)));
-    const double scale = std::pow(10.0, 9.0 - magnitude);
-    const double rounded = std::floor(std::abs(value) * scale + 0.5) / scale;
+    const double exponent = 9.0 - magnitude;
+    const double extra = std::max(0.0, exponent - std::numeric_limits<double>::max_exponent10);
+    const double scale = std::pow(10.0, exponent - extra);
+    const double rest = std::pow(10.0, extra);
+    const double rounded = std::floor(std::abs(value) * scale * rest + 0.5) / rest / scale;
     return value < 0.0 ? -rounded : rounded;
 }
 
@@ -34,9 +37,8 @@ struct Checks {
     int count = 0;
     int differences = 0;
 
-    void money(double value) {
+    void money(double value, double expected) {
         ++count;
-        const double expected = by_logarithm(value);
         const double actual = order::money_round(value);
         if (bits(expected) == bits(actual) || (std::isnan(expected) && std::isnan(actual))) return;
         if (++differences <= 10)
@@ -44,8 +46,8 @@ struct Checks {
     }
 
     void both_signs(double value) {
-        money(value);
-        money(-value);
+        money(value, by_logarithm(value));
+        money(-value, by_logarithm(-value));
     }
 
     void neighbours(double value, int distance) {
@@ -66,7 +68,17 @@ struct Checks {
 };
 
 bool check_money(Checks& checks) {
+    // "x to ten significant digits, half up, but never coarser than one whole unit of money"
     using Limits = std::numeric_limits<double>;
+    checks.money(1.99999999996e-300, 2e-300);
+    checks.money(-1.99999999996e-300, -2e-300);
+    checks.money(1e-300, 1e-300);
+    checks.money(-1e-300, -1e-300);
+    checks.money(1e-200, 1e9 / 1e209);
+    checks.money(0.0, 0.0);
+    checks.money(Limits::denorm_min(), Limits::denorm_min());
+    checks.report("ten significant digits across the scale limit");
+
     for (double value : {0.0, infinity, Limits::quiet_NaN(), Limits::denorm_min(),
                          Limits::min(), Limits::max()})
         checks.both_signs(value);
