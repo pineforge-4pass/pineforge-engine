@@ -16,7 +16,7 @@ using Code = RunFailureCode;
 int failures = 0;
 
 void expect_value(const RunFailureValue& value, Code code, std::string_view args) {
-    if (value.code == code && value.args && *value.args == args) return;
+    if (value.code == code && value.args && std::string_view(*value.args) == args) return;
     std::cerr << "Expected " << run_failure_code_name(code) << ' ' << args
               << ", got " << run_failure_code_name(value.code) << ' '
               << (value.args ? *value.args : "{}") << '\n';
@@ -29,7 +29,7 @@ void expect_failure(Code code, std::string_view args, std::string_view text, Rai
         raise();
     } catch (const Error& error) {
         expect_value(classify_run_failure(error), code, args);
-        if (text != error.what()) {
+        if (text != std::string_view(error.what())) {
             std::cerr << "Expected " << text << ", got " << error.what() << '\n';
             ++failures;
         }
