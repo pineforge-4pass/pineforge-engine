@@ -610,8 +610,17 @@ double III::compute(double high, double low, double close, double volume) {
 }
 
 // --- VWAP ---
-// Restart on the trading day of the bars being summed. Without an explicit
-// clock, use the current evaluation's calendar. Standalone calls keep UTC.
+// Pine v6 `ta.vwap(source)` defaults to a Daily anchor — the cumulator
+// resets at the start of every SESSION day of the symbol (the UTC day on
+// a 24x7 UTC symbol; 17:00 ET on OANDA forex; 09:30 ET RTH on NASDAQ
+// equities — `anchor = timeframe.change("1D")` evaluates on the symbol's
+// own daily bar). Earlier the engine treated VWAP as a single chart-wide
+// cumulator, which produced values that drifted from TV by ~30% on
+// intra-day bars; then it reset on UTC-day boundaries, which is right for
+// the crypto corpus only. The tz-less overloads keep that UTC keying; the
+// tz/session overloads key on session_day_index, which is the identical
+// integer division for tz="UTC" + no session. `anchor_day_` is initialised
+// lazily on the first non-NA bar.
 void VWAP::roll_anchor(int64_t day) {
     if (anchor_day_ == std::numeric_limits<int64_t>::min()) {
         anchor_day_ = day;
@@ -629,7 +638,7 @@ double VWAP::compute(double src, double volume, int64_t timestamp_ms) {
     saved_cum_pv_sq_ = cum_pv_sq_;
     saved_anchor_day_ = anchor_day_;
     if (is_na(src) || is_na(volume)) return na<double>();
-    roll_anchor(internal::TradingCalendarScope::anchor_day(timestamp_ms));
+    roll_anchor(timestamp_ms / kMsPerDay);
     cum_pv_ += src * volume;
     cum_pv_sq_ += src * src * volume;
     cum_vol_ += volume;

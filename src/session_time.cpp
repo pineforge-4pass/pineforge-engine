@@ -2138,12 +2138,6 @@ internal::TradingCalendarScope::TradingCalendarScope(
 
 internal::TradingCalendarScope::~TradingCalendarScope() { trading_calendar = previous_; }
 
-int64_t internal::TradingCalendarScope::anchor_day(int64_t ms) {
-    const auto* clock = trading_calendar;
-    if (!clock) return ms / kMsPerDay;
-    return session_day_index(ms, clock->tz_, clock->session_);
-}
-
 int64_t internal::TradingCalendarScope::trading_day_ms(int64_t ms) const {
     const auto rows = TradingDays::at(ms, tz_, session_, daily_, days_);
     return rows

@@ -1717,19 +1717,6 @@ std::string canonical_symbol_timeframe(const std::string& tf) {
     return tf;
 }
 
-// A daily bar supplies both bounds, even for the last row. Never extend
-// its day through a gap to the next open.
-std::optional<SessionPeriod> daily_interval(const NativeInstrumentFeedReadView& feed,
-                                             std::int64_t ms) {
-    if (feed.close_count == 0) return std::nullopt;
-    const auto* end = feed.close_ms + feed.close_count;
-    const auto* close = std::upper_bound(feed.close_ms, end, ms);
-    if (close == end) return std::nullopt;
-    const auto open = feed.bars.data[close - feed.close_ms].timestamp;
-    if (ms < open) return std::nullopt;
-    return SessionPeriod{open, *close};
-}
-
 // syminfo.ticker of a requested symbol: the key without its exchange prefix.
 std::string symbol_ticker(const std::string& key) {
     const auto colon = key.rfind(':');
@@ -1994,26 +1981,9 @@ void source::PineStrategyHost::run_foreign_site_bar(
             host.foreign_context_ = previous_context;
             std::swap(host.syminfo_, site.syminfo);
         }
-    } scope(*this, site);
-    const internal::DayRollScope requested_day_roll(internal::kDayRollUnset);
-    // Scope the requested clock even without a daily row: the enclosing
-    // chart can have the same zone and session but different trading days.
-    auto& consumer = NativeExecutionConsumer::bound(*this);
-    NativeDayPartition day;
-    const auto daily = find_symbol_feed(site.symbol, "1D");
-    if (daily >= 0) {
-        const auto at = static_cast<std::size_t>(daily);
-        const auto views = consumer.bar_views();
-        const auto* slot = views.instrument_feed_count == 0 ? nullptr : views.instrument_feeds[at];
-        const auto feed = native_instrument_feed_view(installed_symbol_feed(at), slot);
-        if (const auto interval = daily_interval(feed, bar.timestamp))
-            internal::build_calendar_day_partition(day, syminfo_.timezone, syminfo_.session,
-                                                   {{interval->open, interval->close}}, 0, {});
-    }
-    const internal::AmbientDayPartitionScope partition(consumer.pump_ambient(), &day);
-    const auto trading_days = scoped_trading_days();
+    } scope(*this, site); const internal::DayRollScope requested_day_roll(internal::kDayRollUnset);
     internal::AmbientEmaSeedingScope warmup(
-        consumer.pump_ambient(),
+        NativeExecutionConsumer::bound(*this).pump_ambient(),
         chart_takes_pre_chart_rules() ? security_ema_na_warmup(site.series_selected_timeframe)
             : security_range_start_na_warmup_ && !site.series_selected_timeframe);
     PineRequestCallerScope caller_scope(

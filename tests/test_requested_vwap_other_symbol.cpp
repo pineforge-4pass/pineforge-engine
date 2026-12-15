@@ -1,4 +1,5 @@
-// A requested VWAP follows the day of the bars it sums.
+// A requested VWAP uses UTC with a timestamp alone and the nominal
+// session day with the other symbol's clock.
 //
 // With no clock or daily feed for the request, the chart's native daily
 // partition still dates only the chart.
@@ -208,8 +209,8 @@ void test_requested_session_open_and_short_day() {
     std::vector<Bar> chart;
     append_session(chart, hours.front().timestamp, 76, 1, 1, 1);
 
-    // The same hourly gaps prove nothing about a holiday. Only the supplied
-    // daily interval puts the short session and the reopen together.
+    // The daily bar spans two session opens. Supplying it must not merge
+    // the two sessions for either VWAP.
     const Bar daily{18, 22, 18, 22, 2, short_open};
     const auto end = next - kHour;
     for (const int days : {0, 1}) {
@@ -233,15 +234,16 @@ void test_requested_session_open_and_short_day() {
             ++failures;
             continue;
         }
-        const double want[] = {2, 6, 8, 10, 18, days ? 20.0 : 22.0, 26};
+        const double utc_day[] = {2, 4, 6, 14, 16, 22, 26};
+        const double session_day[] = {2, 6, 8, 10, 18, 22, 26};
         for (std::size_t i = 0; i < hours.size(); ++i) {
             if (h.opens[i] != hours[i].timestamp) {
                 std::printf("FAIL: %s NOT COMPARED: open %lld, want %lld\n", row,
                             static_cast<long long>(h.opens[i]), static_cast<long long>(hours[i].timestamp));
                 ++failures;
-            } else if (h.implicit[i] != want[i] || h.values[i] != want[i]) {
-                std::printf("FAIL: %s bar %zu: implicit %.17g, explicit %.17g, want %.17g\n",
-                            row, i, h.implicit[i], h.values[i], want[i]);
+            } else if (h.implicit[i] != utc_day[i] || h.values[i] != session_day[i]) {
+                std::printf("FAIL: %s bar %zu: implicit %.17g, want %.17g; explicit %.17g, want %.17g\n",
+                            row, i, h.implicit[i], utc_day[i], h.values[i], session_day[i]);
                 ++failures;
             }
         }
