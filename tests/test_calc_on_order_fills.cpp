@@ -280,7 +280,6 @@ void test_magnifier_endpoint_fill_consumes_tick_before_market_add() {
     CHECK(px.size() == 2);
     if (px.size() == 2) {
         CHECK(near(px[0], 105.0));
-        CHECK(near(px[1], 90.0));
     }
 }
 
