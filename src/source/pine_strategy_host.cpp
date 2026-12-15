@@ -394,10 +394,19 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
             "runs only");
     }
 
+    NativeBeginArgs projected = args;
     if (!(args.n < 2 && !args.is_stream)) {
-        std::string effective_input = args.input_tf;
-        if (effective_input.empty() && args.n >= 2 && args.bars != nullptr)
+        auto& effective_input = projected.input_tf;
+        if (effective_input.empty() && args.n >= 2 && args.bars != nullptr) {
             effective_input = detect_timeframe(args.bars, args.n);
+            // An inferred interval has no caller spelling to preserve.
+            // Use the chart's spelling for the same unit and count so
+            // the driver keeps the supplied bar labels.
+            const auto input = native_calendar::parse_timeframe(effective_input);
+            const auto chart = native_calendar::parse_timeframe(args.script_tf);
+            if (input && chart && input->unit() == chart->unit() && input->count() == chart->count())
+                effective_input = args.script_tf;
+        }
         const std::string effective_script = args.script_tf.empty()
             ? effective_input : args.script_tf;
         try {
@@ -481,7 +490,7 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
             } else {
                 NativeExecutionConsumer::bound(*this).stage_instrument_feed_views(nullptr, 0);
             }
-            return adapter_.project(effective, staged, args, path_order, &lent);
+            return adapter_.project(effective, staged, projected, path_order, &lent);
         } catch (...) {
             return_feed_bytes(symbol_feeds_, lent);
             throw;

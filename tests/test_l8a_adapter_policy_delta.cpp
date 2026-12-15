@@ -172,6 +172,7 @@ void cap_stream_phase() {
     CHECK(host.stream_push_bar(flat(60'000, 101)));
     CHECK(host.stream_end(false));
     CHECK(host.calculations.size() >= 2U);
+    // Derived from the general path (no special case); no TradingView reading; internal: no visible output
     if (host.calculations.size() >= 2U) {
         CHECK(!host.calculations.front().stream_warmup);
         CHECK(host.calculations.front().stream_idle);

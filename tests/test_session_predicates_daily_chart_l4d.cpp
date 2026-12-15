@@ -183,6 +183,16 @@ void test_xauusd_1d_feed_every_bar_is_market() {
         CHECK(s.raw_ismarket == false);
         CHECK(s.ismarket != s.raw_ismarket);
     }
+    // Both spellings of a daily chart keep the supplied bars and stamps.
+    for (const char* chart : {"D", "1D"}) {
+        SessionProbeEngine same;
+        same.set_syminfo_session(kXauSession);
+        same.set_syminfo_timezone(kNyTz);
+        same.run(bars.data(), (int)bars.size(), "", chart);
+        check_every_bar_is_the_session(same, bars.size());
+        for (size_t i = 0; i < same.seen.size() && i < bars.size(); ++i)
+            CHECK(same.seen[i].ts == bars[i].timestamp);
+    }
 }
 
 void test_xauusd_1d_feed_explicit_1D_spelling() {

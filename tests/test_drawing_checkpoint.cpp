@@ -151,6 +151,13 @@ Rec& ref_require(RefArena<Rec>& a, Handle h) {
     return a.at(h.id);
 }
 
+// A deleted drawing still has an ID. Its copy gets the missing getter values.
+template <class Rec, class Handle>
+int32_t ref_copy(RefArena<Rec>& a, Handle h) {
+    if (h.id < 0 || h.id >= a.size()) return -1;
+    return a.alloc(ref_require(a, h));
+}
+
 // ---- deterministic randomness (identical on every platform) ---------------
 struct Rng {
     std::uint64_t s;
@@ -340,9 +347,9 @@ bool random_op(Rng& r, DrawingArena<LineRec>& a, RefArena<LineRec>& b, std::vect
             break;
         }
         case 16: {
-            pf_line_copy(a, h);
-            int32_t want = -1;
-            if (b.alive(h.id)) { LineRec q = b.at(h.id); want = b.alloc(q); }
+            const Line got = pf_line_copy(a, h);
+            const int32_t want = ref_copy(b, h);
+            ok = got.id == want;
             ids.push_back(want);
             break;
         }
@@ -415,9 +422,9 @@ bool random_op(Rng& r, DrawingArena<BoxRec>& a, RefArena<BoxRec>& b, std::vector
             break;
         }
         case 14: {
-            pf_box_copy(a, h);
-            int32_t want = -1;
-            if (b.alive(h.id)) { BoxRec q = b.at(h.id); want = b.alloc(q); }
+            const Box got = pf_box_copy(a, h);
+            const int32_t want = ref_copy(b, h);
+            ok = got.id == want;
             ids.push_back(want);
             break;
         }
@@ -489,9 +496,9 @@ bool random_op(Rng& r, DrawingArena<LabelRec>& a, RefArena<LabelRec>& b, std::ve
             break;
         }
         case 14: {
-            pf_label_copy(a, h);
-            int32_t want = -1;
-            if (b.alive(h.id)) { LabelRec q = b.at(h.id); want = b.alloc(std::move(q)); }
+            const Label got = pf_label_copy(a, h);
+            const int32_t want = ref_copy(b, h);
+            ok = got.id == want;
             ids.push_back(want);
             break;
         }

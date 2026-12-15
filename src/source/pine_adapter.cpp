@@ -102,9 +102,11 @@ bool PineExecutionAdapter::modeled_input() const {
     if (input_scheduler_ && input_scheduler_->input_is_observed_ticks()) {
         return false;
     }
+    // The scheduler's other input is a confirmed bar. A close callback
+    // identifies the calculation, not the input that supplied its price.
     const auto* point = host_ ? detail::callback_point(*host_) : nullptr;
-    return modeled_pine_input(point
-        ? point->decision.coordinate.provenance : NativePriceProvenance::Calculation);
+    return input_scheduler_ != nullptr
+        || (point && modeled_pine_input(point->decision.coordinate.provenance));
 }
 
 namespace {
