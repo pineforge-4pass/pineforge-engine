@@ -1047,6 +1047,7 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
     x.trail = next;
     bool kept = work.size() == x.work.size();
     for (auto& p : work) {
+        // Rule 11a and rule 11d: only an awake exit can reuse a priced leg of the same kind and group.
         const auto prev = std::find_if(x.work.begin(), x.work.end(),
             [&](const Working& w) { return w.kind == p.kind; });
         const bool same = !x.asleep && prev != x.work.end() && x.call.group == call.group;
@@ -1059,10 +1060,13 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
             // Rule 11b: even after a full reduction, compare only with the record.
             if (same && prev->record
                 && prev->record->matches(*p.level, units, p.text, call)
+                // Rule 10: a look remakes the order if the book still caps it at the same grant.
                 && (repeated || x.made == wanted || x.made != units)) {
+                // Rule 11b and rule 11c: matching price, grant and text keep the place and units left, even zero.
                 p.place = prev->place;
                 p.steps = prev->steps;
                 p.record = prev->record;
+                // Rule 11c: recalling the old terms leaves the standing leg, price, text and reference in force.
                 if (prev->level != p.level || prev->text != p.text || prev->steps != units) {
                     p.level = prev->level;
                     p.text = prev->text;
