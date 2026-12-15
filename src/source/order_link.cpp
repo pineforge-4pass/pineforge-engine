@@ -467,7 +467,7 @@ void OrderLink::hash_state(BrokerStateHashSink& f) const {
 std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) const {
     const auto& run = *run_;
     const auto& state = run.machine.state();
-    f.s("pine-order-link/v1");
+    f.s("pine-order-link/v2");
     f.u(run.fill_bar_opens.size());
     f.u(run.fill_bar_digest.h);
 
@@ -560,6 +560,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     }
     f.u(state.seen.size());
     for (const auto& id : state.seen) f.s(id);
+    f.u(state.name_places);
     f.u(state.tail); f.d(state.here);
     if (run.risk.limits.loss_per_day.active()) {
         f.s("daily-loss");

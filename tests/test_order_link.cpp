@@ -15,6 +15,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace pineforge::source {
 struct OrderLinkTest {
@@ -270,6 +271,67 @@ OrderLink::Exit whole_exit(const char* id, const char* from_entry) {
     exit.qty = exit.limit = exit.stop = exit.profit = exit.loss = none;
     exit.trail_price = exit.trail_points = exit.trail_offset = none;
     return exit;
+}
+
+void hash_before_general_exit(int) {
+    const auto prepare = [](Strategy& s) {
+        s.step(1);
+        s.begin();
+        s.play(flat(0, 37), [&](const Piece&, bool) {
+            // Give both runs the same close note before the opening exists.
+            s.link.close("P", {}, none, none, false, 1);
+            for (char id : std::string("BCDEFGHIJKL"))
+                s.link.order(std::string(1, id), true, none, none, 1, {}, {}, 0);
+        });
+        s.play(flat(1, 37), [&](const Piece&, bool) { s.link.close_all(); });
+        s.play(flat(2, 37), [&](const Piece&, bool) {
+            s.link.order("P", true, none, none, 1, {}, {}, 0);
+            s.link.order("A", true, none, none, 1, {}, {}, 0);
+        });
+    };
+    auto stop = whole_exit("guard", "");
+    stop.stop = 34;
+    const auto queue = [&](OrderLink& link, BrokerStateHashSink& hash) {
+        const auto& state = source::OrderLinkTest::machine(link).state();
+        check("NOT COMPARED: deferred close", 1u, state.orders.size());
+        check("NOT COMPARED: projected lots", 0u, state.book.size());
+        check("NOT COMPARED: open lots", 2u, state.lots.size());
+        link.hash_state(hash);
+        link.exit(stop);
+        const auto& p = state.lots.at(0);
+        const auto& other = state.lots.at(1);
+        check("first opening", "P", p.id);
+        check("second opening", "A", other.id);
+        return std::make_pair(p.exits.at(0).work.at(0).place, other.exits.at(0).work.at(0).place);
+    };
+    Strategy narrow, wide;
+    prepare(narrow);
+    prepare(wide);
+    BrokerStateHashSink first, second;
+    // P ranks at 0 then 16, while A stays at 1.
+    narrow.play(flat(3, 37), [&](const Piece&, bool) {
+        narrow.link.close_all();
+        const auto [p, a] = queue(narrow.link, first);
+        check("P queues first at 16 places", true, p < a);
+    });
+    wide.play(flat(3, 37), [&](const Piece&, bool) {
+        wide.link.close_all();
+        // The projected book is empty, but looking up P splits the table.
+        wide.link.close("P", {}, none, none, false, 2);
+        const auto [p, a] = queue(wide.link, second);
+        check("A queues first at 32 places", true, a < p);
+    });
+    const auto& a = source::OrderLinkTest::machine(narrow.link).state();
+    const auto& b = source::OrderLinkTest::machine(wide.link).state();
+    check("NOT COMPARED: remembered names", 13u, a.seen.size());
+    check("NOT COMPARED: same names in order", true, a.seen == b.seen);
+    check("NOT COMPARED: first width", 16u, a.name_places);
+    check("NOT COMPARED: second width", 32u, b.name_places);
+    check("NOT COMPARED: last ticket", a.tail, b.tail);
+    check("NOT COMPARED: price", a.here, b.here);
+    check("different hashes before the stop", true, first.h != second.h);
+    narrow.link.end();
+    wide.link.end();
 }
 
 void exit_leg_text_admission() {
@@ -1157,6 +1219,7 @@ int main() {
     run("exact quotient from flat", exact_quotient_entry, 1);
     run("exact quotient turning long to short", exact_quotient_entry, -1);
     run("declared tick with price bands", [](int) { tick_table(); }, 1);
+    run("hash before a general exit", hash_before_general_exit, 1);
     run("exit leg text admission", [](int) { exit_leg_text_admission(); }, 1);
     for (int d : {1, -1}) {
         run("market and reuse", market_and_reuse, d);
