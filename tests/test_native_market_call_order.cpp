@@ -843,6 +843,68 @@ void same_side_scope() {
     one_close(host, setup);
 }
 
+void settled_fills_use_the_run_trigger() {
+    struct SettlingHost final : Host {
+        int fill_calculations = 0;
+
+        void on_native_recalculate(const Bar& bar, const NativeDecisionContext& context,
+                                   NativeCalculationReason reason,
+                                   const no::ExecutionAppliedEvent* cause) override {
+            if (reason == NativeCalculationReason::BarClose) {
+                on_native_bar(bar, context);
+                return;
+            }
+            CHECK(reason == NativeCalculationReason::OrderFill);
+            CHECK(cause && !notified.empty() && cause->ordinal == notified.back());
+            const int index = fill_calculations++;
+            CHECK(context.coordinate.interval_index == index);
+            CHECK(bar.timestamp == T + index * 60'000);
+            CHECK(context.coordinate.effective_time_ms == T + (index + 1) * 60'000);
+            CHECK(physical_position().signed_units == index + 1);
+        }
+    };
+
+    for (const auto trigger : {NativeCalculationTrigger::BarCloseAndFills,
+                               NativeCalculationTrigger::BarClose}) {
+        SettlingHost host;
+        const bool on_fills = trigger == NativeCalculationTrigger::BarCloseAndFills;
+        host.calculation = [&](Host& h) {
+            auto& consumer = NativeExecutionConsumer::bound(h);
+            auto definition = std::make_shared<no::RequestDefinition>();
+            const auto id = static_cast<std::uint64_t>(h.calculations);
+            definition->handle = {consumer.request_core().identity(), id};
+            definition->request = tx(1, "literal");
+            no::ExecutionAppliedEvent event;
+            event.definition = definition;
+            event.cursor.point = h.current_execution_point()->decision.coordinate;
+            event.cycle_before = h.cycle();
+            h.seed(1, 100, id);
+            event.cycle_after = h.cycle();
+            event.opened_lot_incarnation = id;
+            event.raw_price = event.resolved_price = 100;
+            event.opened_units = event.filled_working = 1;
+            consumer.publish_settled_execution(h, event, 1);
+            // When enabled, the fill calculation precedes the return to the host.
+            CHECK(host.fill_calculations == (on_fills ? h.calculations : 0));
+        };
+        auto setup = spec("settled-fills");
+        setup.calculation = trigger;
+        setup.max_open_lots = 2;
+        run(host, setup, {100, 100});
+        if (!host.last_error().empty() || host.native_state().kind != NativeLifecycleKind::Completed
+            || host.calculations != 2 || host.notified.size() != 2) {
+            std::cerr << scenario << " NOT COMPARED: expected a completed run without error, "
+                      << "2 closes and 2 notifications; got state "
+                      << static_cast<int>(host.native_state().kind) << ", error '" << host.last_error()
+                      << "', " << host.calculations << " closes and " << host.notified.size()
+                      << " notifications\n";
+            ++failures;
+            return;
+        }
+        CHECK(host.fill_calculations == (on_fills ? 2 : 0));
+    }
+}
+
 void nested_flatten() {
     Host host;
     host.notification = [](Host& h, const no::ExecutionAppliedEvent& fill) {
@@ -1885,6 +1947,7 @@ int main() {
     test("a changed subscription price supplies no sizing point", bucket_quote);
     test("a changed conversion rate supplies no subscription sizing point", bucket_opening_rate);
     test("same-side scope", same_side_scope);
+    test("settled fills use the run trigger", settled_fills_use_the_run_trigger);
     test("nested flatten", nested_flatten);
     test("a pending cohort close leaves both lots occupied", cohort_owns_younger_lot);
     test("queued terms", queued_terms);

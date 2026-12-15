@@ -259,6 +259,35 @@ struct PendingBook final : Book {
     }
 };
 
+bool budget_counts_fills_not_script_calculations() {
+    // The two stops fill separately on the rise. The budget counts both
+    // fills, not the single script calculation at the high.
+    const Bar bars[] = {{100, 100, 100, 100, 1, 60'000}, {100, 104, 92, 99, 1, 120'000}};
+    Book book(Begin::Stops, 1000, {});
+    book.run(bars, 2, "1", "1");
+    std::string sequence;
+    for (const auto& event : book.events) sequence += event.kind;
+    if (book.last_run_status() || !book.last_error().empty() || book.script_bars_processed() != 2
+        || sequence != "CEECC" || book.events[3].phase != Phase::High
+        || book.events[4].phase != Phase::None) {
+        std::fprintf(stderr, "fill budget NOT COMPARED: status %d/0, error '%s'/'', bars %lld/2, "
+                     "events %s/CEECC, reply and close phases %d/%d and %d/%d\n",
+                     book.last_run_status(), book.last_error().c_str(),
+                     static_cast<long long>(book.script_bars_processed()), sequence.c_str(),
+                     book.events.size() > 3 ? static_cast<int>(book.events[3].phase) : -1,
+                     static_cast<int>(Phase::High),
+                     book.events.size() > 4 ? static_cast<int>(book.events[4].phase) : -1,
+                     static_cast<int>(Phase::None));
+        return false;
+    }
+    const auto counted = book.native_recalculation_count();
+    const auto skipped = book.native_recalculations_skipped();
+    if (counted == 2 && skipped == 0) return true;
+    std::fprintf(stderr, "FAIL fill budget: counted %llu/2, skipped %llu/0\n",
+                 static_cast<unsigned long long>(counted), static_cast<unsigned long long>(skipped));
+    return false;
+}
+
 bool pending_order_names() {
     const Bar bars[] = {{100, 100, 100, 100, 1, 60'000}, {100, 110, 99, 109, 1, 120'000}};
     PendingBook buys(Begin::BuyBeforeCall, 1000, {});
@@ -539,6 +568,7 @@ int main() {
     ok &= check("R23 funded path", Begin::RestingWithCall, 2600, peak, {
         signal, {'E', H, 101, -10}, {'E', H, 102, -10},
         {'X', L, 98, 1}, {'C', end, 97, -19}, {'F', O, 101, 1}, {'C', end, 99, -18}}, {}, &later);
+    ok &= budget_counts_fills_not_script_calculations();
     ok &= pending_order_names();
     return ok ? 0 : 1;
 }
