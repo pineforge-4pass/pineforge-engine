@@ -131,7 +131,7 @@ void renew(Host& s) { s.strategy_entry("new day", true); }
 void finish(Host& s) { s.strategy_close("new day"); }
 
 bool spent_six(const Result& run, const char* session, const char* chart) {
-    // Three distinct round trips at 15:00, derived from the rule, not measured.
+    // "The buys fill, one after the other, then the sells."
     int pairs = 0;
     for (int i = 0; i < 3; ++i) {
         const auto suffix = std::to_string(i);
@@ -155,23 +155,26 @@ bool renewed(const Result& run) {
 void check_shifted_renewal(const Result& run);
 
 void exchange_day() {
-    // Leave the symbol unconfigured or declare continuous trading explicitly.
+    // Try both the default session and explicit continuous trading.
     const char* sessions[] = {nullptr, "24x7"};
     for (const char* session : sessions) {
         const auto utc = play("exchange day", {{spent, spend_six}, {midnight + 21 * hour, try_entry},
                               {reset, renew}, {reset + step, finish}}, 6, on_close(), session);
         if (utc && spent_six(*utc, session, "default")) {
-            CHECK(utc->before[2].flat_after(3)); // derived from the rule, not measured
-            CHECK(renewed(*utc)); // derived from the rule, not measured
+            // "Calls made after it don't trade, for the rest of the run or, with the daily limits, of the day;"
+            CHECK(utc->before[2].flat_after(3));
+            CHECK(renewed(*utc)); // "The next session starts again."
         }
 
         const auto shifted = play("exchange day", {{spent, spend_six}, {spent + 45 * minute, try_entry},
                                   {midnight + 16 * hour, try_entry}, {reset, renew},
                                   {reset + step, finish}}, 6, on_close(), session, "Asia/Taipei");
         if (shifted && spent_six(*shifted, session, "Asia/Taipei")) {
-            CHECK(shifted->before[2].flat_after(3)); // derived from the rule, not measured
-            // expectation corrected: renewed -> still spent, because chart midnight is not exchange midnight.
-            CHECK(shifted->before[3].flat_after(3)); // derived from the rule, not measured
+            // "Calls made after it don't trade, for the rest of the run or, with the daily limits, of the day;"
+            CHECK(shifted->before[2].flat_after(3));
+            // "A symbol that trades around the clock begins its day on the 00:00 UTC bar where
+            // its exchange keeps UTC (another zone is not read)."
+            CHECK(shifted->before[3].flat_after(3));
             check_shifted_renewal(*shifted);
         }
     }
@@ -233,8 +236,7 @@ void ownership_and_continuation() {
         continue_close(s);
         s.strategy_entry("again", true);
     }), 2, on_close());
-    // At two the cap is already spent either way. At three an extra
-    // debit would close the owner before the next order can be placed.
+    // At three the short, its close and the waiting buy each count once.
     const auto debit = play("third slot", quota_bars(continue_close), 3, on_close());
     const auto replacement = play("replacement", quota_bars([](Host& s) {
         continue_close(s);
@@ -256,48 +258,73 @@ void ownership_and_continuation() {
     }), 2, on_close());
 
     if (plain) {
-        CHECK(plain->before[8].position == -1 && plain->before[8].closed == 0); // derived from the rule, not measured
-        CHECK(first_closed(*plain) && plain->before[9].flat_after(1)); // derived from the rule, not measured
-        CHECK(plain->end.flat_after(1)); // derived from the rule, not measured
+        // "With orders on the close a second round follows at this price;"
+        CHECK(plain->before[8].position == -1 && plain->before[8].closed == 0);
+        CHECK(first_closed(*plain) && plain->before[9].flat_after(1)); // "every filled order counts once."
+        // "Calls made after it don't trade, for the rest of the run or, with the daily limits, of the day;"
+        CHECK(plain->end.flat_after(1));
     }
+    // "A collected order trades what it was collected with, even if its lot has gone
+    // meanwhile; only its group can take it away."
     if (continued)
-        CHECK(first_closed(*continued) && continued->has_trade("owner", close_time)); // derived from the rule, not measured
+        CHECK(first_closed(*continued) && continued->has_trade("owner", close_time));
+    // "What carries the id goes: the order, the exit call, and every exit of it,
+    // also one that an ended call has left behind."
+    // "The buys fill, one after the other, then the sells."
     if (replacement)
-        CHECK(first_closed(*replacement) && replacement->before[9].flat_after(1)); // derived from the rule, not measured
+        CHECK(!replacement->has_trade("owner", close_time) &&
+              capped(*replacement, "replacement", close_time, after));
+    // "A limit that's reached withdraws nothing: waiting orders stay, trade later
+    // and may open a position that no rule closes again."
     if (other_bar)
-        CHECK(first_closed(*other_bar) && other_bar->before[9].flat_after(1)); // derived from the rule, not measured
+        CHECK(other_bar->before[9].position == 1 && !other_bar->has_trade("owner", after));
+    // "The next session starts again."
     if (other_day)
         CHECK(first_closed(*other_day) && other_day->before[9].position == 1 &&
-              capped(*other_day, "later", next_day, next_day + step)); // derived from the rule, not measured
+              capped(*other_day, "later", next_day, next_day + step));
+    // "The buys fill, one after the other, then the sells."
     if (intervening)
-        CHECK(intervening->has_trade("between", close_time) &&
-              !intervening->has_trade("owner", close_time)); // derived from the rule, not measured
+        CHECK(capped(*intervening, "between", close_time, after) &&
+              capped(*intervening, "owner", close_time, after));
 
-    // A later buy tests the latch independently of the preceding trade count.
-    const auto wrong_owner = [](const Result& run, const char* id, std::int64_t time, int count) {
+    const auto check_later_buy = [](const Result& run, const char* name, View expected) {
         const int before = failures;
-        CHECK(first_closed(run) && !run.has_trade(id, time) && run.before[9].position == 0); // derived from the rule, not measured
-        CHECK(run.before[9].closed == count); // derived from the rule, not measured
-        CHECK(no_later_fill(run)); // derived from the rule, not measured
+        // "The closing order is sent at the fill that reaches the number and trades
+        // where a margin call found at that fill would."
+        CHECK(first_closed(run) && run.before[9].position == expected.position);
+        // "Its order is made at the look of a halt, or when its turn comes if it
+        // was found after a lot: for at most what is held then."
+        CHECK(run.before[9].closed == expected.closed);
+        // "Calls made after it don't trade, for the rest of the run or, with the daily limits, of the day;"
+        CHECK(no_later_fill(run));
         if (before != failures)
-            std::cerr << "Wrong owner: " << id << " at " << time << ", closed trades "
-                      << run.before[9].closed << '/' << count << ", position "
-                      << run.before[9].position << "/0\n";
+            std::cerr << name << " before later buy: closed trades "
+                      << run.before[9].closed << '/' << expected.closed << ", position "
+                      << run.before[9].position << '/' << expected.position << '\n';
     };
-    if (replacement) wrong_owner(*replacement, "replacement", close_time, 1);
-    if (other_bar) wrong_owner(*other_bar, "owner", after, 1);
-    if (intervening) wrong_owner(*intervening, "owner", close_time, 2); // Includes the intervening trade.
+    // "A limit that's reached withdraws nothing: waiting orders stay, trade later
+    // and may open a position that no rule closes again."
+    if (replacement) check_later_buy(*replacement, "replacement", {2, 0});
+    if (other_bar) check_later_buy(*other_bar, "later bar", {1, 1});
+    if (intervening) check_later_buy(*intervening, "intervening fill", {3, 0});
 
+    // "The closing order is sent at the fill that reaches the number and trades
+    // where a margin call found at that fill would."
     if (continued)
-        CHECK(capped(*continued, "owner", close_time, after)); // derived from the rule, not measured
+        CHECK(capped(*continued, "owner", close_time, after));
+    // "every filled order counts once."
     if (continued && debit)
-        CHECK(continued->before[9].flat_after(2) && first_closed(*debit) && debit->before[9].position == 1 &&
-              capped(*debit, "later", after, after + step)); // derived from the rule, not measured
+        CHECK(continued->before[9].flat_after(2) && first_closed(*debit) && debit->before[9].flat_after(2) &&
+              capped(*debit, "owner", close_time, after) && !debit->has_trade("later", after) &&
+              debit->end.flat_after(2));
+    // "A collected order trades what it was collected with, even if its lot has gone
+    // meanwhile; only its group can take it away."
     if (queued)
         CHECK(first_closed(*queued) && capped(*queued, "owner", close_time, after) &&
-              !queued->has_trade("again", close_time) && queued->end.flat_after(2)); // derived from the rule, not measured
+              capped(*queued, "again", close_time, after) && queued->end.flat_after(3));
+    // "Calls made after it don't trade, for the rest of the run or, with the daily limits, of the day;"
     if (continued)
-        CHECK(!continued->has_trade("owner", after) && continued->end.flat_after(2)); // derived from the rule, not measured
+        CHECK(!continued->has_trade("owner", after) && continued->end.flat_after(2));
 }
 
 // Without orders on the close these calls fill at the next open. Keep
@@ -333,26 +360,35 @@ void declined_and_expired() {
     both[8] = {close_time, owner, 150};
     const auto declined = play("owner refusal", both, 2, config);
 
+    // "The closing order is sent at the fill that reaches the number and trades
+    // where a margin call found at that fill would."
     if (spared)
         CHECK(first_closed(*spared) && capped(*spared, "owner", close_time, close_time) &&
-              spared->end.flat_after(2)); // derived from the rule, not measured
+              spared->end.flat_after(2));
     if (declined) {
-        CHECK(first_closed(*declined) && declined->before[9].flat_after(1)); // derived from the rule, not measured
-        CHECK(declined->before[8].flat_after(1)); // derived from the rule, not measured
-        CHECK(declined->end.flat_after(1)); // derived from the rule, not measured
+        // "every filled order counts once."
+        CHECK(first_closed(*declined) && declined->before[9].flat_after(1));
+        // "If the test fails, nothing fills, the order is gone, its cancel group
+        // with it, and the exits it had put to sleep stay asleep."
+        CHECK(declined->before[8].flat_after(1));
+        // "Calls made after it don't trade, for the rest of the run or, with the daily limits, of the day;"
+        CHECK(declined->end.flat_after(1));
     }
 
     // The close fills at 100. The same bar reaches the buy stop at 101
     // only after the round at the open has ended.
     auto batch = opening_batch(resting_entry);
     batch[8].rise = 2;
+    // "A limit that's reached withdraws nothing: waiting orders stay, trade later
+    // and may open a position that no rule closes again."
     if (const auto expired = play("expired batch", batch, 2, config))
-        CHECK(first_closed(*expired) && expired->before[8].flat_after(1)); // derived from the rule, not measured
+        CHECK(first_closed(*expired) && expired->before[8].closed == 1 &&
+              expired->before[8].position == 1);
 }
 
-void uncounted_close() {
+void two_closes() {
     // Carry one lot in so two different closes can fill after just one
-    // opening today. Neither close may give a waiting buy another slot.
+    // opening today. Both buys are already in the queue.
     auto bars = quota_bars([](Host& s) {
         s.strategy_close("carry");
         close_first(s);
@@ -363,9 +399,14 @@ void uncounted_close() {
     bars[6].orders = [](Host& s) { s.strategy_entry("carry", false); };
     const auto twice = play("two closes", bars, 2, on_close());
     if (!twice) return;
-    CHECK(twice->closed("carry", first_day - step, "__close__carry", close_time) && first_closed(*twice)); // derived from the rule, not measured
-    CHECK(!twice->has_trade("owner", close_time) && twice->before[9].position == 0); // derived from the rule, not measured
-    CHECK(!twice->has_trade("second", close_time) && twice->end.flat_after(2)); // derived from the rule, not measured
+    // "The scope is the open lots of the id, for close_all every lot."
+    CHECK(twice->closed("carry", first_day - step, "__close__carry", close_time) && first_closed(*twice));
+    // "A collected order trades what it was collected with, even if its lot has gone
+    // meanwhile; only its group can take it away."
+    CHECK(capped(*twice, "owner", close_time, after) && twice->before[9].position == 0);
+    // "The closing order is sent at the fill that reaches the number and trades
+    // where a margin call found at that fill would."
+    CHECK(capped(*twice, "second", close_time, after) && twice->end.flat_after(4));
 }
 
 void renewal() {
@@ -379,18 +420,26 @@ void renewal() {
     bars[10] = {next_day + step, later};
     bars.push_back({next_day + 2 * step});
     const auto fresh = play("renewal", bars, 2, on_close());
+    // "A collected order trades what it was collected with, even if its lot has gone
+    // meanwhile; only its group can take it away."
     if (same_day)
-        CHECK(first_closed(*same_day) && same_day->has_trade("owner", close_time)); // derived from the rule, not measured
+        CHECK(first_closed(*same_day) && same_day->has_trade("owner", close_time));
     if (!fresh) return;
-    CHECK(first_closed(*fresh) && fresh->before[9].closed == 1 && fresh->before[9].position == 1); // derived from the rule, not measured
-    CHECK(fresh->has_trade("second", next_day)); // derived from the rule, not measured
-    CHECK(!fresh->has_trade("later", next_day + step) && fresh->end.position == 0); // derived from the rule, not measured
-    CHECK(capped(*fresh, "owner", next_day, next_day + step)); // derived from the rule, not measured
-    CHECK(capped(*fresh, "second", next_day, next_day + step) && fresh->end.flat_after(3)); // derived from the rule, not measured
+    // "A limit that's reached withdraws nothing: waiting orders stay, trade later
+    // and may open a position that no rule closes again."
+    CHECK(first_closed(*fresh) && fresh->before[9].closed == 1 && fresh->before[9].position == 1);
+    CHECK(fresh->has_trade("second", next_day)); // "The next session starts again."
+    // "Calls made after it don't trade, for the rest of the run or, with the daily limits, of the day;"
+    CHECK(!fresh->has_trade("later", next_day + step) && fresh->end.position == 0);
+    // "The closing order is sent at the fill that reaches the number and trades
+    // where a margin call found at that fill would."
+    CHECK(capped(*fresh, "owner", next_day, next_day + step));
+    // "every filled order counts once."
+    CHECK(capped(*fresh, "second", next_day, next_day + step) && fresh->end.flat_after(3));
 }
 
 void check_shifted_renewal(const Result& run) {
-    CHECK(renewed(run)); // derived from the rule, not measured
+    CHECK(renewed(run)); // "The next session starts again."
 }
 } // namespace
 
@@ -398,7 +447,7 @@ int main() {
     exchange_day();
     ownership_and_continuation();
     declined_and_expired();
-    uncounted_close();
+    two_closes();
     renewal();
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }
