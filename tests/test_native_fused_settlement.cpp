@@ -196,7 +196,7 @@ public:
             lot.max_drawdown = l.drawdown;
             lot.skip_entry_bar_high = l.skip_high;
             lot.skip_entry_bar_low = l.skip_low;
-            lot.entry_commission_account = l.commission;
+            lot.entry_commission_account = l.commission / l.qty;
             lot.entry_incarnation = l.incarnation;
             pyramid_entries_.push_back(lot);
             qty += l.qty;

@@ -206,8 +206,7 @@ struct PyramidEntry {
     // them. Both default false (nothing declared masks nothing).
     bool skip_entry_bar_high = false;
     bool skip_entry_bar_low = false;
-    // Charge paid at the opening rate. A cut changes only the quantity
-    // held, never the price paid for the original lot.
+    // Account currency per unit of the original fill, before rounding.
     double entry_commission_account = 0.0;
     // Monotonic per-run identity of the request record object whose broker fill
     // created this physical lot. Unlike Pine's user-visible entry_id, an
@@ -225,18 +224,14 @@ struct PyramidEntry {
     double sampled_max_drawdown = std::numeric_limits<double>::quiet_NaN();
     // Number of rows already closed when this lot entered, even on a tie.
     uint64_t closes_before_entry = 0;
-    double opening_qty = qty;
-
-    // A host can supply a whole lot by assigning qty after construction.
-    double opening_units() const { return std::max(opening_qty, qty); }
 
     double unit_fee() const {
-        return order_action::entry_fee_per_unit(entry_commission_account, opening_units());
+        return entry_fee(1);
     }
 
     double entry_fee(double part) const {
         if (part <= 0.0) return 0.0;
-        return order_action::commission_share(entry_commission_account, part, opening_units());
+        return order_action::commission_share(entry_commission_account, part);
     }
 
     void scale_excursions(double share) noexcept {
@@ -1280,8 +1275,7 @@ protected:
     }
 
     void snapshot_entry_commission(PyramidEntry& pe) const {
-        pe.opening_qty = pe.qty;
-        pe.entry_commission_account = calc_commission(pe.price, pe.qty);
+        pe.entry_commission_account = calc_commission(pe.price, pe.qty) / pe.qty;
     }
 
     // --- Lot-increment floors ---
@@ -2070,17 +2064,10 @@ protected:
 
     void record_close_trade(Trade trade, double outstanding);
     void validate_close_trade_counters(const Trade* rows, size_t count) const;
-    // Quote one resolved execution's current charges, a percent schedule at
-    // the account-currency rate `fx` its stage converts at. Entry costs on the
-    // closed rows are historical allocations. Returns close shares in FIFO
-    // order followed by the opening share (zero when there is no opening).
-    std::vector<double> quote_execution_commissions(
-        const std::vector<double>& closed_units, double opening_units,
-        const execution::Fill& fill, double fx, double& ticket) const;
-    double quote_execution_costs(const execution::Fill& fill, double fx,
+    // Quote the ticket and its unrounded rate over all booked units.
+    double quote_execution_commissions(const execution::Fill& fill, double fx,
         const double* closed_units, size_t count, double opening_units,
-        double* close_costs, double& open_cost,
-        const char* units_site, const char* ticket_site) const;
+        double& fee_per_unit, const char* units_site, const char* ticket_site) const;
     // The Trade row a close of ``close_qty`` of ``pe`` at ``fill_price`` on
     // the current bar would record (pnl, pnl_pct, commission, excursions, bar
     // indexes), without its bookkeeping: the settlement builds it here and

@@ -492,7 +492,7 @@ void fees(Side side, Terms::Fee kind, double fee, double opened, double first, d
     fills(d.m.jump(win), {{"one", opposite(side), 1, win}});
     const double gain = 16 - opened / 4 - first;
     CHECK(d.account.state().gain == gain);
-    CHECK(d.account.state().lots.at(0).fee == opened);
+    CHECK(d.account.state().lots.at(0).entry_fee(4) == opened);
     CHECK(d.account.equity(win) == 1000 + 4 * 16 - opened - first);
     d.m.start();
     d.m.close({"rest", "rest"}, {}, QuantityIntent::all());
@@ -523,8 +523,8 @@ void oldest_trade(Side side) {
     Desk d({1000, 1, 1, 1, Terms::PerOrder, 4});
     cut_second(d, side);
     const auto& book = d.account.state();
-    CHECK(book.lots.at(0).steps == sign(side) * 3 && book.lots[0].fee == 4);
-    CHECK(book.lots.at(1).steps == sign(side) * 2 && book.lots[1].fee == 4);
+    CHECK(book.lots.at(0).steps == sign(side) * 3 && book.lots[0].entry_fee(4) == 4);
+    CHECK(book.lots.at(1).steps == sign(side) * 2 && book.lots[1].entry_fee(2) == 4);
     CHECK(book.gain == 8 - 1 - 4 && book.loss == 0);
 }
 
@@ -561,8 +561,8 @@ void taken_trade(Side side) {
     Desk d(terms);
     cut_second(d, side);
     const auto& book = d.account.state();
-    CHECK(book.lots.at(0).steps == sign(side) * 4 && book.lots[0].fee == 4);
-    CHECK(book.lots.at(1).steps == sign(side) && book.lots[1].fee == 4);
+    CHECK(book.lots.at(0).steps == sign(side) * 4 && book.lots[0].entry_fee(4) == 4);
+    CHECK(book.lots.at(1).steps == sign(side) && book.lots[1].entry_fee(2) == 4);
     CHECK(book.loss == 4 + 2 + 4 && book.gain == 0);
 }
 
@@ -582,8 +582,23 @@ void shared_fee(Side side) {
     CHECK(fill.opened == 1 && d.account.state().lots.at(0).number == fill.lot);
     CHECK(d.account.state().loss == 8 + 8 / 4 - 8);
     CHECK(d.account.state().gain == 2 * 8 - 8 - 8 * 2 / 4);
-    CHECK(d.account.state().lots.at(0).fee == 8 / 4);
+    CHECK(d.account.state().lots.at(0).entry_fee(1) == 8 / 4);
     CHECK(d.account.equity(p) == 600 + 3 * 8 - 3 * 8);
+}
+
+void three_ticket_parts() {
+    Account account({1, 1}, {100, 1, 0, 0, Terms::PerOrder, 1});
+    account.booked({1, 1, 10, true, 1, 1, {}}, 0);
+    // One unit closes, two open. Cut those two separately.
+    account.booked({1, 1, 10, false, 2, 3, {{1, 1}}}, 0);
+    account.booked({2, -2, 10, true, 2, 3, {}}, 0);
+    account.booked({2, -1, 10, false, 3, 1, {{2, 1}}}, 0);
+    account.booked({2, -1, 10, false, 4, 1, {{2, 1}}}, 0);
+    const auto rows = account.closed();
+    CHECK(rows.size() == 3);
+    CHECK(rows[0].exit_fee == 0.3333333333);
+    CHECK(rows[1].entry_fee == 0.3333333333);
+    CHECK(rows[2].entry_fee == 0.3333333333);
 }
 
 void half_limits(Side side) {
@@ -662,7 +677,7 @@ void percent_per_unit() {
     Account account({1, 1}, {100, 1.2345678946, 1, 1, Terms::Percent, 100});
     account.booked({1, 3, 1, true, 0, 3, {}}, 0);
     // 1.234567895 × 3, not a single cut of 3.7037036838.
-    CHECK(account.state().lots.at(0).fee == 3.703703685);
+    CHECK(account.state().lots.at(0).entry_fee(3) == 3.703703685);
 }
 
 // Derived: 30000000 / 40000000 × 1.50000001 = 1.1250000075.
@@ -1261,6 +1276,7 @@ int main() {
         inside_limit();
         margin_call_unit_value();
         level_after_ticket();
+        three_ticket_parts();
         percent_per_unit();
         entry_share_at_decimal_tie();
         parallel_slopes();

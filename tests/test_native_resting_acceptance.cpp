@@ -140,7 +140,7 @@ void scoped_cost_and_terminal_enrollment(double sign) {
     // A3/cost6 -> reduce A1 -> A2/cost4. Then B3/cost6, behind A.
     const auto a = put(h, tx(sign * 3, "A")); h.tick(0, 100);
     put(h, reduce(1, "prepare-A2")); h.tick(1, 100);
-    near(physical_lot(h, a).qty, 2); near(physical_lot(h, a).entry_commission_account, 6);
+    near(physical_lot(h, a).qty, 2); near(physical_lot(h, a).entry_fee(3), 6);
     const auto b = put(h, tx(sign * 3, "B")); h.tick(2, 100 + sign * 10);
     const auto cycle = opening_cycle(h, b);
     CHECK(cycle == opening_cycle(h, a));
@@ -165,7 +165,7 @@ void scoped_cost_and_terminal_enrollment(double sign) {
     CHECK(row.entry_incarnation == b.incarnation && row.is_long == (sign > 0));
     near(row.entry_price, 100 + sign * 10); near(row.exit_price, 100 + sign * 20);
     near(row.qty, 1); near(row.commission, 8); near(row.pnl, 2);
-    near(physical_lot(h, b).qty, 2); near(physical_lot(h, b).entry_commission_account, 6);
+    near(physical_lot(h, b).qty, 2); near(physical_lot(h, b).entry_fee(3), 6);
     const auto& a_after = physical_lot(h, a);
     CHECK(a_after.entry_incarnation == a_before.entry_incarnation);
     CHECK(a_after.entry_id == a_before.entry_id && a_after.time == a_before.time);

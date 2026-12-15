@@ -46,7 +46,7 @@ struct BacktestEngine::NativeSettlementStage {
     double fx = 0.0;
     std::vector<std::size_t> closing_indices;
     std::vector<double> closing_quantities;
-    std::vector<double> current_costs;
+    double fee_per_unit = 0.0;
     std::vector<PyramidEntry> survivors;
     std::unordered_set<std::uint64_t> selected_ids;
 
@@ -62,7 +62,7 @@ struct BacktestEngine::NativeSettlementStage {
 // flat, the whole lot closing, or that close and the opposite opening. Its
 // stage is the chain's scalars with the vectors cut to what one closed lot and
 // one opening need -- closing_indices {0}, closing_quantities {closing},
-// current_costs {close_cost, open_cost}, no survivor, no selection -- and each
+// no survivor, no selection -- and each
 // function below is the chain function it names, on those values, with the
 // chain's tests in the chain's order:
 //   stage    stage_native_settlement, allocate_native_settlement_closes and
@@ -94,8 +94,7 @@ struct BacktestEngine::NativeSettlementStage::OneLot {
     double closing = 0.0;  // closing_quantities.front()
     double closed = 0.0;
     double opening = 0.0;
-    double close_cost = 0.0;  // current_costs.front() when the lot closes
-    double open_cost = 0.0;   // current_costs.back()
+    double fee_per_unit = 0.0;
     double ticket = 0.0;
     double after_qty = 0.0;
     double after_price = 0.0;

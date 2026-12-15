@@ -126,25 +126,16 @@ public:
         Ticket number = 0;
         Steps steps = 0; // signed
         double price = 0;
-        double fee = 0;  // paid for the whole opening
+        double fee = 0;  // unrounded charge per unit of the original fill
         // Its best and worst result per unit at a price seen since then,
         // before any fee. Without such a price there is no worst one.
         double best = 0, worst = std::numeric_limits<double>::infinity();
         // The same observations before conversion. A different price can
         // give the largest result in money when the rate changes.
         double best_move = 0, worst_move = std::numeric_limits<double>::infinity();
-        Steps opening_steps = steps;
 
-        double opening_units(double step) const {
-            return order_action::step_units(std::abs(opening_steps), step);
-        }
-
-        double entry_fee(double units, double step) const {
-            return order_action::commission_share(fee, units, opening_units(step));
-        }
-
-        double unit_fee(double step) const {
-            return order_action::entry_fee_per_unit(fee, opening_units(step));
+        double entry_fee(double units) const {
+            return order_action::commission_share(fee, units);
         }
 
         // Both a close and a mark use the money observed along the path.

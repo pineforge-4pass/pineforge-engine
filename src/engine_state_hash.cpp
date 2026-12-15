@@ -110,7 +110,6 @@ uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
         f.d(e.max_runup); f.d(e.max_drawdown);
         f.b(e.skip_entry_bar_high); f.b(e.skip_entry_bar_low);
         f.d(e.entry_commission_account);
-        f.d(e.opening_qty);
         f.u(e.entry_incarnation);
         // The lot's sampled extremes (PyramidEntry::sampled_max_runup), folded
         // only where they differ from the carried pair: every lot whose carried

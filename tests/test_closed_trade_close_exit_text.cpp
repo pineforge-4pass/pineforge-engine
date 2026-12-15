@@ -315,14 +315,21 @@ void empty_target() {
     play(__LINE__, lots, [](Script& s) { s.close_at(1, ""); }, {x, y});
     // Recorded on TradingView (2026-12-15): One unit comes from the oldest lot.
     play(__LINE__, lots, [](Script& s) { s.close_at(1, "", 1); }, {x});
-    // An unsized empty close takes the position key even with a written place.
-    play(__LINE__, lots, [](Script& s) { s.close_at(1, ""); s.strategy_cancel(position); }, {});
-    play(__LINE__, lots, [](Script& s) { s.close_at(1, ""); s.strategy_cancel(second); }, {x, y});
+    // Cancelling the displayed name leaves both lots to close.
+    play(__LINE__, lots, [](Script& s) { s.close_at(1, ""); s.strategy_cancel(position); }, {x, y});
+    // Only the written number cancels the close of all three units.
+    play(__LINE__, lots, [](Script& s) {
+        const double held = s.live_position_size();
+        check(held == 3, ("NOT COMPARED: expected 3 units, got " + std::to_string(held)).c_str(),
+              __LINE__);
+        s.close_at(1, "");
+        s.strategy_cancel(second);
+    }, {});
     // Recorded on TradingView (2026-12-15): Cancelling an unused number leaves the partial close.
     play(__LINE__, lots, [](Script& s) { s.close_at(1, "", 1); s.strategy_cancel(first); }, {x});
     // Recorded on TradingView (2026-12-15): Cancelling its own number stops the partial close.
     play(__LINE__, lots, [](Script& s) { s.close_at(1, "", 1); s.strategy_cancel(second); }, {});
-    // Rule 5 gives the sized call the same working name.
+    // The sized close also uses its number.
     play(__LINE__, lots, [](Script& s) { s.close_at(1, "", 1); s.strategy_cancel(position); }, {x});
 }
 

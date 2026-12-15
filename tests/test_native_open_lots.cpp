@@ -280,11 +280,11 @@ void grouped_close_keeps_the_fee_until_its_lot_is_cut() {
     grouped.seed(-4, 1.5, 3);
     separate.seed(-1, 1.5, 3);
     REQUIRE(separate.lots().size() == 1);
-    CHECK(separate.lots()[0].entry_commission_account == paid);
+    CHECK(separate.lots()[0].entry_commission_account * 8 == paid);
     separate.seed(-3, 1.5, 4);
     for (auto* h : {&grouped, &separate}) {
         REQUIRE(h->lots().size() == 1);
-        CHECK(h->lots()[0].entry_commission_account == paid);
+        CHECK(h->lots()[0].entry_commission_account * 8 == paid);
         h->seed(-5, 1, 5);
         REQUIRE(h->rows().size() == 3);
         CHECK(h->rows()[1].entry_commission == share);

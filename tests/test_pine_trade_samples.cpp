@@ -114,7 +114,7 @@ struct Samples final : source::PineStrategyHost {
         PyramidEntry lot{};
         lot.price = price;
         lot.qty = 2;
-        lot.entry_commission_account = fee;
+        lot.entry_commission_account = fee / lot.qty;
         lot.max_drawdown = open_loss;
         pyramid_entries_.push_back(lot);
         current_bar_.close = mark;

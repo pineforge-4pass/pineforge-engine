@@ -111,19 +111,15 @@ inline double quantity_count(double size) noexcept {
     return std::round(size / quantity_unit);
 }
 
-// Recorded on TradingView (2026-12-15): use the ticket as written.
-// Keep the opening allocation at full precision until a part is charged.
-inline double commission_basis(double whole, double part, double all) noexcept {
-    const double numerator = quantity_count(part);
-    const double denominator = quantity_count(all);
-    // A native fill can represent less than a quantity unit. An empty
-    // count contributes no weight and cannot provide a divisor.
-    return (numerator / std::max(1.0, denominator)) * whole;
+// Divide the ticket once. A native fill can be smaller than a quantity
+// unit, so an empty count cannot provide the divisor.
+inline double commission_basis(double whole, double all) noexcept {
+    return whole / (std::max(1.0, quantity_count(all)) * quantity_unit);
 }
 
-// Recorded on TradingView (2026-12-15): every part gets its own fresh share.
-inline double commission_share(double whole, double part, double all) noexcept {
-    return rounded_money(commission_basis(whole, part, all));
+// Round each part on the same quantity grid as the whole fill.
+inline double commission_share(double per_unit, double part) noexcept {
+    return rounded_money(per_unit * (quantity_count(part) * quantity_unit));
 }
 
 inline double after_fees(double gross, double entry, double exit) noexcept {
@@ -135,10 +131,6 @@ struct BookSteps;
 
 // Excursions are nonnegative magnitudes. The opening fee was paid before
 // either extreme; the closing fee belongs only to the realized result.
-inline double entry_fee_per_unit(double fee, double opening) noexcept {
-    return rounded_money(fee / opening);
-}
-
 inline double runup_after_fee(double gain, double unit_fee, double units) noexcept {
     return std::max(rounded_money((gain - unit_fee) * units), 0.0);
 }

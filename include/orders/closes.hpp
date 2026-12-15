@@ -28,8 +28,6 @@ inline pineforge::QuantityIntent wish(double qty, double percent, double step) {
     return QuantityIntent::all();
 }
 
-namespace detail {
-
 inline Call close_event(const CloseCall& call, bool bar_closing, const std::string& id) {
     Call event;
     event.key = id;
@@ -41,13 +39,9 @@ inline Call close_event(const CloseCall& call, bool bar_closing, const std::stri
     return event;
 }
 
-} // namespace detail
-
-// A close with neither a target nor a size takes the position key.
+// The target selects lots. The call number identifies the order.
 inline Call close_event(const CloseCall& call, bool bar_closing) {
-    if (call.entry_id.empty() && std::isnan(call.qty) && std::isnan(call.percent))
-        return detail::close_event(call, bar_closing, close_all_id);
-    return detail::close_event(call, bar_closing, close_id(call.number));
+    return close_event(call, bar_closing, close_id(call.number));
 }
 
 inline void send_close(Desk& machine, const Settings& settings,
@@ -65,7 +59,7 @@ inline void close(Desk& machine, const Settings& settings, const Moment& moment,
 inline void close_all(Desk& machine, const Settings& settings, const Moment& moment,
                       const CloseCall& call) {
     const CloseCall whole{{}, 0, none, none, call.immediately, call.text, call.ref};
-    send_close(machine, settings, whole, close_event(whole, moment.bar_closing));
+    send_close(machine, settings, whole, close_event(whole, moment.bar_closing, close_all_id));
 }
 
 } // namespace pine::orders

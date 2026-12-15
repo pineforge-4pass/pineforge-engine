@@ -439,7 +439,7 @@ ClosedLotExcursion OrderLink::excursion(std::uint64_t opening, double units, dou
         // The account books a whole round before the host's first fill of it.
         const auto known = run_->openings.find(lot.number);
         if (known == run_->openings.end() || known->second != opening) continue;
-        const double per_unit = lot.unit_fee(run_->market.step);
+        const double per_unit = lot.entry_fee(1);
         return {lot.run_up(units, per_unit), std::abs(lot.drawdown(units, per_unit))};
     }
     return {};
@@ -545,7 +545,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     const auto& account_lots = run.account.state().lots;
     f.u(account_lots.size());
     for (const auto& lot : account_lots) {
-        f.u(lot.number); f.i(lot.opening_steps); f.d(lot.fee);
+        f.u(lot.number); f.d(lot.fee);
     }
     f.u(state.book.size());
     for (const auto& lot : state.book) {

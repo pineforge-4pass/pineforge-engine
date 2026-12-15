@@ -1284,7 +1284,7 @@ int main() {
             near(sum_tickets(events), 12.0);
             CHECK(host.source_observation() == poisoned);
             if (host.physical_lots().size() == 1)
-                near(host.physical_lots().front().entry_commission_account, 4.0);
+                near(host.physical_lots().front().entry_fee(2), 4.0);
             if (host.trade_count() == 1) {
                 const auto& trade = host.get_trade(0);
                 near(trade.qty, 1.0); near(trade.entry_price, 102.0);

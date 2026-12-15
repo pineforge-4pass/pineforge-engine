@@ -33,7 +33,7 @@ void one_ticket(bool current,bool permute,double close_price) {
         near(fill.closed_units,3);near(fill.current_ticket,6);CHECK(fill.closed_trade_count==2);
         near(host.physical_position().signed_units,3);CHECK(host.lots().size()==1);
         CHECK(host.lots()[0].entry_incarnation==untouched.entry_incarnation);
-        near(host.lots()[0].entry_commission_account,6);near(host.lots()[0].qty,3);
+        near(host.lots()[0].entry_fee(3),6);near(host.lots()[0].qty,3);
         CHECK(accounts(host)==4);
     };
     run(h,spec("r4-selected",6),{100,close_price});completed(h);
@@ -117,7 +117,7 @@ void fragments() {
     REQUIRE(h.rows().size()==2);CHECK(h.rows()[0].entry_incarnation==a.incarnation);CHECK(h.rows()[1].entry_incarnation==a.incarnation);
     near(h.rows()[0].qty,1);near(h.rows()[1].qty,.5);near(h.rows()[0].commission,10);near(h.rows()[1].commission,5);
     near(h.rows()[0].pnl,0);near(h.rows()[1].pnl,0);near(h.physical_position().signed_units,4.5);
-    bool untouched=false;for(const auto& lot:h.lots())if(lot.entry_incarnation==b.incarnation){untouched=true;near(lot.qty,3);near(lot.entry_commission_account,6);}CHECK(untouched);
+    bool untouched=false;for(const auto& lot:h.lots())if(lot.entry_incarnation==b.incarnation){untouched=true;near(lot.qty,3);near(lot.entry_fee(3),6);}CHECK(untouched);
     REQUIRE(h.stream_end(false));completed(h);
 }
 void budget_retirement() {

@@ -54,7 +54,7 @@ PyramidEntry lot(const char* label, std::uint64_t owner, double qty, double pric
     PyramidEntry value{price, time, qty, label, index};
     value.entry_comment = std::string("entry-") + label;
     value.entry_incarnation = owner;
-    value.entry_commission_account = paid_cost;
+    value.entry_commission_account = paid_cost / qty;
     value.max_runup = runup;
     value.max_drawdown = drawdown;
     return value;
@@ -390,7 +390,7 @@ void historical_rebate_waiver() {
     near(book.marked(120), 10122);
     applied(book, order_action::Reduce{1}, owner(), fill(120, -6), {1, 8, 3, 112.5, 1920, -6, 1});
     check_row(book, 0, "B", 1, 110, -4, 24, 2000, 20);
-    if (book.lots().size() == 3) near(book.lots()[1].entry_commission_account, 6);
+    if (book.lots().size() == 3) near(book.lots()[1].entry_fee(initial[1].qty), 6);
     near(book.marked(120), 10128);
     book.fx(3);
     book.fee(77);

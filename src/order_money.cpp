@@ -50,7 +50,7 @@ BookMark weighted_mark(const std::vector<Account::Lot>& lots, const Market& mark
         position += lot.steps;
         const double size = step_units(std::abs(lot.steps), market.step);
         entries.add(lot.price, size);
-        fees += lot.entry_fee(size, market.step);
+        fees += lot.entry_fee(size);
     }
     if (!position) return {0, 0, fees};
     const double units = step_units(position, market.step);
@@ -192,19 +192,18 @@ Due Account::booked(const Booked& lot, Steps waiting, const ObserveEquity& obser
     const double price = mark(lot.price, market_);
     if (price != state_.last) count(price);
     const double whole = step_units(lot.whole, market_.step);
-    const double fee = commission(terms_, rate_, price, whole);
+    const double per_unit = commission(terms_, rate_, price, whole) / whole;
     auto& lots = state_.lots;
     if (lot.opened) {
         const double size = step_units(std::abs(lot.steps), market_.step);
-        double opening_fee = order_action::commission_basis(fee, size, whole);
+        double opening_fee = order_action::commission_share(per_unit, size);
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
         opening_fee = internal::fixture_execution_value("fee.opening", opening_fee);
 #endif
         checked_execution_fee(opening_fee);
         lots.push_back({lot.lot, lot.steps, price, 0});
         const Due due = assess(lots, market_, terms_, rate_, price, waiting, closed_equity(), 0, observe);
-        // Each later part divides the written ticket, not its rounded full share.
-        lots.back().fee = std::abs(lot.steps) == lot.whole ? fee : opening_fee;
+        lots.back().fee = per_unit;
         return due;
     }
 
@@ -212,16 +211,16 @@ Due Account::booked(const Booked& lot, Steps waiting, const ObserveEquity& obser
     const auto close = [&](auto held, Steps units) {
         const Steps steps = lot.steps > 0 ? units : -units;
         const double size = step_units(units, market_.step);
-        const double paid = held->entry_fee(size, market_.step);
+        const double paid = held->entry_fee(size);
         const double profit = position_profit(held->price, price, steps > 0 ? size : -size,
                                               terms_.point_value, rate_);
-        const double exit_fee = order_action::commission_share(fee, size, whole);
+        const double exit_fee = order_action::commission_share(per_unit, size);
         const double net = order_action::after_fees(profit, paid, exit_fee);
-        const double per_unit = held->unit_fee(market_.step);
+        const double entry_unit = held->entry_fee(1);
         // The slice ends at this fill. Only its opening fee counts in the
         // money extrema. The rest of the lot keeps both pairs of extrema.
         closed_.push_back({held->number, steps, held->price, price, paid, exit_fee, net,
-                           held->run_up(size, per_unit), held->drawdown(size, per_unit),
+                           held->run_up(size, entry_unit), held->drawdown(size, entry_unit),
                            held->best_move, held->worst_move});
         held->steps -= steps;
         if (!held->steps) lots.erase(held);

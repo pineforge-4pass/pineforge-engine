@@ -236,6 +236,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     // The ticket and its shares use the sizes booked on this fill.
     const double whole = event.filled_working;
     stage.ticket = host.execution_ticket(part, whole, rate);
+    stage.fee_per_unit = stage.ticket / whole;
     Steps due = closing_steps;
     const auto take = [&](std::size_t i, Steps count) {
         if (count <= 0 || count > left.at(i) || count > due)
@@ -251,7 +252,6 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
             kept.scale_excursions(remaining / kept.qty);
             kept.qty = remaining;
         }
-        stage.current_costs.push_back(order_action::commission_share(stage.ticket, quantity, whole));
     };
     // Account for closed lots before marking the remaining position.
     if (whole_child) {
@@ -289,7 +289,6 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     if (fill.opened) entries.add(host.accounting_price(part.price), stage.opening);
     stage.after_price = entries.average(stage.after_qty);
 
-    stage.current_costs.push_back(order_action::commission_basis(stage.ticket, stage.opening, whole));
     if (!std::isfinite(stage.ticket))
         require_applied(Status::InvalidAccounting, action, part.incarnation);
     stage.phase = PineStrategyHost::NativeSettlementStage::Phase::Ready;
@@ -440,7 +439,7 @@ bool OrderLink::Run::book_children() {
                 auto& open = remaining[slice.lot];
                 row.entry_commission = open.entry_fee(row.qty);
                 open.qty = step_units(slice.left, market.step);
-                row.exit_commission = order_action::commission_share(ticket, row.qty, transaction.qty);
+                row.exit_commission = order_action::commission_share(ticket / transaction.qty, row.qty);
                 row.commission = row.entry_commission + row.exit_commission;
                 const double gross = host.lot_profit(row.entry_price, row.exit_price, row.qty, row.is_long, rate);
                 row.pnl = order_action::after_fees(gross, row.entry_commission, row.exit_commission);

@@ -59,7 +59,8 @@ struct Script : source::PineStrategyHost {
 struct CloseAdmission final : Script {
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
-        strategy_entry("Close position order", true, 100, na, 2);
+        constexpr auto shared = "Close entry(s) order strategy.close_7";
+        strategy_entry(shared, true, 100, na, 2);
         const auto pending = pending_order_count();
         if (pending != 1) {
             std::cerr << "Close admission NOT COMPARED: pending " << pending << "/1\n";
@@ -67,12 +68,12 @@ struct CloseAdmission final : Script {
         }
         at = "shared key";
         const auto event = source::OrderLinkTest::admit(link_, {"", 7});
-        if (event.key != "Close position order") {
-            std::cerr << "FAIL admitted key '" << event.key << "'/'Close position order'\n";
+        if (event.key != shared) {
+            std::cerr << "FAIL admitted key '" << event.key << "'/'" << shared << "'\n";
             return;
         }
         at = "numbered key";
-        source::OrderLinkTest::admit(link_, {"", 7, 1});
+        source::OrderLinkTest::admit(link_, {"", 8, 1});
         at = {};
     }
 };

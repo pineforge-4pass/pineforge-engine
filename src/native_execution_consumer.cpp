@@ -14552,7 +14552,6 @@ uint64_t NativeExecutionConsumer::order_fill_digest(const BacktestEngine& engine
         f.s(lot.entry_id);
         f.s(lot.entry_comment);
         f.d(lot.entry_commission_account);
-        f.d(lot.opening_qty);
         f.d(lot.max_runup);
         f.d(lot.max_drawdown);
     }

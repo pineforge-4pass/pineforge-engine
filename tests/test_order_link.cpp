@@ -233,7 +233,7 @@ void close_call_keys(int d) {
         machine.cancel(generated);
         check("withdraw by key", 0u, machine.orders().size());
     };
-    verify({"", 7}, "Close position order", 4);
+    verify({"", 7}, "Close entry(s) order strategy.close_7", 4);
     verify({"", 7, 1}, "Close entry(s) order strategy.close_7", 1);
     verify({"", 7, none, 50}, "Close entry(s) order strategy.close_7", 2);
     verify({"H", 7}, "Close entry(s) order strategy.close_7", 4);

@@ -252,7 +252,8 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
 void OrderLink::close_all(const std::string& comment) {
     auto& run = *run_;
     const pine::orders::CloseCall call{};
-    auto event = run.admit_close(call);
+    auto event = pine::orders::close_event(call, run.closing, pine::orders::close_all_id);
+    run.require_live_id(event.key);
     event.text = run.text(comment);
     event.ref = run.note(Run::Note::CloseAll, "", comment);
     pine::orders::send_close(run.machine, run.settings, call, std::move(event));

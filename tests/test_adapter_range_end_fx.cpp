@@ -160,7 +160,7 @@ void the_range_end_rows_convert_at_the_mark() {
         // The mark is the terminal bar's close on the chart tick.
         const double fill = row.exit_price;
         const double pv = 1.0;
-        const double entry_fee = lot.entry_commission_account;
+        const double entry_fee = lot.entry_fee(lot.qty);
         const double exit_fee = fill * lot.qty * pv * fx * (0.1 / 100.0);
         double pnl = (fill - lot.price) * lot.qty * pv * fx;
         pnl -= entry_fee + exit_fee;

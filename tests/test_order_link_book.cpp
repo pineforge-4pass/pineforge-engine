@@ -490,7 +490,7 @@ void one_fee_across_a_turn(bool close_by_id) {
     b.lot(0, 9, 3, "leave", "common", 22, 4, 8);
     const double first = b.host.closed_trade(0).commission - 16;
     const double second = b.host.closed_trade(1).commission - 16;
-    assert(first + second + b.host.lots().front().entry_commission_account == 16);
+    assert(first + second + b.host.lots().front().entry_fee(4) == 16);
 }
 
 void last_step(bool close_by_id) {
