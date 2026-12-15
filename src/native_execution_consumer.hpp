@@ -34,6 +34,15 @@ namespace pineforge::report { struct LiveReportPatch; }
 namespace pineforge::detail { struct NativeHistoryRegistryStats; }
 #define PINEFORGE_HAS_DEPENDENCY_SCRATCH_V1 1
 
+namespace pineforge::native_order {
+// Only an amount stated in the order is independent of the sizing quote.
+inline bool has_explicit_units(const OrderIntent& intent) noexcept {
+    const auto* reduce = std::get_if<Reduce>(&intent);
+    return std::holds_alternative<Transact>(intent) || std::holds_alternative<ReverseTo>(intent)
+        || (reduce && std::holds_alternative<ExplicitUnits>(reduce->size));
+}
+}
+
 namespace pineforge {
 inline namespace engine_script_run_v20 {
 class LiveReportAccumulator;
@@ -1032,6 +1041,12 @@ private:
         const BacktestEngine& engine, const native_order::Request& request) const;
     bool admit_placement_units(const BacktestEngine& engine, const native_order::Sized& sized,
                                double units, double price, double fx) const;
+    std::optional<native_order::MatchRejectReason> check_lot_limit(
+        const BacktestEngine& engine, const native_order::Request& request,
+        native_order::CommandContext& context) const;
+    void finish_placement(BacktestEngine& engine, const native_order::Request& request,
+                          const native_order::RequestHandle& handle,
+                          std::optional<native_order::MatchRejectReason> refusal);
     std::optional<NativeCurrentExecutionResult> consume_matched_request(
         BacktestEngine& engine, const native_order::RequestHandle& handle,
         const native_order::EvaluationContext& evaluation, double raw_price,

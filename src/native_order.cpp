@@ -7171,7 +7171,7 @@ Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_v
     if (!std::isfinite(proposal.inspected_closed_units) || proposal.inspected_closed_units < 0.0
         || !std::isfinite(proposal.inspected_opened_units)
         || !std::isfinite(proposal.resolved_price)
-        || (proposal.resolved_price <= 0.0
+        || (proposal.resolved_price <= 0.0 && !has_explicit_units(live.request().intent)
             && !(current && proposal.inspected_opened_units == 0.0))) {
         return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
     }
@@ -8728,6 +8728,24 @@ bool reader_visible(const native_order::LiveRequest& live) noexcept {
 NativeWorkingRequest reader_working_row(const native_order::LiveRequest& live) {
     return {live.definition, native_order::project_remaining(live.remaining), live.trigger_state};
 }
+}
+
+std::optional<native_order::MatchRejectReason> NativeExecutionConsumer::check_lot_limit(
+        const BacktestEngine& engine, const native_order::Request& request,
+        native_order::CommandContext& context) const {
+    const auto* spec = spec_ptr();
+    if (!spec || !spec->max_open_lots || engine.position_side_ == PositionSide::FLAT)
+        return std::nullopt;
+    const auto incoming = native_order::declared_side(request.intent);
+    const auto side = engine.position_side_ == PositionSide::SHORT
+        ? native_order::Side::Short : native_order::Side::Long;
+    if (incoming != side || engine.pyramid_entries_.size() < *spec->max_open_lots)
+        return std::nullopt;
+
+    // Frozen quantities report admission through command validation.
+    // Other requests get their ordinary handle and a terminal reason.
+    if (context.sizing_units) context.sizing_admissible = false;
+    return native_order::MatchRejectReason::MaxOpenLots;
 }
 
 detail::ScratchStatus NativeStrategyHost::visit_native_working_requests(

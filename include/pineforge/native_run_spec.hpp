@@ -667,7 +667,9 @@ struct NativeRunSpec {
     NativeCloseExecution close_execution = NativeCloseExecution::NextEligiblePoint;
     NativeAbortReporting abort_reporting = NativeAbortReporting::Error;
     std::optional<double> max_abs_units; // Positive resulting-book opening cap.
-    std::optional<std::uint64_t> max_open_lots; // Positive surviving+new lot cap.
+    // Positive limit on filled lots of the same side. Check it once at
+    // submit or replace. Pending orders neither take nor free a place.
+    std::optional<std::uint64_t> max_open_lots;
     NativeOpenDirections allowed_open_directions = NativeOpenDirections::Both;
     std::optional<double> initial_margin_fraction; // Positive fraction, not percent;
                                                  // no maintenance liquidation.

@@ -241,13 +241,17 @@ void nonpositive(double tick,double expected) {
         apply(b,put(b,tx(1)));auto close=put(b,flat());
         auto preview=b.inspect_current_execution(command(close));CHECK(preview.settlement_readiness==ex::Status::Applied);
         near(apply(b,close).resolved_price,expected);near(b.physical_position().signed_units,0);
-        auto rejected=b.execute_current(command(put(b,tx(-1))));
-        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(rejected));
-        CHECK(std::get<no::MatchRejectedEvent>(rejected).reason==no::MatchRejectReason::NonpositivePrice);
-        CHECK(accounts(b)==2);
+        // Line 179: "With a size in the call the order fills at such prices".
+        const auto opened=apply(b,put(b,tx(-1)));
+        CHECK(opened.opened_units==-1);
+        CHECK(opened.resolved_price==expected);
+        CHECK(accounts(b)==3);
         put(b,tx(-1,"ordinary-nonpositive"));
     };
-    run(h,s,{1});completed(h);CHECK(events<no::MatchRejectedEvent>(h).size()==2);CHECK(h.notified.size()==2);
+    run(h,s,{1});completed(h);
+    const auto fills=events<no::ExecutionAppliedEvent>(h);
+    REQUIRE(fills.size()==4);CHECK(h.notified.size()==4);
+    CHECK(fills.back().resolved_price==expected);CHECK(h.physical_position().signed_units==-2);
 }
 void rounded_zero() {
     Host h;auto s=spec();s.price_tick=1;
@@ -256,11 +260,11 @@ void rounded_zero() {
         auto p=b.inspect_current_execution(command(target,NativeCurrentPriceRule::NearestTick));
         CHECK(p.settlement_readiness==ex::Status::Applied);
         near(apply(b,target,NativeCurrentPriceRule::NearestTick).resolved_price,0);
-        auto result=b.execute_current(command(put(b,tx(1)),NativeCurrentPriceRule::NearestTick));
-        REQUIRE(std::holds_alternative<no::MatchRejectedEvent>(result));
-        CHECK(std::get<no::MatchRejectedEvent>(result).reason==no::MatchRejectReason::NonpositivePrice);
+        // Line 179: "With a size in the call the order fills at such prices".
+        const auto opened=apply(b,put(b,tx(1)),NativeCurrentPriceRule::NearestTick);
+        CHECK(opened.resolved_price==0);CHECK(opened.opened_units==1);
     };
-    run(h,s,{.4});completed(h);CHECK(accounts(h)==2);CHECK(h.rows().size()==1);
+    run(h,s,{.4});completed(h);CHECK(accounts(h)==3);CHECK(h.rows().size()==1);
 }
 void initial_margin(double capital,bool equality) {
     Host h;auto s=spec();s.initial_capital=capital;s.initial_margin_fraction=1;

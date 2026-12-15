@@ -4492,10 +4492,6 @@ bool NativeExecutionConsumer::admit_opening_inspect(
         if (reason) *reason = native_order::MatchRejectReason::MaxAbsUnits;
         return false;
     }
-    if (spec->max_open_lots && inspect.resulting_lot_count > *spec->max_open_lots) {
-        if (reason) *reason = native_order::MatchRejectReason::MaxOpenLots;
-        return false;
-    }
     // L4: a declared margin model replaces the one-scalar gate for this run
     // with its own per-side initial fraction. The two spellings are mutually
     // exclusive by configure, so exactly one of these branches can apply.
@@ -6720,7 +6716,7 @@ std::optional<double> NativeExecutionConsumer::placement_scope_units(
 
 // The run's opening admission, run at placement against an acceptance-resolved
 // quantity instead of waiting for the candidate. It is the same gate the
-// candidate applies (allowed directions, max_abs_units, max_open_lots, initial
+// candidate applies (allowed directions, max_abs_units, initial
 // margin), fed by the same pure settlement inspection, at the sizing price and
 // at `fx`, the acceptance point's rate make_command_context hands in. A
 // host that owns its own margin rule declares no kernel margin, exactly as it
@@ -7118,9 +7114,6 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
         // receipt itself installs the terminal Cancelled{Group} outcome.
         const bool no_plan_terminal = zero_units_terminal
             || (unresolved && after == 0.0 && deduction > 0.0);
-        // Price rejection is deliberately ahead of receipt installation. The
-        // sole finite-current exception needs a stack-only plan inspection to
-        // distinguish a pure close from an opening plan.
         if (!std::isfinite(resolved_price)) {
             if (current) {
                 engine_command_value_invalid_or_count("slippage.fill_price", EngineValueStage::slippage,
@@ -7129,16 +7122,19 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
             }
             return terminal(native_order::MatchRejectReason::NonpositivePrice, nonidentity_attempt);
         }
-        if (!current && resolved_price <= 0.0 && !zero_units_terminal) {
-            return terminal(native_order::MatchRejectReason::NonpositivePrice, nonidentity_attempt);
-        }
-        if (current && resolved_price <= 0.0 && !no_plan_terminal) {
-            const auto provisional = inspect_candidate(engine, *live, evaluation.cursor,
-                                                       resolved_price, execution_fx,
-                                                       plan ? &*plan : nullptr);
-            if (provisional.inspect.would_open) {
-                return terminal(native_order::MatchRejectReason::NonpositivePrice,
-                                nonidentity_attempt);
+        // A quantity supplied in the call can trade at the calculated quote
+        // even when rounding or slippage takes it to zero or below. A price
+        // supplied by the host still has its own boundary before any receipt.
+        if (resolved_price <= 0.0 && (resolved_price != default_resolved_price
+                                      || !native_order::has_explicit_units(live->request().intent))) {
+            if (!current && !zero_units_terminal)
+                return terminal(native_order::MatchRejectReason::NonpositivePrice, nonidentity_attempt);
+            if (current && !no_plan_terminal) {
+                const auto provisional = inspect_candidate(engine, *live, evaluation.cursor,
+                                                           resolved_price, execution_fx,
+                                                           plan ? &*plan : nullptr);
+                if (provisional.inspect.would_open)
+                    return terminal(native_order::MatchRejectReason::NonpositivePrice, nonidentity_attempt);
             }
         }
         if (!no_plan_terminal
@@ -7220,9 +7216,6 @@ std::optional<NativeCurrentExecutionResult> NativeExecutionConsumer::consume_mat
             render(engine, "native settlement inspection failed");
             return std::nullopt;
         }
-        if (inspect.would_open && resolved_price <= 0.0)
-            return terminal(native_order::MatchRejectReason::NonpositivePrice, nonidentity_attempt);
-
         // Read the grant while the request still owns its turn.
         const bool open_grant = open_activation_granted(handle, evaluation.cursor.point);
         // Inspection settles the live position. The price test belongs
@@ -13518,6 +13511,43 @@ bool NativeExecutionConsumer::stream_end(BacktestEngine& engine, bool finalize_p
     }
 }
 
+// A valid command gets its ordinary handle. If the book had no room at
+// the call, end that handle here, before another call can use or amend it.
+void NativeExecutionConsumer::finish_placement(
+        BacktestEngine& engine, const native_order::Request& request,
+        const native_order::RequestHandle& handle,
+        std::optional<native_order::MatchRejectReason> refusal) {
+    try {
+        if (!refusal) {
+            record_pre_open_birth(request, handle);
+            record_activation_birth(engine, handle);
+            return;
+        }
+        revoke_activation_birth(handle);
+        native_order::EvaluationContext evaluation;
+        auto& point = evaluation.cursor.point;
+        if (const auto* at = current_point()) {
+            point = at->decision.coordinate;
+        } else {
+            point.ordinal = last_driver_ordinal_;
+            point.interval_index = current_decision_bar_index();
+            point.effective_time_ms = current_decision_time_ms();
+        }
+        auto step = direct_mutation_
+            ? core_step(requests_.apply_match_rejected(handle, evaluation, *refusal, std::nullopt,
+                                                       next_timeline_ordinal_))
+            : core_step(requests_.prepare_match_rejected(handle, evaluation, *refusal,
+                                                         next_timeline_ordinal_));
+        if (!settle_step(engine, std::move(step), NativeFailureOperation::Command, point.ordinal)
+            || !terminal_from_history(engine, handle, NativeFailureOperation::Command)) {
+            throw std::logic_error("native placement did not end the request");
+        }
+    } catch (const std::exception& e) {
+        if (!failed()) fail_from_exception(engine, NativeFailureOperation::Command, e);
+        throw;
+    }
+}
+
 native_order::SubmitResult NativeExecutionConsumer::submit_with_surface(
         BacktestEngine& engine, const native_order::Request& request,
         native_order::CommandSurface surface) {
@@ -13526,9 +13556,11 @@ native_order::SubmitResult NativeExecutionConsumer::submit_with_surface(
     }
     native_order::PreparedSubmit prepared;
     native_order::CommandInstalled<native_order::SubmitResult> ok;
+    std::optional<native_order::MatchRejectReason> refusal;
     try {
         CommandOpeningObservations external(*this, engine, request);
-        const auto ctx = make_command_context(engine, request, surface, external);
+        auto ctx = make_command_context(engine, request, surface, external);
+        refusal = check_lot_limit(engine, request, ctx);
         if (direct_mutation_) {
             ok = requests_.apply_submit(
                 request, ctx, engine.next_order_incarnation_, next_timeline_ordinal_);
@@ -13560,12 +13592,7 @@ native_order::SubmitResult NativeExecutionConsumer::submit_with_surface(
     note_install(ok.events);
     if (ok.result.status == native_order::SubmitStatus::Accepted) {
         ++engine.next_order_incarnation_;
-        if (ok.result.handle) {
-            record_pre_open_birth(request, *ok.result.handle);
-            // Under the open activation scope every accepted request is
-            // granted, whatever its trigger kind.
-            record_activation_birth(engine, *ok.result.handle);
-        }
+        if (ok.result.handle) finish_placement(engine, request, *ok.result.handle, refusal);
     }
     return std::move(ok.result);
 }
@@ -13579,9 +13606,11 @@ native_order::ReplaceResult NativeExecutionConsumer::replace_with_surface(
     }
     native_order::PreparedReplace prepared;
     native_order::CommandInstalled<native_order::ReplaceResult> ok;
+    std::optional<native_order::MatchRejectReason> refusal;
     try {
         CommandOpeningObservations external(*this, engine, request);
-        const auto ctx = make_command_context(engine, request, surface, external);
+        auto ctx = make_command_context(engine, request, surface, external);
+        refusal = check_lot_limit(engine, request, ctx);
         if (direct_mutation_) {
             ok = requests_.apply_replace(
                 target, request, ctx, engine.next_order_incarnation_, next_timeline_ordinal_,
@@ -13660,10 +13689,8 @@ native_order::ReplaceResult NativeExecutionConsumer::replace_with_surface(
         // A re-price takes the number a successor would have been issued, so
         // the counter moves either way.
         ++engine.next_order_incarnation_;
-        if (ok.result.successor) {
-            record_pre_open_birth(request, *ok.result.successor);
-            record_activation_birth(engine, *ok.result.successor);
-        }
+        if (ok.result.successor)
+            finish_placement(engine, request, *ok.result.successor, refusal);
         // The request a re-price kept is still the parent its waiting
         // children wait on.
         if (!kept_handle) {
