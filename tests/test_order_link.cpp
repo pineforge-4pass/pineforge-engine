@@ -502,16 +502,47 @@ void sized_calls(int d) {
     }
 }
 
+void percent_at_deficit(int d, double margin) {
+    Strategy s;
+    auto& config = s.declaration();
+    config.initial_capital = 240;
+    config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+    config.default_qty_value = 10;
+    config.margin_long = config.margin_short = margin;
+    s.begin();
+    auto& account = source::OrderLinkTest::account(s.link);
+    account.restore({{}, 0, 320});
+    if (!check("NOT COMPARED: equity before the call", -80, account.equity(8))) return;
+
+    bool called = false, later = false;
+    const auto message = error([&] {
+        s.play(flat(0, 8), [&](const Piece&, bool) {
+            called = true;
+            if (d > 0) s.enter("buy", d);
+            else s.link.order("sell", false, none, none, none, {}, {}, 0);
+        });
+        s.play(flat(1, 8), [&](const Piece&, bool) { later = true; });
+        s.link.end();
+    });
+    if (!check("NOT COMPARED: order called", true, called)) return;
+    check("percent size", margin > 0 ? "no error" :
+          "Cannot create an order with negative quantity. Current qty_type is "
+          "percent_of_equity and equity is less than 0.", message);
+    check("later bar ran", margin > 0, later);
+    check("no order waiting", 0u, source::OrderLinkTest::orders(s.link).size());
+    check("no position", 0, s.signed_position_size());
+    check("no closed trades", 0, s.closed_trade_count());
+}
+
 void declared_size_overrides(int d) {
-    // Reserve the fee when sizing a share of equity.
-    // Only a share of equity reserves commission. Both margins off cap it at 100%.
+    // Only a share of equity reserves commission.
     struct Example {
         QtyType declared, requested;
         double margin, amount, expected;
     };
     const Example examples[] = {
-        // At 40 plus 10 per unit, 10000 buys 200 and 15000 buys 300.
-        {QtyType::CASH, QtyType::PERCENT_OF_EQUITY, 0, 150, 200},
+        // At 40 plus 10 per unit, 150% of 10000 buys 300 with either margin.
+        {QtyType::CASH, QtyType::PERCENT_OF_EQUITY, 0, 150, 300},
         {QtyType::CASH, QtyType::PERCENT_OF_EQUITY, 1, 150, 300},
         // Cash buys 400 / 40 = 10; retaining the default's fee would give 8.
         {QtyType::PERCENT_OF_EQUITY, QtyType::CASH, 0, 400, 10},
@@ -533,6 +564,27 @@ void declared_size_overrides(int d) {
         check("units from the call", d * e.expected, s.signed_position_size());
         s.link.end();
     }
+}
+
+void percent_ceiling_on_default_only(int d) {
+    Strategy s;
+    auto& config = s.declaration();
+    config.initial_capital = 800;
+    config.margin_long = config.margin_short = 0;
+    config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+    config.default_qty_value = 125;
+    config.pyramiding = 2;
+    s.begin();
+    s.play(flat(0, 40), [&](const Piece&, bool) {
+        s.link.entry("explicit", d > 0, none, none, 150, {}, {}, 0,
+                     static_cast<int>(QtyType::PERCENT_OF_EQUITY));
+    });
+    s.play(flat(1, 40), [&](const Piece&, bool) { s.enter("default", d); });
+    const double first = s.signed_position_size();
+    check("explicit 150 percent", d * 30, first);
+    s.play(flat(2, 40));
+    check("default capped at 100 percent", d * 20, s.signed_position_size() - first);
+    s.link.end();
 }
 
 void unit_sizes(int d) {
@@ -1616,6 +1668,8 @@ int main() {
     run("symbol step ends with run", symbol_step_ends_with_run, 1);
     run("no symbol grid", no_symbol_grid, 1);
     for (int d : {1, -1}) {
+        run("percent at a deficit with margin", [](int dir) { percent_at_deficit(dir, 100); }, d);
+        run("percent at a deficit without margin", [](int dir) { percent_at_deficit(dir, 0); }, d);
         run("market and reuse", market_and_reuse, d);
         run("stop with tick alone", tick_only_stop, d);
         run("resting orders", resting_orders, d);
@@ -1638,6 +1692,7 @@ int main() {
         run("exit of a younger lot", younger_exit, d);
         run("size kind of a call", sized_calls, d);
         run("fee and cap of an overriding size", declared_size_overrides, d);
+        run("percent ceiling on default only", percent_ceiling_on_default_only, d);
         run("sizing on a fine tick", sizing_uses_working_tick, d);
         run("unit sizes on the declared step", unit_sizes, d);
         run("position room in steps", position_room_in_steps, d);

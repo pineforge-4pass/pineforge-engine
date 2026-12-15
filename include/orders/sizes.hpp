@@ -62,7 +62,6 @@ template<class Convert>
 inline double money_quotient(const Settings& settings, double price, double equity,
                              double rate, Convert convert) {
     const double bare = pineforge::order_action::sizing_unit_value(price, settings.point_value, rate);
-    if (settings.size_kind == SizeKind::PercentOfEquity && equity < 0) return 0.0;
     // Cash is already the base amount. Multiplying it by 100 first
     // could overflow, and dividing a percentage first changes ties.
     const double budget = settings.size_kind == SizeKind::PercentOfEquity
@@ -79,8 +78,18 @@ inline double cut_units(double quantity, double step) {
 
 inline om::OrderSize order_size(const Settings& settings, const Moment& moment,
                                 om::Side side, const om::Price& price, double qty,
-                                const char* function, const om::PriceSteps* grid = nullptr) {
-    const auto purchase = [&settings](double cash, pineforge::order_action::UnitCost cost) {
+                                const char* function, const om::PriceSteps* grid = nullptr,
+                                double margin = 0) {
+    if (margin > 0 && moment.equity < 0) return {0, 0};
+
+    const auto purchase = [&](double cash, pineforge::order_action::UnitCost cost) {
+        if (settings.size_kind == SizeKind::PercentOfEquity && moment.equity < 0) {
+            throw pineforge::coded<std::runtime_error>(
+                pineforge::RunFailureCode::pine_invalid_argument,
+                {{"function", function}, {"argument", "RE10141"}, {"rule", "must_be_positive"}},
+                "Cannot create an order with negative quantity. "
+                "Current qty_type is percent_of_equity and equity is less than 0.");
+        }
         if (std::isfinite(settings.digits)) cost.total = detail::checked_grossed_unit(cost.total);
         return cost.units(cash);
     };

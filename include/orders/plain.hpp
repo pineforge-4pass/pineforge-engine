@@ -7,11 +7,11 @@
 namespace pine::orders {
 
 inline om::Outcome::Why order(Desk& machine, const Settings& settings, const Moment& moment,
-                              const OrderCall& call) {
+                              const OrderCall& call, double margin = 0) {
     const auto price = terms(call.limit, call.stop);
     // Even a quantity below one step replaces the older order with this id.
     const auto size = order_size(settings, moment, call.side, price, call.qty, "strategy.order",
-                                 &machine.price_steps());
+                                 &machine.price_steps(), margin);
     const auto result = machine.order({call.id, call.id, Function::Order, call.ref,
                                        om::From::NextPoint, call.group, call.text, {}},
                                       call.side, size, price);

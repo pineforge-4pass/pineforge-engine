@@ -62,13 +62,14 @@ void submit_order(Submit submit, pine::orders::Desk& machine,
                   const pine::orders::Settings& settings, const pine::orders::Moment& moment,
                   const order_machine::Terms& terms, const pine::orders::OrderCall& call,
                   const char* function) {
+    const bool buy = call.side == order_machine::Side::Buy;
     order_machine::Outcome::Why why;
     try {
-        why = submit(machine, settings, moment, call);
+        why = submit(machine, settings, moment, call, buy ? terms.long_margin : terms.short_margin);
     } catch (const order_machine::StepCountOverflow& overflow) {
         const order_action::SubmitFunds funds(moment.price, terms.point_value, moment.rate,
                                               terms.long_margin, terms.short_margin, moment.equity);
-        const double opening = call.side == order_machine::Side::Buy ? overflow.units : -overflow.units;
+        const double opening = buy ? overflow.units : -overflow.units;
         const double held = order_action::step_units(machine.held(), settings.step);
         if (!std::isfinite(funds.required(held, opening)))
             engine_command_value_invalid_or_count("margin.required", EngineValueStage::margin,
@@ -79,7 +80,6 @@ void submit_order(Submit submit, pine::orders::Desk& machine,
     if (why != order_machine::Outcome::Why::DirectionChange) return;
     // Only two directions exist. The refusal means the standing side was
     // the opposite of the one requested, even for an already armed limit.
-    const bool buy = call.side == order_machine::Side::Buy;
     const auto old_side = buy ? "short" : "long";
     const auto new_side = buy ? "long" : "short";
     throw coded<std::runtime_error>(
@@ -204,7 +204,7 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
     if (std::isfinite(qty) && size_kind(qty_kind) != pine::orders::SizeKind::Units) {
         // The account retains the schedule even when the default is cash.
         settings.declare_size(size_kind(qty_kind), qty, run.terms.fee_kind,
-                              run.terms.fee, run.settings.share_limit);
+                              run.terms.fee);
         qty = std::numeric_limits<double>::quiet_NaN();
     }
     const auto side = order_side(is_long);

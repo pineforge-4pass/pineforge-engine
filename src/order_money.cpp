@@ -135,26 +135,23 @@ Allowed Account::asked(const Asked& call, Steps available) {
 
     const double here = mark(call.here, market_);
     const double funds = equity(here);
-    if (funds < 0 && (terms_.long_margin > 0 || terms_.short_margin > 0)) return {0, true};
-    // Skip the entry clip and both tests only at a zero own rate
-    // with nonpositive funds. Otherwise price the remainder.
+    // With nonpositive funds a free side keeps the whole request, including a reversal.
     if (funds <= 0 && !rate) return {call.units};
 
     const Steps same = std::max<Steps>(0, along);
     const auto cost = [&](Steps steps) { return step_units(steps, market_.step) * here * rate; };
     Steps units = call.units;
-    if (call.entry && money_round(cost(same + call.own)) > funds) units -= call.own;
+    if (call.entry && order_action::exceeds_funds(cost(same + call.own), funds)) units -= call.own;
     if (!units) return {};
 
-    // Positive: free money pays for new units. Negative: the whole
-    // equity must carry the units left on the other side.
+    // The higher rate prices the cost. The side left open sets the ceiling.
     const Steps net = units - opposite;
-    const double price_rate = net < 0 ? margin(terms_, rate_, call.held) : rate;
-    const double dearer = std::max(rate, price_rate);
+    const double staying = net < 0 ? margin(terms_, rate_, call.held) : rate;
+    const double dearer = std::max(rate, staying);
     if (money_round(step_units(std::abs(along + units), market_.step) * here * dearer) > funds)
         return {0, true};
 
-    const double ceiling = highest(funds - cost(same), price_rate, std::abs(net), market_);
+    const double ceiling = highest(funds - cost(same), staying, std::abs(net), market_);
     // Quote the limit where the stop can first arm it. Only the limit trades.
     double at = here;
     Price quote = call.price;
@@ -171,7 +168,7 @@ Allowed Account::asked(const Asked& call, Steps available) {
 #endif
         checked_slippage_fill_price(price);
     }
-    if (price > ceiling) return {0, true};
+    if (order_action::exceeds_funds(price, ceiling)) return {0, true};
     return {units, false, ceiling};
 }
 

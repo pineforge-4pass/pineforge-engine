@@ -6,6 +6,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -96,6 +97,28 @@ void reduction(Side side) {
     CHECK(d.m.orders().at(0).terms.highest > 100); // the price test still uses 0.3
     fills(d.m.jump(100), {{"half", opposite(side), 2, 100}});
     CHECK(d.m.held() == sign(side) * (4 - 2));
+}
+
+// Selling one leaves one long at 100. A free sale at a deficit has no ceiling.
+void remaining_long() {
+    const auto sale = [](double equity, double short_margin, double ceiling) {
+        Desk d({100, 1, 0.5, short_margin, Terms::PerOrder, 100 - equity});
+        d.hold(Side::Buy, 2);
+        CHECK(d.account.equity(100) == equity);
+        const auto cut = d.m.order({"sell", "sell"}, Side::Sell, 1).at(0);
+        if (!ceiling) {
+            CHECK(cut.what == Outcome::What::Refused && cut.why == Outcome::Why::Money);
+            CHECK(d.m.orders().empty() && d.m.held() == 2);
+            return;
+        }
+        CHECK(cut.what == Outcome::What::Placed);
+        CHECK(d.m.orders().at(0).terms.highest == ceiling);
+        fills(d.m.jump(100), {{"sell", Side::Sell, 1, 100}});
+        CHECK(d.m.held() == 1);
+    };
+    sale(-10, 0, std::numeric_limits<double>::infinity());
+    sale(100, 1, 200);
+    sale(-100, 1, 0);
 }
 
 // The rule is recorded on TradingView; the prices here are our own.
@@ -302,6 +325,20 @@ void tick_price(Side side) {
     CHECK(d.account.state().lots.at(0).price == 100); // 10000 ticks
     CHECK(d.account.equity(100.004) == 200);
     CHECK(d.account.equity(100.006) == 200 + sign(side) * 2 * (10001 * 0.01 - 100));
+}
+
+// The first tick above 100 rounds to the ceiling. Eight ticks exceed it.
+void rounded_ceiling() {
+    constexpr double tick = 0x1p-27;
+    Desk quote({100}, {1, tick}), gap({100}, {1, tick});
+    quote.m.jump(100 + tick);
+    quote.m.start();
+    quote.m.order({"at", "at"}, Side::Buy, 1);
+    CHECK(quote.m.orders().at(0).terms.highest == 100);
+    fills(quote.m.jump(100 + tick), {{"at", Side::Buy, 1, 100 + tick}});
+
+    gap.m.order({"over", "over"}, Side::Buy, 1);
+    fills(gap.m.jump(100 + 8 * tick), {{"over", Side::Buy, 0, 100 + 8 * tick}});
 }
 
 // Derived, not measured: a limit reached on a stretch skips the second test.
@@ -664,6 +701,17 @@ void zero_margin(Side side) {
     CHECK(d.m.orders().empty());
 }
 
+void zero_cost_at_deficit() {
+    Desk buy({-1, 1, 0, 0}), sell({-1, 1, 0, 0});
+    CHECK(buy.m.entry({"buy", "buy"}, Side::Buy, 1, 1).at(0).what == Outcome::What::Placed);
+    CHECK(sell.m.order({"sell", "sell"}, Side::Sell, 1).at(0).what == Outcome::What::Placed);
+    fills(buy.m.jump(100), {{"buy", Side::Buy, 1, 100}});
+    fills(sell.m.jump(100), {{"sell", Side::Sell, 1, 100}});
+    buy.m.look(51);
+    CHECK(buy.account.equity(51) == -50 && buy.m.held() == 1);
+    CHECK(buy.m.orders().empty());
+}
+
 // Trading at one price with a fee of one per unit each way
 // leaves 10000 - 2 * size in the flat account.
 double flat_after_fees(Desk& d, Steps size) {
@@ -762,14 +810,14 @@ Outcome sell_from_four(double short_margin, double equity, Steps units) {
     return sale;
 }
 
-// At -1 equity the zero sell rate admits both partial sales.
+// At -1 equity both partial sales leave a zero cost.
 void zero_margin_partial_sales() {
     const auto one = sell_from_four(0, -1, 1);
     const auto three = sell_from_four(0, -1, 3);
     CHECK(one.what == Outcome::What::Placed && three.what == Outcome::What::Placed);
 }
 
-// At 50%, both 3 * 3669.22 / 2 and 0 exceed -1.
+// The paid sale is refused at a deficit even when it would close all four.
 void paid_sales_below_zero() {
     const auto cut = sell_from_four(0.5, -1, 1);
     CHECK(cut.what == Outcome::What::Refused && cut.why == Outcome::Why::Money);
@@ -784,9 +832,26 @@ void funded_partial_sales() {
     CHECK(one.what == Outcome::What::Refused && one.why == Outcome::Why::Money);
     const auto three = sell_from_four(0.5, 4000, 3);
     CHECK(three.what == Outcome::What::Placed);
+
+    // At 3000 the remaining three cost 4500, but one costs only 1500.
+    Desk d({4000, 1, 0, 0.5});
+    d.m.jump(3000);
+    d.m.start();
+    d.m.order({"held", "held"}, Side::Buy, 4);
+    fills(d.m.jump(3000), {{"held", Side::Buy, 4, 3000}});
+    d.m.start();
+    CHECK(d.m.held() == 4 && d.account.equity(3000) == 4000);
+    const auto small = d.m.order({"one", "one"}, Side::Sell, 1).at(0);
+    CHECK(small.what == Outcome::What::Refused && small.why == Outcome::Why::Money);
+    CHECK(d.m.orders().empty());
+    const auto large = d.m.order({"three", "three"}, Side::Sell, 3).at(0);
+    CHECK(large.what == Outcome::What::Placed);
+    CHECK(d.m.orders().at(0).terms.highest == std::numeric_limits<double>::infinity());
+    fills(d.m.jump(3000), {{"three", Side::Sell, 3, 3000}});
+    CHECK(d.m.held() == 1);
 }
 
-// Rules 17 and 19: 400 - 401 = -1. A named close needs no funds, even
+// 400 - 401 = -1. A named close needs no funds, even
 // when a prior margin call sells all four before the close trades.
 void close_below_zero(double margin, bool cancel) {
     Desk d({400, 1, margin, margin, Terms::PerOrder, 401});
@@ -801,8 +866,7 @@ void close_below_zero(double margin, bool cancel) {
             + "/4 equity " + std::to_string(equity) + "/-1 margin call "
             + std::to_string(due) + "/4");
     if (cancel) {
-        // Cancel liquidation and clip eight to four;
-        // both exact cuts cost more than the available funds.
+        // Neither paid sale can take the four longs at a deficit.
         m.cancel_all();
         CHECK(m.orders().empty() && m.projected() == 4);
         const auto sale = m.order({"sale", "sale"}, Side::Sell, 4).at(0);
@@ -850,8 +914,8 @@ void hold_six(Desk& d, Side side, double price, double equity) {
             + "/" + std::to_string(equity));
 }
 
-// Rules 8 and 19: after cancellation only a zero-rate cut can trade
-// below zero. C gets 6 - 5 = 1 unit if the cut stands, else 6.
+// After cancellation, a free cut at a deficit keeps all five units.
+// C gets 6 - 5 = 1 unit if the cut stands, else 6.
 void cut_after_cancel(Side side, double long_margin, double short_margin, bool placed) {
     constexpr double price = 2388, capital = 30000, fee = 5234520.58;
     Desk d({capital, 1, long_margin, short_margin, Terms::PerOrder, fee});
@@ -876,8 +940,7 @@ void cut_after_cancel(Side side, double long_margin, double short_margin, bool p
     CHECK(m.held() == 0);
 }
 
-// The zero-rate order is admitted at equity 0 or -1 even though
-// 4 * 2388 / 2 = 4776. Two open after liquidation takes six.
+// The free cut keeps both units even when liquidation takes all six first.
 void cut_behind_liquidation(Side side, double equity) {
     const bool buy = side == Side::Buy;
     Desk d({30000, 1, buy ? 0 : 0.5, buy ? 0.5 : 0, Terms::PerOrder, 30000 - equity});
@@ -937,10 +1000,10 @@ void clipped_cover_at_zero() {
     CHECK(d.m.held() == 0);
 }
 
-// Rules 4 and 19: at 30000 - 30001 = -1 a zero rate preserves the
-// entire order, including the 6 + 3 units of a reversing entry.
-void across_six(Side side, double long_margin, double short_margin, bool placed) {
-    for (Steps units : {6, 8, 9}) {
+// Each request starts with six units and equity of -1.
+void across_six(Side side, double long_margin, double short_margin,
+                Steps exact, Steps beyond, Steps reversal) {
+    const auto request = [&](Steps units, Steps placed) {
         Desk d({30000, 1, long_margin, short_margin, Terms::PerOrder, 30001});
         hold_six(d, opposite(side), 2388, -1);
         d.m.look(2388);
@@ -951,22 +1014,24 @@ void across_six(Side side, double long_margin, double short_margin, bool placed)
                                      : d.m.order({"turn", "turn"}, side, units);
         if (placed) {
             CHECK(sent.at(0).what == Outcome::What::Placed);
-            CHECK(d.m.orders().back().steps == units);
+            CHECK(d.m.orders().back().steps == placed);
             const auto trades = d.m.jump(2388);
             if (liquidation) {
-                // After liquidation all six, eight or nine open.
-                fills(trades, {{"", side, 6, 2388}, {"turn", side, units, 2388}});
-                CHECK(trades[1].opened == units && d.m.held() == sign(side) * units);
+                fills(trades, {{"", side, 6, 2388}, {"turn", side, placed, 2388}});
+                CHECK(trades[1].opened == placed && d.m.held() == sign(side) * placed);
             } else {
-                fills(trades, {{"turn", side, units, 2388}});
-                CHECK(d.m.held() == sign(side) * (units - 6));
+                fills(trades, {{"turn", side, placed, 2388}});
+                CHECK(d.m.held() == sign(side) * (placed - 6));
             }
         } else {
             CHECK(sent.at(0).what == Outcome::What::Refused && sent[0].why == Outcome::Why::Money);
             if (liquidation) fills(d.m.jump(2388), {{"", side, 6, 2388}});
             else CHECK(d.m.orders().empty());
         }
-    }
+    };
+    request(6, exact);
+    request(8, beyond);
+    request(9, reversal);
 }
 
 // At 100% and zero funds, clip 8 - 4 = 4. Like the exact
@@ -1164,11 +1229,35 @@ void resume_prices(Side side) {
     }
 }
 
+// Each call sees a flat position. The two entries cost 450 and 300 against 600.
+void entries_called_together_from_flat() {
+    Desk d({600, 3, 0.5, 0.5});
+    d.m.entry({"A", "A"}, Side::Buy, 3, 2);
+    d.m.entry({"B", "B"}, Side::Buy, 2, 2);
+    fills(d.m.jump(100), {{"A", Side::Buy, 3, 100}, {"B", Side::Buy, 2, 100}});
+}
+
+// After A fills, the remaining 150 would cover just one of B's two units.
+void entry_after_fill_is_dropped_whole() {
+    Desk d({600, 3, 0.5, 0.5});
+    d.m.entry({"A", "A"}, Side::Buy, 3, 2);
+    fills(d.m.jump(100), {{"A", Side::Buy, 3, 100}});
+    d.m.start();
+    const auto b = d.m.entry({"B", "B"}, Side::Buy, 2, 2).at(0);
+    CHECK(b.what == Outcome::What::Refused && b.why == Outcome::Why::NoUnits);
+    CHECK(d.m.orders().empty());
+    fills(d.m.jump(100), {});
+    CHECK(d.m.held() == 3);
+}
+
 } // namespace
 
 int main() {
     try {
+        entries_called_together_from_flat();
+        entry_after_fill_is_dropped_whole();
         quoted_levels();
+        rounded_ceiling();
         inside_limit();
         margin_call_unit_value();
         level_after_ticket();
@@ -1176,6 +1265,8 @@ int main() {
         entry_share_at_decimal_tie();
         parallel_slopes();
         second_market_entry();
+        remaining_long();
+        zero_cost_at_deficit();
         zero_margin_from_flat();
         paid_sales_below_zero();
         funded_partial_sales();
@@ -1205,7 +1296,7 @@ int main() {
         check(__LINE__, cut_after_cancel, Side::Sell, 0.0, 0.5, false);
         check(__LINE__, cut_after_cancel, Side::Sell, 0.5, 0.5, false);
         // A cover uses the long rate (first margin).
-        // Zero funds exempt the free buy only; 4 * 100 / 2 > 0.
+        // At zero equity the free buy is admitted and the paid buy is refused.
         check(__LINE__, partial_cover, 0.0, 0.5, 100.0, 0.0, true);
         check(__LINE__, partial_cover, 0.5, 0.5, 100.0, 0.0, false);
         check(__LINE__, clipped_cover_at_zero);
@@ -1220,13 +1311,18 @@ int main() {
         check(__LINE__, cut_after_cancel, Side::Buy, 0.0, 0.5, true);
         check(__LINE__, cut_after_cancel, Side::Buy, 0.5, 0.0, false);
         check(__LINE__, cut_after_cancel, Side::Buy, 0.5, 0.5, false);
+        // Expected steps for the exact cut, the larger order and the entry.
+        across_six(Side::Buy, 0, 0, 6, 8, 9);
+        across_six(Side::Sell, 0, 0, 6, 8, 9);
+        across_six(Side::Buy, 0, 0.5, 6, 8, 9);
+        across_six(Side::Sell, 0, 0.5, 0, 0, 0);
+        across_six(Side::Buy, 0.5, 0, 0, 0, 0);
+        across_six(Side::Sell, 0.5, 0, 6, 8, 9);
+        across_six(Side::Buy, 0.5, 0.5, 0, 0, 0);
+        across_six(Side::Sell, 0.5, 0.5, 0, 0, 0);
         for (const auto side : {Side::Buy, Side::Sell}) {
             check(__LINE__, exact_cut_at_zero, side, 0.0);
             check(__LINE__, exact_cut_at_zero, side, 0.5);
-            across_six(side, 0, 0, true);
-            across_six(side, 0, 0.5, side == Side::Buy);
-            across_six(side, 0.5, 0, side == Side::Sell);
-            across_six(side, 0.5, 0.5, false);
             equal_fits(side);
             reduction(side);
             dearer_held_side(side);

@@ -1339,7 +1339,7 @@ Fill Machine::fill(const Turn& due, Round& round) {
     // The order is gone. A refusal leaves its play in the book and
     // spends nothing, even when part of the order could have closed a lot.
     if ((order.margin || round.at_print() || kind == Price::Stop)
-        && order.terms.highest && price > *order.terms.highest) {
+        && order.terms.highest && order_action::exceeds_funds(price, *order.terms.highest)) {
         result.steps = 0;
         result.refused = true;
         // A refusal cancels the other members but trades no units to reduce.

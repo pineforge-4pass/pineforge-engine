@@ -128,7 +128,19 @@ bool percent_budget() {
     Settings settings{1, 1, 1};
     settings.declare_size(SizeKind::PercentOfEquity, 29);
     // Multiplying first puts the budget exactly on the half.
-    return check("percent budget", size(settings, 1, 7'000'000'050), 2'030'000'015);
+    bool ok = check("percent budget", size(settings, 1, 7'000'000'050), 2'030'000'015);
+
+    // At a price of four, the fee takes another half unit from the budget.
+    const auto quote = [&] {
+        return pine::orders::money_quotient(settings, 4, -4, 1,
+            [](double money, pineforge::order_action::UnitCost cost) { return cost.units(money); });
+    };
+    settings.declare_size(SizeKind::PercentOfEquity, 150, Terms::PerOrder, 2, 100);
+    ok &= check("limited share of negative equity", quote(), -1.5);
+    settings.declare_size(SizeKind::PercentOfEquity, 150, Terms::PerOrder, 2);
+    ok &= check("full share of negative equity", quote(), -2);
+    ok &= check("less than one step", pine::orders::cut_units(quote(), 4), 0);
+    return ok;
 }
 
 bool fee_on_converted_price() {
@@ -200,8 +212,8 @@ bool price_before_step_cut() {
 
 namespace orders = pine::orders;
 
-orders::Desk desk(double step) {
-    return orders::Desk({step, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+orders::Desk desk(double step, Money* money = nullptr) {
+    return orders::Desk({step, 1}, [](const auto&, auto, auto) { return std::size_t{0}; }, money);
 }
 
 // Derived from rule 18c; no TradingView reading of these numbers
@@ -232,51 +244,79 @@ bool signed_cash_size() {
     return ok;
 }
 
+bool size_failure(const std::runtime_error& error, const char* function, const char* code,
+                  const char* text) {
+    const auto failure = pineforge::classify_run_failure(error);
+    const auto args = std::string("{\"argument\":\"") + code + "\",\"function\":\""
+                    + function + "\",\"rule\":\"must_be_positive\"}";
+    return check(function, failure.code == pineforge::RunFailureCode::pine_invalid_argument &&
+                 failure.args && *failure.args == args && error.what() == std::string(text), true);
+}
+
+bool percent_failure(const std::runtime_error& error, const char* name) {
+    return size_failure(error, name, "RE10141",
+        "Cannot create an order with negative quantity. Current qty_type is "
+        "percent_of_equity and equity is less than 0.");
+}
+
 bool quantity_at_call() {
     bool ok = true;
-    // Below zero either positive margin stops written and sized orders alike.
-    for (const auto side : {Side::Buy, Side::Sell}) {
-        Account account({1, 1}, {-1, 1, 0, 1});
-        for (bool entry : {false, true}) {
-            const auto allowed = account.asked({entry, side, 1, 1, {}, 0, 1});
-            ok &= check("no units below zero", allowed.units, 0);
-        }
-    }
+    Account mixed({1, 1}, {-1, 1, 0, 1});
+    const auto from_flat = [&](bool entry, Outcome::Why sell_reason) {
+        const auto place = [&](Side side) {
+            auto book = desk(1, &mixed);
+            book.jump(1);
+            book.start();
+            return entry ? book.entry({"in", "in"}, side, 1, 1).at(0)
+                         : book.order({"in", "in"}, side, 1).at(0);
+        };
+        const auto buy = place(Side::Buy);
+        const auto sell = place(Side::Sell);
+        ok &= check("free buy below zero", buy.what == Outcome::What::Placed &&
+                    buy.why == Outcome::Why::None, true);
+        ok &= check("paid sell below zero", sell.what == Outcome::What::Refused &&
+                    sell.why == sell_reason, true);
+    };
+    from_flat(false, Outcome::Why::Money);
+    from_flat(true, Outcome::Why::NoUnits);
     for (const auto submit : {orders::entry, orders::order}) {
         const char* name = submit == orders::entry ? "strategy.entry" : "strategy.order";
-        const auto compare = [&](double step, double amount, double price, double qty, double expected_steps,
-                                 SizeKind kind = SizeKind::Cash, double equity = 10) {
-            Settings settings{step, 1, 1};
-            settings.declare_size(kind, amount);
-            auto book = desk(step);
+        const auto submit_size = [&](const Settings& settings, double price, double equity,
+                                     double qty, double expected_steps) {
+            const Terms terms{equity, 1, 0, 0};
+            Account account({settings.step, 1}, terms);
+            auto book = desk(settings.step, &account);
             book.jump(price);
             book.start();
             try {
-                submit(book, settings, {price, equity, 1, true}, {"in", Side::Buy, qty});
+                submit(book, settings, {price, equity, 1, true},
+                       {"in", Side::Buy, qty}, terms.long_margin);
             } catch (const std::runtime_error& error) {
                 if (price < 0)
                     return check(name, negative_price_error(error) && book.orders().empty(), true);
-                const auto failure = pineforge::classify_run_failure(error);
-                const auto args = std::string("{\"argument\":\"RE10024\",\"function\":\"")
-                                + name + "\",\"rule\":\"must_be_positive\"}";
-                return check(name, std::isnan(expected_steps) &&
-                    failure.code == pineforge::RunFailureCode::pine_invalid_argument &&
-                    failure.args && *failure.args == args && book.orders().empty(), true);
+                return check(name, std::isnan(expected_steps) && book.orders().empty(), true)
+                    && size_failure(error, name, "RE10024",
+                        "RE10024: quantity must be between 0 and 1,000,000,000,000 units "
+                        "after the cut to whole steps.");
             }
             if (std::isnan(expected_steps)) return check(name, false, true);
             if (!expected_steps) return check(name, book.orders().empty(), true);
             return check(name, book.orders().size(), 1)
                 && check(name, book.orders().front().steps, expected_steps);
         };
+        const auto compare = [&](double step, double amount, double price, double qty, double expected_steps,
+                                 SizeKind kind = SizeKind::Cash, double equity = 10) {
+            Settings settings{step, 1, 1};
+            settings.declare_size(kind, amount);
+            return submit_size(settings, price, equity, qty, expected_steps);
+        };
         // Three steps round to 0.30 units, just below the third step.
         ok &= compare(0.100000001, 10, 1, 0.31, 3);
         ok &= compare(1, 10, 1, 2, 2);
-        // Derived from rule 18c; no TradingView reading of these numbers
         ok &= compare(1, 10, 2, orders::none, 5);
         ok &= compare(1, 10, 0, orders::none, 0);
         ok &= compare(1, 10, -2, orders::none, orders::none);
         ok &= compare(1, 100, -2, orders::none, orders::none, SizeKind::PercentOfEquity, -1);
-        ok &= compare(1, 100, 2, orders::none, 0, SizeKind::PercentOfEquity, -1);
         // Recorded on TradingView (2026-12-15): a size below 0 after the cut to whole steps stops the script at the call.
         ok &= compare(1, 10, 1, -1, orders::none);
         ok &= compare(0.5, 10, 1, -0.5, orders::none);
@@ -287,17 +327,130 @@ bool quantity_at_call() {
         ok &= compare(1, 10, 1, 1'000'000'000'000.4, 1'000'000'000'000);
         ok &= compare(1, 10, 1, 1'000'000'000'001.4, orders::none);
 
+        Settings settings{1, 1, 1};
+        settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerOrder, 2, 100);
+        ok &= submit_size(settings, 1, -1, -1, orders::none);
+        ok &= submit_size(settings, 1, 1, orders::none, orders::none);
+        ok &= submit_size(settings, -1, 4, orders::none, orders::none);
+        ok &= submit_size(settings, -1, -10, orders::none, orders::none);
+        settings.declare_size(SizeKind::Units, 1);
+        ok &= submit_size(settings, 100, -10, orders::none, 1);
+        settings.declare_size(SizeKind::Cash, 100);
+        ok &= submit_size(settings, 100, -10, orders::none, 1);
+
         for (double limit : {100.0, orders::infinity}) {
-            Settings settings{1, 1, 1};
             settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerOrder, 2, limit);
             auto book = desk(1);
             book.jump(1);
             book.start();
-            submit(book, settings, {1, -1, 1, true}, {"in", Side::Buy});
+            try {
+                submit(book, settings, {1, -1, 1, true}, {"in", Side::Buy}, 0);
+                ok &= check("missing negative percent error", false, true);
+            } catch (const std::runtime_error& error) {
+                ok &= percent_failure(error, name);
+            }
             ok &= check(name, book.orders().empty(), true);
         }
     }
     return ok;
+}
+
+bool free_side_sizes() {
+    Account account({1, 1}, {-8, 1, 0, 0});
+    auto book = desk(1, &account);
+    book.jump(4);
+    book.start();
+    const orders::Moment at{4, account.equity(4), 1, true};
+    Settings settings{1, 1, 1};
+    settings.declare_size(SizeKind::Units, 2);
+    orders::entry(book, settings, at, {"fixed", Side::Buy});
+    settings.declare_size(SizeKind::Cash, 12);
+    orders::order(book, settings, at, {"cash", Side::Sell});
+    const auto fills = book.jump(4);
+    return check("free fills", fills.size(), 2)
+        && check("fixed buy", fills[0].side == Side::Buy && fills[0].opened == 2, true)
+        && check("cash sell", fills[1].side == Side::Sell && fills[1].steps == 3, true)
+        && check("cash remainder", book.held(), -1);
+}
+
+bool negative_percent(double short_margin, double limit, double equity, double percent,
+                      double price = 4) {
+    bool ok = true;
+    for (const auto submit : {orders::entry, orders::order}) {
+        const Terms terms{equity, 1, 0, short_margin};
+        Account account({1, 1}, terms);
+        auto book = desk(1, &account);
+        book.jump(price);
+        book.start();
+        Settings settings{1, 1, 1};
+        settings.declare_size(SizeKind::PercentOfEquity, percent, Terms::Percent, 0, limit);
+        const char* name = submit == orders::entry ? "strategy.entry" : "strategy.order";
+        try {
+            submit(book, settings, {price, account.equity(price), 1, true},
+                   {"percent", Side::Buy}, terms.long_margin);
+            ok &= check("missing negative percent error", false, true);
+        } catch (const std::runtime_error& error) {
+            ok &= percent_failure(error, name);
+            ok &= check("nothing placed on error", book.orders().empty(), true);
+        }
+    }
+    return ok;
+}
+
+bool mixed_rates() {
+    using Why = Outcome::Why;
+    const auto row = [](auto submit, SizeKind kind, Side first, Why expected) {
+        const Terms terms{-8, 1, 1, 0};
+        Account account({1, 1}, terms);
+        auto book = desk(1, &account);
+        book.jump(4);
+        book.start();
+        const orders::Moment at{4, account.equity(4), 1, true};
+        Settings settings{1, 1, 1};
+        settings.declare_size(kind, 50);
+        const auto sell = [&] {
+            return submit(book, settings, at, {"sell", Side::Sell, 2}, terms.short_margin);
+        };
+        bool placed = true;
+        if (first == Side::Sell) placed &= check("sell first", sell() == Why::None, true);
+        const auto buy = submit(book, settings, at, {"buy", Side::Buy}, terms.long_margin);
+        placed &= check("paid buy", buy == expected, true);
+        if (first == Side::Buy) placed &= check("sell second", sell() == Why::None, true);
+        placed &= check("only sell placed", book.orders().size(), 1);
+        const auto fills = book.jump(4);
+        return check("one fill", fills.size(), 1)
+            && check("short opened", fills.front().side == Side::Sell &&
+                     fills.front().opened == 2 && book.held() == -2, true) && placed;
+    };
+    bool ok = row(orders::entry, SizeKind::Units, Side::Buy, Why::NoUnits);
+    ok &= row(orders::entry, SizeKind::Units, Side::Sell, Why::Money);
+    ok &= row(orders::entry, SizeKind::Cash, Side::Buy, Why::NoUnits);
+    ok &= row(orders::entry, SizeKind::Cash, Side::Sell, Why::Money);
+    ok &= row(orders::entry, SizeKind::PercentOfEquity, Side::Buy, Why::NoUnits);
+    ok &= row(orders::entry, SizeKind::PercentOfEquity, Side::Sell, Why::Money);
+    ok &= row(orders::order, SizeKind::Units, Side::Buy, Why::NoUnits);
+    ok &= row(orders::order, SizeKind::Units, Side::Sell, Why::NoUnits);
+    ok &= row(orders::order, SizeKind::Cash, Side::Buy, Why::NoUnits);
+    ok &= row(orders::order, SizeKind::Cash, Side::Sell, Why::NoUnits);
+    ok &= row(orders::order, SizeKind::PercentOfEquity, Side::Buy, Why::NoUnits);
+    ok &= row(orders::order, SizeKind::PercentOfEquity, Side::Sell, Why::NoUnits);
+    return ok;
+}
+
+bool funded_size() {
+    Account account({1, 1}, {8, 1, 1, 1});
+    auto book = desk(1, &account);
+    book.jump(4);
+    book.start();
+    const orders::Moment at{4, account.equity(4), 1, true};
+    Settings settings{1, 1, 1};
+    settings.declare_size(SizeKind::PercentOfEquity, 100);
+    const auto large = orders::order(book, settings, at, {"large", Side::Buy, 3});
+    orders::entry(book, settings, at, {"fits", Side::Buy});
+    const auto fills = book.jump(4);
+    return check("over budget", large == Outcome::Why::Money, true)
+        && check("one funded fill", fills.size(), 1)
+        && check("exact budget", fills.front().opened == 2 && book.held() == 2, true);
 }
 
 bool room_at_placement() {
@@ -379,6 +532,15 @@ int main() {
     ok &= price_before_step_cut();
     ok &= signed_cash_size();
     ok &= quantity_at_call();
+    ok &= free_side_sizes();
+    ok &= negative_percent(0, 100, -8, 50);
+    ok &= negative_percent(1, orders::infinity, -8, 50);
+    ok &= negative_percent(0, 100, -10, 10);
+    ok &= negative_percent(0, 100, -10, 0);
+    // With no buy margin, a percent size at a deficit stops the script at the call.
+    ok &= negative_percent(0, orders::infinity, -1, 100, 2);
+    ok &= mixed_rates();
+    ok &= funded_size();
     ok &= room_at_placement();
     ok &= zero_own_size();
     return ok ? 0 : 1;

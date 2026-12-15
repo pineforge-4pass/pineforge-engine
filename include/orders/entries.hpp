@@ -10,7 +10,7 @@
 namespace pine::orders {
 
 inline om::Outcome::Why entry(Desk& machine, const Settings& settings, const Moment& moment,
-                              const OrderCall& call) {
+                              const OrderCall& call, double margin = 0) {
     const auto price = terms(call.limit, call.stop);
     const bool buy = call.side == om::Side::Buy;
     const bool allowed = buy ? settings.longs : settings.shorts;
@@ -27,7 +27,7 @@ inline om::Outcome::Why entry(Desk& machine, const Settings& settings, const Mom
 
     // Zero own units can still close the other side or withdraw an older order.
     const auto size = order_size(settings, moment, call.side, price, call.qty, "strategy.entry",
-                                 &machine.price_steps());
+                                 &machine.price_steps(), margin);
     const auto result = machine.entry({call.id, call.id, Function::Entry, call.ref,
                                        om::From::NextPoint, call.group, call.text, {}},
                                       call.side, allowed ? size : om::OrderSize{0, 0},

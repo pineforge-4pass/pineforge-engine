@@ -196,6 +196,11 @@ inline double money_round(double value) noexcept {
     return rounded_money(value);
 }
 
+// A deficit cannot fund a positive cost, but a zero cost always fits.
+inline bool exceeds_funds(double cost, double money) noexcept {
+    return money_round(cost) > std::max(money, 0.0);
+}
+
 // Reject a negative order quote before fees or a step cut can hide it.
 inline double sizing_unit_value(double price, double point_value, double fx) {
     if (price < 0.0)
