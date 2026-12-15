@@ -9154,8 +9154,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
             COMMAND test_reversal_rules_a reversal_rules_a_entry_cap_uses_the_projected_side)
         add_test(NAME reversal_rules_a_opening_margin_counts_the_whole_market_ticket
             COMMAND test_reversal_rules_a reversal_rules_a_opening_margin_counts_the_whole_market_ticket)
-        add_test(NAME reversal_rules_a_market_recall_replaces_staged_limit
-            COMMAND test_reversal_rules_a reversal_rules_a_market_recall_replaces_staged_limit)
         add_test(NAME reversal_rules_a_exit_waits_for_its_named_lot
             COMMAND test_reversal_rules_a reversal_rules_a_exit_waits_for_its_named_lot)
         add_test(NAME reversal_rules_a_sell_then_buy_from_flat

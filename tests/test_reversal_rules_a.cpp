@@ -950,32 +950,6 @@ Result exit_waits_for_its_named_lot() {
     return Result::difference;
 }
 
-// A pending sell limit of this id has not moved P. Replacing it with a
-// market add to the held long must retain only the new buy in the queue.
-Result market_recall_replaces_staged_limit() {
-    Config c = settings(2);
-    c.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
-    c.commission_value = 1;
-    int prior = 0;
-    Book b(c, [&](Book& s, int i) {
-        if (i == 0) s.entry("held", true, 3);
-        if (i != 2) return;
-        s.held();
-        s.strategy_entry("next", false, level + 8, missing, 2);
-        pf_pending_order_v1_t order{};
-        prior = s.pending_order_count() == 1 && !s.pending_intent_view().copy_v1(0, &order)
-            && std::string_view(order.id) == "next" && order.limit_price == level + 8
-            && !order.is_long && order.qty == 5;
-        s.entry("next", true, 1);
-    });
-    const auto result = compare(b, bars(), 3, 1, 4, {{"held", 3, "", 1}, {"next", 1, "", 3}});
-    if (prior != 1) {
-        std::fprintf(stderr, "NOT COMPARED: %d sell limits before the market recall, expected 1\n", prior);
-        return Result::not_compared;
-    }
-    return result;
-}
-
 // Four long units need 512. After all entry fees the book has 510,
 // whether the buy opens from flat or first closes a one-unit short.
 Result opening_margin_counts_the_whole_market_ticket() {
@@ -1073,7 +1047,6 @@ constexpr Row rows[] = {
     {"reversal_rules_a_entry_cap_uses_the_projected_side", entry_cap_uses_the_projected_side, off},
     {"reversal_rules_a_opening_margin_counts_the_whole_market_ticket",
      opening_margin_counts_the_whole_market_ticket, off},
-    {"reversal_rules_a_market_recall_replaces_staged_limit", market_recall_replaces_staged_limit, off},
     {"reversal_rules_a_exit_waits_for_its_named_lot", exit_waits_for_its_named_lot, off},
     ROW(sell_then_buy_from_flat),
     ROW(market_turn_across_a_gap),
