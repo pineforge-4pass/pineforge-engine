@@ -9502,6 +9502,13 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
 endif()
 # --- lane empty-id-refusal end ---
 
+# --- lane report-envelope-summary-counts begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
+    target_sources(test_pine_equity_summary_full_parity PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/live_report.cpp")
+endif()
+# --- lane report-envelope-summary-counts end ---
+
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

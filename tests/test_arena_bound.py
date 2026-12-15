@@ -1245,7 +1245,11 @@ def main() -> int:
         # makes the first real fixture fail.
         census_result = corpus_census(args.corpus.resolve())
         (work / "census.json").write_text(json.dumps(census_result[1], indent=2) + "\n")
-    rows = fixture_run(build, work, args.arena_dir)
+    # The fixture retains trades until fill_report. Keep its totals file
+    # linked like the report sink, so the bridge still rejects anonymous scratch.
+    with mock.patch("run_strategy.tempfile", wraps=tempfile) as report_files:
+        report_files.TemporaryFile = tempfile.NamedTemporaryFile
+        rows = fixture_run(build, work, args.arena_dir)
     (work / "fixture-measurements.json").write_text(json.dumps(rows, indent=2) + "\n")
     if not args.adversarial_only:
         rows.extend(corpus_run(build, args.corpus.resolve(), work, args.arena_dir,
