@@ -66,7 +66,7 @@ public:
     }
 
     // One filled order, even if it closes several lots or reverses.
-    void count_fill(std::size_t cuts, om::Ticket tick, Reason reason = Reason::None) {
+    void count_fill(std::size_t cuts, Reason reason = Reason::None) {
         cuts_since_look_ += cuts;
         ++fills_;
         // Only the loss close spends the day. Its own cuts can see the
@@ -76,7 +76,7 @@ public:
             breach_.reset();
             if (pending_ == Reason::LossPerDay) pending_ = Reason::None;
         }
-        if (breach_ && tick == breach_->tick && fills_ > breach_->booking)
+        if (breach_ && fills_ > breach_->booking)
             release_loss();
     }
 
@@ -101,14 +101,15 @@ public:
         if (loss_at_limit(equity)) release_loss();
     }
 
-    // Only a completed fill can leave a breach. A later
-    // booking in that visit releases it after the order has traded.
+    // Record the loss including this fill's fee. At the same price the
+    // next fill releases it after trading, before its own fee counts.
     void post_loss(double equity, double price, om::Ticket tick) {
         if (!loss_at_limit(equity)) return;
         breach_ = LossBreach{price, tick, fills_};
     }
 
-    // A repeat of the fill price is still the same mark, even at the next open.
+    // A different price releases the breach even without a fill.
+    // A repeated price waits for a fill, even at the next open.
     void arrive(om::Ticket tick, double price) {
         if (breach_ && tick > breach_->tick && price != breach_->price)
             release_loss();

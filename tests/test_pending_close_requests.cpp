@@ -46,8 +46,8 @@ bool pending_drawdown() {
     Risk risk(200);
     risk.limits.fills_per_day = 2;
     risk.limits.drawdown.amounts[0] = 5;
-    risk.count_fill(0, 0);
-    risk.count_fill(1, 0);
+    risk.count_fill(0);
+    risk.count_fill(1);
     risk.drawdown(192);
     Due margin;
     // Kept at the earlier value: no TradingView reading yet.
@@ -83,8 +83,8 @@ bool close_at_extreme(int count, bool turn, double next_open) {
                   << " cuts and balance " << book.held() << '\n';
         return false;
     }
-    risk.count_fill(0, book.state().tick);
-    for (const auto& cut : cuts) risk.count_fill(cut.taken.size(), book.state().tick);
+    risk.count_fill(0);
+    for (const auto& cut : cuts) risk.count_fill(cut.taken.size());
     const auto equity = account.equity(98);
     // Four units lose two each, including the units still held.
     if (risk.day_equity() != 200 || equity != 192) {
@@ -116,7 +116,7 @@ bool close_at_extreme(int count, bool turn, double next_open) {
                   << ", got " << forced.size() << " closes and balance " << book.held() << '\n';
         return false;
     }
-    risk.count_fill(1, book.state().tick);
+    risk.count_fill(1);
     for (double open : {next_open, 99.0}) {
         const auto later = book.jump(open);
         if (!later.empty() || risk.pending_balance() != Reason::None ||

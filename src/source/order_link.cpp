@@ -329,7 +329,7 @@ order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
 
 void OrderLink::Run::traded(const order_machine::Fill& fill) {
     const auto tick = machine.state().tick;
-    risk.count_fill(fill.taken.size(), tick, notes.at(machine.sender(fill).ref).reason);
+    risk.count_fill(fill.taken.size(), notes.at(machine.sender(fill).ref).reason);
     if (watching_position_loss())
         risk.post_loss(account.equity(fill.price), fill.price, tick);
 }

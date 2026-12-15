@@ -17,10 +17,14 @@ constexpr std::int64_t day = 86'400'000;
 struct Strategy final : source::PineStrategyHost {
     OrderLink link{*this};
 
-    Strategy() {
+    Strategy(CommissionType type = CommissionType::PERCENT, double fee = 0, int entries = 1) {
         syminfo_.mintick = syminfo_mintick_ = 0.01;
         syminfo_.qty_step = qty_step_ = 1;
         initial_capital_ = config_.initial_capital = 10'000;
+        config_.pyramiding = entries;
+        commission_type_ = type;
+        config_.commission_type = static_cast<int>(type);
+        commission_value_ = config_.commission_value = fee;
         config_.calc_on_every_history_tick = true;
         reset_run_state();
         link.begin();
@@ -125,6 +129,94 @@ bool flat_after_cut() {
               << s.closed_trade_count() << " closed and " << open.size() << " open\n";
     return false;
 }
+
+void two_buys(Strategy& s, double limit, double units) {
+    s.link.bar({100, 100, 100, 100, day, 0, 1}, [&](const Piece&, bool closing) {
+        if (!closing) return;
+        s.link.most_loss_per_day(limit, false);
+        s.link.entry("first", true, none, none, units, {}, {}, 0);
+        s.link.entry("second", true, none, none, units, {}, {}, 0);
+    });
+}
+
+bool loss_trade(const Trade& trade, const char* id, int bar, double entry, double units,
+                int close_bar, double price) {
+    if (trade.is_long && trade.entry_id == id && trade.entry_bar_index == bar && trade.entry_price == entry
+        && trade.qty == units && trade.exit_bar_index == close_bar && trade.exit_price == price
+        && trade.exit_comment == source::kIntradayLossComment
+        && trade.close_cause == execution::CloseCause::RiskLimit) return true;
+    std::cerr << "FAIL expected long " << units << ' ' << id << " at " << bar << '@' << entry
+              << " loss close at " << close_bar << '@' << price << ", got "
+              << (trade.is_long ? trade.qty : -trade.qty) << ' ' << trade.entry_id
+              << " at " << trade.entry_bar_index << '@' << trade.entry_price
+              << ' ' << trade.exit_comment << " at " << trade.exit_bar_index << '@' << trade.exit_price << '\n';
+    return false;
+}
+
+bool finished_flat(Strategy& s, int bar, std::size_t expected) {
+    // Give the later market order another open in the same session.
+    s.link.bar({100, 100, 100, 100, day + bar * 60'000, bar, 1}, [](const Piece&, bool) {});
+    s.link.end();
+    const auto open = s.native_open_lots(100).size();
+    if (s.closed_trade_count() == expected && open == 0) return true;
+    std::cerr << "NOT COMPARED expected " << expected << " closed and no open lots after the late call, got "
+              << s.closed_trade_count() << " closed and " << open << " open\n";
+    return false;
+}
+
+bool repeated_open(bool entry, double limit, double price) {
+    Strategy s(CommissionType::CASH_PER_CONTRACT, 0.5, 2);
+    two_buys(s, limit, 10);
+    // At 90 the two lots have lost 200 plus 10 in fees. The stop costs
+    // another 5. A new buy at 90 takes the loss from 215 to 220.
+    s.link.bar({100, 101, 90, 90, day + 60'000, 1, 1}, [&](const Piece& point, bool closing) {
+        if (point.close == 100) {
+            OrderLink::Exit exit{};
+            exit.id = "stop";
+            exit.from_entry = "first";
+            exit.qty = 10;
+            exit.stop = 90;
+            exit.percent = exit.limit = exit.profit = exit.loss = none;
+            exit.trail_price = exit.trail_points = exit.trail_offset = none;
+            s.link.exit(exit);
+        }
+        if (closing && entry) s.link.entry("entry", true, none, none, 10, {}, {}, 0);
+    });
+    const auto lots = s.native_open_lots(90);
+    if (s.closed_trade_count() != 1 || lots.size() != 1) {
+        std::cerr << "NOT COMPARED expected only the stop and one open lot, got "
+                  << s.closed_trade_count() << " closed and " << lots.size() << " open\n";
+        return false;
+    }
+    const auto stop = s.closed_trade(0);
+    if (!stop.is_long || stop.entry_id != "first" || stop.entry_bar_index != 1 || stop.entry_price != 100
+        || stop.exit_id != "stop" || stop.exit_bar_index != 1 || stop.exit_price != 90
+        || stop.qty != 10 || stop.commission != 10 || lots.front().signed_units != 10) {
+        std::cerr << "NOT COMPARED expected first 10 at 100, stop at 90, fees 10 and 10 left, got "
+                  << stop.entry_id << ' ' << stop.qty << " at " << stop.entry_price << ", "
+                  << stop.exit_id << " at " << stop.exit_price << ", fees " << stop.commission
+                  << " and " << lots.front().signed_units << " left\n";
+        return false;
+    }
+    // The low comes first, so only the open can close the position at 90.
+    s.link.bar({90, 92, 89, 91, day + 120'000, 2, 1}, [&](const Piece&, bool closing) {
+        if (closing) s.link.entry("late", true, none, none, 1, {}, {}, 0);
+    });
+    if (!finished_flat(s, 3, entry ? 3 : 2)) return false;
+    return loss_trade(s.closed_trade(1), "second", 1, 100, 10, 2, price)
+        && (!entry || loss_trade(s.closed_trade(2), "entry", 2, 90, 10, 2, price));
+}
+
+bool same_tick_buys() {
+    Strategy s(CommissionType::CASH_PER_ORDER, 1, 2);
+    two_buys(s, 1, 1);
+    s.link.bar({100, 101, 98, 99, day + 60'000, 1, 1}, [&](const Piece&, bool closing) {
+        if (closing) s.link.entry("late", true, none, none, 1, {}, {}, 0);
+    });
+    return finished_flat(s, 2, 2)
+        && loss_trade(s.closed_trade(0), "first", 1, 100, 1, 1, 100)
+        && loss_trade(s.closed_trade(1), "second", 1, 100, 1, 1, 100);
+}
 } // namespace
 
 int main() {
@@ -136,5 +228,19 @@ int main() {
     }
     ok &= sale(115, 10.01, 2, 1);
     ok &= flat_after_cut();
+    struct Row { bool entry; double limit, price; };
+    constexpr Row rows[] = {
+        {true, 212, 90},
+        {true, 217, 89},
+        {false, 212, 89},
+        {true, 230, 89},
+    };
+    for (const auto& row : rows) {
+        if (!repeated_open(row.entry, row.limit, row.price)) {
+            std::cerr << "FAIL repeated open: entry " << row.entry << ", limit " << row.limit << '\n';
+            ok = false;
+        }
+    }
+    ok &= same_tick_buys();
     return ok ? 0 : 1;
 }

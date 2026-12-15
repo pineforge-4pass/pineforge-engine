@@ -63,7 +63,7 @@ int daily_boundary(bool percent) {
     // expectation corrected: blocked true -> false before the fill,
     // because the rule is reached by its own closing order.
     const bool before_fill = risk.refuses();
-    risk.count_fill(1, 0, Risk::Reason::LossPerDay);
+    risk.count_fill(1, Risk::Reason::LossPerDay);
     const bool after_fill = risk.refuses();
     const bool again = close(190);
     risk.day();
@@ -78,7 +78,7 @@ int daily_loss_block_ends_with_the_day() {
     Risk risk(200);
     risk.limits.loss_per_day.amounts[1] = 3;
     risk.mark_day(200);
-    risk.count_fill(1, 0, Risk::Reason::LossPerDay);
+    risk.count_fill(1, Risk::Reason::LossPerDay);
     const bool blocked = risk.refuses();
 
     risk.day();
