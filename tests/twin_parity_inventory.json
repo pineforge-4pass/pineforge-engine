@@ -378,8 +378,8 @@
       "baseAssertions": 73,
       "reason": "The public C row reports the standing stop and its quantity without a placement bar, sequence, incarnation or position history. The separate cancellation receipt has its own target.",
       "twin": "test_live_pending_order_mirror_l4d.cpp",
-      "twinAssertionSha256": "d18dff80eb16a5579852b91dfbdad9db3e740333ec38b6811153010fb246fb05",
-      "twinAssertions": 74
+      "twinAssertionSha256": "b97aaae82de9a614fefeb52e58f849b84228eb45bf694ba692cae570039a675f",
+      "twinAssertions": 77
     },
     "test_live_position_market_gross_admission": {
       "baseAssertions": 29,
@@ -434,7 +434,7 @@
       "baseAssertions": 60,
       "reason": "retired order objects are rewritten to adapter birth receipts",
       "twin": "test_order_birth_provenance_l4c.cpp",
-      "twinAssertionSha256": "50fa76746abcb40e5a80bf170805794d84a923f866d8a7d267044f93cc9fe5a2",
+      "twinAssertionSha256": "273e40f360fd0b1bd949961a9f84926e23a70c3b24b7f13bb0d5ff65716d903b",
       "twinAssertions": 69
     },
     "test_percent_equity_affordability": {
@@ -509,10 +509,10 @@
     },
     "test_reservation_expansion": {
       "baseAssertions": 139,
-      "reason": "private reservation objects are rewritten to pending and trade projections",
+      "reason": "The twin reads pending orders and trades instead of private reservation objects and checks that the global exit claims the one open unit while the second market entry is still pending.",
       "twin": "test_reservation_expansion_l4c.cpp",
-      "twinAssertionSha256": "41d2f0b8c82979133b50befaf2f52e5280eaf1ec055b08719e68008ae41481b0",
-      "twinAssertions": 45
+      "twinAssertionSha256": "4fff05b716558970e6d8e0c37988a2e308b7e8a8e83dc5e3f9f638ae469697d7",
+      "twinAssertions": 46
     },
     "test_reversal_admission_float_guard": {
       "baseAssertions": 25,

@@ -23,13 +23,16 @@ public:
         set_margin_call_enabled(false);
     }
     std::vector<pf_pending_order_v1_t> staged, restaged;
+    std::uint64_t before = 0, after = 0;
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
         strategy_entry("B", true, missing, missing, 2.0);
         staged = pending_rows(this);
+        before = standing_place("B");
         strategy_cancel("B");
         strategy_entry("B", true, missing, missing, 3.0);
         restaged = pending_rows(this);
+        after = standing_place("B");
     }
 };
 
@@ -47,12 +50,16 @@ void restaged_entry_reports_the_new_amount() {
     CHECK(1458, cancelled->incarnation == 0 && fresh->incarnation == 0);
     // Derived from the general path (no special case); no TradingView reading; probe P-LL-restage filed
     CHECK(1458, cancelled->created_seq == 0 && fresh->created_seq == 0);
+    CHECK(1458, script.before != 0);
+    CHECK(1458, script.after != 0);
+    CHECK(1458, script.after > script.before);
 }
 
 // The first sell already accounts for the long. The reissue corrects
 // that transaction without adding the held units again.
 class HeldReissueSide final : public source::L4dPineHost {
 public:
+    double held = missing;
     HeldReissueSide() {
         configure_pine_strategy(fixed_config(10'000.0, 1.0, 1));
         set_margin_call_enabled(false);
@@ -63,6 +70,7 @@ public:
         if (pine_bar_index() != 1) return;
         strategy_entry("R", false, missing, missing, 2.0);
         strategy_entry("R", false, missing, missing, 5.0);
+        held = live_position_size();
         rows = pending_rows(this);
     }
 };
@@ -74,8 +82,10 @@ void held_reissue_reports_its_side() {
     CHECK(1459, row != nullptr);
     if (!row) return;
     CHECK(1459, row->incarnation == 0);
-    // Derived from the general path (no special case); no TradingView reading; probe P-LL-sell-reissue filed
+    // Derived from rule 4 (machine play): the first sale turns the book short, so the second sale needs only its own five units.
     CHECK(1459, row->is_long == 0 && row->qty == 5.0 && row->sbmt_tx_qty == row->qty);
+    // Derived from rule 3 (machine play): the three units bought at the open remain held until the queued sale fills.
+    CHECK(1459, script.held == 3.0);
     CHECK(1459, std::isnan(row->limit_price) && std::isnan(row->stop_price));
     // Derived from the general path (no special case); no TradingView reading; probe P-LL-sell-reissue filed
     CHECK(1459, std::isnan(row->sbmt_own_qty) && row->created_position_side == 0);
@@ -84,12 +94,20 @@ void held_reissue_reports_its_side() {
 // Each price of the bracket works for a quarter of the four units.
 class QuarterExit final : public source::L4dPineHost {
 public:
+    double basis = missing, grant = missing;
     QuarterExit() { configure_pine_strategy(fixed_config(100'000.0, 1.0, 10)); }
     std::vector<pf_pending_order_v1_t> rows;
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) strategy_entry("E", true, missing, missing, 4.0);
         if (pine_bar_index() != 1) return;
         strategy_exit("X", "E", 120.0, 90.0, missing, missing, missing, 25.0);
+        link_.standing_orders([&](const auto& order) {
+            if (order.id == "X" && order.from_entry == "E") {
+                basis = order.basis;
+                grant = order.units;
+            }
+            return true;
+        });
         rows = pending_rows(this);
     }
 };
@@ -97,6 +115,9 @@ public:
 void exit_reports_the_grant_at_each_price() {
     QuarterExit script; script.run(kBars, 3, "1", "1");
     CHECK(1460, script.last_error().empty());
+    CHECK(1460, std::isfinite(script.basis) && std::isfinite(script.grant));
+    CHECK(1460, script.basis == 4.0);
+    CHECK(1460, script.grant == 1.0);
     CHECK(1460, script.rows.size() == 2);
     if (script.rows.size() != 2) return;
     CHECK(1460, script.rows[0].limit_price == 120.0 && script.rows[1].stop_price == 90.0);

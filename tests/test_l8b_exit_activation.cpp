@@ -53,6 +53,9 @@ public:
             if (view.copy_v1(index, &candidate) == 0
                 && std::strcmp(candidate.id, "X") == 0) {
                 mirror_ = candidate;
+                fill_reply = adapter_.fixture_coof_recalc_active();
+                if (const auto point = current_execution_point())
+                    phase = point->decision.coordinate.path_phase;
                 captured_ = true;
                 break;
             }
@@ -60,6 +63,8 @@ public:
     }
 
     bool captured() const noexcept { return captured_; }
+    bool fill_reply = false;
+    NativePathPhase phase = NativePathPhase::None;
     const pf_pending_order_v1_t& mirror() const noexcept { return mirror_; }
 
 private:
@@ -84,6 +89,9 @@ void native_route_later_same_open() {
     CHECK(route.captured());
     if (!route.captured()) return;
     const auto& row = route.mirror();
+    CHECK(route.fill_reply);
+    // Derived from rule 3 (machine play); no TradingView reading; probe row.
+    CHECK(route.phase == NativePathPhase::Low);
     CHECK(std::strcmp(row.id, "X") == 0 && std::strcmp(row.from_entry, "E") == 0);
     CHECK(row.is_long == 0 && row.qty == 1.0);
     CHECK(row.limit_price == 99.0 && std::isnan(row.stop_price));

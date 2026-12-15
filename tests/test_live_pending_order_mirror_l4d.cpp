@@ -50,11 +50,21 @@ const std::string kLongId(70, 'x');   // > 63 bytes: exercises truncation + hash
 
 class Probe final : public pineforge::source::PineStrategyHost {
 public:
+    std::uint64_t place = 0;
+    int placed_bar = -1;
+    double held = 0;
+    std::int64_t cycle = 0;
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0) strategy_entry("L", true);
         // bar 1: the MARKET entry filled at this bar's open; rest a stop-only
         // exit with an over-long id so the mirror's char[64] truncates.
-        if (bar_index_ == 1) strategy_exit(kLongId, "L", na<double>(), 95.0);
+        if (bar_index_ == 1) {
+            strategy_exit(kLongId, "L", na<double>(), 95.0);
+            place = standing_place(kLongId);
+            placed_bar = pine_bar_index();
+            held = live_position_size();
+            cycle = position_cycle_seq_;
+        }
     }
 };
 
@@ -91,6 +101,9 @@ int main() {
     CHECK(m.limit_price != m.limit_price);                    // NaN copied by value
     CHECK(m.type == static_cast<int32_t>(L4dOrderType::EXIT));
     CHECK(m.qty == 1.0);
+    CHECK(s.placed_bar == 1 && s.place > 0);
+    CHECK(s.place != 0 && s.cycle > 0);
+    CHECK(s.held > 0 && m.is_long == 0);
     // Derived from the general path (no special case); no TradingView reading; probe P-LL-live-stop filed
     CHECK(m.created_bar == -1 && m.created_seq == 0);
     // Derived from the general path (no special case); no TradingView reading; probe P-LL-live-stop filed

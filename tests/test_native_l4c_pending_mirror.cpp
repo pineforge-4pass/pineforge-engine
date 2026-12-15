@@ -14,6 +14,8 @@ int failures = 0;
 
 class MirrorProbe final : public source::PineNativeHost {
 public:
+    int call_bar = -1;
+    bool chart_call = false;
     MirrorProbe() {
         source::PineStrategyConfig config;
         config.process_orders_on_close = true;
@@ -28,12 +30,24 @@ public:
             strategy_exit("X", "L", 105.0, std::numeric_limits<double>::quiet_NaN(),
                           10.0, std::numeric_limits<double>::quiet_NaN(),
                           std::numeric_limits<double>::quiet_NaN(), 100.0);
+            link_.standing_orders([&](const auto& order) {
+                if (order.id == "X" && order.from_entry == "L") {
+                    chart_call = !adapter_.fixture_coof_recalc_active();
+                    call_bar = pine_bar_index();
+                }
+                return true;
+            });
         }
     }
 };
 
 class DualStopProbe final : public source::PineNativeHost {
 public:
+    NativePathPhase first = NativePathPhase::None;
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
+                                 const NativeDecisionContext&) override {
+        if (first == NativePathPhase::None) first = event.cursor.point.path_phase;
+    }
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) {
             strategy_entry("L", true, std::numeric_limits<double>::quiet_NaN(), 105.0);
@@ -60,6 +74,9 @@ void projection_comes_from_live_facts() {
     CHECK(std::strcmp(row.id, "X") == 0 && std::strcmp(row.from_entry, "L") == 0);
     CHECK(row.limit_price == 105.0 && row.qty_percent == 100.0);
     CHECK(std::isnan(row.qty) && view.level_resolved(1) == 0);
+    CHECK(probe.chart_call);
+    // Derived from rule 9 (machine play); no TradingView reading; probe row.
+    CHECK(probe.call_bar == 0);
     // Derived from the general path (no special case); no TradingView reading; probe P-LL-waiting-limit filed
     CHECK(row.birth_cause == static_cast<std::int32_t>(OrderBirthCause::Unattributed));
     // Derived from the general path (no special case); no TradingView reading; probe P-LL-waiting-limit filed
@@ -75,6 +92,7 @@ void standing_orders_do_not_report_a_prior_path() {
     const Bar bars[] = {{100,101,99,100,1,1000}, {100,110,90,100,1,2000}};
     probe.run(bars, 2);
     CHECK(probe.last_error().empty());
+    CHECK(probe.first == NativePathPhase::Low);
     // The zero is an absent path, not a claim about which stop filled first.
     // Derived from the general path (no special case); no TradingView reading; probe P-LL-dual-stop filed
     CHECK(probe.last_bar_dual_entry_path() == 0);

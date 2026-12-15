@@ -175,10 +175,8 @@ public:
         for (int index = 0; index < count; ++index) {
             pf_pending_order_v1_t row{};
             if (view.copy_v1(index, &row) != 0) continue;
-            // Staged rows have no generic request handle. The fixture facade
-            // below supplies their read-only legacy incarnation projection;
-            // do not retain the public handle-zero copy alongside it.
-            if (row.incarnation == 0) continue;
+            // The standing view includes orders without a native submission
+            // receipt. A zero handle does not mean this row is staged.
             L4cPendingOrder projection;
             projection.id = row.id;
             projection.from_entry = row.from_entry;

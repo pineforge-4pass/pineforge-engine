@@ -245,7 +245,20 @@ struct PendingProbe {
     }
 };
 
-PendingProbe probe_order(const source::PineStrategyHost& host, const char* id,
+class PendingHost : public source::PineStrategyHost {
+public:
+    std::uint64_t place_at(int index) const {
+        std::uint64_t place = 0;
+        link_.standing_orders([&](const auto& row) {
+            if (index-- != 0) return true;
+            place = row.place;
+            return false;
+        });
+        return place;
+    }
+};
+
+PendingProbe probe_order(const PendingHost& host, const char* id,
                          std::int32_t type, double price) {
     PendingProbe probe;
     pf_pending_order_v1_t row{};
@@ -253,7 +266,7 @@ PendingProbe probe_order(const source::PineStrategyHost& host, const char* id,
         if (host.observe_pending_copy_v1(i, &row) != 0 || row.type != type
             || std::strcmp(row.id, id) != 0) continue;
         probe.index = i;
-        probe.incarnation = row.incarnation;
+        probe.incarnation = host.place_at(i);
         probe.predecessor = row.reverses_same_bar_market_from_flat;
         probe.replaced_market = row.replaced_default_market_incarnation;
         probe.rc = host.probe_fill_qty(i, price, &probe.qty, &probe.close_only, &probe.partition);
@@ -278,7 +291,7 @@ double closed_lot_qty(const source::PineStrategyHost& host, const char* entry, c
     return kNaN;
 }
 
-class SameBarPredecessor final : public pineforge::source::PineStrategyHost {
+class SameBarPredecessor final : public PendingHost {
 public:
     explicit SameBarPredecessor(bool market_first) : market_first_(market_first) {
         set_syminfo_mintick(0.01);
@@ -288,8 +301,10 @@ public:
         if (market_first_) strategy_entry("L", true, kNaN, kNaN, 1.0);
         strategy_entry("S", false, kNaN, 95.0);
         if (!market_first_) strategy_entry("L", true, kNaN, kNaN, 1.0);
+        market = probe_order(*this, "L", kEntryRow, 100).incarnation;
     }
     std::uint64_t filled_s = 0;  // the S row's incarnation at its fill
+    std::uint64_t market = 0;
 protected:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext&) override {
@@ -322,7 +337,7 @@ void test_same_bar_predecessor(bool market_first) {
     CHECK(stop.index >= 0 && stop.rc == 0);
     // Derived, not measured: the pending order and its fill must have the same identity.
     CHECK(f.filled_s != 0 && stop.incarnation == f.filled_s);
-    CHECK(stop.predecessor == (market_first ? 1 : 0));
+    CHECK(p.market != 0 && p.market != stop.incarnation && (p.market < stop.incarnation) == market_first);
     CHECK(near(before, 1.0) && closed > 0.0 && near(closed, before));
     CHECK(after <= 0.0);
     CHECK(stop.close_only == (after == 0.0 ? 1 : 0));
@@ -332,7 +347,7 @@ void test_same_bar_predecessor(bool market_first) {
 
 // Derived, not measured: both long lots become visible at the next open,
 // after the order closing the initial short fills.
-class ShortSeedReplay final : public pineforge::source::PineStrategyHost {
+class ShortSeedReplay final : public PendingHost {
 public:
     explicit ShortSeedReplay(QtyType sizing) {
         source::PineStrategyConfig config;
@@ -443,7 +458,7 @@ struct ShapeRecord {
     std::uint64_t filled = 0;
 };
 
-class ShapeReplay : public pineforge::source::PineStrategyHost {
+class ShapeReplay : public PendingHost {
 public:
     ShapeReplay(const char* probe_after, const char* row, std::int32_t type, int pyramiding)
         : probe_after_(probe_after), row_(row), type_(type) {
@@ -550,7 +565,7 @@ void shape_host_sized_order_reports_close_opposite() {
 // queried before submission. The queued copy has no recorded side yet;
 // submission records the live position before the sell fills.
 
-class QueuedReversal final : public pineforge::source::PineStrategyHost {
+class QueuedReversal final : public PendingHost {
 public:
     QueuedReversal() {
         source::PineStrategyConfig config;
@@ -590,7 +605,8 @@ void shape_queued_row_is_probed_on_its_flush_side() {
     std::printf("  queued reversal: position before S %.17g, after S's fill %.17g, error '%s'\n",
                 host.before, host.after, host.last_error().c_str());
     CHECK(host.last_error().empty());
-    CHECK(host.probe.index >= 0 && host.probe.rc == 0 && host.probe.incarnation == 0);
+    // Derived from rule 5 (machine play); no TradingView reading; probe row.
+    CHECK(host.probe.index >= 0 && host.probe.rc == 0 && host.probe.incarnation == host.filled);
     // Long 1 when S is queued; nothing fills before S (bar 13 low 94 crosses
     // 95). The flush stamps the live LONG side, so S's fill reverses: short 1.
     CHECK(near(host.before, 1.0));
@@ -607,6 +623,7 @@ void shape_queued_row_is_probed_on_its_flush_side() {
 // The commission lets the first market order reach the book before the replacement.
 class ReplacedMarketThenOpposite final : public ShapeReplay {
 public:
+    std::uint64_t market_place = 0;
     ReplacedMarketThenOpposite() : ShapeReplay("L", "X", kEntryRow, 2) {
         source::PineStrategyConfig config;
         config.initial_capital = 1'000'000.0;
@@ -619,6 +636,7 @@ public:
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
         strategy_entry("X", false, kNaN, kNaN, 1.0);
+        market_place = probe_order(*this, "X", kEntryRow, 100).incarnation;
         strategy_entry("X", false, 105.0, kNaN, 2.0);
         strategy_entry("L", true, kNaN, kNaN, 1.0);
     }
@@ -640,7 +658,7 @@ void shape_priced_replacement_of_a_market_entry_closes_only() {
     CHECK(host.last_error().empty());
     CHECK(r.probe.index >= 0 && r.probe.rc == 0 && r.filled == r.probe.incarnation);
     // The pending limit must replace the earlier market order.
-    CHECK(r.probe.index >= 0 && r.probe.replaced_market != 0);
+    CHECK(r.probe.index >= 0 && host.market_place != 0 && r.probe.incarnation > host.market_place);
     CHECK(near(r.after, 0.0));
     CHECK(r.probe.close_only == 1);
 }
@@ -674,7 +692,7 @@ void shape_frozen_reversal_reports_its_close() {
 }
 
 // Derived, not measured: the first of two bracketed buys closes the 50-unit short and opens 200 long.
-class SequentialPair final : public pineforge::source::PineStrategyHost {
+class SequentialPair final : public PendingHost {
 public:
     SequentialPair() {
         source::PineStrategyConfig config;
@@ -733,7 +751,7 @@ void shape_sequential_pair_member_is_not_close_only() {
 }
 
 // Derived, not measured: when only longs are allowed, the sell stop can close the long but cannot open a short.
-class DirectionGated final : public pineforge::source::PineStrategyHost {
+class DirectionGated final : public PendingHost {
 public:
     DirectionGated() {
         source::PineStrategyConfig config;
@@ -810,7 +828,7 @@ void check_reported_transaction(const PendingProbe& probe, const BookedFill& fil
 }
 
 // Derived, not measured: after the first short closes, the one-unit buy stop closes a new half-unit short and opens half long.
-class CloseShortThenStop final : public pineforge::source::PineStrategyHost {
+class CloseShortThenStop final : public PendingHost {
 public:
     CloseShortThenStop() {
         source::PineStrategyConfig config;
@@ -871,7 +889,7 @@ void shape_close_short_then_stop_reports_the_fills_transaction() {
 constexpr std::int32_t kOrderRow = 3;
 
 // Derived, not measured: a buy with an explicit quantity spends one unit closing the short before it opens a long.
-class OwnQuantityOrder final : public pineforge::source::PineStrategyHost {
+class OwnQuantityOrder final : public PendingHost {
 public:
     OwnQuantityOrder(double qty, bool oca_cancel) : qty_(qty), oca_cancel_(oca_cancel) {
         source::PineStrategyConfig config;
@@ -965,7 +983,7 @@ void shape_own_quantity_oca_cancel_order_crosses_the_short() {
 // still pending. The close is a market order placed first, so it fills at the
 // next open, ahead of the order; the order then fills from flat and opens a
 // long of 1. The report must say what that fill does: not close-only, 1.
-class OwnQuantityOrderBehindClose final : public pineforge::source::PineStrategyHost {
+class OwnQuantityOrderBehindClose final : public PendingHost {
 public:
     OwnQuantityOrderBehindClose() {
         source::PineStrategyConfig config;
@@ -1057,7 +1075,7 @@ void print_close_event(const char* name, const char* side, const AppliedSample& 
                 close.before, close.closed, close.opened, close.after);
 }
 
-class PendingFillReplay : public source::PineStrategyHost {
+class PendingFillReplay : public PendingHost {
 public:
     PendingFillReplay(const ReportCase& row, bool buy, int pyramiding = 2,
                       bool recalculate = false, double distance = 5.0)
@@ -1134,13 +1152,13 @@ protected:
             pf_pending_order_v1_t item{};
             CHECK(strategy_pending_order_get(this, i, &item, sizeof item) == 0);
             if (std::strcmp(item.id, "__close__Named") == 0 && item.type == kExitRow)
-                out.pending_closes.push_back({item.incarnation, item.comment});
+                out.pending_closes.push_back({place_at(i), item.comment});
             if (std::strcmp(item.id, "Peer") == 0 && item.oca_type == 1) out.peer = true;
             if (std::strcmp(item.id, "Target") != 0
                 || item.type != (row.command == Command::Entry ? kEntryRow : kOrderRow)
                 || item.limit_price != limit) continue;
             ++out.matches;
-            out.incarnation = item.incarnation;
+            out.incarnation = place_at(i);
             out.buy = item.is_long != 0;
             out.group_matches &= item.oca_type == (row.command == Command::CancelGroup ? 1 : 0);
             out.rc = strategy_pending_order_fill_qty(this, i, limit, &out.qty,
@@ -1191,8 +1209,8 @@ void compare_report(const ReportCase& row, bool buy, const ReportSample& s,
                     static_cast<unsigned long long>(s.last_fill),
                     static_cast<unsigned long long>(f.ordinal), f.bar, f.price, f.closed, f.opened);
     };
-    const int partition = row.command == Command::CashOrder || std::isnan(row.own)
-        ? PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT : PF_FILL_QTY_PARTITION_EXPLICIT;
+    const int partition = std::isfinite(row.own)
+        ? PF_FILL_QTY_PARTITION_EXPLICIT : PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT;
     field("partition", s.partition, partition);
     field("side", s.buy, f.after > f.before);
     field("qty", s.qty, opened);

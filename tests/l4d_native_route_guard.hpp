@@ -209,6 +209,18 @@ private:
 
 class L4dPineHost : public PineStrategyHost {
 protected:
+    // Read at placement. The fill handle and call ordinal name this place;
+    // a later reprice may give the order a different one.
+    std::uint64_t standing_place(std::string_view id) const {
+        std::uint64_t place = 0;
+        link_.standing_orders([&](const OrderLink::StandingOrder& row) {
+            if (row.id != id) return true;
+            place = row.place;
+            return false;
+        });
+        return place;
+    }
+
     using PineStrategyHost::fixture_configuration;
     using PineStrategyHost::fixture_default_qty_type_slot;
     using PineStrategyHost::fixture_commission_type_slot;

@@ -2030,13 +2030,15 @@ bool run_cover_grid(const CoverGridRow& cell) {
         else {
             ++priced_fills;
             probe.expect("filled standing limit", fill->handle().incarnation == probe.limit_place, true);
-            const auto& owner = fill->request().owner;
             if (cell.any) {
-                const auto* bound = std::get_if<native_order::BindOpening>(&owner);
-                probe.expect("ANY native owner binds add", bound && bound->opening == probe.add_origin, true);
+                const auto* bound = std::get_if<native_order::SelectedExposure>(&fill->scope);
+                probe.expect("ANY native owner binds add",
+                             bound && bound->cycle == probe.cycle && bound->incarnations.size() == 1
+                                 && fill->handle().run == probe.add_origin.run
+                                 && bound->incarnations.front() == probe.add_origin.incarnation, true);
             } else {
                 probe.expect("FIFO native book owner",
-                             std::holds_alternative<native_order::Independent>(owner), true);
+                             std::holds_alternative<native_order::Independent>(fill->request().owner), true);
             }
             probe.expect("priced fill is native limit",
                          std::holds_alternative<native_order::Limit>(fill->request().trigger), true);

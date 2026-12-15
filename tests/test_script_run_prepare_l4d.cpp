@@ -66,12 +66,18 @@ public:
         if (bar_index_ % 3 == 1) strategy_close_all();
     }
     int64_t next_cycle() const { return next_position_cycle_seq_; }
-    // The legacy source sequence is retired.  Incarnation is the public
-    // native ordering identity and is reset at the same run boundary.
-    int64_t next_order_sequence() const {
-        return static_cast<int64_t>(next_order_incarnation_);
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
+                                 const NativeDecisionContext&) override {
+        last_sequence = event.request().call_ordinal;
+        last_incarnation = event.handle().incarnation;
     }
-    uint64_t next_incarnation() const { return next_order_incarnation_; }
+    // Every call here fills before the next one. Read both identities
+    // from the last application, not the unrelated native submit counter.
+    uint64_t last_sequence = 0, last_incarnation = 0;
+    int64_t next_order_sequence() const {
+        return static_cast<int64_t>(last_sequence + 1);
+    }
+    uint64_t next_incarnation() const { return last_incarnation + 1; }
     const std::vector<uint64_t>& hashes() const { return broker_state_hashes_; }
     void seed_prior_run_snapshots() {
         // Seed only generic broker state.  The deleted source scheduler's

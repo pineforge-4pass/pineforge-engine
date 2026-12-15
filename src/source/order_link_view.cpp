@@ -167,6 +167,7 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
             for (const auto& work : exit.work) {
                 if (!work.steps) continue;
                 auto row = claim(work.steps);
+                row.place = work.place;
                 const auto& leg = exit.legs[work.leg];
                 row.comment = run.texts[work.text];
                 Levels levels;

@@ -1,11 +1,8 @@
-// A29 native-route twin: placement facts come from a real pending C row.
 #include "l8d_twin_support.hpp"
-
 #include <cstdio>
 
 using namespace pineforge;
 using namespace pineforge::l8d_test;
-
 namespace {
 int checks = 0, failures = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; std::fprintf(stderr, "FAIL %d %s\n", __LINE__, #x); } } while (0)
@@ -17,15 +14,18 @@ class Probe final : public source::L4dPineHost {
 public:
     Probe() { configure_pine_strategy(fixed_config()); }
     pf_pending_order_v1_t row{}; bool copied = false;
+    int placed_bar = -1;
+    std::uint64_t place = 0;
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
         strategy_entry("E", true, missing, 110.0, 1.0);
+        placed_bar = pine_bar_index();
+        place = standing_place("E");
         const auto rows = pending_rows(this);
         if (!rows.empty()) { row = rows.front(); copied = true; }
     }
 };
 } // namespace
-
 int main() {
     Probe probe; const Bar bar = point(100, 60'000); probe.run(&bar, 1);
     const auto& order = probe.row;
@@ -39,5 +39,8 @@ int main() {
     CHECK(order.birth_bar == -1);
     // Derived from the general path (no special case); no TradingView reading; probe P-LL-stop-placement filed
     CHECK(order.created_bar == -1 && order.created_seq == 0 && order.incarnation == 0);
+    CHECK(probe.placed_bar == 0);
+    CHECK(probe.place != 0);
+    CHECK(probe.place == 1);
     return failures == 0 ? 0 : 1;
 }
