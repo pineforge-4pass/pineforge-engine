@@ -243,7 +243,8 @@ void scope_controls() {
     Config commissioned;commissioned.fee=.000001;
     opening_trim(commissioned,btc(),109533.96,8.31589);
     Config continuous;continuous.step=0;
-    Probe no_lot(continuous);run(no_lot,btc());CHECK(no_lot.rows().empty());
+    // Derived from rule 20 (machine play): with no declared minimum, the symbol trades whole units; 8 units are affordable at the next open.
+    Probe no_lot(continuous);run(no_lot,btc());CHECK(no_lot.rows().size()==1);
     Config raw;raw.flat=false;raw.capital=909707.5558409;raw.raw=true;
     Probe raw_close(raw);run(raw_close,btc());CHECK(raw_close.rows().size()==1);
     if (!raw_close.rows().empty()) CHECK(raw_close.rows()[0].exit_time==4000);

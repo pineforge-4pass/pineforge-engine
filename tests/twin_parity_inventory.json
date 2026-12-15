@@ -569,9 +569,9 @@
     },
     "test_taro_price_gap_admission": {
       "baseAssertions": 48,
-      "reason": "the twin's checks were corrected with the second head's test updates (its expectation corrected lines give the reason), so they no longer match the base's; recorded with the fixture tool",
+      "reason": "The twin keeps its earlier checks for gap fills, margin calls and recalculation after fills, and with no declared minimum it now books one short of 8 whole units at the next open under rule 20 and closes it in full.",
       "twin": "test_taro_price_gap_admission_l4d.cpp",
-      "twinAssertionSha256": "9fd92da9c321f6dcf626d6ef82815a9a006afa00cdaa1b636c2ce7c1aea1df54",
+      "twinAssertionSha256": "e4f9fee0e888b1a5b295332dcc69fa7bf09e520ddae0c5d89d5235632dfe486e",
       "twinAssertions": 57
     },
     "test_trail_activation_tick_bar": {
