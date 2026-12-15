@@ -185,12 +185,11 @@ BAR_VIEW_READS = {
         'feed.close_ms = held.close_ms;',
         'site.close_ms = 0;',
         'site.close_ms = close_ms;',
-        # read_foreign_intrabar_arrays: a lower timeframe array read from another
-        # symbol delivers each installed feed bar that opens before the chart
-        # bar's close to the expression; it reads the bar and its close.
+        # read_foreign_intrabar_arrays: the expression sees feed bars through
+        # the chart close. Only bars closing after the chart open enter the array.
         'while (static_cast<std::size_t>(site.delivered) < feed.bars.size) {',
         'const Bar& bar = feed.bars.data[at];',
-        'run_foreign_site_bar(sec_id, site, bar, feed.close_ms[at]);',
+        'const auto close = feed.close_ms[at];',
         'while (static_cast<std::size_t>(site.delivered) < feed.bars.size) {',
         'const bool visible = site.lookahead ? feed.bars.data[at].timestamp <= chart_bar.timestamp',
         ': feed.close_ms[at] <= chart_close;',

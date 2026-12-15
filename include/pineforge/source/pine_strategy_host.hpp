@@ -217,10 +217,8 @@ struct DeferredAuxBar {
 // dispatch primitives (src/source/pine_security_eval.cpp).
 struct PineSecurityEvalState {
     // barmerge.lookahead_on: the site reads the in-progress requested bucket.
-    // Every input peeks the running aggregate (a partial evaluation), a
-    // completion rewrites the slot its first peek opened instead of opening a
-    // second one, and generated TA sites take their recompute path on every
-    // sub-bar after a bucket's first (security_series_slot_is_new).
+    // A peek opens the requested slot. Later deliveries for that slot
+    // recompute it, even when the completing bucket held only one input.
     bool lookahead_on = false;
     // barmerge.gaps_on: the site reads na on every input that completes no
     // requested bucket (clear_security on the generated series).
@@ -341,41 +339,18 @@ struct PineSecurityEvalState {
     std::size_t historical_projection_cursor = 0;
     // Dispatch only on the first input named by each entry.
     bool historical_projection_dispatched = false;
-    // request.security_lower_tf emulation: a requested TF finer than the
-    // evaluator input is synthesized from each input bar's OHLC path
-    // (``lower_tf_emulation``: ``lower_tf_ratio`` sub-bars of
-    // ``lower_tf_seconds``); ``lower_tf_requested`` marks a site on either
-    // lower-timeframe path.
+    // The evaluator's input geometry. Subdivision is only needed when
+    // the run supplies coarser candles than the requested clock.
     bool lower_tf_requested = false;
     bool lower_tf_emulation = false;
     int lower_tf_ratio = 0;
     int lower_tf_seconds = 0;
-    // ``request.security_lower_tf`` returns one element per
-    // synthesised sub-bar of the current chart bar, so the codegen
-    // needs to know which sub-bar inside the current chart bar is
-    // currently being processed by the per-sec_id evaluator method.
-    // ``lower_tf_array_requested`` is set by
-    // ``register_security_lower_tf_eval`` and forces an extra
-    // lower-TF-emulation validity check in
-    // ``validate_security_timeframes``. ``lower_tf_sub_bar_index``
-    // is reset to 0 at the start of every
-    // ``pine_feed_security_eval_state`` invocation in lower-TF
-    // emulation mode and incremented after each per-sub-bar
-    // dispatch so the codegen can clear its accumulator on index
-    // 0 and then push for every subsequent sub-bar.
+    // The index advances once per published bar, starting at zero in
+    // each chart interval.
     bool lower_tf_array_requested = false;
     int lower_tf_sub_bar_index = 0;
-    // ``lower_tf_use_input`` selects the input-passthrough LTF path:
-    // when the requested TF is >= input_tf and < script_tf we hand
-    // the per-script-bar window of real input bars to the codegen
-    // (optionally roll-up aggregated when req > input). Mutually
-    // exclusive with ``lower_tf_emulation`` (synthesis) — only one
-    // is set per state. ``lower_tf_input_aggregation_ratio`` is
-    // ``req_seconds / input_seconds`` (>=1; 1 means raw passthrough,
-    // N means N raw input bars roll up into one returned LTF bar).
-    // ``lower_tf_input_buffer`` accumulates raw input bars within
-    // the current script-TF chunk and is flushed at chunk
-    // completion (or at end of feed for trailing partial chunks).
+    // Buffer the supplied rows for this chart bar. The aggregation ratio
+    // counts inputs per complete requested bar, not elements per array.
     bool lower_tf_use_input = false;
     int lower_tf_input_aggregation_ratio = 1;
     std::vector<Bar> lower_tf_input_buffer;
@@ -1015,13 +990,7 @@ protected:
     // the tape has no row. A key nobody installed fails the read closed,
     // naming it.
     double recorded_series_value(const std::string& key) const;
-    // ``request.security_lower_tf`` registers the same per-sec_id eval
-    // state but with the additional contract that the requested TF must
-    // resolve to a finer-than-input TF emulation. This wrapper sets the
-    // ``lower_tf_array_requested`` flag so ``validate_security_timeframes``
-    // can throw a precise error if the chart's input TF turns out to be
-    // <= the requested TF (mirroring TradingView's "lower timeframe
-    // required" error for ``request.security_lower_tf``).
+    // An explicit request can read the chart's own input bar as one child.
     void register_security_lower_tf_eval(int sec_id, const std::string& requested_tf,
                                          const std::string& input_tf);
     // A named feed supplies its own bars inside each chart bar. An empty
@@ -1035,8 +1004,8 @@ protected:
     int security_lower_tf_sub_bar_index(int sec_id) const;
     // TradingView's request.security / request.security_lower_tf timeframe
     // rules for the registered sites against the run's evaluator input
-    // timeframe: the diagnostics a script author reads, the lower-timeframe
-    // emulation each array site selects, and the publication gates a
+    // timeframe: the diagnostics a script author reads, the input feed
+    // each array site selects, and the publication gates a
     // finer-than-chart site runs under.
     void validate_security_timeframes(const std::string& input_tf);
     void source_stream_entry_comment(const PyramidEntry&, std::string&) const override;
@@ -1315,6 +1284,11 @@ private:
     // interval of the resolved feed. A missing feed fails the run with the
     // requested symbol and timeframe.
     void prepare_foreign_security_sites(std::vector<NativeTimeframeSubscription>& declared);
+    // Recorded on TradingView: the chart's own five-minute input gives
+    // one five-minute child. A ten-minute request is refused.
+    static bool lower_tf_fits(int requested, int chart, std::optional<int> chart_input) noexcept {
+        return requested < chart || (requested == chart && chart_input == chart);
+    }
     void validate_lower_tf_literal(const std::string& requested_tf,
                                    const std::string& input_tf) const;
     void read_foreign_intrabar_arrays(const Bar& chart_bar);
@@ -1361,9 +1335,10 @@ private:
                                        bool calling_bar_complete,
                                        bool defer_boundary_input);
     void scheduler_publish_security_boundary();
-    void scheduler_feed_deferred_security_input(const Bar&, std::int64_t next_input_ms,
-                                                bool calling_bar_complete);
-    void scheduler_feed_aux_security(int chart_index, bool evaluates_chart);
+    void scheduler_feed_chart_security(int chart_index, bool evaluates_chart);
+    void publish_lower_tf_arrays();
+    void publish_lower_tf_rows(SecurityEvalState&, PineSecurityEvalState&,
+                               const std::vector<Bar>& rows);
     void scheduler_feed_deferred_aux_security(int chart_index);
     void scheduler_finish_security_sequence();
     // Pine's evaluator step for one request.security site and one evaluator
@@ -1777,9 +1752,8 @@ protected:
     bool historical_security_lookahead_projection_active_ = false;
 
     // Boundary-fallback publication replays the completed caller's already
-    // evaluated final requested value. Force generated TA sites down their
-    // recompute path so the replay advances merged history only, never the
-    // requested-context TA cadence. True only inside
+    // evaluated final requested value. Reusing its slot advances merged
+    // history only, never the requested-context TA cadence. True only inside
     // publish_security_eval_state_at_calling_boundary's own scope.
     bool security_history_publication_replay_ = false;
 

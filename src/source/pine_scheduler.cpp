@@ -187,7 +187,7 @@ void PineStrategyHost::init_security_eval_states_for_run(
         state.native_feed_index = -1;
         state.native_bars_by_label.clear();
         state.aggregator = TimeframeAggregator();
-        if (pine.lower_tf_emulation || pine.lower_tf_use_input) continue;
+        if (pine.lower_tf_array_requested && !pine.lower_tf_use_input) continue;
         const int ratio = tf_ratio(state.evaluator_input_tf, state.tf);
         if (ratio > 1 || ratio == -1)
             state.aggregator = TimeframeAggregator(

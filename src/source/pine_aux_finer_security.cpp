@@ -1,15 +1,14 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 /*
- * pine_aux_finer_security.cpp -- which request.security sites the second,
- * finer auxiliary feed serves, and how they are fed.
+ * Which requests the second, finer auxiliary feed serves.
  *
  * The feed itself (bars, checks, one slice per chart bar, digest) is the
  * kernel's AuxFinerFeed. This file is the Pine side: a plain request.security
  * site whose timeframe is finer than the first auxiliary feed's has no loaded
  * bar there and reads na (PineSecurityEvalState::no_loaded_bars). With the
  * second feed installed, such a site is served from it instead when its
- * timeframe is a whole multiple of that feed's. Every other site keeps the
- * first feed and the path it had.
+ * timeframe is a whole multiple of that feed's. Array readers take the
+ * same feed's slice before the first chart calculation.
  */
 
 #include "../engine_internal.hpp"
@@ -54,19 +53,19 @@ std::uint64_t source::PineStrategyHost::aux_security_finer_feed_digest() const n
     return aux_security_finer_feed_ ? aux_security_finer_feed_->digest() : 0;
 }
 
-// Called for a plain request.security site whose timeframe is finer than the
+// Called for a request site whose timeframe is finer than the
 // run's evaluator input (validate_security_timeframes). True, and the site is
 // marked, when the second feed serves it: the first auxiliary feed is the
 // evaluator input, and the requested timeframe is a whole multiple of the
 // second feed's. A lookahead_on site is left as it was: TradingView merges
 // the calling bar's FIRST requested bar there, which needs the first-bucket
 // deferral of feed_aux_security_for_chart_bar. So are a Heikin-Ashi site and
-// a site whose timeframe is selected per bar.
+// a scalar site whose timeframe is selected per bar.
 bool source::PineStrategyHost::route_site_to_aux_security_finer_feed(
         PineSecurityEvalState& pine, int requested_seconds) const {
     if (!aux_security_finer_feed_enabled() || !aux_security_feed_enabled()) return false;
-    if (pine.lower_tf_array_requested || pine.lookahead_on || pine.heikinashi
-        || pine.series_selected_timeframe) {
+    if (pine.lookahead_on || pine.heikinashi
+        || (pine.series_selected_timeframe && !pine.lower_tf_array_requested)) {
         return false;
     }
     const int finer_seconds = aux_security_finer_feed_->seconds();
@@ -112,6 +111,12 @@ void source::PineStrategyHost::prepare_aux_security_feed_ranges(
 void source::PineStrategyHost::feed_aux_security_feeds_for_chart_bar(int chart_index) {
     feed_aux_security_for_chart_bar(chart_index);
     feed_aux_security_finer_for_chart_bar(chart_index);
+    for (auto& state : security_eval_states_) {
+        auto& site = pine_security_state(state.sec_id);
+        if (!site.finer_feed_served || !site.lower_tf_array_requested) continue;
+        publish_lower_tf_rows(state, site, site.lower_tf_input_buffer);
+        site.lower_tf_input_buffer.clear();
+    }
 }
 
 // The sites the second feed serves take the calling chart bar's slice of it,

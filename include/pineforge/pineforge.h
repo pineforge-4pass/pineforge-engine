@@ -1698,8 +1698,9 @@ PF_API void strategy_set_chart_timezone(pf_strategy_t s, const char* tz);
 PF_API void strategy_set_syminfo_timezone(pf_strategy_t s, const char* tz);
 
 /** Set the symbol's session string (e.g. "0930-1600:23456", default
- *  "24x7"). Feeds ``session.ismarket`` / ``time(session)``. `NULL`
- *  ignored. Call before #run_backtest / #run_backtest_full. */
+ *  "24x7"). Feeds ``session.ismarket`` / ``time(session)``. At a chart
+ *  break between consecutive exchange windows, a comma splits legs and
+ *  `U` joins them. `NULL` ignored. Call before #run_backtest / #run_backtest_full. */
 PF_API void strategy_set_syminfo_session(pf_strategy_t s, const char* session);
 
 /** Set the instrument class (``syminfo.type``: "forex", "stock", "crypto",
@@ -1712,9 +1713,9 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  name: "ticker", "tickerid", "currency", "basecurrency", "description",
  *  "volumetype" (and "type"). Returns 0 when set, -1 for an unknown key,
  *  empty value or NULL. Call before #run_backtest / #run_backtest_full.
- *  For first/last session bar flags, "session_legs" selects each range
- *  ("leg") or the whole trading day ("day", the default); other values return
- *  -1. Risk counters always use each session range. */
+ *  When chart bars do not identify a break, "session_legs" retains the
+ *  range ("leg") or trading day ("day", default) setting; other values
+ *  return -1. Risk counters always use each session range. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value);
 
@@ -1747,11 +1748,22 @@ PF_API int strategy_set_syminfo_tick_table(pf_strategy_t s, const double* thresh
  *  (e.g. 50 for ES). Non-positive and NaN values record a typed refusal. Call before #run_backtest / #run_backtest_full. */
 PF_API void strategy_set_syminfo_pointvalue(pf_strategy_t s, double pointvalue);
 
+/* Domains checked before metadata storage. FINITE admits any finite double;
+ * INTEGER_RANGE(lo, hi) admits values in [lo, hi) before integer rounding. */
+#define PF_SYMINFO_METADATA_DOMAINS(FINITE, INTEGER_RANGE) \
+    { "bar_index_offset", FINITE },                       \
+    { "symbol_calendar_days", INTEGER_RANGE(0.0, 0x1p63) }
+
 /** Set Pine metadata before #run_backtest or #run_backtest_full (unset fundamental reads return na).
  *  `qty_step`, or finite positive `mincontract` when `qty_step` is unset, sets the quantity grid.
  *  `series_origin_ms` starts the chart script at the first bar opening at or after that epoch ms.
  *  It also enables request.security warmup from the first whole bucket opening at or after it.
- *  For a Pine symbol calendar, set `symbol_calendar_days` to N. For each i from 0 to N - 1,
+ *  `bar_index_offset` shifts the public bar indices. For a Pine symbol calendar,
+ *  set `symbol_calendar_days` to N. A nonfinite offset or a count outside the
+ *  range declared in #PF_SYMINFO_METADATA_DOMAINS records `setting_rejected`
+ *  (`integer_out_of_range`) before storing the value. The next run start is refused;
+ *  the invalid write does not replace the offset or clear the calendar.
+ *  For each i from 0 to N - 1,
  *  set `symbol_calendar_open:<i>` and `symbol_calendar_close:<i>` in epoch ms. The Pine host
  *  installs the ascending, nonoverlapping intervals at run begin. */
 PF_API void strategy_set_syminfo_metadata(pf_strategy_t s, const char* key,

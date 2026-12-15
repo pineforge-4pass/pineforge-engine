@@ -398,7 +398,7 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string
     int64_t grid_end = at_minute(close_minute);
     if (listed) {
         grid_start = window_grid ? std::max(grid_start, listed->first) : listed->first;
-        const auto close = window_grid || session.find(',') != session.npos
+        const auto close = window_grid || session.find_first_of(native_calendar::window_separators) != session.npos
             ? std::min(grid_end, listed->second) : listed->second;
         grid_end = std::max(grid_start, close);
     }
@@ -481,14 +481,14 @@ struct SessionDaySchedule {
     bool parse_many(const std::string& session);
 };
 
-/// Parse "HHMM-HHMM,HHMM-HHMM[,...][:days]". False for a session without
+/// Parse windows separated by comma or U, with an optional day mask. False for a session without
 /// breaks (one window, ""/"24x7"), a clock that is not HHMM (HH <= 24,
 /// MM <= 59, 2400 only as an end), or any other character. Past the inline
 /// capacity, parsing uses heap scratch; false keeps first-window arithmetic,
 /// which is exact for a single window.
 bool parse_session_breaks(const std::string& session, SessionDaySchedule& out) {
     out = SessionDaySchedule{};
-    if (session.find(',') == std::string::npos) return false;
+    if (session.find_first_of(native_calendar::window_separators) == std::string::npos) return false;
     constexpr int kMax = SessionDaySchedule::kMaxWindows;
     int starts[kMax];
     int ends[kMax];
@@ -521,7 +521,7 @@ bool parse_session_breaks(const std::string& session, SessionDaySchedule& out) {
         ends[declared] = end;
         ++declared;
         if (at == n || session[at] == ':') break;
-        if (session[at] != ',') return false;
+        if (!native_calendar::is_window_separator(session[at])) return false;
         ++at;
     }
     if (declared < 2) return false;
@@ -1428,7 +1428,7 @@ std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
         const auto session_end = bucket.session_end_ms();
         auto close = session_end;
         if (target_seconds_ < kSecPerDay && has_trading_session(anchor_session_)
-            && (!day || anchor_session_.find(',') != anchor_session_.npos))
+            && (!day || anchor_session_.find_first_of(native_calendar::window_separators) != anchor_session_.npos))
             close = std::min(close, session_window_close_ms(cursor, anchor_tz_, anchor_session_,
                                                            close, next_input_ms));
         if (day) close = std::min(close, day->second);
@@ -2421,7 +2421,8 @@ namespace {
 // Keep the base parser above unchanged for up to eight windows. Reparse only
 // when it reaches another window; none of these sized vectors exist otherwise.
 bool SessionDaySchedule::parse_many(const std::string& session) {
-    const auto capacity = static_cast<std::size_t>(std::count(session.begin(), session.end(), ',')) + 1;
+    const auto capacity = static_cast<std::size_t>(std::count_if(
+        session.begin(), session.end(), native_calendar::is_window_separator)) + 1;
     std::vector<int> starts(capacity);
     std::vector<int> ends(capacity);
     std::size_t declared = 0;
@@ -2453,7 +2454,7 @@ bool SessionDaySchedule::parse_many(const std::string& session) {
         ends[declared] = end;
         ++declared;
         if (at == n || session[at] == ':') break;
-        if (session[at] != ',') return false;
+        if (!native_calendar::is_window_separator(session[at])) return false;
         ++at;
     }
     if (declared < 2) return false;

@@ -23,14 +23,15 @@ struct ChartCase {
 };
 
 inline constexpr ChartCase split_charts[] = {
-    {"ksw-flags-tse7203-60", "cgs2-flags-tse7203-15", "0900-1130,1230-1545", "Asia/Tokyo", "15", "60", 70, 230, 10},
-    {"ksw-flags-tse7203-240", "cgs2-flags-tse7203-15", "0900-1130,1230-1545", "Asia/Tokyo", "15", "240", 20, 230, 0},
-    {"ksw-flags-zc1-60", "cgs2-flags-zc1-15", "1900-0745,0830-1320", "America/Chicago", "15", "60", 190, 710, 10},
-    {"ksw-flags-zc1-240", "cgs2-flags-zc1-15", "1900-0745,0830-1320", "America/Chicago", "15", "240", 50, 710, 0},
-    {"cgs2-flags-hkex700-15", "cgs2-flags-hkex700-15", "0930-1200,1300-1600", "Asia/Hong_Kong", "15", "15", 220, 220, 0},
-    {"ksw-flags-hkex700-60", "cgs2-flags-hkex700-15", "0930-1200,1300-1600", "Asia/Hong_Kong", "15", "60", 60, 220, 0},
-    {"ksw-flags-hkex700-240", "ksw-flags-hkex700-240", "0930-1200,1300-1600", "Asia/Hong_Kong", "240", "240", 20, 20, 0},
-    {"ksw-flags-hkex700-240", "cgs2-flags-hkex700-15", "0930-1200,1300-1600", "Asia/Hong_Kong", "15", "240", 20, 220, 0},
+    // Recorded on TradingView: the exchange session's comma splits legs, U joins them.
+    {"ksw-flags-tse7203-60", "cgs2-flags-tse7203-15", "0900-1130U1230-1545", "Asia/Tokyo", "15", "60", 70, 230, 10},
+    {"ksw-flags-tse7203-240", "cgs2-flags-tse7203-15", "0900-1130U1230-1545", "Asia/Tokyo", "15", "240", 20, 230, 0},
+    {"ksw-flags-zc1-60", "cgs2-flags-zc1-15", "1900-0745U0830-1320", "America/Chicago", "15", "60", 190, 710, 10},
+    {"ksw-flags-zc1-240", "cgs2-flags-zc1-15", "1900-0745U0830-1320", "America/Chicago", "15", "240", 50, 710, 0},
+    {"cgs2-flags-hkex700-15", "cgs2-flags-hkex700-15", "0930-1200U1300-1600", "Asia/Hong_Kong", "15", "15", 220, 220, 0},
+    {"ksw-flags-hkex700-60", "cgs2-flags-hkex700-15", "0930-1200U1300-1600", "Asia/Hong_Kong", "15", "60", 60, 220, 0},
+    {"ksw-flags-hkex700-240", "ksw-flags-hkex700-240", "0930-1200U1300-1600", "Asia/Hong_Kong", "240", "240", 20, 20, 0},
+    {"ksw-flags-hkex700-240", "cgs2-flags-hkex700-15", "0930-1200U1300-1600", "Asia/Hong_Kong", "15", "240", 20, 220, 0},
 };
 
 inline std::string arm(const ChartCase& c) {

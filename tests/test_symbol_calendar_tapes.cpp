@@ -27,7 +27,7 @@
 //    setter does, a day missing fails the run naming it, and days out of order
 //    are refused. The days a run begins with are consumed, so a reused host's
 //    next announcement starts from none; a day key whose index is no decimal
-//    number is no day; a count that is no number >= 0 removes the calendar.
+//    number is no day; an invalid count is refused before installation.
 // 5. The calendar's slots are an intraday chart's bars and a 1D chart's days:
 //    a W or M chart's bars are no calendar day, so it reads its own history,
 //    with the calendar installed as without it. Its period boundaries are the
@@ -46,6 +46,7 @@
 #include <fstream>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -457,18 +458,26 @@ void test_metadata_per_run() {
     malformed.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
     CHECK(malformed.last_error().find("symbol calendar: session day 1 of 2 is missing")
           != std::string::npos);
-    // A count that is no number >= 0 removes the calendar.
+    // An invalid announcement cannot erase the installed sessions.
     for (const double count : {std::nan(""), -1.0}) {
-        CalendarHost removed(Probe::Flags, "1800-1700", "America/New_York");
-        send_calendar(removed, calendar, 2, {0, 1});
-        removed.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-        CHECK(removed.last_error().empty());
-        CHECK(removed.symbol_calendar().size() == 2);
-        removed.set_syminfo_metadata("symbol_calendar_days", count);
-        CHECK(removed.symbol_calendar().empty());
-        removed.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-        CHECK(removed.last_error().empty());
-        CHECK(removed.symbol_calendar().empty());
+        CalendarHost installed(Probe::Flags, "1800-1700", "America/New_York");
+        send_calendar(installed, calendar, 2, {0, 1});
+        installed.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+        CHECK(installed.last_error().empty());
+        CHECK(installed.symbol_calendar().size() == 2);
+        const auto previous = installed.symbol_calendar();
+        bool rejected = false;
+        try {
+            installed.set_syminfo_metadata("symbol_calendar_days", count);
+        } catch (const std::invalid_argument& error) {
+            rejected = std::string(error.what()) == "integer out of range";
+        }
+        // Derived from the rule; the old value had no TradingView reading.
+        CHECK(rejected && installed.symbol_calendar() == previous);
+        installed.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+        CHECK(installed.last_error().empty());
+        // Derived from the rule; the old value had no TradingView reading.
+        CHECK(installed.symbol_calendar() == previous);
     }
 }
 

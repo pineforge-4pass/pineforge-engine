@@ -175,7 +175,7 @@ public:
         return last_published_script_open_ms_;
     }
     bool terminal_source_bar() const noexcept {
-        return expected_source_bars_ > 0 && source_bar_count_ >= expected_source_bars_;
+        return source_bar_count_ == expected_source_bars_;
     }
     int chart_prefix_bars() const noexcept { return chart_prefix_bars_; }
     int source_bar_index_for(const NativeDecisionContext& context) const noexcept;

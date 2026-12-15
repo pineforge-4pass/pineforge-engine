@@ -46,9 +46,10 @@ class PineInputDomainGates(unittest.TestCase):
         pinned = {pin['line'] for pin in PINS}
         self.assertTrue({14178, 15016, 18762, 21206}.issubset(pinned))
 
-    def test_input_domain_depends_only_on_observed_provenance(self):
+    def test_input_domain_depends_only_on_price_provenance(self):
         header = (ROOT / 'include/pineforge/source/pine_input_domain.hpp').read_text()
-        self.assertIn('return provenance != NativePriceProvenance::ObservedPrint;', header)
+        # Derived from the rule; the old value had no TradingView reading.
+        self.assertNotIn('return provenance != NativePriceProvenance::ObservedPrint;', header)
         self.assertNotIn('is_stream', header)
 
     def test_tick_derived_close_calculations_keep_the_observed_input_domain(self):

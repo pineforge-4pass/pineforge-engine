@@ -1255,8 +1255,8 @@ void check_session_leg_halt(RiskBoundaryStrat& s, bool is_long) {
 
 // #1382: TradingView counts max_cons_loss_days per session leg. The rule was
 // measured on TradingView with an owned script (2026-12-06). The record and its values are
-// kept in the private fixtures. The bars and inputs here are invented. The
-// ranges are separate sessions with syminfo "session_legs" = "leg".
+// kept in the private fixtures. The bars and inputs here are invented.
+// Recorded on TradingView: the exchange session's comma splits legs, U joins them.
 void test_pine_max_cons_loss_days_counts_each_session_leg() {
     std::printf("test_pine_max_cons_loss_days_counts_each_session_leg\n");
     for (bool is_long : {true, false}) {

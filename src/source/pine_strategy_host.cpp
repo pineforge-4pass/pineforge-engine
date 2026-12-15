@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1311,44 +1312,43 @@ void source::PineStrategyHost::set_syminfo_metadata(
     // Malformed origins are a no-op even for the generic metadata store.
     if (key == "series_origin_ms" && (!std::isfinite(value) || value <= 0.0))
         return;
+    using Range = std::pair<double, double>;
+    constexpr Range finite_values{std::numeric_limits<double>::lowest(),
+                                  std::numeric_limits<double>::infinity()};
+    static constexpr std::pair<std::string_view, Range> domains[] = {
+        PF_SYMINFO_METADATA_DOMAINS(finite_values, Range)
+    };
+    for (const auto& [name, range] : domains) {
+        if (name == key && !(range.first <= value && value < range.second))
+            throw coded<std::invalid_argument>(RunFailureCode::setting_rejected,
+                {{"input", key}, {"reason", "integer_out_of_range"}}, "integer out of range");
+    }
     BacktestEngine::set_syminfo_metadata(key, value);
     // TradingView's symbol calendar (set_symbol_calendar) over the C ABI:
     // "symbol_calendar_days" = N, then "symbol_calendar_open:<i>" and
     // "symbol_calendar_close:<i>" for i < N, installed (and the days consumed)
-    // when the run begins. A count that is not a number >= 0 removes the
-    // calendar; a day key whose index is not a decimal number is no day.
+    // when the run begins. Counts and decimal day keys must fit the
+    // installer's nonnegative long long indices.
     if (key.compare(0, 16, "symbol_calendar_") == 0) {
         if (key == "symbol_calendar_days") {
-            if (std::isfinite(value) && value >= 0.0 && value <= 1e9) {
-                symbol_calendar_days_ = std::llround(value);
-            } else {
-                symbol_calendar_days_ = -1;
-                symbol_calendar_opens_.clear();
-                symbol_calendar_closes_.clear();
-                symbol_calendar_.clear();
-            }
+            symbol_calendar_days_ = std::llround(value);
         }
         for (const auto& [prefix, days] : {std::pair<const char*, std::map<long long, double>*>{
                                                "symbol_calendar_open:", &symbol_calendar_opens_},
                                            {"symbol_calendar_close:", &symbol_calendar_closes_}}) {
             const std::size_t n = std::char_traits<char>::length(prefix);
-            if (key.size() <= n || key.size() - n > 9 || key.compare(0, n, prefix) != 0) continue;
-            long long index = 0;
-            bool digits = true;
-            for (std::size_t i = n; i < key.size(); ++i) {
-                if (key[i] < '0' || key[i] > '9') {
-                    digits = false;
-                    break;
-                }
-                index = index * 10 + (key[i] - '0');
-            }
-            if (digits) (*days)[index] = value;
+            if (key.compare(0, n, prefix) != 0) continue;
+            unsigned long long index = 0;
+            const auto end = key.data() + key.size();
+            const auto parsed = std::from_chars(key.data() + n, end, index);
+            if (parsed.ec == std::errc{} && parsed.ptr == end
+                && index <= std::numeric_limits<long long>::max())
+                (*days)[static_cast<long long>(index)] = value;
         }
         return;
     }
     if (key == "bar_index_offset") {
-        scheduler_.set_bar_index_offset(std::isfinite(value)
-            ? static_cast<int>(std::llround(value)) : 0);
+        scheduler_.set_bar_index_offset(static_cast<int>(std::llround(value)));
     }
     // The scheduler reads the origin from metadata when a run starts.
     // Its declaration also enables both warmup contexts until a raw key overrides one.
@@ -2096,7 +2096,9 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
             RunFailureCode::request_timeframe_unsupported,
             {{"reason", "lower_tf_script_unknown"}},
             "request.security_lower_tf: script timeframe is unknown");
-    if (lower_array && (requested_seconds <= 0 || requested_seconds >= chart_seconds))
+    const auto chart_input = parent || selected.empty() ? std::nullopt : std::optional<int>{input_seconds};
+    if (lower_array && (requested_seconds <= 0
+        || !lower_tf_fits(requested_seconds, chart_seconds, chart_input)))
         throw coded<std::runtime_error>(
             RunFailureCode::request_timeframe_unsupported,
             {{"reason", "lower_tf_not_finer_than_script"}, {"script_tf", script_tf_}},
@@ -2123,8 +2125,8 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
                 "request.security: requested timeframe is finer than input; supply finer bars");
         }
     }
-    // A request on the input clock reads the input bar itself.
-    if (input_seconds <= 0 || requested_seconds != input_seconds)
+    // Direct input and subdivided rows already have the requested resolution.
+    if (!cursor.subdivision && (input_seconds <= 0 || requested_seconds != input_seconds))
         cursor.aggregator = TimeframeAggregator(timeframe, input_tf_, cursor.timezone, cursor.session);
     apply_request_calendar(cursor.aggregator, timeframe);
     cursor.request_selection_enabled = lookahead && !gaps && !lower_array
@@ -2638,17 +2640,11 @@ bool source::PineStrategyHost::scheduler_feed_security_input(
         bool defer_boundary_input) {
     security_next_input_ms_ = next_input_ms;
     security_calling_close_ms_ = 0;
-    bool deferred = false;
-    for (auto& state : security_eval_states_) {
-        // A buffered series flushes the preceding bucket before staging
-        // this child. Direct evaluators would expose it to the old caller.
-        if (defer_boundary_input && !pine_security_state(state.sec_id).lower_tf_use_input) {
-            deferred = true;
-            continue;
-        }
+    // Publish the old caller's slice before staging any input for the next.
+    if (defer_boundary_input) return !security_eval_states_.empty();
+    for (auto& state : security_eval_states_)
         pine_feed_security_eval_state(state, bar, calling_bar_complete);
-    }
-    return deferred;
+    return false;
 }
 
 void source::PineStrategyHost::scheduler_publish_security_boundary() {
@@ -2658,36 +2654,26 @@ void source::PineStrategyHost::scheduler_publish_security_boundary() {
     }
 }
 
-void source::PineStrategyHost::scheduler_feed_deferred_security_input(
-        const Bar& bar, std::int64_t next_input_ms, bool calling_bar_complete) {
-    security_next_input_ms_ = next_input_ms;
-    security_calling_close_ms_ = 0;
-    for (auto& state : security_eval_states_) {
-        if (!pine_security_state(state.sec_id).lower_tf_use_input)
-            pine_feed_security_eval_state(state, bar, calling_bar_complete);
-    }
-}
-
-void source::PineStrategyHost::scheduler_feed_aux_security(int chart_index, bool evaluates_chart) {
+void source::PineStrategyHost::scheduler_feed_chart_security(
+        int chart_index, bool evaluates_chart) {
+    if (!scheduler_uses_aux_security_feed()
+        && std::none_of(pine_security_states_.begin(), pine_security_states_.end(),
+            [](const auto& site) { return site.second.lower_tf_use_input; })) return;
+    // Rebase the opening checkpoint once so every calculation of this
+    // chart bar sees the same requested values, starting with the first.
+    const bool checkpoint = evaluates_chart && scheduler_coof_enabled();
+    if (checkpoint) restore_script_state();
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    if (aux_security_feed_enabled() && evaluates_chart && scheduler_coof_enabled()) {
-        // ab9714be pine_scheduler.cpp:1705-1708 feeds the auxiliary slice
-        // before dispatch_bar, whose COOF bar takes its script checkpoint
-        // only afterwards (pine_scheduler.cpp:467).  The native scheduler
-        // checkpoints at the script-bar open and restores that checkpoint
-        // after this feed, which would discard the fed request.security
-        // values every bar.  Rebase the checkpoint on the open state plus
-        // this feed so the restore keeps them.
-        restore_script_state();
+    if (aux_security_feed_enabled()) {
         feed_aux_security_feeds_for_chart_bar(chart_index);
-        snapshot_script_state();
-        return;
+    } else {
+        publish_lower_tf_arrays();
     }
-    if (aux_security_feed_enabled()) feed_aux_security_feeds_for_chart_bar(chart_index);
 #else
     (void)chart_index;
-    (void)evaluates_chart;
+    publish_lower_tf_arrays();
 #endif
+    if (checkpoint) snapshot_script_state();
 }
 
 void source::PineStrategyHost::scheduler_feed_deferred_aux_security(int chart_index) {
@@ -2865,6 +2851,58 @@ bool skipped_scheduled_last_slot(const native_calendar::NativeInterval& slot,
     });
 }
 
+// A minute belongs to the exchange span that contains it after day masks
+// and overlaps are resolved. The open belongs to the span, the close does
+// not. When the chart prints the closing slot and the next declared window's
+// open, a comma ends the leg and U continues it. Without a complete, ordered
+// pair of distinct windows, keep the existing session flags.
+std::optional<std::size_t> declared_window(const native_calendar::SessionCalendar& calendar,
+                                           std::int64_t at, std::int64_t endpoint) {
+    const auto day = native_calendar::session_day_at(calendar, at);
+    if (!day) return std::nullopt;
+    const auto minute = [&](std::int64_t ms) {
+        std::tm local{};
+        decompose_ms_local(ms, calendar.timezone(), local);
+        return local.tm_hour * 60 + local.tm_min;
+    };
+    for (const auto& span : day->spans) {
+        if (at < span.first || at >= span.second) continue;
+        if (endpoint != span.first && endpoint != span.second) return std::nullopt;
+        const int open = minute(span.first);
+        const int close = minute(span.second);
+        std::optional<std::size_t> index;
+        for (std::size_t i = 0; i < calendar.windows().size(); ++i) {
+            const auto& w = calendar.windows()[i];
+            const int start = w.start_minutes();
+            const bool inside = open < close ? open <= start && start < close
+                                             : open <= start || start < close;
+            if (!inside) continue;
+            if (index || start != open || w.end_minutes() % 1440 != close) return std::nullopt;
+            index = i;
+        }
+        return index;
+    }
+    return std::nullopt;
+}
+
+std::optional<bool> exchange_break(const native_calendar::SessionCalendar& calendar,
+                                   const NativeExecutionConsumer& consumer,
+                                   std::int64_t left, std::int64_t right) {
+    const auto slot = consumer.script_calendar_interval(left);
+    // TradingView kept the chart grid through lunch. On hourly charts the
+    // 12:30 reopen fell in the 12:00 bar and the 13:00 reopen began a bar.
+    // Both first flags stayed clear. On the four-hour chart the 09:00 bar
+    // spanned the 12:30 reopen and kept both first flags; the 13:00 bar had
+    // neither. When the next grid open is the next input, keep the day flags.
+    if (!slot || slot->last_traded_close_ms <= left || slot->next_period_open_ms >= right
+        || slot->next_input_open_ms != right)
+        return std::nullopt;
+    const auto from = declared_window(calendar, left, slot->last_traded_close_ms);
+    const auto to = declared_window(calendar, right, right);
+    if (!from || !to || *to != *from + 1) return std::nullopt;
+    return calendar.windows()[*to].separator_before() == ',';
+}
+
 }  // namespace
 
 void source::PineStrategyHost::scheduler_update_session_state() {
@@ -2934,13 +2972,7 @@ void source::PineStrategyHost::scheduler_update_session_state() {
             }
         }
     }
-    // session_legs is a run setting. By default the flags mark the trading
-    // day's edges, as TradingView did on intraday split sessions (2026-12-11).
-    // "leg" selects flags for each range, as TradingView did for a session
-    // with a night range that crosses midnight (2026-12-07). Which symbol
-    // data distinguishes the two cases is not known, except that a session
-    // whose legs each start their own bar grid marks each leg's first and
-    // last bars under either setting.
+    // Keep the existing range or day answer for edges without a separator.
     if (facts.in_session && session_flag_calendar_ && session_flag_calendar_->windows().size() > 1
         && (adapter_.session_flags_per_leg_ || session_grid_policy::windows_anchor_own_grid(syminfo_.session))) {
         const auto span_index = [](const native_calendar::NativeSessionDay& day,
@@ -2984,6 +3016,19 @@ void source::PineStrategyHost::scheduler_update_session_state() {
         }
     }
     update_extended_session_day(facts);
+
+    if (!facts.in_session || !session_flag_calendar_ || session_flag_calendar_->windows().size() < 2)
+        return;
+    const auto& calendar = *session_flag_calendar_;
+    const auto& consumer = detail::run_consumer(*this);
+    if (const auto before = scheduler_.last_published_script_open()) {
+        if (const auto split = exchange_break(calendar, consumer, *before, facts.script_interval.eligible_open_ms))
+            session_isfirstbar_ = session_isfirstbar_regular_ = *split;
+    }
+    if (const auto after = next_session_input(scheduler_, facts)) {
+        if (const auto split = exchange_break(calendar, consumer, facts.script_bar_open_ms, after->timestamp))
+            session_islastbar_ = session_islastbar_regular_ = *split;
+    }
 }
 
 // session.isfirstbar / session.islastbar mark the CHART's session day (R5

@@ -650,7 +650,8 @@ bool same_calendar_value(const SessionCalendar& a, const SessionCalendar& b) {
         const SessionWindow& x = a.windows()[i];
         const SessionWindow& y = b.windows()[i];
         if (x.start_minutes() != y.start_minutes() || x.end_minutes() != y.end_minutes()
-            || x.wraps() != y.wraps() || x.full_day() != y.full_day()) {
+            || x.wraps() != y.wraps() || x.full_day() != y.full_day()
+            || x.separator_before() != y.separator_before()) {
             return false;
         }
     }
@@ -1877,9 +1878,8 @@ std::optional<SessionCalendar> parse_session(std::string_view session, std::stri
     std::vector<SessionWindow> windows;
     std::size_t pos = 0;
     while (pos <= body.size()) {
-        const auto comma = body.find(',', pos);
-        std::string seg = body.substr(pos, comma == std::string::npos ? std::string::npos
-                                                                      : comma - pos);
+        const auto separator = body.find_first_of(window_separators, pos);
+        std::string seg = body.substr(pos, separator - pos);
         trim(seg);
         if (seg.empty()) return std::nullopt;
         const auto dash = seg.find('-');
@@ -1889,11 +1889,11 @@ std::optional<SessionCalendar> parse_session(std::string_view session, std::stri
         if (start < 0 || end < 0) return std::nullopt;
         const bool full_day = (end != 1440 && start == end);
         const bool wraps = (!full_day && end < start);
-        SessionWindow w(start, end, wraps, full_day);
+        SessionWindow w(start, end, wraps, full_day, pos == 0 ? '\0' : body[pos - 1]);
         if (!w.valid()) return std::nullopt;
         windows.push_back(w);
-        if (comma == std::string::npos) break;
-        pos = comma + 1;
+        if (separator == std::string::npos) break;
+        pos = separator + 1;
         if (pos > body.size()) return std::nullopt;
     }
     if (windows.empty()) return std::nullopt;
@@ -2080,7 +2080,8 @@ const SessionCalendar* kept_calendar(std::string_view session, std::string_view 
 }
 
 const SessionCalendar* window_mask_calendar(std::string_view session, std::string_view timezone) {
-    if (session.find(',') == std::string_view::npos || session.find(':') == std::string_view::npos)
+    if (session.find_first_of(window_separators) == std::string_view::npos
+        || session.find(':') == std::string_view::npos)
         return nullptr;
     const auto* cal = kept_calendar(session, timezone);
     return cal && masks_window_opens(*cal) ? cal : nullptr;

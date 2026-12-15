@@ -9,8 +9,9 @@
 namespace {
 using namespace pineforge;
 
-constexpr char kClippedRanges[] = "0230-0453,0600-0852:1234567";
-constexpr char kReopenWithinBar[] = "0100-0330,0430-0737:1234567";
+// Recorded on TradingView: the exchange session's comma splits legs, U joins them.
+constexpr char kClippedRanges[] = "0230-0453U0600-0852:1234567";
+constexpr char kReopenWithinBar[] = "0100-0330U0430-0737:1234567";
 constexpr std::int64_t kMinute = 60'000;
 constexpr std::int64_t kDay = 1440 * kMinute;
 constexpr std::int64_t kStart = 1'894'579'200'000LL;  // Synthetic UTC day

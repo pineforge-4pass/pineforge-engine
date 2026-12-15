@@ -21,12 +21,14 @@ Bar flat(int at, double close) {
 using Row = std::vector<std::pair<int, double>>;
 
 struct Intrabars final : source::PineStrategyHost {
+    explicit Intrabars(const char* tf = "1") : timeframe(tf) {}
+    const char* timeframe;
     Row current;
     std::vector<Row> rows;
 
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_lower_tf_eval(0, other_symbol, "1", input_tf_);
+        register_security_lower_tf_eval(0, other_symbol, timeframe, input_tf_);
     }
     void evaluate_security(int id, const Bar& bar, bool complete) override {
         if (!complete) return;
@@ -55,6 +57,51 @@ void run_chart(source::PineStrategyHost& host) {
     host.run(chart.data(), static_cast<int>(chart.size()), "5", "5");
 }
 
+// Recorded on TradingView: request.security_lower_tf at equal timeframes
+// returns exactly the chart minute.
+void equal_timeframe_returns_the_chart_minute() {
+    struct Minutes final : source::PineStrategyHost {
+        std::vector<Bar> current;
+        std::vector<std::vector<Bar>> rows;
+
+        void configure_security_evaluators() override {
+            security_eval_states_.clear();
+            register_security_lower_tf_eval(0, "1", input_tf_);
+        }
+        void evaluate_security(int id, const Bar& bar, bool publish) override {
+            if (!publish) return;
+            if (security_lower_tf_sub_bar_index(id) == 0) current.clear();
+            current.push_back(bar);
+        }
+        void on_source_bar(const Bar&) override { rows.push_back(current); }
+    } host;
+    const Bar chart[] = {
+        {1445, 1445, 1440, 1440, 1, 1764220740000LL - minute},
+        {1440, 1445, 1440, 1445, 1, 1764220740000LL},
+    };
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session("24x7");
+    host.run(chart, 2, "1", "1");
+    if (!host.last_error().empty() || host.rows.size() != 2)
+        std::fprintf(stderr, "NOT COMPARED: error '%s'/empty, chart minutes %zu/2\n",
+                     host.last_error().c_str(), host.rows.size());
+    assert(host.last_error().empty() && host.rows.size() == 2);
+    auto cursor = host.make_runtime_security_cursor("1", false, false, true);
+    std::vector<Bar> runtime;
+    for (std::uint64_t i = 0; i < 2; ++i) {
+        cursor.feed({chart[i], i, i + 1}, [&](const Bar& bar, bool publish) {
+            if (publish) runtime.push_back(bar);
+        }, [&] { runtime.clear(); });
+        for (const auto* row : {&host.rows[i], &runtime}) {
+            assert(row->size() == 1);
+            const auto& bar = row->front();
+            assert(bar.timestamp == chart[i].timestamp);
+            assert(bar.open == chart[i].open && bar.close == chart[i].close);
+            assert((bar.close > bar.open) == (i == 1));
+        }
+    }
+}
+
 void bars_inside_each_chart_interval() {
     Intrabars host;
     const std::vector<Bar> feed = {
@@ -77,6 +124,30 @@ void bars_inside_each_chart_interval() {
     assert(host.last_error().empty() && host.rows.size() == expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i)
         assert(host.rows[i] == expected[i]);
+}
+
+// Recorded on TradingView: a child crossing a five-minute boundary
+// belongs to the later chart bar. A child ending at a chart close is included.
+void children_belong_to_the_interval_containing_their_close() {
+    Intrabars host("2");
+    const Bar chart[] = {flat(10, 10), flat(15, 15)};
+    const Bar feed[] = {flat(10, 1), flat(12, 2), flat(14, 3), flat(16, 4), flat(18, 5)};
+    const std::int64_t ends[] = {12 * minute, 14 * minute, 16 * minute, 18 * minute, 20 * minute};
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session("24x7");
+    host.set_syminfo_string("tickerid", chart_symbol);
+    const bool installed = host.set_symbol_feed(other_symbol, "2", feed, ends, 5);
+    if (!installed)
+        std::fprintf(stderr, "NOT COMPARED: feed installed %d/1: %s\n",
+                     installed, host.last_error().c_str());
+    assert(installed);
+    host.run(chart, 2, "5", "5");
+    if (!host.last_error().empty() || host.rows.size() != 2)
+        std::fprintf(stderr, "NOT COMPARED: error '%s'/empty, chart bars %zu/2\n",
+                     host.last_error().c_str(), host.rows.size());
+    assert(host.last_error().empty() && host.rows.size() == 2);
+    const std::vector<Row> expected = {{{0, 1}, {1, 2}}, {{0, 3}, {1, 4}, {2, 5}}};
+    assert(host.rows == expected);
 }
 
 void missing_feed_matches_scalar() {
@@ -168,6 +239,17 @@ void coarser_request_matches_chart_error() {
     assert(std::string(run_failure_code_of(chart)) == "request_timeframe_unsupported");
     assert(named.last_error() == chart.last_error());
     assert(std::string(run_failure_code_of(named)) == run_failure_code_of(chart));
+
+    Intrabars equal("5");
+    const std::int64_t chart_end = bar.timestamp + 5 * minute;
+    const bool ready = equal.set_symbol_feed(other_symbol, "5", &bar, &chart_end, 1);
+    if (!ready)
+        std::fprintf(stderr, "NOT COMPARED: feed installed %d/1: %s\n",
+                     ready, equal.last_error().c_str());
+    assert(ready);
+    run_chart(equal);
+    assert(std::string(run_failure_code_of(equal)) == "request_timeframe_unsupported");
+    assert(equal.last_error().find("must be finer than script timeframe '5'") != std::string::npos);
 }
 
 void history_in_a_chart_gap() {
@@ -247,7 +329,9 @@ void arrays_on_an_aggregated_chart() {
                          host->last_error().c_str(), host->rows.size(), chart.size());
         assert(host->last_error().empty() && host->rows.size() == chart.size());
     }
-    const std::vector<Row> expected = {{{0, 31}, {1, 17}}, {{0, 29}}};
+    // expectation corrected: first bar -> second bar for the child
+    // closing at minute sixteen, because the close determines ownership.
+    const std::vector<Row> expected = {{{0, 31}}, {{0, 17}, {1, 29}}};
     assert(direct.rows == expected);
     assert(aggregated.rows == direct.rows);
 }
@@ -272,7 +356,9 @@ int main(int argc, char** argv) {
         chart_lower_tf_feed();
         return 0;
     }
+    equal_timeframe_returns_the_chart_minute();
     bars_inside_each_chart_interval();
+    children_belong_to_the_interval_containing_their_close();
     missing_feed_matches_scalar();
     coarser_request_matches_chart_error();
     history_in_a_chart_gap();

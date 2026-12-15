@@ -133,7 +133,7 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 // Currently valid session syntax, parsed once into an immutable value:
 //   empty or "24x7"                         all-day every day, origin 00:00
 //   HHMM-HHMM                               one window; 2400 is a legal end
-//   HHMM-HHMM,HHMM-HHMM                     comma-separated union
+//   HHMM-HHMM,HHMM-HHMM or HHMM-HHMMUHHMM-HHMM   union; retain the separator
 //   start == end                            24h wrap from that clock (1700-1700)
 //   end < start                             overnight wrap (1800-1700, 2200-0200)
 //   :1234567                                day mask, 1=Sun .. 7=Sat, after the windows
@@ -248,6 +248,11 @@ struct TimezoneIdentityDescriptor {
 std::optional<TimezoneIdentityDescriptor>
 timezone_identity_descriptor(std::string_view timezone);
 
+inline constexpr std::string_view window_separators = ",U";
+inline constexpr bool is_window_separator(char c) noexcept {
+    return window_separators.find(c) != std::string_view::npos;
+}
+
 class SessionWindow {
 public:
     SessionWindow() = default;
@@ -262,15 +267,18 @@ public:
     int end_minutes() const noexcept { return end_minutes_; }
     bool wraps() const noexcept { return wraps_; }
     bool full_day() const noexcept { return full_day_; }
+    char separator_before() const noexcept { return separator_before_; }
 
 private:
     friend std::optional<SessionCalendar> parse_session(std::string_view, std::string_view);
-    SessionWindow(int start, int end, bool wraps, bool full_day)
-        : start_minutes_(start), end_minutes_(end), wraps_(wraps), full_day_(full_day) {}
+    SessionWindow(int start, int end, bool wraps, bool full_day, char separator)
+        : start_minutes_(start), end_minutes_(end), wraps_(wraps), full_day_(full_day),
+          separator_before_(separator) {}
     int start_minutes_ = 0;  // [0, 1440)
     int end_minutes_ = 0;    // (0, 1440]; 1440 = 24:00
     bool wraps_ = false;
     bool full_day_ = false;
+    char separator_before_ = '\0';  // The first window has no separator.
 };
 
 // Parsed session. Default and moved-from objects are invalid. Windows, mask,

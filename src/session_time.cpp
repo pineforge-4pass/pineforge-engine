@@ -632,8 +632,8 @@ static int parse_session_start_minutes(const std::string& session) {
     trim_inplace(windows);
     if (windows.empty())
         return -1;
-    // First window is everything before the first comma
-    std::size_t comma = windows.find(',');
+    // The first declared window sets the origin.
+    std::size_t comma = windows.find_first_of(native_calendar::window_separators);
     std::string first = (comma == std::string::npos) ? windows
                                                      : windows.substr(0, comma);
     trim_inplace(first);
@@ -725,10 +725,9 @@ int session_clock_minutes(const std::string& s, std::size_t at) {
 // A malformed leg contributes no pair and does not hide a later leg.
 bool next_session_window(const std::string& windows, std::size_t& pos, int& start, int& end) {
     while (pos <= windows.size()) {
-        const std::size_t comma = windows.find(',', pos);
-        std::string win = windows.substr(pos, comma == std::string::npos
-                                                  ? std::string::npos : comma - pos);
-        pos = comma == std::string::npos ? windows.size() + 1 : comma + 1;
+        const std::size_t separator = windows.find_first_of(native_calendar::window_separators, pos);
+        std::string win = windows.substr(pos, separator - pos);
+        pos = separator == std::string::npos ? windows.size() + 1 : separator + 1;
         trim_inplace(win);
         const std::size_t dash = win.find('-');
         if (dash == std::string::npos || dash < 4) continue;
@@ -746,6 +745,8 @@ bool next_session_window(const std::string& windows, std::size_t& pos, int& star
 void session_day_list(const std::string& session, std::string& windows,
                       std::unordered_set<int>& days) {
     parse_day_filter(session, windows, &days);
+    // Membership and session clocks see every window across a joined break.
+    std::replace(windows.begin(), windows.end(), 'U', ',');
     std::size_t pos = 0;
     int start, end;
     if (days.empty() && next_session_window(windows, pos, start, end)
@@ -1520,10 +1521,7 @@ bool local_time_in_session_windows(const std::string& windows_body,
     if (windows_body.empty() || windows_body == "24x7")
         return true;
 
-        // An end at or before the start is on the next day: a wrapping
-        // window ("1800-1700"), and a window whose start equals its end
-        // ("1700-1700" on OANDA forex, "0000-0000"), which is TradingView's
-        // 24-hour session -- every bar belongs to it (finding 455).
+    // The shared day predicate also handles wrapping and full-day windows.
     return local_time_in_session_days(windows_body, local_tm, {});
 }
 
@@ -2371,7 +2369,8 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
     // A split day starting at night trades for the next listed date.
     // Its first night opens on the preceding trading date, which need
     // not be the preceding civil date.
-    if (session.find(',') == std::string::npos) return std::nullopt;
+    if (session.find_first_of(native_calendar::window_separators) == std::string::npos)
+        return std::nullopt;
     auto& cache = arg_cache(session, tz);
     const auto& parsed = cache.parsed;
     if (parsed.windows.size() < 2 || std::none_of(parsed.windows.begin(), parsed.windows.end(),

@@ -307,6 +307,8 @@ set(TEST_SOURCES
     test_o_close_pct_day_anchor
     test_oanda_lazy_close
     test_historical_security_lookahead_projection
+    test_security_slot_append
+    test_security_slot_rewrite
     test_security_range_start_na_warmup
     test_security_range_start_bucket_gating
     test_chart_ema_na_warmup
@@ -469,6 +471,7 @@ set(TEST_SOURCES
     test_entry_bar_margin_path
     test_m_admission_36
     test_issue_1391_split_session_leg_flags
+    test_session_day_flags
     test_chart_tf_security_split_feed
     test_risk_max_intraday_loss_tv
     test_aapl15_margin_brackets

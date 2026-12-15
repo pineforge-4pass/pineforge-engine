@@ -3,6 +3,7 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/native_calendar.hpp>
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -16,6 +17,18 @@ inline constexpr const char* kNativeDriverSemanticVersion = "native-driver/v5";
 inline constexpr const char* kNativeConsumerSemanticVersion = "native-consumer/v10";
 inline constexpr const char* kNativeCalendarSemanticVersion = "native-calendar/v1";
 
+// Stable driver byte and whether the price belongs to a modeled bar path.
+#define PF_NATIVE_PRICE_ORIGINS(X) \
+    X(Confirmed,             0, true)  \
+    X(ObservedPrint,         1, false) \
+    X(ModeledOHLCOpen,       2, true)  \
+    X(ModeledOHLCClose,      3, true)  \
+    X(CarriedOpen,           4, true)  \
+    X(AfterCalculationClose, 5, true)  \
+    X(PartialFinalized,      6, false) \
+    X(Calculation,           7, false) \
+    X(CurrentExecution,      8, false)
+
 /// Where a driver point's price came from. Confirmed is a confirmed input bar's
 /// own label; ObservedPrint a realtime tick; the two ModeledOHLC values and
 /// AfterCalculationClose are the modeled waypoints of a confirmed bar's path;
@@ -24,16 +37,28 @@ inline constexpr const char* kNativeCalendarSemanticVersion = "native-calendar/v
 /// itself; CurrentExecution a synchronous execute_current. A host reads it off
 /// NativeDecisionContext::coordinate and never has to infer it.
 enum class NativePriceProvenance : std::uint8_t {
-    Confirmed = 0,
-    ObservedPrint = 1,
-    ModeledOHLCOpen = 2,
-    ModeledOHLCClose = 3,
-    CarriedOpen = 4,
-    AfterCalculationClose = 5,
-    PartialFinalized = 6,
-    Calculation = 7,
-    CurrentExecution = 8,
+#define PF_PRICE_TAG(name, byte, modeled) name = byte,
+    PF_NATIVE_PRICE_ORIGINS(PF_PRICE_TAG)
+#undef PF_PRICE_TAG
 };
+
+struct NativePriceOrigin {
+    bool modeled;
+};
+
+// Metadata belongs to the origin, not to each recorded coordinate.
+inline constexpr auto kNativePriceOrigins = [] {
+    std::array<NativePriceOrigin, UINT8_MAX + 1> origins{};
+#define PF_PRICE_ORIGIN(name, byte, modeled) origins[byte] = {modeled};
+    PF_NATIVE_PRICE_ORIGINS(PF_PRICE_ORIGIN)
+#undef PF_PRICE_ORIGIN
+    return origins;
+}();
+#undef PF_NATIVE_PRICE_ORIGINS
+
+constexpr NativePriceOrigin native_price_origin(NativePriceProvenance provenance) noexcept {
+    return kNativePriceOrigins[static_cast<std::uint8_t>(provenance)];
+}
 
 /// Which leg of a modeled OHLC walk a point sits on. None is a discrete point (a
 /// calculation, an observed print); Open, High, Low and Close are the waypoints,

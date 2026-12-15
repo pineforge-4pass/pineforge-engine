@@ -126,9 +126,10 @@ int main() {
         {"cgim-flags-aapl-60-reg", "0930-1600", "America/New_York", "60"},
         {"cgs2-hist-aapl-15-reg", "0930-1600", "America/New_York", "15"},
         // Sessions without pre- or post-market: one pair.
-        {"cgs2-flags-hkex700-15", "0930-1200,1300-1600", "Asia/Hong_Kong", "15"},
-        {"cgs2-flags-tse7203-15", "0900-1130,1230-1545", "Asia/Tokyo", "15"},
-        {"cgs2-flags-zc1-15", "1900-0745,0830-1320", "America/Chicago", "15"},
+        // Recorded on TradingView: the exchange session's comma splits legs, U joins them.
+        {"cgs2-flags-hkex700-15", "0930-1200U1300-1600", "Asia/Hong_Kong", "15"},
+        {"cgs2-flags-tse7203-15", "0900-1130U1230-1545", "Asia/Tokyo", "15"},
+        {"cgs2-flags-zc1-15", "1900-0745U0830-1320", "America/Chicago", "15"},
         {"cgim-flags-es1-60-dst-mar", "1700-1600", "America/Chicago", "60"},
         {"cgim-flags-xauusd-60-dst-mar", "1800-1700", "America/New_York", "60"},
         {"cgim-flags-eurusd-60-dst-mar", "1700-1700", "America/New_York", "60"},

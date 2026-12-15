@@ -225,6 +225,84 @@ void test_multiple_of_the_seconds_feed() {
     report("15S aggregated from the 5S feed", before);
 }
 
+// Recorded on TradingView: actual minutes in order, no padding or holdback
+// from the first calculation, even when the final minute is missing.
+void test_sparse_minutes_at_first_calculation() {
+    struct Minutes final : source::PineStrategyHost {
+        std::vector<Bar> current;
+        std::vector<std::vector<Bar>> rows;
+        void configure_security_evaluators() override {
+            security_eval_states_.clear();
+            register_security_lower_tf_eval(0, "1", input_tf_);
+        }
+        void clear_security(int) override { current.clear(); }
+        void evaluate_security(int id, const Bar& bar, bool publish) override {
+            if (!publish) return;
+            const int index = security_lower_tf_sub_bar_index(id);
+            if (index == 0) current.clear();
+            CHECK(index == static_cast<int>(current.size()));
+            current.push_back(bar);
+        }
+        void on_source_bar(const Bar&) override { rows.push_back(current); }
+    } host;
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session("24x7");
+    constexpr auto start = kT0 + 105 * kMinute;  // 23:45 UTC
+    const Bar chart[] = {
+        {1440, 1450, 1440, 1445, 12, start},
+        {1445, 1445, 1440, 1440, 1, start + 15 * kMinute},
+        {1440, 1440, 1440, 1440, 0, start + 30 * kMinute},
+    };
+    const Bar coarse[] = {
+        {1440, 1450, 1440, 1450, 5, start},
+        {1450, 1450, 1445, 1445, 3, start + 5 * kMinute},
+        {1445, 1445, 1445, 1445, 4, start + 10 * kMinute},
+        chart[1],
+    };
+    // Recreate the recorded offsets, directions, endpoints and reduction
+    // with illustrative prices for the intervening minutes.
+    const int offsets[] = {0, 1, 2, 3, 4, 6, 7, 8, 10, 12, 13, 14};
+    const double closes[] = {1440, 1445, 1450, 1450, 1450, 1450, 1450, 1445, 1445, 1445, 1445, 1445};
+    std::vector<Bar> minutes;
+    for (int i = 0; i < 12; ++i) {
+        const double open = i == 1 ? 1440 : closes[i];
+        minutes.push_back({open, closes[i], open, closes[i], 1, start + offsets[i] * kMinute});
+    }
+    minutes.push_back(chart[1]);
+    const bool first = host.set_aux_security_feed(coarse, 4, "5");
+    const bool second = host.set_aux_security_finer_feed(minutes.data(), 13, "1");
+    if (!first || !second) {
+        std::fprintf(stderr, "NOT COMPARED: coarse feed %d/1, minute feed %d/1\n", first, second);
+        ++g_failures;
+        return;
+    }
+    host.run(chart, 3, "15", "15");
+    if (!host.last_error().empty() || host.rows.size() != 3) {
+        std::fprintf(stderr, "NOT COMPARED: error '%s'/empty, chart bars %zu/3\n",
+                     host.last_error().c_str(), host.rows.size());
+        ++g_failures;
+        return;
+    }
+    if (host.rows[0].size() != 12 || host.rows[1].size() != 1 || !host.rows[2].empty()) {
+        std::fprintf(stderr, "NOT COMPARED: minutes %zu/12, %zu/1, %zu/0\n",
+                     host.rows[0].size(), host.rows[1].size(), host.rows[2].size());
+        ++g_failures;
+        return;
+    }
+    double sum = 0;
+    std::string directions;
+    for (std::size_t i = 0; i < 12; ++i) {
+        const auto& bar = host.rows[0][i];
+        CHECK(bar.timestamp == start + offsets[i] * kMinute);
+        sum += bar.close;
+        directions += bar.close > bar.open ? '1' : '0';
+    }
+    CHECK(directions == "010000000000");
+    CHECK(host.rows[0].front().close == 1440 && host.rows[0].back().close == 1445);
+    CHECK(sum - 15 * chart[0].close == -4315);
+    CHECK(host.rows[1].front().timestamp == chart[1].timestamp);
+}
+
 // R4. Engine guard: the refusals have no TradingView side.
 void test_second_feed_refusals() {
     const int before = g_failures;
@@ -306,6 +384,7 @@ void test_without_the_second_feed_the_seconds_site_reads_na() {
 }  // namespace
 
 int main() {
+    test_sparse_minutes_at_first_calculation();
     test_seconds_beside_minute_1();
     test_seconds_beside_minute_5_15_30();
     test_seconds_beside_minute_from_input();

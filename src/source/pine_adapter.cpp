@@ -1111,15 +1111,6 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         }
         spec.input_tf = std::move(effective_input);
         spec.script_tf = args.script_tf.empty() ? spec.input_tf : args.script_tf;
-        // Legacy run_tf_impl used tf_ratio(), for which spelling aliases such
-        // as D and 1D are passthrough.  When the input spelling was detected
-        // (and therefore was not an explicit public argument), retain the
-        // caller's equal-duration script spelling so the generic calendar
-        // also takes its raw-label passthrough path.
-        if (args.input_tf.empty() && !spec.input_tf.empty() && !spec.script_tf.empty()
-            && tf_ratio(spec.input_tf, spec.script_tf) == 1) {
-            spec.input_tf = spec.script_tf;
-        }
     }
     spec.ticker = staged.syminfo.ticker;
     spec.tickerid = staged.syminfo.tickerid;
@@ -2091,7 +2082,8 @@ std::int64_t libc_chart_day_key(const std::string& timezone, bool utc_chart,
 PineStrategyHost::BarTime PineStrategyHost::fixture_chart_time(std::int64_t timestamp_ms) const {
     const auto seconds = static_cast<std::time_t>(timestamp_ms / 1000);
     std::tm fields{};
-    libc_day_fields(chart_timezone_, utc_day_zone(chart_timezone_), seconds, fields);
+    tz_util::ScopedTimezone guard(chart_timezone_);
+    ::localtime_r(&seconds, &fields);
     return BarTime::from_tm(fields);
 }
 

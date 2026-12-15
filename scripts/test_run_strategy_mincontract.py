@@ -154,10 +154,11 @@ class InputsRunKwargsTests(unittest.TestCase):
                          {LANE_QTY_STEP_ENV: "0.01"})
         self.assertEqual(kw["syminfo_metadata"], {"mincontract": 0.5})
 
-    def test_session_legs_reaches_the_syminfo_strings(self) -> None:
-        # #1382: runtime_overrides.session_legs goes to strategy_set_syminfo_string
-        # with the other syminfo strings.
-        kw = self.kwargs({"runtime_overrides": {"session_legs": "leg"}}, {})
+    def test_session_separator_reaches_the_engine(self) -> None:
+        # Recorded on TradingView: the exchange session's comma splits legs, U joins them.
+        session = "1700-0601U0845-1546:23456"
+        kw = self.kwargs({"runtime_overrides": {"session_legs": "leg", "session": session}}, {})
+        self.assertEqual(kw["syminfo_session"], session)
         self.assertEqual(kw["syminfo_strings"], {"session_legs": "leg"})
 
 

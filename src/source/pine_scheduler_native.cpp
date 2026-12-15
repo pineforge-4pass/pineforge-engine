@@ -507,7 +507,7 @@ void PineScheduler::input(
                 release_open_ms == std::numeric_limits<std::int64_t>::min()
                 ? 0 : host.request_chart_caller_for(release_open_ms);
         };
-    // The auxiliary slice is fed per chart bar (scheduler_feed_aux_security);
+    // The auxiliary slice is fed per chart bar (scheduler_feed_chart_security);
     // sites the kernel steps (declare_security_sites_to_kernel) are fed by
     // its own pump, right after this callback returns.
     if (uses_aux_security_feed_ || host.security_sites_kernel_routed()) {
@@ -879,19 +879,6 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     language_.is_last_tick_ = context.is_terminal_sub_bar;
     language_.history_slot_is_new_ = context.is_terminal_sub_bar;
     if (!context.is_terminal_sub_bar) return;
-    // A FeedTolerant native stream can emit a quiet carried callback for
-    // the calendar-aligned slot immediately preceding the last raw-label
-    // warmup bar. The retired source stream starts its realtime cadence from
-    // that warmup bar's next source slot, so it never published this stale
-    // callback to generated code.
-    if (retained_.is_stream && current_script_bar_valid_
-        && context.script_bar_open_ms <= current_script_bar_.timestamp) {
-        // The generic driver still dispatched a script point. Preserve the
-        // public one-hash-per-dispatch accounting without exposing it to the
-        // source callback cadence.
-        host.scheduler_record_broker_hash();
-        return;
-    }
     const bool evaluate_chart = evaluates_chart_at(context.script_bar_open_ms);
     const bool coof = host.scheduler_coof_enabled();
     Bar script_bar = value;
@@ -931,8 +918,7 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
         host.scheduler_publish_security_boundary();
     }
     const int chart_index = context.coordinate.input_interval_index;
-    if (uses_aux_security_feed_)
-        host.scheduler_feed_aux_security(chart_index, evaluate_chart);
+    host.scheduler_feed_chart_security(chart_index, evaluate_chart);
     const bool suppress_probe_tail = host.probe_suppress_tail_logic()
         && expected_source_bars_ > 0
         && source_bar_count_ + 1 >= expected_source_bars_;
@@ -963,14 +949,8 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
                                            : host.request_active_caller(),
                 deferred.chart_caller != 0 ? deferred.chart_caller
                                            : host.request_active_chart_caller());
-            if (deferred.all_security_states) {
-                (void)host.scheduler_feed_security_input(
-                    deferred.bar, deferred.next_input_ms,
-                    deferred.calling_bar_complete, false);
-            } else {
-                host.scheduler_feed_deferred_security_input(
-                    deferred.bar, deferred.next_input_ms, deferred.calling_bar_complete);
-            }
+            (void)host.scheduler_feed_security_input(
+                deferred.bar, deferred.next_input_ms, deferred.calling_bar_complete, false);
         }
         deferred_boundary_input_ = {};
     }
@@ -981,8 +961,7 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     if (terminal_source_bar()) {
         // This count ends a batch or the warm-up. The check consumes no
         // orders, so the same book can continue after the warm-up.
-        if (source_bar_count_ == expected_source_bars_)
-            host.link_.end();
+        host.link_.end();
         if (evaluate_chart && !suppress_probe_tail && !history_mode_)
             host.scheduler_record_range_end(current_script_bar_);
         if (!retained_.is_stream) host.scheduler_finish_security_sequence();

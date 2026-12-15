@@ -1,8 +1,7 @@
 // #1391: a stop that is live into the night leg of a split session fills on
 // the night leg's open bar.
 //
-// The session lists a night leg and then a day leg, and the run says that its
-// comma-separated ranges are separate sessions (session_legs = leg). The
+// The exchange session lists a night leg and a day leg separated by a comma. The
 // script takes a long market entry on the day leg's first regular bar when
 // flat, and on the day leg's last regular bar places a stop exit at that
 // bar's low. The stop is live from the next bar, the night leg's open bar.
@@ -12,9 +11,7 @@
 //     the exit is on that bar at its open.
 //   touch_fills_at_stop: the night-leg open bar opens above the stop and its
 //     low reaches it, so the exit is on that bar at the stop.
-//   session_legs_off_control: the same bars with the risk metadata off.
-//     D1 marks the day leg's open as first; the order and its fill are the
-//     same as in the first row.
+//   session_legs_off_control: the comma still marks the day leg's first bar.
 //
 // In every row the bar after the night-leg open bar also trades through the
 // stop, so an exit one bar late shows as a different exit time.

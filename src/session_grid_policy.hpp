@@ -1,5 +1,7 @@
 #pragma once
 
+#include <pineforge/native_calendar.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -8,8 +10,13 @@ namespace pineforge::session_grid_policy {
 
 // A recorded window list may have a day mask, but no additional window.
 inline bool has_windows(std::string_view session, std::string_view windows) {
-    return session.compare(0, windows.size(), windows) == 0 &&
-        (session.size() == windows.size() || session[windows.size()] == ':');
+    if (session.size() < windows.size() ||
+        (session.size() > windows.size() && session[windows.size()] != ':')) return false;
+    for (std::size_t i = 0; i < windows.size(); ++i) {
+        if (windows[i] == ',' ? !native_calendar::is_window_separator(session[i])
+                              : session[i] != windows[i]) return false;
+    }
+    return true;
 }
 
 // Allow-list for the stamp lead relative to the first trading open (#1407).
@@ -32,8 +39,9 @@ struct WindowMinutes {
 // any other list. A day mask filters dates, not windows.
 inline bool two_windows(std::string_view session, WindowMinutes& first, WindowMinutes& second) {
     constexpr std::size_t pair_size = 19;
-    if (session.size() < pair_size || session[4] != '-' || session[9] != ',' ||
-        session[14] != '-' || (session.size() > pair_size && session[pair_size] != ':')) return false;
+    if (session.size() < pair_size || session[4] != '-' || session[14] != '-' ||
+        !native_calendar::is_window_separator(session[9]) ||
+        (session.size() > pair_size && session[pair_size] != ':')) return false;
 
     // Match parse_hhmm in native_calendar.cpp, including 24:00 as a close only.
     const auto minutes = [session](std::size_t offset, bool is_close) {

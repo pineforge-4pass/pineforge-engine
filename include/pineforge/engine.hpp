@@ -1540,6 +1540,7 @@ protected:
         std::string tf;
         TimeframeAggregator aggregator;
         Bar current_bar{};
+        // Inputs observed for the current bucket, independent of history writes.
         int current_sub_bar_count = 0;
         int64_t feed_count = 0;
         int64_t eval_complete_count = 0;
@@ -2503,8 +2504,7 @@ public:
     // members (ticker / tickerid / currency / basecurrency / description /
     // volumetype / type). Unknown keys and empty values are ignored; returns
     // true when a field was set.
-    // A range with its own grid has its own first/last bars. The session
-    // mode can mark other ranges separately. Risk counters use each range.
+    // The session mode supplies a fallback when a break cannot be resolved.
     bool set_syminfo_string(const std::string& key, const std::string& value) {
         guard_native_mutation("set_syminfo_string");
         if (value.empty()) return false;
