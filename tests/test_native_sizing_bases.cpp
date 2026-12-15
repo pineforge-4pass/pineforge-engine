@@ -772,7 +772,7 @@ void book_claims_belong_to_one_position() {
             book.cycle = cycle;
             book.side = side;
             candidate.authority = book;
-            const auto left = consumer.unclaimed_units(candidate, position_qty_, position_qty_);
+            const auto left = consumer.unclaimed_units(*this, candidate, position_qty_, position_qty_);
             REQUIRE(left);
             return position_qty_ - *left;
         }

@@ -1010,7 +1010,8 @@ private:
     bool grid_boundary_holds(const BacktestEngine& engine,
                              const native_order::LiveRequest& live,
                              const native_order::MatchCursor& cursor) const;
-    std::optional<double> unclaimed_units(const native_order::LiveRequest& live,
+    std::optional<double> unclaimed_units(const BacktestEngine& engine,
+                                          const native_order::LiveRequest& live,
                                           double exposure, double basis) const;
     // L3b placement-time sizing. sizing_point_price answers the price a Sized
     // request's basis converts at when it is accepted; placement_scope_units

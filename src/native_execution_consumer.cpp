@@ -6592,13 +6592,14 @@ static std::optional<double> fraction_basis(const native_order::LiveRequest& liv
 }
 
 std::optional<double> NativeExecutionConsumer::unclaimed_units(
-        const native_order::LiveRequest& live, double exposure, double basis) const {
+        const BacktestEngine& engine, const native_order::LiveRequest& live,
+        double exposure, double basis) const {
     // Rule 10: size each plan on its own basis, then cap it in list order.
     // A repriced handle keeps its place here even when its price moves
     // to the back of the queue. Never retain references into the spill ring.
     const auto accepted = live.handle().incarnation;
     const native_order::Authority authority = live.authority;
-    const auto position = read_position(*downcast_engine_);
+    const auto position = read_position(engine);
     const double step = requests_.instance_->quantity_step;
     std::vector<std::pair<std::uint64_t, double>> plans;
     for (const auto& other : requests_.live()) {
@@ -6836,7 +6837,7 @@ std::optional<double> NativeExecutionConsumer::resolve_sized_units(
     if (!scope) return std::nullopt;
     if (fraction->claim == native_order::ScopeClaim::NetOfSiblings) {
         requests_.rethrow_book_read_failure();
-        scope = unclaimed_units(live, exposure, *scope);
+        scope = unclaimed_units(engine, live, exposure, *scope);
     }
     if (!scope || !std::isfinite(*scope) || *scope <= 0.0) return std::nullopt;
     // The native request chooses its execution basis independently of
