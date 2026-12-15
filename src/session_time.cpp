@@ -721,10 +721,9 @@ int session_clock_minutes(const std::string& s, std::size_t at) {
     return (digit[0] * 10 + digit[1]) * 60 + digit[2] * 10 + digit[3];
 }
 
-// The windows of `windows` whose two clocks read (session_clock_minutes).
-int session_window_count(const std::string& windows) {
-    int count = 0;
-    std::size_t pos = 0;
+// Read the same clock pairs for counting, filtering and building bars.
+// A malformed leg contributes no pair and does not hide a later leg.
+bool next_session_window(const std::string& windows, std::size_t& pos, int& start, int& end) {
     while (pos <= windows.size()) {
         const std::size_t comma = windows.find(',', pos);
         std::string win = windows.substr(pos, comma == std::string::npos
@@ -732,11 +731,12 @@ int session_window_count(const std::string& windows) {
         pos = comma == std::string::npos ? windows.size() + 1 : comma + 1;
         trim_inplace(win);
         const std::size_t dash = win.find('-');
-        if (dash != std::string::npos && dash >= 4 && session_clock_minutes(win, 0) >= 0
-            && session_clock_minutes(win, dash + 1) >= 0)
-            ++count;
+        if (dash == std::string::npos || dash < 4) continue;
+        start = session_clock_minutes(win, 0);
+        end = session_clock_minutes(win, dash + 1);
+        if (start >= 0 && end >= 0) return true;
     }
-    return count;
+    return false;
 }
 
 // The windows of `session` and the days it trades, as every predicate reads
@@ -746,7 +746,10 @@ int session_window_count(const std::string& windows) {
 void session_day_list(const std::string& session, std::string& windows,
                       std::unordered_set<int>& days) {
     parse_day_filter(session, windows, &days);
-    if (days.empty() && session_window_count(windows) > 1)
+    std::size_t pos = 0;
+    int start, end;
+    if (days.empty() && next_session_window(windows, pos, start, end)
+        && next_session_window(windows, pos, start, end))
         days = {2, 3, 4, 5, 6};
 }
 
@@ -762,19 +765,8 @@ bool local_time_in_session_days(const std::string& windows, const struct tm& loc
                                 const std::unordered_set<int>& days) {
     const int mod = local_tm.tm_hour * 60 + local_tm.tm_min;
     std::size_t pos = 0;
-    while (pos <= windows.size()) {
-        const std::size_t comma = windows.find(',', pos);
-        std::string win = windows.substr(pos, comma == std::string::npos
-                                                  ? std::string::npos : comma - pos);
-        pos = comma == std::string::npos ? windows.size() + 1 : comma + 1;
-        trim_inplace(win);
-        const std::size_t dash = win.find('-');
-        if (dash == std::string::npos || dash < 4)
-            continue;
-        const int sm = session_clock_minutes(win, 0);
-        int em = session_clock_minutes(win, dash + 1);
-        if (sm < 0 || em < 0)
-            continue;
+    int sm, em;
+    while (next_session_window(windows, pos, sm, em)) {
         const int ends_next_day = em <= sm && em > 0 ? 1 : 0;
         if (em <= sm)
             em += 24 * 60;
@@ -783,6 +775,7 @@ bool local_time_in_session_days(const std::string& windows, const struct tm& loc
         for (int t = mod; t < em; t += 24 * 60, ++back) {
             if (t < sm)
                 continue;
+            if (days.empty()) return true;
             const int day = ((local_tm.tm_wday - back + ends_next_day) % 7 + 7) % 7 + 1;
             if (days.count(day) != 0)
                 return true;
@@ -851,19 +844,8 @@ bool read_arg_session(const std::string& session, ArgSession& out) {
     if (windows.empty() || windows == "24x7")
         windows = "0000-0000";
     std::size_t pos = 0;
-    while (pos <= windows.size()) {
-        const std::size_t comma = windows.find(',', pos);
-        std::string win = windows.substr(pos, comma == std::string::npos
-                                                  ? std::string::npos : comma - pos);
-        pos = comma == std::string::npos ? windows.size() + 1 : comma + 1;
-        trim_inplace(win);
-        const std::size_t dash = win.find('-');
-        if (dash == std::string::npos || dash < 4)
-            continue;
-        const int sm = session_clock_minutes(win, 0);
-        const int em = session_clock_minutes(win, dash + 1);
-        if (sm < 0 || em < 0)
-            continue;
+    int sm, em;
+    while (next_session_window(windows, pos, sm, em)) {
         const int length = em <= sm ? em + 24 * 60 - sm : em - sm;
         if (length <= 0)
             continue;
@@ -1538,51 +1520,11 @@ bool local_time_in_session_windows(const std::string& windows_body,
     if (windows_body.empty() || windows_body == "24x7")
         return true;
 
-    int mod = local_tm.tm_hour * 60 + local_tm.tm_min;
-
-    std::string s = windows_body;
-    // trim_inplace is file-local; inline it here via a lambda approach would
-    // require capturing s — simpler to just duplicate the trim logic inline.
-    while (!s.empty() && std::isspace((unsigned char)s.front())) s.erase(s.begin());
-    while (!s.empty() && std::isspace((unsigned char)s.back())) s.pop_back();
-
-    std::vector<std::string> parts;
-    std::size_t pos = 0;
-    while (pos < s.size()) {
-        std::size_t comma = s.find(',', pos);
-        std::string seg = (comma == std::string::npos) ? s.substr(pos)
-                                                       : s.substr(pos, comma - pos);
-        while (!seg.empty() && std::isspace((unsigned char)seg.front())) seg.erase(seg.begin());
-        while (!seg.empty() && std::isspace((unsigned char)seg.back())) seg.pop_back();
-        if (!seg.empty())
-            parts.push_back(seg);
-        if (comma == std::string::npos)
-            break;
-        pos = comma + 1;
-    }
-    if (parts.empty())
-        parts.push_back(s);
-
-    for (const std::string& win : parts) {
-        std::size_t dash = win.find('-');
-        if (dash == std::string::npos || dash < 4 || win.size() < dash + 4)
-            continue;
-        int sm = session_clock_minutes(win, 0);
-        int em = session_clock_minutes(win, dash + 1);
-        if (sm < 0 || em < 0)
-            continue;
         // An end at or before the start is on the next day: a wrapping
         // window ("1800-1700"), and a window whose start equals its end
         // ("1700-1700" on OANDA forex, "0000-0000"), which is TradingView's
         // 24-hour session -- every bar belongs to it (finding 455).
-        if (em <= sm)
-            em += 24 * 60;
-        for (int t = mod; t < em; t += 24 * 60) {
-            if (t >= sm)
-                return true;
-        }
-    }
-    return false;
+    return local_time_in_session_days(windows_body, local_tm, {});
 }
 
 bool passes_session_filter(const std::string& session,
@@ -2051,8 +1993,6 @@ static int64_t first_traded_day_stamp_ms(int64_t stamp, const std::string& tz,
 // merged days are the symbol's D bars there (session_period_open_ms). A day
 // of 24 hours reads here too: the runtime's midnight floor puts New York's
 // Saturday 23:00 EST before a spring switch in Sunday's day.
-static const std::string kAllDaySession = "24x7";
-
 static bool wall_clock_day_bar(int64_t bar_ms, const std::string& tz,
                                const std::string& session, int64_t& open_ms,
                                int64_t& close_ms) {
@@ -2063,13 +2003,12 @@ static bool wall_clock_day_bar(int64_t bar_ms, const std::string& tz,
         && native_day_partition_index(*p, bar_ms) >= 0) {
         return false;
     }
-    const std::string& spelled = session.empty() ? kAllDaySession : session;
-    const ArgCache& cache = arg_cache(spelled, tz);
+    const ArgCache& cache = arg_cache(session, tz);
     if (!cache.ok || cache.parsed.windows.size() != 1
         || cache.parsed.windows[0].length != 24 * 60) {
         return false;
     }
-    return session_argument_bar(bar_ms, spelled, tz, CalendarPeriod::DAY, false, open_ms,
+    return session_argument_bar(bar_ms, session, tz, CalendarPeriod::DAY, false, open_ms,
                                 close_ms);
 }
 

@@ -832,6 +832,7 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
             if (split && !otc && open == security_first_chart_bar_ms_ && !chart_day_partition_.empty()
                 && chart_day_partition_.stamps.front() == open) {
                 const NativeDayPartitionScope nominal(nullptr);
+                // This non-OTC cut admits only calendar requests.
                 const auto period_open = session_period_open_ms(open, tz, sess, CalendarPeriod::DAY);
                 if ((two_leg && period_open < open)
                     || (requested == CalendarPeriod::WEEK && chart_day_partition_.week_open[0] < open)

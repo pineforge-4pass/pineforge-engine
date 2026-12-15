@@ -3302,21 +3302,15 @@ class Strategy:
                 _PATH_ORDER_INT = {"auto": 0, "high": 1, "low": 2}
                 self.lib.strategy_set_path_order(
                     state, _PATH_ORDER_INT[str(path_order).lower()])
-            # Wire chart TZ before the run so date builtins (hour/minute/
-            # dayofweek + the 1-arg function overloads) land on the same
-            # wall clock TV used at export time. Empty/None == leave the
-            # engine on its UTC fast path. See validator/_runner.py for
-            # the upstream pattern this mirrors.
-            if chart_timezone and hasattr(self.lib, "strategy_set_chart_timezone"):
-                self.lib.strategy_set_chart_timezone(state, str(chart_timezone).encode())
-            # Plumb exchange tz / session / fundamental metadata into syminfo
-            # (#19). Exchange tz feeds session.ismarket; for real-session
-            # instruments the serving layer should ALSO pass it as
-            # chart_timezone so the intraday-cap day rollover aligns.
-            if syminfo_timezone and hasattr(self.lib, "strategy_set_syminfo_timezone"):
-                self.lib.strategy_set_syminfo_timezone(state, str(syminfo_timezone).encode())
-            if syminfo_session and hasattr(self.lib, "strategy_set_syminfo_session"):
-                self.lib.strategy_set_syminfo_session(state, str(syminfo_session).encode())
+            # Chart dates and exchange sessions have separate clocks. Bind
+            # the supplied fields in order, using the setters this ABI has.
+            for setter, field in (
+                ("strategy_set_chart_timezone", chart_timezone),
+                ("strategy_set_syminfo_timezone", syminfo_timezone),
+                ("strategy_set_syminfo_session", syminfo_session),
+            ):
+                if field and hasattr(self.lib, setter):
+                    getattr(self.lib, setter)(state, str(field).encode())
             # Instrument class (syminfo.type). Unset keeps the engine's
             # "crypto" default byte-identical; per-symbol datasets pass
             # TV's value ("forex" for OANDA:EURUSD, "stock" for NASDAQ:AAPL).
@@ -4513,7 +4507,7 @@ def _tv_tzinfo(meta: dict):
             return ZoneInfo(name)
         except Exception:
             pass
-    return timezone(timedelta(hours=8))
+    return timezone(timedelta(hours=fixed["utc_plus_8"]))
 
 
 def _parse_trade_dt(s: str, tz) -> int:

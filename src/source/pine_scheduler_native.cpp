@@ -311,7 +311,8 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
                 if (!chart_periods->period_bounds(retained_.bars[i].timestamp, open, next))
                     throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                                   "N-day chart input has no period");
-                if (open >= first_ms && open != previous_open) ++expected_source_bars_;
+                if (ScriptBucketCursor::includes_open(chart_periods, first_ms, open)
+                    && open != previous_open) ++expected_source_bars_;
                 previous_open = open;
             } else if (!calendar_chart) {
                 expected_source_bars_ += counting.next(retained_.bars[i]).complete != 0U ? 1 : 0;
@@ -353,17 +354,9 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     }
     host.scheduler_prepare_script_run(chart_input, static_eligible, expected_source_bars_,
                                       !needs_aggregation);
-    // ab9714be pine_scheduler.cpp:717-804 (legacy_run_simple) never configures
-    // the request.security evaluator surface; :1249-1323 (run_tf_impl, reached
-    // by every timeframe-aware, magnified or stream overload, including the
-    // generated wrapper's run_backtest / run_backtest_full with EMPTY
-    // timeframes) configures it unconditionally after prepare_script_run()
-    // received the static-eligibility flag.  Empty timeframes only request
-    // auto-detection; only the bare run(bars, n) overload skips the surface,
-    // and the kernel reports that overload as NativeBeginArgs::simple_run.
-    // (R4-D L10o: gating on static eligibility left every request.security
-    // series na whenever a caller auto-detected the timeframe.)
-    if (!retained_.simple_run) host.scheduler_configure_security_evaluators();
+    // Register the script's requests before routing them, including when
+    // the chart timeframe was inferred from the input.
+    host.scheduler_configure_security_evaluators();
     uses_aux_security_feed_ = host.scheduler_uses_aux_security_feed();
     host.scheduler_prepare_security_sequence(retained_.bars);
 
@@ -876,12 +869,12 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
 std::int64_t PineScheduler::chart_time(std::int64_t open_ms, const PineStrategyHost& host) const {
     if (retained_.is_stream && input_is_observed_ticks_
         && !retained_.bars.empty() && calendar_period_for(retained_.script_tf) == CalendarPeriod::DAY
-        && internal::tf_to_clock_seconds(retained_.input_tf) == 86400
+        && internal::tf_to_clock_seconds(retained_.input_tf) == kSecPerDay
         && host.syminfo_.session == "1800-1700"
         && host.syminfo_.timezone == "America/New_York") {
         const auto stamp = session_period_open_ms(open_ms,
             host.syminfo_.timezone, host.syminfo_.session, CalendarPeriod::DAY);
-        const auto next_stamp = session_period_open_ms(retained_.bars.back().timestamp + 86400000LL,
+        const auto next_stamp = session_period_open_ms(retained_.bars.back().timestamp + kMsPerDay,
             host.syminfo_.timezone, host.syminfo_.session, CalendarPeriod::DAY);
         return std::max(stamp, next_stamp);
     }

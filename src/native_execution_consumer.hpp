@@ -652,6 +652,8 @@ public:
     // Reporting only; false outside a running HostMarks run.
     bool mark_script_report_point(BacktestEngine& engine, int64_t script_bar_ts) const;
     std::optional<Bar> series_bar(std::size_t subscription) const;
+    // Removing or replacing a feed ends the previous writer's ownership.
+    void forget_subscription_feed(const std::string& timeframe) noexcept;
     // NativeStrategyHost::declare_timeframe_subscriptions_result: replace the
     // staged list from inside on_native_run_begin, before the kernel
     // registers. The bool spelling on the host is this answer's status.
@@ -3268,6 +3270,13 @@ inline const NativeExecutionConsumer& as_native_consumer(const IExecutionConsume
 // The configuration and current aggregator are O(1); no input flags are held.
 class ScriptBucketCursor {
 public:
+    // A generated period must open inside the supplied history. Use the
+    // same admission for chart population, completion and execution.
+    static bool includes_open(const std::shared_ptr<TimeframeAggregator::PeriodSource>& source,
+                              std::int64_t first_ms, std::int64_t open_ms) noexcept {
+        return !source || open_ms >= first_ms;
+    }
+
     struct Flags {
         unsigned char complete = 1U;
         unsigned char boundary = 0U;

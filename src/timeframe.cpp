@@ -226,10 +226,15 @@ static int64_t session_wall_minute_ms(int64_t minute, const std::string& tz) {
     return ms;
 }
 
+// Empty hours and the continuous schedule have no exchange windows.
+static bool has_trading_session(const std::string& session) {
+    return !session.empty() && session != "24x7";
+}
+
 /// Minutes from symbol-local midnight to the first session window's open
 /// ("0930-1600..." -> 570). Empty/"24x7" sessions anchor nothing.
 static int session_open_offset_minutes(const std::string& session) {
-    if (session.empty() || session == "24x7") return 0;
+    if (!has_trading_session(session)) return 0;
     int digits = 0, value = 0;
     for (char c : session) {
         if (c >= '0' && c <= '9') {
@@ -437,18 +442,22 @@ int64_t intraday_bucket_open_ms(int64_t ms, int64_t bucket_sec,
 
 }  // namespace
 
+static IntradayBucket chart_intraday_bucket(int64_t ms, int64_t bucket_sec,
+                                            const std::string& tz, const std::string& session) {
+    return intraday_bucket(ms, bucket_sec, tz, session,
+                           chart_late_day_opens(tz, session), ms, true);
+}
+
 int64_t session_intraday_bucket_open_ms(int64_t ms, int64_t bucket_sec,
                                         const std::string& tz,
                                         const std::string& session) {
-    return intraday_bucket(ms, bucket_sec, tz, session,
-                           chart_late_day_opens(tz, session), ms, true).open_ms;
+    return chart_intraday_bucket(ms, bucket_sec, tz, session).open_ms;
 }
 
 int64_t session_intraday_bucket_end_ms(int64_t ms, int64_t bucket_sec,
                                        const std::string& tz,
                                        const std::string& session) {
-    return intraday_bucket(ms, bucket_sec, tz, session,
-                           chart_late_day_opens(tz, session), ms, true).session_end_ms();
+    return chart_intraday_bucket(ms, bucket_sec, tz, session).session_end_ms();
 }
 
 namespace {
@@ -558,6 +567,24 @@ bool parse_session_breaks(const std::string& session, SessionDaySchedule& out) {
 
 }  // namespace
 
+// Both the eager close and the session length use the first two complete
+// four-digit clocks. A separator discards an incomplete clock.
+static std::optional<session_grid_policy::WindowMinutes> first_window_minutes(const std::string& session) {
+    int start = -1, digits = 0, value = 0;
+    for (char c : session) {
+        if (c >= '0' && c <= '9') {
+            value = value * 10 + (c - '0');
+            if (++digits != 4) continue;
+            const int minute = (value / 100) * 60 + value % 100;
+            if (start >= 0) return session_grid_policy::WindowMinutes{start, minute};
+            start = minute;
+        }
+        digits = 0;
+        value = 0;
+    }
+    return std::nullopt;
+}
+
 /// Minutes from symbol-local midnight to the session day's CLOSE
 /// ("0930-1600..." -> 960; "0900-1130,1230-1500" -> 900, its last window's).
 /// Returns -1 when the session is none/24x7/wrapped (a single window with
@@ -565,34 +592,15 @@ bool parse_session_breaks(const std::string& session, SessionDaySchedule& out) {
 /// eager session-close completion is unavailable and callers fall back to the
 /// next-bar-crossing rule.
 static int session_close_offset_minutes(const std::string& session) {
-    if (session.empty() || session == "24x7") return -1;
+    if (!has_trading_session(session)) return -1;
     SessionDaySchedule breaks;
     if (parse_session_breaks(session, breaks)) {
         const int close = session_open_offset_minutes(session) + breaks.closes()[breaks.count - 1];
         return close <= 1440 ? close : -1;
     }
-    int values[2] = {-1, -1};
-    int idx = 0, digits = 0, value = 0;
-    for (char c : session) {
-        if (c >= '0' && c <= '9') {
-            value = value * 10 + (c - '0');
-            if (++digits == 4) {
-                if (idx < 2) values[idx] = value;
-                ++idx;
-                digits = 0;
-                value = 0;
-                if (idx > 2) break;
-            }
-        } else if (digits > 0) {
-            digits = 0; value = 0;
-        }
-        if (idx >= 2) break;
-    }
-    if (values[0] < 0 || values[1] < 0) return -1;
-    int start = (values[0] / 100) * 60 + (values[0] % 100);
-    int end = (values[1] / 100) * 60 + (values[1] % 100);
-    if (end <= start) return -1;  // wrapped/overnight window: no eager rule
-    return end;
+    const auto window = first_window_minutes(session);
+    if (!window || window->close <= window->open) return -1;
+    return window->close;
 }
 
 static const std::string& anchor_utc() {
@@ -621,27 +629,9 @@ static int64_t floor_div_day(int64_t ms) {
 /// Length of the first session window in minutes: 0930-1600 -> 390,
 /// 1700-1700 -> 1440 (wraps midnight), 24x7/empty -> 1440.
 static int first_window_length_minutes(const std::string& session) {
-    if (session.empty() || session == "24x7") return 1440;
-    int values[2] = {-1, -1};
-    int idx = 0, digits = 0, value = 0;
-    for (char c : session) {
-        if (c >= '0' && c <= '9') {
-            value = value * 10 + (c - '0');
-            if (++digits == 4) {
-                if (idx < 2) values[idx] = value;
-                ++idx;
-                digits = 0;
-                value = 0;
-            }
-        } else if (digits > 0) {
-            digits = 0; value = 0;
-        }
-        if (idx >= 2) break;
-    }
-    if (values[0] < 0 || values[1] < 0) return 1440;
-    int start = (values[0] / 100) * 60 + (values[0] % 100);
-    int end = (values[1] / 100) * 60 + (values[1] % 100);
-    int len = end - start;
+    const auto window = first_window_minutes(session);
+    if (!window) return 1440;
+    int len = window->close - window->open;
     if (len <= 0) len += 1440;   // wraps midnight (1700-1700, 1800-1700)
     return len;
 }
@@ -716,13 +706,15 @@ namespace {
 /// symbol's request.security clock, and every run without an installed
 /// partition, read the nominal rules. The active partition is the calling
 /// thread's (internal::runtime_ambient).
+const NativeDayPartition* matching_clock(const std::string& tz, const std::string& session) {
+    const NativeDayPartition* p = internal::runtime_ambient().day_partition;
+    return p && p->tz == tz && p->session == session ? p : nullptr;
+}
+
 const NativeDayPartition* matching_day_partition(const std::string& tz,
                                                  const std::string& session) {
-    const NativeDayPartition* p = internal::runtime_ambient().day_partition;
-    if (p == nullptr || p->stamps.empty() || p->tz != tz || p->session != session) {
-        return nullptr;
-    }
-    return p;
+    const auto* p = matching_clock(tz, session);
+    return p && !p->stamps.empty() ? p : nullptr;
 }
 
 /// The nominal session-day ordinal: floor of the intraday clock's day.
@@ -733,11 +725,8 @@ int64_t session_day_index_nominal(int64_t ms, const std::string& tz,
 
 const std::vector<int64_t>* chart_late_day_opens(const std::string& tz,
                                                  const std::string& session) {
-    const NativeDayPartition* p = internal::runtime_ambient().day_partition;
-    if (p == nullptr || p->late_opens.empty() || p->tz != tz || p->session != session) {
-        return nullptr;
-    }
-    return &p->late_opens;
+    const auto* p = matching_clock(tz, session);
+    return p && !p->late_opens.empty() ? &p->late_opens : nullptr;
 }
 
 }  // namespace
@@ -777,11 +766,23 @@ std::vector<int64_t> native_late_day_opens(const std::string& tz,
     return late;
 }
 
+static int stamp_index(const std::vector<int64_t>& stamps, int64_t last_bound, int64_t ms) {
+    const auto it = std::upper_bound(stamps.begin(), stamps.end(), ms);
+    if (it == stamps.begin() || (it == stamps.end() && ms >= last_bound)) return -1;
+    return static_cast<int>(it - stamps.begin()) - 1;
+}
+
 int native_day_partition_index(const NativeDayPartition& p, int64_t ms) {
-    const auto it = std::upper_bound(p.stamps.begin(), p.stamps.end(), ms);
-    if (it == p.stamps.begin()) return -1;
-    if (it == p.stamps.end() && ms >= p.last_bound) return -1;
-    return static_cast<int>(it - p.stamps.begin()) - 1;
+    return stamp_index(p.stamps, p.last_bound, ms);
+}
+
+static std::optional<int64_t> partition_trade_day(int64_t ms, const std::string& tz,
+                                                   const std::string& session) {
+    if (const auto* p = matching_day_partition(tz, session)) {
+        const int k = native_day_partition_index(*p, ms);
+        if (k >= 0) return p->trade_day[static_cast<std::size_t>(k)];
+    }
+    return std::nullopt;
 }
 
 const NativeDayPartition* set_active_native_day_partition(const NativeDayPartition* p) {
@@ -822,10 +823,7 @@ static int64_t partition_day_index(int64_t ms, const std::string& tz,
     // Memorial-Day bar (Sun 17:00 CT through Tue 16:00) is one day for
     // ta.vwap's anchor and the D/W/M keys, and a period's ordinal equals the
     // nominal one wherever the two calendars agree.
-    if (const NativeDayPartition* p = matching_day_partition(tz, session)) {
-        const int k = native_day_partition_index(*p, ms);
-        if (k >= 0) return p->trade_day[static_cast<std::size_t>(k)];
-    }
+    if (const auto day = partition_trade_day(ms, tz, session)) return *day;
     if (use_interval_open) {
         if (const auto open = masked_overnight_day_open(ms, tz, session))
             return session_day_index_nominal(*open, tz, session);
@@ -1116,13 +1114,6 @@ int64_t session_period_close_ms(int64_t ms, const std::string& tz,
     // W/M close on the next period's first D bar open -- its day stamp.
     return session_day_stamp_real_ms(session_period_next_first_day(d, session, period),
                                      tz, session);
-}
-
-/// True when the run declares a real exchange session (equities RTH, forex
-/// 1700-1700). ""/"24x7" feeds anchor nothing and keep every integer fast
-/// path — the corpus regime must stay bit-identical.
-static bool has_trading_session(const std::string& session) {
-    return !session.empty() && session != "24x7";
 }
 
 /// Exclusive close (real epoch ms) of the LAST TRADED session-day of the
@@ -2318,11 +2309,7 @@ void TimeframeAggregator::set_native_day_opens(std::vector<int64_t> late_opens) 
 }
 
 int TimeframeAggregator::native_index(int64_t ms) const {
-    const auto it = std::upper_bound(native_stamps_.begin(),
-                                     native_stamps_.end(), ms);
-    if (it == native_stamps_.begin()) return -1;
-    if (it == native_stamps_.end() && ms >= native_last_bound_) return -1;
-    return static_cast<int>(it - native_stamps_.begin()) - 1;
+    return stamp_index(native_stamps_, native_last_bound_, ms);
 }
 
 bool TimeframeAggregator::native_source_period(int64_t ms, int64_t& stamp) const {
@@ -2402,8 +2389,8 @@ int64_t TimeframeAggregator::bar_label_ms(int64_t ms) const {
             // native partition the day stamp IS the native stamp of the
             // period holding `ms` (the Sun 17:00 CT stamp of a merged
             // Labor-Day bar, through Tuesday).
-            int64_t generated = 0;
-            if (native_source_ && native_source_period(ms, generated)) return generated;
+            // Daily groups are their own labels, including streamed groups.
+            if (cal_period_ == CalendarPeriod::DAY) return bucket_open_ms(ms);
             const int k = native_index(ms);
             if (k >= 0) return native_stamps_[static_cast<std::size_t>(k)];
             return session_period_open_ms(ms, anchor_tz_, anchor_session_,
@@ -2556,10 +2543,7 @@ static int64_t civil_session_day(int64_t ms, int64_t d, const std::string& tz,
 /// open, close and covered instant hold the instant asked about: session_day_index under the
 /// chart's native daily partition, civil_session_day of the nominal ordinal otherwise.
 static int64_t calendar_session_day(int64_t ms, const std::string& tz, const std::string& session) {
-    if (const NativeDayPartition* p = matching_day_partition(tz, session)) {
-        const int k = native_day_partition_index(*p, ms);
-        if (k >= 0) return p->trade_day[static_cast<std::size_t>(k)];
-    }
+    if (const auto day = partition_trade_day(ms, tz, session)) return *day;
     return civil_session_day(ms, session_day_index_nominal(ms, tz, session), tz, session);
 }
 

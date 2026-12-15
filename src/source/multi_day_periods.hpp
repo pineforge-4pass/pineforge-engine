@@ -63,6 +63,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -251,6 +252,16 @@ private:
     bool ordered_ = true;
 };
 
+// A date no bar holds takes the session stamp at local noon. The parsed
+// calendar supplies the effective zone for both ordered and rescanned dates.
+inline std::optional<std::int64_t> unheld_stamp(const Params& params, std::int64_t ordinal) {
+    const auto date = native_calendar::native_civil_date(ordinal);
+    const auto noon = native_calendar::resolve_civil(
+        params.calendar.timezone(), static_cast<int>(date.year), date.month, date.day, 12, 0);
+    if (!noon) return std::nullopt;
+    return session_period_open_ms(noon->epoch_ms, params.tz, params.session, CalendarPeriod::DAY);
+}
+
 // The partition's period opens in ascending order, one at a time.
 class Stamps {
 public:
@@ -298,18 +309,12 @@ public:
         }
         std::int64_t at = open.value;
         if (!open.held) {
-            // A trading date no bar holds: the stamp of the session day
-            // holding its local noon.
-            const native_calendar::NativeCivilDate date = native_calendar::native_civil_date(open.date);
-            const auto noon = native_calendar::resolve_civil(
-                params_->tz.empty() ? "UTC" : params_->tz, static_cast<int>(date.year),
-                date.month, date.day, 12, 0);
-            if (!noon) {
+            const auto projected = unheld_stamp(*params_, open.date);
+            if (!projected) {
                 failed_ = true;
                 return false;
             }
-            at = session_period_open_ms(noon->epoch_ms, params_->tz, params_->session,
-                                        CalendarPeriod::DAY);
+            at = *projected;
         }
         if (has_previous_ && at <= previous_) {
             failed_ = true;
@@ -586,16 +591,12 @@ public:
         }
         std::int64_t at = open.value;
         if (!open.held) {
-            const native_calendar::NativeCivilDate date = native_calendar::native_civil_date(open.date);
-            const auto noon = native_calendar::resolve_civil(
-                params_->tz.empty() ? "UTC" : params_->tz, static_cast<int>(date.year),
-                date.month, date.day, 12, 0);
-            if (!noon) {
+            const auto projected = unheld_stamp(*params_, open.date);
+            if (!projected) {
                 failed_ = true;
                 return false;
             }
-            at = session_period_open_ms(noon->epoch_ms, params_->tz, params_->session,
-                                        CalendarPeriod::DAY);
+            at = *projected;
         }
         if (has_previous_ && at <= previous_) {
             failed_ = true;

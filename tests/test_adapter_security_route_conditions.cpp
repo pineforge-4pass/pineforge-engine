@@ -280,6 +280,21 @@ void test_controls() {
               true, true, {});
 }
 
+void test_request_registration_with_inferred_timeframe() {
+    scenario = "request registration with inferred chart intervals";
+    const auto bars = grid_bars(8);
+    const int n = static_cast<int>(bars.size());
+    GeneratedShape bare, inferred;
+    bare.site = inferred.site = Site{"60"};
+    inferred.run(bars.data(), n, "", "");
+    bare.run(bars.data(), n);
+    CHECK(inferred.last_error().empty());
+    CHECK(bare.last_error().empty());
+    CHECK(inferred.series_seen);
+    CHECK(bare.kernel_routed() == inferred.kernel_routed());
+    CHECK(bare.series_seen == inferred.series_seen);
+}
+
 // ---- 2. run-shape conditions ------------------------------------------------
 
 void test_run_shape_conditions() {
@@ -496,6 +511,7 @@ void test_symbol_type_daily_site() {
 
 int main() {
     test_controls();
+    test_request_registration_with_inferred_timeframe();
     test_run_shape_conditions();
     test_site_conditions();
     test_kernel_refusal();

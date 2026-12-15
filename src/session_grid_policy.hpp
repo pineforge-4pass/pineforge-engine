@@ -64,10 +64,7 @@ inline std::int64_t last_cell_open(std::int64_t origin, std::int64_t end, std::i
 // Each leg of a two-leg list starts its own intraday grid, in either declared order, when its
 // legs fit the rule below (#1407); night_leg_first is the rule with the night leg declared first.
 // The rule subsumes the earlier allow-list of recorded two-leg lists, which it replaces.
-inline bool windows_anchor_own_grid(std::string_view session) {
-    // HHMM-HHMM,HHMM-HHMM. A day mask filters dates without moving the grid.
-    WindowMinutes first, second;
-    if (!two_windows(session, first, second)) return false;
+inline bool separate_grids(const WindowMinutes& first, const WindowMinutes& second) {
     const bool first_wraps = first.wraps();
     const WindowMinutes& night = first_wraps ? first : second;
     const WindowMinutes& day = first_wraps ? second : first;
@@ -82,11 +79,15 @@ inline bool windows_anchor_own_grid(std::string_view session) {
            day.open - night.close <= day.close - day.open;
 }
 
-// A two-leg list declared night leg first: its first window runs over midnight and its legs
-// fit windows_anchor_own_grid. The day leg's close does not enter, nor does a day mask.
+inline bool windows_anchor_own_grid(std::string_view session) {
+    WindowMinutes first, second;
+    return two_windows(session, first, second) && separate_grids(first, second);
+}
+
+// The same grids, with the overnight window declared first.
 inline bool night_leg_first(std::string_view s) {
     WindowMinutes first, second;
-    return two_windows(s, first, second) && first.wraps() && windows_anchor_own_grid(s);
+    return two_windows(s, first, second) && first.wraps() && separate_grids(first, second);
 }
 
 }  // namespace pineforge::session_grid_policy

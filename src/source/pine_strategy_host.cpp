@@ -670,6 +670,11 @@ namespace {
 
 using SymbolCalendarLegs = std::vector<std::pair<std::int64_t, std::int64_t>>;
 
+std::int64_t symbol_calendar_step(const std::string& tf, int seconds) {
+    return calendar_period_for(tf) == CalendarPeriod::NONE
+        ? static_cast<std::int64_t>(seconds) * 1000 : 0;
+}
+
 // #1452: use the session day holding the calendar day's last instant to
 // lay out the legs, and clip them to the calendar day. Each leg's grid
 // starts at the resulting leg open. If the calendar day opens before
@@ -679,10 +684,12 @@ using SymbolCalendarLegs = std::vector<std::pair<std::int64_t, std::int64_t>>;
 // legs are only clipped to the calendar day.
 // If the session holds no day at the last instant, use the calendar
 // day's own steps.
-SymbolCalendarLegs symbol_calendar_legs(const native_calendar::SessionCalendar& session,
-                                        std::int64_t open, std::int64_t close) {
+SymbolCalendarLegs symbol_calendar_legs(
+        const std::optional<native_calendar::SessionCalendar>& session,
+        std::int64_t open, std::int64_t close) {
     SymbolCalendarLegs legs;
-    const auto day = native_calendar::session_day_at(session, close - 1);
+    if (!session || session->windows().size() <= 1) return legs;
+    const auto day = native_calendar::session_day_at(*session, close - 1);
     if (!day) return legs;
     for (std::size_t i = 0; i < day->spans.size(); ++i) {
         std::int64_t start = day->spans[i].first;
@@ -705,8 +712,7 @@ std::int64_t source::PineStrategyHost::symbol_calendar_open_before(std::int64_t 
         || before > symbol_calendar_.back().second) {
         return na<std::int64_t>();
     }
-    const bool daily = calendar_period_for(script_tf_) != CalendarPeriod::NONE;
-    const std::int64_t step = daily ? 0 : static_cast<std::int64_t>(script_tf_seconds_) * 1000;
+    const auto step = symbol_calendar_step(script_tf_, script_tf_seconds_);
     // The last day opening before `before`, and its last instant before it.
     const auto it = std::lower_bound(
         symbol_calendar_.begin(), symbol_calendar_.end(), before,
@@ -718,15 +724,11 @@ std::int64_t source::PineStrategyHost::symbol_calendar_open_before(std::int64_t 
     if (step <= 0) return day.first;
     // A session of several windows: the last slot of the last leg that opens
     // by `last`, on that leg's grid (#1452).
-    if (session_flag_calendar_ && session_flag_calendar_->windows().size() > 1) {
-        const SymbolCalendarLegs legs =
-            symbol_calendar_legs(*session_flag_calendar_, day.first, day.second);
-        for (auto leg = legs.rbegin(); leg != legs.rend(); ++leg) {
-            if (last < leg->first) continue;
-            return leg->first + (std::min(last, leg->second - 1) - leg->first) / step * step;
-        }
-    }
-    return day.first + (last - day.first) / step * step;
+    const auto legs = symbol_calendar_legs(session_flag_calendar_, day.first, day.second);
+    const auto leg = std::find_if(legs.rbegin(), legs.rend(),
+                                  [last](const auto& span) { return span.first <= last; });
+    const auto& grid = leg == legs.rend() ? day : *leg;
+    return grid.first + (std::min(last, grid.second - 1) - grid.first) / step * step;
 }
 
 // The symbol calendar the C ABI named day by day (set_syminfo_metadata): every
@@ -783,8 +785,7 @@ const std::pair<std::int64_t, std::int64_t>* source::PineStrategyHost::symbol_ca
 std::int64_t source::PineStrategyHost::symbol_calendar_open_from(std::int64_t at) const {
     if (symbol_calendar_.empty() || at < symbol_calendar_.front().first)
         return na<std::int64_t>();
-    const bool daily = calendar_period_for(script_tf_) != CalendarPeriod::NONE;
-    const std::int64_t step = daily ? 0 : static_cast<std::int64_t>(script_tf_seconds_) * 1000;
+    const auto step = symbol_calendar_step(script_tf_, script_tf_seconds_);
     auto it = std::upper_bound(
         symbol_calendar_.begin(), symbol_calendar_.end(), at,
         [](std::int64_t value, const std::pair<std::int64_t, std::int64_t>& day) {
@@ -793,25 +794,23 @@ std::int64_t source::PineStrategyHost::symbol_calendar_open_from(std::int64_t at
     // A session of several windows: a day's slots are its legs' (#1452), so
     // the slot after a leg's last is the next leg's open, in this day or a
     // later one; the break between them holds none.
-    const bool legs = step > 0 && session_flag_calendar_
-        && session_flag_calendar_->windows().size() > 1;
+    const auto slot_from = [at, step](const auto& grid) -> std::optional<std::int64_t> {
+        if (at <= grid.first) return grid.first;
+        if (at >= grid.second) return std::nullopt;
+        const auto slot = grid.first + (at - grid.first + step - 1) / step * step;
+        if (slot < grid.second) return slot;
+        return std::nullopt;
+    };
     for (; it != symbol_calendar_.end(); ++it) {
         if (at <= it->first) return it->first;
         if (step <= 0) continue;
-        const SymbolCalendarLegs day_legs = legs
-            ? symbol_calendar_legs(*session_flag_calendar_, it->first, it->second)
-            : SymbolCalendarLegs{};
-        if (!day_legs.empty()) {
-            for (const auto& leg : day_legs) {
-                if (at <= leg.first) return leg.first;
-                if (at >= leg.second) continue;
-                const std::int64_t slot = leg.first + (at - leg.first + step - 1) / step * step;
-                if (slot < leg.second) return slot;
-            }
-            continue;
+        const auto legs = symbol_calendar_legs(session_flag_calendar_, it->first, it->second);
+        if (legs.empty()) {
+            if (const auto slot = slot_from(*it)) return *slot;
+        } else {
+            for (const auto& leg : legs)
+                if (const auto slot = slot_from(leg)) return *slot;
         }
-        const std::int64_t slot = it->first + (at - it->first + step - 1) / step * step;
-        if (slot < it->second) return slot;
     }
     return na<std::int64_t>();
 }
@@ -3030,13 +3029,9 @@ void source::PineStrategyHost::update_extended_session_day(const NativeDecisionC
     };
     const std::optional<std::int64_t> before = scheduler_.last_published_script_open();
     std::optional<std::int64_t> after;
-    bool known_after = false;
-    if (const auto bar = next_session_input(scheduler_, facts)) {
-        after = bar->timestamp;
-        known_after = true;
-    }
-    const bool run_end = !known_after && !scheduler_.retains_stream() && !realtime_tail_;
-    if (!known_after && !run_end && !regular && script_tf_seconds_ > 0)
+    if (const auto bar = next_session_input(scheduler_, facts)) after = bar->timestamp;
+    const bool run_end = !after && !scheduler_.retains_stream() && !realtime_tail_;
+    if (!after && !run_end && !regular && script_tf_seconds_ > 0)
         after = at + static_cast<std::int64_t>(script_tf_seconds_) * 1000;
 
     if (regular) {
@@ -3046,16 +3041,14 @@ void source::PineStrategyHost::update_extended_session_day(const NativeDecisionC
         if (facts.opens_session_day)
             session_isfirstbar_ = !(before && pre(*before) && same_day(*before));
         if (session_islastbar_regular_)
-            session_islastbar_ = !(known_after && post(*after) && same_day(*after));
+            session_islastbar_ = !(after && post(*after) && same_day(*after));
         return;
     }
-    if (premarket) {
-        session_isfirstbar_ = !(before && pre(*before) && same_day(*before));
-        session_islastbar_ = after ? !in_chart_day(*after) : run_end;
-        return;
-    }
-    session_isfirstbar_ = !(before && in_chart_day(*before));
-    session_islastbar_ = after ? !(post(*after) && same_day(*after)) : run_end;
+    session_isfirstbar_ = premarket ? !(before && pre(*before) && same_day(*before))
+                                    : !(before && in_chart_day(*before));
+    if (!after) session_islastbar_ = run_end;
+    else session_islastbar_ = premarket ? !in_chart_day(*after)
+                                        : !(post(*after) && same_day(*after));
 }
 
 void source::PineStrategyHost::scheduler_seal_closed_rows(
@@ -3336,26 +3329,39 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
             return interval->open_ms;
         return pine_time(ms, script_tf_, "", "", script_tf_, sym_tz, sym_session);
     };
-    // The first chart bar opening at or after `at`: the retained input's, else
-    // the calendar's first traded chart slot.
-    const auto chart_open_from = [&](std::int64_t at) -> std::int64_t {
-        if (calendar_chart) {
-            if (const std::int64_t slot = symbol_calendar_open_from(at); !is_na(slot)) return slot;
+    // Forward includes the boundary; backward starts one minute before it.
+    // A slot on the wrong side leaves the traded minute itself as the answer.
+    const auto traded_slot = [&](std::int64_t boundary, std::int64_t stride,
+                                 auto within) -> std::int64_t {
+        std::int64_t t = stride > 0 ? boundary : boundary + stride;
+        for (; within(t); t += stride) {
+            if (!session_trades_at(sym_session, sym_tz, t)) continue;
+            const auto slot = chart_slot_of(t);
+            if (is_na(slot) || (stride > 0 ? slot < boundary : slot >= boundary)) return t;
+            return slot;
         }
-        auto it = std::lower_bound(input.begin(), input.end(), at,
-                                   [](const Bar& bar, std::int64_t value) {
-                                       return bar.timestamp < value;
-                                   });
+        return na<std::int64_t>();
+    };
+    // The symbol's session repeats on its local week. Walk actual
+    // minutes, including over a clock change that skips a window.
+    const auto within_calendar = [](std::int64_t) { return true; };
+    const auto input_from = [&](std::int64_t at) {
+        return std::lower_bound(input.begin(), input.end(), at,
+            [](const Bar& bar, std::int64_t value) { return bar.timestamp < value; });
+    };
+    // The first chart bar opening at or after `at` outside the dated calendar.
+    const auto undated_open_from = [&](std::int64_t at) -> std::int64_t {
+        auto it = input_from(at);
         while (!input_is_chart && it != input.end() && chart_open_of(it->timestamp) < at)
             ++it;
         if (it != input.end()) return chart_open_of(it->timestamp);
-        // The symbol's session repeats on its local week. Walk actual
-        // minutes, including over a clock change that skips a window.
-        std::int64_t t = at;
-        while (!session_trades_at(sym_session, sym_tz, t))
-            t += kTimeOffsetMinuteMs;
-        const std::int64_t slot = chart_slot_of(t);
-        return is_na(slot) || slot < at ? t : slot;
+        return traded_slot(at, kTimeOffsetMinuteMs, within_calendar);
+    };
+    const auto chart_open_from = [&](std::int64_t at) -> std::int64_t {
+        if (calendar_chart) {
+            if (const auto slot = symbol_calendar_open_from(at); !is_na(slot)) return slot;
+        }
+        return undated_open_from(at);
     };
     // Beyond the retained range the preceding bar can itself be a
     // projection. Use the session grid there, just as for a forward step.
@@ -3364,17 +3370,10 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
             if (const std::int64_t slot = symbol_calendar_open_before(before); !is_na(slot))
                 return slot;
         }
-        auto it = std::lower_bound(input.begin(), input.end(), before,
-                                   [](const Bar& bar, std::int64_t value) {
-                                       return bar.timestamp < value;
-                                   });
+        auto it = input_from(before);
         if (it != input.end() && it != input.begin())
             return chart_open_of(std::prev(it)->timestamp);
-        std::int64_t t = before - kTimeOffsetMinuteMs;
-        while (!session_trades_at(sym_session, sym_tz, t))
-            t -= kTimeOffsetMinuteMs;
-        const std::int64_t slot = chart_slot_of(t);
-        return is_na(slot) || slot >= before ? t : slot;
+        return traded_slot(before, -kTimeOffsetMinuteMs, within_calendar);
     };
     // A slot of the symbol's session that the input holds no bar for: the first one at or after
     // `from` and before `held`, the input's next chart bar past the bar or slot `after`.
@@ -3397,12 +3396,11 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
                     != pineforge::internal::session_trading_day_index(held, sym_tz, sym_session))) {
             return na<std::int64_t>();
         }
-        for (std::int64_t t = from; t < held; t += kTimeOffsetMinuteMs) {
-            if (!session_trades_at(sym_session, sym_tz, t)) continue;
-            const std::int64_t slot = chart_slot_of(t);
-            return is_na(slot) || slot < from ? t : slot;
-        }
-        return na<std::int64_t>();
+        return traded_slot(from, kTimeOffsetMinuteMs,
+                           [held](std::int64_t t) { return t < held; });
+    };
+    const auto past_close = [](std::int64_t open, std::int64_t end) {
+        return is_na(end) || end <= open ? open + 1 : end;
     };
     // The chart bar after the one opening at `open_ms`: the retained input's
     // next bar, or the session slot before it that the input holds no bar for
@@ -3430,15 +3428,16 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
             const std::int64_t slot = unprinted_slot(open_ms, chart_close_of(open_ms), held);
             return is_na(slot) ? held : slot;
         }
-        const std::int64_t end = chart_close_of(open_ms);
-        return chart_open_from(is_na(end) || end <= open_ms ? open_ms + 1 : end);
+        return chart_open_from(past_close(open_ms, chart_close_of(open_ms)));
     };
     // The first chart bar opening at or after `at`, stepping on from the bar
     // or slot `after`: chart_open_from's, or the session slot before it that
     // the input holds no bar for. The calendar's own slot stands as it is.
     const auto chart_open_past = [&](std::int64_t after, std::int64_t at) -> std::int64_t {
-        const std::int64_t held = chart_open_from(at);
-        if (calendar_chart && !is_na(symbol_calendar_open_from(at))) return held;
+        if (calendar_chart) {
+            if (const auto slot = symbol_calendar_open_from(at); !is_na(slot)) return slot;
+        }
+        const std::int64_t held = undated_open_from(at);
         const std::int64_t slot = unprinted_slot(after, at, held);
         return is_na(slot) ? held : slot;
     };
@@ -3446,10 +3445,7 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     // Read chart history within the retained range, na before its first
     // bar (time[bars_back]). Past its end, step on the calendar.
     const auto prior_chart_open = [&](std::int64_t open_ms) -> std::int64_t {
-        auto it = std::lower_bound(input.begin(), input.end(), open_ms,
-                                   [](const Bar& bar, std::int64_t value) {
-                                       return bar.timestamp < value;
-                                   });
+        auto it = input_from(open_ms);
         if (it == input.end()) return chart_open_before(open_ms);
         while (it != input.begin()) {
             --it;
@@ -3481,7 +3477,9 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     // calendar reads Monday (te-time-bb-tf-aapl1d). The day the chart's
     // history first trades in the period, when it trades later than the
     // calendar's first session day.
-    const CalendarPeriod tf_period = calendar_period_for(tf.empty() ? script_tf_ : tf);
+    const auto& requested_tf = tf.empty() ? script_tf_ : tf;
+    const CalendarPeriod tf_period = calendar_period_for(requested_tf);
+    const int tf_seconds = internal::tf_to_clock_seconds(requested_tf);
     const auto calendar_open_of = [&](std::int64_t ms) -> std::int64_t {
         return timeframe_time(ms, tf, session, tz, script_tf_, sym_tz, sym_session);
     };
@@ -3507,7 +3505,6 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     // the chart bar holding the instant it reaches: time("60", 0, -1) on a
     // daily bar is that bar, time("60", 0, 1) the bar before
     // (te-time-bb-tf-aapl1d / -btc1d / -eurusd1d).
-    const int tf_seconds = internal::tf_to_clock_seconds(tf.empty() ? script_tf_ : tf);
     const int chart_seconds = internal::tf_to_clock_seconds(script_tf_);
     if (timeframe_bars_back != 0 && tf_seconds > 0 && chart_seconds > 0
         && tf_seconds < chart_seconds) {
@@ -3531,8 +3528,7 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
         return na<std::int64_t>();
     };
     for (int k = 0; k < -timeframe_bars_back && !is_na(open); ++k) {
-        const std::int64_t end = tf_close_of(open);
-        const auto at = chart_open_past(open, is_na(end) || end <= open ? open + 1 : end);
+        const auto at = chart_open_past(open, past_close(open, tf_close_of(open)));
         open = adjacent_open(at, next_chart_open, std::greater<>{});
     }
     for (int k = 0; k < timeframe_bars_back && !is_na(open); ++k) {

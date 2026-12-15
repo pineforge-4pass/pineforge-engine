@@ -715,13 +715,17 @@ private:
     IntervalDaysReading previous_;
 };
 
-std::optional<SessionDay> session_day_with_trading(const SessionCalendar& cal,
-                                                   const CivilDate& trading) {
-    for (int off : {0, -1, 1, -2, 2}) {
-        auto d = read_session_day_from_open(cal, add_days(trading, off));
-        if (d && same_civil_date(d->nominal_date, trading)) return d;
+// A reader returns either an owned day or a pointer into the memo. Do not
+// hold a borrowed day across another read, even when it is the same date.
+template <class ReadDay>
+auto cycle_at(int64_t local_day, int64_t ms, ReadDay read_day, int64_t& open_day) {
+    for (int offset : {0, -1, 1}) {
+        open_day = local_day + offset;
+        auto day = read_day(open_day);
+        if (day && day->origin_ms <= ms && ms < day->next_origin_ms) return day;
     }
-    return std::nullopt;
+    open_day = local_day;
+    return read_day(open_day);
 }
 
 std::optional<CivilStamp> local_stamp(const std::string& tz, int64_t ms) {
@@ -738,15 +742,12 @@ std::optional<SessionDay> session_day_containing(const SessionCalendar& cal, int
     if (!cal.valid()) return std::nullopt;
     auto loc = local_stamp(cal.timezone(), ms);
     if (!loc) return std::nullopt;
-    const CivilDate local_date{loc->year, loc->month, loc->day};
-    const CivilDate candidates[3] = {local_date, add_days(local_date, -1),
-                                     add_days(local_date, 1)};
-    for (const CivilDate& open_date : candidates) {
-        auto day = read_session_day_from_open(cal, open_date);
-        if (!day) continue;
-        if (day->origin_ms <= ms && ms < day->next_origin_ms) return day;
-    }
-    return read_session_day_from_open(cal, local_date);
+    const int64_t local_day = days_from_civil(loc->year, static_cast<unsigned>(loc->month),
+                                              static_cast<unsigned>(loc->day));
+    int64_t open_day;
+    return cycle_at(local_day, ms, [&](int64_t date) {
+        return read_session_day_from_open(cal, civil_from_days(date));
+    }, open_day);
 }
 
 bool ms_in_spans(const std::vector<EpochSpan>& spans, int64_t ms) {
@@ -816,27 +817,24 @@ std::pair<int64_t, int64_t> calendar_day_bounds(const CivilDate& trading_date,
     return {key, std::min(key + count, next_year_start)};
 }
 
-std::optional<PeriodCore> calendar_core(const SessionCalendar& cal,
-                                        TimeframeUnit unit,
-                                        int count,
-                                        int64_t ms) {
-    auto day = session_day_containing(cal, ms);
-    if (!day) return std::nullopt;
-    const int64_t trading_days = days_from_civil(day->trading_date.year,
-                                                 static_cast<unsigned>(day->trading_date.month),
-                                                 static_cast<unsigned>(day->trading_date.day));
+template <class ReadDay>
+std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeUnit unit,
+                                          int count, CivilDate trading_date, ReadDay read_day) {
+    const int64_t trading_days = days_from_civil(trading_date.year,
+                                                 static_cast<unsigned>(trading_date.month),
+                                                 static_cast<unsigned>(trading_date.day));
     int64_t key = 0;
     int64_t next_key = 0;
     CivilDate first_trading;
     CivilDate next_trading;
     if (unit == TimeframeUnit::Day) {
-        const auto bounds = calendar_day_bounds(day->trading_date, trading_days, count);
+        const auto bounds = calendar_day_bounds(trading_date, trading_days, count);
         key = bounds.first;
         next_key = bounds.second;
         first_trading = civil_from_days(key);
         next_trading = civil_from_days(next_key);
     } else if (unit == TimeframeUnit::Week) {
-        const int dow_mon0 = (weekday_sun0(day->trading_date) + 6) % 7;
+        const int dow_mon0 = (weekday_sun0(trading_date) + 6) % 7;
         const int64_t monday_days = trading_days - dow_mon0;
         const int64_t week_i = floor_div(monday_days - kWeekZeroMondayDays, 7);
         key = floor_div(week_i, count) * count;
@@ -845,7 +843,7 @@ std::optional<PeriodCore> calendar_core(const SessionCalendar& cal,
         next_trading = civil_from_days(kWeekZeroMondayDays + next_key * 7);
     } else if (unit == TimeframeUnit::Month) {
         const int64_t month_i =
-            static_cast<int64_t>(day->trading_date.year) * 12 + (day->trading_date.month - 1);
+            static_cast<int64_t>(trading_date.year) * 12 + (trading_date.month - 1);
         key = floor_div(month_i, count) * count;
         next_key = key + count;
         int y = static_cast<int>(floor_div(key, 12));
@@ -861,50 +859,52 @@ std::optional<PeriodCore> calendar_core(const SessionCalendar& cal,
         first_trading = first_nominal_date(cal, first_trading);
         next_trading = first_nominal_date(cal, next_trading);
     }
-    auto first = session_day_with_trading(cal, first_trading);
-    auto nxt = session_day_with_trading(cal, next_trading);
-    if (!first || !nxt) return std::nullopt;
-    int64_t last = first->origin_ms;
-    int64_t eligible = first->origin_ms;
-    bool any = false;
-    bool found_eligible = false;
+    const auto nominal_day = [&](int64_t ordinal) -> decltype(read_day(ordinal)) {
+        const CivilDate date = civil_from_days(ordinal);
+        for (int offset : {0, -1, 1, -2, 2}) {
+            auto day = read_day(ordinal + offset);
+            if (day && same_civil_date(day->nominal_date, date)) return day;
+        }
+        return {};
+    };
     const int64_t first_ord = days_from_civil(first_trading.year,
                                               static_cast<unsigned>(first_trading.month),
                                               static_cast<unsigned>(first_trading.day));
     const int64_t next_ord = days_from_civil(next_trading.year,
                                              static_cast<unsigned>(next_trading.month),
                                              static_cast<unsigned>(next_trading.day));
+    const auto first = nominal_day(first_ord);
+    const bool has_first = static_cast<bool>(first);
+    const int64_t origin = has_first ? first->origin_ms : 0;
+    const auto next = nominal_day(next_ord);
+    if (!has_first || !next) return std::nullopt;
+    PeriodCore core{origin, origin, origin, next->origin_ms};
     for (int64_t ord = first_ord; ord < next_ord; ++ord) {
-        const CivilDate td = civil_from_days(ord);
-        auto d = session_day_with_trading(cal, td);
+        const auto d = nominal_day(ord);
         if (!d) continue;
-        for (const EpochSpan& s : d->spans) {
-            if (s.end_ms > s.start_ms) {
-                if (!found_eligible) {
-                    eligible = s.start_ms;
-                    found_eligible = true;
-                }
-                break;
-            }
-        }
-        if (found_eligible) break;
+        const auto span = std::find_if(d->spans.begin(), d->spans.end(),
+            [](const EpochSpan& s) { return s.end_ms > s.start_ms; });
+        if (span == d->spans.end()) continue;
+        core.eligible_open_ms = span->start_ms;
+        break;
     }
     for (int64_t ord = next_ord - 1; ord >= first_ord; --ord) {
-        const CivilDate td = civil_from_days(ord);
-        auto d = session_day_with_trading(cal, td);
-        if (!d) continue;
-        if (d->last_traded_ms > d->origin_ms) {
-            last = d->last_traded_ms;
-            any = true;
+        const auto d = nominal_day(ord);
+        if (d && d->last_traded_ms > d->origin_ms) {
+            core.last_traded_close_ms = d->last_traded_ms;
             break;
         }
     }
-    PeriodCore core;
-    core.open_ms = first->origin_ms;
-    core.eligible_open_ms = found_eligible ? eligible : first->origin_ms;
-    core.last_traded_close_ms = any ? last : first->origin_ms;
-    core.next_period_open_ms = nxt->origin_ms;
     return core;
+}
+
+std::optional<PeriodCore> calendar_core(const SessionCalendar& cal,
+                                        TimeframeUnit unit, int count, int64_t ms) {
+    auto day = session_day_containing(cal, ms);
+    if (!day) return std::nullopt;
+    return calendar_period(cal, unit, count, day->trading_date, [&](int64_t date) {
+        return read_session_day_from_open(cal, civil_from_days(date));
+    });
 }
 
 EpochSpan fixed_grid_window(const SessionCalendar& cal, const SessionDay& day, int64_t ms) {
@@ -1860,9 +1860,6 @@ std::optional<SessionCalendar> parse_session(std::string_view session, std::stri
     std::string body = literal;
     trim(body);
     std::uint8_t day_mask = 0xFE;
-    if (body.empty() || pineforge::detail::input_code(body) == DiagnosticCode::full_day) {
-        return SessionCalendar(std::move(tz), std::move(literal), {}, day_mask, 0, true);
-    }
     const auto colon = body.rfind(':');
     if (colon != std::string::npos && colon + 1 < body.size()
         && all_mask_digits(std::string_view(body).substr(colon + 1))) {
@@ -1878,7 +1875,6 @@ std::optional<SessionCalendar> parse_session(std::string_view session, std::stri
         return SessionCalendar(std::move(tz), std::move(literal), {}, day_mask, 0, true);
     }
     std::vector<SessionWindow> windows;
-    int origin_minutes = 0;
     std::size_t pos = 0;
     while (pos <= body.size()) {
         const auto comma = body.find(',', pos);
@@ -1895,13 +1891,13 @@ std::optional<SessionCalendar> parse_session(std::string_view session, std::stri
         const bool wraps = (!full_day && end < start);
         SessionWindow w(start, end, wraps, full_day);
         if (!w.valid()) return std::nullopt;
-        if (windows.empty()) origin_minutes = start;
         windows.push_back(w);
         if (comma == std::string::npos) break;
         pos = comma + 1;
         if (pos > body.size()) return std::nullopt;
     }
     if (windows.empty()) return std::nullopt;
+    const int origin_minutes = windows.front().start_minutes();
     return SessionCalendar(std::move(tz), std::move(literal), std::move(windows), day_mask,
                            origin_minutes, false);
 }
@@ -2299,19 +2295,6 @@ const SessionDay* memo_session_day_from_open(const SessionCalendar& cal,
     return slot.present ? &slot.day : nullptr;
 }
 
-const SessionDay* memo_session_day_with_trading(const SessionCalendar& cal,
-                                                const CivilDate& trading,
-                                                MemoState& m) {
-    const int64_t trading_day = days_from_civil(trading.year,
-                                                static_cast<unsigned>(trading.month),
-                                                static_cast<unsigned>(trading.day));
-    for (int off : {0, -1, 1, -2, 2}) {
-        const SessionDay* d = memo_session_day_from_open(cal, trading_day + off, m);
-        if (d && same_civil_date(d->nominal_date, trading)) return d;
-    }
-    return nullptr;
-}
-
 // The certified cycle kept that holds `ms` (State::CycleSlot), or null. A zone
 // found not to read its table (ZoneKind::Unsupported) certifies nothing more,
 // and what it certified before is not used either.
@@ -2352,20 +2335,15 @@ const SessionDay* memo_session_day_containing(const SessionCalendar& cal,
     }
     int64_t local_day = 0;
     if (!memo_local_day(cal, ms, m, local_day)) return nullptr;
-    const int64_t candidates[3] = {local_day, local_day - 1, local_day + 1};
-    for (int64_t candidate : candidates) {
-        const SessionDay* day = memo_session_day_from_open(cal, candidate, m);
-        if (!day) continue;
-        if (day->origin_ms <= ms && ms < day->next_origin_ms) {
-            if (open_day) *open_day = candidate;
-            // After the answer is complete, and touching no day slot: `day`
-            // stays good.
-            memo_note_cycle(cal, m, ms, candidate, day->origin_ms, day->next_origin_ms);
-            return day;
-        }
-    }
-    if (open_day) *open_day = local_day;
-    return memo_session_day_from_open(cal, local_day, m);
+    int64_t candidate;
+    const SessionDay* day = cycle_at(local_day, ms, [&](int64_t date) {
+        return memo_session_day_from_open(cal, date, m);
+    }, candidate);
+    if (open_day) *open_day = candidate;
+    // Only certify a containing cycle, never the fallback local date.
+    if (day && day->origin_ms <= ms && ms < day->next_origin_ms)
+        memo_note_cycle(cal, m, ms, candidate, day->origin_ms, day->next_origin_ms);
+    return day;
 }
 
 std::optional<PeriodCore> memo_calendar_core(const SessionCalendar& cal,
@@ -2375,93 +2353,9 @@ std::optional<PeriodCore> memo_calendar_core(const SessionCalendar& cal,
                                              MemoState& m) {
     const SessionDay* day = memo_session_day_containing(cal, ms, m);
     if (!day) return std::nullopt;
-    const CivilDate trading_date = day->trading_date;
-    const int64_t trading_days = days_from_civil(trading_date.year,
-                                                 static_cast<unsigned>(trading_date.month),
-                                                 static_cast<unsigned>(trading_date.day));
-    int64_t key = 0;
-    int64_t next_key = 0;
-    CivilDate first_trading;
-    CivilDate next_trading;
-    if (unit == TimeframeUnit::Day) {
-        const auto bounds = calendar_day_bounds(trading_date, trading_days, count);
-        key = bounds.first;
-        next_key = bounds.second;
-        first_trading = civil_from_days(key);
-        next_trading = civil_from_days(next_key);
-    } else if (unit == TimeframeUnit::Week) {
-        const int dow_mon0 = (weekday_sun0(trading_date) + 6) % 7;
-        const int64_t monday_days = trading_days - dow_mon0;
-        const int64_t week_i = floor_div(monday_days - kWeekZeroMondayDays, 7);
-        key = floor_div(week_i, count) * count;
-        next_key = key + count;
-        first_trading = civil_from_days(kWeekZeroMondayDays + key * 7);
-        next_trading = civil_from_days(kWeekZeroMondayDays + next_key * 7);
-    } else if (unit == TimeframeUnit::Month) {
-        const int64_t month_i =
-            static_cast<int64_t>(trading_date.year) * 12 + (trading_date.month - 1);
-        key = floor_div(month_i, count) * count;
-        next_key = key + count;
-        int y = static_cast<int>(floor_div(key, 12));
-        int mo = static_cast<int>(key - static_cast<int64_t>(y) * 12) + 1;
-        first_trading = CivilDate{y, mo, 1};
-        int ny = static_cast<int>(floor_div(next_key, 12));
-        int nm = static_cast<int>(next_key - static_cast<int64_t>(ny) * 12) + 1;
-        next_trading = CivilDate{ny, nm, 1};
-    } else {
-        return std::nullopt;
-    }
-    if (masks_window_opens(cal) && extends_past_midnight(cal)) {
-        first_trading = first_nominal_date(cal, first_trading);
-        next_trading = first_nominal_date(cal, next_trading);
-    }
-    const SessionDay* first = memo_session_day_with_trading(cal, first_trading, m);
-    const bool has_first = first != nullptr;
-    const int64_t first_origin = has_first ? first->origin_ms : 0;
-    const SessionDay* nxt = memo_session_day_with_trading(cal, next_trading, m);
-    if (!has_first || !nxt) return std::nullopt;
-    const int64_t next_origin = nxt->origin_ms;
-    int64_t last = first_origin;
-    int64_t eligible = first_origin;
-    bool any = false;
-    bool found_eligible = false;
-    const int64_t first_ord = days_from_civil(first_trading.year,
-                                              static_cast<unsigned>(first_trading.month),
-                                              static_cast<unsigned>(first_trading.day));
-    const int64_t next_ord = days_from_civil(next_trading.year,
-                                             static_cast<unsigned>(next_trading.month),
-                                             static_cast<unsigned>(next_trading.day));
-    for (int64_t ord = first_ord; ord < next_ord; ++ord) {
-        const CivilDate td = civil_from_days(ord);
-        const SessionDay* d = memo_session_day_with_trading(cal, td, m);
-        if (!d) continue;
-        for (const EpochSpan& s : d->spans) {
-            if (s.end_ms > s.start_ms) {
-                if (!found_eligible) {
-                    eligible = s.start_ms;
-                    found_eligible = true;
-                }
-                break;
-            }
-        }
-        if (found_eligible) break;
-    }
-    for (int64_t ord = next_ord - 1; ord >= first_ord; --ord) {
-        const CivilDate td = civil_from_days(ord);
-        const SessionDay* d = memo_session_day_with_trading(cal, td, m);
-        if (!d) continue;
-        if (d->last_traded_ms > d->origin_ms) {
-            last = d->last_traded_ms;
-            any = true;
-            break;
-        }
-    }
-    PeriodCore core;
-    core.open_ms = first_origin;
-    core.eligible_open_ms = found_eligible ? eligible : first_origin;
-    core.last_traded_close_ms = any ? last : first_origin;
-    core.next_period_open_ms = next_origin;
-    return core;
+    return calendar_period(cal, unit, count, day->trading_date, [&](int64_t date) {
+        return memo_session_day_from_open(cal, date, m);
+    });
 }
 
 std::optional<PeriodCore> memo_fixed_core(const SessionCalendar& cal,

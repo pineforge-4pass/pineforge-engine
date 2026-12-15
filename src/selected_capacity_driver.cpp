@@ -159,9 +159,7 @@ bool admit_clock(DriverResult& result, const SelectedPlanRequest& request, Clock
         return false;
     }
     try {
-        auto calendar = nc::parse_session(request.session.empty() ? "24x7" : request.session,
-                                         request.engine_timezone.empty() ? "UTC"
-                                                                         : request.engine_timezone);
+        auto calendar = nc::parse_session(request.session, request.engine_timezone);
         auto input = nc::parse_timeframe(request.input_tf);
         auto script = nc::parse_timeframe(request.script_tf);
         if (!calendar || !input || !script) {

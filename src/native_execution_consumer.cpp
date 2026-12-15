@@ -9952,6 +9952,13 @@ void NativeExecutionConsumer::invoke_callback(BacktestEngine& engine, const Bar&
     settle_point_margin(engine, margin_close(coordinate, bar.close));
 }
 
+namespace {
+int64_t session_observation(int64_t label,
+                            const std::optional<native_calendar::NativeInterval>& slot) {
+    return slot ? std::max(label, slot->eligible_open_ms) : label;
+}
+}  // namespace
+
 // Session-day facts (the kernel session-day integration). A generic reading of the run's own
 // calendar, with no platform rule in it: the in-session test and the session
 // day are native_calendar's (in_session, session_day_ordinal), asked of the
@@ -9965,19 +9972,14 @@ void NativeExecutionConsumer::invoke_callback(BacktestEngine& engine, const Bar&
 // complete. A stream reads on. Clipped chart cells can share a day edge.
 void NativeExecutionConsumer::present_session_day(NativeDecisionContext& context,
                                                   int64_t label) const {
-    context.in_session = false;
-    context.opens_session_day = false;
-    context.closes_session_day = false;
-    context.closes_session_day_open_ended = false;
-    if (script_tf_.is_calendar()) {
-        // A D/W/M bar holds whole session days: it is each one's first and
-        // last bar at once, whatever time of day its label reads.
-        context.in_session = true;
-        context.opens_session_day = true;
-        context.closes_session_day = true;
-        context.closes_session_day_open_ended = true;
-        return;
-    }
+    // A calendar bar holds whole session days. Intraday bars need a
+    // traded instant before they can have either edge.
+    const bool whole_days = script_tf_.is_calendar();
+    context.in_session = whole_days;
+    context.opens_session_day = whole_days;
+    context.closes_session_day = whole_days;
+    context.closes_session_day_open_ended = whole_days;
+    if (whole_days) return;
     // A bar reads at its label, or at its interval's first eligible instant
     // when that is later (an hourly interval can reopen at 13:30 while its grid
     // label is 13:00); a FeedTolerant label past that instant is the bar's own
@@ -10020,7 +10022,7 @@ void NativeExecutionConsumer::present_session_day(NativeDecisionContext& context
     const CertifiedCycle* cycle = certified_cycle_of(label);
     if (!cycle || !certified_point(*cycle, label, here)) {
         resolve_slot();
-        here = session_point(slot ? std::max(label, slot->eligible_open_ms) : label);
+        here = session_point(session_observation(label, slot));
     }
     if (!here.in_session) return;
     context.in_session = true;
@@ -10074,7 +10076,7 @@ void NativeExecutionConsumer::present_session_day(NativeDecisionContext& context
             }
         }
     }
-    context.opens_session_day = run_start || !before || !same_day(*before) || edges.opens;
+    context.opens_session_day = !before || !same_day(*before) || edges.opens;
 
     std::optional<int64_t> after;
     bool run_end = false;
@@ -10088,17 +10090,13 @@ void NativeExecutionConsumer::present_session_day(NativeDecisionContext& context
         pumped_last_index_ = script_.last_index;
         pumped_last_label_ = label;
     }
-    if (after) {
-        context.closes_session_day = !same_day(*after) || edges.closes;
-        context.closes_session_day_open_ended = context.closes_session_day;
-    } else {
-        // Nothing held after the bar: the calendar's next eligible input
-        // slot, which jumps across a declared break without ending the day.
+    if (!after) {
+        // The next eligible input jumps across a break within the day.
         resolve_slot();
-        const bool scheduled = (slot && !same_day(slot->next_input_open_ms)) || edges.closes;
-        context.closes_session_day = run_end || scheduled;
-        context.closes_session_day_open_ended = scheduled;
+        if (slot) after = slot->next_input_open_ms;
     }
+    context.closes_session_day_open_ended = (after && !same_day(*after)) || edges.closes;
+    context.closes_session_day = run_end || context.closes_session_day_open_ended;
 }
 
 // Out of line, so the neighbour reading present_session_day inlines stays the
@@ -10107,7 +10105,7 @@ void NativeExecutionConsumer::present_session_day(NativeDecisionContext& context
 NativeExecutionConsumer::eligible_session_point(int64_t ms) const {
     const auto slot = native_calendar::interval_containing(
         calendar_, script_tf_, input_tf_, ms, calendar_memo_);
-    return session_point(slot ? std::max(ms, slot->eligible_open_ms) : ms);
+    return session_point(session_observation(ms, slot));
 }
 
 // The entry holding `ms` among the last few, else a new one: its certified
@@ -10938,7 +10936,8 @@ void NativeExecutionConsumer::seal_script(BacktestEngine& engine, NativeCompleti
     // An installed chart partition returns bars beginning inside its input
     // range. A leading bucket whose open precedes that range is not a chart
     // bar and consumes no script index.
-    if (script_period_.source && script_.interval.open_ms < script_period_.first_ms) {
+    if (!ScriptBucketCursor::includes_open(script_period_.source, script_period_.first_ms,
+                                            script_.interval.open_ms)) {
         script_.sealed = true;
         script_.has_data = false;
         return;
@@ -10972,7 +10971,8 @@ bool NativeExecutionConsumer::final_script_session_closed() const noexcept {
     // last-traded close; a feed that merely stops mid-interval does not.
     return script_.has_data && !script_.sealed && last_accepted_input_
         && ((!run_is_stream_ && script_period_.source
-             && script_.interval.open_ms >= script_period_.first_ms)
+             && ScriptBucketCursor::includes_open(script_period_.source, script_period_.first_ms,
+                                                   script_.interval.open_ms))
             || (script_.interval.last_traded_close_ms > script_.interval.eligible_open_ms
                 && last_accepted_input_->last_traded_close_ms
                     >= script_.interval.last_traded_close_ms));
@@ -11133,17 +11133,18 @@ bool NativeExecutionConsumer::contribute_input(
 // period partition, so a session with no stamp of its own folds into the next
 // trade date's bar (src/engine_aux_security.cpp, docs/pages/native-engine.md).
 
+void NativeExecutionConsumer::forget_subscription_feed(const std::string& timeframe) noexcept {
+    const auto it = std::find(subscription_feed_tfs_.begin(), subscription_feed_tfs_.end(), timeframe);
+    if (it != subscription_feed_tfs_.end()) subscription_feed_tfs_.erase(it);
+}
+
 void NativeExecutionConsumer::clear_timeframe_subscriptions(BacktestEngine& engine) {
     subscription_warmup_inputs_ = -1;
     auxiliary_tf_.reset();
     auxiliary_appended_.clear();
     auxiliary_appended_digest_ = 0;
-    // A feed THIS consumer installed at an earlier begin is the kernel's to
-    // remove. One installed through the engine's own public setter -- the C
-    // ABI's strategy_set_native_security_feed writes the same store -- is not:
-    // it is pre-run host ingress that survives every later begin unless that
-    // begin declares authoritative bars of its own for the same period, which
-    // simply replaces it (R3 row 3).
+    // The feed store retires the old spelling on replacement or removal.
+    // Each remaining entry still belongs to the preceding subscription.
     for (const std::string& tf : subscription_feed_tfs_) {
         for (auto it = engine.native_security_feeds_.begin();
              it != engine.native_security_feeds_.end(); ++it) {
@@ -11338,13 +11339,8 @@ bool NativeExecutionConsumer::begin_timeframe_subscriptions(
                 store_rendered(engine, reason.c_str(), std::move(refused));
                 return false;
             }
-            // Remembered so the next begin removes this consumer's own feeds
-            // and nothing else. Same-period instances install one feed; the
-            // spec already refused two conflicting ones.
-            if (std::find(subscription_feed_tfs_.begin(), subscription_feed_tfs_.end(),
-                          declared.tf) == subscription_feed_tfs_.end()) {
-                subscription_feed_tfs_.push_back(declared.tf);
-            }
+            // The setter released any previous claim for this period.
+            subscription_feed_tfs_.push_back(declared.tf);
         }
         if (engine.security_eval_states_.size()
                 != subscription_states_base_ + registered) {
@@ -11576,23 +11572,7 @@ bool NativeExecutionConsumer::feed_fixed_subscription(
     // Use that time on the clock; delivery keeps the accepted primary label.
     const auto feed_stamp = feed_bar && accepted_input_ && feed_bar == &accepted_input_->bar
         ? accepted_input_->stamp : feed_bar ? feed_bar->timestamp : horizon_ms;
-    auto observed_ms = feed_stamp;
-    if (observed_ms < horizon_ms) {
-        observed_ms = std::min(horizon_ms, std::max(observed_ms, eligible_open_ms));
-        if (observed_ms < horizon_ms && !calendar_.all_day()
-            && !native_calendar::in_session(calendar_, observed_ms, calendar_memo_)) {
-            const auto day = native_calendar::session_day_at(calendar_, observed_ms, calendar_memo_);
-            const auto stamp = observed_ms;
-            observed_ms = horizon_ms;
-            if (day) {
-                for (const auto& span : day->spans) {
-                    if (span.first <= stamp) continue;
-                    observed_ms = std::min(horizon_ms, span.first);
-                    break;
-                }
-            }
-        }
-    }
+    const auto observed_ms = fixed_clock_seat(feed_stamp, eligible_open_ms, horizon_ms);
     if (!clock.cursor_ms) {
         if (!feed_bar || horizon_ms <= observed_ms) return true;
         clock.cursor_ms = observed_ms;
@@ -16257,17 +16237,17 @@ ScriptBucketCursor::Flags ScriptBucketCursor::next(const Bar& bar) {
     const auto next_ms = told ? after_.open(after_.holder, position_) : !source_ ? 0
         : bar.timestamp + static_cast<std::int64_t>(internal::tf_to_clock_seconds(input_tf_)) * 1000;
     const AggregatedBar aggregate = aggregator_.feed(bar, next_ms);
-    last_.complete = aggregate.is_complete ? 1U : 0U;
-    last_.boundary = aggregate.is_complete
+    const bool complete = aggregate.is_complete
+        && includes_open(source_, first_ms_, aggregate.bar.timestamp);
+    last_.complete = complete ? 1U : 0U;
+    last_.boundary = complete
         && (source_ ? aggregator_.period_changes(aggregate.bar.timestamp, bar.timestamp)
                     : tf_change(aggregate.bar.timestamp, bar.timestamp,
                                 script_tf_, timezone_, session_))
             ? 1U : 0U;
-    if (source_) {
-        if (aggregate.bar.timestamp < first_ms_) last_ = {0U, 0U};
-        if (bar.timestamp == last_ms_
-            && aggregator_.bucket_open_ms(bar.timestamp) >= first_ms_)
-            last_.complete = 1U;
+    if (source_ && bar.timestamp == last_ms_
+        && includes_open(source_, first_ms_, aggregator_.bucket_open_ms(bar.timestamp))) {
+        last_.complete = 1U;
     }
     ++position_;
     return last_;
@@ -16818,32 +16798,22 @@ bool NativeExecutionConsumer::applied_open_is_current(const NativeCoordinate& co
             && modeled_open_of_floored_bucket(coordinate, decision_floor()));
 }
 
-// The placement feed_fixed_subscription makes for its own observations, statement for
-// statement, for a host whose own series keep a fixed clock: a label in a break can name an
-// interval that still has traded time. A label before its slot's first traded instant moves
-// onto that instant, an instant inside a break onto the next span start of its session day,
-// and neither passes the horizon. A change to either copy must be made to both. At the end
-// of the file, like the definition above, so that no cited line moves.
+// Subscriptions and host series use the same traded instant. A label in a
+// break can still have traded time before the input's exclusive horizon.
 std::int64_t NativeExecutionConsumer::fixed_clock_seat(
         std::int64_t stamp_ms, std::int64_t eligible_open_ms, std::int64_t horizon_ms) const {
-    auto observed_ms = stamp_ms;
-    if (observed_ms < horizon_ms) {
-        observed_ms = std::min(horizon_ms, std::max(observed_ms, eligible_open_ms));
-        if (observed_ms < horizon_ms && !calendar_.all_day()
-            && !native_calendar::in_session(calendar_, observed_ms, calendar_memo_)) {
-            const auto day = native_calendar::session_day_at(calendar_, observed_ms, calendar_memo_);
-            const auto stamp = observed_ms;
-            observed_ms = horizon_ms;
-            if (day) {
-                for (const auto& span : day->spans) {
-                    if (span.first <= stamp) continue;
-                    observed_ms = std::min(horizon_ms, span.first);
-                    break;
-                }
-            }
-        }
+    if (stamp_ms >= horizon_ms) return stamp_ms;
+    const auto observed_ms = std::min(horizon_ms, std::max(stamp_ms, eligible_open_ms));
+    if (observed_ms == horizon_ms || calendar_.all_day()
+        || native_calendar::in_session(calendar_, observed_ms, calendar_memo_)) {
+        return observed_ms;
     }
-    return observed_ms;
+    const auto day = native_calendar::session_day_at(calendar_, observed_ms, calendar_memo_);
+    if (day) {
+        for (const auto& span : day->spans)
+            if (span.first > observed_ms) return std::min(horizon_ms, span.first);
+    }
+    return horizon_ms;
 }
 
 }  // namespace pineforge::engine_script_run_v20

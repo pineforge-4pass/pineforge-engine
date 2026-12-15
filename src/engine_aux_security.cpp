@@ -4,6 +4,7 @@
  */
 
 #include "engine_internal.hpp"
+#include "native_execution_consumer.hpp"
 #include "native_feed_period.hpp"
 #include <pineforge/cache_policy.hpp>
 #include <pineforge/run_failure.hpp>
@@ -113,6 +114,7 @@ bool BacktestEngine::set_native_security_feed(const std::string& timeframe,
     }
     if (n == 0) {
         if (existing != native_security_feeds_.end()) {
+            NativeExecutionConsumer::bound(*this).forget_subscription_feed(existing->tf);
             native_security_feeds_.erase(existing); native_security_feeds_changed_ = true;
         }
         clear_run_failure(*this);
@@ -137,6 +139,8 @@ bool BacktestEngine::set_native_security_feed(const std::string& timeframe,
     feed.seconds = seconds;
     feed.bars.assign(bars, bars + n);
     if (existing != native_security_feeds_.end()) {
+        // Release the installed spelling only after the new bars are ready.
+        NativeExecutionConsumer::bound(*this).forget_subscription_feed(existing->tf);
         *existing = std::move(feed); native_security_feeds_changed_ = true;
     } else {
         native_security_feeds_.push_back(std::move(feed)); native_security_feeds_changed_ = true;

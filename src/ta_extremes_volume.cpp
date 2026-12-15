@@ -722,43 +722,27 @@ double VWAP::compute(double src, double volume, int64_t timestamp_ms,
     return cum_pv_ / cum_vol_;
 }
 
-VWAPBandsResult VWAP::compute_bands(double src, double volume, int64_t timestamp_ms, double stdev_mult,
-                                    const std::string& tz, const std::string& session) {
-    saved_cum_pv_ = cum_pv_;
-    saved_cum_vol_ = cum_vol_;
-    saved_cum_pv_sq_ = cum_pv_sq_;
-    saved_anchor_day_ = anchor_day_;
-    if (is_na(src) || is_na(volume)) return {na<double>(), na<double>(), na<double>()};
-    roll_anchor(session_day_index(timestamp_ms, tz, session));
-    cum_pv_ += src * volume;
-    cum_pv_sq_ += src * src * volume;
-    cum_vol_ += volume;
-    if (cum_vol_ == 0.0) return {na<double>(), na<double>(), na<double>()};
-    double mean = cum_pv_ / cum_vol_;
-    double variance = cum_pv_sq_ / cum_vol_ - mean * mean;
+namespace {
+VWAPBandsResult vwap_bands(double src, double volume, double mean,
+                           double sum_sq, double weight, double stdev_mult) {
+    if (is_na(src) || is_na(volume) || weight == 0.0) return {mean, mean, mean};
+    double variance = sum_sq / weight - mean * mean;
     if (variance < 0.0) variance = 0.0;  // guard against floating-point underflow
     double stdev = std::sqrt(variance);
     double band_offset = stdev_mult * stdev;
     return {mean, mean + band_offset, mean - band_offset};
 }
+}  // namespace
+
+VWAPBandsResult VWAP::compute_bands(double src, double volume, int64_t timestamp_ms, double stdev_mult,
+                                    const std::string& tz, const std::string& session) {
+    const double mean = compute(src, volume, timestamp_ms, tz, session);
+    return vwap_bands(src, volume, mean, cum_pv_sq_, cum_vol_, stdev_mult);
+}
 
 VWAPBandsResult VWAP::compute_bands(double src, double volume, int64_t timestamp_ms, double stdev_mult) {
-    saved_cum_pv_ = cum_pv_;
-    saved_cum_vol_ = cum_vol_;
-    saved_cum_pv_sq_ = cum_pv_sq_;
-    saved_anchor_day_ = anchor_day_;
-    if (is_na(src) || is_na(volume)) return {na<double>(), na<double>(), na<double>()};
-    roll_anchor(timestamp_ms / kMsPerDay);
-    cum_pv_ += src * volume;
-    cum_pv_sq_ += src * src * volume;
-    cum_vol_ += volume;
-    if (cum_vol_ == 0.0) return {na<double>(), na<double>(), na<double>()};
-    double mean = cum_pv_ / cum_vol_;
-    double variance = cum_pv_sq_ / cum_vol_ - mean * mean;
-    if (variance < 0.0) variance = 0.0;  // guard against floating-point underflow
-    double stdev = std::sqrt(variance);
-    double band_offset = stdev_mult * stdev;
-    return {mean, mean + band_offset, mean - band_offset};
+    const double mean = compute(src, volume, timestamp_ms);
+    return vwap_bands(src, volume, mean, cum_pv_sq_, cum_vol_, stdev_mult);
 }
 
 // --- Anchored VWAP ---
