@@ -1362,8 +1362,7 @@ std::optional<double> PineExecutionAdapter::default_sizing_quotient(
             engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
                                                  EngineValueReason::nonfinite);
         }
-        return from_cash(staged_.quantity_grid ? source_money_round(config_.default_qty_value)
-                                               : config_.default_qty_value);
+        return from_cash(source_money_round(config_.default_qty_value));
     }
     if (config_.default_qty_type != static_cast<int>(QtyType::PERCENT_OF_EQUITY)) return std::nullopt;
     // The share includes fees. The core applies the reserve to percent fees only.

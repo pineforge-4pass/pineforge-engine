@@ -546,15 +546,10 @@ public:
 } // namespace detail
 
 struct DrawingBoundConfig {
-    // Zero permits no settled occupants; separately configured pending
-    // workspace may still hold a creation. Zero for both terms returns the
-    // typed internal bound outcome on the first creation.
+    // Storage can be configured without a line declaration.
     std::int32_t slot_bound = 0;
-    // Pending creation demand is transaction workspace accounted separately
-    // from the sampled occupied bound.  One default workspace slot follows
-    // from this API accepting exactly one creation per call; it is not a
-    // measured TradingView allocation peak or a collection threshold.
     std::uint32_t pending_creation_slots = 1;
+    std::optional<std::uint32_t> line_limit = std::nullopt;
 };
 
 inline DrawingBoundConfig drawing_bound(std::int32_t slot_bound,
@@ -567,13 +562,18 @@ inline DrawingBoundConfig drawing_bound(std::int32_t slot_bound,
 
 namespace detail {
 
-// TradingView kept N+5 live and collected six at N+6 (N=3 and N=7).
+// Recorded on TradingView (DRW2 reading): 16 lines were created on one
+// bar. With max_lines_count = 3, line.all grew to 8, kept 7–9 at creation
+// 9 and 13–15 at 15. With max_lines_count = 7, it grew to 12 and kept
+// 7–13 at creation 13. Five extra lines fit before the oldest six go.
 // With the box count omitted, the first collection was at creation 56.
 inline constexpr std::int32_t kDrawingCollectionBatch = 6;
 inline constexpr std::int32_t kDrawingObservedSlack = kDrawingCollectionBatch - 1;
 inline constexpr std::int32_t kDrawingDefaultCount = 56 - kDrawingCollectionBatch;
 inline constexpr std::int32_t kDrawingLinefillObservedBound = 10;
 
+// The sampled storage peaks are 15 labels at a declaration of 10
+// and 10 lines and boxes at 5.
 // The settled peak excludes the pending creation that triggers collection.
 template <class Rec>
 inline DrawingBoundConfig drawing_bound_from_declared_count(
@@ -680,6 +680,18 @@ struct BoundDrawingState {
         return static_cast<std::int32_t>(it->slot);
     }
 
+    // Directory and order both follow creation order, regardless of slot
+    // reuse. Removing an ID makes all saved handles to it stale.
+    void trim_oldest(std::size_t count) {
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto slot = directory[i].slot;
+            slots.write(slot) = Slot{};
+            free_from = std::min(free_from, slot);
+        }
+        directory.erase(directory.begin(), directory.begin() + count);
+        order.erase(order.begin(), order.begin() + count);
+    }
+
     // The lowest slot with no occupant, or slot_count() when there is none.
     std::size_t free_slot() const noexcept {
         const std::size_t count = slot_count();
@@ -695,8 +707,19 @@ template <class Rec>
 inline DrawingBoundConfig drawing_bound_from_declared_count(
         std::int32_t declared_count = detail::kDrawingDefaultCount,
         std::uint32_t pending_creation_slots = 1) {
+    // Kept at the earlier value: no TradingView reading yet.
+    // Label and box declarations specify storage. Only line.all was measured.
     return detail::drawing_bound_from_declared_count<Rec>(
         declared_count, pending_creation_slots);
+}
+
+template <>
+inline DrawingBoundConfig drawing_bound_from_declared_count<LineRec>(
+        std::int32_t declared_count, std::uint32_t pending_creation_slots) {
+    auto config = detail::drawing_bound_from_declared_count<LineRec>(
+        declared_count, pending_creation_slots);
+    config.line_limit = static_cast<std::uint32_t>(declared_count);
+    return config;
 }
 
 inline DrawingBoundConfig drawing_bound_from_linefill_sample(
@@ -843,12 +866,8 @@ public:
         return *this;
     }
 
-    // Creation for explicitly configured slot arenas.  A slot-bound outcome
-    // contains no ID and records only its typed diagnostic; the logical arena
-    // state remains unchanged.  ID exhaustion also contains no ID and leaves
-    // the arena value untouched.  The generated caller must consume this
-    // result before publishing a script handle.  Genuine allocation failures
-    // retain their C++ exception and leave the previous diagnostic in place.
+    // Stage a trim and the incoming drawing together so a failed allocation
+    // cannot leave a checkpoint or the live arena with a partial edit.
     [[nodiscard]] DrawingAllocationResult try_alloc(Rec r) {
         static_assert(detail::is_builtin_drawing_record_v<Rec>,
                       "slot allocation requires a builtin drawing record");
@@ -864,22 +883,34 @@ public:
             diagnostic.status = DrawingAllocationStatus::pine_drawing_id_exhausted;
             return {diagnostic, std::nullopt};
         }
-        const std::uint64_t required = (bound_ ? bound_->directory.size() : 0u) + 1u;
+        const auto live = bound_ ? bound_->directory.size() : 0u;
+        std::uint64_t required = live + 1u;
         diagnostic.required_slots = required;
-        const std::uint64_t available =
-            static_cast<std::uint64_t>(bound_config_->slot_bound)
-            + bound_config_->pending_creation_slots;
+        using State = detail::BoundDrawingState<Rec>;
+        std::shared_ptr<State> collected;
+        const auto peak = static_cast<std::uint64_t>(bound_config_->slot_bound);
+        if (bound_config_->line_limit && required > peak) {
+            const auto excess = required - *bound_config_->line_limit;
+            // Kept at the earlier value: no TradingView reading yet.
+            // Only older lines can leave. If the prefix would include the
+            // incoming line, its creation still uses ordinary storage.
+            if (excess <= live) {
+                collected = std::make_shared<State>(*bound_);
+                collected->trim_oldest(static_cast<std::size_t>(excess));
+                required -= excess;
+            }
+        }
+        const auto available = peak + bound_config_->pending_creation_slots;
         if (required > available) {
             diagnostic.status = DrawingAllocationStatus::drawing_slot_bound_exceeded;
             last_allocation_diagnostic_ = diagnostic;
             return {diagnostic, std::nullopt};
         }
-        // Every step that can allocate precedes the first change (see bound_edit):
-        // the state of its own, the block of the slot, the directory's room and the
-        // order's growth.  A moved-from arena has no state yet and gets a fresh one.
-        if (bound_) ensure_bound_unique();
-        else bound_ = std::make_shared<detail::BoundDrawingState<Rec>>(*bound_config_);
-        detail::BoundDrawingState<Rec>& state = *bound_;
+        if (!collected) {
+            if (bound_) ensure_bound_unique();
+            else bound_ = std::make_shared<State>(*bound_config_);
+        }
+        State& state = collected ? *collected : *bound_;
         const std::size_t slot = state.free_slot();
         if (slot >= state.slot_count()) std::terminate(); // corrupt occupied count
         const std::int32_t id = static_cast<std::int32_t>(next_id);
@@ -893,6 +924,7 @@ public:
         state.directory.push_back({id, static_cast<std::uint32_t>(slot)});
         state.next_id = next_id + 1;
         state.free_from = static_cast<std::uint32_t>(slot) + 1;
+        if (collected) bound_.swap(collected);
         stale_sink_.reset();
         last_allocation_diagnostic_ = diagnostic;
         return {diagnostic, id};

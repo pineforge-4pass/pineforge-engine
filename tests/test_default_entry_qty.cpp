@@ -267,7 +267,8 @@ void check_negative_grid_queries() {
 
 class TickRoundingQueryHost final : public PineStrategyHost {
 public:
-    TickRoundingQueryHost(QtyType type, double capital, double value, double price)
+    TickRoundingQueryHost(QtyType type, double capital, double value, double price,
+                          double step = 0.0001)
         : capital_(capital), price_(price) {
         source::PineStrategyConfig config;
         config.initial_capital = capital;
@@ -279,7 +280,7 @@ public:
         set_syminfo_mintick(0.01);
         set_syminfo_pointvalue(1.0);
         account_currency_fx_ = 1.0;
-        qty_step_ = 0.0001;
+        qty_step_ = step;
     }
 
     int calculations = 0;
@@ -314,6 +315,16 @@ private:
 };
 
 void check_tick_rounding_queries() {
+    // derived from recorded rule 18 (machine play)
+    // The last digits round up to a budget of 10000 before division.
+    const auto feed = bars();
+    for (double step : {0.0, 0.25}) {
+        TickRoundingQueryHost host(QtyType::CASH, 40000, 9999.9999996, 100, step);
+        host.run(feed.data(), 1);
+        assert(host.last_error().empty() && host.calculations == 1);
+        assert(host.answer == 100.0);
+    }
+
     // Tick 0.01 and quantity step 0.0001 with budget 10000:
     // - Cash 10000 and percent_of_equity 25% of 40000 both yield 10000.
     // - Half-tick 1204.395 rounds to 1204.40 -> 10000 / 1204.40 = 8.302889... -> 8.3028.
@@ -345,7 +356,6 @@ void check_tick_rounding_queries() {
         {"fixed_ignores_off_tick_1204_391", QtyType::FIXED, 100000.0, 7.0, 1204.391, 7.0},
         {"fixed_ignores_negative_neg_1204_395", QtyType::FIXED, 100000.0, 7.0, -1204.395, 7.0},
     };
-    const auto feed = bars();
     for (const auto& row : rows) {
         TickRoundingQueryHost host(row.type, row.capital, row.value, row.price);
         host.run(feed.data(), 1);
