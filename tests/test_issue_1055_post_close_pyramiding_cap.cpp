@@ -87,8 +87,8 @@ public:
                 const bool entry_side =
                     c_.mode == Mode::OppositeSideAfterClose ? !c_.is_long : c_.is_long;
                 if (c_.mode == Mode::TwoLotBaseSameSideAfterClose) {
-                    strategy_close("base1");
-                    strategy_close("base2");
+                    strategy_close("base1", "", kNaN, kNaN, false, 1);
+                    strategy_close("base2", "", kNaN, kNaN, false, 2);
                 } else {
                     strategy_close("base");
                 }

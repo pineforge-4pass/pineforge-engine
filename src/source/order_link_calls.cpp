@@ -233,18 +233,10 @@ order_machine::Call OrderLink::Run::admit_close(const pine::orders::CloseCall& c
 void OrderLink::close(const std::string& entry_id, const std::string& comment, double qty,
                       double percent, bool immediately, std::uint64_t place) {
     auto& run = *run_;
-    std::size_t number;
-    if (place) {
-        number = place - 1;
-    } else {
-        const auto& numbers = run.close_numbers;
-        const auto known = numbers.find(entry_id);
-        number = known == numbers.end() ? numbers.size() : known->second;
-    }
+    const std::size_t number = place ? place - 1 : 0;
     const pine::orders::CloseCall call{
         entry_id, number, finite_amount(qty), finite_amount(percent), immediately};
     auto event = run.admit_close(call);
-    if (!place) run.close_numbers.try_emplace(entry_id, number);
     event.text = run.text(comment);
     event.ref = run.note(Run::Note::Close, entry_id, comment);
     pine::orders::send_close(run.machine, run.settings, call, std::move(event));

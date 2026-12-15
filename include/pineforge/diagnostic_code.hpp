@@ -224,7 +224,6 @@ enum class DiagnosticCode : std::uint16_t {
     metadata_shape = 1275,
     invalid_grid = 1276,
     source_text = 1277,
-    interpolate = 1278,
     capacity = 1279,
     pivot_levels = 1280,
 };

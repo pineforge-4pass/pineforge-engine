@@ -572,11 +572,11 @@ Scenario storm(std::uint64_t seed, bool magnifier) {
                 break;
             case 4: {
                 const double qty = 1.0 + w.below(3);
-                h.strategy_close(id, "", qty);
+                h.strategy_close(id, "", qty, kNa, false, 1);
                 break;
             }
             case 5:
-                h.strategy_close(id, "", kNa, 50.0);
+                h.strategy_close(id, "", kNa, 50.0, false, 2);
                 break;
             case 6:
                 h.strategy_close_all();
@@ -608,7 +608,7 @@ Scenario storm(std::uint64_t seed, bool magnifier) {
                 break;
             }
             default:
-                h.strategy_close(id);
+                h.strategy_close(id, "", kNa, kNa, false, 3);
                 break;
             }
         }

@@ -634,11 +634,8 @@ bool same_allowance_bits(const native_order::Allowance& left,
     return true;
 }
 
-// L3 sizing bases. The quantity grid is a floor in the same kind as the money
-// floor a source layer applies to its own sizing quotient
-// (pine_adapter.cpp source_money_floor_lot): the LARGEST grid multiple that is
-// less than or equal to the quotient, never one above it. A basis that does
-// not buy one whole step is not representable.
+// The quantity floor is the largest grid multiple at or below the sizing
+// quotient. A basis that does not buy one whole step is not representable.
 //
 // The only tolerance is the engine's existing on-grid predicate
 // (native_order.hpp quantity_on_grid, ~4 ulp and strictly inside half a step):
@@ -690,7 +687,7 @@ std::optional<double> representable_units(double units,
 // fee reserve.
 //
 // NativeRunSpec::fee_value is a PERCENT for NativeFeeKind::Percent
-// (native_run_spec.hpp:589): the charge is fee_value / 100 of the account
+// (native_run_spec.hpp:664): the charge is fee_value / 100 of the account
 // notional. The reserve is the exact inverse of
 // that charge, so it divides by 1 + fee_value / 100 and a 0.1 % fee reserves
 // 0.1 %, not 10 %.
@@ -10489,8 +10486,7 @@ void NativeExecutionConsumer::deliver_intrabar_script(
         callback_context_.sub_bar_open_ms = sub.timestamp;
         // DistributionSamples and synthesized paths consume the generic
         // sampler from include/pineforge/magnifier.hpp as ordered point
-        // decisions. This reproduces the read-only consumption ordering at
-        // src/source/pine_scheduler.cpp:806-960 without source policy here.
+        // decisions.
         // The sampler walks the sub-bar in this run's declared leg order,
         // resolved as the confirmed walk resolves it and handed to it (R5
         // lane D2-A). A configured spec's order is Auto, HighFirst or

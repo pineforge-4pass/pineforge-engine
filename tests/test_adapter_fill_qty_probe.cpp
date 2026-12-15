@@ -1117,9 +1117,9 @@ public:
             case NamedClose::Percent:
                 strategy_close("Named", "part", kNaN, row.close_operand); break;
             case NamedClose::HalfThenRest:
-                strategy_close("Named", "part", kNaN, 50.0);
+                strategy_close("Named", "part", kNaN, 50.0, false, 1);
                 [[fallthrough]];
-            case NamedClose::Full: strategy_close("Named", "rest"); break;
+            case NamedClose::Full: strategy_close("Named", "rest", kNaN, kNaN, false, 2); break;
             }
             if (row.command == Command::Order || row.command == Command::CashOrder)
                 strategy_order("Target", buy, row.own, limit);
@@ -1391,11 +1391,11 @@ private:
     void place() {
         placed = true;
         if (timing != CloseTiming::AfterOrder) {
-            strategy_close("Named", "first", row.close_operand, kNaN, timing == CloseTiming::Immediate);
-            if (std::isfinite(second)) strategy_close("Named", "second", second);
+            strategy_close("Named", "first", row.close_operand, kNaN, timing == CloseTiming::Immediate, 1);
+            if (std::isfinite(second)) strategy_close("Named", "second", second, kNaN, false, 2);
         }
         strategy_order("Target", buy, row.own, limit, kNaN, "pair", 1);
-        if (timing == CloseTiming::AfterOrder) strategy_close("Named", "later");
+        if (timing == CloseTiming::AfterOrder) strategy_close("Named", "later", kNaN, kNaN, false, 3);
         capture(placement);
     }
 

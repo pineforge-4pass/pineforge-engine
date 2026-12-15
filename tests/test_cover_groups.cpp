@@ -252,13 +252,14 @@ void legs() {
         for (int i = 0; i < 4; ++i) arm(h, name(i));
     };
     s.calls[5] = [](Host& h) {
-        for (int i = 0; i < 4; i += 2) {
-            const auto id = name(i);
+        const auto close_group = [&](const std::string& id, int place) {
             for (int j = 0; j < 2; ++j) h.strategy_cancel(id + "limit" + std::to_string(j));
             for (int j = 0; j < 3; ++j) h.strategy_cancel(id + "stop" + std::to_string(j));
             withdraw_trails(h, id);
-            h.strategy_close(id);
-        }
+            h.strategy_close(id, {}, none, none, false, place);
+        };
+        close_group(name(0), 1);
+        close_group(name(2), 2);
     };
     s.calls[11] = flatten;
     s.calls[13] = enter("A");
@@ -336,14 +337,14 @@ void groups() {
     };
     s.calls[9] = [](Host& h) {
         for (int i = 0; i < 4; ++i) h.strategy_cancel("guard" + name(i));
-        h.strategy_close("A");
-        h.strategy_close("C");
+        h.strategy_close("A", {}, none, none, false, 1);
+        h.strategy_close("C", {}, none, none, false, 2);
     };
     s.calls[10] = [](Host& h) {
-        h.strategy_close("B", {}, 1, none, true, 1);
-        h.strategy_close("D", {}, 1, none, true, 2);
+        h.strategy_close("B", {}, 1, none, true, 3);
+        h.strategy_close("D", {}, 1, none, true, 4);
     };
-    s.calls[11] = [](Host& h) { h.strategy_close("B", {}, 1, none, true, 3); };
+    s.calls[11] = [](Host& h) { h.strategy_close("B", {}, 1, none, true, 5); };
     s.calls[12] = flatten;
     s.calls[14] = enter("B", 5);
     s.play();

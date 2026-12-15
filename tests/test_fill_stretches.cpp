@@ -196,8 +196,8 @@ private:
         } else if (five) {
             if (held > 0) strategy_close("first", "", 1, absent, true);
         } else if (held == 2) {
-            strategy_close("first", "", absent, absent, true);
-            strategy_close("second", "", absent, absent, true);
+            strategy_close("first", "", absent, absent, true, 1);
+            strategy_close("second", "", absent, absent, true, 2);
         } else if (held == 1 && !reentered_) {
             reentered_ = true;
             strategy_entry("second", levels_.buy, absent, absent, 1);

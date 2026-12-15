@@ -3383,9 +3383,8 @@ public:
             strategy_close("A", "first", na, na, false, 301);
             strategy_close("B", "survivor", na, na, false, 301);
         } else {
-            // Exercise the real five-argument ABI-compatible overload.
-            strategy_close("A", "first", na, na, false);
-            strategy_close("B", "survivor", na, na, false);
+            strategy_close("A", "first", na, na, false, 1);
+            strategy_close("B", "survivor", na, na, false, 2);
         }
         waiting_closes = pending_order_count();
 
@@ -3413,7 +3412,7 @@ static void test_callsite_replacement_separates_live_claim_from_entry_debt() {
     legacy.run(bars, 3);
     tokenized.run(bars, 3);
 
-    // Without a site each name has a separate close. With one shared
+    // Two written sites give separate closes. With one shared
     // site only the correction trades. The later buy needs one unit.
     CHECK(legacy.last_error().empty() && tokenized.last_error().empty());
     CHECK(legacy.waiting_closes == 2);
@@ -3441,13 +3440,9 @@ public:
     double last_close = -1.0;
     double final_position = -1.0;
 
-    void close_site(const std::string& id, const std::string& comment) {
+    void close_site(const std::string& id, const std::string& comment, std::uint64_t place) {
         const double na = std::numeric_limits<double>::quiet_NaN();
-        if (tokenized_) {
-            strategy_close(id, comment, na, na, false, 715);
-        } else {
-            strategy_close(id, comment, na, na, false);
-        }
+        strategy_close(id, comment, na, na, false, tokenized_ ? 715 : place);
     }
 
     void on_source_bar(const Bar&) override {
@@ -3461,14 +3456,14 @@ public:
             strategy_entry("L4", true, na, na, 0.4159);
             strategy_entry("seed", true, na, na, 0.1869);
         } else if (bar_index_ == 1) {
-            close_site("F7", "SETUP_F7");
-            close_site("L7", "SETUP_L7");
+            close_site("F7", "SETUP_F7", 1);
+            close_site("L7", "SETUP_L7", 2);
         } else if (bar_index_ == 2) {
-            close_site("F15", "SETUP_F15");
-            close_site("L15", "SETUP_L15");
+            close_site("F15", "SETUP_F15", 3);
+            close_site("L15", "SETUP_L15", 4);
         } else if (bar_index_ == 3) {
-            close_site("L3", "FIRST_L3");
-            close_site("L4", "SURVIVOR_L4");
+            close_site("L3", "FIRST_L3", 5);
+            close_site("L4", "SURVIVOR_L4", 6);
             waiting_closes = pending_order_count();
             last_close = waiting_order(*this, waiting_closes - 1).sbmt_close_qty;
         } else if (bar_index_ == 4) {
@@ -3510,8 +3505,8 @@ static void test_single_site_replacement_fills_the_survivors_ledger() {
     CHECK(tokenized.waiting_closes == 1);
     CHECK(near(legacy.last_close, 0.4159));
     CHECK(near(tokenized.last_close, 0.4159));
-    // expectation corrected: 0.8383 -> 0.1869, because without an
-    // explicit site each named close trades and only the seed remains.
+    // expectation corrected: 0.8383 -> 0.1869, because separate
+    // sites let each named close trade and only the seed remains.
     CHECK(near(legacy.final_position, 0.1869));
     CHECK(near(tokenized.final_position, 0.8383));
 }

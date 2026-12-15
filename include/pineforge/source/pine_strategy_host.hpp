@@ -469,8 +469,8 @@ public:
                         const std::string& oca_name = {}, int oca_type = 0,
                         int qty_type = -1);
     // callsite_token counts written closes from one in script order.
-    // Zero or the short form means no place.
-    // Give every close a place or give none: the two forms count separately.
+    // For a single written close, zero or the short form selects number zero
+    // even when the entry id changes. Give each of several closes its place.
     void strategy_close(const std::string& id, const std::string& comment = {},
                         double qty = std::numeric_limits<double>::quiet_NaN(),
                         double qty_percent = std::numeric_limits<double>::quiet_NaN(),

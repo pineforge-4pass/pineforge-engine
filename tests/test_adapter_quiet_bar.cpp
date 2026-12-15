@@ -745,8 +745,8 @@ Scenario random_scenario(std::uint64_t seed) {
                 break;
             }
             case 8:
-                if (s.chance(50)) h.strategy_close(id);
-                else h.strategy_close(id, "", kNa, 50.0);
+                if (s.chance(50)) h.strategy_close(id, "", kNa, kNa, false, 1);
+                else h.strategy_close(id, "", kNa, 50.0, false, 2);
                 break;
             case 9:
                 if (s.chance(50)) h.strategy_close_all();

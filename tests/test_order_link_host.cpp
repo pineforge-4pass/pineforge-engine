@@ -335,6 +335,11 @@ bool close_places() {
         }
     };
 
+    check("one written close without a place", true, -1, [=](Script& s, int bar) {
+        if (bar != 2) return;
+        for (const auto* id : {"A", "B"}) s.strategy_close(id);
+        s.strategy_cancel(first);
+    });
     for (bool reverse : {false, true}) {
         check(reverse ? "loop B,A" : "loop A,B", true, -1, [=](Script& s, int bar) {
             if (bar != 2) return;
