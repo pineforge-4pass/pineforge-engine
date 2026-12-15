@@ -18,10 +18,20 @@ version number follows semantic versioning over the surfaces the
 - On an intraday chart that starts at the daily open, the route for a daily `request.security` site no longer depends on the symbol type.
 - API removal: `BacktestEngine::session_template_knows_early_close()` is removed. No engine code calls it; the early-close rule that used it no longer keys on the instrument class.
 - A stop that turns a position checks its opening units against the sending bar's equity. A shortfall after the fill is handled by the margin check.
-- Native C host ABI 8: rebuild modules. The former host-sized intent is
-  rejected. The close-quantity and settlement-admission slots are reserved
-  and ignored; the callback table retains its size and offsets. Close
-  quantities come from the order, and the existing price callback still runs.
+- Native C host ABI 8: rebuild modules with the current full
+  `pf_native_callbacks_v1` table. Check `pf_native_validate_callbacks_v1`
+  before creating the host. If an older table sets `on_close_units` or
+  `on_precommit`, validation returns `PF_NATIVE_E_UNSUPPORTED` and host
+  creation returns `NULL` with `errno` set to `ENOTSUP`.
+  With the full table, `on_close_units` supplies the quantity for a
+  `PF_NATIVE_INTENT_HOST_SIZED` close after the optional price callback.
+  The close can bind to a cohort or wait for an opening with book scope.
+  `on_precommit` can admit or refuse an execution before settlement.
+- In a native C fill callback, cancelling or replacing another live order
+  by handle can return `PF_NATIVE_E_NOT_WORKING` (`NotWorking`) if the
+  order is already due at that point. The current fill batch reserves its
+  handle, but bulk cancellation can still reach the order. Check cancel
+  and replace results before resubmitting.
 - Exit fills follow the close rule: FIFO takes the oldest lots first and ANY takes the covered trade's own lot first, including when an entry and its exit limit fill at the same open (#1483).
 - A weekly request waits for the next week's first bar when the symbol calendar lists an unprinted final session, as TradingView does. Refs #1117
 - A weekly request starts at its first listed session and confirms on its last scheduled daily bar, including a shortened week, as on TradingView. Refs #1387
