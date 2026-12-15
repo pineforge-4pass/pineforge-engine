@@ -168,9 +168,6 @@ private:
 
     PineCancellationReceipt* mutable_cancellation(std::uint64_t place);
 
-    // The host checks leg text before the group name and tick distances.
-    void exit_with_checked_leg_text(const Exit& call);
-
     static int losing_day_count(double days);
 
     // Settlement notifies the host before the walk leaves the piece.

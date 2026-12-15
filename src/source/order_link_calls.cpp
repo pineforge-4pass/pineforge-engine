@@ -269,17 +269,12 @@ void OrderLink::close_all(const std::string& comment) {
 void admit_exit_leg_comments(const std::optional<std::string>& profit,
                              const std::optional<std::string>& loss,
                              const std::optional<std::string>& trailing) {
-    // Check every supplied string before target lookup or label fallback.
+    // The host checks every supplied string, even on a leg that never fills.
     for (const auto* leg : {&profit, &loss, &trailing})
         if (leg->has_value()) admit_comment(leg->value(), value_field::exit_comment);
 }
 
 void OrderLink::exit(const Exit& call) {
-    admit_exit_leg_comments(call.comment_profit, call.comment_loss, call.comment_trailing);
-    exit_with_checked_leg_text(call);
-}
-
-void OrderLink::exit_with_checked_leg_text(const Exit& call) {
     auto& run = *run_;
     if (!run.machine.has_exit_target({call.from_entry})) return;
     require_order_id(call.id, "strategy.exit", "RE10130");
