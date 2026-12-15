@@ -2343,7 +2343,12 @@ const Trade& OpenReportRowSource::materialize(std::size_t index) const {
     if (owner_ == nullptr || index >= count_)
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
             "range-end report row index is outside the terminal mark");
-    while (materialized_.size() <= index) materialized_.push_back(row(materialized_.size()));
+    while (materialized_.size() <= index) {
+        const auto next = materialized_.size();
+        auto trade = row(next);
+        owner_->source_stream_entry_comment(owner_->pyramid_entries_[next], trade.entry_comment);
+        materialized_.push_back(std::move(trade));
+    }
     return materialized_[index];
 }
 

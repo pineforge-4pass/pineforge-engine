@@ -165,7 +165,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     execution::Fill part{fill.price, note.id, note.comment};
     using Intent = Trade::ExitIntent;
     auto intent = Intent::Unspecified;
-    std::string_view exit_id = note.id;
+    std::string close_exit_id;
 
     switch (note.kind) {
     case Note::Entry:
@@ -173,14 +173,13 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         intent = Intent::Transact;
         break;
     case Note::Close:
-        intent = note.id.empty() ? Intent::ClosePosition : Intent::CloseEntry;
-        part.id = note.id.empty() ? "__pine_close_all" : "__close__" + note.id;
-        exit_id = part.id;
-        break;
     case Note::CloseAll:
-        intent = Intent::ClosePosition;
-        part.id = "__close__";
-        exit_id = part.id;
+        intent = note.id.empty() ? Intent::ClosePosition : Intent::CloseEntry;
+        close_exit_id = note.kind == Note::CloseAll ? "__close__"
+                      : note.id.empty() ? "__pine_close_all" : "__close__" + note.id;
+        // The caller names the action and any opening remainder, even
+        // when it leaves the name empty. Only the trade names the target.
+        part.id = fill.terms.lot_id;
         break;
     case Note::Exit:
         part.comment = texts.at(sender.text);
@@ -294,7 +293,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     stage.phase = PineStrategyHost::NativeSettlementStage::Phase::Ready;
     stage.status = Status::Applied;
     const auto identify_close = [&](Trade& row) {
-        row.exit_id = exit_id;
+        row.exit_id = close_exit_id.empty() ? note.id : close_exit_id;
         row.exit_from_bracket = note.kind == Note::Exit;
         row.exit_intent = intent;
     };

@@ -669,7 +669,7 @@ execution::Result BacktestEngine::NativeSettlementStage::OneLot::settle(
         if (engine.execution_consumer_slot_.ptr)
             as_native_consumer(*engine.execution_consumer_slot_.ptr)
                 .observe_margin_cut(engine, nullptr, 0, 0, closing, fill.price, fx);
-        engine.record_close_trade(std::move(*row), 0.0);
+        engine.record_close_trade(std::move(*row), 0.0, fill.id);
     }
     if (closed > 0.0) engine.reset_position_state_to_flat();
     if (opening > 0.0) {
@@ -1351,7 +1351,7 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
             const double outstanding = open_entry_fees(last ? stage.survivors : pyramid_entries_);
             auto& trade = closed_trades[i];
             internal::set_close_total(trade, prefix, outstanding);
-            record_close_trade(std::move(trade), outstanding);
+            record_close_trade(std::move(trade), outstanding, fill.id);
         }
     }
     if (stage.closed > 0.0) {

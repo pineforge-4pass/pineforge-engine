@@ -296,7 +296,9 @@ void test_order_action_exact_tick_time_and_comments() {
     CHECK(!b.is_entry && b.is_long && b.quantity == 1 && b.price == 110);
     const auto row = strategy.get_trade(0);
     CHECK(row.exit_id == "__close__L" && row.exit_comment == "partial");
-    CHECK(b.order_id == "Close entry(s) order L" && b.comment == "partial");
+    const auto& displayed = strategy.materialize_report_trade(0);
+    CHECK(displayed.exit_id == "Close entry(s) order L" && displayed.exit_comment == "partial");
+    CHECK(b.order_id == "Close entry(s) order strategy.close_0" && b.comment == "partial");
     CHECK(b.entry_incarnation == a.entry_incarnation);
 }
 

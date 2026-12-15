@@ -70,7 +70,7 @@ void PineStrategyHost::strategy_close(const std::string& id, const std::string& 
     }
     adapter_.set_configuration(config_);
     admit_strategy_close(id, comment, qty, qty_percent, immediately);
-    orders().close(id, comment, qty, qty_percent, immediately, 0);
+    orders().close(id, comment, qty, qty_percent, immediately);
 }
 
 void PineStrategyHost::strategy_close(const std::string& id, const std::string& comment,

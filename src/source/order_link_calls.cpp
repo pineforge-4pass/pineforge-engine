@@ -230,6 +230,20 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
                  "strategy.order");
 }
 
+void OrderLink::close(const std::string& entry_id, const std::string& comment, double qty,
+                      double percent, bool immediately) {
+    auto& run = *run_;
+    const pine::orders::CloseCall call{
+        entry_id, 0, finite_amount(qty), finite_amount(percent), immediately};
+    auto event = call.entry_id.empty() && std::isnan(call.qty) && std::isnan(call.percent)
+        ? pine::orders::close_event(call, run.closing, pine::orders::close_all_id)
+        : pine::orders::close_event(call, run.closing);
+    run.require_live_id(event.key);
+    event.text = run.text(comment);
+    event.ref = run.note(Run::Note::Close, entry_id, comment);
+    pine::orders::send_close(run.machine, run.settings, call, std::move(event));
+}
+
 pine::orders::Call OrderLink::Run::admit_close(const pine::orders::CloseCall& call) const {
     auto event = pine::orders::close_event(call, closing);
     // Derived from the general path (no special case); no TradingView reading; internal: no visible output

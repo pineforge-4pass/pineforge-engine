@@ -1,4 +1,5 @@
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -6,6 +7,8 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <pineforge/pineforge.h>
 #include <pineforge/bar.hpp>
@@ -89,6 +92,9 @@ struct Sale {
 
 struct Script final : pineforge::source::PineStrategyHost {
     using Calls = std::function<void(Script&)>;
+    using PineStrategyHost::open_trade_entry_comment;
+    using PineStrategyHost::closed_trade_entry_comment;
+    using PineStrategyHost::closed_trade_entry_comment_equals;
     std::initializer_list<Lot> lots;
     const Calls& calls;
     std::initializer_list<Sale> expected;
@@ -116,7 +122,7 @@ struct Script final : pineforge::source::PineStrategyHost {
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) {
             for (const auto& lot : lots)
-                strategy_entry(lot.id, true, kNaN, kNaN, lot.units);
+                strategy_entry(lot.id, true, kNaN, kNaN, lot.units, "");
         } else if (pine_bar_index() == 1) {
             calls(*this);
         } else {
@@ -167,21 +173,22 @@ template<class Read>
 void each_close(Read read) {
     const auto bars = close_bars();
     const std::initializer_list<Lot> held{{"B", 1}};
-    const auto run = [&](const Script::Calls& calls, const Sale& sale) {
+    const auto run = [&](const Script::Calls& calls, const Sale& sale, std::string_view order_id) {
         const std::initializer_list<Sale> sales{sale};
         Script script(held, calls, sales, __LINE__, false);
-        read(script, sale, bars);
+        read(script, sale, bars, order_id);
         CHECK(script.last_error().empty());
         CHECK(script.read);
     };
-    run([](Script& s) { s.close_at(0, "B"); }, {"B", 1, close_b, close_b, literal});
-    run([](Script& s) { s.strategy_close_all(); }, {"B", 1, position, position, "__close__"});
-    run([](Script& s) { s.strategy_close(""); }, {"B", 1, position, position, "__pine_close_all"});
-    run([](Script& s) { s.close_at(0, "B", kNaN, "sold"); }, {"B", 1, close_b, "sold", literal});
+    run([](Script& s) { s.close_at(0, "B"); }, {"B", 1, close_b, close_b, literal}, first);
+    run([](Script& s) { s.strategy_close_all(); }, {"B", 1, position, position, "__close__"}, position);
+    run([](Script& s) { s.strategy_close(""); }, {"B", 1, position, position, "__pine_close_all"}, position);
+    // The second written close can be the only one that runs.
+    run([](Script& s) { s.close_at(1, "B", kNaN, "sold"); }, {"B", 1, close_b, "sold", literal}, second);
 }
 
 void report_exit_text() {
-    each_close([](Script& script, const Sale& sale, const auto& bars) {
+    each_close([](Script& script, const Sale& sale, const auto& bars, std::string_view) {
         script.run(bars.data(), static_cast<int>(bars.size()));
         auto* handle = static_cast<BacktestEngine*>(&script);
         const char* id = strategy_closed_trade_exit_id(handle, 0);
@@ -192,42 +199,118 @@ void report_exit_text() {
 }
 
 void stream_exit_text() {
-    each_close([](Script& script, const Sale& sale, const auto& bars) {
+    each_close([](Script& script, const Sale& sale, const auto& bars, std::string_view order_id) {
         CHECK(script.stream_begin(bars.data(), 2, "1", "1"));
         CHECK(script.stream_push_bar(bars.back()));
         CHECK(script.stream_order_actions_len() == 1);
         pf_stream_order_action_t action{};
         CHECK(strategy_stream_order_action_get(static_cast<BacktestEngine*>(&script), 0, &action) == 0);
         CHECK(!action.is_entry);
-        CHECK(action.order_id && std::string_view(action.order_id) == sale.id);
+        CHECK(action.order_id && std::string_view(action.order_id) == order_id);
         CHECK(action.comment && std::string_view(action.comment) == sale.comment);
         CHECK(script.stream_end(false));
     });
 }
 
 void sink_exit_text() {
-    each_close([](Script& script, const Sale& sale, const auto& bars) {
-        auto* file = std::tmpfile();
-        CHECK(file);
-        if (!file) return;
-        const pf_report_sink_fd_v1 sink{sizeof sink, 1, ::fileno(file), "close"};
-        CHECK(script.set_report_sink_fd_v1(&sink) == 0);
-        script.run(bars.data(), static_cast<int>(bars.size()));
+    each_close([](Script& script, const Sale& sale, const auto& bars, std::string_view) {
+        int sockets[2];
+        const int status = ::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets);
+        if (status != 0) {
+            std::fprintf(stderr, "NOT COMPARED socketpair: status %d/0, errno %d\n", status, errno);
+            ++failures;
+            return;
+        }
+        const pf_report_sink_fd_v1 sink{sizeof sink, 1, sockets[0], "close"};
+        const int installed = script.set_report_sink_fd_v1(&sink);
+        if (installed == 0) script.run(bars.data(), static_cast<int>(bars.size()));
+        if (installed != 0 || !script.last_error().empty() || !script.read) {
+            std::fprintf(stderr, "NOT COMPARED sink run for %s: setup %d/0, error '%s'/'', last bar %d/1\n",
+                         sale.raw, installed, script.last_error().c_str(), static_cast<int>(script.read));
+            ++failures;
+            ::close(sockets[0]);
+            ::close(sockets[1]);
+            return;
+        }
         pineforge::ReportC report{};
         script.fill_report(&report);
         BacktestEngine::free_report(&report);
-        std::rewind(file);
+        ::close(sockets[0]);
         std::string wire;
         char buffer[1024];
-        while (std::fgets(buffer, sizeof buffer, file)) wire += buffer;
-        CHECK(!std::ferror(file));
-        std::fclose(file);
+        for (;;) {
+            const auto n = ::read(sockets[1], buffer, sizeof buffer);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) {
+                CHECK(n == 0);
+                break;
+            }
+            wire.append(buffer, static_cast<std::size_t>(n));
+        }
+        ::close(sockets[1]);
         const std::string suffix = std::string(",\"") + sale.entry + "\",\"" + sale.id
                                  + "\",\"" + sale.comment + "\"]\n";
         CHECK(wire.find("[\"T\",1,") != std::string::npos);
         CHECK(wire.find(suffix) != std::string::npos);
         CHECK(wire.find(sale.raw) == std::string::npos);
     });
+}
+
+void empty_comments() {
+    const std::initializer_list<Lot> held{{"E", 2}};
+    const std::initializer_list<Sale> closed{{"E", 2, position, position, "__pine_close_all"}};
+    const Script::Calls close = [](Script& s) { s.strategy_close(""); };
+    Script script(held, close, closed, __LINE__, false);
+    const auto bars = close_bars();
+    if (!script.stream_begin(bars.data(), 1, "1", "1") || !script.stream_push_bar(bars[1])
+        || script.stream_order_actions_len() != 1) {
+        std::fprintf(stderr, "NOT COMPARED entry E: error '%s'/'', actions %d/1\n",
+                     script.last_error().c_str(), script.stream_order_actions_len());
+        ++failures;
+        return;
+    }
+    const auto& entry = script.stream_order_action_at(0);
+    CHECK(entry.is_entry && entry.order_id == "E" && entry.comment == "E");
+    CHECK(script.open_trade_entry_comment(0) == "E");
+    script.stream_order_actions_clear();
+    if (!script.stream_push_bar(bars.back()) || script.trade_count() != 1
+        || script.stream_order_actions_len() != 1) {
+        std::fprintf(stderr, "NOT COMPARED close E: error '%s'/'', trades %d/1, actions %d/1\n",
+                     script.last_error().c_str(), script.trade_count(), script.stream_order_actions_len());
+        ++failures;
+        return;
+    }
+    CHECK(script.read && script.live_position_size() == 0);
+    const auto& exit = script.stream_order_action_at(0);
+    CHECK(!exit.is_entry && exit.order_id == position && exit.comment == position);
+    CHECK(script.closed_trade_entry_comment(0) == "E");
+    CHECK(script.closed_trade_entry_comment_equals(0, "E"));
+    auto* handle = static_cast<BacktestEngine*>(&script);
+    const char* text = strategy_closed_trade_entry_comment(handle, 0);
+    CHECK(text && std::string_view(text) == "E");
+    CHECK(script.stream_end(false));
+
+    const Script::Calls hold = [](Script&) {};
+    Script open(held, hold, {}, __LINE__, false);
+    open.run(bars.data(), static_cast<int>(bars.size()));
+    if (!open.last_error().empty() || open.report_trade_count() != 1) {
+        std::fprintf(stderr, "NOT COMPARED open E: error '%s'/'', report rows %d/1\n",
+                     open.last_error().c_str(), open.report_trade_count());
+        ++failures;
+        return;
+    }
+    const char* marked = strategy_closed_trade_entry_comment(static_cast<BacktestEngine*>(&open), 0);
+    CHECK(marked && std::string_view(marked) == "E");
+
+    play(__LINE__, held, [](Script& s) { s.strategy_close("", "K"); },
+         {{"E", 2, position, "K", "__pine_close_all"}});
+    play(__LINE__, held, [](Script& s) {
+        s.strategy_exit("X", "E", 110, kNaN, kNaN, kNaN, kNaN, kNaN, "");
+    }, {{"E", 2, "X", "X", "X", 110}});
+    play(__LINE__, held, [](Script& s) {
+        s.strategy_exit_with_leg_comments("X", "E", 110, kNaN, kNaN, kNaN, kNaN, kNaN,
+                                          "C", kNaN, "", kNaN, kNaN, "");
+    }, {{"E", 2, "X", "C", "X", 110}});
 }
 
 void shared_order_names() {
@@ -379,6 +462,7 @@ int main() {
     report_exit_text();
     stream_exit_text();
     sink_exit_text();
+    empty_comments();
     shared_order_names();
     written_order();
     empty_target();

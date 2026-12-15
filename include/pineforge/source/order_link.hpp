@@ -167,6 +167,9 @@ private:
     friend class PineStrategyHost;
     friend class PineExecutionAdapter;
 
+    // The short Pine call has no written site token.
+    void close(const std::string& entry_id, const std::string& comment, double qty,
+               double percent, bool immediately);
     PineCancellationReceipt* mutable_cancellation(std::uint64_t place);
 
     static int losing_day_count(double days);

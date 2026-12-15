@@ -1154,6 +1154,11 @@ std::string trade_text(const Sample& sample, Read read) {
     return read_sample(sample, missing_text(), read);
 }
 
+template<class Entry>
+const std::string& entry_text(const Entry& entry) {
+    return entry.entry_comment.empty() ? entry.entry_id : entry.entry_comment;
+}
+
 // The fill tells us which text the script and reports see. Only an entry close
 // has a target to extract from the report id, even when FIFO took a
 // different entry. A supplied comment always belongs to its writer.
@@ -1217,6 +1222,7 @@ struct TradeReturn {
 
 Trade source::PineStrategyHost::presented_closed_trade(std::size_t index) const {
     Trade row = trades_.at(index);
+    row.entry_comment = entry_text(row);
     row.exit_id = ExitText{trades_, index, ExitText::Id}.value();
     row.exit_comment = ExitText{trades_, index, ExitText::Comment}.value();
     return row;
@@ -1381,9 +1387,7 @@ std::string source::PineStrategyHost::open_trade_entry_id(int idx) const {
 std::string source::PineStrategyHost::open_trade_entry_comment(int idx) const {
     // TradingView showed the ids Omit and Empty for the two blank comments
     // on both open and closed trades, and kept the supplied text Note.
-    return trade_text(open_sample(idx), [](const PyramidEntry& lot) {
-        return lot.entry_comment.empty() ? lot.entry_id : lot.entry_comment;
-    });
+    return trade_text(open_sample(idx), entry_text<PyramidEntry>);
 }
 
 std::string source::PineStrategyHost::closed_trade_entry_id(int idx) const {
@@ -1809,7 +1813,9 @@ source::PineStrategyHost::source_pending_view() const {
 }
 
 void source::PineStrategyHost::source_stream_entry_comment(
-        const PyramidEntry&, std::string&) const {}
+        const PyramidEntry& lot, std::string& text) const {
+    text = entry_text(lot);
+}
 
 void source::PineStrategyHost::scheduler_prepare_script_run(
         PineScheduler::InputView bars, bool static_eligible,

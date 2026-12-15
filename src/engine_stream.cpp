@@ -35,7 +35,7 @@ void BacktestEngine::stream_observe_entry(const PyramidEntry& pe) {
     stream_order_actions_.push_back(std::move(action));
 }
 
-void BacktestEngine::stream_observe_exit(size_t trade_index) {
+void BacktestEngine::stream_observe_exit(size_t trade_index, const std::string& order_id) {
     if (stream_action_sequence_ == std::numeric_limits<uint64_t>::max()) {
         throw std::runtime_error("stream action sequence overflow");
     }
@@ -48,41 +48,19 @@ void BacktestEngine::stream_observe_exit(size_t trade_index) {
     action.is_long = trade.is_long;
     action.quantity = trade.qty;
     action.price = trade.exit_price;
+    action.order_id = order_id;
     action.entry_incarnation = trade.entry_incarnation;
     action.closed_trade_index = trade_index;
     stream_order_actions_.push_back(std::move(action));
 }
 
-void BacktestEngine::stream_refresh_action_metadata(size_t first_action, size_t first_trade) {
-    // The settlement's commit calls this after recording its rows and its
-    // opening lot: re-read each observed action's id and comment from the
-    // row or lot it names, so the stream carries the final values.
-    // Refresh only events produced by this input, retaining physical hook order.
+void BacktestEngine::stream_refresh_action_metadata(size_t first_action, size_t) {
+    // Entry observation already took the final lot's displayed comment.
+    // Exit comments come from the trade; the order id stays with the fill.
     for (size_t i = first_action; i < stream_order_actions_.size(); ++i) {
         auto& action = stream_order_actions_[i];
-        if (!action.is_entry) {
-            Trade trade = presented_closed_trade(action.closed_trade_index);
-            action.order_id = std::move(trade.exit_id);
-            action.comment = std::move(trade.exit_comment);
-            continue;
-        }
-        bool found = false;
-        for (const auto& pe : pyramid_entries_) {
-            if (pe.entry_incarnation == action.entry_incarnation && pe.entry_id == action.order_id) {
-                action.comment = pe.entry_comment;
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            for (size_t j = first_trade; j < trades_.size(); ++j) {
-                const Trade trade = trades_[j];
-                if (trade.entry_incarnation == action.entry_incarnation && trade.entry_id == action.order_id) {
-                    action.comment = trade.entry_comment;
-                    break;
-                }
-            }
-        }
+        if (!action.is_entry)
+            action.comment = presented_closed_trade(action.closed_trade_index).exit_comment;
     }
 }
 

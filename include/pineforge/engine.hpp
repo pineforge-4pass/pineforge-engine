@@ -2062,7 +2062,7 @@ protected:
     // id, the per-position state reset, and the stream observation recorded.
     void open_quoted_position(PositionSide requested, PyramidEntry lot, double average_price);
 
-    void record_close_trade(Trade trade, double outstanding);
+    void record_close_trade(Trade trade, double outstanding, const std::string& order_id);
     void validate_close_trade_counters(const Trade* rows, size_t count) const;
     // Quote the ticket and its unrounded rate over all booked units.
     double quote_execution_commissions(const execution::Fill& fill, double fx,
@@ -2123,7 +2123,7 @@ protected:
 
     void stream_observe_entry(const PyramidEntry& pe);
     virtual void source_stream_entry_comment(const PyramidEntry&, std::string&) const;
-    void stream_observe_exit(size_t trade_index);
+    void stream_observe_exit(size_t trade_index, const std::string& order_id);
     void stream_refresh_action_metadata(size_t first_action, size_t first_trade);
 
     // fill_report helpers (defined in engine_report.cpp).

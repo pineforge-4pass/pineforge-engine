@@ -453,6 +453,40 @@ void margin_order_names_across_a_turn() {
     assert(b.host.closed_trade(1).entry_id == "Margin call 0");
 }
 
+void close_order_names_without_a_script() {
+    const auto check = [](pine::orders::Call order, const char* expected) {
+        Book b(CommissionType::PERCENT, 0, false);
+        const double none = std::numeric_limits<double>::quiet_NaN();
+        b.link.bar({10, 10, 10, 10, 60000, 0, 0}, [&](const auto&, bool) {
+            b.link.entry("B", true, none, none, 1, "", "", 0);
+        });
+        b.link.bar({10, 10, 10, 10, 120000, 1, 0}, [&](const auto&, bool) {
+            order.function = pine::orders::Function::Close;
+            order.ref = b.run.note(Note::Close, "B", "");
+            b.run.machine.close(order, {"B"}, QuantityIntent::all());
+        });
+        b.host.observe_actions();
+        b.link.bar({10, 10, 10, 10, 180000, 2, 0}, [](const auto&, bool) {});
+        if (b.host.stream_order_actions_len() != 1 || b.host.trade_count() != 1) {
+            std::cerr << "NOT COMPARED close '" << expected << "': actions "
+                      << b.host.stream_order_actions_len() << "/1, trades "
+                      << b.host.trade_count() << "/1\n";
+            throw std::runtime_error("missing close");
+        }
+        const auto& action = b.host.stream_order_action_at(0);
+        const auto& row = b.host.materialize_report_trade(0);
+        if (action.is_entry || action.order_id != expected
+            || row.exit_id != "Close entry(s) order B" || row.exit_comment != row.exit_id) {
+            std::cerr << "FAIL close order '" << action.order_id << "'/'" << expected
+                      << "', trade id '" << row.exit_id << "', comment '" << row.exit_comment
+                      << "', expected 'Close entry(s) order B' for both\n";
+            throw std::runtime_error("wrong close name");
+        }
+    };
+    check({"nc1", "nc1"}, "nc1");
+    check({}, "");
+}
+
 void one_exit_over_three_lots() {
     Book b(CommissionType::PERCENT, 12.5, false);
     b.run.rate = 2;
@@ -539,7 +573,10 @@ void close_surplus_and_limits() {
     Book b(CommissionType::PERCENT, 0, false);
     assert(!b.run.close_for(pine::orders::Risk::Reason::None));
     b.settle({b.call(Note::Entry, "seed", ""), Side::Buy, 1, 6, {}, 1, 6});
-    b.settle({b.call(Note::Close, "seed", "return"), Side::Sell, 3, 7, {{6, 1}}, 2, 8});
+    Fill turn{b.call(Note::Close, "seed", "return"), Side::Sell, 3, 7, {{6, 1}}, 2, 8};
+    // An explicit order name can also be the ledger's spelling.
+    turn.terms.lot_id = "__close__seed";
+    b.settle(turn);
     b.position(-2, 7, 1, 1, 2);
     b.row(0, "seed", "", 6, "__close__seed", "return", 7, 1, 0);
     b.lot(0, 8, 2, "__close__seed", "return", 7, 2, 0);
@@ -550,6 +587,19 @@ void close_surplus_and_limits() {
     b.settle({loss_close.sender(), Side::Buy, 2, 8, {{8, 2}}});
     b.position(0, 0, 0, 2, 3);
     b.row(1, "__close__seed", "return", 7, "", loss, 8, -2, 0, CloseCause::RiskLimit);
+
+    // Without an issuer id, the opening remainder has no name.
+    Book unnamed(CommissionType::PERCENT, 0, false);
+    unnamed.settle({unnamed.call(Note::Entry, "seed", ""), Side::Buy, 1, 6, {}, 1, 6});
+    unnamed.host.observe_actions();
+    unnamed.settle({unnamed.call(Note::Close, "seed", "return"), Side::Sell, 3, 7, {{6, 1}}, 2, 8});
+    unnamed.row(0, "seed", "", 6, "__close__seed", "return", 7, 1, 0);
+    unnamed.lot(0, 8, 2, "", "return", 7, 2, 0);
+    assert(unnamed.host.stream_order_actions_len() == 2);
+    assert(unnamed.host.stream_order_action_at(0).order_id.empty());
+    assert(unnamed.host.stream_order_action_at(1).order_id.empty());
+    unnamed.settle({unnamed.call(Note::CloseAll, "", ""), Side::Buy, 2, 8, {{8, 2}}});
+    assert(unnamed.host.closed_trade(1).entry_id.empty());
 
     const char* cap = "Close Position (Max number of filled orders in one day)";
     b.settle({b.call(Note::Order, "next", ""), Side::Buy, 1, 9, {}, 1, 12});
@@ -717,6 +767,7 @@ int main() {
     fifo_children_keep_full_precision();
     selected_lots_and_turn();
     margin_order_names_across_a_turn();
+    close_order_names_without_a_script();
     one_exit_over_three_lots();
     one_fee_across_a_turn(false);
     one_fee_across_a_turn(true);
