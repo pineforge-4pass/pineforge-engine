@@ -23,6 +23,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <sys/stat.h>
@@ -947,7 +948,7 @@ void underivable_zone_identity_is_refused() {
 
 // Both readers already agree on the values. Count the decisions too: a
 // second classifier could drift without failing a comparison on these rows.
-void report_close_causes(const std::string& accessors, const std::string& orders) {
+void report_close_causes(const std::string& accessors, std::string orders) {
     using Cause = execution::CloseCause;
     if (accessors.empty() || orders.empty()) {
         std::fprintf(stderr, "NOT COMPARED: expected two nonempty sources, read %zu and %zu bytes\n",
@@ -955,6 +956,10 @@ void report_close_causes(const std::string& accessors, const std::string& orders
         ++failed;
         return;
     }
+    // The ledger checks the field width without choosing a close cause.
+    constexpr std::string_view width_check =
+        "    static_assert(static_cast<unsigned>(execution::CloseCause::RangeEnd) < 8);\n";
+    orders.erase(std::min(orders.find(width_check), orders.size()), width_check.size());
     std::istringstream tokens(accessors + "\n" + orders);
     std::string code;
     for (std::string word; tokens >> word;) code += word;

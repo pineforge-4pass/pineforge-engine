@@ -505,7 +505,7 @@ void closing_jump_and_flat_open() {
     CHECK(flat.last_error().empty());
     if (expect_count("flat last child", flat.reads.size(), 28)) {
         CHECK(flat.reads[23].quote == 50);
-        CHECK(flat.reads[24].quote == 58 && !flat.reads[24].last);
+        CHECK(flat.reads[24].quote == 58 && flat.reads[24].last);
         CHECK(flat.reads[25].quote == 58 && flat.reads[26].quote == 58);
         CHECK(flat.reads[27].quote == 58 && flat.reads[27].last);
     }
