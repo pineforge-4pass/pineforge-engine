@@ -1,5 +1,7 @@
 #pragma once
 
+#include <pineforge/run_failure.hpp>
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -7,6 +9,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <variant>
 
 namespace pineforge {
@@ -189,6 +192,14 @@ inline bool finite(double value) noexcept { return std::isfinite(value); }
 // Round half up to ten significant digits, never coarser than one currency unit.
 inline double money_round(double value) noexcept {
     return rounded_money(value);
+}
+
+// Reject a negative order quote before fees or a step cut can hide it.
+inline double sizing_unit_value(double price, double point_value, double fx) {
+    if (price < 0.0)
+        throw coded<std::runtime_error>(RunFailureCode::strategy_runtime_error, {},
+                                        "RE10024: negative price for cash sizing");
+    return price * point_value * fx;
 }
 
 // The cost before fees is kept separately for conversion checks.

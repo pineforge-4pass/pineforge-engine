@@ -1164,6 +1164,28 @@ void reversal_preserves_the_exact_target() {
     CHECK(host.physical_position().signed_units == -0.01);
 }
 
+void signal_units_keep_the_calls_equity_and_rate() {
+    auto s = clock_spec("signal-units");
+    s.initial_capital = 1100;
+    s.quantity_grid = 1;
+    for (auto price : {no::SizePrice::Signal, no::SizePrice::SignalOnTick}) {
+        Host host;
+        host.calculation = [price](Host& h) {
+            if (h.calculations == 1) apply(h, put(h, tx(10)));
+            if (h.calculations != 2) return;
+            no::Sized add{no::Side::Long, no::EquityFraction{0.5}, no::SizeTime::AtMatch, price};
+            put(h, no::Request{add, "add", ""});
+        };
+        run_bars(host, s, NativeFxCurve{{T + 2 * kMinute}, {2}},
+                 {calm(0, 80), calm(1), calm(2)});
+        // At the call the ten units have gained 200. Half of 1300 buys
+        // six whole units at 100 even though the rate doubles at the fill.
+        const auto fills = events<no::ExecutionAppliedEvent>(host);
+        REQUIRE(fills.size() == 2);
+        CHECK(fills.back().opened_units == 6);
+    }
+}
+
 // The freeze's own equity basis. The same two lots with no margin at all, and
 // the curve stepping to 3.0 at T+3m, the clock of the second fill's callback.
 // Sized{EquityFraction 0.5}:
@@ -1603,6 +1625,7 @@ int main() {
     test("stop price uses the opening rate", stop_uses_the_opening_rate);
     test("paid fees use the opening rate", a_payment_uses_the_opening_rate);
     test("the turn keeps the target at equality", reversal_preserves_the_exact_target);
+    test("signal units keep the equity and rate at the call", signal_units_keep_the_calls_equity_and_rate);
     test("the freeze takes its equity at the same point",
          the_freeze_takes_its_equity_at_the_same_point);
     test("a gate without a curve is untouched", a_gate_without_a_curve_is_untouched);

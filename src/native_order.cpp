@@ -4231,6 +4231,11 @@ const detail::NativeHistoryOwner* WorkingRequestCore::managed_history_owner() co
     return journal_ ? journal_->managed_history.get() : nullptr;
 }
 
+bool WorkingRequestCore::valid_size_basis(const SizeBasis& basis) noexcept {
+    if (const auto* cash = std::get_if<CashValue>(&basis)) return finite_positive(cash->cash);
+    return basis_fraction_ok(std::get<EquityFraction>(basis).fraction);
+}
+
 std::optional<RequestRejectReason> WorkingRequestCore::validate_request(
         const Request& request,
         const CommandContext& context,
@@ -4270,9 +4275,7 @@ std::optional<RequestRejectReason> WorkingRequestCore::validate_request(
                 && sized->grid_policy != ExecutionGridPolicy::ExplicitUnits)) {
             return RequestRejectReason::InvalidQuantity;
         }
-        if (const auto* cash = std::get_if<CashValue>(&sized->basis)) {
-            if (!finite_positive(cash->cash)) return RequestRejectReason::InvalidQuantityBasis;
-        } else if (!basis_fraction_ok(std::get<EquityFraction>(sized->basis).fraction)) {
+        if (!valid_size_basis(sized->basis)) {
             return RequestRejectReason::InvalidQuantityBasis;
         }
     } else if (const auto* transact = as_transact(request.intent)) {
@@ -4565,10 +4568,7 @@ LiveRequest WorkingRequestCore::make_live(const std::shared_ptr<RequestDefinitio
     live.trigger_state = trigger_state_from(request.trigger);
     live.allowance = AllowanceUnset{};
     live.pending = PendingNone{};
-    // Placement-time sizing measurements are carried only for the intent that
-    // asked to freeze one; every other request leaves both empty. A
-    // replacement is a new command, so its successor re-freezes against its
-    // own acceptance context rather than inheriting the predecessor's.
+    // A replacement gets the measurements of its own call.
     if (const auto* reduce = as_reduce(request.intent)) {
         if (const auto* fraction = fraction_size(*reduce)) {
             if (fraction->basis == ScopeBasis::AtAcceptance) {
@@ -4576,9 +4576,7 @@ LiveRequest WorkingRequestCore::make_live(const std::shared_ptr<RequestDefinitio
             }
         }
     } else if (const auto* native_sized = as_sized(request.intent)) {
-        if (native_sized->time == SizeTime::AtAcceptance) {
-            live.sizing_units = context.sizing_units;
-        }
+        live.sizing_units = context.sizing_units;
         if (native_sized->price != SizePrice::Resolved) {
             live.sizing_price = context.sizing_price;
         }
@@ -4597,12 +4595,8 @@ LiveRequest WorkingRequestCore::make_live(const std::shared_ptr<RequestDefinitio
                 ? Authority{BookTransaction{}}
                 : Authority{UnboundBookClose{}};
         } else if (as_sized(request.intent)) {
-            // A kernel-sized opening carries a deferred quantity exactly like a
-            // HostSized opening, whichever sizing point it asked for.
-            // AtAcceptance has already frozen its resolution in live.sizing_units
-            // above; the candidate publishes that number to the host and takes
-            // the host's own units when it returns any, so both sizing points
-            // reach settlement through one terms pass.
+            // Defer binding the balance so the host can override the units
+            // from the call when it supplies execution terms.
             live.remaining = RemainingDeferred{};
             live.authority = BookTransaction{};
         } else if (const auto* reduce = as_reduce(request.intent)) {

@@ -382,7 +382,7 @@ typedef enum pf_native_size_basis_e {
     PF_NATIVE_SIZE_BASIS_EQUITY_FRACTION = 1  /**< `intent_value` fraction of marked equity. */
 } pf_native_size_basis_t;
 
-/** When a sizing basis resolves. */
+/** Recorded timing tag. Both values size and check the order at the call. */
 typedef enum pf_native_size_time_e {
     PF_NATIVE_SIZE_AT_MATCH      = 0,
     PF_NATIVE_SIZE_AT_ACCEPTANCE = 1
@@ -817,13 +817,10 @@ typedef enum pf_native_gaps_e {
                                *   answers #PF_NATIVE_ABSENT on that input. */
 } pf_native_gaps_t;
 
-/** WHICH price a kernel-sized basis converts at — `native_order::SizePrice`
- *  (L3b). RESOLVED is the established behaviour: the price the kernel would
- *  otherwise settle at. SIGNAL is the decision-point price at placement,
- *  carried to the expected fill by the side's slippage and rounded onto the
- *  run's fill grid. SIGNAL_ON_TICK is that same rule measured on the
- *  INSTRUMENT's own tick ladder (`price_tick`) instead of the fill grid,
- *  rounded before the slippage as well as after. */
+/** Expected order price at the call. RESOLVED and SIGNAL use the market
+ *  quote with signed slippage for a market order. SIGNAL_ON_TICK rounds
+ *  on the instrument tick before and after market slippage. Both signal
+ *  choices also record the sizing price. */
 typedef enum pf_native_size_price_e {
     PF_NATIVE_SIZE_PRICE_RESOLVED       = 0,
     PF_NATIVE_SIZE_PRICE_SIGNAL         = 1,

@@ -7,9 +7,13 @@
 // tolerance.
 #include "native_terms_fixture.hpp"
 
+#include <pineforge/run_failure.hpp>
+
 #include <cmath>
 #include <cstdio>
 #include <optional>
+#include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <variant>
 #include <vector>
@@ -85,8 +89,8 @@ NativeRunSpec gridded(const char* key, double tick = 0.01,
 // ===========================================================================
 
 // 2517.70 is not 251770 * 0.01 in binary64: the decimal literal a feed carries
-// is one ulp away from the tick ladder. Resolved divides by the raw price,
-// Signal divides by the price the expected market fill lands on.
+// is one ulp away from the tick ladder. Both choices use the market quote
+// on the configured grid.
 void the_signal_rule_sizes_against_the_expected_fill_price() {
     const double c = 2517.70;
     const double tick = 0.01;
@@ -108,9 +112,9 @@ void the_signal_rule_sizes_against_the_expected_fill_price() {
 
     std::printf("  [off-grid close] resolved=%.17g signal=%.17g\n",
                 resolved_applied.opened_units, signal_applied.opened_units);
-    CHECK(bits(resolved_applied.opened_units) == bits(5000.0 / c));
+    CHECK(bits(resolved_applied.opened_units) == bits(5000.0 / nearest_tick(c, tick)));
     CHECK(bits(signal_applied.opened_units) == bits(5000.0 / nearest_tick(c, tick)));
-    CHECK(bits(resolved_applied.opened_units) != bits(signal_applied.opened_units));
+    CHECK(bits(resolved_applied.opened_units) == bits(signal_applied.opened_units));
 
     // On a price that is already on the grid the two rules coincide exactly.
     TermsHost on_grid_resolved;
@@ -170,15 +174,14 @@ void the_signal_price_carries_the_run_slippage_on_the_requests_side() {
     CHECK(bits(applied.opened_units) == bits(5000.0 / (2517.70 + slip)));
 }
 
-// The signal price is frozen at acceptance, so it composes with SizeTime.
-// With AtMatch the basis still converts at that frozen price even though the
-// candidate is a different bar at a different price.
-void the_frozen_signal_price_survives_to_a_later_candidate() {
+// The size is made at the call, never again. A gap moves the fill alone.
+void a_gap_moves_the_fill_but_not_the_cash_size() {
     auto setup = gridded("l3b-price-frozen");
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
     TermsHost host;
     std::vector<double> opened;
     host.notification = [&](Host&, const no::ExecutionAppliedEvent& event) {
+        CHECK(event.resolved_price == 200.0);
         opened.push_back(event.opened_units);
     };
     bool submitted = false;
@@ -186,19 +189,59 @@ void the_frozen_signal_price_survives_to_a_later_candidate() {
         auto& h = static_cast<TermsHost&>(base);
         if (submitted) return;
         submitted = true;
-        // Frozen signal price, resolved at the candidate.
         put(h, sized_open(no::CashValue{5000.0}, no::Side::Long, no::SizeTime::AtMatch,
                           no::SizePrice::Signal, "at-match-signal"));
-        // The kernel's own candidate price, for contrast.
         put(h, sized_open(no::CashValue{5000.0}, no::Side::Long, no::SizeTime::AtMatch,
                           no::SizePrice::Resolved, "at-match-resolved"));
     };
     run(host, setup, {100.0, 200.0, 200.0});
     completed(host);
-    scenario = "at-match keeps the frozen signal price";
     REQUIRE(opened.size() == 2);
     CHECK(bits(opened[0]) == bits(5000.0 / 100.0));
-    CHECK(bits(opened[1]) == bits(5000.0 / 200.0));
+    CHECK(bits(opened[1]) == bits(5000.0 / 100.0));
+}
+
+void market_cash_includes_signed_slippage() {
+    auto setup = gridded("market-cash", 1, 10);
+    setup.quantity_grid = 1;
+    for (auto side : {no::Side::Long, no::Side::Short}) {
+        TermsHost host;
+        const auto fill = open_once(host, setup,
+            sized_open(no::CashValue{1000}, side, no::SizeTime::AtAcceptance,
+                       no::SizePrice::Resolved, "market"), {100});
+        // Divide by 110 on a buy and 90 on a sale, then cut to whole units.
+        CHECK(fill.opened_units == (side == no::Side::Long ? 9 : -11));
+    }
+}
+
+void stop_limit_cash_uses_the_limit_at_activation() {
+    auto setup = gridded("stop-limit-cash", 1, 2);
+    setup.quantity_grid = 1;
+    Host buy;
+    buy.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        auto order = sized_open(no::CashValue{1100}, no::Side::Long, no::SizeTime::AtAcceptance,
+                                no::SizePrice::Resolved, "buy");
+        order.trigger = no::StopLimit{110, 115};
+        put(h, order);
+    };
+    run(buy, setup, {100, 110, 110});
+    completed(buy);
+    // The buy can take 110 when armed, without the two ticks of slippage.
+    CHECK(buy.physical_position().signed_units == 10);
+
+    Host sell;
+    sell.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        auto order = sized_open(no::CashValue{990}, no::Side::Short, no::SizeTime::AtAcceptance,
+                                no::SizePrice::Resolved, "sell");
+        order.trigger = no::StopLimit{90, 95};
+        put(h, order);
+    };
+    run(sell, setup, {100, 90, 95});
+    completed(sell);
+    // The sale must wait for 95 after arming at 90.
+    CHECK(sell.physical_position().signed_units == -10);
 }
 
 // ===========================================================================
@@ -442,6 +485,31 @@ void a_stop_sizes_at_its_working_tick() {
     CHECK(sell.physical_position().signed_units == 0);
 }
 
+void negative_sizing_price_fails_at_submit() {
+    auto setup = gridded("negative-sizing-price", 1, 3);
+    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    for (auto time : {no::SizeTime::AtMatch, no::SizeTime::AtAcceptance}) {
+        Host host;
+        std::string submit_error;
+        host.calculation = [&](Host& h) {
+            if (h.calculations != 1) return;
+            const auto sell = sized_open(no::CashValue{100}, no::Side::Short, time,
+                                         no::SizePrice::Signal, "sell");
+            try {
+                (void)h.submit(sell);
+            } catch (const coded<std::runtime_error>& error) {
+                CHECK(error.run_failure_code() == RunFailureCode::strategy_runtime_error);
+                submit_error = error.what();
+                throw;
+            }
+        };
+        // The sale sizes at 2 - 3 = -1. The next open would offer 12 - 3 = 9.
+        run(host, setup, {2, 12});
+        CHECK(submit_error == "RE10024: negative price for cash sizing");
+        CHECK(host.physical_position().signed_units == 0);
+    }
+}
+
 void cuts_need_no_opening_margin() {
     auto setup = spec("cut-at-call");
     setup.initial_capital = 500;
@@ -550,9 +618,8 @@ void the_acceptance_quantity_is_an_admission_input_at_placement() {
         CHECK(reached);
     }
 
-    // AtMatch has no placement quantity, so it is admitted at submit and the
-    // candidate keeps the one gate it always had.
-    {
+    // Both timing tags must refuse the same opening before it can match.
+    for (auto time : {no::SizeTime::AtMatch, no::SizeTime::AtAcceptance}) {
         auto setup = spec("l3b-admit-at-match");
         setup.max_abs_units = 30.0;
         TermsHost host;
@@ -561,16 +628,13 @@ void the_acceptance_quantity_is_an_admission_input_at_placement() {
             auto& h = static_cast<TermsHost&>(base);
             if (reached) return;
             reached = true;
-            const auto target = put(h, sized_open(
-                no::EquityFraction{1.0}, no::Side::Long, no::SizeTime::AtMatch,
-                no::SizePrice::Resolved, "over-cap-at-match"));
-            const auto outcome = h.execute_current(command(target));
-            const auto* rejected = std::get_if<no::MatchRejectedEvent>(&outcome);
-            REQUIRE(rejected);
-            CHECK(rejected->reason == no::MatchRejectReason::MaxAbsUnits);
+            expect_placement_refusal(h, sized_open(
+                no::EquityFraction{1.0}, no::Side::Long, time,
+                no::SizePrice::Resolved, "over-cap"));
+            CHECK(h.native_working_requests().empty());
             CHECK(h.lots().empty());
         };
-        scenario = "at-match is still admitted at the candidate";
+        scenario = "both timing tags check resolved units at submission";
         run(host, setup, {100.0});
         completed(host);
         CHECK(reached);
@@ -765,14 +829,16 @@ int main() {
     test("partial fills use the supplied price", each_slice_uses_the_supplied_price);
     test("a cut spends only its cancel group", a_cut_spends_only_its_cancel_group);
     test("a stop sizes at its working tick", a_stop_sizes_at_its_working_tick);
+    test("negative sizing price fails at submit", negative_sizing_price_fails_at_submit);
     test("lot and unit caps use their own clocks", lot_and_unit_caps_use_their_own_clocks);
     test("cuts need no opening margin", cuts_need_no_opening_margin);
     test("the signal rule sizes against the expected fill price",
          the_signal_rule_sizes_against_the_expected_fill_price);
     test("the signal price carries the run slippage",
          the_signal_price_carries_the_run_slippage_on_the_requests_side);
-    test("the frozen signal price survives to a later candidate",
-         the_frozen_signal_price_survives_to_a_later_candidate);
+    test("a gap moves the fill but not the cash size", a_gap_moves_the_fill_but_not_the_cash_size);
+    test("market cash includes signed slippage", market_cash_includes_signed_slippage);
+    test("stop-limit cash uses the limit at activation", stop_limit_cash_uses_the_limit_at_activation);
     test("the acceptance quantity reaches the host in one pass",
          the_acceptance_quantity_reaches_the_host_in_one_pass);
     test("the acceptance quantity is an admission input at placement",

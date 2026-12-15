@@ -1251,7 +1251,7 @@ The comparison's FX-bearing
 terms — the notional, the marked equity and a percent-fee ticket — convert at
 the rate of the gate's own point, as every check point below does: the
 candidate gate's matching cursor, and for the placement gate the acceptance
-point a `Sized{SizeTime::AtAcceptance}` froze its units at, never the later bar
+point a `Sized` request froze its units at, never the later bar
 clock an applied callback drained at its bar's calculation is presented. The
 freeze takes its equity basis at that same point
 (`tests/test_native_margin_fx_clock.cpp`, section 8).
@@ -1263,7 +1263,7 @@ side and the HOST owns opening admission there, while the kernel keeps the
 side's liquidation mechanism in full. This matters because the opening gate
 has two sites, not one — the candidate gate, where a host opts out per
 opening by answering `AdmitWithHostMargin`, and the placement gate that
-freezes a `Sized{SizeTime::AtAcceptance}` quantity, where no candidate verdict
+checks a `Sized` quantity, where no candidate verdict
 exists yet. A zero initial is the only spelling that covers both, so it is the
 one a host with its own pre-trade money rule uses; the Pine adapter is exactly
 that host, and declares its TradingView margin percents as maintenance only.
@@ -3476,12 +3476,20 @@ request.intent = no::Sized{no::Side::Long, no::EquityFraction{0.10}};
 submit(request);                                  // 10 % of marked equity
 ```
 
-`SizeBasis` is `CashValue{cash}` in account currency or `EquityFraction{f}`, a
-fraction in `(0, 1]` of marked equity at the sizing point. Resolution is
-`units = cash / (price * point_value * fx)`, where `price` is the sizing-point
-price. `SizeTime::AtMatch` (the default) resolves at the matching candidate;
-`SizeTime::AtAcceptance` freezes the units against the command point when the
-request is accepted. `reserve_percent_fee` divides the
+The kernel sizes a `Sized` request once, when you call `submit` or `replace`.
+`SizeBasis` supplies `CashValue{cash}` in account currency or
+`EquityFraction{f}`, a fraction in `(0, 1]` of equity marked at the call.
+The kernel divides that amount by `price * point_value * fx` using the
+order's expected price and the FX rate in force at the call. It applies the
+quantity grid then and keeps the resulting units even if the price, equity
+or exchange rate changes before execution.
+
+The kernel checks the opening quantity at placement for every `Sized`
+request. `SizeTime::AtMatch` (the default) and `SizeTime::AtAcceptance`
+are retained in the ABI and recorded with the request. Neither tag changes
+sizing or admission.
+
+`reserve_percent_fee` divides the
 sizing cash by `1 + fee_value / 100` when the run's fee kind is
 `NativeFeeKind::Percent`, and is an exact no-op for every other fee kind.
 `NativeRunSpec::fee_value` is a percent, exactly as the charge reads it
@@ -3501,14 +3509,11 @@ rebuilding it one ulp away. No proportional epsilon is applied: a floor that
 rounded 2.9999995 up to a full three units on a one-unit grid would book a
 quantity the basis cannot fund.
 
-The kernel resolves the basis *before* the host hook and publishes the result
-as the facts' `RemainingUnits`, so a `resolve_execution_terms` override still
-has the last word: return your own units to replace the kernel's, or the
-default identity terms to accept them. That holds for both sizing points:
-an `AtAcceptance` request reaches the candidate with a deferred quantity
-carrying its frozen number, so there is exactly one terms pass in which a host
-quirk — a money band, an affordability rule, a floor of its own — sees the
-kernel's quantity and may answer with a different one. A basis that is not
+At the candidate the kernel publishes the units from the call as the facts'
+`RemainingUnits`. A `resolve_execution_terms` override still has the last
+word: return your own units to replace the kernel's, or the default identity
+terms to accept them. A call without a decision point has no sizing quote.
+Without a host override, a missing quote or a basis that is not
 representable — not finite, not positive, or below one grid step after
 snapping — is `MatchRejectReason::TermsUnresolved` at the candidate. An invalid
 basis (`fraction` outside `(0, 1]`, `cash <= 0`) is
@@ -3527,44 +3532,24 @@ than that book is `InvalidTerms`.
 
 #### The sizing price
 
-`SizePrice` chooses *which* price the basis converts at. `Resolved` (the
-default) keeps today's price — the candidate's default resolved price for
-`AtMatch`, the raw acceptance-point price for `AtAcceptance`. `Signal` sizes
-against the expected market fill instead: the decision-point price at
-placement (the current bar's close, or the last print, at submit), moved by
-the run's slippage on the request's own side
-(`price ± slippage_ticks * price_tick`) and then rounded onto the run's price
-grid when `NativeRunSpec::price_grid` is set (`HalfUp` is the nearest tick;
-`NativePriceGrid::None` leaves it unrounded).
+The sizing price is what the order would take if the market went straight
+from the decision point to the order.
 
-The signal price is frozen when the request is accepted. It therefore composes
-with `SizeTime`: with `AtAcceptance` both the price and the units are decided
-at placement, and with `AtMatch` the basis still converts at that frozen signal
-price at every later candidate, however far the market has moved. A `Signal`
-request accepted with no decision point has no price to freeze and stays
-`TermsUnresolved`.
+- A market order uses the current price plus slippage for a buy or minus
+  slippage for a sale.
+- A stop uses the higher of the current price and the stop for a buy, or
+  the lower for a sale, then applies the same signed slippage.
+- A limit takes the better of the current price and its level without
+  slippage: the lower price for a buy, the higher for a sale.
+- A stop-limit first finds where the stop arms, then prices the limit from
+  there without slippage. From 100, a buy with stop 110 and limit 115
+  sizes at 110. With a limit of 105 it sizes at 105.
 
-`SignalOnTick` is the same rule measured on the instrument's own tick ladder
-(`NativeRunSpec::price_tick`) instead of the run's fill grid, and quantized
-*before* the slippage as well as after: `round_tick(round_tick(price) ± slippage_ticks · price_tick)`.
-Two things make it distinct from `Signal`, and both are generic. First,
-`price_tick` is the instrument's resolution and the run already declares it as
-the slippage multiplier, so a price the market *prints* lives on that ladder
-whether or not the run also quantizes the prices it *books* — `price_grid`
-governs fills, not what a signal was worth, and a run that leaves it at `None`
-can still size against the printed price. Second, slippage is a whole number of
-ticks, so it carries a ladder price to another ladder price: pre-rounding makes
-`round(p) ± n·tick` exact and leaves the second rounding a binary64
-re-normalization, where rounding only afterwards composes two different
-quantizations of the same print.
-
-The rule is generic — "size against the price you expect to pay" — and names no
-source language. A source layer that divides by
-`nearest_tick(nearest_tick(signal_close) ± slippage · mintick)` while booking
-its own fill prices spells that as `{SizePrice::SignalOnTick,
-price_tick = its mintick, slippage_ticks = its slippage}`; one that has adopted
-the kernel's fill grid spells the single-rounding form as
-`{SizePrice::Signal, price_grid = QuantizeFills, grid_rounding = HalfUp}`.
+For a market order, `SizePrice::Resolved` (the default) and `Signal` use
+the instrument tick when a price scale is declared. Otherwise they apply
+slippage and then round on the run's price grid if enabled. `SignalOnTick`
+uses the instrument tick before and after slippage even when that grid is
+off. Both signal choices also store the sizing price on the request.
 
 #### What a source adapter keeps
 
@@ -3619,7 +3604,7 @@ conversion and plain binary64 both refuse the lot the rule admits
 kernel's resolution as a pure query: `units = cash / (price × point_value × fx)`
 with `cash` the basis value or `fraction × equity`, net of the percent fee
 reserve when the intent asks for it, then the intent's grid policy — the very
-function the kernel runs at acceptance and at the candidate. It moves nothing
+function the kernel runs at the call. It moves nothing
 and freezes nothing. `nullopt` means the run is not configured or the basis is
 unresolvable at those inputs: a non-positive money or denominator, or a
 below-one-step quotient under `SnapToGrid`. A host that gates a command on its
@@ -3632,13 +3617,13 @@ reads the number here instead of keeping its own copy of the conversion
 At submit or replace, `max_open_lots` refuses an opening if the filled lots
 on the requested side already reach the limit. A close or a request for the
 other side is exempt. This check needs no quantity, so it also applies to
-`AtMatch` and host-sized openings.
+host-sized openings.
 
-For `AtAcceptance`, the kernel also checks the frozen quantity against
-`allowed_open_directions`, `max_abs_units` and initial margin at the sizing
-price and the acceptance point's conversion rate. `AtMatch` defers those
-checks to the matching candidate. A host that manages its own margin
-declares no kernel margin at either stage.
+For every `Sized` opening, the kernel also checks the frozen quantity
+against `allowed_open_directions`, `max_abs_units` and initial margin
+using the sizing price and the call's conversion rate. The candidate
+still checks the resulting position at execution. A host that manages
+its own margin declares no kernel margin at either stage.
 
 Any admission refusal at submit or replace returns
 `RequestRejectReason::PlacementAdmission` (7) without creating a handle.

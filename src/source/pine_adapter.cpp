@@ -1311,8 +1311,9 @@ double PineExecutionAdapter::default_sizing_quotient(
         }
         return units;
     };
-    return ::pine::orders::money_quotient(settings, sizing.price, sizing.equity, sizing.fx,
-                                          from_cash);
+    // A hypothetical quote asks for a signed quantity without placing an order.
+    return ::pine::orders::sign(sizing.price) * ::pine::orders::money_quotient(
+        settings, std::abs(sizing.price), sizing.equity, sizing.fx, from_cash);
 }
 
 double PineExecutionAdapter::default_sizing_units(const PineSizingSnapshot& sizing) const {

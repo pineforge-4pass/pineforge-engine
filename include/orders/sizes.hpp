@@ -52,20 +52,19 @@ inline int sign(double value) noexcept {
     return (value > 0) - (value < 0);
 }
 
-// Price the magnitude, then sign the quantity.
 template<class Convert>
 inline double money_quotient(const Settings& settings, double price, double equity,
                              double rate, Convert convert) {
     if (settings.size_kind == SizeKind::PercentOfEquity && equity < 0) return 0.0;
+    const double bare = pineforge::order_action::sizing_unit_value(price, settings.point_value, rate);
     // Cash is already the base amount. Multiplying it by 100 first
     // could overflow, and dividing a percentage first changes ties.
     const double budget = settings.size_kind == SizeKind::PercentOfEquity
         ? equity * settings.size / 100 : settings.size;
-    const double bare = std::abs(price) * settings.point_value * rate;
     const double unit = detail::rounded_money(bare * settings.factor, settings.digits)
                       + settings.fee_per_unit;
     const double money = detail::rounded_money(budget) - settings.fee_per_order;
-    return sign(price) * convert(money, pineforge::order_action::UnitCost{bare, unit});
+    return convert(money, pineforge::order_action::UnitCost{bare, unit});
 }
 
 inline double cut_units(double quantity, double step) {

@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -105,8 +106,59 @@ bool check(bool buy) {
     assert((host.committed == std::vector<int>{11, 16, 17}));
     return true;
 }
+
+bool cash_entry_after_take_profit() {
+    static const Bar path[] = {bars[0], bars[1], {104, 108, 96, 99, 30, 1'800'000}};
+    struct CashEntry final : source::PineStrategyHost {
+        CashEntry() {
+            source::PineStrategyConfig config;
+            config.calc_on_order_fills = true;
+            config.process_orders_on_close = false;
+            config.initial_capital = 20'000;
+            config.default_qty_type = static_cast<int>(QtyType::CASH);
+            config.default_qty_value = 10'090;
+            configure_pine_strategy(config);
+        }
+
+        void on_source_bar(const Bar& bar) override {
+            constexpr double none = std::numeric_limits<double>::quiet_NaN();
+            if (pine_bar_index() == 0) {
+                strategy_entry("held", true, none, none, 1);
+                strategy_exit("profit", "held", 101, none);
+            } else if (signed_position_size() == 0) {
+                assert(bar.high == path[pine_bar_index()].high && bar.low == path[pine_bar_index()].low
+                       && bar.close == path[pine_bar_index()].close);
+                strategy_entry("next", true);
+                strategy_exit("profit", "next", bar.high + 2, none);
+            }
+        }
+    } host;
+    SymInfo symbol;
+    symbol.mintick = 0.125;
+    symbol.qty_step = 1;
+    symbol.pointvalue = 1;
+    host.run(path, 3, "15", "15", {}, symbol);
+    if (!host.last_error().empty() || host.trade_count() != 2) {
+        std::cerr << "NOT COMPARED: expected two closed trades without error, got "
+                  << host.trade_count() << ", error: " << host.last_error() << '\n';
+        return false;
+    }
+    const auto first = host.get_trade(0);
+    const auto second = host.get_trade(1);
+    if (first.exit_price != 101 || second.exit_price != 105) {
+        std::cerr << "NOT COMPARED: expected take-profits at 101 and 105, got "
+                  << first.exit_price << " and " << second.exit_price << '\n';
+        return false;
+    }
+    // Each sale on the way up earns a calculation at that bar's high.
+    // Cut 10090 / 103 and 10090 / 108 to whole units there.
+    if (second.qty == 97 && host.live_position_size() == 93) return true;
+    std::cerr << "FAIL: expected 97 and 93 units at successive highs, got "
+              << second.qty << " and " << host.live_position_size() << '\n';
+    return false;
+}
 } // namespace
 
 int main() {
-    return check(true) && check(false) ? 0 : 1;
+    return check(true) && check(false) && cash_entry_after_take_profit() ? 0 : 1;
 }

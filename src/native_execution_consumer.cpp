@@ -651,6 +651,7 @@ std::optional<double> representable_units(double units,
 std::optional<double> sized_basis_units(const native_order::Sized& sized, double price,
                                         double equity, double fx,
                                         const NativeRunSpec& spec) {
+    const double denominator = order_action::sizing_unit_value(price, spec.point_value, fx);
     double cash = 0.0;
     if (const auto* value = std::get_if<native_order::CashValue>(&sized.basis)) {
         cash = value->cash;
@@ -673,10 +674,6 @@ std::optional<double> sized_basis_units(const native_order::Sized& sized, double
         }
         cash /= divisor;
     }
-    if (price < 0.0)
-        throw coded<std::runtime_error>(RunFailureCode::strategy_runtime_error, {},
-                                        "RE10024: negative price for cash sizing");
-    const double denominator = price * spec.point_value * fx;
     if (!std::isfinite(cash) || !std::isfinite(denominator) || denominator <= 0.0) {
         if (!std::isfinite(cash) || !std::isfinite(denominator)) {
             engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
@@ -4403,33 +4400,24 @@ native_order::CommandContext NativeExecutionConsumer::make_command_context(
                 }
             }
         }
-        // A Sized request freezes its sizing price here when it asked for the
-        // signal rule, and a Sized{AtAcceptance} additionally freezes its
-        // units against that price, the marked equity there and the activated
-        // FX. AtMatch{Resolved} and any command outside a callback frame stay
-        // deferred to the candidate.
+        // Convert once at submit or replace. Mark equity at the decision
+        // point, even when the order would trade at a different price.
         const auto* native_sized = std::get_if<native_order::Sized>(&request.intent);
-        if (native_sized) {
+        if (native_sized && requests_.valid_size_basis(native_sized->basis)) {
             if (const auto point = current_execution_point()) {
-                const double price = sizing_point_price(engine, *spec, *native_sized, request.trigger, point->price);
+                const double price = sizing_point_price(
+                    engine, *spec, *native_sized, request.trigger, point->price);
                 if (native_sized->price != native_order::SizePrice::Resolved) {
                     ctx.sizing_price = price;
                 }
-                if (native_sized->time == native_order::SizeTime::AtAcceptance) {
-                    // Size and admit at the opening rate of the interval
-                    // that owns this decision, even at its closing print.
-                    const double fx =
-                        engine.account_currency_fx_at(fx_time(point->decision.coordinate));
-                    const double mark = engine.round_to_mintick(point->price);
-                    ctx.sizing_units = sized_basis_units(
-                        *native_sized, price, engine.marked_equity_at(mark, fx), fx, *spec);
-                    // The frozen quantity is an admission input at placement,
-                    // not only at the candidate.
-                    if (ctx.sizing_units) {
-                        const double units = native_sized->side == native_order::Side::Long
-                            ? *ctx.sizing_units : -*ctx.sizing_units;
-                        ctx.sizing_admissible = admit_placement_units(engine, units, price, fx);
-                    }
+                const double fx = engine.account_currency_fx_at(fx_time(point->decision.coordinate));
+                const double mark = engine.round_to_mintick(point->price);
+                ctx.sizing_units = sized_basis_units(
+                    *native_sized, price, engine.marked_equity_at(mark, fx), fx, *spec);
+                if (ctx.sizing_units) {
+                    const double units = native_sized->side == native_order::Side::Long
+                        ? *ctx.sizing_units : -*ctx.sizing_units;
+                    ctx.sizing_admissible = admit_placement_units(engine, units, price, fx);
                 }
             }
         } else if (const auto* reduce = std::get_if<native_order::Reduce>(&request.intent)) {
@@ -6611,24 +6599,28 @@ std::optional<double> NativeExecutionConsumer::unclaimed_units(
     return basis;
 }
 
-// Signal sizing uses the same tick and signed offset as a fill.
+// Follow the price straight to the order. A stop-limit arms first,
+// then takes the better of the activation price and the limit.
 double NativeExecutionConsumer::sizing_point_price(
         const BacktestEngine& engine, const NativeRunSpec& spec,
         const native_order::Sized& sized, const native_order::Trigger& trigger, double decision_price) const noexcept {
     const bool buy = sized.side == native_order::Side::Long;
     const auto tick_here = engine.price_tick_at(decision_price);
     const auto scale = declared_scale(engine, tick_here);
-    const double here = scale > 0 ? engine.round_to_mintick(decision_price) : decision_price;
-    if (const auto* limit = std::get_if<native_order::Limit>(&trigger)) {
-        const double level = limit->price;
-        return buy ? std::min(here, level) : std::max(here, level);
+    double mark = scale > 0 ? engine.round_to_mintick(decision_price) : decision_price;
+    const auto* stop = std::get_if<native_order::Stop>(&trigger);
+    const auto* limit = std::get_if<native_order::Limit>(&trigger);
+    const auto* pair = std::get_if<native_order::StopLimit>(&trigger);
+    if (stop || pair) {
+        const double level = stop ? stop->price : pair->stop;
+        mark = buy ? std::max(mark, level) : std::min(mark, level);
     }
-    if (const auto* stop = std::get_if<native_order::Stop>(&trigger)) {
-        const double level = stop->price;
-        decision_price = buy ? std::max(here, level) : std::min(here, level);
-        return fill_quote(spec, decision_price, engine.price_tick_at(decision_price), scale, buy, false).slipped;
+    if (limit || pair) {
+        const double level = limit ? limit->price : pair->limit;
+        return buy ? std::min(mark, level) : std::max(mark, level);
     }
-    if (sized.price == native_order::SizePrice::Resolved) return decision_price;
+    if (stop)
+        return fill_quote(spec, mark, engine.price_tick_at(mark), scale, buy, false).slipped;
     if (scale > 0 && std::holds_alternative<native_order::Market>(trigger))
         return fill_quote(spec, decision_price, tick_here, scale, buy, false).slipped;
 
@@ -6797,25 +6789,7 @@ std::optional<double> NativeExecutionConsumer::resolve_sized_units(
         const NativeExecutionTermsFacts& facts) const {
     const auto* spec = spec_ptr();
     if (!spec) return std::nullopt;
-    if (const auto* native_sized = sized_intent(live)) {
-        // An acceptance-time basis was resolved at the command boundary, so the
-        // candidate republishes that frozen number rather than re-resolving it.
-        // An acceptance the producer could not resolve never becomes resolvable.
-        if (native_sized->time != native_order::SizeTime::AtMatch) {
-            return live.sizing_units;
-        }
-        // A signal rule converts at the price frozen when the request was
-        // accepted, at this and at every later candidate. A signal request
-        // accepted with no decision point has no price to convert at.
-        double price = facts.default_resolved_price;
-        if (native_sized->price != native_order::SizePrice::Resolved) {
-            if (!live.sizing_price) return std::nullopt;
-            price = *live.sizing_price;
-        }
-        return sized_basis_units(*native_sized, price,
-                                 engine.marked_equity_at(price, facts.active_fx),
-                                 facts.active_fx, *spec);
-    }
+    if (sized_intent(live)) return live.sizing_units;
     const auto* fraction = scope_fraction_intent(live);
     if (!fraction) return std::nullopt;
     const double exposure = facts.scope_exposure_units;

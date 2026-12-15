@@ -1325,11 +1325,10 @@ public:
     /// sizing price, a marked equity and an account FX rate -- as a pure query.
     /// units = cash / (price * point_value * fx), cash the basis value or
     /// fraction * equity, net of the percent fee reserve when the intent asks
-    /// for it, then the intent's grid policy: this is the same function the
-    /// kernel runs at acceptance (SizeTime::AtAcceptance) and at the candidate
-    /// (AtMatch), so a host that gates a command on its quantity before it
-    /// submits reads the number here rather than keeping its own copy of the
-    /// conversion. nullopt when the run is not configured or the basis is
+    /// for it, then the intent's grid policy. The kernel converts cash or
+    /// equity to units once at submit or replace. A host can preview that
+    /// conversion here before placing an order.
+    /// nullopt when the run is not configured or the basis is
     /// unresolvable at those inputs (non-positive money or denominator, a
     /// below-one-step quotient under SnapToGrid). Observation only: it moves
     /// nothing and freezes nothing.

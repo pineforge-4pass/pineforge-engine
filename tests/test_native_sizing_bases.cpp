@@ -284,9 +284,9 @@ void the_grid_floor_never_lands_above_the_quotient() {
     }
 }
 
-// --- 2. cash value, and the acceptance/match sizing point ------------------
+// --- 2. cash value at the call -------------------------------------------
 
-void cash_value_units_are_exact_and_the_sizing_point_matters() {
+void cash_value_units_are_exact_at_the_call() {
     for (const double price : {8.0, 300.0}) {
         TermsHost host;
         const auto applied = open_once(host, spec("l3-cash"),
@@ -296,8 +296,8 @@ void cash_value_units_are_exact_and_the_sizing_point_matters() {
         CHECK(bits(applied.resolved_price) == bits(price));
     }
 
-    // A market request accepted on bar 0 rests to bar 1's open. AtAcceptance
-    // freezes bar 0's close; AtMatch resolves against the bar 1 open.
+    // The size is made at the call, never again. Both requests use bar 0's
+    // close even though they rest until bar 1 opens.
     auto setup = spec("l3-sizing-point");
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
     TermsHost host;
@@ -317,10 +317,10 @@ void cash_value_units_are_exact_and_the_sizing_point_matters() {
     };
     run(host, setup, {100.0, 200.0, 200.0});
     completed(host);
-    scenario = "acceptance vs match sizing point";
+    scenario = "both timing tags use the call price";
     REQUIRE(opened.size() == 2);
     CHECK(bits(opened[0]) == bits(1000.0 / 100.0));
-    CHECK(bits(opened[1]) == bits(1000.0 / 200.0));
+    CHECK(bits(opened[1]) == bits(1000.0 / 100.0));
 }
 
 // --- 3. rejections ---------------------------------------------------------
@@ -938,7 +938,7 @@ void payload_fields(Archive& a, T& v) {
 //
 // R5 N11: a host may ask the kernel what a Sized basis resolves to at a given
 // price, equity and FX before it submits anything. The answer is the function
-// the kernel itself runs at acceptance and at the candidate, so a host that
+// the kernel itself runs at the call, so a host that
 // gates a command on its quantity -- an affordability check, a sibling
 // reservation -- never needs a copy of the conversion. It moves nothing.
 void the_sizing_preview_is_the_acceptance_arithmetic() {
@@ -964,7 +964,7 @@ void the_sizing_preview_is_the_acceptance_arithmetic() {
     const auto raw = host.native_sized_units(cash, 100.0, 10000.0, 1.0);
     REQUIRE(raw.has_value());
     CHECK(bits(*raw) == bits(hand_units(5000.0 / (1.0 + 0.1 / 100.0), 100.0, 1.0, 1.0)));
-    // SnapToGrid floors it exactly as the candidate would.
+    // SnapToGrid floors it exactly as the call would.
     no::Sized snapped = cash;
     snapped.grid_policy = no::ExecutionGridPolicy::SnapToGrid;
     const auto floored = host.native_sized_units(snapped, 100.0, 10000.0, 1.0);
@@ -1069,7 +1069,7 @@ int main() {
     test("percent fee reserve is a percent", the_percent_fee_reserve_is_spelled_in_percent);
     test("grid floor never lands above the quotient",
          the_grid_floor_never_lands_above_the_quotient);
-    test("cash value and sizing point", cash_value_units_are_exact_and_the_sizing_point_matters);
+    test("cash value at the call", cash_value_units_are_exact_at_the_call);
     test("invalid bases and unrepresentable dust",
          invalid_bases_are_rejected_and_dust_is_unresolved);
     test("explicit units grid policy", explicit_units_policy_keeps_the_literal_quotient);

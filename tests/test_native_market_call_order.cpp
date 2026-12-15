@@ -795,7 +795,7 @@ void queued_terms() {
     CHECK(rejected.empty());
 }
 
-void deferred_cash_at_open() {
+void a_cheaper_open_cannot_revive_dust() {
     Host host;
     host.calculation = [](Host& h) {
         if (h.calculations != 1) return;
@@ -808,11 +808,14 @@ void deferred_cash_at_open() {
     setup.max_open_lots = 1;
     run(host, setup, {100, 50});
     completed(host);
+    // Below one step at the call, the cash order cannot gain a unit later.
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    // Line 68: "The limit is asked at the call only, never at the fill."
-    // Native order, line 126: "AtMatch resolves the basis at the matching candidate".
-    REQUIRE(fills.size() == 2);
-    CHECK(fills.front().request().label == "cash" && fills.back().request().label == "B");
+    REQUIRE(fills.size() == 1);
+    CHECK(fills.front().request().label == "B" && fills.front().opened_units == 1);
+    const auto rejected = events<no::MatchRejectedEvent>(host);
+    REQUIRE(rejected.size() == 1);
+    CHECK(rejected.front().request().label == "cash");
+    CHECK(rejected.front().reason == no::MatchRejectReason::TermsUnresolved);
 }
 
 void only_fill(const Host& host, const char* label, double price) {
@@ -914,7 +917,7 @@ void lot_limit_at_placement() {
     }
 }
 
-void deferred_size_loses_its_unit() {
+void a_dearer_open_keeps_the_unit() {
     Host host;
     host.calculation = [](Host& h) {
         if (h.calculations != 1) return;
@@ -923,8 +926,12 @@ void deferred_size_loses_its_unit() {
     };
     run(host, one_slot(), {100, 200});
     completed(host);
-    // Native order, line 194: "SnapToGrid floors the resolved units onto the run's quantity grid."
-    only_fill(host, "B", 200);
+    // The call bought one whole unit. The higher open changes only its price.
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2);
+    CHECK(fills[0].request().label == "cash" && fills[0].opened_units == 1);
+    CHECK(fills[1].request().label == "B" && fills[1].opened_units == 1);
+    CHECK(fills[0].resolved_price == 200 && fills[1].resolved_price == 200);
 }
 
 void sizing_clock_with_and_without_limit() {
@@ -1079,9 +1086,9 @@ void size_from_the_signal() {
     run(host, setup, {100, 50});
     completed(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    // Native order, line 137: "Signal is the decision-point price at placement".
+    // Mark equity at the call, then divide by the better limit price.
     REQUIRE(fills.size() == 2);
-    CHECK(fills.back().opened_units == 10 && fills.back().resolved_price == 50);
+    CHECK(fills.back().opened_units == 20 && fills.back().resolved_price == 50);
 }
 
 void zero_then_one() {
@@ -1235,43 +1242,22 @@ void flatten_inspects_the_seed_alone() {
           && host.physical_position().signed_units == 0);
 }
 
-void priced_size_at_call() {
+void priced_size(no::SizeTime time) {
     KernelHost host;
-    host.calculation = [](Host& h) {
+    host.calculation = [time](Host& h) {
         if (h.calculations != 1) return;
         put(h, resting_buy());
-        auto cash = cash_buy(180);
+        auto cash = cash_buy(180, time);
         cash.trigger = no::Limit{90};
         put(h, cash);
     };
     run(host, one_slot(), {100, 60});
     completed(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    // Native order, line 137: "Signal is the decision-point price at placement".
-    // Line 68: "The limit is asked at the call only, never at the fill."
+    // The better of 100 and the limit is 90. The gap to 60 comes later.
     REQUIRE(fills.size() == 2);
     CHECK(fills[0].request().label == "rest" && fills[0].opened_units == 1);
-    CHECK(fills[1].request().label == "cash" && fills[1].opened_units == 1);
-    CHECK(fills[0].resolved_price == 60 && fills[1].resolved_price == 60);
-}
-
-void priced_size_at_match() {
-    KernelHost host;
-    host.calculation = [](Host& h) {
-        if (h.calculations != 1) return;
-        put(h, resting_buy());
-        auto cash = cash_buy(180, no::SizeTime::AtMatch);
-        cash.trigger = no::Limit{90};
-        put(h, cash);
-    };
-    run(host, one_slot(), {100, 60});
-    completed(host);
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    // Native order, line 126: "AtMatch resolves the basis at the matching candidate".
-    // Line 68: "The limit is asked at the call only, never at the fill."
-    REQUIRE(fills.size() == 2);
-    CHECK(fills[0].request().label == "rest" && fills[0].opened_units == 1);
-    CHECK(fills[1].request().label == "cash" && fills[1].opened_units == 3);
+    CHECK(fills[1].request().label == "cash" && fills[1].opened_units == 2);
     CHECK(fills[0].resolved_price == 60 && fills[1].resolved_price == 60);
 }
 
@@ -1338,7 +1324,8 @@ void resting_after_flatten() {
     Host host;
     host.calculation = [](Host& h) {
         if (h.calculations == 1) {
-            put(h, cash_buy(50, no::SizeTime::AtMatch));
+            // Fund one unit at the call so the flatten has a lot to close.
+            put(h, cash_buy(100, no::SizeTime::AtMatch));
             auto buy = tx(1, "B");
             buy.trigger = no::Limit{40};
             put(h, buy);
@@ -1704,10 +1691,10 @@ void frozen_stop_size() {
     };
     run(host, one_slot(), {10, 12});
     completed(host);
-    // Native order, line 137: "Signal is the decision-point price at placement".
+    // The stop is farther than the call price. Only one whole unit fits.
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 1);
-    CHECK(fills.front().opened_units == 2 && fills.front().resolved_price == 12);
+    CHECK(fills.front().opened_units == 1 && fills.front().resolved_price == 12);
 }
 
 }  // namespace
@@ -1756,8 +1743,8 @@ int main() {
     test("nested flatten", nested_flatten);
     test("a pending cohort close leaves both lots occupied", cohort_owns_younger_lot);
     test("queued terms", queued_terms);
-    test("deferred cash at the next open", deferred_cash_at_open);
-    test("a deferred size loses its last unit", deferred_size_loses_its_unit);
+    test("a cheaper open cannot revive dust", a_cheaper_open_cannot_revive_dust);
+    test("a dearer open keeps the unit", a_dearer_open_keeps_the_unit);
     test("sizing rate is independent of the limit", sizing_clock_with_and_without_limit);
     test("input alone cannot freeze an amount", input_is_not_a_sizing_point);
     test("the actual answer determines quantity", match_owns_answer);
@@ -1769,8 +1756,8 @@ int main() {
     test("a pending cut keeps the seed", pending_cut_keeps_the_seed);
     test("immediate execution cannot spend a pending cut", immediate_entry_cannot_spend_a_pending_cut);
     test("flatten inspects the seed alone", flatten_inspects_the_seed_alone);
-    test("a priced entry freezes the signal at acceptance", priced_size_at_call);
-    test("a deferred limit sizes at the fill without another lot check", priced_size_at_match);
+    test("a signal uses the limit at the call", [] { priced_size(no::SizeTime::AtAcceptance); });
+    test("a resolved order keeps the limit size across a gap", [] { priced_size(no::SizeTime::AtMatch); });
     test("a deferred fraction measures all actual lots", match_measures_scope);
     test("a host zero quote cannot open a lot", input_needs_price);
     test("a deferred quantity does not disable priced calls", deferred_does_not_disable_limits);
@@ -1793,6 +1780,6 @@ int main() {
     test("a partial fill does not renew the lot check", single_budgeted_order);
     test("a pending host close does not free a place", pending_host_close);
     test("a frozen replacement reports admission at the call", frozen_replacement_at_capacity);
-    test("the stop level does not replace the sizing signal", frozen_stop_size);
+    test("the stop sets the sizing price when farther away", frozen_stop_size);
     return failures == 0 ? 0 : 1;
 }

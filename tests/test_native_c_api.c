@@ -3300,7 +3300,7 @@ typedef struct tail_state {
     int      calculations;
     int      failures;
     uint32_t size_price;
-    double   signal_reference;
+    double   limit_price;
     double   filled_units;
     int      sub_bars;
     int      sub_bar_partial_ok;
@@ -3320,9 +3320,8 @@ static int sized_on_bar(void* user, const pf_bar_t* bar, const pf_native_decisio
     (void)at;
     ++state->calculations;
     if (state->calculations != SIZED_SUBMIT_BAR) return 0;
-    /* The decision price the Signal rule freezes, carried to the expected
-     * market fill by the side's own tick slippage. */
-    state->signal_reference = bar->close + (double)SIZED_SLIPPAGE * SIZED_TICK;
+    /* The buy limit is better than the call price and carries no slippage. */
+    state->limit_price = bar->close - 20.0;
     request = blank_request();
     request.intent = PF_NATIVE_INTENT_SIZED;
     request.side = PF_NATIVE_SIDE_LONG;
@@ -3331,7 +3330,7 @@ static int sized_on_bar(void* user, const pf_bar_t* bar, const pf_native_decisio
     request.size_time = PF_NATIVE_SIZE_AT_MATCH;
     request.size_price = state->size_price;   /* the arm under test */
     request.trigger = PF_NATIVE_TRIGGER_LIMIT;
-    request.p1 = bar->close - 20.0;   /* reached several bars down the fall */
+    request.p1 = state->limit_price;
     request.label = "sized-entry";
     LCHECK(state, strategy_native_submit_v1(state->host, &request, NULL, NULL) == PF_NATIVE_OK,
            "the sized entry was refused");
@@ -3411,17 +3410,16 @@ static void check_request_sizing_tail(void) {
                  "an anchored-layout caller was judged on a tail it does not carry");
     strategy_native_host_free(host);
 
-    /* The two sizing prices resolve different unit counts on a falling feed,
-     * where the signal the request was born on is not the price it fills at. */
+    /* Both price choices size the resting buy at its limit at the call. */
     run_sized_price(PF_NATIVE_SIZE_PRICE_RESOLVED, &resolved);
     run_sized_price(PF_NATIVE_SIZE_PRICE_SIGNAL, &signal);
     if (!resolved.host || !signal.host) return;
     CHECK(resolved.filled_units > 0.0, "the RESOLVED arm never filled");
     CHECK(signal.filled_units > 0.0, "the SIGNAL arm never filled");
-    CHECK(resolved.filled_units != signal.filled_units,
-          "size_price did not change what the basis converted at");
-    CHECK(fabs(signal.filled_units - SIZED_CASH / signal.signal_reference) < 1e-9,
-          "the SIGNAL arm did not size against the frozen decision price");
+    CHECK(resolved.filled_units == signal.filled_units,
+          "the two price choices disagree on the buy limit");
+    CHECK(fabs(signal.filled_units - SIZED_CASH / signal.limit_price) < 1e-9,
+          "the SIGNAL arm did not size at the limit");
     strategy_native_host_free(resolved.host);
     strategy_native_host_free(signal.host);
 }
@@ -7722,7 +7720,6 @@ typedef struct sized_query_state {
     int           calculations;
     uint64_t      entry;
     double        filled_units;
-    double        fill_price;
 } sized_query_state;
 
 static pf_native_request_v1 sized_query_request(double cash) {
@@ -7756,7 +7753,6 @@ static int sized_query_on_applied(void* user, const pf_native_applied_v1* applie
     (void)at;
     if (applied->incarnation == state->entry) {
         state->filled_units = applied->opened_units;
-        state->fill_price = applied->resolved_price;
     }
     return 0;
 }
@@ -7832,16 +7828,16 @@ static void check_sized_units_query(void) {
                  PF_NATIVE_E_ARGUMENT, "a NULL answer was accepted");
 
     /* The query is the function the kernel sizes with: the same request,
-     * submitted, opens exactly what the query answers at its fill price. */
+     * submitted, opens exactly what the query answers at the call price. */
     bars = pf_twin_bars(&n);
     CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, 4, NULL), PF_NATIVE_OK,
                  "the sized-query run did not complete");
     CHECK_EQ_INT(state.failures, 0, "in-callback sized-query rows failed");
     request = sized_query_request(1000.0);
     CHECK(state.filled_units > 0.0, "the sized entry did not fill");
-    CHECK_EQ_INT(strategy_native_sized_units_v1(state.host, &request, state.fill_price,
+    CHECK_EQ_INT(strategy_native_sized_units_v1(state.host, &request, bars[0].close,
                                                 10000.0, 1.0, &units),
-                 PF_NATIVE_OK, "the query refused the fill price");
+                 PF_NATIVE_OK, "the query refused the call price");
     CHECK(units == state.filled_units, "the query and the kernel's own sizing disagree");
     strategy_native_host_free(state.host);
 }

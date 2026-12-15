@@ -156,7 +156,11 @@ bool fee_and_step_boundaries() {
     return ok;
 }
 
-// Derived from rule 18a and rule 18c (machine play); no TradingView reading
+bool negative_price_error(const std::runtime_error& error) {
+    return pineforge::classify_run_failure(error).code == pineforge::RunFailureCode::strategy_runtime_error
+        && std::string(error.what()) == "RE10024: negative price for cash sizing";
+}
+
 // The fee cannot make a zero or negative sizing price positive.
 bool straight_line_price() {
     Settings settings{1, 1, 1};
@@ -172,13 +176,26 @@ bool straight_line_price() {
     try {
         (void)sell(pine::orders::none);
     } catch (const std::runtime_error& error) {
-        const auto failure = pineforge::classify_run_failure(error);
-        ok &= check("negative price before fee",
-                    failure.code == pineforge::RunFailureCode::pine_invalid_argument &&
-                    failure.args && failure.args->find("RE10024") != std::string::npos, true);
+        ok &= check("negative price before fee", negative_price_error(error), true);
         return ok;
     }
     return check("negative price did not stop", false, true);
+}
+
+bool price_before_step_cut() {
+    Settings settings{1, 0.0005, 1};
+    settings.declare_size(SizeKind::Cash, 0.0005);
+    // A positive quote buys less than one step. A negative quote must
+    // raise the price error before the cut can turn either half into zero.
+    bool ok = check("positive price below one step", size(settings, 0.001, 10), 0);
+    ok &= check("positive price buys one step", size(settings, 0.0005, 10), 1);
+    try {
+        (void)size(settings, -0.001, 10);
+    } catch (const std::runtime_error& error) {
+        ok &= check("negative price below one step", negative_price_error(error), true);
+        return ok;
+    }
+    return check("negative price did not stop before the cut", false, true);
 }
 
 namespace orders = pine::orders;
@@ -236,6 +253,8 @@ bool quantity_at_call() {
             try {
                 submit(book, settings, {price, 10, 1, true}, {"in", Side::Buy, qty});
             } catch (const std::runtime_error& error) {
+                if (price < 0)
+                    return check(name, negative_price_error(error) && book.orders().empty(), true);
                 const auto failure = pineforge::classify_run_failure(error);
                 const auto args = std::string("{\"argument\":\"RE10024\",\"function\":\"")
                                 + name + "\",\"rule\":\"must_be_positive\"}";
@@ -322,6 +341,7 @@ int main() {
     ok &= fee_on_converted_price();
     ok &= fee_and_step_boundaries();
     ok &= straight_line_price();
+    ok &= price_before_step_cut();
     ok &= signed_cash_size();
     ok &= quantity_at_call();
     ok &= zero_own_size();

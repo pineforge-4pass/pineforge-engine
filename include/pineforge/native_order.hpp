@@ -123,69 +123,36 @@ struct EquityFraction {
 /// existing aggregate initializer keeps its meaning.
 using SizeBasis = std::variant<CashValue, EquityFraction>;
 
-/// AtMatch resolves the basis at the matching candidate; AtAcceptance freezes
-/// the resolved units when the request is accepted.
+/// Both tags size and check the request at submit or replace. The tag
+/// remains part of the recorded request for compatibility.
 enum class SizeTime : std::uint8_t { AtMatch = 0, AtAcceptance = 1 };
 
-/// WHICH price the basis is converted at. This is the generic "size against the
-/// expected fill price" rule; it names no source language.
+/// Size at the price the order would take going straight from the call
+/// to its levels. A market uses the current price plus signed slippage.
+/// A stop uses the farther of the current price and the stop, plus signed
+/// slippage. A limit takes the better price without slippage. A stop-limit
+/// first reaches the stop, then prices the limit from there without slippage.
 ///
-/// Resolved (today's behaviour) uses the price the kernel would otherwise
-/// settle at: the candidate's default resolved price for AtMatch, the raw
-/// acceptance-point price for AtAcceptance.
+/// Resolved and Signal use the run's market quote. Signal also records the
+/// sizing price on the request. With a declared scale the market quote
+/// uses the instrument tick. Otherwise the run's price grid, if enabled,
+/// rounds the price after slippage.
 ///
-/// Signal is the decision-point price at placement -- the current bar's close,
-/// or the last print, at submit -- carried to the expected market fill: it is
-/// adjusted by the run's slippage for the request's own side
-/// (price +/- slippage_ticks * price_tick) and then rounded onto the run's
-/// price grid when NativeRunSpec::price_grid is on (HalfUp is the nearest
-/// tick; NativePriceGrid::None leaves it unrounded). It is frozen when the
-/// request is accepted, so it composes with SizeTime::AtAcceptance and, with
-/// SizeTime::AtMatch, the basis still converts at that frozen signal price at
-/// every later candidate. A Signal request accepted outside a decision point
-/// has no price to freeze and stays unresolvable.
-///
-/// SignalOnTick is the same decision-point rule measured on the INSTRUMENT's
-/// own tick ladder (NativeRunSpec::price_tick) instead of the run's fill grid:
-/// the decision price is rounded onto the ladder (nearest tick, ties away from
-/// zero), carried to the expected fill by the side's tick slippage, and rounded
-/// onto the ladder again. Two rulings are folded into it, both generic:
-///
-///   * price_tick is the instrument's own resolution and the run already
-///     declares it as the slippage multiplier, so a price the market PRINTS
-///     lives on that ladder whether or not the run also quantizes the prices it
-///     BOOKS. NativeRunSpec::price_grid governs fills; it does not govern what
-///     a signal was worth. A run that books unquantized fills can therefore
-///     still size against the printed price, which Signal cannot express.
-///   * the ladder is applied BEFORE the slippage, not only after. Slippage is
-///     a whole number of ticks, so it carries a ladder price to another ladder
-///     price: pre-rounding makes `round(p) +/- n*tick` exact and leaves the
-///     second rounding a pure binary64 re-normalization, where rounding only
-///     after composes two different quantizations of the same print.
-///
-/// Resolved and Signal are unchanged by this alternative, so every established
-/// Sized resolution keeps its value.
+/// SignalOnTick also records the price. It uses the instrument's tick
+/// before and after market slippage even when the fill grid is off.
 enum class SizePrice : std::uint8_t { Resolved = 0, Signal = 1, SignalOnTick = 2 };
 
-/// A kernel-sized opening.  units = cash / (price * point_value * fx), where
-/// cash is the basis value or fraction * marked equity, and price is the
-/// sizing-point price SizePrice names.  A host override of
-/// resolve_execution_terms still has the last word: it sees the kernel-resolved
-/// units as the facts' RemainingUnits and may return its own.
+/// A kernel-sized opening. At the call the kernel converts cash or a
+/// fraction of marked equity to units at the order's price and the call's
+/// FX rate, then applies grid_policy. A later fill cannot resize it.
 ///
-/// SizeTime chooses WHEN the basis is resolved, SizePrice chooses WHICH price
-/// it converts at, and the two compose.  Either way the request reaches the
-/// candidate with a deferred quantity and exactly one terms pass: the kernel
-/// resolves (or republishes the acceptance-frozen) units, publishes them as the
-/// facts' RemainingUnits before resolve_execution_terms and
-/// validate_execution_precommit run, and uses the host's units when the host
-/// returns any.  An acceptance-time quantity is additionally an admission input
-/// at placement, so an opening the run cannot admit is
-/// RequestRejectReason::PlacementAdmission at submit rather than a rejected
-/// candidate later.
+/// At the candidate, resolve_execution_terms sees the frozen units as
+/// RemainingUnits and may override them. Without a decision point at the
+/// call, the kernel has no size to publish.
 struct Sized {
     Side side = Side::Long;
     SizeBasis basis{};
+    /// Retained in the ABI; ignored for sizing and admission.
     SizeTime time = SizeTime::AtMatch;
     /// Which price the basis converts at; see SizePrice. Appended after `time`
     /// because Sized has no positional aggregate initializer outside tests that
@@ -929,10 +896,8 @@ struct LiveRequest {
     TriggerState trigger_state = MarketReady{};
     Allowance allowance = AllowanceUnset{};
     PendingAdjustments pending = PendingNone{};
-    /// Placement-time sizing measurements frozen from the accepting command
-    /// context. Both stay empty for every request that did not ask to freeze
-    /// one, and an empty optional folds nothing into the continuation digest.
-    std::optional<double> sizing_units;   // SizeTime::AtAcceptance
+    /// Measurements from the call that created this request.
+    std::optional<double> sizing_units;   // Sized, after conversion and grid policy
     std::optional<double> sizing_scope;   // ScopeBasis::AtAcceptance
     std::optional<double> sizing_price;   // SizePrice::Signal / SignalOnTick
 
@@ -1607,7 +1572,7 @@ struct CommandContext {
     std::optional<OpeningObservation> opening;
     CommandSurface surface = CommandSurface::General;
     std::vector<OpeningObservation> openings;
-    /// Kernel-resolved acceptance-time units for a Sized{AtAcceptance} request.
+    /// Units the kernel calculated at the call for a Sized request.
     /// The execution consumer owns the account facts, so it supplies them here;
     /// a producer that leaves it unset accepts the request with a size the
     /// matching path then reports as TermsUnresolved.  The accepted request
@@ -2481,6 +2446,7 @@ private:
     static void require_grid(std::optional<double> quantity_grid);
     static void require_distinct_counters(uint64_t& next_order_incarnation,
                                           uint64_t& next_timeline_ordinal);
+    static bool valid_size_basis(const SizeBasis& basis) noexcept;
     std::optional<RequestRejectReason> validate_request(
             const Request& request,
             const CommandContext& context,

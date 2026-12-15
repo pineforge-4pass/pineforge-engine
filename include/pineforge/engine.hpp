@@ -1312,10 +1312,8 @@ protected:
         return floored < qty ? floored : qty;
     }
 
-    // The basis of a default-sized request is the request's own: SizeTime says
-    // WHEN it resolves (AtMatch / AtAcceptance) and SizePrice says WHICH price
-    // it converts at (Resolved / Signal / SignalOnTick), so this class freezes
-    // no sizing of its own.
+    // Native cash and equity orders convert to units once at the call.
+    // The kernel checks those units at placement for both timing tags.
     // When a forced liquidation is tested is the spec's NativeLiquidationCheck;
     // this class keeps no intrabar-liquidation rule of its own.
     // What a script-visible position accessor reads around a close is decided
