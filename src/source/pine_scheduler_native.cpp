@@ -965,10 +965,11 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
         // This count ends a batch or the warm-up. The check consumes no
         // orders, so the same book can continue after the warm-up.
         host.link_.end();
-        if (evaluate_chart && !suppress_probe_tail && !history_mode_)
-            host.scheduler_record_range_end(current_script_bar_);
-        if (!retained_.is_stream) host.scheduler_finish_security_sequence();
     }
+    if (at_or_after_source_end() && evaluate_chart && !suppress_probe_tail && !history_mode_)
+        host.scheduler_record_range_end(current_script_bar_);
+    if (terminal_source_bar() && !retained_.is_stream)
+        host.scheduler_finish_security_sequence();
     host.scheduler_record_broker_hash();
 }
 

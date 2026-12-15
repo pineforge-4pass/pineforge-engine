@@ -177,6 +177,10 @@ public:
     bool terminal_source_bar() const noexcept {
         return source_bar_count_ == expected_source_bars_;
     }
+    // At the known input end and on each later close, reprice the open lots.
+    bool at_or_after_source_end() const noexcept {
+        return expected_source_bars_ > 0 && source_bar_count_ >= expected_source_bars_;
+    }
     int chart_prefix_bars() const noexcept { return chart_prefix_bars_; }
     int source_bar_index_for(const NativeDecisionContext& context) const noexcept;
     const Bar* current_script_bar() const noexcept {

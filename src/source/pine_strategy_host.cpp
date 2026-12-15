@@ -2979,7 +2979,7 @@ void source::PineStrategyHost::present_report(ReportC* out) const {
 }
 
 void source::PineStrategyHost::record_applied_range_end() {
-    if (scheduler_.terminal_source_bar() || barstate_islast_) {
+    if (scheduler_.at_or_after_source_end() || barstate_islast_) {
         const Bar terminal = scheduler_.current_script_bar()
             ? *scheduler_.current_script_bar() : current_bar_;
         scheduler_record_range_end(terminal);
