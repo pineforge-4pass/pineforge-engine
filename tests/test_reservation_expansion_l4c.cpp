@@ -5,7 +5,7 @@
 
 #include <pineforge/reservation_expansion.hpp>
 
-#include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
@@ -128,13 +128,13 @@ void public_projection_contract() {
         found = true;
     }
     CHECK(found);
+    const auto pending_add = [](const auto& row) {
+        return row.id == "A" && row.type == pineforge::source::FixtureIntentKind::MARKET;
+    };
+    CHECK(std::any_of(route.rows.begin(), route.rows.end(), pending_add));
 }
 
-// Ported from the retired test_reservation_expansion.cpp (the value parts of
-// capture_and_committed_growth, closure_is_causal, attempts_and_retirement and
-// cycle_retirement_and_dormancy): a capture is made once, growth needs the
-// captured cycle and side before and after the fill, and the first later
-// admission closes the population for good.
+// Growth requires the captured cycle and side; the first later admission ends the population.
 void capture_closure_and_growth_bounds() {
     ReservationExpansion expansion;
     bool rejected = false;
