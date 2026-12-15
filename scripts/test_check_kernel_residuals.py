@@ -389,7 +389,8 @@ class SanitizerAndDebugBuildTests(unittest.TestCase):
         self.assertEqual(findings, [], [str(f) for f in findings])
         findings, summary = evaluate_table(strings + [text], nm)   # a debug archive: covered
         self.assertEqual(findings, [], [str(f) for f in findings])
-        self.assertEqual(summary["phraseHits"], 24)
+        # The 27 matching archive lines include the debug assertion and three format texts.
+        self.assertEqual(summary["phraseHits"], 27)
 
     def test_only_a_marked_row_may_be_absent(self) -> None:
         adr = guard.ADR.read_text(encoding="utf-8")
@@ -431,6 +432,22 @@ class RuledTableTests(unittest.TestCase):
     def test_citations_in_the_first_column_are_not_rulings(self) -> None:
         self.assertFalse(any("/" in token for token in RULED.identifiers | RULED.phrases))
 
+    def test_double_backticks_keep_literal_backticks_in_a_mixed_cell(self) -> None:
+        text = "Bad `format` for str.format_time: `"
+        ruled = guard.ruled_entries(
+            f"{guard.SECTION_HEADING}\n"
+            f"| `pine_probe`, `` {text} ``, `str.format_time`, ``Bad `value`.`` | source | retained |\n")
+        self.assertEqual(ruled.identifiers, {"pine_probe"})
+        self.assertEqual(ruled.phrases, {text, "str.format_time", "Bad `value`."})
+        other = text.replace("str.format_time", "str.format")
+        findings, _ = guard.evaluate(["pine_probe", "str.format_time", text, other], [], ruled)
+        self.assertEqual([(f.kind, f.token) for f in findings], [("unruled", other)])
+
+    def test_the_adr_lists_the_three_format_texts(self) -> None:
+        for text in ("str.format", "str.format_time",
+                     "Invalid `format` value for the str.format_time() function: `"):
+            self.assertIn(text, RULED.phrases)
+
     def test_a_missing_section_is_an_infrastructure_error(self) -> None:
         with self.assertRaises(guard.InfrastructureError):
             guard.ruled_entries("# ADR without the residual section\n")
@@ -450,7 +467,8 @@ class EvaluatorTests(unittest.TestCase):
                          sum(1 for n in RULED.identifiers
                              if any(p.search(n) for _, p in guard.IDENTIFIER_PATTERNS)
                              or guard.SENTINEL[1].match(n)))
-        self.assertEqual(summary["phraseHits"], 23)
+        # The 26 matching archive lines include the three format texts.
+        self.assertEqual(summary["phraseHits"], 26)
 
     def test_a_name_outside_the_table_fails(self) -> None:
         for intruder in ("market_admission_observation_bogus", "coof_bogus", "pooc_bogus",
@@ -1467,7 +1485,7 @@ class ReachTests(unittest.TestCase):
                                       nm + ["T _strategy_set_syminfo_type"]), set())
 
     def test_pine_dotted_namespaces_are_residue(self) -> None:
-        for text in ("timeframe.change", "input.int", "str.format", "math.sum",
+        for text in ("timeframe.change", "input.int", "str.length", "math.sum",
                      "matrix.new: negative size", "line.get_price requires xloc.bar_index",
                      "syminfo.tickerid", "format.mintick", "currency.USD", "dayofweek.monday",
                      "timeframe.isintraday", "array.get index out of range",

@@ -885,9 +885,10 @@ int row_host_accepts_a_table_off_its_finest_grid() {
 // expectation corrected: 20u -> 21u, because T1 changes the stream engine layout.
 // expectation corrected: 21u -> 22u, because the header and measured table now use 22u.
 // expectation corrected: 22u -> 23u, because the engine no longer stores a second tick.
+// Stamp 24 adds the close count at entry, cumulative profit and the trade totals file descriptor.
 int row_layout_stamp_matches_pinned_table() {
     // Derived from the header's layout stamp (include/pineforge/pineforge.h); not a TradingView value
-    constexpr std::uint32_t kExpectedStamp = 23u;
+    constexpr std::uint32_t kExpectedStamp = 24u;
     const std::uint32_t header_stamp = PF_STREAM_ENGINE_LAYOUT_VERSION;
     const std::uint32_t runtime_stamp = strategy_stream_engine_layout_version();
     std::uint32_t pin_stamp = 0u;
