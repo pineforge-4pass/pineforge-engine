@@ -2109,6 +2109,23 @@ void outside_group(Side side) {
         m.start();
         m.order(member("A", group), side, 2);
         m.order(member("B", group), side, 5, {Price::Limit, 100});
+        // A saved call can carry its original request without a membership
+        // ticket. The name still identifies a correction (rule 5b).
+        auto saved = m.state();
+        saved.orders.at(0).call.group = group;
+        auto corrected = empty_machine();
+        corrected.restore(saved);
+        const auto result = corrected.order(member("A", reduce), side, 2);
+        expect(result.size() == 1 && result.front().what == Outcome::What::Corrected
+                   && result.front().place == saved.orders.at(0).place,
+               "a group request without membership changed the correction");
+
+        // Replacing a nonmember cannot withdraw B (rule 14).
+        auto replaced = empty_machine();
+        replaced.restore(saved);
+        replaced.order(member("A", separate), side, 3);
+        expect_fills(replaced.jump(100), {{"A", side, 3, 100}, {"B", side, 5, 100}});
+
         auto withdrawn = m;
         withdrawn.cancel("A");
         expect_fills(withdrawn.jump(100), {{"B", side, 5, 100}});
