@@ -36,6 +36,16 @@ using namespace internal;
 
 namespace {
 
+template <class Feeds>
+int requested_feed_index(const Feeds& feeds, const std::string& tf) {
+    const auto requested = internal::native_feed_period(tf);
+    for (std::size_t i = 0; i < feeds.size(); ++i) {
+        if (internal::native_feed_period(feeds[i].tf) == requested)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
 // The request door owns literal parse failures. Catch only the numeric
 // parser's failures here; registration and other arguments keep their codes.
 int request_timeframe_seconds(const std::string& tf, bool lower_tf_array_requested) {
@@ -491,6 +501,17 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
         const int requested_seconds =
             request_timeframe_seconds(state.tf, pine.lower_tf_array_requested);
         const bool is_calendar_month = requested_seconds == -1;
+
+        // At or below the chart cadence the requested rows are already
+        // complete. Coarser requests use the native feed on their own
+        // completion clock.
+        if (!pine.lower_tf_array_requested && native_security_feed_enabled()
+            && ((!is_calendar_month && (script_seconds == -1 || requested_seconds < script_seconds))
+                || internal::native_feed_period(state.tf) == internal::native_feed_period(script_tf_))
+            && requested_feed_index(native_security_feeds_, state.tf) >= 0) {
+            pine.lower_tf_use_input = true;
+            continue;
+        }
 
         // A site that the second auxiliary feed serves
         // (pine_aux_finer_security.cpp) is not held to the run's input below.
@@ -1011,6 +1032,49 @@ void source::PineStrategyHost::dispatch_partial_request(
     dispatch_pine_request(state, bar, publish, state.eval_complete_count, false, chart_bar);
 }
 
+void source::PineStrategyHost::publish_native_intrabar_requests(const Bar& chart) {
+    const auto trading_days = scoped_trading_days();
+    std::optional<std::int64_t> chart_close;
+    for (auto& state : security_eval_states_) {
+        auto& pine = pine_security_state(state.sec_id);
+        if (!pine.uses_native_intrabar_feed()) continue;
+        // Native preparation clears the indices of non-aggregating sites.
+        if (state.native_feed_index < 0)
+            state.native_feed_index = requested_feed_index(native_security_feeds_, state.tf);
+        const auto index = static_cast<std::size_t>(state.native_feed_index);
+        if (native_security_feeds_changed_ || index >= native_security_feeds_.size())
+            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                "native security feeds changed during the run");
+        const auto& rows = native_security_feeds_[index].bars;
+        if (!chart_close) chart_close = chart_bar_close_ms(chart.timestamp);
+        // Lookahead exposes the first row at the open. The rest advance
+        // requested history before the next open, in the same feed order.
+        const auto start = pine.lookahead_on ? security_first_chart_bar_ms_ : chart.timestamp;
+        auto row = pine.lookahead_on && state.feed_count
+            ? std::upper_bound(rows.begin(), rows.end(), pine.last_published_label,
+                [](std::int64_t ms, const Bar& bar) { return ms < bar.timestamp; })
+            : std::lower_bound(rows.begin(), rows.end(), start,
+                [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
+        const auto count = state.feed_count;
+        internal::AmbientEmaSeedingScope warmup(
+            NativeExecutionConsumer::bound(*this).pump_ambient(), security_ema_na_warmup(state));
+        while (row != rows.end() && (pine.lookahead_on
+                   ? row->timestamp <= chart.timestamp : row->timestamp < *chart_close)) {
+            Bar bar = *row++;
+            if (security_input_precedes_range_start(state, bar.timestamp)) continue;
+            pine.apply_heikin_ashi(bar, true);
+            state.current_sub_bar_count = 1;
+            ++state.feed_count;
+            pine.last_published_label = bar.timestamp;
+            dispatch_pine_request(state, bar, true, state.eval_complete_count++, true);
+            if (native_security_feeds_changed_)
+                throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                    "native security feeds changed during the run");
+        }
+        if (pine.gaps_on && state.feed_count == count) clear_security(state.sec_id);
+    }
+}
+
 void source::PineStrategyHost::publish_lower_tf_arrays() {
     const auto trading_days = scoped_trading_days();
     for (auto& state : security_eval_states_) {
@@ -1142,7 +1206,9 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     PineSecurityEvalState& pine = pine_security_state(state.sec_id);
     // No bar of the requested timeframe is loaded (no_loaded_bars): the
     // site is never evaluated, so it and its TA read na throughout.
-    if (pine.no_loaded_bars) return;
+    // A bound scalar takes its rows at the chart callback, independently
+    // of the first or last available input bar.
+    if (pine.no_loaded_bars || pine.uses_native_intrabar_feed()) return;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // A site the second auxiliary feed serves takes that feed's bars only.
     if (pine.finer_feed_served && !aux_security_finer_feeding_) return;

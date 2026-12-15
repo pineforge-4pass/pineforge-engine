@@ -329,7 +329,7 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             continue;
         }
         auto& pine = pine_security_state(state.sec_id);
-        if (pine.no_loaded_bars
+        if (pine.no_loaded_bars || pine.uses_native_intrabar_feed()
             || (state.eval_complete_count > 0
                 && state.current_bar.timestamp == calling_bar->timestamp)) {
             continue;

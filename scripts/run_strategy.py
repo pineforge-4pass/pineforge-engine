@@ -1615,13 +1615,9 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
             raise OSError(
                 "cannot hash second auxiliary request.security OHLCV export: "
                 f"{aux_security_finer_ohlcv_csv}")
-    # ``native_security_feeds``: {"D": "<csv>", ...} -- the exchange's own
-    # bars of one higher timeframe each, served to the request.security
-    # evaluators that request exactly that timeframe (TradingView's daily bar
-    # on an intraday CME / NASDAQ / NSE chart is the settlement or official
-    # close, which no aggregate of the chart feed reproduces). Paths resolve
-    # like ``aux_security_ohlcv_csv``; each file is hashed here so the run can
-    # refuse a file that changed between metadata resolution and execution.
+    # Pass every bound timeframe through ``native_security_feeds``, including
+    # seconds. The engine chooses the feed for each request.security site.
+    # Resolve and hash each export just like ``aux_security_ohlcv_csv``.
     native_security_feeds = None
     if "native_security_feeds" in params:
         raw_feeds = params.get("native_security_feeds")

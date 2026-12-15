@@ -28,6 +28,7 @@
 #include <pineforge/pineforge.h>
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include <pineforge/ta.hpp>
 
 #include <cmath>
 #include <cstdint>
@@ -225,6 +226,110 @@ void test_multiple_of_the_seconds_feed() {
     report("15S aggregated from the 5S feed", before);
 }
 
+// The finer feed starts halfway through the first chart bar. Only the
+// requested feed has all sixty closes needed to seed the EMA on that bar.
+void test_requested_feed_at_range_start(bool bind_requested) {
+    struct Probe final : source::PineStrategyHost {
+        ta::EMA ema{60};
+        double close = na<double>();
+        double average = na<double>();
+        std::vector<Bar> completed;
+        std::vector<std::pair<double, double>> chart;
+
+        void configure_security_evaluators() override {
+            security_eval_states_.clear();
+            register_security_eval(0, "15S", input_tf_, false, false);
+        }
+        void evaluate_security(int, const Bar& bar, bool complete) override {
+            if (!complete) return;
+            completed.push_back(bar);
+            close = bar.close;
+            average = ema.compute(close);
+        }
+        void on_source_bar(const Bar&) override { chart.emplace_back(close, average); }
+    } probe;
+    const int before = g_failures;
+    const auto row = [](int seconds, double price) {
+        return Bar{price, price, price, price, 1, kT0 + seconds * kSecond};
+    };
+    const Bar chart[] = {row(0, 90), row(900, 91)};
+    std::vector<Bar> minutes, finer, requested;
+    for (int i = 0; i < 30; ++i) minutes.push_back(row(i * 60, 80));
+    for (int i = 0; i < 90; ++i) finer.push_back(row(450 + i * 5, 70 + i % 3));
+    for (int i = 0; i < 60; ++i) requested.push_back(row(i * 15, i < 30 ? 20 : 40));
+    requested.push_back(row(900, 50));
+
+    const bool first = probe.set_aux_security_feed(minutes.data(), 30, "1");
+    const bool second = probe.set_aux_security_finer_feed(finer.data(), 90, "5S");
+    const bool bound = !bind_requested || probe.set_native_security_feed(
+        "15S", requested.data(), static_cast<int>(requested.size()));
+    if (!first || !second || !bound) {
+        std::fprintf(stderr, "NOT COMPARED: minute %d/1, finer %d/1, requested setup %d/1\n",
+                     first, second, bound);
+        ++g_failures;
+        return;
+    }
+    probe.run(chart, 2, "15", "15");
+    if (!probe.last_error().empty() || probe.chart.size() != 2) {
+        std::fprintf(stderr, "NOT COMPARED: error '%s'/empty, chart bars %zu/2\n",
+                     probe.last_error().c_str(), probe.chart.size());
+        ++g_failures;
+        return;
+    }
+    if (bind_requested) {
+        CHECK(probe.chart[0].first == 40);
+        CHECK(probe.chart[0].second == 30);  // (30 * 20 + 30 * 40) / 60
+        CHECK(probe.chart[1].first == 50);
+    } else {
+        CHECK(probe.chart[0].first == 72);
+        CHECK(std::isnan(probe.chart[0].second));
+        CHECK(probe.chart[1].first == 72);
+    }
+    // No requested value exists before the first delivered slot.
+    const std::size_t expected = bind_requested ? requested.size() : finer.size() / 3;
+    if (probe.completed.size() != expected) {
+        std::fprintf(stderr, "NOT COMPARED: requested rows %zu/%zu\n",
+                     probe.completed.size(), expected);
+        ++g_failures;
+        return;
+    }
+    for (std::size_t i = 0; i < expected; ++i) {
+        CHECK(probe.completed[i].timestamp ==
+              (bind_requested ? requested[i] : finer[3 * i]).timestamp);
+        CHECK(probe.completed[i].close ==
+              (bind_requested ? requested[i] : finer[3 * i + 2]).close);
+    }
+    report(bind_requested ? "15S from range start" : "15S from first 5S row", before);
+}
+
+// Both hours contain four requested closes, even when the declared end
+// falls on the second requested open of the last hour.
+void test_requested_feed_on_last_chart_bar() {
+    TwoFeedProbe probe({"15"});
+    std::vector<Bar> quarters;
+    for (int i = 0; i < 8; ++i) {
+        const double price = 30 + i;
+        quarters.push_back({price, price, price, price, 1, kT0 + i * 15 * kMinute});
+    }
+    probe.set_syminfo_metadata("series_end_ms", kT0 + kHour + 15 * kMinute);
+    const bool bound = probe.set_native_security_feed("15", quarters.data(), 8);
+    if (!bound) {
+        std::fprintf(stderr, "NOT COMPARED: requested feed %d/1, error '%s'/empty\n",
+                     bound, probe.last_error().c_str());
+        ++g_failures;
+        return;
+    }
+    run_chart(probe);
+    if (!probe.last_error().empty() || probe.at_chart_bar.size() != 2) {
+        std::fprintf(stderr, "NOT COMPARED: error '%s'/empty, chart bars %zu/2\n",
+                     probe.last_error().c_str(), probe.at_chart_bar.size());
+        ++g_failures;
+        return;
+    }
+    CHECK(probe.dispatches[0] == 8 && probe.at_chart_bar[0][0] == 33
+          && probe.at_chart_bar[1][0] == 37);
+}
+
 // Recorded on TradingView: actual minutes in order, no padding or holdback
 // from the first calculation, even when the final minute is missing.
 void test_sparse_minutes_at_first_calculation() {
@@ -384,6 +489,9 @@ void test_without_the_second_feed_the_seconds_site_reads_na() {
 }  // namespace
 
 int main() {
+    test_requested_feed_at_range_start(true);
+    test_requested_feed_at_range_start(false);
+    test_requested_feed_on_last_chart_bar();
     test_sparse_minutes_at_first_calculation();
     test_seconds_beside_minute_1();
     test_seconds_beside_minute_5_15_30();

@@ -355,6 +355,10 @@ struct PineSecurityEvalState {
     // Buffer the supplied rows for this chart bar. The aggregation ratio
     // counts inputs per complete requested bar, not elements per array.
     bool lower_tf_use_input = false;
+    // A scalar taking its own rows needs neither grouping nor subdivision.
+    bool uses_native_intrabar_feed() const noexcept {
+        return lower_tf_use_input && !lower_tf_array_requested;
+    }
     int lower_tf_input_aggregation_ratio = 1;
     std::vector<Bar> lower_tf_input_buffer;
     // Plain ``request.security`` with a requested TF strictly finer than
@@ -1367,6 +1371,7 @@ private:
                                        bool defer_boundary_input);
     void scheduler_publish_security_boundary();
     void scheduler_feed_chart_security(int chart_index, bool evaluates_chart);
+    void publish_native_intrabar_requests(const Bar& chart);
     void publish_lower_tf_arrays();
     void publish_lower_tf_rows(SecurityEvalState&, PineSecurityEvalState&,
                                const std::vector<Bar>& rows);
