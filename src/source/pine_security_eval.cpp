@@ -964,6 +964,11 @@ void source::PineStrategyHost::apply_heikin_ashi(
     }
 }
 
+void source::PineSecurityEvalState::apply_heikin_ashi(Bar& bar, bool complete) {
+    if (heikinashi)
+        PineStrategyHost::apply_heikin_ashi(bar, complete, ha_seeded, ha_prev_open, ha_prev_close);
+}
+
 void source::PineStrategyHost::pine_drain_native_fixed_security(
         SecurityEvalState& state, std::int64_t horizon_ms,
         std::int64_t input_ms, std::int64_t next_input_ms) {
@@ -973,8 +978,7 @@ void source::PineStrategyHost::pine_drain_native_fixed_security(
     while (auto completed = next_native_fixed_security_bar(
                state, horizon_ms, input_ms, next_input_ms)) {
         Bar bar = completed->bar;
-        if (pine.heikinashi)
-            apply_heikin_ashi(bar, true, pine.ha_seeded, pine.ha_prev_open, pine.ha_prev_close);
+        pine.apply_heikin_ashi(bar, true);
         state.current_bar = bar;
         state.current_sub_bar_count = 1;
         ++state.eval_complete_count;
@@ -1046,10 +1050,6 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     internal::AmbientEmaSeedingScope _na_warmup_scope(
         NativeExecutionConsumer::bound(*this).pump_ambient(),
         security_ema_na_warmup(state));
-
-    auto apply_ha = [&pine](Bar& bar, bool complete) {
-        apply_heikin_ashi(bar, complete, pine.ha_seeded, pine.ha_prev_open, pine.ha_prev_close);
-    };
 
     if (pine.lower_tf_use_input) {
         // Buffer raw input bars until we accumulate one full script-TF
@@ -1304,7 +1304,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
                 const auto slot = state.eval_complete_count;
                 const bool rewrite = state.eval_partial_count > 0 && state.ta_bar_index == slot
                     && state.aggregator.bucket_open_ms(state.current_bar.timestamp) == period;
-                if (pine.heikinashi) apply_ha(bar, complete);
+                pine.apply_heikin_ashi(bar, complete);
                 state.current_bar = bar;
                 state.current_sub_bar_count = rewrite ? 2 : 1;
                 if (complete) {
@@ -1469,15 +1469,13 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         // On history the exchange bar wins even if the chart ends partway through its
         // period. On a forming tail its final print is not yet observable, including on
         // the confirmed children of that period. A missing partial is not a native miss.
-        const bool forming_period = pine.historical_lookahead_projection
-            && (realtime_tail_ || probe_suppress_tail_logic_) && !projection->is_complete;
+        const bool forming_period = (realtime_tail_ || probe_suppress_tail_logic_)
+            && !projection->is_complete;
         if (!forming_period) {
             substitute_native_security_bar(state, projected_bar,
                                            /*count_miss=*/projection->is_complete);
         }
-        if (pine.heikinashi) {
-            apply_ha(projected_bar, projection->is_complete);
-        }
+        pine.apply_heikin_ashi(projected_bar, projection->is_complete);
         // The first projection can finish a slot opened by earlier inputs.
         const bool has_open_slot = state.eval_partial_count > 0
             && state.ta_bar_index == state.eval_complete_count;
@@ -1540,7 +1538,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     if (ab.earlier_completion && !past_end(ab.earlier_completion->bar)) {
         auto& earlier = *ab.earlier_completion;
         substitute_native_security_bar(state, earlier.bar);
-        if (pine.heikinashi) apply_ha(earlier.bar, /*commit=*/true);
+        pine.apply_heikin_ashi(earlier.bar, true);
         state.current_bar = earlier.bar;
         // With lookahead the pending bucket already owns the open slot.
         state.current_sub_bar_count = pine.lookahead_on
@@ -1558,7 +1556,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         // print), before any Heikin-Ashi derivation. Partial (lookahead_on)
         // peeks keep the running aggregate.
         substitute_native_security_bar(state, ab.bar);
-        if (pine.heikinashi) apply_ha(ab.bar, /*commit=*/true);
+        pine.apply_heikin_ashi(ab.bar, true);
         state.current_bar = ab.bar;
         state.eval_complete_count++;
         // For a plain request.security whose target TF is strictly finer than script_tf
@@ -1621,7 +1619,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
             && past_end(state.aggregator.current())) return;
         if (boundary_emission) {
             Bar fresh = state.aggregator.current();
-            if (pine.heikinashi) apply_ha(fresh, /*commit=*/false);
+            pine.apply_heikin_ashi(fresh, false);
             state.current_bar = fresh;
             state.current_sub_bar_count = 1;
             state.eval_partial_count++;
@@ -1631,7 +1629,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
                                   state.eval_complete_count, false, chart_bar);
         }
     } else if (pine.lookahead_on) {
-        if (pine.heikinashi) apply_ha(ab.bar, /*commit=*/false);
+        pine.apply_heikin_ashi(ab.bar, false);
         state.current_bar = ab.bar;
         state.eval_partial_count++;
         // A shortened calling bar can complete while the finer requested
@@ -1690,7 +1688,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
             if (own.is_complete) {
                 state.current_sub_bar_count = own.sub_bar_count;
                 substitute_native_security_bar(state, own.bar);
-                if (pine.heikinashi) apply_ha(own.bar, /*commit=*/true);
+                pine.apply_heikin_ashi(own.bar, true);
                 state.current_bar = own.bar;
                 state.eval_complete_count++;
                 pine.last_published_label = own.bar.timestamp;
@@ -1721,7 +1719,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         if (tail.is_complete) {
             state.current_sub_bar_count = tail.sub_bar_count;
             substitute_native_security_bar(state, tail.bar);
-            if (pine.heikinashi) apply_ha(tail.bar, /*commit=*/true);
+            pine.apply_heikin_ashi(tail.bar, true);
             state.current_bar = tail.bar;
             state.eval_complete_count++;
             pine.last_published_label = tail.bar.timestamp;

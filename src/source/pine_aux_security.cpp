@@ -436,8 +436,7 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
                 // singleton) is that bar too (lab tv w8c-ltfon-3m-xau1d, the
                 // Black Friday bar): finalize and publish it first; lookahead_on
                 // evaluated it on its sub-bars, so it rewrites that slot.
-                // Heikin-Ashi sites keep the path below.
-                if (pine.calling_open_latches_first && !pine.heikinashi
+                if (pine.calling_open_latches_first
                     && !pine.first_bucket_published
                     && state.aggregator.bucket_open_ms(aux_bar.timestamp)
                            > calling_open_ms) {
@@ -447,6 +446,7 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
                             state.current_sub_bar_count =
                                 std::max(tail.sub_bar_count, 2);
                             substitute_native_security_bar(state, tail.bar);
+                            pine.apply_heikin_ashi(tail.bar, true);
                             state.current_bar = tail.bar;
                             state.eval_complete_count++;
                             pine.last_published_label = tail.bar.timestamp;

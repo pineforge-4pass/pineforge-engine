@@ -239,12 +239,19 @@ void helper_rows() {
     const auto cut = bars(15, 18);
     const Bar official{9, 24, 9, 24, 10, 240 * minute};
     Host projecting, plain(std::vector<Site>{{Mode::six}});
+    // The live-state control needs the real input clock without projection.
+    plain.set_syminfo_metadata("historical_security_lookahead_projection", 0);
     const auto install_and_feed = [&](Host& h) {
         const bool installed = h.set_native_security_feed("60", &official, 1);
         if (installed) h.feed(cut, 15);
         return installed && h.last_error().empty();
     };
     const bool ready = install_and_feed(projecting) && install_and_feed(plain);
+    Host unmarked(std::vector<Site>{{Mode::six}});
+    const bool projected = install_and_feed(unmarked);
+    row("native-close-without-site-mark", projected ? "" : "native feed or run failed",
+        projected && same(unmarked.samples[0].chart_close, projecting.samples[0].chart_close)
+        && same(closes(unmarked.samples[0]), {3, 6, 9, 12, 24}));
     const auto& a = projecting.samples[0];
     const auto& b = plain.samples[0];
     const auto snapshot = [](const Sample& sample) {

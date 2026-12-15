@@ -333,8 +333,9 @@ struct PineSecurityEvalState {
     double ha_prev_open = 0.0;
     double ha_prev_close = 0.0;
     bool ha_seeded = false;
+    void apply_heikin_ashi(Bar& bar, bool complete);
     // One entry per retained HTF bucket when the run or the site requests projection.
-    // A forming last child at a site that opted in gets its own partial update.
+    // A forming last child gets its own partial update.
     // Stream warmup and continuation never use these entries.
     std::vector<HistoricalSecurityProjection> historical_projections;
     std::size_t historical_projection_cursor = 0;
@@ -1056,6 +1057,7 @@ private:
     friend class PineRequestCallerScope;
     friend class PineRequestDeliveryScope;
     friend struct PineRuntimeSecurityCursor;
+    friend void PineSecurityEvalState::apply_heikin_ashi(Bar&, bool);
     friend struct ReportSinkEquityTestAccess;
 
     struct RequestDeliveryFrame {

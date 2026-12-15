@@ -161,7 +161,10 @@ void BacktestEngine::feed_security_eval_state(
     // security_next_input_ms_.
     AggregatedBar ab = aggregate_request_input(state.aggregator, input_bar, feed_tf, state.tf,
         security_next_input_ms_, 0, confirmed, daily_stamp_calendar_, syminfo_.timezone, syminfo_.session);
-    if (ab.current_reached_end && feed_tf == input_tf_ && feed_tf == script_tf_) {
+    // The consumer owns the chart pairing, including for a native host
+    // without a source adapter. Only a primary chart input closes both.
+    if (ab.current_reached_end && feed_tf == security_input_tf_
+        && !NativeExecutionConsumer::bound(*this).aggregates_input()) {
         ab = state.aggregator.complete_boundary_input(ab);
     }
     state.feed_count++;

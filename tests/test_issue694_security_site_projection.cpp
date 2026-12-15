@@ -399,8 +399,9 @@ void check_native_forming_tail() {
                   host.seven_argument()};
     check_chart("forming-hour-excludes-native-final", "red-on-base", got, 0,
                 {400, 400, 400, 400, 50, 60}, true);
-    check_chart("run-level-projection-keeps-native-final", "control", got, 1,
-                {400, 400, 400, 400, 800, 800}, false);
+    // Derived from the rule; the old value had no TradingView reading.
+    check_chart("run-level-projection-excludes-native-final", "red-on-base", got, 1,
+                {400, 400, 400, 400, 50, 60}, false);
 
     const auto& seen = got.sites[0];
     std::string slots;

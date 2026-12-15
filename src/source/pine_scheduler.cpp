@@ -56,29 +56,21 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
         return;
     }
 
-    const bool explicit_projection_on = historical_security_lookahead_projection_explicit_
-        && historical_security_lookahead_projection_;
-    const bool default_projection_on = !historical_security_lookahead_projection_explicit_
-        && historical_security_lookahead_projection_
-        && !realtime_tail_ && !probe_suppress_tail_logic_;
+    if (!historical_security_lookahead_projection_) return;
+    const bool explicit_projection_on = historical_security_lookahead_projection_explicit_;
+    const bool forming_tail = realtime_tail_ || probe_suppress_tail_logic_;
 
     const std::int64_t input_ms = static_cast<std::int64_t>(input_seconds) * 1000;
     for (auto& state : security_eval_states_) {
         PineSecurityEvalState& pine = pine_security_state(state.sec_id);
-        // The default is decided per site, from this site's own mark, the run
-        // options and its feed: another site's mark never changes its values.
-        // Historical daily bars read their week's final close from the first day,
-        // including when a native feed supplies the calendar week.
-        const bool site_default_projection = default_projection_on
-            && !pine.historical_lookahead_projection
+        const bool site_default_projection = !explicit_projection_on
+            && !pine.historical_lookahead_projection;
+        const bool use_period_label = site_default_projection
             && (state.native_feed_index < 0
                 || (script_seconds == kSecPerDay
                     && calendar_period_for(script_tf_) == CalendarPeriod::DAY
                     && state.aggregator.calendar_period() == CalendarPeriod::WEEK
                     && internal::tf_to_clock_seconds(state.tf) == 7 * kSecPerDay));
-        if (!explicit_projection_on && !pine.historical_lookahead_projection
-            && !site_default_projection)
-            continue;
         const int requested_seconds = internal::tf_to_clock_seconds(state.tf);
         const auto period = calendar_period_for(state.tf);
         const bool calendar_month = requested_seconds == -1 && period == CalendarPeriod::MONTH;
@@ -124,8 +116,6 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
         }
         if (projection_begin >= n_input) continue;
         historical_security_lookahead_projection_active_ = true;
-        const bool forming_tail = pine.historical_lookahead_projection
-            && (realtime_tail_ || probe_suppress_tail_logic_);
         const int projection_count = n_input - projection_begin;
         const int expected_children = std::max(
             1, (calendar_month ? 31 * 86400 : requested_seconds) / input_seconds);
@@ -178,7 +168,7 @@ void PineStrategyHost::prepare_historical_security_lookahead_projections(
         };
         auto publish_group = [&](int begin, const Bar& aggregate, bool complete) {
             Bar projected = aggregate;
-            if (site_default_projection && period != CalendarPeriod::NONE)
+            if (use_period_label && period != CalendarPeriod::NONE)
                 projected.timestamp = state.aggregator.bar_label_ms(aggregate.timestamp);
             const auto bounds = scheduled(aggregate.timestamp);
             if (bounds) projected.timestamp = bounds->open;

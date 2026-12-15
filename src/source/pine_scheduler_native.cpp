@@ -524,8 +524,7 @@ void PineScheduler::input(
     // completed that interval on the prior raw bar.  Keep the new raw input
     // out of request.security until the pending script callback observes the
     // same legacy point; then feed it immediately after that callback.
-    if (!retained_.bar_magnifier && awaiting_legacy_script_open_ms_
-        != std::numeric_limits<std::int64_t>::min()) {
+    if (awaiting_legacy_script_open_ms_ != std::numeric_limits<std::int64_t>::min()) {
         deferred_boundary_input_.bar = bar;
         deferred_boundary_input_.next_input_ms = next_input_ms;
         deferred_boundary_input_.prior_script_open_ms = awaiting_legacy_script_open_ms_;
@@ -542,24 +541,7 @@ void PineScheduler::input(
     bool boundary = prior_input_script_open_ms_
         != std::numeric_limits<std::int64_t>::min()
         && prior_input_script_open_ms_ != context.script_interval.open_ms;
-    if (retained_input && retained_.bar_magnifier) {
-        // The last child belongs to this caller, even if its callback waits
-        // for a later input. A following open proves the boundary without
-        // having to withhold this child from any of the evaluators.
-        const auto& script = context.script_interval;
-        if (next_input_ms != 0) {
-            calling_bar_complete = tf_change(bar.timestamp, next_input_ms, retained_.script_tf,
-                                             host.syminfo_.timezone, host.syminfo_.session);
-        } else {
-            // The end of the array alone proves nothing. A shortened slot
-            // has its own traded close, which the final input can reach.
-            const auto width = static_cast<std::int64_t>(host.script_tf_seconds_) * 1000;
-            calling_bar_complete = confirmed_script_interval_complete(context)
-                && script.last_traded_close_ms - script.open_ms < width;
-        }
-        if (current_script_bar_valid_ && current_script_bar_.timestamp >= prior_input_script_open_ms_)
-            boundary = false;
-    } else if (retained_input) {
+    if (retained_input) {
         calling_bar_complete = flags.complete != 0U;
         boundary = flags.boundary != 0U;
         // A boundary completion names the script bar of the previous input.
@@ -585,13 +567,13 @@ void PineScheduler::input(
         deferred_boundary_input_.bar = bar;
         deferred_boundary_input_.next_input_ms = next_input_ms;
         deferred_boundary_input_.prior_script_open_ms = prior_input_script_open_ms_;
-        deferred_boundary_input_.calling_bar_complete = retained_.bar_magnifier && calling_bar_complete;
+        deferred_boundary_input_.calling_bar_complete = false;
         deferred_boundary_input_.all_security_states = false;
         deferred_boundary_input_.active = true;
         capture_deferred_callers(
             deferred_boundary_input_, prior_input_script_open_ms_);
     }
-    if (calling_bar_complete && !retained_.bar_magnifier) {
+    if (calling_bar_complete) {
         awaiting_legacy_script_open_ms_ = boundary
             ? prior_input_script_open_ms_ : context.script_interval.open_ms;
     }
@@ -916,7 +898,7 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     // boundary. The cursor is stepped onto that input here; input() reads the
     // same flags from it when the input arrives.
     bool boundary_completion_ahead = false;
-    if (!retained_.bar_magnifier && !uses_aux_security_feed_ && input_script_cursor
+    if (!uses_aux_security_feed_ && input_script_cursor
         && awaiting_legacy_script_open_ms_ == std::numeric_limits<std::int64_t>::min()
         && prior_input_script_open_ms_ == context.script_bar_open_ms
         && !host.security_sites_kernel_routed()) {
@@ -931,10 +913,7 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     if (deferred_boundary_input_.active
         && !deferred_boundary_input_.all_security_states
         && deferred_boundary_input_.prior_script_open_ms == context.script_bar_open_ms) {
-        // The magnifier published the last child on its own input. The
-        // ordinary cursor discovers the close only on this boundary.
-        if (!retained_.bar_magnifier)
-            host.scheduler_publish_security_boundary();
+        host.scheduler_publish_security_boundary();
     } else if (boundary_completion_ahead) {
         // The same replay, for a bar the kernel calculates before the input
         // that reports its completion: that input is not held back for this

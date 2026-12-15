@@ -747,10 +747,8 @@ void test_boundary_input_tf_ne_script_tf_tv_not_read() {
                 host.chart_reads.size(), case_failures);
 }
 
-// The live runner's realtime-tail mode must not get the default projection;
-// confirmed bars in the forming hour read progressive in-progress values.
-void test_default_realtime_tail_reads_progressive() {
-    const char* case_name = "default_realtime_tail_reads_progressive";
+void test_default_realtime_tail_projects_history() {
+    const char* case_name = "default_realtime_tail_projects_history";
     Lookahead240Host host(/*lookahead_on=*/true, /*gaps_on=*/false, {}, "60");
     const auto bars = make_quarter_hour_feed(6);  // 4 complete + 1 confirmed + 1 forming
     int case_failures = 0;
@@ -769,16 +767,19 @@ void test_default_realtime_tail_reads_progressive() {
                     case_name, bars.size(), host.chart_reads.size(), __LINE__);
         ++case_failures;
     }
-    for (std::size_t i = 0; i < host.chart_reads.size() && i < bars.size(); ++i) {
-        if (!same(host.chart_reads[i], bars[i].close)) {
+    // Derived from the rule; the old value had no TradingView reading.
+    const std::vector<double> expected{40, 40, 40, 40, 50, 60};
+    for (std::size_t i = 0; i < host.chart_reads.size() && i < expected.size(); ++i) {
+        if (!same(host.chart_reads[i], expected[i])) {
             std::printf("FAIL: %s bar %zu expected=%.1f observed=%.1f (line %d)\n",
-                        case_name, i, bars[i].close, host.chart_reads[i], __LINE__);
+                        case_name, i, expected[i], host.chart_reads[i], __LINE__);
             ++case_failures;
         }
     }
-    if (host.dispatches.size() != bars.size()) {
-        std::printf("FAIL: %s dispatch count expected=%zu observed=%zu (line %d)\n",
-                    case_name, bars.size(), host.dispatches.size(), __LINE__);
+    // Derived from the rule; the old value had no TradingView reading.
+    if (host.dispatches.size() != 3) {
+        std::printf("FAIL: %s dispatch count expected=3 observed=%zu (line %d)\n",
+                    case_name, host.dispatches.size(), __LINE__);
         ++case_failures;
     }
     failures += case_failures;
@@ -787,10 +788,8 @@ void test_default_realtime_tail_reads_progressive() {
                 host.chart_reads.size(), case_failures);
 }
 
-// The live runner's probe-suppress-tail mode must not get the default projection;
-// confirmed bars in the forming hour read progressive in-progress values.
-void test_default_probe_suppress_tail_reads_progressive() {
-    const char* case_name = "default_probe_suppress_tail_reads_progressive";
+void test_default_suppressed_tail_projects_confirmed_prefix() {
+    const char* case_name = "default_suppressed_tail_projects_confirmed_prefix";
     Lookahead240Host host(/*lookahead_on=*/true, /*gaps_on=*/false, {}, "60");
     const auto bars = make_quarter_hour_feed(7);  // 4 complete + 2 confirmed + 1 suppressed
     int case_failures = 0;
@@ -810,16 +809,19 @@ void test_default_probe_suppress_tail_reads_progressive() {
                     case_name, host.chart_reads.size(), __LINE__);
         ++case_failures;
     }
-    for (std::size_t i = 0; i < host.chart_reads.size() && i < 6; ++i) {
-        if (!same(host.chart_reads[i], bars[i].close)) {
+    // Derived from the rule; the old value had no TradingView reading.
+    const std::vector<double> expected{40, 40, 40, 40, 60, 60};
+    for (std::size_t i = 0; i < host.chart_reads.size() && i < expected.size(); ++i) {
+        if (!same(host.chart_reads[i], expected[i])) {
             std::printf("FAIL: %s bar %zu expected=%.1f observed=%.1f (line %d)\n",
-                        case_name, i, bars[i].close, host.chart_reads[i], __LINE__);
+                        case_name, i, expected[i], host.chart_reads[i], __LINE__);
             ++case_failures;
         }
     }
-    if (host.dispatches.size() != bars.size()) {
-        std::printf("FAIL: %s dispatch count expected=%zu observed=%zu (line %d)\n",
-                    case_name, bars.size(), host.dispatches.size(), __LINE__);
+    // Derived from the rule; the old value had no TradingView reading.
+    if (host.dispatches.size() != 3) {
+        std::printf("FAIL: %s dispatch count expected=3 observed=%zu (line %d)\n",
+                    case_name, host.dispatches.size(), __LINE__);
         ++case_failures;
     }
     failures += case_failures;
@@ -1164,8 +1166,8 @@ int main() {
     test_boundary_another_symbol_tv_not_read();
     test_boundary_gaps_on_tv_not_read();
     test_boundary_input_tf_ne_script_tf_tv_not_read();
-    test_default_realtime_tail_reads_progressive();
-    test_default_probe_suppress_tail_reads_progressive();
+    test_default_realtime_tail_projects_history();
+    test_default_suppressed_tail_projects_confirmed_prefix();
     test_explicit_option_1_straddle_20_on_15_no_native();
     test_non_finite_option_keeps_default();
     test_explicit_option_1_matches_main_series_and_route();

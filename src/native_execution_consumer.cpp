@@ -16150,8 +16150,7 @@ void NativeExecutionConsumer::fill_streamed_report(
 bool NativeExecutionConsumer::include_batch_script_tail(std::int64_t final_input_ms) {
     batch_script_tail_ = false;
     const auto* running = std::get_if<NativeRunning>(&state_);
-    if (!running || running->phase != NativeRunPhase::Batch || run_is_stream_
-        || (selected_epoch_.admitted_selected && !script_tf_.is_calendar())) return false;
+    if (!running || running->phase != NativeRunPhase::Batch || run_is_stream_) return false;
     const auto input = input_interval_at(final_input_ms);
     if (!input) return false;
     const auto script = script_interval_at(input->open_ms);
@@ -16231,11 +16230,12 @@ ScriptBucketCursor::ScriptBucketCursor(const NativeRunSpec& spec,
 }
 
 ScriptBucketCursor::Flags ScriptBucketCursor::next(const Bar& bar) {
-    // A generated partition compares its next period; a cursor told what follows passes that open.
+    // A successor can resolve a break, but a later session only reveals
+    // an unfinished chart bar when its first input arrives.
     const bool told = !source_ && after_.open && aggregator_.supports_fixed_completion();
-    if (told) aggregator_.set_early_close_completes(false);  // its other next-input rules stay off
-    const auto next_ms = told ? after_.open(after_.holder, position_) : !source_ ? 0
-        : bar.timestamp + static_cast<std::int64_t>(internal::tf_to_clock_seconds(input_tf_)) * 1000;
+    if (told) aggregator_.set_early_close_completes(false);
+    const auto next_ms = told || (source_ && after_.open && (!last_ms_ || bar.timestamp < last_ms_))
+        ? after_.open(after_.holder, position_) : 0;
     const AggregatedBar aggregate = aggregator_.feed(bar, next_ms);
     const bool complete = aggregate.is_complete
         && includes_open(source_, first_ms_, aggregate.bar.timestamp);
@@ -16245,10 +16245,6 @@ ScriptBucketCursor::Flags ScriptBucketCursor::next(const Bar& bar) {
                     : tf_change(aggregate.bar.timestamp, bar.timestamp,
                                 script_tf_, timezone_, session_))
             ? 1U : 0U;
-    if (source_ && bar.timestamp == last_ms_
-        && includes_open(source_, first_ms_, aggregator_.bucket_open_ms(bar.timestamp))) {
-        last_.complete = 1U;
-    }
     ++position_;
     return last_;
 }
