@@ -203,7 +203,7 @@ constexpr DiagnosticCode drawing_object_code() noexcept {
                                     {{"object", object}}, what);
 }
 [[noreturn, gnu::noinline, gnu::cold]] inline void drawing_argument_error(
-        DiagnosticCode function, const char* argument, DiagnosticCode rule, const char* what) {
+        const char* function, const char* argument, DiagnosticCode rule, const char* what) {
     throw coded<pine_drawing_error>(
         RunFailureCode::pine_invalid_argument,
         {{"function", function}, {"argument", argument}, {"rule", rule}}, what);
@@ -1225,7 +1225,7 @@ inline double pf_line_get_price(DrawingArena<LineRec>& a, Line h, int64_t x) {
     // Recorded on TradingView (drawing reading).
     if (detail::DrawingBuiltinAccess::missing(a, h)) return na<double>();
     if (r.xloc == XLoc::bar_time)                 // TV errors on bar_time lines
-        detail::drawing_argument_error(DiagnosticCode::interpolate, "xloc",
+        detail::drawing_argument_error("line.get_price", "xloc",
                                        DiagnosticCode::index_required,
                                        "line.get_price requires xloc.bar_index");
     if (r.x1 == r.x2) return na<double>();              // degenerate vertical -> na (matches TV)
