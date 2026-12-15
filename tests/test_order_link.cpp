@@ -355,6 +355,42 @@ void repeat_off_grid_limit(int) {
     s.link.end();
 }
 
+void repeat_limit_at_full_position(double units, double limit) {
+    Strategy s;
+    s.step(1);
+    s.declaration().pyramiding = 3;
+    s.begin();
+    s.link.most_units(2);
+    s.play(flat(0, 100), [&](const Piece&, bool) {
+        s.link.entry("A", true, 99, none, 1, "first", {}, 0);
+        s.enter("M", 1, 2);
+    });
+    s.play(flat(1, 100), [&](const Piece&, bool) {
+        const auto& orders = source::OrderLinkTest::orders(s.link);
+        if (!check("NOT COMPARED: market position", 2, s.signed_position_size())
+            || !check("NOT COMPARED: waiting bid", 1u, orders.size())
+            || !check("NOT COMPARED: original units", 1, orders.front().steps)) return;
+        s.link.entry("A", true, limit, none, units, "second", {}, 0);
+        const int waiting = s.link.standing_orders([&](const OrderLink::StandingOrder& row) {
+            check("waiting id", "A", row.id);
+            check("waiting units", 1, row.units);
+            check("waiting price", limit, row.limit);
+            check("waiting comment", "second", row.comment);
+            return true;
+        });
+        check("bid still waiting", 1, waiting);
+    });
+    s.play(bar(2, 100, 100, limit, limit));
+    check("position after the bid fills", 3, s.signed_position_size());
+    const auto lots = s.native_open_lots(limit);
+    if (check("NOT COMPARED: filled lots", 2u, lots.size())) {
+        check("filled bid", "A", lots.back().entry_label);
+        check("filled units", 1, lots.back().signed_units);
+        check("fill price", limit, lots.back().entry_price);
+    }
+    s.link.end();
+}
+
 void repeat_market_group_kind(int) {
     Strategy s;
     s.step(1);
@@ -416,9 +452,38 @@ void change_size_with_room(int) {
         s.enter("A", 1, 3, 99);
         if (check("resized bid remains", 2u, orders.size())) {
             check("resized order", "A", orders.back().terms.key);
-            check("size limited by room", 2, orders.back().steps);
+            check("full increase fits the room", 3, orders.back().steps);
         }
     });
+    s.link.end();
+}
+
+void raise_waiting_bid(double requested, double expected) {
+    Strategy s;
+    s.step(1);
+    s.declaration().pyramiding = 3;
+    s.begin();
+    s.link.most_units(4);
+    s.play(flat(0, 100), [&](const Piece&, bool) {
+        s.enter("A", 1, 1, 99);
+        s.enter("M", 1, 2);
+    });
+    s.play(flat(1, 100), [&](const Piece&, bool) {
+        const auto& orders = source::OrderLinkTest::orders(s.link);
+        if (!check("NOT COMPARED: market position", 2, s.signed_position_size())
+            || !check("NOT COMPARED: waiting bid", 1u, orders.size())
+            || !check("NOT COMPARED: original units", 1, orders.front().steps)) return;
+        s.enter("A", 1, requested, 99);
+        if (check("bid still waiting", 1u, orders.size()))
+            check("waiting units", expected, orders.front().steps);
+    });
+    s.play(bar(2, 100, 100, 99, 99));
+    const auto lots = s.native_open_lots(99);
+    if (check("NOT COMPARED: filled lots", 2u, lots.size())) {
+        check("filled bid", "A", lots.back().entry_label);
+        check("filled units", expected, lots.back().signed_units);
+    }
+    check("position after the bid fills", 2 + expected, s.signed_position_size());
     s.link.end();
 }
 
@@ -1821,9 +1886,14 @@ int main() {
     run("exact quotient turning long to short", exact_quotient_entry, -1);
     run("declared tick with price bands", [](int) { tick_table(); }, 1);
     run("repeat off-grid limit", repeat_off_grid_limit, 1);
+    run("reprice a bid at a full position", [](int) { repeat_limit_at_full_position(1, 98); }, 1);
+    run("raise a bid's size at a full position", [](int) { repeat_limit_at_full_position(2, 99); }, 1);
     run("repeat market group kind", repeat_market_group_kind, 1);
     run("change group after market", change_group_after_market, 1);
-    run("change size with room", change_size_with_room, 1);
+    run("the increase fits beside the projected market order", change_size_with_room, 1);
+    run("raise a waiting bid by all the room", [](int) { raise_waiting_bid(3, 3); }, 1);
+    run("raise a waiting bid by less than the room", [](int) { raise_waiting_bid(2, 2); }, 1);
+    run("cut a waiting bid's increase to the room", [](int) { raise_waiting_bid(6, 3); }, 1);
     run("switch order function", switch_order_function, 1);
     run("hash before a general exit", hash_before_general_exit, 1);
     run("exit leg text admission", [](int) { exit_leg_text_admission(); }, 1);

@@ -797,13 +797,16 @@ Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Pric
                cap ? Order::Target{Order::Entry{}} : Order::Target{Order::Plain{}}};
     const auto old = previous(target.place);
     const bool same_member = old != state_.orders.end() && member(target, *old, next);
-    // Compare the working ticks and steps before applying the position limit.
-    const bool same = same_member && old->side == side && old->steps == size.steps
-                   && old->price.level == next.price.level && old->price.limit == next.price.limit;
-    next.steps = same ? old->steps : size.clipped(room);
-    const Steps own = next.steps;
     const Steps on_side = cap ? projected() * sign(next.side) : 0;
-    if (on_side < 0) next.steps -= on_side;
+    const Steps to_close = std::max<Steps>(0, -on_side);
+    // Only an increase needs room. The working order includes what it would close.
+    if (room && same_member && old->side == side) {
+        const Steps opening = std::max<Steps>(0, old->steps - to_close);
+        const Steps max_increase = std::numeric_limits<Steps>::max() - to_close - opening;
+        *room = opening + std::clamp<Steps>(*room, 0, max_increase);
+    }
+    const Steps own = size.clipped(room);
+    next.steps = own + to_close;
     if (old != state_.orders.end() && !old->close && old->side != next.side)
         return {std::move(next), Why::DirectionChange};
     Why why = Why::NoUnits;
