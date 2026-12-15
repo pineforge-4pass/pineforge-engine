@@ -1602,7 +1602,6 @@ private:
         int64_t ordinal = 0;
         // native_calendar::fixed_bucket_ms(script_tf_).
         int64_t bucket_ms = 0;
-        int64_t stamp_lead_ms = 0;
         std::vector<std::pair<int64_t, int64_t>> spans;
     };
     // The certified cycle holding `ms`, or nullptr when it is not certified:
@@ -1615,8 +1614,7 @@ private:
     }
     const CertifiedCycle* certify_cycle(int64_t ms) const;
     // The cycle alone answers for points in its spans and for cells wholly
-    // outside them. A cell reaching a span, or a point in the pre-open part
-    // of the next stamp day, defers to the exact calendar lookup.
+    // outside them. A cell reaching a span defers to the exact calendar lookup.
     bool certified_point(const CertifiedCycle& cycle, int64_t ms, SessionPoint& point) const {
         for (const auto& span : cycle.spans) {
             if (span.first <= ms && ms < span.second) {
@@ -1624,8 +1622,8 @@ private:
                 return true;
             }
         }
-        if (cycle.stamp_lead_ms != 0 && ms >= cycle.next_origin_ms - cycle.stamp_lead_ms)
-            return false;
+        // A cell can start in a break and trade after the reopen.
+        if (calendar_.has_grid_marks()) return false;
         if (certified_interval_meets_span(cycle, ms)) return false;
         point = {false, cycle.ordinal};
         return true;

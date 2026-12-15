@@ -1,9 +1,7 @@
 // The intraday request.security grid anchors at the symbol's DAY STAMP — the
 // instant its daily bar starts — not at the first traded minute of its
-// session. On OANDA that instant is the 17:00 ET forex roll for EVERY
-// instrument: EURUSD (1700-1700) opens on it, XAUUSD (1800-1700) trades from
-// one hour after it, yet TradingView aligns XAUUSD's "45" / "240" buckets at
-// 17:00 ET all the same.
+// session. The symbol opens at 17:00 ET even when its first trade is
+// an hour later.
 //
 // Pinned with `lab tv` on OANDA:XAUUSD 15, 2025-04-01..04-15 (pin-xau-grid-240
 // / -45 / -D: a strategy entering on ta.change(time("<tf>")) and closing the
@@ -22,13 +20,13 @@
 // engine, the DCA legs agreeing to 1e-6 once the grid does.
 //
 // Rules pinned here:
-//   A. "240" from 15m on NY 1800-1700 (EDT): buckets open 21:00Z / 01:00Z /
+//   A. "240" from 15m on NY 1700-1700 (EDT): buckets open 21:00Z / 01:00Z /
 //      05:00Z / 09:00Z / 13:00Z / 17:00Z; the first holds the 12 bars
 //      22:00Z-00:45Z and is labelled 21:00Z; tf_change agrees;
 //   B. "45": buckets 21:00Z / 21:45Z / 22:30Z / 23:15Z / 00:00Z ...; the first
 //      traded bar 22:00Z sits in the 21:45Z bucket;
 //   C. the same in EST (17:00 EST = 22:00Z; first traded bar 23:00Z);
-//   D. the 1800-1700 SESSION-DAY model: the D bar OPENS at the 17:00 ET stamp
+//   D. the daily bar opens at the 17:00 ET stamp
 //      (pin-time-hours, OANDA:XAUUSD 15, 2025-04-01..07-01: time("D") is
 //      17:00 ET on 147/147 entries -- see test_pine_time_day_stamp_grid) and
 //      closes at the next 17:00 ET; the week opens on the Sunday stamp and
@@ -94,7 +92,7 @@ const std::string NY  = "America/New_York";
 const std::string CHI = "America/Chicago";
 const std::string IST = "Asia/Kolkata";
 const std::string UTC = "UTC";
-const std::string XAU = "1800-1700";          // OANDA metals / CFDs
+const std::string XAU = "1700-1700";  // The symbol session starts at 17:00; the first trade is at 18:00.
 const std::string FX  = "1700-1700";          // OANDA forex
 const std::string CME = "1700-1600";          // CME Globex (Chicago)
 const std::string RTH = "0930-1600";          // NYSE / NASDAQ
@@ -125,7 +123,7 @@ std::vector<Completion> drive(TimeframeAggregator& agg, const std::vector<int64_
     return out;
 }
 
-// One 1800-1700 session of 15m bars: `open_z` (18:00 ET) .. open_z + 22:45
+// One day of 15m bars: `open_z` (18:00 ET) .. open_z + 22:45
 // (16:45 ET), 92 bars; nothing trades in the 17:00-18:00 ET break.
 void xau_session(std::vector<int64_t>& v, int64_t open_z) {
     for (int i = 0; i < 92; ++i) v.push_back(open_z + i * k15m);
@@ -244,13 +242,12 @@ void test_xau_240_grid_est() {
     CHECK_EQ_MS(q.bucket_open_ms(utc_ms(2025, 1, 13, 23, 30)), utc_ms(2025, 1, 13, 23, 30));
 }
 
-// ─── D. The 1800-1700 session-day model is untouched ─────────────────────────
+// D. Daily stamps and the first traded bar.
 
 void test_xau_session_day_model_unchanged() {
-    std::printf("D. 1800-1700 session-day anchors: D opens on the 17:00 ET stamp, completes on 16:45 ET\n");
     const int64_t tue_0300 = utc_ms(2025, 4, 1, 7, 0);   // Tue 03:00 EDT
     // The D bar opens at the stamp (pin-time-hours: time("D") == 17:00 ET),
-    // an hour before the 18:00 ET session open, and closes at the next stamp.
+    // an hour before the 18:00 ET first trade, and closes at the next stamp.
     CHECK_EQ_MS(session_period_open_ms(tue_0300, NY, XAU, CalendarPeriod::DAY),
                 utc_ms(2025, 3, 31, 21, 0));                // Mon 17:00 EDT
     CHECK_EQ_MS(session_period_close_ms(tue_0300, NY, XAU, CalendarPeriod::DAY),
@@ -278,17 +275,15 @@ void test_xau_session_day_model_unchanged() {
     CHECK(tf_change(utc_ms(2025, 4, 1, 20, 45), utc_ms(2025, 4, 1, 22, 0), "D", NY, XAU));
     CHECK(!tf_change(utc_ms(2025, 3, 31, 23, 45), utc_ms(2025, 4, 1, 0, 0), "D", NY, XAU));
     CHECK(!tf_change(utc_ms(2025, 3, 31, 22, 0), utc_ms(2025, 4, 1, 20, 45), "D", NY, XAU));
-    // OANDA's native daily bars are stamped at the 17:00 ET break: the aux
-    // routing key (engine_aux_security.cpp) still resolves them to the
-    // session they cover, whether the stamp sits on the roll or inside the
-    // break.
+    // A separate, shorter schedule has a closed hour before trading.
+    const std::string hours = "1800-1700";
     for (int mi : {0, 30, 59}) {
         const int64_t stamp = utc_ms(2025, 3, 31, 21, mi);
-        CHECK_EQ_MS(session_covered_instant_ms(stamp, NY, XAU), utc_ms(2025, 3, 31, 22, 0));
-        CHECK_EQ_MS(session_period_open_ms(session_covered_instant_ms(stamp, NY, XAU),
+        CHECK_EQ_MS(session_covered_instant_ms(stamp, NY, hours), utc_ms(2025, 3, 31, 22, 0));
+        CHECK_EQ_MS(session_period_open_ms(session_covered_instant_ms(stamp, NY, hours),
                                            NY, XAU, CalendarPeriod::DAY),
                     utc_ms(2025, 3, 31, 21, 0));
-        CHECK_EQ_MS(session_period_open_ms(session_covered_instant_ms(stamp, NY, XAU),
+        CHECK_EQ_MS(session_period_open_ms(session_covered_instant_ms(stamp, NY, hours),
                                            NY, XAU, CalendarPeriod::WEEK),
                     utc_ms(2025, 3, 30, 21, 0));
         // The same key the 1m content bars of that session resolve to.
@@ -296,7 +291,7 @@ void test_xau_session_day_model_unchanged() {
                     utc_ms(2025, 3, 31, 21, 0));
     }
     // A stamp past the close still rolls to the next session's open.
-    CHECK_EQ_MS(session_covered_instant_ms(utc_ms(2025, 4, 1, 21, 0), NY, XAU),
+    CHECK_EQ_MS(session_covered_instant_ms(utc_ms(2025, 4, 1, 21, 0), NY, hours),
                 utc_ms(2025, 4, 1, 22, 0));
     CHECK_EQ_MS(session_covered_instant_ms(utc_ms(2025, 4, 1, 12, 0), NY, XAU),
                 utc_ms(2025, 4, 1, 12, 0));
@@ -326,7 +321,7 @@ void test_xau_session_day_model_unchanged() {
     CHECK(cfx.size() == 1);
     if (!cfx.empty()) CHECK_EQ_MS(cfx[0].at, utc_ms(2025, 4, 1, 20, 45));
     // Day-of-week suffix does not disturb the stamp.
-    TimeframeAggregator w("240", "15", NY, "1800-1700:23456");
+    TimeframeAggregator w("240", "15", NY, "1700-1700:23456");
     CHECK_EQ_MS(w.bucket_open_ms(utc_ms(2025, 3, 31, 22, 0)), utc_ms(2025, 3, 31, 21, 0));
 }
 

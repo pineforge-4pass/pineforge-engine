@@ -1150,13 +1150,22 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         // The source returns the input itself when it cannot build finer
         // bars. With no lower interval the chart bar supplies the one piece.
         IntrabarPath::lower_tf path;
-        if (host_ != nullptr) {
+        // Only a feed fine enough to supply the requested slots can
+        // justify a fixed remainder. Otherwise retain the pairing error.
+        const auto input = native_calendar::parse_timeframe(spec.input_tf);
+        const auto chart = native_calendar::parse_timeframe(spec.script_tf);
+        const auto slots = native_calendar::parse_timeframe(tradingview_intrabar_timeframe(spec.script_tf));
+        const bool retain = !input || !chart || !slots
+            || !native_calendar::can_straddle(*input, *chart)
+            || native_calendar::compatibility(*input, *slots).pairing
+                   != native_calendar::TimeframePairing::ScriptFiner;
+        if (retain && host_ != nullptr) {
             auto& consumer = NativeExecutionConsumer::bound(*host_);
             consumer.stage_lower_path_source(
                 make_magnifier_path_source(args.bars, args.n, spec.input_tf,
                                            spec.script_tf, spec.session, spec.timezone,
                                            chart_lookup));
-        } else if (args.bars && args.n > 0) {
+        } else if (retain && args.bars && args.n > 0) {
             path.bars = tradingview_magnifier_bars(
                 args.bars, args.n, spec.input_tf, spec.script_tf, spec.session,
                 spec.timezone);
@@ -3900,9 +3909,8 @@ namespace pineforge::compat::pine {
 
 namespace {
 const native_calendar::SessionCalendar* timed_session(const std::string& session) {
-    if (session.empty() || session == "24x7") return nullptr;
     const auto* calendar = native_calendar::kept_calendar(session, "UTC");
-    return calendar && !calendar->all_day() ? calendar : nullptr;
+    return calendar && !calendar->windows().empty() ? calendar : nullptr;
 }
 } // namespace
 
@@ -3912,24 +3920,26 @@ bool IntradayCap::has_timed_session(const std::string& session) {
 
 std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::string& session,
                                          const std::string& timezone) {
-    const auto* calendar = timed_session(session);
-    if (!calendar) return exchange_day_key(timestamp, timezone);
+    const auto* schedule = native_calendar::kept_calendar(session, timezone);
+    if (!schedule) return exchange_day_key(timestamp, timezone);
+    const auto* calendar = &native_calendar::schedule_at(*schedule, timestamp);
+    if (calendar->all_day()) return exchange_day_key(timestamp, timezone);
     // The cycle locates the opens on the wall clock. The calendar assigns
     // an overnight cycle to the next listed trading date, even when its
     // evening and morning belong to different civil cycles.
     const auto cycle = internal::session_trading_day_index(timestamp, timezone, session);
     auto day = cycle;
-    if (const auto* zoned = native_calendar::window_mask_calendar(session, timezone);
-        zoned && native_calendar::extends_past_midnight(*zoned)) {
+    if (const auto* zoned = native_calendar::window_mask_calendar(session, timezone, timestamp);
+        zoned && native_calendar::extends_past_midnight(*calendar)) {
         auto& memo = native_calendar::window_calendar_memo(*zoned);
         if (const auto resolved = native_calendar::session_day_at(*zoned, timestamp, memo))
             day = resolved->ordinal;
     }
-    // A comma starts another session on that date. U continues the same one.
+    // Each restart opens a new leg on that date.
     const auto& windows = calendar->windows();
     std::int64_t key = day;
     for (std::size_t i = 1; i < windows.size(); ++i) {
-        if (windows[i].separator_before() != ',') continue;
+        if (windows[i].joins_previous()) continue;
         const int start = windows[i].start_minutes();
         const auto date = cycle + (start < calendar->origin_minutes());
         const auto open = wall_minute_ms(date * (kSecPerDay / 60) + start, timezone);

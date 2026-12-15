@@ -330,13 +330,13 @@ int main() {
         {"te-time-bb-chart-btc1d", Probe::Chart, "24x7", "UTC", "1D", "te-time-bb-chart-btc1d"},
         {"te-time-bb-chart-aapl15", Probe::Chart, "0930-1600", "America/New_York", "15", "te-time-bb-chart-aapl15"},
         {"te-time-bb-chart-aapl1d", Probe::Chart, "0930-1600", "America/New_York", "1D", "te-time-bb-chart-aapl1d"},
-        {"te-time-bb-chart-xau15", Probe::Chart, "1800-1700", "America/New_York", "15", "te-time-bb-chart-xau15", true},
+        {"te-time-bb-chart-xau15", Probe::Chart, "1700-1700", "America/New_York", "15", "te-time-bb-chart-xau15", true},
         {"te-time-bb-chart-eurusd1d", Probe::Chart, "1700-1700", "America/New_York", "1D", "te-time-bb-chart-eurusd1d"},
         {"te-time-bb-tf-eth15", Probe::Timeframe, "24x7", "UTC", "15", "te-time-bb-chart-eth15"},
         {"te-time-bb-tf-btc1d", Probe::Timeframe, "24x7", "UTC", "1D", "te-time-bb-chart-btc1d"},
         {"te-time-bb-tf-aapl15", Probe::Timeframe, "0930-1600", "America/New_York", "15", "te-time-bb-chart-aapl15"},
         {"te-time-bb-tf-aapl1d", Probe::Timeframe, "0930-1600", "America/New_York", "1D", "te-time-bb-chart-aapl1d"},
-        {"te-time-bb-tf-xau15", Probe::Timeframe, "1800-1700", "America/New_York", "15", "te-time-bb-chart-xau15", true},
+        {"te-time-bb-tf-xau15", Probe::Timeframe, "1700-1700", "America/New_York", "15", "te-time-bb-chart-xau15", true},
         {"te-time-bb-tf-eurusd1d", Probe::Timeframe, "1700-1700", "America/New_York", "1D", "te-time-bb-chart-eurusd1d"},
     };
     for (const Case& c : cases) replay(c);

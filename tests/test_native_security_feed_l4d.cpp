@@ -778,7 +778,7 @@ void test_native_fixed_period_grid_and_session_controls() {
     }
 }
 
-constexpr char kBreakSession[] = "0930-1200,1300-1615";  // Fixed periods count from the 09:30 open.
+constexpr char kBreakSession[] = "0930-1200U1300-1615";  // Fixed periods count from the 09:30 open.
 
 std::int64_t break_session_at(int hour, int minute) {
     return tv_fixed_period_75_fact::kOriginMs
@@ -978,7 +978,7 @@ void check_first_label_in_a_break(const char* session, const char* requested, co
 void test_native_fixed_period_first_label_in_a_break_on_an_aggregated_chart() {
     const auto at = break_session_at;
     check_first_label_in_a_break(
-        "0930-1000,1010-1600", "180", "120", {570, 750, 930}, 10 * 60 + 5,
+        "0930-1000U1010-1600", "180", "120", {570, 750, 930}, 10 * 60 + 5,
         {630, 690, 750, 810, 870, 930}, {at(9, 30), at(12, 30), at(15, 30)},
         "aggregated chart, control", "aggregated chart, first label in a break after traded time");
 }
@@ -987,7 +987,7 @@ void test_native_fixed_period_first_label_in_a_break_on_an_aggregated_chart() {
 void test_native_fixed_period_first_label_in_a_break_on_the_input_timeframe() {
     const auto at = break_session_at;
     check_first_label_in_a_break(
-        "0930-1000,1010-1600", "75", "60", {570, 645, 720, 795, 870, 945}, 10 * 60 + 5,
+        "0930-1000U1010-1600", "75", "60", {570, 645, 720, 795, 870, 945}, 10 * 60 + 5,
         {630, 690, 750, 810, 870, 930},
         {at(9, 30), at(10, 45), at(12, 0), at(13, 15), at(14, 30), at(15, 45)},
         "input timeframe, control", "input timeframe, first label in a break after traded time");
@@ -998,7 +998,7 @@ void test_native_fixed_period_first_label_in_a_break_on_the_input_timeframe() {
 void test_native_fixed_period_first_label_in_the_second_break_of_a_day() {
     const auto at = break_session_at;
     check_first_label_in_a_break(
-        "0930-1000,1010-1100,1110-1600", "180", "120", {570, 750, 930}, 11 * 60 + 5,
+        "0930-1000U1010-1100U1110-1600", "180", "120", {570, 750, 930}, 11 * 60 + 5,
         {690, 750, 810, 870, 930}, {at(9, 30), at(12, 30), at(15, 30)},
         "two breaks, control", "two breaks, first label in the second break");
 }

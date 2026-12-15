@@ -6,6 +6,7 @@
 #include "pine_host_reads.hpp"
 #include "multi_day_periods.hpp"
 #include "order_link_run.hpp"
+#include "../session_grid_policy.hpp"
 #include <pineforge/run_failure.hpp>
 #include <pineforge/selected_window.h>
 #include <pineforge/selected_window_plan.hpp>
@@ -906,15 +907,18 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
 }
 
 std::int64_t PineScheduler::chart_time(std::int64_t open_ms, const PineStrategyHost& host) const {
+    const auto& zone = host.syminfo_.timezone;
+    const auto& session = host.syminfo_.session;
     if (retained_.is_stream && input_is_observed_ticks_
         && !retained_.bars.empty() && calendar_period_for(retained_.script_tf) == CalendarPeriod::DAY
         && internal::tf_to_clock_seconds(retained_.input_tf) == kSecPerDay
-        && host.syminfo_.session == "1800-1700"
-        && host.syminfo_.timezone == "America/New_York") {
-        const auto stamp = session_period_open_ms(open_ms,
-            host.syminfo_.timezone, host.syminfo_.session, CalendarPeriod::DAY);
-        const auto next_stamp = session_period_open_ms(retained_.bars.back().timestamp + kMsPerDay,
-            host.syminfo_.timezone, host.syminfo_.session, CalendarPeriod::DAY);
+        && session_grid_policy::first_window(session, zone, open_ms).runs_overnight()) {
+        const auto stamp = session_period_open_ms(open_ms, zone, session, CalendarPeriod::DAY);
+        // A local day need not be 24 elapsed hours. The close either opens
+        // the next session or lies in the break before its first window.
+        const auto close = session_period_close_ms(retained_.bars.back().timestamp,
+                                                   zone, session, CalendarPeriod::DAY);
+        const auto next_stamp = session_covered_instant_ms(close, zone, session);
         return std::max(stamp, next_stamp);
     }
     return open_ms;

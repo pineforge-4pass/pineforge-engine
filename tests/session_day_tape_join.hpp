@@ -29,9 +29,9 @@ inline constexpr ChartCase split_charts[] = {
     {"ksw-flags-zc1-60", "cgs2-flags-zc1-15", "1900-0745U0830-1320", "America/Chicago", "15", "60", 190, 710, 10},
     {"ksw-flags-zc1-240", "cgs2-flags-zc1-15", "1900-0745U0830-1320", "America/Chicago", "15", "240", 50, 710, 0},
     {"cgs2-flags-hkex700-15", "cgs2-flags-hkex700-15", "0930-1200U1300-1600", "Asia/Hong_Kong", "15", "15", 220, 220, 0},
-    {"ksw-flags-hkex700-60", "cgs2-flags-hkex700-15", "0930-1200U1300-1600", "Asia/Hong_Kong", "15", "60", 60, 220, 0},
-    {"ksw-flags-hkex700-240", "ksw-flags-hkex700-240", "0930-1200U1300-1600", "Asia/Hong_Kong", "240", "240", 20, 20, 0},
-    {"ksw-flags-hkex700-240", "cgs2-flags-hkex700-15", "0930-1200U1300-1600", "Asia/Hong_Kong", "15", "240", 20, 220, 0},
+    {"ksw-flags-hkex700-60", "cgs2-flags-hkex700-15", "0930-1200A0900U1300-1600", "Asia/Hong_Kong", "15", "60", 60, 220, 0},
+    {"ksw-flags-hkex700-240", "ksw-flags-hkex700-240", "0930-1200A0900U1300-1600", "Asia/Hong_Kong", "240", "240", 20, 20, 0},
+    {"ksw-flags-hkex700-240", "cgs2-flags-hkex700-15", "0930-1200A0900U1300-1600", "Asia/Hong_Kong", "15", "240", 20, 220, 0},
 };
 
 inline std::string arm(const ChartCase& c) {

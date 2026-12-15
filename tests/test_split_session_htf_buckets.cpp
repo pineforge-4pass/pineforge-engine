@@ -341,7 +341,7 @@ std::vector<SessionCase> session_cases() {
                                                      CivilDay{2024, 11, 1}, CivilDay{2024, 11, 4}};
 
     // The recorded session: HKEX:700's opens on TradingView, in any zone.
-    const char* const recorded = "0930-1200,1300-1600";
+    const char* const recorded = "0930-1200A0900U1300-1600";
     const std::vector<TradingWindow> recorded_windows = {
         TradingWindow{WallClock{0, 9, 30}, 150}, TradingWindow{WallClock{0, 13, 0}, 180}};
     const std::vector<WallClock> recorded_60 = {WallClock{0, 9, 30},  WallClock{0, 10, 0},
@@ -364,10 +364,10 @@ std::vector<SessionCase> session_cases() {
                                 recorded_windows, clock_change_days, recorded_60, recorded_240});
     cases.push_back(SessionCase{"recorded session, half-hour zone", recorded, "Asia/Kolkata",
                                 recorded_windows, plain_days, recorded_60, recorded_240});
-    cases.push_back(SessionCase{"control: break, open on the hour", "0900-1130,1230-1530",
+    cases.push_back(SessionCase{"control: break, open on the hour", "0900-1130U1230-1530",
                                 "Asia/Tokyo", tokyo_windows, plain_days,
                                 every(WallClock{0, 9, 0}, 1, 7), every(WallClock{0, 9, 0}, 4, 2)});
-    cases.push_back(SessionCase{"control: overnight with a break", "1900-0745,0830-1320",
+    cases.push_back(SessionCase{"control: overnight with a break", "1900-0745U0830-1320",
                                 "America/Chicago", chicago_windows, plain_days,
                                 every(WallClock{0, 19, 0}, 1, 19),
                                 every(WallClock{0, 19, 0}, 4, 5)});
@@ -386,7 +386,7 @@ std::vector<SessionCase> session_cases() {
 // owns the remaining ten (bits 12..21). Check the delivery time as well as
 // the contents, including on every input that must not publish anything.
 void check_quarter_hours(const CivilDay& day) {
-    const SessionCase c{"split weekday", "0900-1130,1230-1530", "UTC",
+    const SessionCase c{"split weekday", "0900-1130U1230-1530", "UTC",
                         {{{0, 9, 0}, 150}, {{0, 12, 30}, 180}}, {}, {}, {}};
     const auto minutes = minutes_of(c, day);
     CHECK(minutes.size() == 330);
@@ -425,15 +425,14 @@ void check_quarter_hours(const CivilDay& day) {
     }
 }
 
-// The 20:00 cell on December 31 ends at the epoch. The last bar before
-// the 22:30 break is final if 00:15 is the next input, but not if we could
-// still receive the 23:30 reopen. Both instants are in one session.
+// The break ends the first grid whether or not a successor is known.
+// The next grid starts at 23:30 and continues through the epoch.
 void check_midnight_successor() {
     const auto bar = [](int minutes_before_epoch) {
         return Bar{1, 1, 1, 1, 1, -minutes_before_epoch * kMinute};
     };
     const Bar last = bar(105);  // 22:15
-    const Bar later = bar(-15);  // 00:15, in the cell that opens at the epoch
+    const Bar later = bar(-15);
     for (const bool singleton : {false, true}) {
         TimeframeAggregator agg("240", "15", "UTC", "1600-2230,2330-0600");
         if (singleton) {
@@ -448,14 +447,14 @@ void check_midnight_successor() {
         CHECK(clipped.is_complete && clipped.bar.timestamp == -240 * kMinute);
         CHECK(clipped.sub_bar_count == (singleton ? 1 : 2));
         const auto pending = singleton ? agg.feed(last) : agg.feed(last, 0);
-        CHECK(!pending.is_complete);
-        CHECK(!agg.feed(bar(30)).is_complete);    // 23:30
-        const auto full = agg.feed(bar(15));      // 23:45 closes at midnight
-        CHECK(full.is_complete && full.bar.timestamp == -240 * kMinute);
-        CHECK(full.sub_bar_count == (singleton ? 3 : 4));
+        CHECK(pending.is_complete && pending.bar.timestamp == -240 * kMinute);
+        CHECK(!agg.feed(bar(30)).is_complete);
+        const auto full = agg.feed(bar(15));
+        CHECK(!full.is_complete && full.bar.timestamp == -30 * kMinute);
+        CHECK(full.sub_bar_count == 2);
         if (!singleton) {
             const auto next = known.feed(later);
-            CHECK(!next.is_complete && next.bar.timestamp == 0 && next.sub_bar_count == 1);
+            CHECK(!next.is_complete && next.bar.timestamp == -30 * kMinute && next.sub_bar_count == 1);
         }
     }
 
@@ -467,7 +466,8 @@ void check_midnight_successor() {
     const auto horizon = last.timestamp + 15 * kMinute;
     const auto clipped = agg.next_fixed_completion(known, horizon, last.timestamp, later.timestamp);
     CHECK(clipped && clipped->bar.timestamp == -240 * kMinute && clipped->sub_bar_count == 1);
-    CHECK(!agg.next_fixed_completion(clock, horizon, last.timestamp, 0));
+    const auto end = agg.next_fixed_completion(clock, horizon, last.timestamp, 0);
+    CHECK(end && end->bar.timestamp == -240 * kMinute && end->sub_bar_count == 1);
 }
 
 int run() {

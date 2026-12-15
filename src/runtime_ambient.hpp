@@ -142,11 +142,8 @@ private:
 
 // Whether the chart symbol's day starts at a roll before its first trade, as
 // a host declares it for the symbol on a handle with set_syminfo_metadata
-// under kDayRollMetadataKey: 1 yes, the lead the session string implies (as
-// before); 0 no, the day, its D bar and its intraday grid start at the session
-// open and the day's last bucket ends at the close; any other value, or none,
-// leaves it unset, which keeps the lead. A data feed decides it, not the
-// session string: one session string serves feeds of both kinds.
+// under kDayRollMetadataKey. The declaration describes the feed; it does
+// not shift the first window of the symbol's session.
 inline constexpr const char* kDayRollMetadataKey = "day_starts_before_first_trade";
 inline constexpr signed char kDayRollUnset = -1;
 inline constexpr signed char kDayRollNo = 0;
@@ -163,14 +160,6 @@ inline signed char day_roll_from_metadata(double value) noexcept {
 
 // The calling thread's declared day roll; defined in timeframe.cpp.
 extern thread_local signed char tl_day_roll;
-
-// The day stamp's lead (timeframe.cpp, session_day_stamp_offset_minutes) under
-// the declared day roll: the session string's `lead`, or none where the host
-// declared that the day starts at the first trade. Only a session with a lead
-// reads the declared value.
-inline int declared_stamp_lead(int lead) noexcept {
-    return lead != 0 && tl_day_roll == kDayRollNo ? 0 : lead;
-}
 
 // Holds a declared day roll on the calling thread for its lifetime, then the
 // value held before. The engine opens one around each public call with its

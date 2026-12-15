@@ -695,12 +695,14 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_rescanned_source(
 // With all seven days enabled, the civil schedule repeats daily. Resolve
 // it in UTC so a clock change cannot hide a break between windows.
 inline bool covers_every_day(const native_calendar::SessionCalendar& calendar) {
-    if (calendar.day_mask() != 0xFE || calendar.origin_minutes() != 0) return false;
-    const auto civil = native_calendar::parse_session(calendar.literal(), "UTC");
-    if (!civil) return false;
-    const auto day = native_calendar::session_day_at(*civil, 0);
-    return day && !day->spans.empty() && day->spans.front().first == day->origin_ms
-        && day->spans.front().second == day->next_origin_ms;
+    return calendar.every_schedule([](const auto& part) {
+        if (part.day_mask() != 0xFE || part.origin_minutes() != 0) return false;
+        const auto civil = native_calendar::parse_session(part.literal(), "UTC");
+        if (!civil) return false;
+        const auto day = native_calendar::session_day_at(*civil, 0);
+        return day && !day->spans.empty() && day->spans.front().first == day->origin_ms
+            && day->spans.front().second == day->next_origin_ms;
+    });
 }
 
 }  // namespace multi_day_detail

@@ -312,9 +312,9 @@ void test_xau_flags() {
     const std::string dir = PINEFORGE_SYMBOL_CALENDAR_FIXTURE_DIR;
     int feed_differ = 0;
     for (const char* slug : kXauWindows) {
-        const Outcome with = replay(dir, slug, slug, Probe::Flags, "1800-1700",
+        const Outcome with = replay(dir, slug, slug, Probe::Flags, "1700-1700",
                                     "America/New_York", &calendar);
-        const Outcome without = replay(dir, slug, slug, Probe::Flags, "1800-1700",
+        const Outcome without = replay(dir, slug, slug, Probe::Flags, "1700-1700",
                                        "America/New_York", nullptr, false, 0);
         std::printf("  %-30s %5d cells: calendar %d differ, feed %d differ\n", slug, with.cells,
                     with.differ, without.differ);
@@ -369,9 +369,9 @@ void test_time_bars_back_tapes() {
     for (const auto& [slug, probe] :
          {std::pair<const char*, Probe>{"te-time-bb-chart-xau15", Probe::TimeChart},
           {"te-time-bb-tf-xau15", Probe::TimeTf}}) {
-        const Outcome with = replay(dir, slug, "te-time-bb-chart-xau15", probe, "1800-1700",
+        const Outcome with = replay(dir, slug, "te-time-bb-chart-xau15", probe, "1700-1700",
                                     "America/New_York", &calendar);
-        const Outcome without = replay(dir, slug, "te-time-bb-chart-xau15", probe, "1800-1700",
+        const Outcome without = replay(dir, slug, "te-time-bb-chart-xau15", probe, "1700-1700",
                                        "America/New_York", nullptr, false, 0);
         std::printf("  %-30s %5d cells: calendar %d differ, feed %d differ\n", slug, with.cells,
                     with.differ, without.differ);
@@ -386,7 +386,7 @@ void test_metadata_transport() {
     const Sessions calendar = read_calendar("xc-cal-xau15");
     const std::string dir = PINEFORGE_SYMBOL_CALENDAR_FIXTURE_DIR;
     const char* slug = "xc-flags-xau15-jul4";
-    const Outcome via = replay(dir, slug, slug, Probe::Flags, "1800-1700", "America/New_York",
+    const Outcome via = replay(dir, slug, slug, Probe::Flags, "1700-1700", "America/New_York",
                                &calendar, true);
     CHECK(via.error.empty());
     CHECK(via.cells > 0);
@@ -508,8 +508,8 @@ void test_weekly_and_monthly_charts() {
             }
             last_close.back() = day.second;
         }
-        CalendarHost plain(Probe::TimeChart, "1800-1700", "America/New_York");
-        CalendarHost with(Probe::TimeChart, "1800-1700", "America/New_York");
+        CalendarHost plain(Probe::TimeChart, "1700-1700", "America/New_York");
+        CalendarHost with(Probe::TimeChart, "1700-1700", "America/New_York");
         CHECK(with.set_symbol_calendar(calendar));
         plain.run(bars.data(), static_cast<int>(bars.size()), tf, tf);
         with.run(bars.data(), static_cast<int>(bars.size()), tf, tf);

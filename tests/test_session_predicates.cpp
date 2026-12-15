@@ -640,19 +640,19 @@ static void test_session_period_tapes() {
     const std::size_t tfd5 = sizeof(kTfd5Fields) / sizeof(kTfd5Fields[0]);
     const Tape tapes[] = {
         {{"w12-tfd-btc15", "15", "UTC", "24x7"}, kTfdFields, tfd},
-        {{"w12-tfd-xau15", "15", "America/New_York", "1800-1700"}, kTfdFields, tfd},
+        {{"w12-tfd-xau15", "15", "America/New_York", "1700-1700"}, kTfdFields, tfd},
         {{"w12-tfd-btc1d", "1D", "UTC", "24x7"}, kTfdFields, tfd},
-        {{"w12-tfd-xau1d", "1D", "America/New_York", "1800-1700"}, kTfdFields, tfd},
+        {{"w12-tfd-xau1d", "1D", "America/New_York", "1700-1700"}, kTfdFields, tfd},
         {{"w12-tfd2-btc15", "15", "UTC", "24x7"}, kTfd2Fields, tfd2},
-        {{"w12-tfd2-xau15", "15", "America/New_York", "1800-1700"}, kTfd2Fields, tfd2},
+        {{"w12-tfd2-xau15", "15", "America/New_York", "1700-1700"}, kTfd2Fields, tfd2},
         {{"w12-tfd2-btc1d", "1D", "UTC", "24x7"}, kTfd2Fields, tfd2},
-        {{"w12-tfd2-xau1d", "1D", "America/New_York", "1800-1700"}, kTfd2Fields, tfd2},
+        {{"w12-tfd2-xau1d", "1D", "America/New_York", "1700-1700"}, kTfd2Fields, tfd2},
         {{"w12-tfd3-btc1d", "1D", "UTC", "24x7"}, kTfd3Fields, tfd3},
         {{"w12-tfd3-btc60", "60", "UTC", "24x7"}, kTfd3Fields, tfd3},
         {{"w12-tfd4-btc60", "60", "UTC", "24x7"}, kTfd4Fields, tfd4},
         {{"w12-tfd4-btc15", "15", "UTC", "24x7"}, kTfd4Fields, tfd4},
         {{"w12-tfd4-aapl15", "15", "America/New_York", "0930-1600"}, kTfd4Fields, tfd4},
-        {{"w12-tfd5-xau15", "15", "America/New_York", "1800-1700"}, kTfd5Fields, tfd5},
+        {{"w12-tfd5-xau15", "15", "America/New_York", "1700-1700"}, kTfd5Fields, tfd5},
     };
     for (const Tape& tape : tapes) {
         int wrong = 0;
@@ -695,14 +695,14 @@ static void test_time_close_function_tapes() {
     static const Tape tapes[] = {
         {PINEFORGE_TIME_CLOSE_FUNCTION_FIXTURE_DIR, {"w12-tclose-btc15", "15", "UTC", "24x7"}, 0, 3},
         {PINEFORGE_TIME_CLOSE_FUNCTION_FIXTURE_DIR,
-         {"w12-tclose-xau15", "15", "America/New_York", "1800-1700"}, 0, 3},
+         {"w12-tclose-xau15", "15", "America/New_York", "1700-1700"}, 0, 3},
         {PINEFORGE_TIME_CLOSE_FUNCTION_FIXTURE_DIR,
          {"w12-tclose-aapl15", "15", "America/New_York", "0930-1600"}, 0, 3},
         {PINEFORGE_TIME_CLOSE_FUNCTION_FIXTURE_DIR,
          {"w12-tclose-eur15", "15", "America/New_York", "1700-1700"}, 0, 3},
         {PINEFORGE_TIME_CLOSE_FUNCTION_FIXTURE_DIR, {"w12-tclose-btc1d", "1D", "UTC", "24x7"}, 0, 3},
         {PINEFORGE_TIME_CLOSE_FUNCTION_FIXTURE_DIR,
-         {"w12-tclose-xau1d", "1D", "America/New_York", "1800-1700"}, 0, 3},
+         {"w12-tclose-xau1d", "1D", "America/New_York", "1700-1700"}, 0, 3},
         {PINEFORGE_TIME_CLOSE_FUNCTION_FIXTURE_DIR,
          {"w12-tclose-aapl1d", "1D", "America/New_York", "0930-1600"}, 39, 3},
         {PINEFORGE_DST_DAY_CLOSE_FIXTURE_DIR,

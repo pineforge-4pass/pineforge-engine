@@ -24,8 +24,8 @@ constexpr std::int64_t kMeasuredTuesday = 1744675200000LL;  // 2025-04-15 at mid
 constexpr std::int64_t kMeasuredMinuteTuesday = 1794873600000LL;  // 2026-11-17 at midnight UTC
 constexpr char kZone[] = "Etc/GMT-8";
 constexpr char kDayNight[] = "0845-1346,1500-0500";
-constexpr char kNightDay[] = "1500-0500,0845-1346";
-constexpr char kLateNightDay[] = "1725-0500,0845-1346";
+constexpr char kNightDay[] = "1500-0500,0845-1345E0845-1346";
+constexpr char kLateNightDay[] = "1725-0500,0845-1345E0845-1346";
 
 // Wall times in HHMM form, with hours 24 and up on the following date.
 constexpr int kOpens[] = {

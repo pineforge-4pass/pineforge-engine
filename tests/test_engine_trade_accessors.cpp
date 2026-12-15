@@ -394,12 +394,12 @@ static void test_chart_time_close_tapes() {
         int early_closes;  // readings TradingView closes before the session's close
     };
     static const Chart charts[] = {
-        {"w11-tclose3-xau1d", "1D", "1800-1700", "America/New_York", 0},
+        {"w11-tclose3-xau1d", "1D", "1700-1700", "America/New_York", 0},
         {"w11-tclose3-btc1d", "1D", "24x7", "UTC", 0},
         {"w11-tclose3-eur1d", "1D", "1700-1700", "America/New_York", 0},
         {"w11-tclose3-aapl1d", "1D", "0930-1600", "America/New_York", 1},
-        {"w11-tclose3-xauw", "1W", "1800-1700", "America/New_York", 1},
-        {"w11-tclose3-xaum", "1M", "1800-1700", "America/New_York", 1},
+        {"w11-tclose3-xauw", "1W", "1700-1700", "America/New_York", 1},
+        {"w11-tclose3-xaum", "1M", "1700-1700", "America/New_York", 1},
     };
     for (const Chart& chart : charts) {
         bool ok = true;
@@ -537,7 +537,7 @@ static void test_chart_time_close_intraday_session_grid() {
 // (lane W12-ENG-TIME; W11-ENG-TIME-COLOR's reviewer): its time_close is its
 // own stamp, as the kernel reads a raw label (the calendar interval that
 // holds it), not the next session's close. A stamp that is also where a
-// session day opens (OANDA's 17:00 ET under 1800-1700 and 1700-1700, CME's
+// session day opens (17:00 ET for a full day starting then, or
 // 17:00 CT) opens that session, and one past the close, in the break, is the
 // next session's (test_chart_time_close_gap_stamps). TradingView stamps its
 // own bars at the open, so no tape reaches this.
@@ -559,15 +559,13 @@ static void test_chart_time_close_close_stamps() {
         {"1D", "1700-1600", "America/Chicago", 1741039200000LL, 1741039200000LL},
         // Controls: Mon 17:00 CT opens Tuesday's CME session.
         {"1D", "1700-1600", "America/Chicago", 1741042800000LL, 1741125600000LL},
-        // OANDA's 17:00 ET stamps open the session after the break.
-        {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
+        // The same instant ends the shorter session and starts a full day.
+        {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741039200000LL},
         {"1D", "1700-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
         // 17:00 ET on an equity, past the close: the next session's.
         {"1D", "0930-1600", "America/New_York", 1741039200000LL, 1741122000000LL},
-        // OANDA's week stamped Fri 2025-03-07 17:00 EST, where its week's
-        // last session closes and the next session opens: the next week's,
-        // closing Fri 03-14 17:00 EDT.
-        {"1W", "1800-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
+        // Friday's close belongs to the ending week unless another day opens there.
+        {"1W", "1800-1700", "America/New_York", 1741384800000LL, 1741384800000LL},
         {"1W", "1700-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
     };
     ZeroPriceProbe p;

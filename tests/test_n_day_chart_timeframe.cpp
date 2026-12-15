@@ -419,9 +419,8 @@ void stream_tick_labels() {
     assert(probe.stream_push_tick(last));
     assert(probe.stream_advance_time(local_stamp(3, 18)));
     assert(probe.rows.size() == 1);
-    // The old observed-tick path uses the 17:00 daily compatibility label,
-    // floored at the session after warmup, even on a multi-day chart.
-    assert(probe.rows[0].stamp == local_stamp(1, 17));
+    // The first session after warmup opens at 18:00 on the symbol clock.
+    assert(probe.rows[0].stamp == local_stamp(1, 18));
     assert(probe.rows[0].index == 0);
     assert(probe.rows[0].open == warmup.open);
     assert(probe.rows[0].close == last.price);

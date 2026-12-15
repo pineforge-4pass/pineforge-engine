@@ -74,15 +74,6 @@ struct PeriodCore {
     int64_t next_period_open_ms = 0;
 };
 
-struct FixedGridLeads {
-    int64_t stamp_ms;
-    int64_t grid_ms;  // Relative to the stamp.
-    bool window_grid;
-    // A stamp lead the declared day roll removed: no cell crosses the instant
-    // that lead would have stamped before the next origin.
-    int64_t roll_ms;
-};
-
 bool mul_ok(int64_t a, int64_t b, int64_t& out) {
     if (a == 0 || b == 0) {
         out = 0;
@@ -307,21 +298,6 @@ std::optional<CivilResolution> resolve_stamp(const std::string& tz, const CivilS
     return CivilResolution{*gap, CivilKind::Gap};
 }
 
-std::optional<int64_t> resolve_hms(const std::string& tz,
-                                   CivilDate date,
-                                   int minutes_from_midnight) {
-    if (minutes_from_midnight >= 1440) {
-        date = add_days(date, minutes_from_midnight / 1440);
-        minutes_from_midnight %= 1440;
-    }
-    if (minutes_from_midnight < 0) return std::nullopt;
-    auto r = resolve_stamp(tz,
-                           CivilStamp{date.year, date.month, date.day, minutes_from_midnight / 60,
-                                      minutes_from_midnight % 60, 0});
-    if (!r) return std::nullopt;
-    return r->epoch_ms;
-}
-
 bool day_allowed(const SessionCalendar& cal, const CivilDate& trading_date) {
     const int day_of_week_sun1 = weekday_sun0(trading_date) + 1;
     return (cal.day_mask() & static_cast<std::uint8_t>(1u << day_of_week_sun1)) != 0;
@@ -384,9 +360,11 @@ bool civil_window_instance(const SessionWindow& w,
 }
 
 std::optional<int64_t> resolve_civil_minutes(const std::string& tz, int64_t cm) {
-    const int64_t days = floor_div(cm, 1440);
-    const int minutes = static_cast<int>(cm - days * 1440);
-    return resolve_hms(tz, civil_from_days(days), minutes);
+    // Keep the calendar's civil date bounds. Resolve each endpoint with
+    // the offset in force at that minute on the symbol's clock.
+    if (cm < native_civil_days(1, 1, 1) * 1440
+        || cm >= native_civil_days(10000, 1, 1) * 1440) return std::nullopt;
+    return wall_minute_ms(cm, tz);
 }
 
 void merge_spans(std::vector<EpochSpan>& spans) {
@@ -420,7 +398,7 @@ int64_t first_overlap_open(int64_t open_ms,
 }
 
 std::optional<int64_t> origin_on(const SessionCalendar& cal, const CivilDate& open_date) {
-    return resolve_hms(cal.timezone(), open_date, cal.origin_minutes());
+    return resolve_civil_minutes(cal.timezone(), civil_minutes(open_date, cal.origin_minutes()));
 }
 
 std::optional<CivilStamp> local_stamp(const std::string& tz, int64_t ms);
@@ -461,11 +439,14 @@ bool resolve_session_day_instants(const SessionCalendar& cal, const CivilDate& o
     return true;
 }
 
-bool resolve_day_from_open(const SessionCalendar& cal, const CivilDate& open_date, SessionDay& day) {
+bool resolve_day_from_open(const SessionCalendar& schedule, const CivilDate& open_date, SessionDay& day) {
+    const auto& cal = schedule.on_day(days_from_civil(open_date.year, open_date.month, open_date.day));
     if (!cal.valid()) return false;
     const int origin = cal.origin_minutes();
     const int64_t cycle_start_cm = civil_minutes(open_date, origin);
-    const int64_t cycle_end_cm = civil_minutes(add_days(open_date, 1), origin);
+    const auto next_date = add_days(open_date, 1);
+    const auto& next = schedule.on_day(days_from_civil(next_date.year, next_date.month, next_date.day));
+    const int64_t cycle_end_cm = civil_minutes(next_date, std::min(origin, next.origin_minutes()));
     if (cycle_end_cm <= cycle_start_cm) return false;
 
     auto& spans = day.spans;
@@ -516,6 +497,11 @@ bool resolve_day_from_open(const SessionCalendar& cal, const CivilDate& open_dat
                                                    spans);
     }
     if (!cycle_found) return false;
+    if (next.origin_minutes() != origin) {
+        const auto next_open = origin_on(next, next_date);
+        if (!next_open || *next_open <= cycle_start) return false;
+        cycle_end = *next_open;
+    }
     merge_spans(spans);
 
     day.open_date = open_date;
@@ -585,8 +571,6 @@ struct IntervalDays {
     SessionCalendar calendar;
     SessionDayMemo memo;
     std::string zone_root;
-    // The effective fixed-grid stamp lead the days were resolved under.
-    int64_t stamp_lead_ms = 0;
     // The newest instant asked about, and how many times the instant asked
     // about has changed: every question about one instant carries one number.
     bool asked = false;
@@ -663,13 +647,8 @@ bool same_calendar_value(const SessionCalendar& a, const SessionCalendar& b) {
 IntervalDays& interval_days_set(const SessionCalendar& calendar) {
     const char* const root_text = tz_util::environment_value("TZDIR");
     const std::string_view root(root_text != nullptr ? root_text : "");
-    // The lead the fixed grids use under the run's declared day roll.
-    const int64_t stamp_lead_ms =
-        static_cast<int64_t>(::pineforge::internal::declared_stamp_lead(
-            session_grid_policy::stamp_lead_minutes(calendar.literal()))) * kMsPerMinute;
     for (const std::unique_ptr<IntervalDays>& held : tl_interval_days) {
         if (std::string_view(held->zone_root) == root
-            && held->stamp_lead_ms == stamp_lead_ms
             && same_calendar_value(held->calendar, calendar)) {
             return *held;
         }
@@ -677,7 +656,6 @@ IntervalDays& interval_days_set(const SessionCalendar& calendar) {
     auto fresh = std::make_unique<IntervalDays>();
     fresh->calendar = calendar;
     fresh->zone_root.assign(root.data(), root.size());
-    fresh->stamp_lead_ms = stamp_lead_ms;
     tl_interval_days.push_back(std::move(fresh));
     return *tl_interval_days.back();
 }
@@ -856,9 +834,12 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
     } else {
         return std::nullopt;
     }
-    if (masks_window_opens(cal) && extends_past_midnight(cal)) {
-        first_trading = first_nominal_date(cal, first_trading);
-        next_trading = first_nominal_date(cal, next_trading);
+    const auto& active = cal.on_day(days_from_civil(first_trading.year, first_trading.month,
+                                                   first_trading.day));
+    if (masks_window_opens(active) && extends_past_midnight(active)) {
+        first_trading = first_nominal_date(active, first_trading);
+        next_trading = first_nominal_date(cal.on_day(days_from_civil(next_trading.year,
+            next_trading.month, next_trading.day)), next_trading);
     }
     const auto nominal_day = [&](int64_t ordinal) -> decltype(read_day(ordinal)) {
         const CivilDate date = civil_from_days(ordinal);
@@ -908,73 +889,50 @@ std::optional<PeriodCore> calendar_core(const SessionCalendar& cal,
     });
 }
 
-EpochSpan fixed_grid_window(const SessionCalendar& cal, const SessionDay& day, int64_t ms) {
-    if (!day.spans.empty()) {
-        const EpochSpan* preceding = &day.spans.front();
-        for (const EpochSpan& span : day.spans) {
-            if (span.start_ms > ms) break;
-            preceding = &span;
-        }
-        return *preceding;
-    }
-    // Even on a closed date the declared windows supply the grid, without
-    // supplying any tradable instants.
-    EpochSpan grid_window{};
-    for (const SessionWindow& declared : cal.windows()) {
-        const CivilDate window_date = declared.start_minutes() < cal.origin_minutes()
-            ? add_days(day.open_date, 1) : day.open_date;
-        int64_t wall_grid_start = 0, wall_grid_close = 0;
-        if (!civil_window_instance(declared, window_date, wall_grid_start, wall_grid_close))
-            continue;
-        const auto resolved_grid_start = resolve_civil_minutes(cal.timezone(), wall_grid_start);
-        if (!resolved_grid_start || *resolved_grid_start > ms) continue;
-        const auto resolved_grid_close = resolve_civil_minutes(cal.timezone(), wall_grid_close);
-        if (resolved_grid_close && *resolved_grid_close > *resolved_grid_start &&
-            (grid_window.end_ms <= grid_window.start_ms || *resolved_grid_start > grid_window.start_ms))
-            grid_window = {*resolved_grid_start, *resolved_grid_close};
-    }
-    return grid_window;
-}
-
-// Fixed cells use the session grid or a recorded window grid. The trading
-// day still starts at the first window and supplies the spans.
-// For 1800-1700 the closed hour before the open belongs to the next
-// stamp day; a cell there is tradable only if it extends into the real
-// session. For 0930-1200,1300-1600 only the grid leads the open.
-// Where the declared day roll removed the stamp lead, the cells start at the
-// origin and break at the roll: the last traded cell ends there and the closed
-// time after it starts there.
+// Resolve declared minutes on the exchange clock, independently of the
+// traded spans. Joined windows may share a cell across a break.
 std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const SessionDay& day, int64_t ms,
-                                         int64_t bucket, FixedGridLeads leads) {
-    const int64_t stamp = day.origin_ms - leads.stamp_ms;
-    const int64_t next_stamp = day.next_origin_ms - leads.stamp_ms;
-    const int64_t roll = next_stamp - leads.roll_ms;
-    const EpochSpan grid_window = leads.window_grid && bucket < 24 * kMsPerHour
-        ? fixed_grid_window(cal, day, ms) : EpochSpan{};
-    const bool from_window = grid_window.end_ms > grid_window.start_ms;
-    const int64_t grid = from_window ? grid_window.start_ms : stamp - leads.grid_ms;
-    const int64_t last_open = session_grid_policy::last_cell_open(grid, grid_window.end_ms, bucket);
-    const int64_t idx = floor_div((from_window ? std::min(ms, last_open) : ms) - grid, bucket);
+                                         int64_t bucket) {
+    int64_t grid = day.origin_ms, start = grid, close = day.next_origin_ms, extended = close;
+    int64_t restart = day.next_origin_ms;
+    const bool marked = bucket < 24 * kMsPerHour && cal.has_grid_marks();
+    if (marked) {
+        const auto& d = day.open_date;
+        const auto& active = cal.on_day(days_from_civil(d.year, d.month, d.day));
+        const auto base = civil_minutes(d, active.origin_minutes());
+        std::tm local{};
+        decompose_ms_local(ms, active.timezone(), local);
+        const int minute = static_cast<int>(civil_minutes(
+            {local.tm_year + 1900, local.tm_mon + 1, local.tm_mday},
+            local.tm_hour * 60 + local.tm_min) - base);
+        const auto group = session_grid_policy::grid_at(active, minute);
+        const auto wall = [&](int offset) {
+            return resolve_civil_minutes(active.timezone(), base + offset);
+        };
+        const auto anchor = wall(group.anchor), first = wall(group.open), last = wall(group.close);
+        const auto end = group.extended == group.close ? last : wall(group.extended);
+        if (!anchor || !first || !last || !end) return std::nullopt;
+        if (group.next != 1440) {
+            const auto next = wall(group.next);
+            if (!next) return std::nullopt;
+            restart = *next;
+        }
+        grid = *anchor;
+        start = *first;
+        close = *last;
+        extended = *end;
+    }
+    const auto point = ms >= close && ms < extended ? close - 1 : ms;
+    const int64_t idx = floor_div(point - grid, bucket);
     int64_t offset = 0, open = 0, raw_end = 0;
     if (!mul_ok(idx, bucket, offset) || !add_ok(grid, offset, open)) return std::nullopt;
-    if (from_window && open == last_open) raw_end = grid_window.end_ms;
-    else if (!add_ok(open, bucket, raw_end)) return std::nullopt;
-    const bool led = (leads.stamp_ms != 0 || leads.grid_ms != 0 || leads.roll_ms != 0)
-        && stamp <= ms && ms < next_stamp;
-    const bool rolled = ms >= roll;
-    const int64_t cell_open = led ? std::max(open, rolled ? roll : stamp) : open;
-    const int64_t cell_end = led ? std::min(raw_end, rolled ? next_stamp : roll) : raw_end;
+    if (!add_ok(open, bucket, raw_end)) return std::nullopt;
+    const int64_t cell_open = marked ? std::max(open, start) : open;
+    const int64_t cell_end = marked && point < close && raw_end >= close ? extended
+        : marked ? std::min(raw_end, restart) : raw_end;
+    const auto traded = overlap_end(day.spans, cell_open, cell_end);
     return PeriodCore{cell_open, first_overlap_open(cell_open, cell_end, day.spans),
-                      overlap_end(day.spans, cell_open, cell_end), cell_end};
-}
-
-FixedGridLeads fixed_grid_leads(const SessionCalendar& cal) {
-    const int lead = session_grid_policy::stamp_lead_minutes(cal.literal());
-    const int stamp = ::pineforge::internal::declared_stamp_lead(lead);
-    return {stamp * kMsPerMinute,
-            session_grid_policy::grid_lead_minutes(cal.literal()) * kMsPerMinute,
-            session_grid_policy::windows_anchor_own_grid(cal.literal()),
-            (lead - stamp) * kMsPerMinute};
+                      traded == close && cell_end == extended ? extended : traded, cell_end};
 }
 
 std::optional<PeriodCore> fixed_core(const SessionCalendar& cal,
@@ -984,12 +942,9 @@ std::optional<PeriodCore> fixed_core(const SessionCalendar& cal,
     if (!tf.valid() || !mul_ok(tf.count(), unit_ms(tf.unit()), bucket) || bucket <= 0) {
         return std::nullopt;
     }
-    const auto leads = fixed_grid_leads(cal);
-    int64_t day_query = 0;
-    if (!add_ok(ms, leads.stamp_ms, day_query)) return std::nullopt;
-    auto day = session_day_containing(cal, day_query);
+    auto day = session_day_containing(cal, ms);
     if (!day) return std::nullopt;
-    return fixed_day_core(cal, *day, ms, bucket, leads);
+    return fixed_day_core(cal, *day, ms, bucket);
 }
 
 std::optional<PeriodCore> core_containing(const SessionCalendar& cal,
@@ -1556,16 +1511,20 @@ bool posix_is_default_dst(std::string_view s) {
     return p == s.size();
 }
 
-int parse_hhmm(std::string_view s, bool allow_2400) {
+int clock_minutes(std::string_view s) {
     if (s.size() != 4) return -1;
     for (char c : s) {
         if (c < '0' || c > '9') return -1;
     }
     const int h = (s[0] - '0') * 10 + (s[1] - '0');
     const int m = (s[2] - '0') * 10 + (s[3] - '0');
-    if (allow_2400 && h == 24 && m == 0) return 1440;
-    if (h < 0 || h > 23 || m < 0 || m > 59) return -1;
     return h * 60 + m;
+}
+
+int parse_hhmm(std::string_view s, bool allow_2400) {
+    const int minute = clock_minutes(s);
+    return minute >= 0 && s[2] < '6' && (minute < 1440 || (allow_2400 && minute == 1440))
+        ? minute : -1;
 }
 
 }  // namespace
@@ -1678,12 +1637,14 @@ bool SessionCalendar::valid() const noexcept {
     if (!valid_) return false;
     if (timezone_.empty()) return false;
     if ((day_mask_ & 0x01) != 0) return false;
-    if ((day_mask_ & 0xFE) == 0) return false;
-    if (all_day_) return windows_.empty() && origin_minutes_ == 0;
-    if (windows_.empty()) return false;
+    if (dated()) return std::all_of(parts_.begin(), parts_.end(), [](const auto& part) {
+        return !part.schedule || part.schedule->valid();
+    });
+    if (all_day_) return windows().empty() && origin_minutes_ == 0;
+    if (windows().empty()) return false;
     if (origin_minutes_ < 0 || origin_minutes_ >= 1440) return false;
-    if (origin_minutes_ != windows_.front().start_minutes()) return false;
-    for (const SessionWindow& w : windows_) {
+    if (origin_minutes_ != windows().front().start_minutes()) return false;
+    for (const SessionWindow& w : windows()) {
         if (!w.valid()) return false;
     }
     return true;
@@ -1853,53 +1814,178 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
     return compatibility(input, script);
 }
 
-std::optional<SessionCalendar> parse_session(std::string_view session, std::string_view timezone) {
-    if (!timezone_spec_accepted(timezone)) return std::nullopt;
-    std::string tz(timezone.begin(), timezone.end());
-    if (tz.empty()) tz = "UTC";
-    std::string literal(session.begin(), session.end());
-    std::string body = literal;
+namespace {
+// A bare F is the preceding day. Consume just the shift, leaving any
+// grid anchor or extended hours for the rest of the window decoder.
+bool take_day_shift(std::string_view& suffix, int& offset) {
+    if (suffix.empty() || suffix.front() != 'F') return true;
+    suffix.remove_prefix(1);
+    int days = 0;
+    std::size_t digits = 0;
+    while (digits < suffix.size() && suffix[digits] >= '0' && suffix[digits] <= '9') {
+        const int digit = suffix[digits++] - '0';
+        if (days > (INT_MAX - digit) / 10) return false;
+        days = 10 * days + digit;
+    }
+    offset = digits ? -days : -1;
+    suffix.remove_prefix(digits);
+    return true;
+}
+
+// Return the next complete schedule and the first date of its successor.
+std::string_view take_part(std::string_view& text, int64_t& until) {
+    const auto hash = text.find('#');
+    const auto part = text.substr(0, hash);
+    if (hash == text.npos) {
+        text = {};
+        until = kInt64Max;
+        return part;
+    }
+    text.remove_prefix(hash + 1);
+    if (text.size() <= 9 || text[8] != '/') return {};
+    int date = 0;
+    for (char digit : text.substr(0, 8)) {
+        if (digit < '0' || digit > '9') return {};
+        date = 10 * date + (digit - '0');
+    }
+    const int year = date / 10000, month = date / 100 % 100, day = date % 100;
+    if (year == 0 || month < 1 || month > 12 || day < 1 || day > 31) return {};
+    until = days_from_civil(year, month, day);
+    if (civil_from_days(until).day != day) return {};
+    text.remove_prefix(9);
+    return part;
+}
+}  // namespace
+
+bool read_windows(std::string_view text, WindowText& result) {
+    std::string body(text);
     trim(body);
-    std::uint8_t day_mask = 0xFE;
     const auto colon = body.rfind(':');
-    if (colon != std::string::npos && colon + 1 < body.size()
-        && all_mask_digits(std::string_view(body).substr(colon + 1))) {
-        day_mask = 0;
-        for (std::size_t i = colon + 1; i < body.size(); ++i) {
-            day_mask = static_cast<std::uint8_t>(day_mask | (1u << (body[i] - '0')));
-        }
-        if ((day_mask & 0xFE) == 0) return std::nullopt;
-        body = body.substr(0, colon);
+    if (colon != body.npos && all_mask_digits(std::string_view(body).substr(colon + 1))) {
+        for (const auto digit : std::string_view(body).substr(colon + 1))
+            result.mask |= static_cast<std::uint8_t>(1u << (digit - '0'));
+        body.resize(colon);
         trim(body);
     }
-    if (body.empty() || pineforge::detail::input_code(body) == DiagnosticCode::full_day) {
-        return SessionCalendar(std::move(tz), std::move(literal), {}, day_mask, 0, true);
-    }
-    std::vector<SessionWindow> windows;
+    if (body.empty() || pineforge::detail::input_code(body) == DiagnosticCode::full_day)
+        return true;
+    bool valid = true;
     std::size_t pos = 0;
     while (pos <= body.size()) {
         const auto separator = body.find_first_of(window_separators, pos);
         std::string seg = body.substr(pos, separator - pos);
         trim(seg);
-        if (seg.empty()) return std::nullopt;
         const auto dash = seg.find('-');
-        if (dash != 4 || seg.size() != 9) return std::nullopt;
-        const int start = parse_hhmm(std::string_view(seg).substr(0, 4), false);
-        const int end = parse_hhmm(std::string_view(seg).substr(5, 4), true);
-        if (start < 0 || end < 0) return std::nullopt;
-        const bool full_day = (end != 1440 && start == end);
-        const bool wraps = (!full_day && end < start);
-        SessionWindow w(start, end, wraps, full_day, pos == 0 ? '\0' : body[pos - 1]);
-        if (!w.valid()) return std::nullopt;
-        windows.push_back(w);
-        if (separator == std::string::npos) break;
+        const auto token = std::string_view(seg);
+        const auto left = token.substr(0, 4);
+        const auto right = dash == seg.npos ? std::string_view{} : token.substr(dash + 1, 4);
+        const int start = clock_minutes(left), end = clock_minutes(right);
+        if (dash < 4 || parse_hhmm(left, false) < 0 || parse_hhmm(right, true) < 0)
+            valid = false;
+        if (dash >= 4 && start >= 0 && end >= 0) {
+            int anchor = start, extended_start = start, extended_end = end;
+            auto before_dash = token.substr(4, dash - 4);
+            auto marks = token.substr(dash + 5);
+            int start_offset = end <= start && end > 0 ? -1 : 0;
+            int end_offset = 0;
+            if (!take_day_shift(before_dash, start_offset) || !before_dash.empty()
+                || !take_day_shift(marks, end_offset)) valid = false;
+            while (!marks.empty()) {
+                if (marks.front() == 'A' && marks.size() >= 5
+                    && (anchor = parse_hhmm(marks.substr(1, 4), false)) >= 0) {
+                    marks.remove_prefix(5);
+                } else if (marks.front() == 'E' && marks.size() >= 10 && marks[5] == '-'
+                           && (extended_start = parse_hhmm(marks.substr(1, 4), false)) >= 0
+                           && (extended_end = parse_hhmm(marks.substr(6, 4), true)) >= 0) {
+                    marks.remove_prefix(10);
+                } else {
+                    valid = false;
+                    if (marks.front() != ':' && result.invalid_entry.empty())
+                        result.invalid_entry = pos == 0 && separator == body.npos
+                            ? std::string(text) : seg;
+                    break;
+                }
+            }
+            result.windows.push_back({start, end, anchor, extended_start, extended_end,
+                                      pos == 0 ? '\0' : body[pos - 1], start_offset, end_offset});
+        }
+        if (separator == body.npos) break;
         pos = separator + 1;
-        if (pos > body.size()) return std::nullopt;
     }
-    if (windows.empty()) return std::nullopt;
+    return valid && !result.windows.empty();
+}
+
+std::optional<SessionCalendar> parse_session(std::string_view session, std::string_view timezone) {
+    if (session.find_first_of("#|") != session.npos) {
+        auto text = session;
+        SessionCalendar result;
+        int64_t until = kInt64Min;
+        while (!text.empty()) {
+            const auto previous = until;
+            auto body = take_part(text, until);
+            if (until <= previous) return std::nullopt;
+            for (;;) {
+                const auto bar = body.find('|');
+                const auto part = body.substr(0, bar);
+                auto parsed = part.empty() ? std::nullopt : parse_session(part, timezone);
+                // Keep the date boundary even if a weekday entry is unreadable.
+                // A later schedule must not fill the missing earlier dates.
+                if (!parsed) {
+                    result.parts_.push_back({{}, {}, until});
+                } else {
+                    if (!result.valid_) {
+                        result.timezone_ = parsed->timezone_;
+                        result.literal_.assign(session);
+                        result.day_mask_ = parsed->day_mask_;
+                        result.origin_minutes_ = parsed->origin_minutes_;
+                        result.all_day_ = parsed->all_day_;
+                        result.valid_ = true;
+                    }
+                    result.parts_.push_back({{}, std::make_shared<const SessionCalendar>(std::move(*parsed)), until});
+                    auto& declarations = result.parts_.front().windows;
+                    const auto& windows = result.parts_.back().schedule->windows();
+                    declarations.insert(declarations.end(), windows.begin(), windows.end());
+                }
+                if (bar == body.npos) break;
+                body.remove_prefix(bar + 1);
+            }
+        }
+        if (!result.valid_) return std::nullopt;
+        return result;
+    }
+    if (!timezone_spec_accepted(timezone)) return std::nullopt;
+    std::string tz(timezone.begin(), timezone.end());
+    if (tz.empty()) tz = "UTC";
+    std::string literal(session.begin(), session.end());
+    WindowText parsed;
+    if (!read_windows(session, parsed)) return std::nullopt;
+    const std::uint8_t day_mask = parsed.mask;
+    if (parsed.windows.empty()) {
+        return SessionCalendar(std::move(tz), std::move(literal), {}, day_mask, 0, true);
+    }
+    std::vector<SessionWindow> windows;
+    windows.reserve(parsed.windows.size());
+    for (const auto& w : parsed.windows) {
+        windows.push_back(SessionWindow(w.open, w.close, w.anchor, w.extended_open,
+                                        w.extended_close, w.separator, w.start_day_offset,
+                                        w.end_day_offset));
+    }
     const int origin_minutes = windows.front().start_minutes();
     return SessionCalendar(std::move(tz), std::move(literal), std::move(windows), day_mask,
                            origin_minutes, false);
+}
+
+const SessionCalendar& schedule_at(const SessionCalendar& calendar, int64_t ms) {
+    if (!calendar.dated()) return calendar;
+    std::tm local{};
+    decompose_ms_local(ms, calendar.timezone(), local);
+    const auto date = native_civil_days(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
+    const auto& today = calendar.on_day(date);
+    const auto& prior = calendar.on_day(date - 1);
+    const int minute = local.tm_hour * 60 + local.tm_min;
+    return minute < today.origin_minutes()
+        && minute + 1440 < prior.origin_minutes() + session_grid_policy::regular_end(prior)
+        ? prior : today;
 }
 
 bool in_session(const SessionCalendar& calendar, int64_t ms) {
@@ -2079,12 +2165,10 @@ const SessionCalendar* kept_calendar(std::string_view session, std::string_view 
     return &interval_days_set(*parsed).calendar;
 }
 
-const SessionCalendar* window_mask_calendar(std::string_view session, std::string_view timezone) {
-    if (session.find_first_of(window_separators) == std::string_view::npos
-        || session.find(':') == std::string_view::npos)
-        return nullptr;
+const SessionCalendar* window_mask_calendar(std::string_view session, std::string_view timezone,
+                                            int64_t ms) {
     const auto* cal = kept_calendar(session, timezone);
-    return cal && masks_window_opens(*cal) ? cal : nullptr;
+    return cal && masks_window_opens(schedule_at(*cal, ms)) ? cal : nullptr;
 }
 
 SessionDayMemo& window_calendar_memo(const SessionCalendar& calendar) {
@@ -2159,7 +2243,6 @@ struct SessionDayMemo::State {
 
     bool valid = false;
     bool utc = false;
-    FixedGridLeads leads{};
     std::array<DaySlot, kDaySlots> days{};
     SessionDay scratch_day;
     std::array<LocalSlot, kLocalSlots> locals{};
@@ -2367,11 +2450,9 @@ std::optional<PeriodCore> memo_fixed_core(const SessionCalendar& cal,
     if (!tf.valid() || !mul_ok(tf.count(), unit_ms(tf.unit()), bucket) || bucket <= 0) {
         return std::nullopt;
     }
-    int64_t day_query = 0;
-    if (!add_ok(ms, m.leads.stamp_ms, day_query)) return std::nullopt;
-    const SessionDay* day = memo_session_day_containing(cal, day_query, m);
+    const SessionDay* day = memo_session_day_containing(cal, ms, m);
     if (!day) return std::nullopt;
-    return fixed_day_core(cal, *day, ms, bucket, m.leads);
+    return fixed_day_core(cal, *day, ms, bucket);
 }
 
 std::optional<PeriodCore> memo_core_containing(const SessionCalendar& cal,
@@ -2797,14 +2878,13 @@ std::size_t SessionDayMemo::retained_span_capacity() const noexcept {
 // keep or drop spans and never add one.
 std::size_t session_day_span_bound(const SessionCalendar& calendar) noexcept {
     if (!calendar.valid()) return 0;
-    return calendar.all_day() ? std::size_t{1} : 3 * calendar.windows().size();
+    return std::max<std::size_t>(1, 3 * calendar.max_window_count());
 }
 
 SessionDayMemo::State& SessionDayMemo::bind(const SessionCalendar& calendar) {
     auto fresh = std::make_unique<State>();
     fresh->valid = calendar.valid();
     fresh->utc = is_utc_zone(calendar.timezone());
-    fresh->leads = fixed_grid_leads(calendar);
     // Every day slot's span buffer, now and for good (State::DaySlot): what
     // the memo owns is the same after its first lookup as after its millionth.
     const std::size_t spans = session_day_span_bound(calendar);
@@ -2912,9 +2992,7 @@ std::optional<CycleCertificate> cycle_certificate(const SessionCalendar& calenda
                                                   SessionDayMemo& memo) {
     MemoState& m = memo.state(calendar);
     if (!m.valid) return std::nullopt;
-    // The certificate reader can shift a stamp but uses a single grid.
-    // A grid lead or a window grid needs the interval reader instead.
-    if (m.leads.grid_ms != 0 || m.leads.window_grid) return std::nullopt;
+    // The certificate describes calendar membership, independent of grid phase.
     // The zone first, over the reach of every cycle within two days of `ms`:
     // where it holds, the cycle holding `ms` is one of them (it spans a day
     // and at most a step). Nothing is resolved for an instant it refuses.
@@ -2927,7 +3005,6 @@ std::optional<CycleCertificate> cycle_certificate(const SessionCalendar& calenda
     out.ordinal = days_from_civil(day->trading_date.year,
                                   static_cast<unsigned>(day->trading_date.month),
                                   static_cast<unsigned>(day->trading_date.day));
-    out.stamp_lead_ms = m.leads.stamp_ms;
     out.spans.reserve(day->spans.size());
     for (const EpochSpan& span : day->spans) out.spans.emplace_back(span.start_ms, span.end_ms);
     return out;
@@ -2942,10 +3019,11 @@ int64_t fixed_bucket_ms(const Timeframe& tf) {
 ClippedDayEdges clipped_day_edges(const SessionCalendar& calendar, const Timeframe& tf,
                                   int64_t chart_open, SessionDayMemo& memo) {
     auto& m = memo.state(calendar);
-    const bool window_mask = masks_window_opens(calendar);
-    if (!m.valid || (!window_mask && m.leads.grid_ms == 0)) return {};
+    const auto& active = schedule_at(calendar, chart_open);
+    const bool window_mask = masks_window_opens(active);
+    if (!m.valid || (!window_mask && !calendar.has_grid_marks())) return {};
     const int64_t width = fixed_bucket_ms(tf);
-    if (width <= 0 || (!window_mask && m.leads.grid_ms % width == 0)) return {};
+    if (width <= 0) return {};
 
     const auto* day = memo_session_day_containing(calendar, chart_open, m);
     if (!day || day->spans.empty()) return {};
@@ -2954,12 +3032,12 @@ ClippedDayEdges clipped_day_edges(const SessionCalendar& calendar, const Timefra
         // Separate cycles can belong to one trading date. Keep the last
         // bar of the earlier cycle and the first of the later one.
         edges.opens = chart_open == day->spans.front().start_ms
-            && !day_allowed(calendar, add_days(day->nominal_date, -1));
+            && !day_allowed(active, add_days(day->nominal_date, -1));
         edges.closes = chart_open >= day->spans.back().start_ms && chart_open < day->last_traded_ms
-            && day->last_traded_ms - chart_open <= width && !day_allowed(calendar, day->nominal_date);
+            && day->last_traded_ms - chart_open <= width && !day_allowed(active, day->nominal_date);
     }
-    if (m.leads.grid_ms % width == 0 || day->spans.front().start_ms != day->origin_ms) return edges;
-    const auto opening = fixed_day_core(calendar, *day, day->origin_ms, width, m.leads);
+    if (day->spans.front().start_ms != day->origin_ms) return edges;
+    const auto opening = fixed_day_core(calendar, *day, day->origin_ms, width);
     if (!opening || opening->open_ms != day->origin_ms) return edges;
     const auto next = opening->next_period_open_ms;
     // Only adjacent eligible chart opens share an edge. A lunch break in
@@ -2967,7 +3045,7 @@ ClippedDayEdges clipped_day_edges(const SessionCalendar& calendar, const Timefra
     if (next <= opening->open_ms || next - opening->open_ms >= width ||
         next >= day->last_traded_ms || (chart_open != opening->open_ms && chart_open != next))
         return edges;
-    const auto following = fixed_day_core(calendar, *day, next, width, m.leads);
+    const auto following = fixed_day_core(calendar, *day, next, width);
     if (!following || following->eligible_open_ms != next || following->last_traded_close_ms <= next)
         return edges;
     // The clipped bar's nominal width reaches into the next cell. That

@@ -140,7 +140,7 @@ int short_week(const char* type, bool listed, bool ahead) {
     DailyRequests host;
     host.ahead = ahead;
     host.set_syminfo_timezone("America/New_York");
-    host.set_syminfo_session("1800-1700");
+    host.set_syminfo_session("1700-1700");
     host.set_syminfo_type(type);
     // Use the ordinary evaluator in both modes so the control observes real
     // completions as well as the price visible while the week is forming.

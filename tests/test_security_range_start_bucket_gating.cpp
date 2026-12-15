@@ -583,7 +583,7 @@ static void test_default_cut_oanda_1d_weekly() {
     const auto aux = session_bars(utc_ms(2025, 3, 30, 22, 0), utc_ms(2025, 5, 2, 21, 0),
                                   60'000, -4, oanda_open);
     SplitGateHarness h("W", "D", "240");
-    run_split(h, chart, aux, "1D", "America/New_York", "1800-1700", "cfd");
+    run_split(h, chart, aux, "1D", "America/New_York", "1700-1700", "cfd");
     CHECK(!h.completed[0].empty(), "W completed on the 1D chart");
     if (!h.completed[0].empty())
         CHECK_EQ_MS(h.completed[0].front(), utc_ms(2025, 4, 6, 21, 0),
@@ -686,8 +686,7 @@ static void test_single_feed_otc_daily_partial_bucket() {
                 failures > before ? "FAIL" : "ok");
 }
 
-// OANDA's daily label is 17:00 ET but trading starts at 18:00. A feed
-// beginning at that actual open contains the whole bar and must keep it.
+// Compare a feed starting at the first trade with the same feed missing it.
 static void test_single_feed_cfd_actual_open_is_not_partial() {
     int before = failures;
     const int64_t begin=utc_ms(2025,4,1,22), end=utc_ms(2025,4,4,21);
@@ -697,15 +696,23 @@ static void test_single_feed_cfd_actual_open_is_not_partial() {
         if (hour==21) continue;  // the 17:00..18:00 EDT daily break
         bars.push_back({100,101,99,100,1,t});
     }
-    BucketGateHarness h("15", "D", "W", "M");
-    h.set_syminfo_timezone(NY);
-    h.set_syminfo_session("1800-1700");
-    h.set_syminfo_type("cfd");
-    h.run(bars.data(),static_cast<int>(bars.size()),"15","15");
-    CHECK(h.last_error().empty(), "single-feed cfd aligned run succeeds");
-    CHECK(!h.completed[0].empty(), "single-feed cfd aligned D completes");
-    if (!h.completed[0].empty()) CHECK_EQ_MS(h.completed[0].front(),
-        utc_ms(2025,4,1,21), "keep whole cfd day whose stamp precedes trading");
+    const auto completed = [&](int skip) {
+        BucketGateHarness h("15", "D", "W", "M");
+        h.set_syminfo_timezone(NY);
+        h.set_syminfo_session("1800-1700");
+        h.set_syminfo_type("cfd");
+        h.run(bars.data() + skip, static_cast<int>(bars.size()) - skip, "15", "15");
+        CHECK(h.last_error().empty(), "single-feed run succeeds");
+        return h.completed[0];
+    };
+    const auto whole = completed(0);
+    const auto partial = completed(1);
+    CHECK(!whole.empty() && !partial.empty(), "both feeds complete a day");
+    if (!whole.empty() && !partial.empty()) {
+        CHECK_EQ_MS(whole.front(), begin, "keep the whole day starting at the first window");
+        CHECK(whole.size() == partial.size() + 1, "only the first day is partial");
+        CHECK(whole.size() > 1 && whole[1] == partial.front(), "resume on the same next day");
+    }
     std::printf("test_single_feed_cfd_actual_open_is_not_partial: %s\n",
                 failures > before ? "FAIL" : "ok");
 }

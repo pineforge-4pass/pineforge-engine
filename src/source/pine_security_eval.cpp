@@ -807,12 +807,13 @@ bool source::PineStrategyHost::security_input_precedes_range_start(
     }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     const std::string &tz = syminfo_.timezone, &sess = syminfo_.session;
-    const bool overnight = sess.size() > 8 && sess[4] == '-'
-        && sess.find_first_of(native_calendar::window_separators) == sess.npos
-        && sess.compare(5, 4, sess, 0, 4) <= 0 && sess.compare(5, 4, "0000") != 0;
-    const bool two_leg = sess.size() > 18 && native_calendar::is_window_separator(sess[9])
-        && (sess.size() < 20 || sess[19] == ':')
-        && (sess.compare(5, 4, sess, 0, 4) <= 0 || sess.compare(15, 4, sess, 10, 4) <= 0);
+    const auto* calendar = native_calendar::kept_calendar(sess, tz);
+    const auto* active = calendar ? &native_calendar::schedule_at(*calendar, input_ts) : nullptr;
+    const bool overnight = active && active->windows().size() == 1
+        && session_grid_policy::first_window(*active).runs_overnight();
+    const bool two_leg = active && active->windows().size() == 2
+        && std::any_of(active->windows().begin(), active->windows().end(),
+                       [](const auto& window) { return window.wraps() || window.full_day(); });
     const auto requested = calendar_period_for(state.tf);
     // Calendar W/M requests keep the measured cut. D/1D keeps it on a
     // two-leg session; a one-window daily request keeps main's partial day.
@@ -1196,7 +1197,8 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     const detail::RequestedDayPartitionScope chart_days(
         NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
         bar_dated_days || (foreign_context_ == nullptr
-                           && session_grid_policy::night_leg_first(chart_day_partition_.session)));
+                           && session_grid_policy::night_leg_first(chart_day_partition_.session,
+                               chart_day_partition_.tz, input_bar.timestamp)));
     if (security_input_precedes_range_start(state, input_bar.timestamp)) {
         return;
     }

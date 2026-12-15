@@ -40,7 +40,11 @@ public:
     }
 
     void on_source_bar(const Bar&) override { ++callbacks; }
+    void on_native_sub_bar(const Bar& bar, const NativeDecisionContext&) override {
+        walked.push_back(bar.timestamp);
+    }
     int callbacks = 0;
+    std::vector<std::int64_t> walked;
 };
 
 struct Refusal {
@@ -127,14 +131,29 @@ void expect_minute_input_accepted() {
     check_equal(args ? args : "<null>", "", name, "no failure args");
 }
 
+void expect_sparse_walk(const char* name, const char* input, const char* script,
+                        std::int64_t step, const std::vector<int>& prints) {
+    TimeframeStrategy host;
+    host.set_syminfo_session("0013-0028");
+    std::vector<Bar> bars;
+    for (int i : prints)
+        bars.push_back({50, 53, 49, 52, 1, 13 * 60000 + i * step});
+    char error[2048]{};
+    const int status = checked_run(host, bars, input, script, true, 4,
+                                   MagnifierDistribution::ENDPOINTS, error, sizeof error);
+    check_equal(error, "", name, "checked error buffer");
+    check(status == PF_SETTINGS_OK && host.last_run_status() == 0, name, "run accepted");
+    if (host.walked.size() != bars.size()) {
+        ++failures;
+        std::fprintf(stderr, "NOT COMPARED %s: expected %zu bars, got %zu\n",
+                     name, bars.size(), host.walked.size());
+        return;
+    }
+    for (std::size_t i = 0; i < bars.size(); ++i)
+        check(host.walked[i] == bars[i].timestamp, name, "walk each supplied bar in order");
+}
+
 const Refusal refusals[] = {
-    {
-        "input_not_divisible_magnified", "2", "15", true, 120000,
-        "input timeframe '2' cannot build script timeframe '15' using intrabar timeframe '2' "
-        "(15 is not a multiple of 2); pass bars whose timeframe divides the script timeframe "
-        "'15', for example 1-minute bars.",
-        R"({"input_tf":"2","intrabar_tf":"2","option":"intrabar_timeframe","reason":"intrabar_not_divisible","script_tf":"15"})"
-    },
     {
         "input_not_divisible_unmagnified", "2", "15", false, 120000,
         "input timeframe '2' cannot build script timeframe '15' "
@@ -203,6 +222,10 @@ int main(int argc, char** argv) {
     if (argc == 1 || std::strcmp(argv[1], "minute_input_builds_magnified_chart") == 0) {
         selected = true;
         expect_minute_input_accepted();
+    }
+    if (argc == 1 || std::strcmp(argv[1], "input_not_divisible_magnified") == 0) {
+        selected = true;
+        expect_sparse_walk("input_not_divisible_magnified", "2", "15", 120000, {0, 1, 2, 4, 5, 6, 7});
     }
     check(selected && argc <= 2, "row_selection", "select an existing row or run all rows");
     return failures == 0 ? 0 : 1;

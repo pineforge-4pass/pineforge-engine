@@ -1,7 +1,7 @@
 // One closed trading date ends both a week and a month. Compare the first
 // chart hour that sees each requested [time[1], time_close[1]] pair with
 // the hour that changes the chart's own period.
-// Measured on TradingView (2026-12-12): the timing, on a 1800-1700 metal CFD
+// Measured on TradingView (2026-12-12): the timing on an overnight
 // hourly chart across a holiday-closed Friday. The bars here are synthetic.
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/series.hpp>
@@ -21,7 +21,7 @@ namespace {
 using namespace pineforge;
 namespace nc = pineforge::native_calendar;
 constexpr char zone[] = "America/New_York";
-constexpr char session[] = "1800-1700";
+constexpr char session[] = "1700-1700";  // The first trade is an hour after the symbol opens.
 constexpr std::int64_t hour = 3'600'000;
 constexpr std::size_t W = 0, M = 1;
 constexpr const char* frames[] = {"W", "M"};

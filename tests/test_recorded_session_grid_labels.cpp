@@ -1,5 +1,4 @@
-// A recorded grid belongs to the entire window list. Adding a window leaves
-// ordinary four-hour bars counting from the first trading open.
+// Check the regular open, the declared grid and the end of a session.
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/timeframe.hpp>
 
@@ -7,6 +6,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <string>
 
 namespace {
@@ -73,20 +73,99 @@ bool check(const Row& row, const char* mask) {
     }
     return ok;
 }
+struct Cell {
+    int at, open, close;
+};
+
+bool marked_hours(const char* session, int year, int first, int close,
+                  std::initializer_list<Cell> cells) {
+    const auto calendar = nc::parse_session(session, "UTC");
+    const auto hour = nc::parse_timeframe("60");
+    if (!calendar || !hour) {
+        std::fprintf(stderr, "NOT COMPARED %s: expected session and hour, got %d and %d\n",
+                     session, bool(calendar), bool(hour));
+        return false;
+    }
+    const auto midnight = nc::native_civil_days(year, 1, 2) * kDay;
+    const auto at = [midnight](int hhmm) { return midnight + hm(hhmm / 100, hhmm % 100) * kMinute; };
+    nc::SessionDayMemo memo;
+    bool ok = true;
+    for (const auto& cell : cells) {
+        const auto t = at(cell.at);
+        const auto native = nc::interval_containing(*calendar, *hour, t);
+        const auto cached = nc::interval_containing(*calendar, *hour, t, memo);
+        const auto open = pineforge::session_intraday_bucket_open_ms(t, 3600, "UTC", session);
+        const auto end = pineforge::session_intraday_bucket_end_ms(t, 3600, "UTC", session);
+        const auto day = pineforge::CalendarPeriod::DAY;
+        if (!native || !cached || native->open_ms != at(cell.open) || cached->open_ms != at(cell.open)
+            || native->next_period_open_ms != at(cell.close) || cached->next_period_open_ms != at(cell.close)
+            || open != at(cell.open) || end != at(cell.close)
+            || pineforge::session_period_open_ms(t, "UTC", session, day) != at(first)
+            || pineforge::session_period_close_ms(t, "UTC", session, day) != at(close)) {
+            std::fprintf(stderr, "FAIL %s at %d: expected %d to %d, got %lld to %lld minutes\n",
+                         session, cell.at, cell.open, cell.close,
+                         static_cast<long long>((open - midnight) / kMinute),
+                         static_cast<long long>((end - midnight) / kMinute));
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+bool marked_sessions() {
+    // Hours beyond 23 are on the next date.
+    bool ok = marked_hours("1730-0300A1700U0930-1200U1300-1630", 2025, 1730, 4030,
+        {{1730,1730,1800}, {1800,1800,1900}, {2659,2600,2700}, {3330,3300,3400},
+         {3400,3400,3500}, {3559,3500,3600}, {3700,3700,3800}, {4000,4000,4030}});
+    ok &= marked_hours("1730-0300U0930-1200U1300-1630", 2025, 1730, 4030,
+        {{1730,1730,1830}, {2659,2630,2730}, {3330,3330,3430}, {3430,3430,3530},
+         {3559,3530,3630}, {3700,3630,3730}, {4000,3930,4030}});
+    for (const char* text : {"0930-1130S1300-1500", "0930-1130,1300-1500"})
+        ok &= marked_hours(text, 2025, 930, 1500,
+            {{930,930,1030}, {1030,1030,1130}, {1300,1300,1400}, {1400,1400,1500}});
+    ok &= marked_hours("0930-1130E0925-1131S1300-1500E1300-1501", 2025, 930, 1500,
+        {{930,930,1030}, {1129,1030,1131}, {1300,1300,1400}, {1459,1400,1501}});
+    ok &= marked_hours("0930-1200A0900U1300-1600", 2025, 930, 1600,
+        {{930,930,1000}, {1000,1000,1100}, {1100,1100,1200}, {1300,1300,1400}, {1500,1500,1600}});
+    const char* dated = "0900-1100#20200101/0900-1130U1230-1530";
+    ok &= marked_hours(dated, 2019, 900, 1100, {{900,900,1000}, {1059,1000,1100}});
+    ok &= marked_hours(dated, 2025, 900, 1530, {{1129,1100,1200}, {1230,1200,1300}, {1500,1500,1530}});
+    const char* changes = "0900-1100#20200102/0930-1130A0900#20250102/1000-1200";
+    const auto parsed = nc::parse_session(changes, "UTC");
+    if (!parsed || parsed->windows().size() != 3) {
+        std::fprintf(stderr, "NOT COMPARED dated session: expected 3 windows, got %zu\n",
+                     parsed ? parsed->windows().size() : std::size_t{0});
+        return false;
+    }
+    const auto starts = [&](std::int64_t date, int expected) {
+        const auto& windows = parsed->windows(date);
+        if (windows.size() != 1) {
+            std::fprintf(stderr, "NOT COMPARED day %lld: expected 1 window, got %zu\n",
+                         static_cast<long long>(date), windows.size());
+            return false;
+        }
+        return windows.front().start_minutes() == expected;
+    };
+    ok &= starts(nc::native_civil_days(2020, 1, 1), hm(9, 0));
+    ok &= starts(nc::native_civil_days(2020, 1, 2), hm(9, 30));
+    ok &= starts(nc::native_civil_days(2025, 1, 2), hm(10, 0));
+    ok &= marked_hours(changes, 2020, 930, 1130, {{930,930,1000}, {1100,1100,1130}});
+    ok &= marked_hours(changes, 2025, 1000, 1200, {{1000,1000,1100}, {1100,1100,1200}});
+    return ok;
+}
 }  // namespace
 
 int main() {
-    // At 17:25 the added overnight window is still in Sunday's 18:00 cycle.
-    // The afternoon cells start four hours after 09:30, or 09:00 on the recorded grid.
+    // A comma restarts even in the last minutes of the previous day's cycle.
     constexpr Row rows[] = {
         {"1800-1700,1720-1740", hm(18, 15), hm(18, 0)},
-        {"1800-1700,1720-1740", hm(17, 25), hm(14, 0)},
-        {"1800-1700", hm(18, 15), hm(17, 0)},
-        {"0930-1200,1300-1600,1630-1700", hm(13, 45), hm(13, 30)},
-        {"0930-1200,1300-1600,1630-1700", hm(16, 45), hm(13, 30)},
+        {"1800-1700,1720-1740", hm(17, 25), hm(17, 20)},
+        {"1800-1700", hm(18, 15), hm(18, 0)},
+        {"0930-1200,1300-1600,1630-1700", hm(13, 45), hm(13, 0)},
+        {"0930-1200,1300-1600,1630-1700", hm(16, 45), hm(16, 30)},
         {"0930-1200,1300-1600", hm(13, 45), hm(13, 0)},
     };
-    int failures = 0;
+    int failures = marked_sessions() ? 0 : 1;
     for (const auto& row : rows) {
         for (const char* mask : {"", ":23456"}) {
             if (!check(row, mask)) ++failures;

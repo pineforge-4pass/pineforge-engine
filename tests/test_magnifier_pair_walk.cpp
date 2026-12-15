@@ -415,6 +415,45 @@ struct ChartTicks : Chart {
     }
 };
 
+void crossing_bar_ends_in_the_second_chart() {
+    const auto check = [](const std::vector<Bar>& bars, const char* tf, int crossing, int second) {
+        const auto n = static_cast<int>(bars.size());
+        const auto path = tradingview_magnifier_bars(bars.data(), n, tf, "15", "24x7", "UTC");
+        if (!count("crossing path", path.size(), 15)) return;
+        CHECK(path[7].timestamp == quarter * minute);
+        CHECK(path[7].open == bars[crossing].open);
+        struct Walk : Chart {
+            Walk() : Chart(true, 0, 0, 0) {}
+            std::vector<std::int64_t> owners;
+            void on_source_bar(const Bar& bar) override { chart.push_back(bar); }
+            void on_native_sub_bar(const Bar&, const NativeDecisionContext& context) override {
+                owners.push_back(context.script_bar_open_ms);
+            }
+        } ticks;
+        ticks.run(bars.data(), n, tf, "15", true);
+        CHECK(ticks.last_error().empty() && ticks.last_run_status() == 0);
+        if (!count("crossing owners", ticks.owners.size(), path.size())) return;
+        CHECK(ticks.owners[6] == 0 && ticks.owners[7] == quarter * minute);
+        if (!count("crossing chart", ticks.chart.size(), 2)) return;
+        CHECK(ticks.chart.front().close == bars[second - 1].close);
+        CHECK(ticks.chart.back().open == bars[second].open);
+    };
+    check(feed(0, 30, 2), "2", 7, 7);
+    check(feed(0, 30), "1", 14, 15);
+}
+
+void sparse_history_walk_at_session_close() {
+    ChartTicks ticks;
+    ticks.set_syminfo_session("0013-0108");
+    const auto bars = feed(13, 55, 10);
+    const Bar input[] = {bars[0], bars[1], bars[3], bars[4], bars[5]};
+    ticks.run(input, 5, "10", "60", true);
+    CHECK(ticks.last_error().empty() && ticks.last_run_status() == 0);
+    if (!count("supplied bars across a gap", ticks.children.size(), 5)) return;
+    for (std::size_t i = 0; i < ticks.children.size(); ++i)
+        CHECK(ticks.children[i] == input[i].timestamp);
+}
+
 void dated_history_walk() {
     constexpr auto day = 1440 * minute;
     constexpr auto label = day + 17 * 60 * minute;
@@ -656,6 +695,8 @@ int main() {
     passthrough_reads_each_chart_stamp();
     hours_after_an_early_close();
     flat_hour_keeps_its_reply();
+    crossing_bar_ends_in_the_second_chart();
+    sparse_history_walk_at_session_close();
     dated_history_walk();
     chart_mark_with_a_sparse_request();
     chart_edges_replace_minute_edges();

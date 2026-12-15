@@ -131,7 +131,7 @@ int main() {
         {"cgs2-flags-tse7203-15", "0900-1130U1230-1545", "Asia/Tokyo", "15"},
         {"cgs2-flags-zc1-15", "1900-0745U0830-1320", "America/Chicago", "15"},
         {"cgim-flags-es1-60-dst-mar", "1700-1600", "America/Chicago", "60"},
-        {"cgim-flags-xauusd-60-dst-mar", "1800-1700", "America/New_York", "60"},
+        {"cgim-flags-xauusd-60-dst-mar", "1700-1700", "America/New_York", "60"},
         {"cgim-flags-eurusd-60-dst-mar", "1700-1700", "America/New_York", "60"},
         {"cgim-flags-eth-60-24x7", "24x7", "UTC", "60"},
     };

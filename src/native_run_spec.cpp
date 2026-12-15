@@ -827,33 +827,27 @@ NativeRunSpecValidation validate_run_spec_views(const NativeRunSpec& spec,
             active_field = Field::ScriptTimeframe;
             const auto script = native_calendar::parse_timeframe(spec.script_tf);
             if (!script) return {Error::InvalidTimeframe, active_field};
-            if (const auto* lower = spec.intrabar.lower()) {
+            const auto* lower = spec.intrabar.lower();
+            const auto fits_chart = [&](const native_calendar::Timeframe& tf) {
+                const auto pair = native_calendar::compatibility(tf, *script);
+                // A retained lower feed can also be the batch input. Its
+                // bars need not divide a fixed chart interval evenly.
+                return pair.pairing == native_calendar::TimeframePairing::Passthrough
+                    || native_calendar::pairing_aggregates(pair)
+                    || (lower && (views.lower_path || !lower->bars.empty())
+                        && tf.literal() == lower->tf && tf.is_fixed() && script->is_fixed()
+                        && pair.pairing == native_calendar::TimeframePairing::IndivisibleFixed);
+            };
+            if (lower) {
                 active_field = Field::IntrabarTimeframe;
                 const auto path_tf = native_calendar::parse_timeframe(lower->tf);
-                if (!path_tf) return {Error::InvalidIntrabarPath, active_field};
-                switch (native_calendar::compatibility(*path_tf, *script).pairing) {
-                case native_calendar::TimeframePairing::Passthrough:
-                case native_calendar::TimeframePairing::SameUnitMultiple:
-                case native_calendar::TimeframePairing::FixedDivisible:
-                case native_calendar::TimeframePairing::FixedToCalendar:
-                case native_calendar::TimeframePairing::CalendarToCalendar:
-                    break;
-                default:
+                if (!path_tf || !fits_chart(*path_tf))
                     return {Error::InvalidIntrabarPath, active_field};
-                }
             }
             // Configure admits the complete batch contract, including monthly.
             // The host must apply stream_compatibility separately at stream begin.
-            switch (native_calendar::compatibility(*input, *script).pairing) {
-            case native_calendar::TimeframePairing::Passthrough:
-            case native_calendar::TimeframePairing::SameUnitMultiple:
-            case native_calendar::TimeframePairing::FixedDivisible:
-            case native_calendar::TimeframePairing::FixedToCalendar:
-            case native_calendar::TimeframePairing::CalendarToCalendar:
-                break;
-            default:
+            if (!fits_chart(*input))
                 return {Error::IncompatibleTimeframes, active_field};
-            }
             std::optional<native_calendar::Timeframe> auxiliary;
             if (spec.auxiliary_feed) {
                 active_field = Field::AuxiliaryFeedTimeframe;

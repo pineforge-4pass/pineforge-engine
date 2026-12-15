@@ -2941,8 +2941,8 @@ NativeExecutionConsumer::script_interval_resolved(std::int64_t timestamp) const 
                 interval = native_calendar::interval_containing(
                     calendar_, script_tf_, input_tf_, timestamp, bounds);
         } else {
-            interval = native_calendar::interval_containing(
-                calendar_, script_tf_, day_label_origin(timestamp), calendar_memo_);
+            interval = native_calendar::chart_for_input(
+                calendar_, script_tf_, input_tf_, day_label_origin(timestamp), calendar_memo_);
         }
         if (!interval && !script_period_.source && legacy_tolerant_slot_labels())
             interval = timestamp_partition(timestamp);
@@ -10055,7 +10055,6 @@ NativeExecutionConsumer::certify_cycle(int64_t ms) const {
             kept.spans.assign(certificate->spans.begin(), certificate->spans.end());
             kept.ordinal = certificate->ordinal;
             kept.bucket_ms = native_calendar::fixed_bucket_ms(script_tf_);
-            kept.stamp_lead_ms = certificate->stamp_lead_ms;
             kept.origin_ms = certificate->origin_ms;
             kept.next_origin_ms = certificate->next_origin_ms;
             kept.certified = true;
@@ -10079,11 +10078,10 @@ bool NativeExecutionConsumer::certified_interval_meets_span(const CertifiedCycle
                                                             int64_t ms) const {
     const int64_t bucket = cycle.bucket_ms;
     if (bucket <= 0 || !input_tf_.valid()) return false;
-    const int64_t stamp = cycle.origin_ms - cycle.stamp_lead_ms;
+    const int64_t stamp = cycle.origin_ms;
     const int64_t open = stamp + ((ms - stamp) / bucket) * bucket;
     if (open > std::numeric_limits<int64_t>::max() - bucket) return false;
-    const int64_t end = cycle.stamp_lead_ms == 0 ? open + bucket
-        : std::min(open + bucket, cycle.next_origin_ms - cycle.stamp_lead_ms);
+    const int64_t end = open + bucket;
     for (const auto& span : cycle.spans)
         if (std::max(open, span.first) < std::min(end, span.second)) return true;
     return false;
@@ -10317,10 +10315,14 @@ void NativeExecutionConsumer::deliver_intrabar_script(
     samples.clear();
     if (lower) {
         // A D bar's moved label walks the bar's own sub-bars (day_label_origin).
-        const int64_t begin = day_label_origin(base.open_ms);
+        const auto cut = [&](int64_t boundary) {
+            return native_calendar::lower_cut(calendar_, script_tf_, *intrabar_tf_,
+                                              boundary, calendar_memo_);
+        };
+        const int64_t begin = cut(day_label_origin(base.open_ms));
         // The next tradable input can skip closed periods that the feed still has bars for.
-        const int64_t end = std::min(script_.interval.next_input_open_ms,
-                                     script_.interval.next_period_open_ms);
+        const int64_t end = cut(std::min(script_.interval.next_input_open_ms,
+                                         script_.interval.next_period_open_ms));
         // preflight_intrabar_path refused this feed unless its stamps strictly
         // increase (NotStrictlyIncreasing, under either label policy), so the
         // bars of [begin, end) are one contiguous run of it, in feed order:

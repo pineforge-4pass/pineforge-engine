@@ -208,12 +208,12 @@ void test_split_session_late_open_interval() {
     CHECK(host.deliveries.size() == 3);
     if (host.deliveries.size() != 3) return;
 
-    // The regular first hour is clipped at the open. The late day starts
+    // The regular first hour starts at the open. The late day starts
     // a full hour at its own stamp, then trades only until the break.
     const auto& first = host.deliveries[0];
     CHECK(first.bar.timestamp == regular);
     CHECK(first.context.interval.open_ms == regular);
-    CHECK(first.context.interval.next_period_open_ms == utc_ms(2024, 1, 2, 10));
+    CHECK(first.context.interval.next_period_open_ms == utc_ms(2024, 1, 2, 10, 30));
 
     const auto& shifted = host.deliveries[1];
     check_bucket(shifted.bar, hand_aggregate(bars, 2, 4, late), "late first hour");
@@ -227,7 +227,7 @@ void test_split_session_late_open_interval() {
     CHECK(before_break.bar.timestamp == late + kHour);
     CHECK(before_break.context.interval.open_ms == before_break.bar.timestamp);
     CHECK(before_break.context.interval.last_traded_close_ms == utc_ms(2024, 1, 3, 12));
-    CHECK(before_break.context.interval.next_period_open_ms == late + 2 * kHour);
+    CHECK(before_break.context.interval.next_period_open_ms == utc_ms(2024, 1, 3, 12));
     CHECK(before_break.context.interval.next_input_open_ms == utc_ms(2024, 1, 3, 13));
 }
 

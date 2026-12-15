@@ -711,7 +711,7 @@ SymbolCalendarLegs symbol_calendar_legs(
         const std::optional<native_calendar::SessionCalendar>& session,
         std::int64_t open, std::int64_t close) {
     SymbolCalendarLegs legs;
-    if (!session || session->windows().size() <= 1) return legs;
+    if (!session || native_calendar::schedule_at(*session, close - 1).windows().size() <= 1) return legs;
     const auto day = native_calendar::session_day_at(*session, close - 1);
     if (!day) return legs;
     for (std::size_t i = 0; i < day->spans.size(); ++i) {
@@ -2775,7 +2775,8 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     daily_stamp_calendar_ = symbol_calendar_;
     if (!bars.empty() && !symbol_calendar_.empty()
         && calendar_period_for(input_tf_) == CalendarPeriod::NONE
-        && session_grid_policy::night_leg_first(syminfo_.session)
+        && session_grid_policy::night_leg_first(syminfo_.session, syminfo_.timezone,
+                                                bars.front().timestamp)
         && !has_native_daily_feed()) {
         internal::build_calendar_day_partition(
             chart_day_partition_, syminfo_.timezone, syminfo_.session, symbol_calendar_,
@@ -3191,8 +3192,9 @@ std::optional<std::size_t> declared_window(const native_calendar::SessionCalenda
         const int open = minute(span.first);
         const int close = minute(span.second);
         std::optional<std::size_t> index;
-        for (std::size_t i = 0; i < calendar.windows().size(); ++i) {
-            const auto& w = calendar.windows()[i];
+        const auto& windows = native_calendar::schedule_at(calendar, at).windows();
+        for (std::size_t i = 0; i < windows.size(); ++i) {
+            const auto& w = windows[i];
             const int start = w.start_minutes();
             const bool inside = open < close ? open <= start && start < close
                                              : open <= start || start < close;
@@ -3271,6 +3273,9 @@ void source::PineStrategyHost::scheduler_update_session_state() {
     const NativeCurrentPointView* point = detail::callback_point(*this);
     if (!point) return;
     const NativeDecisionContext& facts = point->decision;
+    const auto* active_hours = session_flag_calendar_
+        ? &native_calendar::schedule_at(*session_flag_calendar_, facts.script_bar_open_ms) : nullptr;
+    const bool several_windows = active_hours && active_hours->windows().size() > 1;
     session_ismarket_ = facts.in_session;
     session_isfirstbar_regular_ = facts.opens_session_day;
     session_islastbar_regular_ = realtime_tail_ ? facts.closes_session_day_open_ended
@@ -3292,8 +3297,6 @@ void source::PineStrategyHost::scheduler_update_session_state() {
         const auto* day = symbol_calendar_day(facts.script_bar_open_ms);
         const auto step = static_cast<std::int64_t>(script_tf_seconds_) * 1000;
         const bool last = day && facts.script_bar_open_ms + step >= day->second;
-        const bool several_windows = session_flag_calendar_
-            && session_flag_calendar_->windows().size() > 1;
         if (last || (day && !several_windows)) {
             session_islastbar_regular_ = last;
             session_islastbar_ = last;
@@ -3311,8 +3314,8 @@ void source::PineStrategyHost::scheduler_update_session_state() {
         }
     }
     // A last flag still needs the scheduled closing slot.
-    if (facts.in_session && session_flag_calendar_ && session_flag_calendar_->windows().size() > 1
-        && (adapter_.session_flags_per_leg_ || session_grid_policy::windows_anchor_own_grid(syminfo_.session))) {
+    if (facts.in_session && several_windows
+        && (adapter_.session_flags_per_leg_ || session_grid_policy::has_restart(*active_hours))) {
         const auto span_index = [](const native_calendar::NativeSessionDay& day,
                                    std::int64_t at) -> std::optional<std::size_t> {
             for (std::size_t i = 0; i < day.spans.size(); ++i) {
@@ -3339,7 +3342,7 @@ void source::PineStrategyHost::scheduler_update_session_state() {
     }
     update_extended_session_day(facts);
 
-    if (!facts.in_session || !session_flag_calendar_ || session_flag_calendar_->windows().size() < 2)
+    if (!facts.in_session || !several_windows)
         return;
     const auto& calendar = *session_flag_calendar_;
     const auto& consumer = detail::run_consumer(*this);

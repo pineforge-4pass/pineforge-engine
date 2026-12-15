@@ -7,8 +7,7 @@
 // its 60-minute intrabars (the help centre's table row for 1D,
 // source::tradingview_intrabar_timeframe), and dates every order by the daily
 // bar's own stamp: OANDA's 17:00 ET, 22:00 UTC before the 2026-03-08 switch to
-// daylight time and 21:00 UTC after it, where the 1800-1700 session opens an
-// hour later.
+// daylight time and 21:00 UTC after it. The first trade is an hour later.
 //
 // 1. xc-dmag-dip-xau1d: whenever flat, a buy limit 0.2 % under the close with a
 //    take-profit 0.4 % over it; whether a day books both depends on the order

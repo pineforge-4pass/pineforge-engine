@@ -32,7 +32,7 @@ struct Weekly final : source::PineStrategyHost {
 
     Weekly() {
         set_syminfo_timezone("UTC");
-        set_syminfo_session("1800-1700");
+        set_syminfo_session("1700-1700");
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
@@ -119,7 +119,7 @@ struct Periods final : source::PineStrategyHost {
 
     Periods() {
         set_syminfo_timezone("UTC");
-        set_syminfo_session("1800-1700");
+        set_syminfo_session("1700-1700");
         set_syminfo_metadata("day_starts_before_first_trade", 1.0);
     }
     void configure_security_evaluators() override {
