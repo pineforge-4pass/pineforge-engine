@@ -38,11 +38,6 @@ bool valid_utf8(std::string_view text) noexcept {
     return true;
 }
 
-void admit_comment(const std::string& text, const char* field) {
-    if (!valid_utf8(text))
-        throw_strategy_value_invalid(field, StrategyValueReason::invalid_unicode);
-}
-
 void admit_text(const std::string& text, const char* field) {
     admit_comment(text, field);
     // IDs, entry selectors and OCA names feed separator-delimited adapter
@@ -66,6 +61,11 @@ void admit_level(double value, const char* field) {
 }
 
 } // namespace
+
+void admit_comment(const std::string& text, const char* field) {
+    if (!valid_utf8(text))
+        throw_strategy_value_invalid(field, StrategyValueReason::invalid_unicode);
+}
 
 void admit_strategy_entry(const std::string& id, bool,
                           double limit_price, double stop_price, double qty,
@@ -116,12 +116,7 @@ void admit_strategy_exit(const std::string& id, const std::string& from_entry,
     if (trail_offset < 0) admit_level(trail_offset, value_field::exit_trail_offset);
     if (trail_price < 0) admit_level(trail_price, value_field::exit_trail_price);
     admit_comment(comment, value_field::exit_comment);
-    for (const auto* note : {&comment_profit, &comment_loss, &comment_trailing}) {
-        if (note->has_value()) {
-            const std::string& comment = note->value();
-            admit_comment(comment, value_field::exit_comment);
-        }
-    }
+    admit_exit_leg_comments(comment_profit, comment_loss, comment_trailing);
     admit_text(oca_name, value_field::exit_oca_name);
     if (profit_ticks < 0) admit_level(profit_ticks, value_field::exit_profit_ticks);
     if (loss_ticks < 0) admit_level(loss_ticks, value_field::exit_loss_ticks);

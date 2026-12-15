@@ -2,6 +2,7 @@
 #include "order_link_run.hpp"
 #include "order_link_exit.hpp"
 #include "pine_value_admission.hpp"
+#include "pine_value_admit_doors.hpp"
 #include "pine_value_admit_risk.hpp"
 #include "../engine_value_invalid.hpp"
 
@@ -265,7 +266,20 @@ void OrderLink::close_all(const std::string& comment) {
     pine::orders::close_all(run.machine, run.settings, run.moment(), call);
 }
 
+void admit_exit_leg_comments(const std::optional<std::string>& profit,
+                             const std::optional<std::string>& loss,
+                             const std::optional<std::string>& trailing) {
+    // Check every supplied string before target lookup or label fallback.
+    for (const auto* leg : {&profit, &loss, &trailing})
+        if (leg->has_value()) admit_comment(leg->value(), value_field::exit_comment);
+}
+
 void OrderLink::exit(const Exit& call) {
+    admit_exit_leg_comments(call.comment_profit, call.comment_loss, call.comment_trailing);
+    exit_with_checked_leg_text(call);
+}
+
+void OrderLink::exit_with_checked_leg_text(const Exit& call) {
     auto& run = *run_;
     if (!run.machine.has_exit_target({call.from_entry})) return;
     require_order_id(call.id, "strategy.exit", "RE10130");
