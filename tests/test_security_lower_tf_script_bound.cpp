@@ -73,7 +73,7 @@ void test_req_above_script_rejected() {
 
 // Recorded on TradingView: a five-minute chart gives one five-minute
 // child and refuses a ten-minute request.
-// expectation corrected: refusal -> one child, because equality is allowed.
+// The chart timeframe is an inclusive limit, so a matching request yields one child per bar.
 void test_chart_duration_is_inclusive() {
     LtfBoundHarness equal("5");
     const auto err = run_with(equal, "5", "5");

@@ -329,8 +329,8 @@ void arrays_on_an_aggregated_chart() {
                          host->last_error().c_str(), host->rows.size(), chart.size());
         assert(host->last_error().empty() && host->rows.size() == chart.size());
     }
-    // expectation corrected: first bar -> second bar for the child
-    // closing at minute sixteen, because the close determines ownership.
+    // The close time determines which chart bar gets the child.
+    // The close at minute sixteen falls in the second bar.
     const std::vector<Row> expected = {{{0, 31}}, {{0, 17}, {1, 29}}};
     assert(direct.rows == expected);
     assert(aggregated.rows == direct.rows);

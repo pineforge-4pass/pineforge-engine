@@ -29,7 +29,7 @@ struct Host final : source::PineStrategyHost {
         assert(bar.close == 190 && bar.volume == 3);
         assert(current_request_delivery(id).requested_slot == 1);
         // General path: count inputs in the requested bucket, even before its first delivery.
-        // expectation corrected: 1 -> 3, because 01:20, 01:25 and 01:30 all contributed.
+        // 01:20, 01:25 and 01:30 all contribute, so the slot holds 3 inputs.
         assert(security_eval_states_.front().current_sub_bar_count == 3);
         assert(security_series_slot_is_new(id));
     }

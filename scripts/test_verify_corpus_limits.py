@@ -17,7 +17,7 @@ from verify_corpus import (
 class CorpusLimitTests(unittest.TestCase):
     def test_window_bound_includes_the_last_match_hour(self):
         pair = (lot(60), lot(60))
-        # expectation corrected: 120000 -> 3660000, because only the filter clips the last hour.
+        # The window includes the full hour after the last match. Only the filter clips it.
         self.assertEqual(_common_window_ms([pair], (90_000, 120_000)),
                          (60_000, 3_660_000, "first_match"))
 

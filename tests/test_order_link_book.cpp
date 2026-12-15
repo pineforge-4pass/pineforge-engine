@@ -453,7 +453,7 @@ int main() {
     weighted_survivor_and_reversal();
     constexpr double rate = 0.12345 / 100.0;
     constexpr double small = 12345 * 0.0001, large = 31471 * 0.0001, rest = (31471 - 12345) * 0.0001;
-    // expectation corrected: 13.905135852, 8.967539630000001 -> (entry + exit) * units * rate, because neither fee share is rounded.
+    // The book adds each slice's entry and exit fee shares without rounding either one.
     split_fees(2944.62, 2944.63, 1, (2944.62 * large * rate) * (rest / large)
                                       + (2944.63 * large * rate) * rest / large);
     split_fees(2946.45, 2937.8, 2, (2946.45 * large * rate) * (small / large)

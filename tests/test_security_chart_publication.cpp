@@ -263,8 +263,8 @@ void helper_rows() {
         v.push_back(sma.compute(18));   // (12+12+18)/3
         return v;
     };
-    // expectation corrected: 18 plain updates -> 5 requested bars, because historical
-    // lookahead on delivers the final value from the first chart child.
+    // Historical lookahead supplies each final close on the first chart child,
+    // so the evaluator runs once for each of the 5 requested bars.
     bool identities = a.steps.size() == 18 && control.steps.size() == 18 && b.steps.size() == 5;
     for (int i = 0; i < 18 && identities; ++i) {
         const auto& x = a.steps[i]; const auto& y = b.steps[i / 4];
@@ -280,8 +280,8 @@ void helper_rows() {
             && y.bar.close == (i < 16 ? 3 * (i / 4 + 1) : official.close)
             && b.chart_close.size() == 18 && b.chart_close[i] == y.bar.close;
     }
-    // expectation corrected: 13 -> 15, because lookahead on supplies 24 at the first
-    // child and the requested average is (9 + 12 + 24) / 3.
+    // Lookahead supplies 24 on the first child, so the requested average
+    // is (9 + 12 + 24) / 3 = 15.
     const auto plain_state = identities ? snapshot(b) : Values{};
     row("live-state-and-identity", ready && projected ? "" : "native feed or run failed",
         identities && same(snapshot(a), {missing, missing, 6, 9, 13, 11, 14})

@@ -48,7 +48,7 @@ int main() {
     assert(rows[0].slot == 0 && rows[0].append && !rows[0].complete);
     assert(rows[1].slot == 0 && !rows[1].append && rows[1].complete);
     // General path: count inputs in the requested bucket, even when it closes later.
-    // expectation corrected: 2 -> 1, because the 02:00 input belongs to the next hour.
+    // The 02:00 input starts the next hour, so the closing slot holds one input.
     assert(rows[1].children == 1);
     // Kept; no TradingView reading (probe row :2)
     assert(rows[1].close == 10);
