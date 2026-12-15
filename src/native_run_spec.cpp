@@ -642,6 +642,7 @@ Result validate_values(const NativeRunSpec& spec, const NativeBarViews& views) n
         {spec.currency, Field::Currency, false},
         {spec.basecurrency, Field::BaseCurrency, false},
         {spec.description, Field::Description, false},
+        {spec.country, Field::Country, false},
         {spec.volumetype, Field::VolumeType, false},
         {spec.timezone, Field::Timezone, true},
         {spec.session, Field::Session, false},
@@ -651,6 +652,13 @@ Result validate_values(const NativeRunSpec& spec, const NativeBarViews& views) n
         const auto result = validate_string(value.value, value.field, value.required);
         if (!result) return result;
     }
+    for (const auto& row : spec.session_corrections) {
+        if (!valid_session_date(row.first)) return {Error::InvalidSession, Field::SessionCorrections};
+        const auto result = validate_string(row.second, Field::SessionCorrections, false);
+        if (!result) return result;
+    }
+    for (const auto date : spec.session_holidays)
+        if (!valid_session_date(date)) return {Error::InvalidSession, Field::SessionHolidays};
     if (spec.timeframe_undetected
         && (!spec.input_tf.empty() || !spec.script_tf.empty() || spec.intrabar.lower())) {
         return {Error::InvalidUndetectedTimeframe, Field::TimeframeUndetected};

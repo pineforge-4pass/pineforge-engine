@@ -11,10 +11,11 @@ against tomorrow's runtime — and tells you when it won't.
 From 1.0.0, within one `PINEFORGE_VERSION_MAJOR` (the
 [public contract](public-contract.md) is the full statement):
 
-- **`PF_ABI_VERSION` is 8.** The full native callback table accepts
+- **`PF_ABI_VERSION` is 9.** The native specification appends an optional
+  country, dated session corrections and holidays. The full native callback table accepts
   `on_close_units` for host-sized closes and `on_precommit` for settlement
   decisions. Earlier table lengths require both slots to be `NULL` wherever
-  present. Rebuild strategy libraries: the loader refuses stamp 7. Stamp
+  present. Rebuild strategy libraries: the loader refuses stamp 8. Stamp
   7 added `requested_qty_percent` to `PlacementSnapshot`. Version 1.15.0 raised the stamp to 6 when
   `pf_native_run_spec_v1` gained `limit_fill_penetration_ticks`; version 1.8.0
   raised it to 5 for the native order layouts. Earlier 1.x releases used ABI 4.
@@ -90,8 +91,8 @@ Four layers:
    `test_strategy_module_abi_epoch` loads synthetic modules through
    `docker/run_json.py::load_strategy`. It requires the typed ABI mismatch,
    both version numbers and zero strategy entry point calls for the previous
-   stamp (7) and the historical stamps 4, 5 and 6. It accepts the current header
-   stamp (8).
+   stamp (8) and the historical stamps 4, 5, 6 and 7. It accepts the current header
+   stamp (9).
    <!-- expectation corrected: 7 -> 8, because the old host-sized intent is rejected. -->
    Dynamic-loader resolution and initializers precede this function-based stamp check.
 
@@ -223,8 +224,8 @@ both remained at 5.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The stable inventory contains 134 compiled-strategy `PF_API` declarations
-(114 implementations in `src/c_abi.cpp` plus twenty generated declarations)
+The stable inventory contains 136 compiled-strategy `PF_API` declarations
+(116 implementations in `src/c_abi.cpp` plus twenty generated declarations)
 and 44 native-host declarations. A module supplies the generated symbols it
 supports; a script that declares
 `use_bar_magnifier = true` also exports `strategy_declares_bar_magnifier`, and a
@@ -259,6 +260,8 @@ not the complete inventory:
 | `strategy_set_chart_timezone` | @ref pf_config |
 | `strategy_set_syminfo_timezone` | @ref pf_config |
 | `strategy_set_syminfo_session` | @ref pf_config |
+| `strategy_add_syminfo_session_correction` | @ref pf_config |
+| `strategy_add_syminfo_session_holiday` | @ref pf_config |
 | `strategy_set_syminfo_mintick` | @ref pf_config |
 | `strategy_set_syminfo_pointvalue` | @ref pf_config |
 | `strategy_set_syminfo_metadata` | @ref pf_config |
@@ -345,7 +348,7 @@ are unchanged. Uncertified hosts and Off requests do not call admission or
 preparation.
 
 Sixteen per-strategy exports include the five create/run/free lifecycle
-functions. The 114 runtime implementations, including the
+functions. The 116 runtime implementations, including the
 closed-trade incarnation accessor, are force-linked into each strategy library,
 so consumers resolve the same complete ABI from the strategy `.so`. All
 additions remain covered by the minor-version append-only guarantee.
@@ -361,7 +364,7 @@ nm -D --defined-only my_strategy.so | awk '$2=="T"{print $3}' | sort
 Include `<pineforge/report_sink.h>` for the additive
 `pf_report_sink_fd_v1` descriptor and `strategy_set_report_sink_fd_v1`.
 `pf_report_sink_version()` and the wire format both remain at version 1.
-The module stamp is `PF_ABI_VERSION` 8. The existing path
+The module stamp is `PF_ABI_VERSION` 9. The existing path
 descriptor and all existing report, trade and receipt layouts stay unchanged.
 <!-- expectation corrected: 6 -> 7, because the public source-adapter placement
 struct gains the exit's requested percentage. -->
@@ -434,7 +437,7 @@ only after the fd API is admitted.
 `<pineforge/report_sink.h>` for both sink transports. It avoids a record
 read-back when a jailed child publishes its summary. The existing
 `pf_report_sink_receipt_v1` remains exactly 144 bytes. The wire and report
-sink ABI versions remain 1; the module stamp is `PF_ABI_VERSION` 8.
+sink ABI versions remain 1; the module stamp is `PF_ABI_VERSION` 9.
 <!-- expectation corrected: 6 -> 7, because the public source-adapter placement
 struct gains the exit's requested percentage. -->
 
@@ -638,9 +641,12 @@ slots hold a `SessionDay`, changes with it. The stamp rises for these
 declarations although no measured size or offset moves: the pins for 18
 differ from those for 17 only in their stamp row.
 
+The symbol metadata extends the engine and native host layout. Rebuild C++
+callers for `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22` and stream layout 25.
+
 | Matrix role | Internal identity |
 | --- | --- |
-| Live engine/host library | `engine_script_run_v21` |
+| Live engine/host library | `engine_script_run_v22` |
 | `host-e7cdf05` immutable provider | `engine_script_run_v15` | <!-- verified HEAD -->
 | `host-ab9714b` immutable provider | `engine_script_run_v16` | <!-- verified HEAD -->
 | `host-fc7aad6` immutable provider | `engine_script_run_v18` | <!-- verified HEAD -->
@@ -650,8 +656,8 @@ The verifier prepares seven immutable historical archives with the profile's
 compiler/settings and authenticates every receipt against the real archive and
 header bytes. The active transition control is deliberately narrower and
 executable: callers compiled against `host-fc7aad6` v18 link to its archive,
-callers compiled against live v21 link to the live archive, and both v18→v21
-and v21→v18 links must reject the exact epoch-qualified
+callers compiled against live v22 link to the live archive, and both v18→v22
+and v22→v18 links must reject the exact epoch-qualified
 `BacktestEngine::broker_state_hash` symbol. Settlement, script-host, and
 aggregate controls each exercise that pair; no caller executable is run. The
 `host-ab9714b` v16 archive stays the runtime-budget baseline

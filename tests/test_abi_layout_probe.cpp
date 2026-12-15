@@ -76,8 +76,8 @@ using Scratch = std::remove_reference_t<
 // expectation corrected: 22 -> 23, because the engine no longer stores a second tick.
 // Stamp 24: lots and trades keep the number of closes before the entry, trades
 // keep the closed balance, and the report sink keeps the totals descriptor.
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 24u,
-              "the trade total fields require layout stamp 24");
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 25u,
+              "the symbol metadata requires layout stamp 25");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif
@@ -199,8 +199,9 @@ int main() {
     pins_hold &= pin("RetiredRowScratch::adopted_reissues",
                      member_offset(adapter.*access(RetiredScratch{}), &Scratch::adopted_reissues), 424);
     // #1533 adds an engine member ahead of adapter_: +24 B, measured on the Linux x86_64 libstdc++ build.
+    // The base symbol's string and two vectors put the adapter at byte 6592.
     pins_hold &= pin("PineStrategyHost::adapter_",
-                     member_offset(host, access(HostAdapter{})), 6512);
+                     member_offset(host, access(HostAdapter{})), 6592);
     return pins_hold ? 0 : 1;
 #else
     std::printf("abi pins skipped: not linux x86_64 libstdc++\n");

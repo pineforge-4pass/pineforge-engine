@@ -1145,7 +1145,7 @@ class ReportC(ctypes.Structure):
 # harness and a stale guard here is a run-error on every slug (the
 # f-1d pre-check of 2026-09-02 found exactly that: ".so reports
 # 3, harness expects 2" x64).
-EXPECTED_PF_ABI = 8  # expectation corrected: 7 -> 8, because the old host-sized intent is rejected.
+EXPECTED_PF_ABI = 9  # The native run spec includes symbol metadata.
 
 
 def _check_abi(lib: ctypes.CDLL) -> None:
@@ -1497,11 +1497,30 @@ class LotGridError(ValueError):
 
 _PRICE_GRID_KEYS = ("pricescale", "minmove")
 _SYMBOL_STRINGS = ("ticker", "tickerid", "currency", "basecurrency",
-                   "description", "volumetype", "session_legs")
+                   "description", "country", "volumetype", "session_legs")
+_SESSION_LISTS = ("session_corrections", "session_holidays")
 SYMBOL_RUNTIME_KEYS = frozenset({
     "timezone", "session", "type", "mintick", "pointvalue", "syminfo_metadata",
-    "qty_step", "mincontract", *_PRICE_GRID_KEYS, *_SYMBOL_STRINGS,
+    "qty_step", "mincontract", *_PRICE_GRID_KEYS, *_SYMBOL_STRINGS, *_SESSION_LISTS,
 })
+
+
+def _session_rows(fields):
+    for key in _SESSION_LISTS:
+        rows = fields.get(key, [])
+        if not isinstance(rows, list):
+            raise ValueError(f"{key} must be an array")
+        for row in rows:
+            if key == "session_corrections":
+                if (not isinstance(row, (tuple, list)) or len(row) != 2
+                        or not isinstance(row[1], str) or "\0" in row[1]):
+                    raise ValueError("expected [yyyymmdd, session]")
+                date, session = row
+            else:
+                date, session = row, None
+            if type(date) is not int or not 10000101 <= date <= 99991231:
+                raise ValueError(f"invalid {key} date")
+            yield key, date, session
 
 
 def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
@@ -1743,6 +1762,7 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
             if runtime_overrides.get(k)
         } or None,
         syminfo_metadata=syminfo_metadata or None,
+        **{key: runtime_overrides[key] for key in _SESSION_LISTS if key in runtime_overrides},
         syminfo_mintick=_num(runtime_overrides.get("mintick")),
         syminfo_pointvalue=_num(runtime_overrides.get("pointvalue")),
         account_currency_fx_series=fx_series,
@@ -1965,8 +1985,15 @@ def validate_probe_requests(document, label: str = "requests manifest") -> list[
         if entry["valid"]:
             _requests_symbol(entry["canonical"], f"{where}.canonical", label)
             facts = _requests_object(entry["facts"], f"{where}.facts", label)
-            _requests_exact_keys(facts, ("type", "timezone", "session", "currency", "mintick"),
+            optional = tuple(k for k in ("country", *_SESSION_LISTS) if k in facts)
+            _requests_exact_keys(facts, ("type", "timezone", "session", "currency", "mintick", *optional),
                                  f"{where}.facts", label)
+            if "country" in facts:
+                _requests_text(facts["country"], f"{where}.facts.country", label)
+            try:
+                list(_session_rows(facts))
+            except ValueError as error:
+                _requests_refuse(label, f"{where}.facts: {error}")
             for field in ("type", "timezone", "session", "currency"):
                 _requests_text(facts[field], f"{where}.facts.{field}", label, limit=128)
             mintick = facts["mintick"]
@@ -2246,6 +2273,10 @@ def _read_probe_requests(probe_dir: Path, manifest_path: Path, slug: str,
             for field in ("type", "timezone", "session", "currency"):
                 facts.append((field, entry["facts"][field]))
             facts.append(("mintick", repr(float(entry["facts"]["mintick"]))))
+            if entry["facts"].get("country"):
+                facts.append(("country", entry["facts"]["country"]))
+            for field, date, session in _session_rows(entry["facts"]):
+                facts.append((field, str(date) if session is None else f"{date}={session}"))
         else:
             facts.append(("valid", "false"))
         symbols.append({"symbol": requested, "valid": entry["valid"],
@@ -2884,6 +2915,13 @@ class Strategy:
             L.strategy_set_syminfo_string.argtypes = [
                 ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
             L.strategy_set_syminfo_string.restype = ctypes.c_int
+        if hasattr(L, "strategy_add_syminfo_session_correction"):
+            L.strategy_add_syminfo_session_correction.argtypes = [
+                ctypes.c_void_p, ctypes.c_int32, ctypes.c_char_p]
+            L.strategy_add_syminfo_session_correction.restype = ctypes.c_int
+        if hasattr(L, "strategy_add_syminfo_session_holiday"):
+            L.strategy_add_syminfo_session_holiday.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+            L.strategy_add_syminfo_session_holiday.restype = ctypes.c_int
         if hasattr(L, "strategy_set_syminfo_metadata"):
             L.strategy_set_syminfo_metadata.argtypes = [
                 ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double]
@@ -3101,6 +3139,8 @@ class Strategy:
             syminfo_session: str | None = None,
             syminfo_type: str | None = None,
             syminfo_strings: dict | None = None,
+            session_corrections: list | None = None,
+            session_holidays: list | None = None,
             syminfo_metadata: dict | None = None,
             syminfo_mintick: float | None = None,
             syminfo_pointvalue: float | None = None,
@@ -3380,6 +3420,15 @@ class Strategy:
                         continue
                     self.lib.strategy_set_syminfo_string(
                         state, str(skey).encode(), str(sval).encode())
+            for key, date, session in _session_rows({
+                    "session_corrections": [] if session_corrections is None else session_corrections,
+                    "session_holidays": [] if session_holidays is None else session_holidays}):
+                if session is None:
+                    result = self.lib.strategy_add_syminfo_session_holiday(state, date)
+                else:
+                    result = self.lib.strategy_add_syminfo_session_correction(state, date, session.encode())
+                if result:
+                    raise ValueError(f"engine refused {key} date {date}")
             if syminfo_metadata and hasattr(self.lib, "strategy_set_syminfo_metadata"):
                 for mkey, mval in syminfo_metadata.items():
                     try:
@@ -5263,6 +5312,9 @@ def runner_syminfo(run_kwargs: dict) -> dict:
     if raw_metadata:
         syminfo["syminfo_metadata"] = raw_metadata
     runner_syminfo = {}
+    for key in _SESSION_LISTS:
+        if run_kwargs.get(key):
+            syminfo[key] = run_kwargs[key]
     if run_kwargs.get("syminfo_type"):
         runner_syminfo["type"] = str(run_kwargs["syminfo_type"])
     runner_strings = {}

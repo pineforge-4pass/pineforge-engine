@@ -15,7 +15,7 @@
 #include <variant>
 #include <vector>
 
-#ifndef PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V21
+#ifndef PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22
 #error "L1 requires the v17 native host surface"
 #endif
 
@@ -322,6 +322,9 @@ public:
             configured.currency = args.syminfo->currency;
             configured.basecurrency = args.syminfo->basecurrency;
             configured.description = args.syminfo->description;
+            configured.country = args.syminfo->country;
+            configured.session_corrections = args.syminfo->session_corrections;
+            configured.session_holidays = args.syminfo->session_holidays;
             configured.volumetype = args.syminfo->volumetype;
             configured.timezone = args.syminfo->timezone;
             configured.session = args.syminfo->session;

@@ -45,7 +45,7 @@ private:
 } // namespace pineforge::native_order
 
 namespace pineforge {
-inline namespace engine_script_run_v21 {
+inline namespace engine_script_run_v22 {
 
 // Only the live table needs a fallible read. Other continuations and receipt
 // digests keep their ordinary word sink; the exception is never a hash word.
@@ -61,5 +61,5 @@ struct OpeningMembershipFold : Fold {
     }
 };
 
-} // inline namespace engine_script_run_v21
+} // inline namespace engine_script_run_v22
 } // namespace pineforge

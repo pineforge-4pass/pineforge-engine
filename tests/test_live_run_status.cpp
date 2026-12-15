@@ -15,7 +15,7 @@ public:
 }
 int main() {
     // expectation corrected: 7 -> 8, because the native callback table lost two slots.
-    CHECK(PF_ABI_VERSION == 8);
+    CHECK(PF_ABI_VERSION == 9);
     NoopStrategy s;
     CHECK(s.last_run_status() == 0);
     const Bar bars[] = {flat_bar(100.0, 0), flat_bar(101.0, 60'000)};

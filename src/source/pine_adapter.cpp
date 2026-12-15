@@ -942,6 +942,9 @@ static RunFailureValue run_spec_field_failure(NativeRunSpecField field,
     case F::Currency: symbol = "currency"; break;
     case F::BaseCurrency: symbol = "base_currency"; break;
     case F::Description: symbol = "description"; break;
+    case F::Country: symbol = "country"; break;
+    case F::SessionCorrections: symbol = "session_corrections"; break;
+    case F::SessionHolidays: symbol = "session_holidays"; break;
     case F::VolumeType: symbol = "volume_type"; break;
     case F::Timezone: symbol = "timezone"; break;
     case F::Session: symbol = "session"; break;
@@ -1080,6 +1083,9 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.currency = staged.syminfo.currency;
     spec.basecurrency = staged.syminfo.basecurrency;
     spec.description = staged.syminfo.description;
+    spec.country = staged.syminfo.country;
+    spec.session_corrections = staged.syminfo.session_corrections;
+    spec.session_holidays = staged.syminfo.session_holidays;
     spec.volumetype = staged.syminfo.volumetype;
     spec.timezone = timezone;
     spec.session = session;

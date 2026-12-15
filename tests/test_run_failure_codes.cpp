@@ -835,8 +835,9 @@ struct FieldExpectation {
     const char* args;
 };
 
-constexpr int kNativeRunSpecFieldCount = 72;  // None .. SubscriptionInstrument
-static_assert(static_cast<int>(pineforge::NativeRunSpecField::SubscriptionInstrument)
+// The 75 fields include country, session corrections and holidays.
+constexpr int kNativeRunSpecFieldCount = 75;
+static_assert(static_cast<int>(pineforge::NativeRunSpecField::SessionHolidays)
                   == kNativeRunSpecFieldCount - 1,
               "a NativeRunSpecField enumerator was added or removed: map it below");
 
@@ -854,6 +855,9 @@ FieldExpectation expected_field_failure(pineforge::NativeRunSpecField field) {
     case F::Currency: return {"symbol_metadata_rejected", R"({"field":"currency"})"};
     case F::BaseCurrency: return {"symbol_metadata_rejected", R"({"field":"base_currency"})"};
     case F::Description: return {"symbol_metadata_rejected", R"({"field":"description"})"};
+    case F::Country: return {"symbol_metadata_rejected", R"({"field":"country"})"};
+    case F::SessionCorrections: return {"symbol_metadata_rejected", R"({"field":"session_corrections"})"};
+    case F::SessionHolidays: return {"symbol_metadata_rejected", R"({"field":"session_holidays"})"};
     case F::VolumeType: return {"symbol_metadata_rejected", R"({"field":"volume_type"})"};
     case F::Timezone: return {"symbol_metadata_rejected", R"({"field":"timezone"})"};
     case F::Session: return {"symbol_metadata_rejected", R"({"field":"session"})"};

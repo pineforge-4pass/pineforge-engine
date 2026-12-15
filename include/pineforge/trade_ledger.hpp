@@ -20,7 +20,7 @@ namespace report { class TradeSourceV1; }
 
 // The 1.11 public layout change updates the shared engine epoch once.
 // This SIDE source deliberately does not perform a separate local bump.
-inline namespace engine_script_run_v21 {
+inline namespace engine_script_run_v22 {
 
 // Exact global row space. base() is the publication/fold boundary; an
 // unsealed exit-time group can have arbitrary length and cannot be retired.
@@ -351,5 +351,5 @@ private:
     std::unique_ptr<State> state_;
 };
 
-} // inline namespace engine_script_run_v21
+} // inline namespace engine_script_run_v22
 } // namespace pineforge

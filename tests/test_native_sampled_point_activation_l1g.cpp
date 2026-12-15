@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-#ifndef PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V21
+#ifndef PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22
 #error "L1g sampled-point witnesses require the v17 native host surface"
 #endif
 

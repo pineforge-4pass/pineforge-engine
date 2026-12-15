@@ -4707,7 +4707,7 @@ pineforge_add_twin_test(test_c_abi test_c_abi)
 
 # The ABI stamp test loads synthetic strategy modules through run_json.
 if(UNIX)
-    foreach(_pf_abi_stamp stamp_4 stamp_5 stamp_6 previous current)
+    foreach(_pf_abi_stamp stamp_4 stamp_5 stamp_6 stamp_7 previous current)
         add_library(strategy_abi_${_pf_abi_stamp} MODULE test_live_contract_plugins.cpp)
         target_include_directories(strategy_abi_${_pf_abi_stamp} PRIVATE
             ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
@@ -4717,10 +4717,11 @@ if(UNIX)
     target_compile_definitions(strategy_abi_stamp_4 PRIVATE PF_LIVE_ABI_STAMP=4)
     target_compile_definitions(strategy_abi_stamp_5 PRIVATE PF_LIVE_ABI_STAMP=5)
     target_compile_definitions(strategy_abi_stamp_6 PRIVATE PF_LIVE_ABI_STAMP=6)
-    # expectation corrected: current 7 -> 8 and previous 6 -> 7, because
-    # the native callback table lost two slots.
+    target_compile_definitions(strategy_abi_stamp_7 PRIVATE PF_LIVE_ABI_STAMP=7)
+    # ABI 9 is the first module version whose native run specification
+    # carries the symbol's country, session corrections and holidays.
     # Keep this pair on the preceding header so the same test checks the old loader.
-    set(_pf_abi_first_current 8)
+    set(_pf_abi_first_current 9)
     set(_pf_abi_current "(PF_ABI_VERSION < ${_pf_abi_first_current} ? ${_pf_abi_first_current} : PF_ABI_VERSION)")
     target_compile_definitions(strategy_abi_previous PRIVATE "PF_LIVE_ABI_STAMP=${_pf_abi_current} - 1")
     target_compile_definitions(strategy_abi_current PRIVATE "PF_LIVE_ABI_STAMP=${_pf_abi_current}")
@@ -4729,7 +4730,7 @@ if(UNIX)
             --abi-epoch ${_pf_abi_first_current}
             $<TARGET_FILE:strategy_abi_previous> $<TARGET_FILE:strategy_abi_current>
             $<TARGET_FILE:strategy_abi_stamp_4> $<TARGET_FILE:strategy_abi_stamp_5>
-            $<TARGET_FILE:strategy_abi_stamp_6>)
+            $<TARGET_FILE:strategy_abi_stamp_6> $<TARGET_FILE:strategy_abi_stamp_7>)
 endif()
 
 # Lane REL10: the four spellings ADR-0001 "Deprecated public spellings"

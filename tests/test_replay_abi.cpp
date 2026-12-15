@@ -32,7 +32,7 @@ struct Report {
 
 void check_frozen_layouts() {
     // expectation corrected: 7 -> 8, because the native callback table lost two slots.
-    static_assert(PF_ABI_VERSION == 8, "strategy module ABI version changed");
+    static_assert(PF_ABI_VERSION == 9, "strategy module ABI version changed");
     static_assert(offsetof(pf_equity_stats_t, sharpe_monthly) == 48,
                   "pf_equity_stats_t::sharpe_monthly moved");
     static_assert(offsetof(pf_equity_stats_t, sortino_monthly) == 56,

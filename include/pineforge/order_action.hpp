@@ -15,7 +15,7 @@
 namespace pineforge {
 enum class CommissionType { PERCENT = 0, CASH_PER_ORDER = 1, CASH_PER_CONTRACT = 2 };
 
-inline namespace engine_script_run_v21 {
+inline namespace engine_script_run_v22 {
 class NativeExecutionConsumer;
 
 // Subscribe to completed stretches of the confirmed OHLC path. The

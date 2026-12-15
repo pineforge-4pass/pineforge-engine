@@ -2,7 +2,7 @@ diff --git a/src/native_execution_consumer.cpp b/src/native_execution_consumer.c
 --- a/src/native_execution_consumer.cpp
 +++ b/src/native_execution_consumer.cpp
 @@ -16419,7 +16419,7 @@
- namespace pineforge::engine_script_run_v21 {
+ namespace pineforge::engine_script_run_v22 {
  
  bool NativeExecutionConsumer::dormant_segment_finite(double from, double to) noexcept {
 -    return std::isfinite(from) && std::isfinite(to);

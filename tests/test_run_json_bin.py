@@ -487,7 +487,7 @@ def test_native_csv_binary_report_bytes(tmp_path):
 
 
 def check_strategy_module_abi_epoch(first_current, previous_path, current_path, stamp_4_path,
-                                    stamp_5_path, stamp_6_path):
+                                    stamp_5_path, stamp_6_path, stamp_7_path):
     """Check refusal of old stamps and acceptance of the current stamp."""
     import re
 
@@ -508,7 +508,7 @@ def check_strategy_module_abi_epoch(first_current, previous_path, current_path, 
 
     # Check the preceding ABI first, then retain the historical cases.
     for stamp, path in ((previous_stamp, previous_path), (4, stamp_4_path), (5, stamp_5_path),
-                        (6, stamp_6_path)):
+                        (6, stamp_6_path), (7, stamp_7_path)):
         module = open_module(path)
         with pytest.raises(run_json.StrategyLibraryError) as refusal:
             run_json.load_strategy(Path(path))
@@ -538,9 +538,9 @@ def check_strategy_module_abi_epoch(first_current, previous_path, current_path, 
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 8 or sys.argv[1] != "--abi-epoch":
+    if len(sys.argv) != 9 or sys.argv[1] != "--abi-epoch":
         raise SystemExit(
             "usage: test_run_json_bin.py --abi-epoch FIRST_CURRENT_ABI "
-            "PREVIOUS_MODULE CURRENT_MODULE STAMP_4_MODULE STAMP_5_MODULE STAMP_6_MODULE")
+            "PREVIOUS_MODULE CURRENT_MODULE STAMP_4_MODULE STAMP_5_MODULE STAMP_6_MODULE STAMP_7_MODULE")
     check_strategy_module_abi_epoch(*sys.argv[2:])
     print("strategy module ABI epoch: previous stamp refused; current stamp accepted")

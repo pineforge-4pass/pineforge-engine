@@ -99,7 +99,7 @@ void report_free(pf_report_t* report) {
 #include <type_traits>
 
 // expectation corrected: 7 -> 8, because the native callback table lost two slots.
-static_assert(PF_ABI_VERSION == 8, "strategy module ABI version changed");
+static_assert(PF_ABI_VERSION == 9, "strategy module ABI version changed");
 static_assert(sizeof(pf_metrics_t) == 768, "the complete metrics block is unchanged");
 static_assert(std::is_standard_layout<pf_report_envelope_v1>::value,
               "the envelope must remain usable by C consumers");

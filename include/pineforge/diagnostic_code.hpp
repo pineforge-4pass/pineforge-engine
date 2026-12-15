@@ -145,6 +145,7 @@ enum class DiagnosticCode : std::uint16_t {
     range_levels = 1130,
     directional_levels = 1131,
     close_levels = 1132,
+    country = 1133,
 
     to_account = 1200,
     to_instrument = 1201,

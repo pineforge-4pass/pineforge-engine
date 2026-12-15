@@ -294,7 +294,7 @@ NativeConfigValues parse_native_config(const std::string& text) {
     only_fields(run, {"session_key", "run_number"});
     only_fields(clock, {"input_tf", "script_tf", "timezone", "session", "chart_timezone"});
     only_fields(instrument, {"ticker", "tickerid", "type", "currency", "basecurrency", "description",
-                             "volumetype"});
+                             "country", "session_corrections", "session_holidays", "volumetype"});
     only_fields(execution, {"initial_capital", "point_value", "account_fx", "price_tick",
                             "slippage_ticks", "fee_kind", "fee_value", "quantity_grid",
                             "close_execution", "max_abs_units", "max_open_lots",
@@ -315,6 +315,25 @@ NativeConfigValues parse_native_config(const std::string& text) {
     n.currency = require_text(instrument, "currency");
     n.basecurrency = require_text(instrument, "basecurrency");
     n.description = require_text(instrument, "description");
+    if (instrument.members.count("country")) n.country = require_text(instrument, "country");
+    if (instrument.members.count("session_corrections")) {
+        const auto& rows = instrument.at("session_corrections");
+        if (rows.kind != Json::Kind::Array) throw std::runtime_error("expected session corrections");
+        for (const auto& row : rows.items) {
+            if (row.kind != Json::Kind::Array || row.items.size() != 2)
+                throw std::runtime_error("expected [yyyymmdd, session]");
+            const auto session = row.items[1].text();
+            if (session.find('\0') != std::string::npos || !semantic_utf8(session))
+                throw std::runtime_error("invalid session text");
+            n.session_corrections.emplace_back(row.items[0].integer<std::int32_t>(), session);
+        }
+    }
+    if (instrument.members.count("session_holidays")) {
+        const auto& rows = instrument.at("session_holidays");
+        if (rows.kind != Json::Kind::Array) throw std::runtime_error("expected session holidays");
+        for (const auto& date : rows.items)
+            n.session_holidays.push_back(date.integer<std::int32_t>());
+    }
     n.volumetype = require_text(instrument, "volumetype");
     n.initial_capital = require_real(execution, "initial_capital");
     n.point_value = require_real(execution, "point_value");
@@ -405,6 +424,9 @@ pineforge::NativeRunSpec native_run_spec(const NativeConfigValues& native) {
     spec.currency = native.currency;
     spec.basecurrency = native.basecurrency;
     spec.description = native.description;
+    spec.country = native.country;
+    spec.session_corrections = native.session_corrections;
+    spec.session_holidays = native.session_holidays;
     spec.volumetype = native.volumetype;
     spec.timezone = native.timezone;
     spec.session = native.session;
@@ -739,8 +761,15 @@ std::string identity_document(const LegacyIdentityFields& fields, const std::str
         overrides.items.push_back(
             Json::object({{"key", Json::string(k)}, {"value", Json::string(v)}}));
     Json metadata = Json::object({});
-    for (const auto& [k, v] : fields.syminfo)
-        metadata.members[k] = Json::string(v);
+    for (const auto& [k, v] : fields.syminfo) {
+        if (k == "session_corrections" || k == "session_holidays") {
+            auto& rows = metadata.members[k];
+            rows.kind = Json::Kind::Array;
+            rows.items.push_back(Json::string(v));
+        } else {
+            metadata.members[k] = Json::string(v);
+        }
+    }
     j.members["syminfo"] = metadata;
     j.members["inputs"] = input;
     j.members["overrides"] = overrides;
@@ -802,6 +831,21 @@ std::string native_identity_document(const NativeConfigValues& native, const std
         {"name", Json::string(name)},
         {"webhook", Json::string(webhook)},
     });
+    auto& instrument = j.members["instrument"].members;
+    if (!native.country.empty()) instrument["country"] = Json::string(native.country);
+    for (const auto& [date, session] : native.session_corrections) {
+        auto& rows = instrument["session_corrections"];
+        rows.kind = Json::Kind::Array;
+        Json row;
+        row.kind = Json::Kind::Array;
+        row.items = {json_u64(date), Json::string(session)};
+        rows.items.push_back(std::move(row));
+    }
+    for (const auto date : native.session_holidays) {
+        auto& rows = instrument["session_holidays"];
+        rows.kind = Json::Kind::Array;
+        rows.items.push_back(json_u64(date));
+    }
     return j.dump();
 }
 

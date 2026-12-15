@@ -1851,11 +1851,17 @@ void source::PineStrategyHost::prepare_foreign_security_sites(
         info.session.clear();
         info.volumetype.clear();
         info.description.clear();
+        info.country.clear();
+        info.session_corrections.clear();
+        info.session_holidays.clear();
         info.mintick = std::numeric_limits<double>::quiet_NaN();
         info.pointvalue = std::numeric_limits<double>::quiet_NaN();
         info.qty_step = 0.0;
         if (known != nullptr) {
             info.type = known->type;
+            info.country = known->country;
+            info.session_corrections = known->session_corrections;
+            info.session_holidays = known->session_holidays;
             info.timezone = known->timezone;
             info.session = known->session;
             info.currency = known->currency;
@@ -2229,6 +2235,17 @@ bool source::PineStrategyHost::set_symbol_facts(const std::string& key,
                            "valid must be \"true\" or \"false\", got '" + value + "'");
     } else if (field == "type") {
         candidate.type = value;
+    } else if (field == "country") {
+        candidate.country = value;
+    } else if (field == "session_corrections") {
+        const auto date = parse_session_date(std::string_view(value).substr(0, 8));
+        if (!date || value.size() < 9 || value[8] != '=')
+            return refuse("session_date_invalid", "expected yyyymmdd=session");
+        candidate.session_corrections.emplace_back(date, value.substr(9));
+    } else if (field == "session_holidays") {
+        const auto date = parse_session_date(value);
+        if (!date) return refuse("session_date_invalid", "expected yyyymmdd");
+        candidate.session_holidays.push_back(date);
     } else if (field == "timezone") {
         candidate.timezone = value;
     } else if (field == "session") {
@@ -2378,6 +2395,7 @@ std::uint64_t source::PineStrategyHost::calculate_symbol_data_digest(
         f.b(facts.valid.has_value());
         if (facts.valid) f.b(*facts.valid);
         f.s(facts.type);
+        hash_symbol_metadata(f, facts);
         f.s(facts.timezone);
         f.s(facts.session);
         f.s(facts.currency);

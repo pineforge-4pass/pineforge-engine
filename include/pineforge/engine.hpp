@@ -434,7 +434,7 @@ static_assert(sizeof(ReportEnvelopeV1) == sizeof(pf_report_envelope_v1),
 
 // Reopened here so the row source and the engine it borrows live in the same
 // ABI epoch (the inline namespace is the same one that holds BacktestEngine).
-inline namespace engine_script_run_v21 {
+inline namespace engine_script_run_v22 {
 class BacktestEngine;
 
 // O1 R12: the terminal range-end row source.
@@ -533,7 +533,7 @@ private:
     friend class BacktestEngine;
     void release() noexcept;
 };
-}  // inline namespace engine_script_run_v21
+}  // inline namespace engine_script_run_v22
 
 using ExitLegLifecycle = exit_legs::Lifecycle;
 
@@ -595,6 +595,9 @@ struct SymInfo {
     std::string session = "24x7";
     std::string volumetype = "base";
     std::string description = "";
+    std::string country;
+    SessionCorrections session_corrections;
+    SessionHolidays session_holidays;
     double mintick = 0.0; // Zero leaves the increment for the run to supply.
     double pointvalue = 1.0;
     // A declared quantity step takes precedence over a minimum contract.
@@ -616,7 +619,7 @@ using InputsMap = std::unordered_map<std::string, std::string>;
 // v6 adds explicit owner-bound exit-leg activation and Pine placement evidence.
 // Version the mangled class name so older headers' member offsets/vtable cannot
 // silently bind out-of-line members of this different object layout.
-inline namespace engine_script_run_v21 {
+inline namespace engine_script_run_v22 {
 // The fold broker_state_hash() is built on: FNV-1a over a canonical byte
 // spelling of each value (-0.0 folds as 0.0, every NaN as one quiet NaN, a
 // string as its length then its bytes). It is a public, complete type because
@@ -2500,7 +2503,7 @@ public:
     }
     // Generic string-field injection for the remaining OHLCV-less syminfo
     // members (ticker / tickerid / currency / basecurrency / description /
-    // volumetype / type). Unknown keys and empty values are ignored; returns
+    // country / volumetype / type). Unknown keys and empty values are ignored; returns
     // true when a field was set.
     // The session mode supplies a fallback when a break cannot be resolved.
     bool set_syminfo_string(const std::string& key, const std::string& value) {
@@ -2514,6 +2517,7 @@ public:
         case Code::denomination: syminfo_.currency = value; return true;
         case Code::base_denomination: syminfo_.basecurrency = value; return true;
         case Code::summary: syminfo_.description = value; return true;
+        case Code::country: syminfo_.country = value; return true;
         case Code::quantity_kind: syminfo_.volumetype = value; return true;
         case Code::session_mode: {
             const auto mode = detail::input_code(value);
@@ -2523,6 +2527,18 @@ public:
         }
         default: return false;
         }
+    }
+    bool add_session_correction(std::int32_t date, const char* session) {
+        guard_native_mutation("add_session_correction");
+        if (!session || !valid_session_date(date)) return false;
+        syminfo_.session_corrections.emplace_back(date, session);
+        return true;
+    }
+    bool add_session_holiday(std::int32_t date) {
+        guard_native_mutation("add_session_holiday");
+        if (!valid_session_date(date)) return false;
+        syminfo_.session_holidays.push_back(date);
+        return true;
     }
     // Runtime syminfo injection (by design — the engine stores no instrument
     // metadata of its own; the harness supplies it per run). mintick drives the
@@ -3263,7 +3279,7 @@ public:
 
 inline constexpr std::size_t kReportSinkHeldEquityPoints = 1;
 
-} // inline namespace engine_script_run_v21
+} // inline namespace engine_script_run_v22
 } // namespace pineforge
 
 // Optional metrics C entry points, implemented in engine_report.cpp and

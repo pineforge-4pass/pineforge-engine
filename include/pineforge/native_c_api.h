@@ -1340,7 +1340,10 @@ typedef enum pf_native_spec_field_e {
     PF_NATIVE_SPEC_FIELD_INSTRUMENT_FEED_BARS        = 68,
     PF_NATIVE_SPEC_FIELD_INSTRUMENT_FEED_CLOSE       = 69,
     PF_NATIVE_SPEC_FIELD_INSTRUMENT_FEED_COLUMNS     = 70,
-    PF_NATIVE_SPEC_FIELD_SUBSCRIPTION_INSTRUMENT     = 71
+    PF_NATIVE_SPEC_FIELD_SUBSCRIPTION_INSTRUMENT     = 71,
+    PF_NATIVE_SPEC_FIELD_COUNTRY                     = 72,
+    PF_NATIVE_SPEC_FIELD_SESSION_CORRECTIONS         = 73,
+    PF_NATIVE_SPEC_FIELD_SESSION_HOLIDAYS            = 74
 } pf_native_spec_field_t;
 
 /** Why an append was refused — `NativeAuxiliaryAppendError`: the `error`

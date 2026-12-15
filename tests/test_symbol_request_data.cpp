@@ -113,6 +113,7 @@ public:
     std::vector<double> close, column;
     std::vector<double> requested_ticks, chart_ticks;
     std::vector<std::string> type;
+    SymInfo chart_info, requested_info;
     double close_ = na<double>(), column_ = na<double>();
     double requested_tick_ = na<double>();
     std::string type_;
@@ -124,10 +125,12 @@ public:
         close_ = bar.close;
         column_ = security_column_value(sec_id, "carry");
         type_ = syminfo_.type;
+        requested_info = syminfo_;
         requested_tick_ = syminfo_mintick_;
     }
     void clear_security(int) override { close_ = na<double>(); }
     void on_source_bar(const Bar&) override {
+        chart_info = syminfo_;
         if (read_series) series.push_back(recorded_series_value(key));
         close.push_back(close_);
         column.push_back(column_);
@@ -136,6 +139,56 @@ public:
         chart_ticks.push_back(syminfo_mintick_);
     }
 };
+
+void supplied_symbol_metadata() {
+    scenario = "supplied symbol metadata";
+    const auto chart = daily_chart(2);
+    const auto run = [&](Reader& reader) {
+        prime(reader);
+        reader.read_series = false;
+        reader.run(chart.data(), static_cast<int>(chart.size()), "D", "D", false, 4,
+                   MagnifierDistribution::ENDPOINTS);
+        CHECK(reader.last_error().empty());
+        CHECK(reader.close.size() == chart.size());
+        return reader.broker_state_hash();
+    };
+    Reader empty;
+    run(empty);
+    CHECK(empty.chart_info.country.empty());
+    CHECK(empty.chart_info.session_corrections.empty());
+    CHECK(empty.chart_info.session_holidays.empty());
+
+    const auto with_rows = [&](const char* country, bool correction) {
+        Reader reader;
+        const auto s = handle(reader);
+        CHECK(strategy_set_syminfo_string(s, "country", country) == 0);
+        if (correction)
+            CHECK(strategy_add_syminfo_session_correction(s, 20300102, "0930-1300") == 0);
+        CHECK(strategy_add_syminfo_session_holiday(s, 20300103) == 0);
+        const auto hash = run(reader);
+        CHECK(reader.chart_info.country == country);
+        const auto& rows = reader.chart_info.session_corrections;
+        CHECK(rows.size() == (correction ? 1u : 0u));
+        if (correction && !rows.empty()) {
+            CHECK(rows.front().first == 20300102);
+            CHECK(rows.front().second == "0930-1300");
+        }
+        CHECK(reader.chart_info.session_holidays == std::vector<std::int32_t>{20300103});
+        return hash;
+    };
+    const auto supplied = with_rows("XX", true);
+    CHECK(supplied != with_rows("YY", true));
+    CHECK(supplied != with_rows("XX", false));
+
+    Reader refused;
+    const auto s = handle(refused);
+    CHECK(strategy_add_syminfo_session_correction(s, 20300230, "0930-1300") != 0);
+    CHECK(strategy_add_syminfo_session_correction(s, 20300102, nullptr) != 0);
+    CHECK(strategy_add_syminfo_session_holiday(s, 20300229) != 0);
+    run(refused);
+    CHECK(refused.chart_info.session_corrections.empty());
+    CHECK(refused.chart_info.session_holidays.empty());
+}
 
 // ---- 1. the recorded series -------------------------------------------------
 
@@ -224,6 +277,12 @@ void setters_install_a_foreign_site() {
     reader.read_series = false;
     reader.set_syminfo_mintick(0.25);
     const pf_strategy_t s = handle(reader);
+    CHECK(strategy_set_syminfo_string(s, "country", "XX") == 0);
+    CHECK(strategy_add_syminfo_session_correction(s, 20300102, "0930-1300") == 0);
+    CHECK(strategy_add_syminfo_session_holiday(s, 20300103) == 0);
+    CHECK(strategy_set_symbol_facts(s, "SYN:US10Y", "country", "YY") == 0);
+    CHECK(strategy_set_symbol_facts(s, "SYN:US10Y", "session_corrections", "20300104=1000-1200") == 0);
+    CHECK(strategy_set_symbol_facts(s, "SYN:US10Y", "session_holidays", "20300105") == 0);
     CHECK(strategy_set_symbol_feed(s, "SYN:US10Y", "1D", bars.data(), closes.data(),
                                    static_cast<int>(bars.size())) == 0);
     CHECK(strategy_set_symbol_feed_column(s, "SYN:US10Y", "D", "carry", carry.data(),
@@ -235,6 +294,15 @@ void setters_install_a_foreign_site() {
                MagnifierDistribution::ENDPOINTS);
     CHECK(reader.last_error().empty());
     CHECK(reader.close.size() == chart.size());
+    CHECK(reader.chart_info.country == "XX");
+    CHECK(reader.requested_info.country == "YY");
+    CHECK(reader.chart_info.session_corrections.size() == 1
+          && reader.chart_info.session_corrections.front().first == 20300102);
+    CHECK(reader.requested_info.session_corrections.size() == 1
+          && reader.requested_info.session_corrections.front().first == 20300104
+          && reader.requested_info.session_corrections.front().second == "1000-1200");
+    CHECK(reader.chart_info.session_holidays == std::vector<std::int32_t>{20300103});
+    CHECK(reader.requested_info.session_holidays == std::vector<std::int32_t>{20300105});
     for (std::size_t j = 0; j < reader.close.size(); ++j) {
         CHECK(reader.chart_ticks[j] == 0.25);
         if (j == 0) {
@@ -428,6 +496,7 @@ static_assert(OverloadProbe::Binds<OverloadProbe, const std::string&>::value,
 }  // namespace
 
 int main() {
+    supplied_symbol_metadata();
     recorded_series_exact_on_event_bars();
     setters_install_a_foreign_site();
     argument_refusals();

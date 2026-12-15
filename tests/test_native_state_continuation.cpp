@@ -58,7 +58,7 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v21 {
+inline namespace engine_script_run_v22 {
 
 // One member of the fold list, perturbed and restored in place.
 struct FoldField {
@@ -403,7 +403,7 @@ struct NativeExecutionConsumerProbe {
     }
 };
 
-}  // inline namespace engine_script_run_v21
+}  // inline namespace engine_script_run_v22
 }  // namespace pineforge
 
 using namespace pineforge;

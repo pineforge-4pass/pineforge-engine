@@ -8745,7 +8745,7 @@ ScratchStatus PayloadReadback::visit(
 } // namespace pineforge::detail
 
 namespace pineforge {
-inline namespace engine_script_run_v21 {
+inline namespace engine_script_run_v22 {
 namespace {
 bool reader_visible(const native_order::LiveRequest& live) noexcept {
     const auto* wait = std::get_if<native_order::WaitForApplied>(&live.request().owner);
@@ -8863,13 +8863,13 @@ detail::ScratchStatus NativeStrategyHost::visit_native_open_lot_values(
     }
     return detail::ScratchStatus::ok;
 }
-} // inline namespace engine_script_run_v21
+} // inline namespace engine_script_run_v22
 } // namespace pineforge
 
 // The consumer reads BookSpill through these internal bridges; its archive
 // helpers stay private to this translation unit, preserving the public ABI.
 namespace pineforge {
-inline namespace engine_script_run_v21 {
+inline namespace engine_script_run_v22 {
 
 bool NativeExecutionConsumer::match_book_fast_path_ok(
         const native_order::EvaluationContext& context) const noexcept {
@@ -9003,5 +9003,5 @@ bool NativeExecutionConsumer::dormant_driver_permitted(
         requests_, context, limit ? 0U : 1U);
 }
 
-} // inline namespace engine_script_run_v21
+} // inline namespace engine_script_run_v22
 } // namespace pineforge

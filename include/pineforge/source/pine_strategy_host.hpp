@@ -161,6 +161,9 @@ struct SymbolFacts {
     std::string canonical;
     std::optional<bool> valid;
     std::string type;
+    std::string country;
+    SessionCorrections session_corrections;
+    SessionHolidays session_holidays;
     std::string timezone;
     std::string session;
     std::string currency;

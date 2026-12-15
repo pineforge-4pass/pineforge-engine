@@ -14,7 +14,7 @@
 #include <vector>
 
 namespace pineforge {
-inline namespace engine_script_run_v21 { class ScriptBucketCursor; }
+inline namespace engine_script_run_v22 { class ScriptBucketCursor; }
 }
 
 namespace pineforge::source {

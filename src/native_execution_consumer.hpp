@@ -46,7 +46,7 @@ inline bool has_explicit_units(const OrderIntent& intent) noexcept {
 }
 
 namespace pineforge {
-inline namespace engine_script_run_v21 {
+inline namespace engine_script_run_v22 {
 class LiveReportAccumulator;
 // Lookup state a host derives from its own bookkeeping and cannot keep in its
 // own object -- a generated script's ABI fixes that object's layout -- parked
@@ -3343,7 +3343,7 @@ private:
     Flags last_{};
 };
 
-}  // inline namespace engine_script_run_v21
+}  // inline namespace engine_script_run_v22
 }  // namespace pineforge
 
 // Runtime-private selected metric entry points. The two sources

@@ -2,8 +2,49 @@
 #include <cstdint>
 #include <ctime>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace pineforge {
+
+// Local civil dates in the instrument's own time zone, in supplied order.
+using SessionCorrections = std::vector<std::pair<std::int32_t, std::string>>;
+using SessionHolidays = std::vector<std::int32_t>;
+
+inline bool valid_session_date(std::int32_t date) noexcept {
+    if (date < 10000101 || date > 99991231) return false;
+    const int year = date / 10000, month = date / 100 % 100, day = date % 100;
+    if (month < 1 || month > 12 || day < 1) return false;
+    constexpr int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    return day <= days[month - 1] + (month == 2 && leap);
+}
+
+inline std::int32_t parse_session_date(std::string_view text) noexcept {
+    if (text.size() != 8) return 0;
+    std::int32_t date = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9') return 0;
+        date = date * 10 + (c - '0');
+    }
+    return valid_session_date(date) ? date : 0;
+}
+
+template<class Sink, class Symbol>
+inline void hash_symbol_metadata(Sink& f, const Symbol& symbol) {
+    if (symbol.country.empty() && symbol.session_corrections.empty()
+        && symbol.session_holidays.empty()) return;
+    f.s("symbol-local-dates/v1");
+    f.s(symbol.country);
+    f.u(symbol.session_corrections.size());
+    for (const auto& row : symbol.session_corrections) {
+        f.u(row.first);
+        f.s(row.second);
+    }
+    f.u(symbol.session_holidays.size());
+    for (const auto date : symbol.session_holidays) f.u(date);
+}
 
 // TradingView accepts fixed-offset names like "GMT+1" / "UTC-5" with the
 // human-readable sign convention. POSIX TZ strings use the opposite sign, so

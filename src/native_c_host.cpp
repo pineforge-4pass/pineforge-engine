@@ -61,6 +61,23 @@
 #pragma GCC diagnostic error "-Wswitch"
 #endif
 
+namespace pineforge {
+bool copy_native_symbol_metadata(const pf_native_run_spec_v1& in, NativeRunSpec& out) {
+    if (in.struct_size != sizeof(in)) return true;
+    if ((in.session_correction_count && !in.session_corrections)
+        || (in.session_holiday_count && !in.session_holidays)) return false;
+    if (in.country) out.country = in.country;
+    for (std::size_t i = 0; i < in.session_correction_count; ++i) {
+        const auto& row = in.session_corrections[i];
+        if (!row.session) return false;
+        out.session_corrections.emplace_back(row.yyyymmdd, row.session);
+    }
+    if (in.session_holiday_count)
+        out.session_holidays.assign(in.session_holidays, in.session_holidays + in.session_holiday_count);
+    return true;
+}
+}  // namespace pineforge
+
 namespace {
 
 using pineforge::Bar;
@@ -818,6 +835,9 @@ PF_PIN_WORD(pineforge::NativeRunSpecField::InstrumentFeedColumns,
             PF_NATIVE_SPEC_FIELD_INSTRUMENT_FEED_COLUMNS);
 PF_PIN_WORD(pineforge::NativeRunSpecField::SubscriptionInstrument,
             PF_NATIVE_SPEC_FIELD_SUBSCRIPTION_INSTRUMENT);
+PF_PIN_WORD(pineforge::NativeRunSpecField::Country, PF_NATIVE_SPEC_FIELD_COUNTRY);
+PF_PIN_WORD(pineforge::NativeRunSpecField::SessionCorrections, PF_NATIVE_SPEC_FIELD_SESSION_CORRECTIONS);
+PF_PIN_WORD(pineforge::NativeRunSpecField::SessionHolidays, PF_NATIVE_SPEC_FIELD_SESSION_HOLIDAYS);
 PF_PIN_WORD(pineforge::NativeFxCurveError::None, PF_NATIVE_FX_CURVE_ERROR_NONE);
 PF_PIN_WORD(pineforge::NativeFxCurveError::LengthMismatch,
             PF_NATIVE_FX_CURVE_ERROR_LENGTH_MISMATCH);
@@ -1280,6 +1300,9 @@ constexpr std::uint32_t c_word(pineforge::NativeRunSpecField value) noexcept {
     case V::InstrumentFeedClose: return PF_NATIVE_SPEC_FIELD_INSTRUMENT_FEED_CLOSE;
     case V::InstrumentFeedColumns: return PF_NATIVE_SPEC_FIELD_INSTRUMENT_FEED_COLUMNS;
     case V::SubscriptionInstrument: return PF_NATIVE_SPEC_FIELD_SUBSCRIPTION_INSTRUMENT;
+    case V::Country: return PF_NATIVE_SPEC_FIELD_COUNTRY;
+    case V::SessionCorrections: return PF_NATIVE_SPEC_FIELD_SESSION_CORRECTIONS;
+    case V::SessionHolidays: return PF_NATIVE_SPEC_FIELD_SESSION_HOLIDAYS;
     }
     return static_cast<std::uint32_t>(value);
 }
@@ -3044,6 +3067,7 @@ int translate_base_spec(const pf_native_run_spec_v1& in, pineforge::NativeRunSpe
     out.currency = in.currency;
     out.basecurrency = in.basecurrency;
     out.description = in.description;
+    if (!pineforge::copy_native_symbol_metadata(in, out)) return PF_NATIVE_E_ARGUMENT;
     out.volumetype = in.volumetype;
     out.timezone = in.timezone;
     out.session = in.session;
@@ -4139,7 +4163,8 @@ PF_API int strategy_configure_native_ext_result_v1(
             static_cast<uint32_t>(offsetof(pf_native_run_spec_v1, limit_fill_penetration_ticks));
         constexpr uint32_t kV1CurrentSize =
             static_cast<uint32_t>(sizeof(pf_native_run_spec_v1));
-        if (base->struct_size != kV1LegacySize && base->struct_size != kV1CurrentSize) {
+        if (base->struct_size != kV1LegacySize && base->struct_size != kV1CurrentSize
+            && base->struct_size != offsetof(pf_native_run_spec_v1, country)) {
             return c_refuse(host, PF_NATIVE_E_STRUCT);
         }
         /* Six published layouts, and only six: the base one the lane
@@ -4188,7 +4213,7 @@ PF_API int strategy_configure_native_ext_result_v1(
         if (int rc = translate_base_spec(*base, spec); rc != PF_NATIVE_OK) {
             return c_refuse(host, rc);
         }
-        if (base->struct_size >= kV1CurrentSize) {
+        if (base->struct_size != kV1LegacySize) {
             spec.limit_fill_penetration_ticks = base->limit_fill_penetration_ticks;
         }
         if (int rc = apply_spec_ext(spec, *ext, has_risk_tail, has_policy_tail,

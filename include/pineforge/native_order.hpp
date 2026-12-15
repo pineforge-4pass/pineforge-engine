@@ -37,7 +37,7 @@ struct ReadThroughCacheStats;
 // so the friends below name that one class and no other.
 namespace pineforge {
 struct CacheCapacity;
-inline namespace engine_script_run_v21 {
+inline namespace engine_script_run_v22 {
 class NativeExecutionConsumer;
 }
 }
@@ -2427,7 +2427,7 @@ private:
     friend class PreparedExecution;
     // The matcher reuses a row it scanned outside the heap through the place
     // its walk found the row at (book_generation, hold_scanned below).
-    friend class ::pineforge::engine_script_run_v21::NativeExecutionConsumer;
+    friend class ::pineforge::engine_script_run_v22::NativeExecutionConsumer;
     friend void stage_limit_penetration_policy(const WorkingRequestCore&,
                                               LimitPenetrationPolicy);
 
@@ -3015,7 +3015,7 @@ public:
 
     private:
         friend class LiveView;
-        friend class ::pineforge::engine_script_run_v21::NativeExecutionConsumer;
+        friend class ::pineforge::engine_script_run_v22::NativeExecutionConsumer;
         const_iterator(const WorkingRequestCore* core, BookCursor cursor) noexcept
             : core_(core), cursor_(cursor) {}
         // The spilled table's offset of the row the iterator stands on, 0

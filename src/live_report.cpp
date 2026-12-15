@@ -11,7 +11,7 @@
 #include <stdexcept>
 
 namespace pineforge {
-inline namespace engine_script_run_v21 {
+inline namespace engine_script_run_v22 {
 
 struct LiveReportAccumulator::State {
     const BacktestEngine* owner = nullptr;

@@ -103,7 +103,8 @@
  *  current full native C callback table for host-sized cohort and waiting
  *  book closes and for vetoes before settlement. Earlier table lengths
  *  require both slots to be NULL wherever present. */
-#define PF_ABI_VERSION 8
+/* ABI 9 appends the symbol's country, session corrections and holidays to the native run spec. */
+#define PF_ABI_VERSION 9
 
 /** Feature probe for the opt-in split chart/request.security feed boundary.
  *  When defined, #strategy_set_aux_security_feed is available. */
@@ -482,7 +483,13 @@ typedef enum pf_native_spec_optional_e {
     PF_NATIVE_SPEC_OPTIONAL_MAX_OPEN_LOTS           = 1u << 3  /**< `max_open_lots`. */
 } pf_native_spec_optional_t;
 
-/** Versioned native run specification. All string pointers are non-null.
+/** One supplied session override in the symbol's local time. */
+typedef struct pf_session_correction_v1 {
+    int32_t yyyymmdd;
+    const char* session;
+} pf_session_correction_v1;
+
+/** Versioned native run specification. String pointers except country are non-null.
  *  session may be empty (all-day literal). session_key, timeframes, timezone
  *  and tickerid are nonempty. `optional_mask` carries
  *  #pf_native_spec_optional_t bits.
@@ -510,7 +517,9 @@ typedef enum pf_native_spec_optional_e {
  *  Append-only `struct_size` versioning (within PINEFORGE_VERSION_MAJOR):
  *  callers set `struct_size = sizeof(pf_native_run_spec_v1)`. Callers compiled
  *  against the pre-penetration prefix (ending at `max_open_lots`) pass that
- *  smaller `struct_size` and default `limit_fill_penetration_ticks` to 0;
+ *  smaller `struct_size` and default `limit_fill_penetration_ticks` to 0.
+ *  Both that prefix and the one ending at `limit_fill_penetration_ticks`
+ *  omit country and both lists. Arrays are copied during configuration;
  *  any other `struct_size` is refused. */
 typedef struct pf_native_run_spec_v1 {
     uint32_t struct_size;
@@ -524,6 +533,11 @@ typedef struct pf_native_run_spec_v1 {
     double quantity_grid, max_abs_units, initial_margin_fraction;
     uint64_t max_open_lots;
     uint32_t limit_fill_penetration_ticks;
+    const char* country;
+    const pf_session_correction_v1* session_corrections;
+    size_t session_correction_count;
+    const int32_t* session_holidays;
+    size_t session_holiday_count;
 } pf_native_run_spec_v1;
 
 /** Apply a native v1 specification. Returns 0 on success, -1 on failure.
@@ -1730,13 +1744,20 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
 
 /** Set one of the remaining string members of ``syminfo`` by Pine member
  *  name: "ticker", "tickerid", "currency", "basecurrency", "description",
- *  "volumetype" (and "type"). Returns 0 when set, -1 for an unknown key,
+ *  "country", "volumetype" (and "type"). Returns 0 when set, -1 for an unknown key,
  *  empty value or NULL. Call before #run_backtest / #run_backtest_full.
  *  When chart bars do not identify a break, "session_legs" retains the
  *  range ("leg") or trading day ("day", default) setting; other values
  *  return -1. In the session string, a comma starts a risk day; `U` continues it. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value);
+
+/** Append a local date and that day's session text. Return 0 on success,
+ *  -1 for an invalid date, NULL handle or NULL session. */
+PF_API int strategy_add_syminfo_session_correction(pf_strategy_t s, int32_t yyyymmdd, const char* session);
+
+/** Append a local holiday. Return 0 on success, -1 for an invalid date or NULL handle. */
+PF_API int strategy_add_syminfo_session_holiday(pf_strategy_t s, int32_t yyyymmdd);
 
 /** Set the instrument tick size (``syminfo.mintick``, default 0.01). Drives the
  *  directional stop-entry snap and ``slippage = N*mintick`` economics. Set
@@ -1918,8 +1939,10 @@ PF_API int strategy_set_symbol_feed_column(pf_strategy_t s, const char* key,
 #ifdef PINEFORGE_HAS_SYMBOL_FACTS_V1
 /** Set one fact of the symbol a request site names by @p key: @p field is
  *  one of @c "canonical", @c "valid" (@c "true" / @c "false"), @c "type",
- *  @c "timezone", @c "session", @c "currency" or @c "mintick" (a positive
- *  decimal). Inside that site's expression @c syminfo.* reads these facts
+ *  @c "timezone", @c "session", @c "currency", @c "country" or @c "mintick"
+ *  (a positive decimal). Each @c "session_corrections" value appends one
+ *  yyyymmdd=session row and each @c "session_holidays" value one yyyymmdd.
+ *  Inside that site's expression @c syminfo.* reads these facts
  *  (@c syminfo.tickerid reads @p key itself). A symbol whose @c valid is
  *  @c "false" makes a site with @c ignore_invalid_symbol read na and fails
  *  any other site's run closed. Facts only describe an installed feed, so
@@ -2289,7 +2312,8 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
 
 /** Exact C++ engine layout accepted by the live report accumulator.
  *  Bump whenever that layout changes, independently of #PF_ABI_VERSION. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 24u
+/* Layout 25 includes the additional symbol metadata in the engine and native state. */
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 25u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a BacktestEngine with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.

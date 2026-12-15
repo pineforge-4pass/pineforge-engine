@@ -41,6 +41,8 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_set_syminfo_session",
     "strategy_set_syminfo_type",
     "strategy_set_syminfo_string",
+    "strategy_add_syminfo_session_correction",
+    "strategy_add_syminfo_session_holiday",
     "strategy_set_syminfo_mintick",
     "strategy_set_syminfo_tick_table",
     "strategy_set_syminfo_pointvalue",
@@ -165,7 +167,7 @@ RUNTIME_HEADERS = (
     "report_sink.h",
 )
 
-# Source inventory: pineforge.h 123 + observer 3 + window 3 + sink 5.
+# Source inventory: pineforge.h 125 + observer 3 + window 3 + sink 5.
 # strategy_set_account_currency_fx_scalar brought the counts to 126/106.
 # strategy_release_run_results_v1 brought the counts to 127/107.
 # expectation corrected: 127 -> 128 and 107 -> 108, because pineforge.h declares
@@ -180,9 +182,11 @@ RUNTIME_HEADERS = (
 # declares and c_abi.cpp implements strategy_set_aux_security_finer_feed (#1339).
 # The trade totals setter and the live calculation each add a declaration
 # in pineforge.h and a definition in c_abi.cpp.
-EXPECTED_PUBLIC_DECLARATIONS = 134
+# The declaration and implementation counts include one entry for session
+# corrections and one for holidays.
+EXPECTED_PUBLIC_DECLARATIONS = 136
 # Twenty declarations remain generated.
-EXPECTED_RUNTIME_IMPLEMENTATIONS = 114
+EXPECTED_RUNTIME_IMPLEMENTATIONS = 116
 
 # Per-module implementations, never static-runtime implementations. The
 # capability has its own declaration in native_module.hpp; the other eight

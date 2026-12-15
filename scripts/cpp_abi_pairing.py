@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Link checks for the live v21 C++ library and earlier callers.
+"""Link checks for the live v22 C++ library and earlier callers.
 
 The frozen v18 pairs use complete headers. The previous release check needs
 only a member declaration. A caller binary is never executed: a successful
@@ -30,9 +30,9 @@ from prepare_settlement_cpp_abi_base import (
 ROOT = Path(__file__).resolve().parents[1]
 V16_EPOCH = "engine_script_run_v16"
 V18_EPOCH = "engine_script_run_v18"
-V21_EPOCH = "engine_script_run_v21"
-CURRENT_EPOCH = V21_EPOCH
-PREVIOUS_RELEASE_EPOCH = "engine_script_run_v20"
+V22_EPOCH = "engine_script_run_v22"
+CURRENT_EPOCH = V22_EPOCH
+PREVIOUS_RELEASE_EPOCH = "engine_script_run_v21"
 # The receipt-gated pairs still use the frozen v18 provider in both directions.
 ACTIVE_FROZEN_ROLE = "v18-frozen"
 
@@ -140,7 +140,7 @@ def load_frozen_v16(receipt_path: Path, destination: Path) -> FrozenProvider:
 def audit_prepared_receipt(receipt_path: Path, label: str) -> dict:
     """Consume every historical CMake receipt with artifact-byte evidence.
 
-    Only host-fc7aad6 is the active v18/v21 pairing provider.  The older
+    Only host-fc7aad6 is the active v18/v22 pairing provider.  The older
     receipts remain historical input evidence, so accepting a CMake argument
     without reading its archive and header bytes would make the CTest command
     line misleading again.

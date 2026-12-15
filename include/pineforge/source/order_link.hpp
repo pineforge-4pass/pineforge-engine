@@ -17,7 +17,7 @@ namespace pine::orders { struct Settings; }
 namespace pineforge {
 struct ClosedLotExcursion; // engine.hpp
 class QuantityIntent;
-inline namespace engine_script_run_v21 { class BrokerStateHashSink; }
+inline namespace engine_script_run_v22 { class BrokerStateHashSink; }
 }
 
 namespace pineforge::source {

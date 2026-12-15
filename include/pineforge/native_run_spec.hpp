@@ -3,6 +3,7 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/magnifier.hpp>
 #include <pineforge/native_order_identity.hpp>
+#include <pineforge/session_time.hpp>
 
 #include <cstdint>
 #include <optional>
@@ -740,6 +741,9 @@ struct NativeRunSpec {
     /// earlier crossings on that leg. Independent of calculation cadence.
     /// False keeps the ordinary path and contributes nothing to run identity.
     bool exact_waypoint_execution = false;
+    std::string country;
+    SessionCorrections session_corrections;
+    SessionHolidays session_holidays;
 };
 
 /// Which field a validation refused, in deterministic first-error order. It is
@@ -772,6 +776,7 @@ enum class NativeRunSpecField : std::uint8_t {
     QuantityTolerance,
     InstrumentFeedInstrument, InstrumentFeedTimeframe, InstrumentFeedBars,
     InstrumentFeedClose, InstrumentFeedColumns, SubscriptionInstrument,
+    Country, SessionCorrections, SessionHolidays,
 };
 
 /// Why a field was refused. Read it beside NativeRunSpecValidation::field: the

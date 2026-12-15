@@ -59,7 +59,7 @@ _Static_assert(_Generic(&strategy_report_sink_summary_v1,
     int (*)(pf_strategy_t, pf_report_sink_summary_v1*): 1, default: 0),
     "summary query signature changed");
 /* expectation corrected: 7 -> 8, because the native callback table lost two slots. */
-_Static_assert(PF_ABI_VERSION == 8, "strategy module ABI version changed");
+_Static_assert(PF_ABI_VERSION == 9, "strategy module ABI version changed");
 
 _Static_assert(sizeof(pf_equity_point_t) == 24, "scratch point size changed");
 _Static_assert(offsetof(pf_equity_point_t, time_ms) == 0, "point timestamp moved");

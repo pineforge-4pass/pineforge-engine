@@ -6055,7 +6055,9 @@ static void check_spec_word_layout(void) {
                      "close_execution moved");
         CHECK_EQ_INT(offsetof(pf_native_run_spec_v1, allowed_open_directions), 176,
                      "allowed_open_directions moved");
-        CHECK_EQ_INT(sizeof(pf_native_run_spec_v1), 224, "pf_native_run_spec_v1 resized");
+        CHECK_EQ_INT(offsetof(pf_native_run_spec_v1, country), 224, "symbol tail moved");
+        /* The five words of optional symbol metadata bring the LP64 size to 264 bytes. */
+        CHECK_EQ_INT(sizeof(pf_native_run_spec_v1), 264, "pf_native_run_spec_v1 resized");
         CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, report_policy), 12,
                      "report_policy moved");
         CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, price_grid), 20, "price_grid moved");
