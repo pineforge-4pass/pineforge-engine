@@ -22,6 +22,20 @@
 #include <unordered_set>
 #include <utility>
 
+double pine::orders::detail::checked_size_price(double price) {
+#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
+    price = pineforge::internal::fixture_execution_value("slippage.sizing", price);
+#endif
+    return pineforge::checked_slippage_fill_price(price);
+}
+
+double pine::orders::detail::checked_grossed_unit(double unit) {
+#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
+    unit = pineforge::internal::fixture_execution_value("fee.grossed_unit", unit);
+#endif
+    return pineforge::checked_execution_fee(unit);
+}
+
 double pine::orders::LossLimit::threshold(double basis) const {
     const auto [cash, percent] = amounts;
     const double relative = percent > 0 ? basis * percent / 100 : infinity;

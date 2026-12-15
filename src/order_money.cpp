@@ -1,6 +1,8 @@
 #include <pineforge/order_money.hpp>
 #include <pineforge/order_action.hpp>
 
+#include "engine_value_invalid.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -159,7 +161,14 @@ Allowed Account::asked(const Asked& call) {
     }
     const double level = quote.reached(call.side, at) ? at : quote.level;
     const double slip = quote.kind == Price::Limit ? 0 : market_.slippage;
-    if (mark(level + direction * slip, market_) > ceiling) return {0, true};
+    double price = mark(level + direction * slip, market_);
+    if (quote.kind != Price::Limit) {
+#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
+        price = internal::fixture_execution_value("slippage.admission", price);
+#endif
+        checked_slippage_fill_price(price);
+    }
+    if (price > ceiling) return {0, true};
     return {units, false, ceiling};
 }
 
@@ -188,9 +197,14 @@ Due Account::booked(const Booked& lot, Steps waiting, const ObserveEquity& obser
     };
     auto& lots = state_.lots;
     if (lot.opened) {
+        double opening_fee = share(std::abs(lot.steps));
+#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
+        opening_fee = internal::fixture_execution_value("fee.opening", opening_fee);
+#endif
+        checked_execution_fee(opening_fee);
         lots.push_back({lot.lot, lot.steps, price, 0});
         const Due due = assess(lots, market_, terms_, rate_, price, waiting, closed_equity(), 0, observe);
-        lots.back().fee = share(std::abs(lot.steps));
+        lots.back().fee = opening_fee;
         return due;
     }
 

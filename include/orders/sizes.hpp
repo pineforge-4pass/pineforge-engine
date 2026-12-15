@@ -12,6 +12,11 @@
 
 namespace pine::orders {
 
+namespace detail {
+double checked_size_price(double price);
+double checked_grossed_unit(double unit);
+}
+
 inline double size_price(const Settings& settings, const Moment& moment, om::Side side,
                          const om::Price& price, const om::PriceSteps* grid = nullptr) {
     // Without a separate price step the tick itself is 1 / pricescale.
@@ -28,8 +33,9 @@ inline double size_price(const Settings& settings, const Moment& moment, om::Sid
         const double limit = levels.kind == om::Price::Limit ? levels.level : levels.limit;
         return buy ? std::min(mark, limit) : std::max(mark, limit);
     }
-    return pineforge::order_action::nearest_tick(
-        mark, settings.tick, buy ? settings.slippage : -settings.slippage).slipped;
+    const auto quote = pineforge::order_action::nearest_tick(
+        mark, settings.tick, buy ? settings.slippage : -settings.slippage);
+    return detail::checked_size_price(quote.slipped);
 }
 
 namespace detail {
@@ -100,7 +106,8 @@ inline double own_units(const Settings& settings, const Moment& moment, om::Side
         switch (settings.fee_kind) {
         case FeeKind::Percent:
             // TradingView adds a percent fee to the price and rounds the sum; without a fee the price stays ticks x tick.
-            if (settings.fee > 0) unit = money_round(unit * (1 + settings.fee/100));
+            if (settings.fee > 0)
+                unit = detail::checked_grossed_unit(money_round(unit * (1 + settings.fee/100)));
             break;
         case FeeKind::PerUnit: unit += settings.fee; break;
         case FeeKind::PerOrder: money -= settings.fee; break;

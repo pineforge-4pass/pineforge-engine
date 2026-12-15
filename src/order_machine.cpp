@@ -1246,6 +1246,10 @@ Fill Machine::fill(const Turn& due, Round& round) {
     double price = round.price;
     if (kind != Price::Limit) {
         price = mark(round.price + sign(order.side) * market_.slippage);
+#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
+        price = internal::fixture_execution_value("slippage.fill", price);
+#endif
+        checked_slippage_fill_price(price);
     } else if (round.limit_shift &&
                round.price == trigger(working, order.side, *round.limit_shift).level) {
         // Rule 13, corrected: only the exact trigger on a move books the

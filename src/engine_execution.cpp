@@ -23,6 +23,9 @@ thread_local std::int64_t (*execution_counter_fixture)(const char*, std::int64_t
 void fixture_execution_values(double (*fixture)(const char*, double)) noexcept {
     execution_value_fixture = fixture;
 }
+double fixture_execution_value(const char* site, double value) {
+    return execution_value_fixture ? execution_value_fixture(site, value) : value;
+}
 void fixture_execution_counters(
         std::int64_t (*fixture)(const char*, std::int64_t)) noexcept {
     execution_counter_fixture = fixture;
@@ -45,6 +48,9 @@ double settlement_notional(double units, double price, double point_value, doubl
 }
 
 double checked_modeled_execution_commission(double value) {
+#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
+    value = internal::fixture_execution_value("fee.modeled", value);
+#endif
     if (!std::isfinite(value)) {
         engine_command_value_invalid_or_count("fee.commission", EngineValueStage::fee,
                                               EngineValueReason::numeric_overflow);
@@ -53,10 +59,8 @@ double checked_modeled_execution_commission(double value) {
 }
 
 #ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-double fixture_execution_value(const char* site, double value) {
-    return internal::execution_value_fixture
-        ? internal::execution_value_fixture(site, value) : value;
-}
+using internal::fixture_execution_value;
+
 std::int64_t fixture_execution_counter(const char* site, std::int64_t value) {
     return internal::execution_counter_fixture
         ? internal::execution_counter_fixture(site, value) : value;
