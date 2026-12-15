@@ -785,15 +785,25 @@ bool Machine::member(Address target, const Order& old, const Order& next) {
 
 Machine::Quote Machine::quote(Instruction terms, Side side, Steps steps, Price price,
                               std::optional<std::size_t> cap, Address target) {
-    check_order(terms, steps, price);
+    return quote(std::move(terms), side, OrderSize{0, steps}, price, cap, target, {});
+}
+
+Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Price price,
+                              std::optional<std::size_t> cap, Address target, std::optional<Steps> room) {
+    check_order(terms, size.steps.value_or(0), price);
     if (price.kind == Price::Market) terms.group.kind = Group::None;
-    Order next{std::move(terms), side, steps,
+    Order next{std::move(terms), side, 0,
                on_tick(price, side, market_.tick, grid_),
                cap ? Order::Target{Order::Entry{}} : Order::Target{Order::Plain{}}};
+    const auto old = previous(target.place);
+    const bool same_member = old != state_.orders.end() && member(target, *old, next);
+    // Compare the working ticks and steps before applying the position limit.
+    const bool same = same_member && old->side == side && old->steps == size.steps
+                   && old->price.level == next.price.level && old->price.limit == next.price.limit;
+    next.steps = same ? old->steps : size.clipped(room);
     const Steps own = next.steps;
     const Steps on_side = cap ? projected() * sign(next.side) : 0;
     if (on_side < 0) next.steps -= on_side;
-    const auto old = previous(target.place);
     if (old != state_.orders.end() && !old->close && old->side != next.side)
         return {std::move(next), Why::DirectionChange};
     Why why = Why::NoUnits;
@@ -807,8 +817,7 @@ Machine::Quote Machine::quote(Instruction terms, Side side, Steps steps, Price p
         next.steps = answer.refused ? 0 : answer.units;
         next.terms.highest = answer.highest;
     }
-    const bool correction = old != state_.orders.end() && member(target, *old, next)
-                         && next.price.kind == Price::Market;
+    const bool correction = same_member && next.price.kind == Price::Market;
     if (on_side > 0 && book().size() >= *cap && !correction) {
         if (next.steps) why = Why::EntryLimit;
         next.steps = 0;

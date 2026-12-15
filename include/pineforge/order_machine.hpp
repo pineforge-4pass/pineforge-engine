@@ -473,6 +473,8 @@ public:
 
 protected:
     OrderSize cut(double units) const;
+    Quote quote(Instruction terms, Side side, OrderSize size, Price price,
+                std::optional<std::size_t> cap, Address target, std::optional<Steps> room);
     // The address identifies the slot and its owner. A continuing place
     // leaves the other members of its group standing.
     std::vector<Outcome> submit(Quote next, Address target, Ticket continuing);

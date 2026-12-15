@@ -331,6 +331,118 @@ void closing_magnitude(int d, Send send) {
     }
 }
 
+void repeat_off_grid_limit(int) {
+    Strategy s;
+    s.step(1);
+    s.declaration().pyramiding = 3;
+    s.begin();
+    s.link.most_units(2);
+    s.play(flat(0, 100), [&](const Piece&, bool) {
+        s.enter("A", 1, 1, 99.125);
+        const auto& orders = source::OrderLinkTest::orders(s.link);
+        if (!check("NOT COMPARED: waiting limit count", 1u, orders.size())
+            || !check("NOT COMPARED: snapped bid", 99, orders.front().price.level)) return;
+        const auto place = orders.front().place;
+        s.enter("M", 1, 2);
+        if (!check("NOT COMPARED: full book", 2, source::OrderLinkTest::machine(s.link).projected()))
+            return;
+        s.enter("A", 1, 1, 99.125);
+        if (check("limit and market remain", 2u, orders.size())) {
+            check("same limit place", place, orders.front().place);
+            check("same limit steps", 1, orders.front().steps);
+        }
+    });
+    s.link.end();
+}
+
+void repeat_market_group_kind(int) {
+    Strategy s;
+    s.step(1);
+    s.declaration().pyramiding = 3;
+    s.begin();
+    s.link.most_units(2);
+    s.play(flat(0, 100), [&](const Piece&, bool) {
+        s.link.entry("M", true, none, none, 2, {}, "pair", 1);
+        const auto& orders = source::OrderLinkTest::orders(s.link);
+        if (!check("NOT COMPARED: market count", 1u, orders.size())
+            || !check("NOT COMPARED: projected steps", 2,
+                      source::OrderLinkTest::machine(s.link).projected())) return;
+        const auto place = orders.front().place;
+        s.link.entry("M", true, none, none, 2, {}, "pair", 2);
+        if (check("market remains", 1u, orders.size())) {
+            check("same market place", place, orders.front().place);
+            check("same market steps", 2, orders.front().steps);
+        }
+    });
+    s.link.end();
+}
+
+void change_group_after_market(int) {
+    Strategy s;
+    s.step(0.01);
+    s.declaration().pyramiding = 3;
+    s.begin();
+    s.link.most_units(0.02);
+    s.play(flat(0, 100), [&](const Piece&, bool) {
+        const auto bid = [&](const char* group) {
+            s.link.entry("A", true, 99, none, 0.01, {}, group, 1);
+        };
+        bid("first");
+        const auto& orders = source::OrderLinkTest::orders(s.link);
+        if (!check("NOT COMPARED: waiting order count", 1u, orders.size())
+            || !check("NOT COMPARED: waiting steps", 1, orders.front().steps)) return;
+        s.enter("M", 1, 0.02);
+        if (!check("NOT COMPARED: market projection", 2,
+                   source::OrderLinkTest::machine(s.link).projected())) return;
+        bid("second");
+        if (check("only the market order remains", 1u, orders.size()))
+            check("remaining order", "M", orders.front().terms.key);
+    });
+    s.link.end();
+}
+
+void change_size_with_room(int) {
+    Strategy s;
+    s.step(1);
+    s.declaration().pyramiding = 3;
+    s.begin();
+    s.link.most_units(3);
+    s.play(flat(0, 100), [&](const Piece&, bool) {
+        s.enter("A", 1, 1, 99);
+        s.enter("M", 1, 1);
+        const auto& orders = source::OrderLinkTest::orders(s.link);
+        if (!check("NOT COMPARED: two working orders", 2u, orders.size())
+            || !check("NOT COMPARED: original size", 1, orders.front().steps)) return;
+        s.enter("A", 1, 3, 99);
+        if (check("resized bid remains", 2u, orders.size())) {
+            check("resized order", "A", orders.back().terms.key);
+            check("size limited by room", 2, orders.back().steps);
+        }
+    });
+    s.link.end();
+}
+
+void switch_order_function(int) {
+    Strategy s;
+    s.step(1);
+    s.declaration().pyramiding = 3;
+    s.begin();
+    s.link.most_units(2);
+    s.play(flat(0, 100), [&](const Piece&, bool) {
+        s.enter("A", 1, 3, 99);
+        const auto& orders = source::OrderLinkTest::orders(s.link);
+        if (!check("NOT COMPARED: entry count", 1u, orders.size())
+            || !check("NOT COMPARED: clipped entry", 2, orders.front().steps)) return;
+        s.link.order("A", true, 99, none, 3, {}, {}, 0);
+        if (!check("plain order count", 1u, orders.size())
+            || !check("plain order takes full size", 3, orders.front().steps)) return;
+        s.enter("A", 1, 3, 99);
+        if (check("entry replaces plain order", 1u, orders.size()))
+            check("only the entry is clipped", 2, orders.front().steps);
+    });
+    s.link.end();
+}
+
 void hash_before_general_exit(int) {
     const auto prepare = [](Strategy& s) {
         s.step(1);
@@ -1708,6 +1820,11 @@ int main() {
     run("exact quotient from flat", exact_quotient_entry, 1);
     run("exact quotient turning long to short", exact_quotient_entry, -1);
     run("declared tick with price bands", [](int) { tick_table(); }, 1);
+    run("repeat off-grid limit", repeat_off_grid_limit, 1);
+    run("repeat market group kind", repeat_market_group_kind, 1);
+    run("change group after market", change_group_after_market, 1);
+    run("change size with room", change_size_with_room, 1);
+    run("switch order function", switch_order_function, 1);
     run("hash before a general exit", hash_before_general_exit, 1);
     run("exit leg text admission", [](int) { exit_leg_text_admission(); }, 1);
     run("declared band edge", declared_band_edge, 1);

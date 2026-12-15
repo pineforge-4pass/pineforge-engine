@@ -242,9 +242,7 @@ inline om::Machine::Address Desk::address(const std::string& key) const {
 inline Desk::Results Desk::send(const Call& call, om::Side side, om::OrderSize size, Price price,
                                std::optional<std::size_t> cap, std::optional<om::Steps> room) {
     const auto target = address(call.key);
-    // Only a new id needs room. A working order already has its place.
-    const auto steps = size.clipped(target.place ? std::nullopt : room);
-    return issue(call, target, quote(call.terms(), side, steps, price, cap, target));
+    return issue(call, target, quote(call.terms(), side, size, price, cap, target, room));
 }
 
 inline Desk::Results Desk::issue(const Call& call, Address target, Quote quoted) {
