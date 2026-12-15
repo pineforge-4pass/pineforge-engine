@@ -8259,6 +8259,10 @@ add_test(NAME str_split_characters COMMAND test_str_text_cases split)
 add_test(NAME str_mintick_ordinary_no_grid COMMAND test_str_text_cases ordinary)
 # Each text case above has its own CTest name.
 
+list(APPEND TEST_SOURCES test_weighted_position_mark test_equity_peak_return)
+pineforge_add_unit_test(test_weighted_position_mark)
+pineforge_add_unit_test(test_equity_peak_return)
+
 # One file per lane in tests/lanes.d/<lane>.cmake (see tests/lanes.d/README.md).
 file(GLOB LANE_CMAKE CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lanes.d/*.cmake")
 list(SORT LANE_CMAKE)
@@ -9534,10 +9538,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
         "${PROJECT_SOURCE_DIR}/src/live_report.cpp")
 endif()
 # --- lane report-envelope-summary-counts end ---
-
-list(APPEND TEST_SOURCES test_weighted_position_mark test_equity_peak_return)
-pineforge_add_unit_test(test_weighted_position_mark)
-pineforge_add_unit_test(test_equity_peak_return)
 
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
