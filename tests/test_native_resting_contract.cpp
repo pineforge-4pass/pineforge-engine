@@ -254,14 +254,14 @@ void persistent_trail(double sign) {
   near(h.physical_position().signed_units,0);finish(h);
 }
 void group_actual_quantity() {
-  scenario="G2 physical group quantity";Host h;h.begin=[](Host& x){put(x,tx(-1));};start(h,"R2-G2");h.tick(0,100);
+  scenario="Different group kinds keep their quantities";Host h;h.begin=[](Host& x){put(x,tx(-1));};start(h,"R2-G2");h.tick(0,100);
   auto a=tx(2);a.group=no::Member{7,1,no::GroupEffect::Reduce};auto parent=put(h,a);
   auto b=tx(5);b.trigger=no::Limit{95};b.group=no::Member{7,2,no::GroupEffect::Cancel};auto sibling=put(h,b);
   h.tick(1,100);auto f=fills(h,parent);CHECK(f.size()==1);CHECK(fills(h,sibling).empty());
-  auto reductions=events<no::ReservationReducedEvent>(h);CHECK(reductions.size()==1);
-  if(reductions.size()==1 && f.size()==1){CHECK(reductions[0].cause.ordinal==f[0].ordinal);CHECK(reductions[0].recipient==sibling);CHECK(reductions[0].requested_delta==2 && reductions[0].actual_deduction==2);}
-  h.tick(2,95);auto sf=fills(h,sibling);CHECK(sf.size()==1);if(sf.size()==1)CHECK(sf[0].opened_units==3);
-  near(h.physical_position().signed_units,4);near(h.physical_position().average_price,96.25);finish(h);
+  CHECK(events<no::ReservationReducedEvent>(h).empty());
+  CHECK(cancellations(h,sibling).empty());
+  h.tick(2,95);auto sf=fills(h,sibling);CHECK(sf.size()==1);if(sf.size()==1)CHECK(sf[0].opened_units==5);
+  near(h.physical_position().signed_units,6);near(h.physical_position().average_price,(100+5*95)/6.0);finish(h);
 }
 void group_before_dependencies() {
   scenario="G8 group before dependent cleanup";Host h;no::RequestHandle parent,child,grandchild,filler;

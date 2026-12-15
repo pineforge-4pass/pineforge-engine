@@ -96,8 +96,16 @@ void groups(bool cancel_group) {
         auto recipient=tx(5,"recipient");recipient.trigger=no::Limit{50};recipient.group=no::Member{7,2,no::GroupEffect::Reduce};const auto other=put(b,recipient);
         auto filler=selected({c,a},b.cycle());filler.group=no::Member{7,1,cancel_group?no::GroupEffect::Cancel:no::GroupEffect::Reduce};
         const auto fill=apply(b,put(b,filler));near(fill.filled_working,3);
-        if(cancel_group){auto cs=events<no::CancelledEvent>(b);REQUIRE(!cs.empty());CHECK(cs.back().handle()==other);CHECK(cs.back().cause->ordinal==fill.ordinal);}
-        else {const auto reductions=events<no::ReservationReducedEvent>(b);REQUIRE(reductions.size()==1);near(reductions[0].requested_delta,3);near(reductions[0].actual_deduction,3);CHECK(reductions[0].cause.ordinal==fill.ordinal);b.cancel(other);}
+        CHECK(events<no::CancelledEvent>(b).empty());
+        const auto reductions=events<no::ReservationReducedEvent>(b);
+        if(cancel_group) {
+            CHECK(reductions.empty());
+        } else {
+            REQUIRE(reductions.size()==1);
+            near(reductions[0].requested_delta,3);near(reductions[0].actual_deduction,3);
+            CHECK(reductions[0].cause.ordinal==fill.ordinal);
+        }
+        CHECK(b.cancel(other).status==no::CancelStatus::Cancelled);
         CHECK(b.notified.empty());
     };
     run(h,spec(),{100});completed(h);CHECK(h.notified.size()==3);CHECK(accounts(h)==3);
@@ -232,7 +240,7 @@ int main() {
     test("partial external retirement",[]{retired_subset(false,false);});
     test("oversized selected target exhaustion",[]{retired_subset(false,true);});
     test("all-gone never retargets same label",[]{retired_subset(true,false);});
-    test("group cancellation before callback",[]{groups(true);});test("group aggregate reduction once",[]{groups(false);});
+    test("cancel leaves a reduce group working",[]{groups(true);});test("group aggregate reduction once",[]{groups(false);});
     test("provenance fragments preserve historical cost",fragments);
     test("point budget crosses member boundary",budget_retirement);
     test("continued bound provenance and no terminal reactivation",continued_provenance);

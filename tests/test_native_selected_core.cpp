@@ -547,10 +547,14 @@ void current_guard_and_price_domain() {
         proposal.resolved_price = price;
         CHECK(std::holds_alternative<PreparedExecution>(fixture.core.prepare_execution(
             target, proposal, fixture.ordinal)));
-        proposal.cursor.point.provenance = pineforge::NativePriceProvenance::ObservedPrint;
-        error_is(fixture.core.prepare_execution(target, proposal, fixture.ordinal), CoreFailure::InvalidProposal);
-        proposal.cursor = context.cursor;
     }
+    proposal.cursor.point.provenance = pineforge::NativePriceProvenance::ObservedPrint;
+    proposal.resolved_price = 0.0;
+    CHECK(std::holds_alternative<PreparedExecution>(fixture.core.prepare_execution(
+        target, proposal, fixture.ordinal)));
+    proposal.resolved_price = -1.0;
+    error_is(fixture.core.prepare_execution(target, proposal, fixture.ordinal), CoreFailure::InvalidProposal);
+    proposal.cursor = context.cursor;
     proposal.resolved_price = std::numeric_limits<double>::infinity();
     error_is(fixture.core.prepare_execution(target, proposal, fixture.ordinal), CoreFailure::InvalidProposal);
     proposal.resolved_price = -1;

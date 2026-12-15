@@ -1381,6 +1381,13 @@ constexpr char kNativeLiquidationComment[] = "Margin liquidation";
 constexpr char kNativeRiskLabel[] = "__kernel_risk__";
 constexpr char kNativeRiskComment[] = "Risk limit";
 
+bool closes_only(const native_order::OrderIntent& intent) noexcept {
+    const auto* sized = std::get_if<native_order::HostSized>(&intent);
+    return std::holds_alternative<native_order::Reduce>(intent)
+        || std::holds_alternative<native_order::Flatten>(intent)
+        || (sized && sized->kind == native_order::HostSizedKind::Close);
+}
+
 // The kernel/source boundary extraction (2.ii l): the settling row records why it closed. Authorship is
 // the generic fact — a host request never carries a kernel cause, and a host
 // that runs its own forced-close policy records its own cause afterwards.
@@ -1402,11 +1409,8 @@ execution::CloseCause close_cause_for(const native_order::RequestDefinition& def
     const auto& request = definition.request;
     if (!std::holds_alternative<native_order::WaitForApplied>(request.owner))
         return execution::CloseCause::Unspecified;
-    const auto* host_sized = std::get_if<native_order::HostSized>(&request.intent);
-    const bool closes_only = std::holds_alternative<native_order::Reduce>(request.intent)
-        || std::holds_alternative<native_order::Flatten>(request.intent)
-        || (host_sized && host_sized->kind == native_order::HostSizedKind::Close);
-    return closes_only ? execution::CloseCause::Bracket : execution::CloseCause::Unspecified;
+    return closes_only(request.intent) ? execution::CloseCause::Bracket
+                                       : execution::CloseCause::Unspecified;
 }
 
 uint64_t command_ordinal(const native_order::CommandEvent& event) {
@@ -8231,11 +8235,6 @@ void NativeExecutionConsumer::match_path(
                     const double levels[] = {0.0, level, -level, level, -level};
                     static_assert(std::size(levels) == std::variant_size_v<native_order::Trigger>);
                     if (row.point_priority) row.level_priority = levels[trigger.index()];
-                    // A carried call precedes even the unranked queue at the open.
-                    if (due_at_origin(*live) && open_activation_granted(handle, point.coordinate)) {
-                        row.point_priority = 0;
-                        row.level_priority = -std::numeric_limits<double>::infinity();
-                    }
                 }
                 // An allowance refresh or a preceding fill can rescan the
                 // same crossing. Keep one origin per request at this cursor.
@@ -8252,6 +8251,17 @@ void NativeExecutionConsumer::match_path(
                     row.shared_cursor_collision = native_matching::double_bits(row.price)
                         != native_matching::double_bits(*row.trigger_level);
                 }
+            }
+            // Bind closes to the lots already open. A market close also
+            // takes its turn before an entry can add to that book.
+            if ((closes_only(live->request().intent)
+                 && (row.kind == Kind::Evaluate
+                     || std::holds_alternative<native_order::MarketReady>(live->trigger_state)))
+                || row.kind == Kind::ActivateStopLimit
+                || (row.kind != Kind::Evaluate && due_at_origin(*live)
+                    && open_activation_granted(handle, point.coordinate))) {
+                row.point_priority = 0;
+                row.level_priority = -std::numeric_limits<double>::infinity();
             }
             row.live_index = winner_only ? winner_index : snapshot_index;
             const bool limit = row.kind == Kind::FillLimit;
@@ -8532,12 +8542,12 @@ void NativeExecutionConsumer::match_path(
             || std::holds_alternative<native_order::StopLimitLive>(live->trigger_state);
         const double price_tick = engine.price_tick_at(winner->price);
         const auto quote = fill_quote(*spec, winner->price, price_tick, scale, buy, limit_governed);
-        const double tick = spec->price_tick;
         const auto* limit = std::get_if<native_order::Limit>(&live->request().trigger);
         double resolved = internal::PriceGrid{price_tick}.fill_at_print(
             winner->price, winner->trigger_level.value_or(winner->price), quote.slipped);
         if (limit_governed && winner->trigger_level && (!limit || !limit->fill_through)
             && std::isfinite(resolved)) {
+            const double tick = engine.price_tick_at(*winner->trigger_level);
             const double cap = price_grid_on(*spec)
                 ? native_matching::grid_round_directional(*winner->trigger_level, tick, !buy)
                 : *winner->trigger_level;

@@ -1252,16 +1252,12 @@ private:
     // rest into that heap.
     class MatchRows {
     public:
-        // Collect the orders at a price before trading them.
-        // An evaluation and an activation of a limit are collection work.
+        // An ordinary allowance refresh takes the order's turn in the round.
         static bool precedes(const MatchCandidate& row, const MatchCandidate& other) noexcept {
-            const auto key = [](const MatchCandidate& item) {
-                const bool trade = item.kind != MatchKind::Evaluate
-                    && item.kind != MatchKind::ActivateStopLimit;
-                return std::make_tuple(item.t, trade, item.point_priority,
-                                       item.level_priority, item.queue_ordinal, item.priority);
-            };
-            return key(row) < key(other);
+            return std::tie(row.t, row.point_priority, row.level_priority,
+                            row.queue_ordinal, row.priority, row.kind)
+                 < std::tie(other.t, other.point_priority, other.level_priority,
+                            other.queue_ordinal, other.priority, other.kind);
         }
         void clear() noexcept {
             rows_.clear();

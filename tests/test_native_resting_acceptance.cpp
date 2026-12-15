@@ -278,18 +278,12 @@ void flat_incarnation_order(double sign, bool transaction_first) {
     const auto opened = fills(h, opening), closed = fills(h, closing);
     REQUIRE(opened.size() == 1);
     const auto no_effect = events<no::NoEffectEvent>(h);
-    if (transaction_first) {
-        REQUIRE(closed.size() == 1); CHECK(no_effect.empty());
-        CHECK(opened[0].ordinal < closed[0].ordinal);
-        CHECK(opened[0].cursor.point.ordinal == closed[0].cursor.point.ordinal);
-        CHECK(closed[0].closed_units == 1 && closed[0].terminal);
-        CHECK(h.trade_count() == 1); near(h.physical_position().signed_units,0);
-    } else {
-        CHECK(closed.empty()); REQUIRE(no_effect.size() == 1);
-        REQUIRE(no_effect[0].definition); CHECK(no_effect[0].definition->handle == closing);
-        CHECK(no_effect[0].ordinal < opened[0].ordinal);
-        CHECK(h.trade_count() == 0); near(h.physical_position().signed_units,sign);
-    }
+    // Neither submission order gives the close a lot to act on.
+    CHECK(closed.empty()); REQUIRE(no_effect.size() == 1);
+    REQUIRE(no_effect[0].definition); CHECK(no_effect[0].definition->handle == closing);
+    CHECK(no_effect[0].ordinal < opened[0].ordinal);
+    CHECK(no_effect[0].cursor.point.ordinal == opened[0].cursor.point.ordinal);
+    CHECK(h.trade_count() == 0); near(h.physical_position().signed_units,sign);
 }
 
 void failed_is_permanent(Host& h, int64_t next_offset, double price) {
@@ -361,13 +355,9 @@ void check_group_failure(Host& h, const no::RequestHandle& filler,
     CHECK(account_seen);
 }
 
-// A one-unit fill cannot move a 2^60-unit sibling's remaining units
-// (fl(2^60 - 1) is 2^60). Since R5 lane K-ULP5 that deduction is absorbed: a
-// ReservationReducedEvent that requests the fill and deducts 0, before and after
-// both 2^60, and the run goes on. The request core answered
-// UnrepresentableReservation after the fill was booked, and the run failed with
-// SettlementFailure / discriminator 7, before.
-void group_subtraction_absorbed(double sign) {
+// Distinct group kinds produce no receipt, even for a deduction too
+// small to change the recipient's remaining units.
+void distinct_group_kinds(double sign) {
     Host h; start(h,sign > 0 ? "G5-subtract-long" : "G5-subtract-short",1,2);
     auto waiting = tx(sign * 0x1p60,"large-recipient");
     waiting.trigger = no::Limit{sign > 0 ? 1.0 : 200.0};
@@ -379,12 +369,7 @@ void group_subtraction_absorbed(double sign) {
     REQUIRE(fills(h,filler).size() == 1);
     CHECK(fills(h,filler)[0].terminal);
     CHECK(fills(h,filler)[0].filled_working == 1 && fills(h,filler)[0].current_ticket == 2);
-    const auto reduced = events<no::ReservationReducedEvent>(h); REQUIRE(reduced.size() == 1);
-    CHECK(reduced[0].recipient == recipient);
-    CHECK(reduced[0].cause.ordinal == fills(h,filler)[0].ordinal);
-    CHECK(reduced[0].requested_delta == 1 && reduced[0].actual_deduction == 0);
-    CHECK(reduced[0].before.q == 0x1p60);
-    CHECK(std::get<no::RemainingProjectionUnits>(reduced[0].after).q == 0x1p60);
+    CHECK(events<no::ReservationReducedEvent>(h).empty());
     CHECK(events<no::CancelledEvent>(h).empty());
     CHECK(fills(h,recipient).empty());
     bool kept = false;   // the recipient keeps its units
@@ -488,7 +473,7 @@ int main() {
         run_case(sign>0?"C9 long transaction first":"C9 short transaction first",[&]{flat_incarnation_order(sign,true);});
         run_case(sign>0?"C9 long close first":"C9 short close first",[&]{flat_incarnation_order(sign,false);});
         run_case(sign>0?"C8 long precommit arithmetic refusal":"C8 short precommit arithmetic refusal",[&]{capacity_progress_failure(sign);});
-        run_case(sign>0?"G5 long postcommit subtraction absorbed":"G5 short postcommit subtraction absorbed",[&]{group_subtraction_absorbed(sign);});
+        run_case(sign>0?"long distinct group kinds":"short distinct group kinds",[&]{distinct_group_kinds(sign);});
     }
     run_case("G5 pending 2^60 plus 1 absorbed",[]{pending_addition(false);});
     run_case("G5 pending DBL_MAX plus DBL_MAX overflow",[]{pending_addition(true);});

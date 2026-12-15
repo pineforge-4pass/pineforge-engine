@@ -740,6 +740,41 @@ OrderLink::ChartBar PineScheduler::chart_path(const Bar& bar, const NativeDecisi
 void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& context,
                                    bool suppress_close, PineStrategyHost& host,
                                    NativeCalculationReason reason) {
+    const bool evaluate_chart = evaluates_chart_at(context.script_bar_open_ms);
+    const auto publish_requests = [&] {
+        // A boundary can complete the chart before the next input arrives.
+        // Step the retained cursor here; input() reads the same flags later.
+        bool boundary_completion_ahead = false;
+        if (!uses_aux_security_feed_ && input_script_cursor
+            && awaiting_legacy_script_open_ms_ == std::numeric_limits<std::int64_t>::min()
+            && prior_input_script_open_ms_ == context.script_bar_open_ms
+            && !host.security_sites_kernel_routed()) {
+            auto& cursor = *input_script_cursor;
+            const InputView retained = retained_input();
+            const std::size_t next = cursor.position();
+            if (next > 0 && next < input_script_size_ && next < retained.size()) {
+                const auto ahead = cursor.next(retained[next]);
+                boundary_completion_ahead = ahead.complete != 0U && ahead.boundary != 0U;
+            }
+        }
+        if (boundary_completion_ahead
+            || (deferred_boundary_input_.active && !deferred_boundary_input_.all_security_states
+                && deferred_boundary_input_.prior_script_open_ms == context.script_bar_open_ms))
+            host.scheduler_publish_security_boundary();
+        host.scheduler_feed_chart_security(context.coordinate.input_interval_index, evaluate_chart);
+    };
+    if (!evaluate_chart) {
+        // Before the chart origin only the stream has a walk to finish.
+        if (host.link_.started())
+            host.link_.close_bar(bar.close, [](const OrderLink::Piece&, bool) {});
+        publish_requests();
+        host.scheduler_finish_native_fixed_security(bar);
+        ++chart_prefix_bars_;
+        if (!host.realtime_tail() || host.realtime_tail_horizon_bars_ <= 0)
+            host.source_last_bar_index_ = --host.last_bar_index_;
+        host.scheduler_mark_report_point(bar.timestamp);
+        return;
+    }
     // The completed chart supplies the boundary prints and fill replies.
     // The input bar still supplies the history calculation's volume.
     const auto open = detail::run_consumer(host).chart_open_for(context.script_bar_open_ms);
@@ -782,7 +817,7 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
     // All notifications and calculations in this walk belong to one bar.
     // Recorded on TradingView (2026-12-15): reads share the chart index.
     if (first) ++host.source_bar_index_;
-    const OrderLink::Calculate calculate = [&](const OrderLink::Piece& so_far, bool closing) {
+    const auto calculate = [&](const OrderLink::Piece& so_far, bool closing) {
         // A fill calculation still sees the complete chart bar. History
         // ticks see only the prices that the walk has reached.
         Bar working = chart;
@@ -847,15 +882,23 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
         auto& run = *link.run_;
         run.source_time_ms = context.coordinate.source_price_time_ms;
         host.finish_stream_prices(chart);
-        OrderLink::Run::ScriptScope scope(run, calculate);
+        const OrderLink::Calculate stream_calculation = calculate;
+        OrderLink::Run::ScriptScope scope(run, stream_calculation);
         if (reason == NativeCalculationReason::Tick) {
             run.walk.calculate(chart.close);
         } else {
+            // The stream already traded its opening print.
+            publish_requests();
             run.walk.closing_print(chart.close);
             link.finish_bar();
         }
     } else {
-        link.bar(chart_path(chart, context, host), calculate);
+        link.bar(chart_path(chart, context, host), [&](const OrderLink::Piece& so_far, bool closing) {
+            // The opening has settled even when its fill earns the first
+            // calculation. All calculations read the same requested slice.
+            if (first) publish_requests();
+            calculate(so_far, closing);
+        });
     }
     // Every calculation compares with the same preceding chart bar.
     if (reason == NativeCalculationReason::BarClose) host.prev_bar_timestamp_ = chart.timestamp;
@@ -898,54 +941,11 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     }
     const bool completes_awaiting_legacy_script = awaiting_legacy_script_open_ms_
         == context.script_bar_open_ms;
-    // This callback runs ahead of the bar's legacy completion when no input
-    // of a later script bar has been seen, nothing is awaited, and the
-    // retained cursor completes the bar only on the next input, as a
-    // boundary. The cursor is stepped onto that input here; input() reads the
-    // same flags from it when the input arrives.
-    bool boundary_completion_ahead = false;
-    if (!uses_aux_security_feed_ && input_script_cursor
-        && awaiting_legacy_script_open_ms_ == std::numeric_limits<std::int64_t>::min()
-        && prior_input_script_open_ms_ == context.script_bar_open_ms
-        && !host.security_sites_kernel_routed()) {
-        auto& cursor = *input_script_cursor;
-        const InputView retained = retained_input();
-        const std::size_t next = cursor.position();
-        if (next > 0 && next < input_script_size_ && next < retained.size()) {
-            const auto ahead = cursor.next(retained[next]);
-            boundary_completion_ahead = ahead.complete != 0U && ahead.boundary != 0U;
-        }
-    }
-    if (deferred_boundary_input_.active
-        && !deferred_boundary_input_.all_security_states
-        && deferred_boundary_input_.prior_script_open_ms == context.script_bar_open_ms) {
-        host.scheduler_publish_security_boundary();
-    } else if (boundary_completion_ahead) {
-        // The same replay, for a bar the kernel calculates before the input
-        // that reports its completion: that input is not held back for this
-        // callback, it has not been seen yet.
-        host.scheduler_publish_security_boundary();
-    }
     const int chart_index = context.coordinate.input_interval_index;
-    host.scheduler_feed_chart_security(chart_index, evaluate_chart);
     const bool suppress_probe_tail = host.probe_suppress_tail_logic()
         && expected_source_bars_ > 0
         && source_bar_count_ + 1 >= expected_source_bars_;
-    if (!evaluate_chart) {
-        // Prices before the chart origin have no script body, but their
-        // closing print still ends the walk that those prices started.
-        if (host.link_.started())
-            host.link_.close_bar(script_bar.close, [](const OrderLink::Piece&, bool) {});
-        host.scheduler_finish_native_fixed_security(script_bar);
-        ++chart_prefix_bars_;
-        if (!host.realtime_tail() || host.realtime_tail_horizon_bars_ <= 0)
-            host.source_last_bar_index_ = --host.last_bar_index_;
-        // The chart has no history slot here, but requests and the report
-        // still follow the retained feed's clock.
-        host.scheduler_mark_report_point(script_bar.timestamp);
-    } else {
-        play_chart_bar(script_bar, context, suppress_probe_tail, host, reason);
-    }
+    play_chart_bar(script_bar, context, suppress_probe_tail, host, reason);
     if (coof && evaluate_chart) commit_coof_script_state(host);
     if (uses_aux_security_feed_) host.scheduler_feed_deferred_aux_security(chart_index);
     if (deferred_boundary_input_.active
