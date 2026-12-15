@@ -137,8 +137,8 @@ SCRIPTED_SLOW_FIXTURE_NAMES = (*SHARD_SLOW_FIXTURE_NAMES, 'test_ci_verify_slice_
                                'test_chart_day_memo', 'test_native_cpp_versions')
 
 
-def guard_environment() -> dict:
-    """The environment the harness hands a REAL source guard (`extra_env`).
+def _guard_temp_environment() -> dict:
+    """The temp area a REAL source guard runs with (`extra_env`).
 
     The ctest row pins TMPDIR to ``<build>/tmp`` (tests/CMakeLists.txt,
     ENVIRONMENT), and a ctest build dir is a child of the source tree, so the
@@ -167,12 +167,37 @@ def guard_environment() -> dict:
         os.environ.update(masked)
 
 
+def guard_environment() -> dict:
+    """The environment the harness hands a REAL source guard (`extra_env`).
+
+    Two things in it are the guard's own to read. The temp area is the first
+    (`_guard_temp_environment`). The overlay mode is the second:
+    check_twin_parity.py reads PINEFORGE_PRIVATE_FIXTURES live
+    (private_fixture_policy.private_fixtures_overlay), and without the flag it
+    requires every file its ledger states is not in the public tree to be
+    absent (check_public_references). setUpModule removes the flag so that the
+    scripted DRIVER runs in the fixture-absent world; that describes the
+    driver, not the tree the guard reads. A suite started in the overlay job
+    has the overlay files in the tree and the flag in its inherited
+    environment, so a real guard is given back the flag the suite inherited:
+    it judges the same tree under the same mode as when it is run directly. A
+    test that set the flag itself (even to the empty, unset spelling) keeps its
+    own value.
+    """
+    environment = _guard_temp_environment()
+    if 'PINEFORGE_PRIVATE_FIXTURES' not in os.environ and _PRIOR_OVERLAY_FLAG is not _SENTINEL:
+        environment['PINEFORGE_PRIVATE_FIXTURES'] = str(_PRIOR_OVERLAY_FLAG)
+    return environment
+
+
 def setUpModule():
     # The module describes the tree it runs on: the fixture-absent public
     # world. PINEFORGE_PRIVATE_FIXTURES must be absent because a real guard
     # whose private input the tree lacks exits 77 -- accepted only while the
     # overlay is absent (R2-F3). The overlay-present controls set the flag
-    # themselves (overlay_present / RowFloorDriver).
+    # themselves (overlay_present / RowFloorDriver). The scripted driver sees
+    # that world; a real guard it runs gets the inherited flag back
+    # (guard_environment).
     global _PRIOR_OVERLAY_FLAG
     _PRIOR_OVERLAY_FLAG = os.environ.get('PINEFORGE_PRIVATE_FIXTURES', _SENTINEL)
     os.environ.pop('PINEFORGE_PRIVATE_FIXTURES', None)
@@ -850,6 +875,24 @@ def stage_names(summary: dict) -> list[str]:
 
 def failure_stages(summary: dict) -> list[str]:
     return [item['stage'] for item in summary['failures']]
+
+
+def failure_report(summary: dict, build_dir: Path) -> str:
+    """A run's failure records, then the own log of each failed stage.
+
+    A stage's log (ci-logs/<stage>.log, the record's 'log' key) sits under the
+    run's temporary build dir, which is removed when the test returns, so only
+    what an assertion message carries outlives a red run. The record names the
+    exit code; the log holds the guard's own cause line.
+    """
+    parts = [repr(summary['failures'])]
+    for item in summary['failures']:
+        log = item.get('log')
+        path = build_dir / log if log else None
+        text = (path.read_text(errors='replace') if path is not None and path.is_file()
+                else '(no log file)')
+        parts.append(f"--- {item['stage']}: {log} ---\n{text}")
+    return '\n'.join(parts)
 
 
 class ConfigValidation(unittest.TestCase):
@@ -4294,8 +4337,8 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         for profile, expected in (("release", True), ("native", True),
                                   ("debug", False), ("sanitizers", False)):
             with self.subTest(profile=profile):
-                code, summary, _, _ = self.run_scripted(profile)
-                self.assertEqual(code, 0, summary['failures'])
+                code, summary, _, build_dir = self.run_scripted(profile)
+                self.assertEqual(code, 0, failure_report(summary, build_dir))
                 self.assertEqual('source-guard-twin-parity' in stage_names(summary), expected)
 
     def test_twin_parity_failure_skips_configure(self):
