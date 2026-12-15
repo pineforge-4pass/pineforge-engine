@@ -1750,7 +1750,7 @@ PF_API void strategy_set_syminfo_pointvalue(pf_strategy_t s, double pointvalue);
 
 /* Domains checked before metadata storage. FINITE admits any finite double;
  * INTEGER_RANGE(lo, hi) admits values in [lo, hi) before integer rounding. */
-#define PF_SYMINFO_METADATA_DOMAINS(FINITE, INTEGER_RANGE) \
+#define PF_INSTRUMENT_METADATA_DOMAINS(FINITE, INTEGER_RANGE) \
     { "bar_index_offset", FINITE },                       \
     { "symbol_calendar_days", INTEGER_RANGE(0.0, 0x1p63) }
 
@@ -1760,7 +1760,7 @@ PF_API void strategy_set_syminfo_pointvalue(pf_strategy_t s, double pointvalue);
  *  It also enables request.security warmup from the first whole bucket opening at or after it.
  *  `bar_index_offset` shifts the public bar indices. For a Pine symbol calendar,
  *  set `symbol_calendar_days` to N. A nonfinite offset or a count outside the
- *  range declared in #PF_SYMINFO_METADATA_DOMAINS records `setting_rejected`
+ *  range declared in #PF_INSTRUMENT_METADATA_DOMAINS records `setting_rejected`
  *  (`integer_out_of_range`) before storing the value. The next run start is refused;
  *  the invalid write does not replace the offset or clear the calendar.
  *  For each i from 0 to N - 1,

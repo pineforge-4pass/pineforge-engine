@@ -90,7 +90,7 @@ inline constexpr bool is_pine_map_snapshot_value_v =
      MapReferenceValue<PineMapBare<T>>::value);
 
 template <typename Key, bool = std::is_floating_point_v<PineMapBare<Key>>>
-struct PineMapKey {
+struct MapKeyIdentityAndStorage {
     using Identity = Key;
     static const Key& identity(const Key& key) noexcept { return key; }
     static const Key& stored(const Key& key) noexcept { return key; }
@@ -99,7 +99,7 @@ struct PineMapKey {
 // Pine has one missing float key. NaN does not equal itself, so use an empty
 // optional for its hash and equality, and one quiet NaN in the stored keys.
 template <typename Key>
-struct PineMapKey<Key, true> {
+struct MapKeyIdentityAndStorage<Key, true> {
     using Float = PineMapBare<Key>;
     using Identity = std::optional<Float>;
 
@@ -624,7 +624,7 @@ public:
 
 private:
     using StoreId = detail::o1::Id;
-    using KeyPolicy = detail::PineMapKey<Key>;
+    using KeyPolicy = detail::MapKeyIdentityAndStorage<Key>;
     using KeyRep = detail::MapRepOf<Key>;
     using ValueRep = detail::MapRepOf<Value>;
     static_assert(std::is_trivially_copyable_v<KeyRep> &&

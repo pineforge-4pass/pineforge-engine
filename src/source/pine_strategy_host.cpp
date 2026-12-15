@@ -1522,7 +1522,7 @@ void source::PineStrategyHost::set_syminfo_metadata(
     constexpr Range finite_values{std::numeric_limits<double>::lowest(),
                                   std::numeric_limits<double>::infinity()};
     static constexpr std::pair<std::string_view, Range> domains[] = {
-        PF_SYMINFO_METADATA_DOMAINS(finite_values, Range)
+        PF_INSTRUMENT_METADATA_DOMAINS(finite_values, Range)
     };
     for (const auto& [name, range] : domains) {
         if (name == key && !(range.first <= value && value < range.second))
