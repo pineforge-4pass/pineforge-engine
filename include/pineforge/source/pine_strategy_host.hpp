@@ -1453,7 +1453,6 @@ private:
     void scheduler_update_session_state();
     void update_extended_session_day(const NativeDecisionContext& facts);
     void scheduler_seal_closed_rows(std::int64_t script_bar_ts, std::int64_t position_open);
-    void scheduler_publish_source_bar(const Bar&, bool advance_source_index);
     // The selected window's pre-roll capture hooks (src/source/pine_intent_state.hpp):
     // nonvirtual, and no member of this class; the state is the consumer's host
     // state. Begin resets the buffer to the evaluation labelled `label_ms` and

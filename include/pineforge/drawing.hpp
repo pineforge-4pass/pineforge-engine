@@ -1069,9 +1069,7 @@ inline const Rec& pf_require_live(const DrawingArena<Rec>& a, Handle h) {
 namespace detail {
 
 // Builtins use the bound directory directly and never acquire a public
-// mutable borrow or write a discard sink. The unbound missing policy uses
-// alive for all removals; it is not evidence about TradingView's getters
-// after automatic collection.
+// mutable borrow or write a discard sink.
 struct DrawingBuiltinAccess {
     template <class Rec, class Handle>
     static bool missing(const DrawingArena<Rec>& a, Handle h) noexcept {
@@ -1081,6 +1079,7 @@ struct DrawingBuiltinAccess {
             return slot < 0
                 || !a.bound_->slots.read(static_cast<std::uint32_t>(slot)).value->alive;
         }
+        // Recorded on TradingView (drawing reading).
         if constexpr (std::is_same_v<Rec, LinefillRec>) return false;
         else return !a.alive(h.id);
     }
@@ -1089,6 +1088,7 @@ struct DrawingBuiltinAccess {
     static const Rec& read(const DrawingArena<Rec>& a, Handle h) {
         if (h.id < 0 || h.id >= a.size())
             drawing_na_error(drawing_object_code<Rec>(), "drawing access on na handle");
+        // Recorded on TradingView (drawing reading).
         if (missing(a, h)) return drawing_missing_record<Rec>();
         if (a.bound_config_) return a.bound_read(h.id);
         const Rec& r = a.recs_.read(static_cast<std::uint32_t>(h.id));
@@ -1099,6 +1099,7 @@ struct DrawingBuiltinAccess {
     static void edit(DrawingArena<Rec>& a, Handle h, Edit&& apply) {
         if (h.id < 0 || h.id >= a.size())
             drawing_na_error(drawing_object_code<Rec>(), "drawing access on na handle");
+        // Recorded on TradingView (drawing reading).
         if (missing(a, h)) return;
         if (a.bound_config_) {
             a.bound_edit(h.id, std::forward<Edit>(apply));
@@ -1127,6 +1128,16 @@ inline Handle drawing_builtin_allocate(DrawingArena<Rec>& arena, Rec&& record) {
         drawing_id_exhausted_error(reference_name(drawing_object_code<Rec>()));
     }
     std::terminate();
+}
+
+// Copy the value exposed by the getters before allocation can evict a record.
+// Only an ID the arena never issued has no value to copy.
+// Recorded on TradingView (drawing reading).
+template <class Rec, class Handle>
+inline Handle drawing_builtin_copy(DrawingArena<Rec>& arena, Handle source) {
+    if (arena.access_status(source.id) == DrawingAccessStatus::invalid) return Handle{};
+    Rec value = DrawingBuiltinAccess::read(arena, source);
+    return drawing_builtin_allocate<Handle>(arena, std::move(value));
 }
 
 } // namespace detail
@@ -1179,6 +1190,7 @@ inline void pf_line_set_xloc(DrawingArena<LineRec>& a, Line h, int64_t x1, int64
 // real computation: infinite line, ignores extend; valid for xloc.bar_index (spec §3.6).
 inline double pf_line_get_price(DrawingArena<LineRec>& a, Line h, int64_t x) {
     const LineRec& r = detail::DrawingBuiltinAccess::read(a, h);
+    // Recorded on TradingView (drawing reading).
     if (detail::DrawingBuiltinAccess::missing(a, h)) return na<double>();
     if (r.xloc == XLoc::bar_time)                 // TV errors on bar_time lines
         detail::drawing_argument_error(DiagnosticCode::interpolate, "xloc",
@@ -1189,10 +1201,7 @@ inline double pf_line_get_price(DrawingArena<LineRec>& a, Line h, int64_t x) {
 }
 
 inline Line pf_line_copy(DrawingArena<LineRec>& a, Line h) {
-    if (!a.alive(h.id)) return Line{};
-    LineRec r = detail::DrawingBuiltinAccess::read(a, h);
-    if (!a.is_bound()) return Line{a.alloc(r)};
-    return detail::drawing_builtin_allocate<Line>(a, std::move(r));
+    return detail::drawing_builtin_copy(a, h);
 }
 inline void pf_line_delete(DrawingArena<LineRec>& a, Line h) { a.erase(h.id); } // silent no-op on na/dead
 
@@ -1235,10 +1244,7 @@ inline void pf_box_set_xloc(DrawingArena<BoxRec>& a, Box h, int64_t left, int64_
 }
 
 inline Box pf_box_copy(DrawingArena<BoxRec>& a, Box h) {
-    if (!a.alive(h.id)) return Box{};
-    BoxRec r = detail::DrawingBuiltinAccess::read(a, h);
-    if (!a.is_bound()) return Box{a.alloc(r)};
-    return detail::drawing_builtin_allocate<Box>(a, std::move(r));
+    return detail::drawing_builtin_copy(a, h);
 }
 inline void pf_box_delete(DrawingArena<BoxRec>& a, Box h) { a.erase(h.id); }
 
@@ -1256,11 +1262,8 @@ inline Label pf_label_new(DrawingArena<LabelRec>& a, int64_t x, double y, std::s
 }
 inline Label pf_label_new_pt(DrawingArena<LabelRec>& a, ChartPoint point, std::string text,
                              YLoc yloc = YLoc::price) {
-    // xloc carried by the ChartPoint: bar_time only when index is na but time is set.
-    XLoc xloc = (is_na(point.index) && !is_na(point.time)) ? XLoc::bar_time : XLoc::bar_index;
-    return detail::drawing_builtin_allocate<Label>(
-        a, LabelRec{ pf_point_x(point, xloc), point.price, xloc, yloc,
-                     std::move(text), true });
+    // Recorded on TradingView (drawing reading).
+    return pf_label_new(a, point.index, point.price, std::move(text), XLoc::bar_index, yloc);
 }
 
 inline int64_t     pf_label_get_x(DrawingArena<LabelRec>& a, Label h)    { return detail::DrawingBuiltinAccess::read(a, h).x; }
@@ -1286,10 +1289,7 @@ inline void pf_label_set_text(DrawingArena<LabelRec>& a, Label h, std::string te
 }
 
 inline Label pf_label_copy(DrawingArena<LabelRec>& a, Label h) {
-    if (!a.alive(h.id)) return Label{};
-    LabelRec r = detail::DrawingBuiltinAccess::read(a, h);
-    if (!a.is_bound()) return Label{a.alloc(std::move(r))};
-    return detail::drawing_builtin_allocate<Label>(a, std::move(r));
+    return detail::drawing_builtin_copy(a, h);
 }
 inline void pf_label_delete(DrawingArena<LabelRec>& a, Label h) { a.erase(h.id); }
 

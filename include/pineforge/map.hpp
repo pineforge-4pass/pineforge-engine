@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -98,31 +97,11 @@ struct PineMapKeyEqual {
 
 template <typename Key>
 struct PineMapKeyEqual<Key, true> {
-    bool operator()(Key lhs, Key rhs) const noexcept {
-        return (std::isnan(lhs) && std::isnan(rhs)) || lhs == rhs;
-    }
-};
-
-template <typename Key, bool = std::is_floating_point_v<PineMapBare<Key>>>
-struct PineMapKeyHash {
-    std::size_t operator()(const Key& key) const
-        noexcept(noexcept(std::hash<Key>{}(key))) {
-        return std::hash<Key>{}(key);
-    }
-};
-
-template <typename Key>
-struct PineMapKeyHash<Key, true> {
-    std::size_t operator()(Key key) const noexcept {
-        if (std::isnan(key)) {
-            // All Pine na float keys compare as one key, irrespective of the
-            // NaN payload supplied by a consumer.
-            return static_cast<std::size_t>(UINT64_C(0x9e3779b97f4a7c15));
-        }
-        // KeyEqual considers -0.0 and +0.0 equal.  Hash the canonical form so
-        // the unordered-map equality/hash contract remains explicit.
-        if (key == static_cast<Key>(0)) key = static_cast<Key>(0);
-        return std::hash<Key>{}(key);
+    bool operator()(const Key& lhs, const Key& rhs) const noexcept {
+        // Numeric equality covers signed zero. An identical key representation
+        // also finds itself, including the missing value returned by na<double>().
+        // Recorded on TradingView (map reading).
+        return lhs == rhs || std::memcmp(&lhs, &rhs, sizeof(Key)) == 0;
     }
 };
 
@@ -1288,7 +1267,7 @@ private:
     }
 
     static std::uint64_t hash_key(const Key& key) {
-        return static_cast<std::uint64_t>(detail::PineMapKeyHash<Key>{}(key));
+        return static_cast<std::uint64_t>(std::hash<Key>{}(key));
     }
 
     static std::uint64_t bucket_of(std::uint64_t hash, std::uint32_t bits) noexcept {

@@ -82,10 +82,11 @@ void test_label_builtins_on_bound_arena() {
         arena, ChartPoint{na<std::int64_t>(), 1700000004000LL, 51.25},
         "point text", YLoc::abovebar);
     assert(point.id == 1);
-    assert(pf_label_get_x(arena, point) == 1700000004000LL);
+    // Recorded on TradingView (drawing reading).
+    assert(is_na(pf_label_get_x(arena, point)));
     assert(pf_label_get_y(arena, point) == 51.25);
     assert(pf_label_get_text(arena, point) == "point text");
-    assert(arena.at(point.id).xloc == XLoc::bar_time);
+    assert(arena.at(point.id).xloc == XLoc::bar_index);
     assert(arena.at(point.id).yloc == YLoc::abovebar);
 
     const Label copy = pf_label_copy(arena, scalar);

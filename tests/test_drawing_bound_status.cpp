@@ -78,6 +78,7 @@ void test_stale_status_and_sink() {
                    "pf_label_get_x(arena, old)");
     CHECK(is_na(pf_label_get_x(arena, old)));
     CHECK(is_na(pf_label_get_y(arena, old)));
+    // Recorded on TradingView (drawing reading).
     CHECK(pf_label_get_text(arena, old).empty());
     CHECK(pf_label_get_x(arena, live) == 20);
     CHECK(pf_label_get_y(arena, live) == 1020.0);
@@ -172,6 +173,7 @@ void test_stale_geometry_is_typed() {
     const Line line = drawing_test::line(lines, 10, 10.0, XLoc::bar_time);
     pf_line_delete(lines, line);
     CHECK(lines.access_status(line.id) == DrawingAccessStatus::stale);
+    // Recorded on TradingView (drawing reading).
     CHECK(is_na(pf_line_get_x1(lines, line)));
     CHECK(is_na(pf_line_get_x2(lines, line)));
     CHECK(is_na(pf_line_get_y1(lines, line)));
@@ -184,7 +186,10 @@ void test_stale_geometry_is_typed() {
     CHECK(!absent_line.ext_l && !absent_line.ext_r && !absent_line.alive);
     check_no_throw([&] { pf_line_set_x1(lines, line, 99); },
                    "pf_line_set_x1(lines, line, 99)");
-    CHECK(is_na(pf_line_copy(lines, line)));
+    const Line line_copy = pf_line_copy(lines, line);
+    // Recorded on TradingView (drawing reading).
+    CHECK(!is_na(line_copy) && lines.alive(line_copy.id));
+    CHECK(lines.occupied_slots() == 1 && !lines.alive(line.id));
 
     DrawingArena<BoxRec> boxes(drawing_bound(1));
     const Box box = drawing_test::create<Box>(
@@ -201,7 +206,10 @@ void test_stale_geometry_is_typed() {
     CHECK(static_cast<int>(absent_box.xloc) == -1 && !absent_box.alive);
     check_no_throw([&] { pf_box_set_left(boxes, box, 99); },
                    "pf_box_set_left(boxes, box, 99)");
-    CHECK(is_na(pf_box_copy(boxes, box)));
+    const Box box_copy = pf_box_copy(boxes, box);
+    // Recorded on TradingView (drawing reading).
+    CHECK(!is_na(box_copy) && boxes.alive(box_copy.id));
+    CHECK(boxes.occupied_slots() == 1 && !boxes.alive(box.id));
 }
 
 } // namespace

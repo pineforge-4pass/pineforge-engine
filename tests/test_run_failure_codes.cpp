@@ -316,24 +316,25 @@ void preparation_rows(const std::vector<pineforge::Bar>& minute,
     }
 }
 
-// matrix.add_col on an empty matrix<int> is a std::logic_error,
-// which the classifier's type fallback would read as engine_invariant: the
-// code is the throw site's own.
+// The first column establishes the rows. An out-of-range column still
+// carries the matrix call site's code rather than the logic_error fallback.
 void matrix_rows(const std::vector<pineforge::Bar>& minute) {
     Handle h(rfc::kMatrix);
-    expect_row("matrix_add_col_empty", h.run(minute, "1", "1"),
-               {"pine_matrix_error", R"({"function":"matrix.add_col","reason":"empty_matrix"})",
-                "matrix.add_col on empty matrix: use add_row first", 1, 1});
+    // Derived from the rule; the old value had no TradingView reading.
+    expect_row("matrix_add_col_empty", h.run(minute, "1", "1"), {"", "", "", 0, 1});
+    auto matrix = pineforge::PineGenericMatrix<int>::new_(0, 0, 0);
+    matrix.add_col(0, std::vector<int>{1});
     try {
-        auto matrix = pineforge::PineGenericMatrix<int>::new_(0, 0, 0);
-        matrix.add_col(0, std::vector<int>{1});
-        CHECK(false && "matrix.add_col on an empty matrix did not throw");
-    } catch (const std::logic_error& error) {
+        matrix.add_col(2, std::vector<int>{2});
+        CHECK(false);
+    } catch (const std::out_of_range& error) {
         const RunFailureValue value = pineforge::classify_run_failure(error);
         CHECK_EQ("matrix.add_col: still a std::logic_error, code", code_name(value.code),
                  "pine_matrix_error");
+        CHECK_EQ("matrix.add_col: args", args_json(value),
+                 R"({"function":"matrix.add_col","reason":"column_index_out_of_range"})");
         CHECK_EQ("matrix.add_col: what()", error.what(),
-                 "matrix.add_col on empty matrix: use add_row first");
+                 "matrix.add_col: column index out of range");
     }
 }
 

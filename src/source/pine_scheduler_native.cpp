@@ -771,6 +771,10 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
         }
     };
 
+    // The walk can publish a settled fill before its first calculation.
+    // All notifications and calculations in this walk belong to one bar.
+    // Recorded on TradingView (scheduler reading).
+    ++host.source_bar_index_;
     const bool coof = host.scheduler_coof_enabled();
     bool first = true;
     const OrderLink::Calculate calculate = [&](const OrderLink::Piece& so_far, bool closing) {
@@ -797,7 +801,6 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
                     host.scheduler_update_session_state();
             }
         }
-        if (first) ++host.source_bar_index_;
         host.current_bar_ = working;
         host.bar_index_ = host.source_bar_index_;
         // A stream's retained input ends at the warmup, not at the chart's last bar.

@@ -137,10 +137,12 @@ template <> LabelRec ref_missing<LabelRec>() {
 template <class Rec, class Handle>
 Rec& ref_require(RefArena<Rec>& a, Handle h) {
     if (h.id < 0 || h.id >= a.size()) throw pine_drawing_error("drawing access on na handle");
+    // Recorded on TradingView (drawing reading).
     if constexpr (!std::is_same_v<Rec, LinefillRec>) {
         if (!a.alive(h.id)) {
             // Setter effects on this scratch value are discarded on the next
             // reference operation, never copied into the reference store.
+            // Recorded on TradingView (drawing reading).
             static Rec missing = ref_missing<Rec>();
             missing = ref_missing<Rec>();
             return missing;
@@ -327,6 +329,7 @@ bool random_op(Rng& r, DrawingArena<LineRec>& a, RefArena<LineRec>& b, std::vect
                           if (h.id < 0 || h.id >= b.size())
                               throw pine_drawing_error("drawing access on na handle");
                           const LineRec& q = b.at(h.id);
+                          // Recorded on TradingView (drawing reading).
                           if (!q.alive) { w = na<double>(); return; }
                           if (q.xloc == XLoc::bar_time)
                               throw pine_drawing_error("line.get_price requires xloc.bar_index");
@@ -339,7 +342,8 @@ bool random_op(Rng& r, DrawingArena<LineRec>& a, RefArena<LineRec>& b, std::vect
         case 16: {
             Line got = pf_line_copy(a, h);
             int32_t want = -1;
-            if (b.alive(h.id)) { LineRec q = b.at(h.id); want = b.alloc(q); }
+            // Recorded on TradingView (drawing reading).
+            if (h.id >= 0 && h.id < b.size()) want = b.alloc(ref_require(b, h));
             ok = got.id == want;
             ids.push_back(want);
             break;
@@ -415,7 +419,8 @@ bool random_op(Rng& r, DrawingArena<BoxRec>& a, RefArena<BoxRec>& b, std::vector
         case 14: {
             Box got = pf_box_copy(a, h);
             int32_t want = -1;
-            if (b.alive(h.id)) { BoxRec q = b.at(h.id); want = b.alloc(q); }
+            // Recorded on TradingView (drawing reading).
+            if (h.id >= 0 && h.id < b.size()) want = b.alloc(ref_require(b, h));
             ok = got.id == want;
             ids.push_back(want);
             break;
@@ -454,8 +459,8 @@ bool random_op(Rng& r, DrawingArena<LabelRec>& a, RefArena<LabelRec>& b, std::ve
             const std::string t = r.text();
             const YLoc yl = r.yloc();
             Label got = pf_label_new_pt(a, p, t, yl);
-            const XLoc xl = (is_na(p.index) && !is_na(p.time)) ? XLoc::bar_time : XLoc::bar_index;
-            int32_t want = b.alloc(LabelRec{pf_point_x(p, xl), p.price, xl, yl, t, true});
+            // Recorded on TradingView (drawing reading).
+            int32_t want = b.alloc(LabelRec{p.index, p.price, XLoc::bar_index, yl, t, true});
             ok = got.id == want;
             ids.push_back(want);
             break;
@@ -490,7 +495,8 @@ bool random_op(Rng& r, DrawingArena<LabelRec>& a, RefArena<LabelRec>& b, std::ve
         case 14: {
             Label got = pf_label_copy(a, h);
             int32_t want = -1;
-            if (b.alive(h.id)) { LabelRec q = b.at(h.id); want = b.alloc(std::move(q)); }
+            // Recorded on TradingView (drawing reading).
+            if (h.id >= 0 && h.id < b.size()) want = b.alloc(ref_require(b, h));
             ok = got.id == want;
             ids.push_back(want);
             break;
@@ -900,6 +906,7 @@ void test_moved_from_arena() {
     blocks = std::move(blocks_alias);
     CHECK(blocks.size() == 70 && blocks.order() == order && sharing.size() == 70);
     CHECK(std::as_const(blocks).at(3).text == "t");
+    // Recorded on TradingView (drawing reading).
     CHECK(pf_label_get_text(blocks, Label{3}).empty());
 }
 

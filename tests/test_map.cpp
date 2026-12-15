@@ -191,18 +191,27 @@ static void test_put_get_and_stable_insertion_order() {
 
 static void test_float_keys_use_pine_na_and_zero_equality() {
     auto map = PineMap<double, int>::new_();
-    const double na_one = std::numeric_limits<double>::quiet_NaN();
-    const double na_two = std::nan("42");
+    const double na_one = pineforge::na<double>();
+    const double na_two = pineforge::na<double>();
 
-    const auto na_previous = map.put(na_one, 1);
+    const auto na_previous = map.put(na_one, 11);
     assert(pineforge::is_na(na_previous));
-    assert(map.contains(na_two));
-    assert(map.get(na_two) == 1);
-    const auto na_overwrite_previous = map.put(na_two, 2);
-    assert(na_overwrite_previous == 1);
-    assert(map.size() == 1);
-    assert(map.keys().size() == 1);
+    map.put(7.0, 70);
+    const auto na_overwrite_previous = map.put(na_two, 22);
+    assert(na_overwrite_previous == 11);
+    // Recorded on TradingView (map reading).
+    assert(map.size() == 2);
+    assert(map.get(na_one) == 22 && map.get(na_two) == 22);
+    assert(map.get(7.0) == 70);
     assert(std::isnan(map.keys().front()));
+
+    const double other = std::nan("42");
+    // Derived from the rule; the old value had no TradingView reading.
+    assert(!map.contains(other));
+    map.put(other, 3);
+    assert(map.get(na_one) == 22 && map.get(other) == 3);
+    map.remove(7.0);
+    map.remove(other);
 
     const auto zero_previous = map.put(-0.0, 3);
     assert(pineforge::is_na(zero_previous));
@@ -213,7 +222,7 @@ static void test_float_keys_use_pine_na_and_zero_equality() {
     assert(map.size() == 2);
 
     const auto removed_na = map.remove(na_two);
-    assert(removed_na == 2);
+    assert(removed_na == 22);
     assert(!map.contains(na_one));
     assert((map.values() == std::vector<int>{4}));
 }

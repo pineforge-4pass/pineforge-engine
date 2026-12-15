@@ -330,6 +330,7 @@ set(TEST_SOURCES
     test_exit_id_scoped_erase
     test_max_contracts_held
     test_generic_matrix_primitives
+    test_generic_matrix_shape_errors
     test_generic_matrix_udt
     test_generic_matrix_bool_proxy
     test_generic_matrix_series

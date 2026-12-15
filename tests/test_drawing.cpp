@@ -163,7 +163,7 @@ static void test_copy_is_deep() {
     pf_line_set_y1(a, orig, 7.0);            // mutate the original
     CHECK(near(pf_line_get_y1(a, cp), 10.0));   // copy unchanged
 
-    // copy of a dead/na handle -> na handle (silent), not a throw.
+    // An unissued handle has no source record.
     Line na_cp;
     CHECK_NOTHROW(na_cp = pf_line_copy(a, Line{}));
     CHECK(is_na(na_cp));
@@ -179,6 +179,7 @@ static void test_deleted_line_is_missing() {
     pf_line_delete(a, h);
     CHECK(!a.alive(h.id));
     const LineRec before{1, 2, 10.0, 20.0, XLoc::bar_time, true, true, false};
+    // Recorded on TradingView (drawing reading).
     CHECK(is_na(pf_line_get_x1(a, h)));
     CHECK(is_na(pf_line_get_x2(a, h)));
     CHECK(is_na(pf_line_get_y1(a, h)));
@@ -203,7 +204,10 @@ static void test_deleted_line_is_missing() {
     CHECK(after.x1 == before.x1 && after.x2 == before.x2);
     CHECK(after.y1 == before.y1 && after.y2 == before.y2);
     CHECK(after.xloc == before.xloc && after.ext_l && after.ext_r);
-    CHECK(is_na(pf_line_copy(a, h)));
+    const Line copy = pf_line_copy(a, h);
+    // Recorded on TradingView (drawing reading).
+    CHECK(!is_na(copy) && a.alive(copy.id));
+    CHECK(a.order().size() == 1 && a.order().front() == copy.id);
     CHECK(!a.alive(h.id));
 
     // a never-allocated na handle has NO record -> throws.
@@ -356,7 +360,10 @@ static void test_box() {
     CHECK(after.left == before.left && after.right == before.right);
     CHECK(after.top == before.top && after.bottom == before.bottom);
     CHECK(after.xloc == before.xloc && !after.alive);
-    CHECK(is_na(pf_box_copy(a, b)));
+    const Box copy = pf_box_copy(a, b);
+    // Recorded on TradingView (drawing reading).
+    CHECK(!is_na(copy) && a.alive(copy.id));
+    CHECK(!a.alive(b.id));
     CHECK_NOTHROW(pf_box_delete(a, Box{}));
 }
 
@@ -388,9 +395,13 @@ static void test_label() {
     CHECK(!is_na(na_label));
     CHECK(is_na(pf_label_get_x(a, na_label)));
 
-    // point ctor selects bar_time when only time is set.
-    Label lt = pf_label_new_pt(a, ChartPoint{ na<int64_t>(), 1700000000000LL, 5.0 }, "t");
-    CHECK(pf_label_get_x(a, lt) == 1700000000000LL);
+    const ChartPoint point{na<int64_t>(), 1759325400000LL, 5.0};
+    const Label indexed = pf_label_new_pt(a, point, "t");
+    // Recorded on TradingView (drawing reading).
+    CHECK(is_na(pf_label_get_x(a, indexed)));
+    const Label timed = pf_label_new(a, pf_point_x(point, XLoc::bar_time), point.price,
+                                     "t", XLoc::bar_time);
+    CHECK(pf_label_get_x(a, timed) == 1759325400000LL);
 
     pf_label_delete(a, l);
     CHECK(!a.alive(l.id));
@@ -405,6 +416,7 @@ static void test_label() {
     pf_label_set_xloc(a, l, 1700000000020LL, XLoc::bar_time);
     pf_label_set_yloc(a, l, YLoc::abovebar);
     pf_label_set_text(a, l, std::string("ignored\0text", 12));
+    // Recorded on TradingView (drawing reading).
     CHECK(is_na(pf_label_get_x(a, l)));
     CHECK(is_na(pf_label_get_y(a, l)));
     CHECK(pf_label_get_text(a, l).empty());
@@ -413,7 +425,10 @@ static void test_label() {
     CHECK(after.x == before.x && after.y == before.y);
     CHECK(after.xloc == before.xloc && after.yloc == before.yloc);
     CHECK(after.text == before.text && !after.alive);
-    CHECK(is_na(pf_label_copy(a, l)));
+    const Label copy = pf_label_copy(a, l);
+    // Recorded on TradingView (drawing reading).
+    CHECK(!is_na(copy) && a.alive(copy.id));
+    CHECK(!a.alive(l.id));
     CHECK(pf_label_get_x(a, cp) == 9);
     CHECK(pf_label_get_text(a, cp) == "changed");
     CHECK_NOTHROW(pf_label_delete(a, l));        // double-delete silent
@@ -441,6 +456,7 @@ static void test_linefill() {
     pf_linefill_delete(fa, f);
     CHECK(!fa.alive(f.id));                        // linefill tombstoned in its own arena
     CHECK(fa.order().size() == 1u && fa.order().front() == fna.id);
+    // Recorded on TradingView (drawing reading).
     CHECK(pf_linefill_get_line1(fa, f).id == l1.id);  // dead linefill's line1 still readable
     CHECK_NOTHROW(pf_linefill_delete(fa, f));     // double-delete silent
     CHECK_NOTHROW(pf_linefill_delete(fa, Linefill{}));

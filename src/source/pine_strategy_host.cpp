@@ -3352,60 +3352,6 @@ void source::PineStrategyHost::scheduler_seal_closed_rows(
         adapter_.trade_exit_phase_.begin() + (next - base));
 }
 
-void source::PineStrategyHost::scheduler_publish_source_bar(
-        const Bar& bar, bool advance_source_index) {
-    current_bar_ = bar;
-    const bool temporary_index = !advance_source_index
-        && (!scheduler_.current_script_bar()
-            || scheduler_.current_script_bar()->timestamp != bar.timestamp);
-    const int previous_bar_index = bar_index_;
-    const bool previous_barstate_islast = barstate_islast_;
-    if (advance_source_index || temporary_index) ++source_bar_index_;
-    ++source_callback_count_;
-    bar_index_ = source_bar_index_;
-    const NativeLifecycleKind lifecycle = detail::run_kind(*this);
-    const NativeRunPhase phase = detail::run_phase(*this);
-    if (lifecycle == NativeLifecycleKind::Running && phase == NativeRunPhase::Warmup) {
-        barstate_islast_ = false;
-    } else if (lifecycle == NativeLifecycleKind::Running
-               && phase == NativeRunPhase::Realtime) {
-        barstate_islast_ = true;
-    } else {
-        barstate_islast_ = source_bar_index_ == source_last_bar_index_;
-    }
-    // The chart day partition, the EMA seeding default and the TA bar context
-    // this publication runs under, written on the pump's runtime block (R5
-    // lane D2-C: no thread-local WRITE per bar; runtime_ambient.hpp). The
-    // readers still reach the block through the thread's pointer, one
-    // thread-local access per call: every extremum ring behind ta.highest /
-    // lowest / highestbars / lowestbars / stoch / wpr / range, and the day
-    // partition behind the default-anchored ta.vwap, crosses_boundary(DAY) and
-    // the session-period helpers (docs/native-refactor-progress.md, "Deferred
-    // performance work").
-    const auto trading_days = scoped_trading_days();
-    internal::RuntimeAmbient* const ambient = NativeExecutionConsumer::bound(*this).pump_ambient();
-    internal::AmbientDayPartitionScope chart_day_partition(
-        ambient, chart_day_partition_.empty() ? nullptr : &chart_day_partition_);
-    // A selected window's pre-roll evaluation records its commands and risk
-    // statements instead of placing them: the buffer is this evaluation's alone,
-    // reset here even if the body calls nothing, and the scope closes the bracket
-    // on every exit (pine_intent_state.hpp).
-    const bool capturing = selected_begin_evaluation(bar.timestamp);
-    const detail::IntentCaptureScope capture_scope(*this, capturing);
-    internal::AmbientEmaSeedingScope ema_scope(ambient, chart_ema_na_warmup_);
-    internal::AmbientBarContextScope bar_scope(ambient, pine_bar_index(),
-                                               scheduler_.bar_index_offset());
-    on_source_bar(bar);
-    // A script callback can update the settings directly.
-    adapter_.set_configuration(config_);
-    if (capturing) selected_finish_evaluation();
-    if (temporary_index) {
-        --source_bar_index_;
-        bar_index_ = previous_bar_index;
-        barstate_islast_ = previous_barstate_islast;
-    }
-}
-
 // The selected window's pre-roll capture hooks (pine_intent_state.hpp).
 bool source::PineStrategyHost::selected_begin_evaluation(std::int64_t label_ms) {
     const detail::PreRollEvaluation pre_roll = detail::selected_pre_roll_evaluation(*this, label_ms);
