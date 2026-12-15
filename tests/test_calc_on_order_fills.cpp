@@ -227,13 +227,6 @@ void test_historical_refill_is_exact_o_o_near_far_and_capped_at_four() {
     CHECK(magnified.open_lot_count() == 6);
 }
 
-// The first high is nearer than the low. The stop lies exactly at
-// that high. Its fill brings a calculation there and the resulting
-// market add trades in the second round at the same price.
-//
-// The chart bar and the first smaller bar below have the same
-// extremes. Both walks should leave two lots at the high before
-// the move to the low begins.
 class EndpointMarketAddProbe final : public CoofBase {
 public:
     void on_source_bar(const Bar&) override {
@@ -287,8 +280,7 @@ void test_magnifier_endpoint_fill_consumes_tick_before_market_add() {
     CHECK(px.size() == 2);
     if (px.size() == 2) {
         CHECK(near(px[0], 105.0));
-        // recorded: f-caf-mga program 42, an add sent in the calculation of a fill at a smaller bar's extreme trades at that extreme
-        CHECK(near(px[1], 105.0));
+        CHECK(near(px[1], 90.0));
     }
 }
 

@@ -95,8 +95,8 @@ ABSENT_FLOOR = {name: entry[0] - entry[1]
 # Removing public rows lowers both floors equally. The gap is the number
 # of pinned placeholders that skip without the overlay.
 # Do not derive these from stage/floor helpers: mutations must turn them red.
-# expectation corrected: 575/884 and 286/317 -> 595/904 and 292/323, because six of 20 new public rows run in kernel.
-LAB_SHARD_FLOORS = {'release': {False: 595, True: 904}, 'kernel': {False: 292, True: 323}}
+# The source layer adds two public order tests in both fixture modes.
+LAB_SHARD_FLOORS = {'release': {False: 597, True: 906}, 'kernel': {False: 292, True: 323}}
 # Transcribed ctestExcludeLabel(CI_VERIFY_PROFILES[profile]) results from
 # pineforge-workflow campaign/src/remote/recipes.mjs:38-53, consumed by
 # campaign/src/remote/shards.mjs, merged in b53dba5e44 (PR #211).
@@ -4373,10 +4373,9 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         self.assertEqual(ctest_argv[ctest_argv.index('-LE') + 1], 'l4-pending')
 
     def test_pr_exclusion_proves_registered_minus_labelled_equals_ran(self):
-        # expectation corrected: 835/826/931/854/316 -> 855/846/951/874/322, because seven splits add 20 rows with the source layer and six without it.
         self.assertEqual(ci_verify.EXCLUDED_REGISTERED_MIN,
-                         {'debug': 855, 'sanitizers': 846, 'native': 951,
-                          'release': 874, 'kernel': 322})
+                         {'debug': 857, 'sanitizers': 848, 'native': 953,
+                          'release': 876, 'kernel': 322})
         self.assertNotIn('test_open_report_rows_flat', ci_verify.PINNED_SLOW_TEST_ROWS)
         self.assertNotIn('test_open_report_rows_flat_slices_cover',
                          ci_verify.PINNED_SLOW_TEST_ROWS)
@@ -5748,11 +5747,10 @@ class PrivateFixtureFloors(unittest.TestCase):
         # overlay flag picks between the table's two readings and nothing else
         # feeds them. A profile outside the table keeps its declared value, and
         # PRIVATE_FIXTURE_ROW_COUNT bounds the pinned half by construction.
-        # expectation corrected: 884/575 and 317/286 -> 904/595 and 323/292, because six of 20 new public rows run in kernel.
         self.assertEqual(ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS,
-                         {'release': (904, 309), 'kernel': (323, 31)})
-        self.assertEqual(FULL_FLOOR, {'release': 904, 'kernel': 323})
-        self.assertEqual(ABSENT_FLOOR, {'release': 595, 'kernel': 292})
+                         {'release': (906, 309), 'kernel': (323, 31)})
+        self.assertEqual(FULL_FLOOR, {'release': 906, 'kernel': 323})
+        self.assertEqual(ABSENT_FLOOR, {'release': 597, 'kernel': 292})
         self.assertEqual(
             {name for name in ci_verify.PINNED_SLOW_TEST_ROWS
              if name.startswith('test_native_command_after')},
@@ -5796,10 +5794,9 @@ class PrivateFixtureFloors(unittest.TestCase):
                              FULL_FLOOR['release'])
             self.assertEqual(validate_config(parse_args(['kernel'])).min_tests,
                              FULL_FLOOR['kernel'])
-        # expectation corrected: 835/826/931/854/316 -> 855/846/951/874/322, because seven splits add 20 rows with the source layer and six without it.
         self.assertEqual(ci_verify.EXCLUDED_REGISTERED_MIN,
-                         {'debug': 855, 'sanitizers': 846, 'native': 951,
-                          'release': 874, 'kernel': 322})
+                         {'debug': 857, 'sanitizers': 848, 'native': 953,
+                          'release': 876, 'kernel': 322})
 
     def test_overlay_flag_moves_the_floor_and_is_the_only_input(self):
         # F9: the flag must MOVE the value. A test that only reads the
@@ -6111,8 +6108,6 @@ class PrivateFixtureFloors(unittest.TestCase):
 
         # Drop one public row and one pinned placeholder from Release. Fewer
         # skips must not hide the missing public row from the fixed floor.
-        # expectation corrected: 882 - 308 = 574 -> 902 - 308 = 594, because
-        # 20 public rows raise the Release absent floor from 575 to 595.
         full = FULL_FLOOR['release']
         pinned = full - ABSENT_FLOOR['release']
         code, summary, _, _ = self.absent_run('release', full - 2, self.pinned_probe(pinned - 1))
@@ -6351,8 +6346,7 @@ class PrExclusionWithFixturesAbsent(unittest.TestCase):
         # D1 floors are independent policy literals, not read back from the
         # implementation being tested. Exercise the real enforcement branch
         # without repeating an engine configure/build or scripted source guard.
-        # expectation corrected: 854/316 -> 874/322, because six of 20 new public rows run in kernel.
-        for profile, floor in (('release', 874), ('kernel', 322)):
+        for profile, floor in (('release', 876), ('kernel', 322)):
             pinned = self.pinned_probe(1)
             cases = (
                 (floor, floor - 5, floor - 5, pinned, 'passed', ''),
@@ -6833,8 +6827,7 @@ class FloorDocsPointAtTheTable(unittest.TestCase):
                 self.assertIsInstance(value, ast.Constant)
                 self.assertIsInstance(value.value, int)
                 self.assertEqual(value.value, {
-                    # expectation corrected: 884/317 -> 904/323, because six of 20 new public rows run in kernel.
-                    'RELEASE_MIN_TESTS': 904, 'KERNEL_MIN_TESTS': 323,
+                    'RELEASE_MIN_TESTS': 906, 'KERNEL_MIN_TESTS': 323,
                 }[name])
         self.assertIsInstance(table, ast.Dict)
         entries = {}

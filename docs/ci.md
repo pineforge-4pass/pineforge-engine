@@ -103,6 +103,11 @@ classification selects the ordinary fast tier and fails the aggregate.
 `docs.yml` excludes `.github/**`-only PRs from its trigger so this class
 also avoids the Doxygen build.
 
+The fast and full tiers run `verify-corpus-limits-tests`, `run-strategy-options-tests`
+and `run-strategy-feed-options-tests`. On Linux the command list has 74 fast
+and six slow stages. The full invocation adds the actionlint version check
+for a total of 81. Off Linux the two prebuilt checks drop out of the fast tier.
+
 `preflight --tier fast` excludes `verifier-tests`, `kernel-residuals-tests`,
 `retired-test-sources-tests`, `unittest-shards-tests`, `run-json-harness-tests`
 and `promote-guard-lookup-tests`. No GitHub job runs `--tier slow` any more:
@@ -286,7 +291,7 @@ The declared exclusion and summary accounting apply equally to `debug` and
 full registry minus those names, and only selection is partitioned.
 The registry hash still covers every registered name. Both profiles retain
 null default execution floors. Their default runs now enter strict exclusion
-accounting: at least 855 registered rows for `debug`, 846 for `sanitizers`,
+accounting: at least 857 registered rows for `debug`, 848 for `sanitizers`,
 a nonempty exclusion that leaves selected rows, and exact accounting of that
 selection. The floors include the original 28 split rows, three scratch
 attribution rows and 20 more rows from seven splits: two for the resident
@@ -405,8 +410,8 @@ fail the multi-shard accounting. Excluded runs use the strict skip policy
 above, including when `minTests` is null. The unsupported-WebSocket allowance
 remains confined to full runs without the overlay.
 
-Every shard reports the same **undivided** `minTests`: Release 904 with the
-overlay or 595 without it (309 pinned placeholders), kernel 323 with the
+Every shard reports the same **undivided** `minTests`: Release 906 with the
+overlay or 597 without it (309 pinned placeholders), kernel 323 with the
 overlay or 292 without it (31 pinned placeholders). Of the 20 new public
 rows, the six for the resident map, trades and dormant costs also run in
 kernel. Debug, sanitizers and native default to JSON null;
@@ -546,7 +551,7 @@ For `N > 1`, global floors and local accounting are separate obligations:
   registry's runnable capacity. Without the overlay, capacity is the full
   registered count minus the registered pinned private-fixture names;
   with the overlay it is the full registered count. The
-  floor itself remains fixed at 595/292 absent or 904/323 present for
+  floor itself remains fixed at 597/292 absent or 906/323 present for
   Release/kernel, or the explicit `--min-tests` value. The default includes
   20 extra public rows in Release and six in kernel. It is never divided by
   the shard count or lowered by an observed skip.
@@ -764,7 +769,7 @@ profiles reject a skip for every required probe, even a pinned row and without
 `PINEFORGE_PRIVATE_FIXTURES`; other pinned-placeholder skips keep their policy.
 Replacing one row with eight probes plus the cover adds eight rows: the live
 run floor grows from 13 to 21, or 12 to 20 without transport, in both fixture
-worlds. The native PR registration floor is 951: 964 + 28 split + 8 e2e + 3 scratch + 2 exit rows - 3 rows of a removed check - 83 repeated registrations + 4 history ranges + 5 net map rows + 3 manifest rows + 2 resident map rows + 6 trade, scaling and cache rows + 6 retirement rows + 4 multi-day rows + 2 dormant cost rows.
+worlds. The native PR registration floor is 953: 964 + 28 split + 8 e2e + 3 scratch + 2 exit rows - 3 rows of a removed check - 83 repeated registrations + 4 history ranges + 5 net map rows + 3 manifest rows + 2 resident map rows + 6 trade, scaling and cache rows + 6 retirement rows + 4 multi-day rows + 2 dormant cost rows + 2 source order rows.
 Release, debug and sanitizers build no runner; kernel omits this source-layer registration.
 
 `runner_e2e_test_names()` expands the equivalence driver into all eight rows.
@@ -843,11 +848,11 @@ Both numbers are constants of the profile, from the campaign's two-world
 counts plus registered row changes, including scratch attribution's `(1 + 12) - (1 + 9) = 3`; they never move with the run's own `ctest -N` count or its
 observed skips. The resident map, trade and dormant cost splits each add two
 public rows to both profiles. Release also gains one scaling row, three
-cache setup rows, six retirement rows and four multi-day rows:
+cache setup rows, six retirement rows, four multi-day rows and two source order rows:
 
 | profile | floor, overlay present | floor, overlay absent | registered floor basis (present / absent) |
 |---|---|---|---|
-| `release` | 904 | 595 | 904 / 904 |
+| `release` | 906 | 597 | 906 / 906 |
 | `kernel` | 323 | 292 | 323 / 323 |
 
 With the variable set and non-empty the verifier checks each declared path
@@ -889,8 +894,8 @@ The PR registration floors are the keys of `EXCLUDED_REGISTERED_MIN` in
 `scripts/ci_verify.py`, one for each profile whose pull-request leg excludes
 the label; their values are in
 [PR tier versus MAIN/RELEASE](#pr-tier-versus-mainrelease-what-is-excluded-where).
-The full-run release and kernel floors are the table's own numbers above (595
-and 292 rows absent, 904 and 323 with the overlay present). A pull request's
+The full-run release and kernel floors are the table's own numbers above (597
+and 292 rows absent, 906 and 323 with the overlay present). A pull request's
 release and kernel legs exclude the label and are held to the registration
 floor instead; the full runs on push and dispatch exclude no label and are
 held to these run floors.
@@ -1566,11 +1571,12 @@ that profile's `EXCLUDED_REGISTERED_MIN` key and its overlay-aware run floor,
 the selection must remove some rows and leave some, and, with the overlay
 absent, the rows that ran plus the pinned skips must equal the selection with
 no other skip (the `--exclude-label` branch of `enforce_test_floor` in
-`scripts/ci_verify.py`). `EXCLUDED_REGISTERED_MIN` holds 855 for `debug`, 846
-for `sanitizers` and 951 for `native`, and 874 for `release` and 322
+`scripts/ci_verify.py`). `EXCLUDED_REGISTERED_MIN` holds 857 for `debug`, 848
+for `sanitizers` and 953 for `native`, and 876 for `release` and 322
 for `kernel`. The resident map, trade and dormant cost splits add six rows
 to every profile above. The scaling, cache setup, retirement and multi-day
-splits add 14 more to each build with the source layer.
+splits add 14 more to each build with the source layer. The absent-exit
+and script-bar retirement tests add two more to those builds.
 Removing 24 repeated scripts and 59 redundant dispatches
 lowers each source build by 83 registrations. Only 28 of those dispatches
 were in kernel, so its reduction is 52. The original `release` key was the registered
@@ -1580,7 +1586,7 @@ registry at the vintage of the other keys. The same offset would give 309 for `k
 17 rows below the kernel registry at that vintage (326), so the original `kernel` key took
 337: 34 below the 371 registered in every sampled pull-request and push run. The lab job's
 `ctest -N` confirms both or moves them. The
-run floors in the table above (904 and 323 with the overlay present, 595 and
+run floors in the table above (906 and 323 with the overlay present, 597 and
 292 absent) are not read on an excluded run; push, dispatch and every other
 full run still enforce them.
 

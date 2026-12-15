@@ -20,15 +20,6 @@
 namespace {
 using namespace pineforge;
 using Adapter = source::PineExecutionAdapter;
-struct Placements {
-    using Member = source::PlacementTable Adapter::*;
-    friend Member access(Placements);
-};
-template<Placements::Member member> struct PlacementAccess {
-    friend Placements::Member access(Placements) { return member; }
-};
-template struct PlacementAccess<&Adapter::placement_>;
-
 constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t start_ms = INT64_C(1736121600000);
 constexpr int exit_bars = 12;
@@ -92,9 +83,7 @@ public:
             }
         } else if (i == exit_bars) {
             // Include the next bar open's retirement, before any real entry.
-            const auto& placements = adapter_.*access(Placements{});
-            const auto sequence = placements.sequence_work();
-            work = {sequence[2], sequence[3], placements.size()};
+            work = adapter_.exit_group_work();
             retirement = adapter_.retirement_work();
             measured = true;
             require(live_position_size() == 0.0 && trade_count() == 0,
@@ -129,10 +118,7 @@ public:
                 "the later entry did not follow the void request incarnations");
     }
 
-    struct {
-        std::uint64_t sequence_index_operations, sequence_index_pages;
-        std::size_t retained_placements;
-    } work{};
+    Adapter::ExitGroupWork work{};
     Adapter::RetirementWork retirement{};
     std::vector<ExitInput> inputs;
     int callbacks = 0;

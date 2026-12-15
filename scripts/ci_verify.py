@@ -661,7 +661,8 @@ EXCLUDED_REGISTERED_MIN = {
     # Each is slices + cover - parent; native adds equivalence: 964 + 28 + 8 = 1000.
     # Three public Linux scratch-attribution cases in both fixture worlds.
     # 904/895/1000 + 3 = 907/898/1003; release/kernel 923/365 + 3 = 926/368.
-    'debug': 855, 'sanitizers': 846, 'native': 951,  # expectation corrected: 835/826/931 -> 855/846/951, because seven public test splits add 20 rows with the source layer.
+    # Absent exits and script-bar retirement add two public source rows.
+    'debug': 857, 'sanitizers': 848, 'native': 953,
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
     # (selected + 29 then; the current slow pin covers 169): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
@@ -672,7 +673,7 @@ EXCLUDED_REGISTERED_MIN = {
     # Basis of the offset: the existing keys count rows registered BEFORE -LE,
     # so a selected count (909, 900) is never compared with a key (876, 867).
     # See docs/ci.md, "PR tier versus MAIN/RELEASE", and COVERAGE-FLOORS.
-    'release': 874, 'kernel': 322,  # expectation corrected: 854/316 -> 874/322, because six of the 20 new rows also run in kernel.
+    'release': 876, 'kernel': 322,
 }
 # test_native_live_websocket exits 77 wherever the linked libcurl has no
 # WebSocket support (a system libcurl); main's kernel floor counted that skip
@@ -820,7 +821,8 @@ PRIVATE_FIXTURE_SKIP_LITERAL = 'SKIP private fixtures not present: '
 # expectation corrected: Release 943/307 -> 945/309 for test_entry_runner_explicit and test_entry_runner_all_equity.
 # expectation corrected: Release 945 -> 950 -> 952 -> 949 and Kernel 368 -> 365, because five history tick rows and two fallback rows are public, then the documentation revert check's three rows are removed.
 # expectation corrected: Release 949 -> 954, because five same-bar history rows are public; Release 954 -> 955 and Kernel 365 -> 366, because one public map row registers in both profiles.
-RELEASE_MIN_TESTS = 904
+# The two source order tests run with and without the fixture overlay.
+RELEASE_MIN_TESTS = 906
 KERNEL_MIN_TESTS = 323
 PRIVATE_FIXTURE_PROFILE_FLOORS = {
     'release': (RELEASE_MIN_TESTS, 309),

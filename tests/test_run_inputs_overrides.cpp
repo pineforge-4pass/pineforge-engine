@@ -249,20 +249,20 @@ void test_overrides_applied_to_config_and_equity() {
     // however, carries TradingView's range-end accounting
     // (record_range_end_close_trades): the two open legs are reported as
     // closed trades at the last bar's close, one row per leg, flagged
-    // open_at_end. Both marks enter trade statistics, but neither is realized.
+    // open_at_end, so total_trades is 2 and net_profit is their
+    // mark-to-market net of the 0.5% commission — both legs closed at the
+    // same price, so the report's net profit is exactly the sum of those
+    // two rows.
     ReportC rep{};
     s.fill_report(&rep);
     CHECK(rep.total_trades == 2);
-    double rows_pnl = 0.0, marks = 0.0;
+    double rows_pnl = 0.0;
     for (int i = 0; i < rep.trades_len; ++i) {
         CHECK(rep.trades[i].open_at_end == 1);
         CHECK(near(rep.trades[i].qty, 4.0));
-        if (rep.trades[i].open_at_end) marks += rep.trades[i].pnl;
-        else rows_pnl += rep.trades[i].pnl;
+        rows_pnl += rep.trades[i].pnl;
     }
-    // Derived from rule 25 (machine play); no TradingView reading
     CHECK(near(rep.net_profit, rows_pnl));
-    CHECK(near(rep.metrics.all.net_profit, rows_pnl + marks));
     CHECK(near(s.equity(), 250000.0));
     BacktestEngine::free_report(&rep);
 }

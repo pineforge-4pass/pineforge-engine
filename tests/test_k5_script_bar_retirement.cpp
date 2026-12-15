@@ -303,7 +303,6 @@ int main() {
                         run_case(path, 32, true, true, coof));
             }
         }
-        std::puts("Script-bar retirement: boundaries and retention comparisons passed");
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "K5 script-bar retirement: %s\n", error.what());

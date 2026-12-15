@@ -146,8 +146,6 @@ static void test_distribution_irrelevant_when_real_sub_bars() {
     CHECK(front12.exit_bar == endp4.exit_bar);
 }
 
-// Retired: it tested a removed special case.
-
 // Wrong-side stop on entry bar in magnifier mode: TV's broker emulator
 // fires a long sell-stop placed ABOVE the entry price at the entry bar's
 // open (gap-fill semantics — every magnifier sub-bar opens fresh and the

@@ -4100,6 +4100,7 @@ list(APPEND TEST_SOURCES test_native_unreachable_book)
 list(APPEND TEST_SOURCES test_native_dormant_book_cost)
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_standing_orders_wall test_projected_pending_scaling)
+    list(APPEND TEST_SOURCES test_issue858_absent_exit_work_l4d test_k5_script_bar_retirement_l4d)
     list(APPEND TEST_SOURCES test_abi_layout_probe)
     list(APPEND TEST_SOURCES test_issue_1424_open_tie_exit_bracket)
     # #1458-#1460, #1463, #1464: pending-order mirror fields read from the
