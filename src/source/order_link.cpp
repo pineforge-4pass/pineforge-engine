@@ -435,6 +435,9 @@ void OrderLink::Run::book_fill(const order_machine::Fill& fill) {
 }
 
 void OrderLink::Run::publish(native_order::ExecutionAppliedEvent event) {
+    // Once the input has ended the report lists the open lots. A fill
+    // changes those lots, so take the list again before anyone reads it.
+    if (host.scheduler_.at_or_after_source_end()) host.record_applied_range_end();
     if (event.definition) {
         update_open_excursions();
         detail::run_consumer(host).publish_settled_execution(host, std::move(event), rate);
