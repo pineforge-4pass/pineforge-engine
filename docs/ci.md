@@ -1748,6 +1748,7 @@ The native matrix is exactly `1..4` with `--ctest-shard I/4`; live sanitizers ar
 | `docs.yml` | `pull_request`, except `.github/**`-only diffs | `authz` and `build`: hosted `ubuntu-24.04` |
 | `rerun-preempted.yml` | `workflow_run`: completed `CI post-merge` push/schedule runs on `main` | `rerun`: hosted `ubuntu-24.04` |
 | `ci-post.yml` | Push to `main`, 01:30 UTC schedule, dispatch | All jobs hosted: x86 `ubuntu-24.04` for the three light jobs, native x86 Release `build-x86-gcc133`, preflight, the amd64 smoke and the sanitizer smoke; arm64 `ubuntu-24.04-arm` for the arm64 smoke |
+| `build-all-targets.yml` | Push to any branch | Advisory `build-all-targets` on `ubuntu-24.04` builds all default Release targets with the source layer, tests and examples enabled, without running tests. |
 | `corpus-parity.yml` | Dispatch, post CI callers | `authz`, full parity and subset: `ubuntu-24.04` |
 | `native-live.yml` | Dispatch | `authz`, both aggregates and the native shards: `ubuntu-24.04`; `matrix.runner`: live-sanitizers and live-tsan both `ubuntu-24.04` |
 | `docs-post.yml` | Push to `main`, dispatch | `authz` and credentialed `build`: `ubuntu-24.04` |
