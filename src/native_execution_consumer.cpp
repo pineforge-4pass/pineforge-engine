@@ -4340,7 +4340,7 @@ double NativeExecutionConsumer::working_level(const BacktestEngine& engine, doub
     if (!(scale > 0)) return level;
     const auto side = above ? order_machine::Side::Buy : order_machine::Side::Sell;
     return order_machine::on_tick({order_machine::Price::Stop, level}, side, tick,
-        engine.kLevelGridBandPoints / (scale * scale), 1.0 / scale).level;
+        order_machine::PriceSteps{1.0 / scale, 0, scale}).level;
 }
 
 // Resolve each working level once, relative to the quote at
