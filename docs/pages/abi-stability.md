@@ -118,6 +118,19 @@ a change of those pins that does not raise the stamp. The section "Stamp guard
 for the C ABI and the engine layout" of `docs/ci.md` describes the range the
 stage reads, the row and what both leave to review.
 
+### Trade totals
+
+`strategy_set_trade_totals_fd_v1` binds a borrowed file to the report. Each
+array or streamed trade has a record at its global row index, written before
+any retirement. The first eight bytes hold the sum of signed trade profits in
+booking order less the entry fees still open, as a native double. The next
+eight hold the number of closes before the lot
+opened as a native unsigned integer. A partial close leaves the unallocated
+share of the paid entry fee on the surviving units. Each terminal mark adds its
+own presented profit to the sum of closes, independently. Check for the symbol
+and require exactly `total_trades * 16` bytes after a successful run.
+The companion requires neither a new `pf_trade_t` stride nor a new T schema.
+
 ### Report replay accessors
 
 The append-only nonvirtual function
@@ -210,8 +223,8 @@ both remained at 5.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The stable inventory contains 132 compiled-strategy `PF_API` declarations
-(112 implementations in `src/c_abi.cpp` plus twenty generated declarations)
+The stable inventory contains 133 compiled-strategy `PF_API` declarations
+(113 implementations in `src/c_abi.cpp` plus twenty generated declarations)
 and 44 native-host declarations. A module supplies the generated symbols it
 supports; a script that declares
 `use_bar_magnifier = true` also exports `strategy_declares_bar_magnifier`, and a
@@ -280,6 +293,7 @@ not the complete inventory:
 | `strategy_net_profit_sum` | Raw whole-lot realized P&L |
 | `strategy_report_pointvalue` | Effective replay pointvalue |
 | `strategy_set_report_replay_v1` | Separate opt-in replay companion configuration |
+| `strategy_set_trade_totals_fd_v1` | Trade totals in report order |
 
 The optional metrics group is separate from those stable inventory counts.
 `strategy_set_metrics_streaming_v1` and `strategy_metrics_extent_receipt_v1`
@@ -330,7 +344,7 @@ are unchanged. Uncertified hosts and Off requests do not call admission or
 preparation.
 
 Sixteen per-strategy exports include the five create/run/free lifecycle
-functions. The remaining 112 runtime implementations, including the
+functions. The remaining 113 runtime implementations, including the
 closed-trade incarnation accessor, are force-linked into each strategy library,
 so consumers resolve the same complete ABI from the strategy `.so`. All
 additions remain covered by the minor-version append-only guarantee.

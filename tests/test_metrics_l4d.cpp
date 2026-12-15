@@ -56,6 +56,7 @@ namespace {
 
 class MomoFlip : public pineforge::source::PineStrategyHost {
 public:
+    using PineStrategyHost::open_entry_fees_paid;
     double prev_close_ = std::numeric_limits<double>::quiet_NaN();
     MomoFlip() {
         initial_capital_ = 1'000'000;
@@ -564,8 +565,11 @@ static void test_report_metrics_integration() {
     double marks = 0.0;
     for (int i = 0; i < rep.trades_len; ++i)
         if (rep.trades[i].open_at_end) marks += rep.trades[i].pnl;
+    // Derived from the basis of the recorded reading of an open position at the end of the list; synthetic values.
+    const double closed = s.raw_net_profit_sum();
+    CHECK(rep.net_profit == closed - s.open_entry_fees_paid());
     // Derived from rule 25 (machine play); no TradingView reading
-    CHECK(std::fabs(m.all.net_profit - rep.net_profit - marks) < 1e-9);
+    CHECK(std::fabs(m.all.net_profit - closed - marks) < 1e-9);
     CHECK(m.all.num_trades == m.longs.num_trades + m.shorts.num_trades);
     CHECK(m.all.num_trades == m.all.num_wins + m.all.num_losses + m.all.num_even);
     CHECK(std::fabs(m.all.net_profit - (m.longs.net_profit + m.shorts.net_profit)) < 1e-9);
@@ -575,7 +579,7 @@ static void test_report_metrics_integration() {
     if (rep.equity_curve != nullptr && rep.equity_curve_len > 0) {
         const pf_equity_point_t& last = rep.equity_curve[rep.equity_curve_len - 1];
         // Derived from rule 25 (machine play); no TradingView reading
-        CHECK(std::fabs(last.equity - (1'000'000.0 + rep.net_profit + marks + m.equity.open_pl)) < 1e-9);
+        CHECK(std::fabs(last.equity - (1'000'000.0 + closed + marks + m.equity.open_pl)) < 1e-9);
         // curve dd walk must reproduce the engine's internal scalar extreme
         CHECK(std::fabs(m.equity.max_equity_drawdown - s.max_dd()) < 1e-9);
         // report curve must be a faithful copy of the internal one

@@ -74,8 +74,10 @@ using Scratch = std::remove_reference_t<
 // lead the declared day roll removed (#1530).
 // expectation corrected: 21 -> 22, because the order model moves NativeExecutionConsumer's size and its selected epoch by 8 bytes under the engine layout.
 // expectation corrected: 22 -> 23, because the engine no longer stores a second tick.
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 23u,
-              "the single tick layout requires layout stamp 23");
+// Stamp 24: lots and trades keep the number of closes before the entry, trades
+// keep the closed balance, and the report sink keeps the totals descriptor.
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 24u,
+              "the trade total fields require layout stamp 24");
 static_assert(!HasRosterRoots<Scratch>::value,
               "RetiredRowScratch::roster_roots must be absent");
 #endif

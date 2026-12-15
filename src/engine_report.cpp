@@ -8,6 +8,7 @@
 #include "selected_report_view.hpp"
 #include <pineforge/metrics_stream.hpp>
 #include "report_scratch.hpp"
+#include "report_sink_writer.hpp"
 #include "report_replay.hpp"
 #include "strategy_history_policy.hpp"
 #include <pineforge/metrics.hpp>
@@ -22,6 +23,7 @@
 #include <limits>
 #include <stdexcept>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <unordered_set>
 
 namespace pineforge {
@@ -468,6 +470,8 @@ void BacktestEngine::fill_trades_section(ReportC* out) const {
             // Retain the initialized row even if the following sum overflows.
             append(trade);
             out->net_profit = report::add_profit(sums, trade.pnl);
+            if (report_sink_state_.trade_totals_fd >= 0 && out->trades)
+                write_trade_total(i, trade, trade.pnl);
         }
     }
     for (const auto& row : range_end_trades_) append(row);
@@ -1253,6 +1257,7 @@ BacktestEngine::ReportSinkState::ReportSinkState() { report::initialize_replay_r
 BacktestEngine::ReportSinkState::~ReportSinkState() { report::erase_replay(this); }
 BacktestEngine::ReportSinkState::ReportSinkState(const ReportSinkState& other)
     : enabled(other.enabled), trade_history_streamable(other.trade_history_streamable),
+      trade_totals_fd(other.trade_totals_fd),
       path(other.path), run_id(other.run_id), scratch_dir(other.scratch_dir), fd(other.fd),
       fd_device(other.fd_device), fd_inode(other.fd_inode),
       fd_identity_valid(other.fd_identity_valid) {
@@ -1292,6 +1297,40 @@ void BacktestEngine::release_report_scratch() noexcept {
     if (auto* replay = find_report_replay()) replay->release();
 }
 
+int BacktestEngine::set_trade_totals_fd_v1(int fd) {
+    const int status = report_sink_setter_status();
+    if (status != 0) return status;
+    struct stat info{};
+    if (fd != -1 && (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size != 0))
+        return -1;
+    report_sink_state_.trade_totals_fd = fd;
+    return 0;
+}
+
+void BacktestEngine::write_trade_total(
+        std::size_t index, const Trade& trade, double presented_pnl) const {
+    const int fd = report_sink_state_.trade_totals_fd;
+    if (fd < 0) return;
+    // READ-running-1215: add each open row's profit to closed profits less
+    // all entry fees still held at the end, including this row's own fee.
+    // Replacing the terminal price changes only the presented profit.
+    const double total = trade.open_at_end ? total_at_mark(presented_pnl) : trade.cumulative_pnl;
+    struct Row { double total; std::uint64_t closes_before_entry; };
+    static_assert(sizeof(Row) == 16);
+    const Row row{report::finite_value(total, "trades.cumulative_pnl"), trade.closes_before_entry};
+    const auto* bytes = reinterpret_cast<const char*>(&row);
+    std::size_t done = 0;
+    while (done < sizeof row) {
+        const auto n = ::pwrite(fd, bytes + done, sizeof row - done,
+                                static_cast<off_t>(index) * 16 + static_cast<off_t>(done));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0)
+            throw report_sink::WriterError(report_sink::WriterFailure::io,
+                "could not write trade totals", n < 0 ? errno : EIO);
+        done += static_cast<std::size_t>(n);
+    }
+}
+
 int BacktestEngine::set_report_sink_v1(const pf_report_sink_v1* descriptor) {
     if (descriptor && (descriptor->struct_size != sizeof(*descriptor)
         || descriptor->version != 1 || !descriptor->path || !*descriptor->path)) return -1;
@@ -1315,6 +1354,7 @@ int BacktestEngine::set_report_sink_v1(const pf_report_sink_v1* descriptor) {
     // an installed sink, its receipt or its copied strings.
     ReportSinkState next;
     next.trade_history_streamable = report_sink_state_.trade_history_streamable;
+    next.trade_totals_fd = report_sink_state_.trade_totals_fd;
     if (descriptor) {
         next.enabled = true;
         next.path = descriptor->path;
@@ -1353,6 +1393,7 @@ int BacktestEngine::set_report_sink_fd_v1(const pf_report_sink_fd_v1* descriptor
     if (!descriptor && (report_sink_state_.equity_scratch || trades_.base() > 0)) return -3;
     ReportSinkState next;
     next.trade_history_streamable = report_sink_state_.trade_history_streamable;
+    next.trade_totals_fd = report_sink_state_.trade_totals_fd;
     if (descriptor) {
         next.enabled = true;
         next.fd = descriptor->fd;
@@ -1545,7 +1586,13 @@ pf_report_sink_summary_v1 NativeExecutionConsumer::finish_report_sink_summary(
 
 void BacktestEngine::finish_report_sink(ReportC* out) const {
     auto& sink = report_sink_state_;
-    if (!sink.enabled && !sink.receipt.complete) return;
+    if (!sink.enabled && !sink.receipt.complete) {
+        if (sink.trade_totals_fd >= 0 && out->trades) {
+            for (auto i = trades_.size(); i < static_cast<std::size_t>(out->trades_len); ++i)
+                write_trade_total(i, range_end_trades_.row(i - trades_.size()), out->trades[i].pnl);
+        }
+        return;
+    }
     try {
         // Partial reports still answer as summaries, but never finish a sink.
         // The row/capture gates in fill_report already reject another attempt's
@@ -1708,6 +1755,7 @@ void BacktestEngine::write_report_sink_trades(const TradeC* open_rows, int count
         sink.writer->write_t(i + INT64_C(1), wire, identity->entry_incarnation,
             classify_report_close_cause(*identity), identity->entry_id,
             identity->exit_id, identity->exit_comment);
+        write_trade_total(static_cast<std::size_t>(i), *identity, row.pnl);
         if (report_replay_state())
             write_report_replay_trade(static_cast<std::size_t>(i), i >= closed_count);
         ++sink.receipt.count_t;
@@ -2175,6 +2223,7 @@ void OpenReportRowSource::clear() noexcept {
     mark_time_ms_ = 0;
     interval_index_ = 0;
     account_fx_ = 1.0;
+    entry_fees_ = 0.0;
     count_ = 0;
     pnl_ = 0.0;
     excursions_.reset();
@@ -2203,6 +2252,9 @@ void OpenReportRowSource::begin(
     mark_time_ms_ = mark_time_ms;
     interval_index_ = interval_index;
     account_fx_ = account_fx;
+    // Freeze the fee sum once for every reader of this mark.
+    if (count != 0 && owner_ != nullptr)
+        entry_fees_ = owner_->open_entry_fees(owner_->pyramid_entries_);
     std::shared_ptr<OwnedExcursions> excursions;
     if (count != 0 && owner_ != nullptr && owner_->lot_excursion_hook_) {
         excursions = previous.use_count() == 1
@@ -2273,6 +2325,7 @@ Trade OpenReportRowSource::build_row(
         engine.calc_commission_at(mark_price_, lot.qty, account_fx_), context,
         excursions_ ? &retained : nullptr, consult_excursion_hook);
     built.open_at_end = true;
+    built.cumulative_pnl = engine.total_at_mark(built.pnl);
     return built;
 }
 

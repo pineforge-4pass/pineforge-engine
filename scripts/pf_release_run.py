@@ -585,6 +585,7 @@ def report_trades_to_runstrategy_shape(report: dict) -> list[dict]:
             "exit_bar_index": int(t.get("exit_bar_index", -1)),
             "open_at_end": bool(t.get("open_at_end", False)),
             "entry_incarnation": int(t.get("entry_incarnation", 0) or 0),
+            **{key: t[key] for key in ("cumulative_pnl", "closes_before_entry") if key in t},
         })
     return out
 

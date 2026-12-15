@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -210,6 +211,176 @@ void expect_lot(const NativeOpenLot& row, no::Side side, const char* label,
     near(row.adverse_excursion, adv);
 }
 
+void balance_at_each_close() {
+    // TradingView reading READ-running-1215: a close shows profits so far
+    // less the entry fees that lots still open have already paid.
+    // Buy 8 at 100, then sell 2 at 99 and 6 at 98. Each order pays 1.
+    // The first close pays 2/8 of the entry fee and its own fee:
+    // -2 - 0.25 - 1 = -3.25. The 6 units left still carry 0.75, so the
+    // balance is -3.25 - 0.75 = -4. The last close pays that 0.75 and 1:
+    // -12 - 0.75 - 1 = -13.75, and the balance ends at -17.
+    Host partial{};
+    partial.seed(8, 100, 1, 1);
+    partial.seed(-2, 99, 2, 1);
+    partial.seed(-6, 98, 3, 1);
+    REQUIRE(partial.rows().size() == 2);
+    CHECK(partial.rows()[0].cumulative_pnl == -4.0);
+    CHECK(partial.rows()[1].cumulative_pnl == -17.0);
+
+    CHECK(partial.rows()[0].cumulative_pnl == partial.rows()[0].pnl - (1.0 - 2.0 / 8));
+    CHECK(partial.rows()[1].cumulative_pnl == partial.net());
+}
+
+void grouped_close_keeps_the_fee_until_its_lot_is_cut() {
+    // Put u = 2^-52. The second lot pays 7/4 + u for eight units.
+    // Three take 21/32 + 3u/8, stored as 21/32 + u/2 in binary64.
+    // The other five keep 35/32 + u/2, a tie that goes to 35/32.
+    // Adding the two pieces back gives 7/4 + u/2, another tie, hence
+    // 7/4. At the first close all eight still hold the full 7/4 + u.
+    constexpr double paid = 1.75 + 0x1p-52;
+    constexpr double share = 21.0 / 32 + 0x1p-53;
+    constexpr double kept = 35.0 / 32;
+    Host grouped{}, separate{};
+    for (auto* h : {&grouped, &separate}) {
+        h->seed(1, 1.5, 1);
+        h->seed(8, 1, 2, paid);
+    }
+    grouped.seed(-4, 1.5, 3);
+    separate.seed(-1, 1.5, 3);
+    REQUIRE(separate.lots().size() == 1);
+    CHECK(separate.lots()[0].entry_commission_account == paid);
+    separate.seed(-3, 1.5, 4);
+    for (auto* h : {&grouped, &separate}) {
+        REQUIRE(h->lots().size() == 1);
+        CHECK(h->lots()[0].entry_commission_account == kept);
+        h->seed(-5, 1, 5);
+        REQUIRE(h->rows().size() == 3);
+        CHECK(h->rows()[1].entry_commission == share);
+        CHECK(h->rows()[2].entry_commission == kept);
+    }
+    // Gross gains are 0, 3/2 and 0. Adding back only the fee still
+    // open at each close recovers the signed profits through that row.
+    const double held[] = {paid, kept, 0.0};
+    double profit = 0.0;
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto& row = grouped.rows()[i];
+        profit += row.pnl;
+        CHECK(row.cumulative_pnl == separate.rows()[i].cumulative_pnl);
+        CHECK(row.cumulative_pnl + held[i] == profit);
+    }
+}
+
+void list_profit_after_cancellation() {
+    // The trade list adds each signed profit in order: the first two
+    // cancel before the last dollar arrives. The account groups the two
+    // gains first and loses that dollar to rounding.
+    Host account{};
+    constexpr double units = 0x1p26;
+    constexpr double top = 1.0 + 0x1p27;
+    account.seed(units, 1, 1);
+    account.seed(-units, top, 2);
+    account.seed(units, top, 3);
+    account.seed(-units, 1, 4);
+    account.seed(1, 1, 5);
+    account.seed(-1, 2, 6);
+    REQUIRE(account.rows().size() == 3);
+    const auto& rows = account.rows();
+    CHECK(rows[0].pnl + rows[1].pnl + rows[2].pnl == 1.0);
+    CHECK(account.net() == 0.0);
+    CHECK(rows[2].cumulative_pnl == 1.0);
+}
+
+void independent_open_marks() {
+    // TradingView reading READ-running-1215: an open row shows the result
+    // at the end of the run plus that row's own open profit.
+    // With no fees the result is 150.5 - 100 = 50.5. At the last
+    // price of 100 the open rows lose 20.3 and 10.7, so they show
+    // 50.5 - 20.3 = 30.2 and 50.5 - 10.7 = 39.8, never a sum that carries
+    // the first open row into the second.
+    Host h;
+    auto settings = spec("open marks");
+    settings.price_tick = 0.1;
+    settings.report_policy = NativeReportPolicy::KernelRecorded;
+    settings.report_open_position_at_end = true;
+    h.calculation = [](Host& host) {
+        switch (host.calculations) {
+        case 1: put(host, tx(1, "closed")); break;
+        case 2: put(host, flat()); break;
+        case 3: put(host, tx(1, "first")); break;
+        case 4: put(host, tx(1, "second")); break;
+        }
+    };
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> file(std::tmpfile(), std::fclose);
+    REQUIRE(file);
+    REQUIRE(h.set_trade_totals_fd_v1(::fileno(file.get())) == 0);
+    run(h, settings, {100, 150.5, 120.3, 110.7, 100, 100});
+    completed(h);
+    ReportC report{};
+    h.fill_report(&report);
+    const int count = report.trades_len;
+    if (count == 3) {
+        CHECK(float(report.net_profit) == 50.5f);
+        CHECK(report.trades[1].open_at_end && float(report.trades[1].pnl) == -20.3f);
+        CHECK(report.trades[2].open_at_end && float(report.trades[2].pnl) == -10.7f);
+    }
+    BacktestEngine::free_report(&report);
+    REQUIRE(count == 3);
+    std::rewind(file.get());
+    for (float expected : {50.5f, 30.2f, 39.8f}) {
+        double amount;
+        std::uint64_t before;
+        REQUIRE(std::fread(&amount, sizeof amount, 1, file.get()) == 1);
+        REQUIRE(std::fread(&before, sizeof before, 1, file.get()) == 1);
+        CHECK(float(amount) == expected);
+        CHECK(before == (expected == 50.5f ? 0u : 1u));
+    }
+    CHECK(std::fgetc(file.get()) == EOF);
+}
+
+void open_marks_after_a_partial_close_and_an_addition() {
+    // TradingView reading READ-running-1215: each open row shows the
+    // account's result at the end plus its own open profit.
+    // Buy 4 at 100, paying 2 per order. Sell 2 at 105: the closed
+    // profit is 2 * 5 - 1 - 2 = 7. The other two keep 1, so the
+    // close shows 7 - 1 = 6. Buy 1 at 105 after that close.
+    // Both marks start at 7 - (1 + 2) = 4. At 106 each profit still
+    // includes its entry fee and the fee for closing at the mark:
+    // 4 + (2 * 6 - 1 - 2) = 13 and 4 + (1 - 2 - 2) = 1.
+    Host h;
+    auto settings = spec("open fees", 2);
+    settings.report_policy = NativeReportPolicy::KernelRecorded;
+    settings.report_open_position_at_end = true;
+    h.calculation = [](Host& host) {
+        switch (host.calculations) {
+        case 1: put(host, tx(4, "first")); break;
+        case 2: put(host, reduce(2)); break;
+        case 3: put(host, tx(1, "second")); break;
+        }
+    };
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> file(std::tmpfile(), std::fclose);
+    REQUIRE(file);
+    REQUIRE(h.set_trade_totals_fd_v1(::fileno(file.get())) == 0);
+    run(h, settings, {100, 105, 105, 106, 106});
+    completed(h);
+    REQUIRE(h.closed_trade_count() == 1);
+    REQUIRE(h.report_trade_count() == 3);
+    ReportC report{};
+    h.fill_report(&report);
+    BacktestEngine::free_report(&report);
+    std::rewind(file.get());
+    int index = 0;
+    for (double expected : {6.0, 13.0, 1.0}) {
+        const auto row = h.get_report_trade(index++);
+        CHECK(row.cumulative_pnl == expected);
+        double total;
+        std::uint64_t before;
+        REQUIRE(std::fread(&total, sizeof total, 1, file.get()) == 1);
+        REQUIRE(std::fread(&before, sizeof before, 1, file.get()) == 1);
+        CHECK(total == expected);
+        CHECK(before == row.closes_before_entry);
+    }
+}
+
 void pyramided_partial_reversal() {
     LotHost h;
     h.calculation = [](Host& host) {
@@ -281,6 +452,13 @@ void pyramided_partial_reversal() {
     CHECK(h.native_open_lots(100.0).empty());
     CHECK(h.physical_position().lot_count == 0);
     REQUIRE(h.rows().size() == 5);
+    // TradingView reading READ-running-1215: a closed row shows profits
+    // so far less the entry fees still held. At the first close
+    // the two other lots hold 2 + 2 = 4. By the second, the two rows
+    // earned 3 + 0.5 - (2 + 0.5) - 2 = -1 after both entry shares and
+    // one exit fee. The lots still hold 1.5 + 2, so -1 - 3.5 = -4.5.
+    CHECK(h.rows()[0].cumulative_pnl == h.rows()[0].pnl - 4.0);
+    CHECK(h.rows()[1].cumulative_pnl == -4.5);
 
     // Every closed row against the snapshot of its lot at the calculation it
     // exited in: the partial's two rows (idx 6), the reversal's two (idx 7),
@@ -533,6 +711,14 @@ void liquidation_shrinks_the_lot() {
 }  // namespace
 
 int main() {
+    test("paid entry costs at each close", balance_at_each_close);
+    test("a grouped close keeps the fee until its lot is cut",
+         grouped_close_keeps_the_fee_until_its_lot_is_cut);
+    test("the trade list cancels earlier profits before adding the last dollar",
+         list_profit_after_cancellation);
+    test("each open mark adds only its own profit", independent_open_marks);
+    test("each open mark includes the fees held after the last close",
+         open_marks_after_a_partial_close_and_an_addition);
     test("pyramided-partial-reversal", pyramided_partial_reversal);
     test("reading-moves-nothing", reading_moves_nothing);
     test("empty-before-any-run", empty_before_any_run);

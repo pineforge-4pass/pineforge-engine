@@ -47,6 +47,7 @@ class EngineEntryIdentityCsvTests(unittest.TestCase):
         self.assertEqual(rows[0]["Engine entry incarnation"], "")
         self.assertEqual(rows[1]["Type"], "Entry long")
         self.assertEqual(rows[1]["Engine entry incarnation"], "41")
+        self.assertEqual([r["Cumulative PnL"] for r in rows], ["1.000000", "1.000000"])
 
     def test_legacy_trade_without_incarnation_stays_blank(self) -> None:
         trade = {

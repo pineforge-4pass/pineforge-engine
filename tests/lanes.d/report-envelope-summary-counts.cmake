@@ -25,6 +25,8 @@ if(UNIX)
     if(PINEFORGE_BUILD_SOURCE_LAYER)
         list(APPEND TEST_SOURCES test_pine_equity_summary_full_parity)
         pineforge_add_unit_test(test_pine_equity_summary_full_parity)
+        target_sources(test_pine_equity_summary_full_parity PRIVATE
+            "${PROJECT_SOURCE_DIR}/src/live_report.cpp")
         # A real closed-prefix seal is published by the source scheduler.
         list(APPEND TEST_SOURCES test_report_streamed_open_lot)
         pineforge_add_unit_test(test_report_streamed_open_lot)

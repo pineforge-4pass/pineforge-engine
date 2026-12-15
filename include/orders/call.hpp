@@ -43,6 +43,14 @@ struct Moment {
     bool bar_closing;
 };
 
+// Rule 14: entries and plain orders share the same named groups.
+inline om::Group oca_group(const std::string& name, int type) {
+    if (name.empty()) return {};
+    if (type == 1) return {om::Group::Cancel, name};
+    if (type == 2) return {om::Group::Reduce, name};
+    return {};
+}
+
 struct OrderCall {
     std::string id;
     om::Side side;

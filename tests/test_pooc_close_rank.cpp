@@ -157,6 +157,17 @@ bool check(Settings settings, const std::string& name, int held, const Host::Cal
         const auto got = host.get_trade(static_cast<int>(i));
         const auto& want = trades[i];
         const double units = got.is_long ? got.qty : -got.qty;
+        // TradingView reading READ-running-1215: a close shows profits so
+        // far less the entry fees that lots still open have already paid.
+        // If the addition filled first, subtract its one fee from the
+        // first profit. If the exit filled first, subtract zero.
+        const double paid = host.fills.front().id == "add" ? settings.fee : 0.0;
+        if (i == 0 && got.exit_id == "X" && got.cumulative_pnl != got.pnl - paid) {
+            describe();
+            std::cerr << " FAIL: closing balance " << got.cumulative_pnl
+                      << " expected " << got.pnl - paid << '\n';
+            return false;
+        }
         if (got.open_at_end || got.entry_id != want.entry || got.exit_id != want.exit
             || got.entry_bar_index != want.entered || got.exit_bar_index != want.exited
             || units != want.signed_units) {
@@ -175,6 +186,47 @@ bool check(Settings settings, const std::string& name, int held, const Host::Cal
         return false;
     }
     return true;
+}
+
+// TradingView reading READ-running-1215: a closed row shows the account's
+// result at its close, before the next opening pays its fee.
+// A held long of 1 bought at 100 closes at 104 while a new
+// long and a short turn the book on the same bar; every order pays a fee
+// of 1. Submit the sell first. The buy fills before both sells, which keep
+// queue order, so the first close still owes the new long's paid entry
+// fee: its profit is 4 - 2 = 2 and its balance 2 - 1 = 1. The turn closes
+// that long at no move with half of its fee: -1 - 0.5 = -1.5, balance
+// 2 - 1.5 = 0.5, the new short's half not deducted. The short gains
+// 104 - 98 = 6 less 0.5 + 1 in fees, 4.5, so the balance ends at 5.
+bool balance_through_turn() {
+    const Host::Calls calls = [](Host& s) {
+        s.strategy_close("held");
+        s.strategy_entry("reopen", true, missing, missing, 1);
+        s.strategy_entry("turn", false, missing, missing, 1);
+    };
+    Host host({3, 0, 1}, 1, false, true, calls);
+    host.set_syminfo_mintick(0.01);
+    auto bars = daily_bars();
+    for (int i = 0; i < static_cast<int>(bars.size()); ++i) {
+        const double price = i < placing ? 100 : i == placing ? 104 : 98;
+        bars[i] = {price, price, price, price, 37, bars[i].timestamp};
+    }
+    host.run(bars.data(), static_cast<int>(bars.size()), "1D", "1D", false);
+    if (!host.last_error().empty() || host.closed_trade_count() != 3) {
+        std::cerr << "NOT COMPARED: balance through turn expected 3 trades, got "
+                  << host.closed_trade_count() << ' ' << host.last_error() << '\n';
+        return false;
+    }
+    const auto first = host.get_trade(0), second = host.get_trade(1), third = host.get_trade(2);
+    if (first.entry_id == "held" && second.entry_id == "reopen" && third.entry_id == "turn"
+        && first.exit_time == second.exit_time && second.closes_before_entry == 0
+        && third.closes_before_entry == 2 && float(first.cumulative_pnl) == 1.0f
+        && float(second.cumulative_pnl) == 0.5f && float(third.cumulative_pnl) == 5.0f)
+        return true;
+    std::cerr << "FAIL: expected closing balances 1 0.5 5, got "
+              << first.cumulative_pnl << ' ' << second.cumulative_pnl << ' '
+              << third.cumulative_pnl << '\n';
+    return false;
 }
 
 enum class Kind { Market, Stop, Limit };
@@ -376,7 +428,7 @@ bool reversal(Settings settings, Kind kind, bool close_first, bool recalculate) 
 } // namespace
 
 int main() {
-    int failures = 0;
+    int failures = !balance_through_turn();
     // Derived, not measured: the same rank with room for additions,
     // with one tick of slippage, and with a fee per order.
     constexpr Settings runs[] = {{3, 0, 0}, {3, 1, 0}, {3, 0, 0.5}};

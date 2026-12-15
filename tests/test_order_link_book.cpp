@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -456,6 +457,46 @@ void split_exit(Book& b, double entry, double exit,
     }
 }
 
+void split_exit_spends_the_remaining_entry_fee() {
+    // TradingView reading READ-running-1215: deduct "the entry fees that
+    // lots still open have already paid". Matching the two routes bit
+    // for bit is our own arithmetic.
+    // The three units paid 1. The first takes a = fl(1/3), leaving
+    // fl(1 - a) = 0.6666666666666667. Charging the original lot again
+    // gave 2a = 0.6666666666666666 and a final balance of 1.6666666666666667.
+    // The first two profits sum to 1. With the fee left and a 2a exit
+    // fee the last profit is 2 - 1.3333333333333335, giving 1.6666666666666665.
+    constexpr double fee = 1.0 / 3;
+    Book grouped(CommissionType::CASH_PER_CONTRACT, fee, false);
+    split_exit(grouped, 1, 2, 2, 3);
+
+    Book ordinary(CommissionType::CASH_PER_CONTRACT, fee, false);
+    ordinary.run.settle({ordinary.call(Note::Entry, "B", ""), Side::Buy, 2, 1, {}, 2, 1});
+    ordinary.run.settle({ordinary.call(Note::Entry, "A", ""), Side::Buy, 3, 1, {}, 3, 2});
+    ordinary.run.settle({ordinary.call(Note::Close, "B", ""), Side::Sell, 2, 2, {{1, 2}}});
+    ordinary.run.settle({ordinary.call(Note::Close, "A", ""), Side::Sell, 1, 2, {{2, 1}}});
+    ordinary.run.settle({ordinary.call(Note::Close, "A", ""), Side::Sell, 2, 2, {{2, 2}}});
+    if (ordinary.host.trade_count() != 3) {
+        std::cerr << "NOT COMPARED: expected three ordinary closes, got "
+                  << ordinary.host.trade_count() << '\n';
+        throw std::runtime_error("incomplete close");
+    }
+    const auto same_bits = [](double a, double b) {
+        return std::memcmp(&a, &b, sizeof a) == 0;
+    };
+    for (int i = 0; i < 3; ++i) {
+        const auto slice = grouped.host.get_trade(i);
+        const auto close = ordinary.host.get_trade(i);
+        if (!same_bits(slice.entry_commission, close.entry_commission)
+            || !same_bits(slice.cumulative_pnl, close.cumulative_pnl)) {
+            std::cerr << "FAIL: slice " << i + 1 << " fee and balance " << std::hexfloat
+                      << slice.entry_commission << ' ' << slice.cumulative_pnl
+                      << " expected " << close.entry_commission << ' ' << close.cumulative_pnl << '\n';
+            throw std::runtime_error("split and ordinary closes disagree");
+        }
+    }
+}
+
 void split_fees(double entry, double exit, std::size_t index, double expected) {
     Book b(CommissionType::PERCENT, 0.12345, false, 0.0001);
     split_exit(b, entry, exit, 12345, 31471);
@@ -497,6 +538,7 @@ void failed_part_ends_the_fill() {
 
 int main() {
     weighted_survivor_and_reversal();
+    split_exit_spends_the_remaining_entry_fee();
     constexpr double rate = 0.12345 / 100.0;
     constexpr double small = 12345 * 0.0001, large = 31471 * 0.0001, rest = (31471 - 12345) * 0.0001;
     // The book adds each slice's entry and exit fee shares without rounding either one.

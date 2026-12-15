@@ -123,8 +123,11 @@ class ExportListTests(unittest.TestCase):
         # also exports strategy_closed_trade_entry_comment (#1207).
         # expectation corrected: 131 -> 132 and 111 -> 112, because the runtime
         # also exports strategy_set_aux_security_finer_feed (#1339).
-        self.assertEqual(len(runtime), 132)
-        self.assertEqual(len(implemented_names), 112)
+        # The trade totals setter has a public declaration and a runtime
+        # definition. Generated declarations enter only the first count.
+        self.assertEqual(len(runtime), 133)
+        self.assertEqual(len(implemented_names), 113)
+        self.assertIn(["strategy_set_trade_totals_fd_v1", "pineforge.h", "yes"], runtime)
         self.assertIn(
             ["strategy_stream_engine_layout_version", "pineforge.h", "yes"],
             runtime,
@@ -146,7 +149,8 @@ class ExportListTests(unittest.TestCase):
         yes_count = sum(row[2] == "yes" for row in runtime)
         # expectation corrected: 111 -> 112, because c_abi.cpp implements
         # strategy_set_aux_security_finer_feed (#1339).
-        self.assertEqual(yes_count, 112)
+        # Each runtime definition, including the totals setter, gets one yes row.
+        self.assertEqual(yes_count, 113)
         self.assertEqual(yes_count, len(implemented_names))
         for symbol, header, _ in runtime + native:
             with self.subTest(symbol=symbol, header=header):

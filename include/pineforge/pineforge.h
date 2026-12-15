@@ -381,7 +381,9 @@ typedef struct pf_report_s {
     pf_trade_t*     trades;             /**< Heap array of closed trades; script-driven exits
                                          *   first, then the range-end rows (open_at_end=1). */
     int             trades_len;         /**< Resident length of #trades, not the logical total. */
-    double          net_profit;         /**< Sum of all closed-trade PnL. */
+    double          net_profit;         /**< Sum of all closed-trade PnL. Hosts that report
+                                         *   fees at entry also deduct the share of entry
+                                         *   fees still carried by open lots. */
 
     /* Bar processing counts */
     int64_t         input_bars_processed;   /**< Source-feed bars consumed. */
@@ -1657,6 +1659,18 @@ PF_API double strategy_report_pointvalue(pf_strategy_t s);
  *  Returns 0 on success, -1 for invalid arguments, -2 during streaming,
  *  -3 during an active call or after ledger retirement. Check the result. */
 PF_API int strategy_set_report_replay_v1(pf_strategy_t s, const char* path, const char* run_id);
+
+/** Supply a fresh, empty, writable regular file (no append mode) before a
+ *  run, or -1 to detach. The caller owns fd through report capture. Read
+ *  only after success: one native-endian 16-byte record per report trade,
+ *  including marks, at offset 16 times its zero-based index, also for a
+ *  streamed report. Bytes 0..7: signed trade profits added in order in
+ *  binary64, less the entry fees still open at that close. Each mark adds
+ *  only its presented P&L to the sum of closes. Bytes 8..15: uint64_t
+ *  number of closed rows already booked when this lot opened.
+ *  Returns 0 on success, -1 for an invalid handle or file, -2 while
+ *  streaming or -3 during a run. Probe this symbol before use. */
+PF_API int strategy_set_trade_totals_fd_v1(pf_strategy_t s, int fd);
 /** Task 9: total SCRIPT bars dispatched by the most recent run() (mirrors
  *  `pf_report_t::script_bars_processed`, engine_report.cpp) -- includes a
  *  stream's warmup leg and every realtime tick-driven bar dispatched
@@ -2270,7 +2284,7 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
 
 /** Exact C++ engine layout accepted by the live report accumulator.
  *  Bump whenever that layout changes, independently of #PF_ABI_VERSION. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 23u
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 24u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a BacktestEngine with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.

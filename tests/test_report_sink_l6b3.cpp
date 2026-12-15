@@ -20,6 +20,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -271,6 +272,9 @@ assert hashlib.sha256(b''.join(lines[:-1])).hexdigest() == reader.sha256
 }
 
 template<class Host> void equal_run(Host& baseline, Host& streamed, const std::string& path) {
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> totals(std::tmpfile(), std::fclose);
+    require(totals && streamed.set_trade_totals_fd_v1(::fileno(totals.get())) == 0,
+            "trade totals file refused");
     for (auto* host : {&baseline, &streamed}) {
         require(host->set_outputs_enabled(true), "output enable refused");
         host->set_trace_enabled(true);
@@ -292,6 +296,18 @@ template<class Host> void equal_run(Host& baseline, Host& streamed, const std::s
             && got.count_h == before.broker_state_hash_len, "optional record counts differ");
     require(got.count_e == before.equity_curve_len && got.count_t == before.trades_len
             && before.trades_len > 0, "E/T fixture is empty or differs");
+    std::rewind(totals.get());
+    for (int i = 0; i < before.trades_len; ++i) {
+        const auto identity = baseline.get_report_trade(i);
+        double amount;
+        std::uint64_t closes;
+        require(std::fread(&amount, sizeof amount, 1, totals.get()) == 1
+                && std::fread(&closes, sizeof closes, 1, totals.get()) == 1,
+                "streamed trade has no booking record");
+        require(amount == identity.cumulative_pnl && closes == identity.closes_before_entry,
+                "booking record differs from the original trade");
+    }
+    require(std::fgetc(totals.get()) == EOF, "extra booking record");
     require(std::memcmp(&before.metrics, &after.metrics, sizeof before.metrics) == 0
             && baseline.broker_state_hash() == streamed.broker_state_hash(), "sink changed metrics or broker state");
     require(after.trace == nullptr && after.broker_state_hash == nullptr, "sink report contains historical arrays");
@@ -321,6 +337,7 @@ template<class Host> void equal_run(Host& baseline, Host& streamed, const std::s
     BacktestEngine::free_report(&after);
     streamed.fill_report(&after);
     require(read(path) == bytes && receipt(streamed).count_k == 1, "repeated fill appended records");
+    require(streamed.set_trade_totals_fd_v1(-1) == 0, "trade totals detach refused");
     BacktestEngine::free_report(&before);
     BacktestEngine::free_report(&after);
 }

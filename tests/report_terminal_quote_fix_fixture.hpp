@@ -104,6 +104,8 @@ public:
         if (bar_index_ == 2) strategy_close("open", {}, 1.0);
     }
 
+    using PineStrategyHost::open_entry_fees_paid;
+
 private:
     bool long_side_;
 };
@@ -139,8 +141,11 @@ inline void require_quote_rows(const QuoteHost& host, const ReportC& report) {
         } else closed += row.pnl;
     }
     require(marks == 2, "L8c fixture did not leave two open rows");
+    // Derived from the basis of the recorded reading of an open position at the end of the list; synthetic values.
+    // One unit closed. The other three still carry their entry fees at either mark.
+    require(same_bits(report.net_profit, closed - host.open_entry_fees_paid()),
+            "FULL net profit must account for the remaining entry fees");
     // Derived from rule 25 (machine play); no TradingView reading
-    require(same_bits(report.net_profit, closed), "FULL net profit differs from its closes");
     require(same_bits(report.metrics.all.net_profit, net), "FULL trade statistics lost a mark");
     require(report.equity_curve_len > 1, "L8c fixture has no equity history");
     require(same_bits(report.equity_curve[report.equity_curve_len - 1].equity,

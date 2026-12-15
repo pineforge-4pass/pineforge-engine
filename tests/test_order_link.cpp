@@ -1,6 +1,7 @@
 #include "../src/source/order_link_run.hpp"
 #include "../src/source/pine_value_admit_doors.hpp"
 
+#include <orders/closes.hpp>
 #include <orders/sizes.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/order_link.hpp>
@@ -201,6 +202,37 @@ void resting_orders(int d) {
         check("limit bar", 4, lots[1].entry_bar_index);
     }
     s.link.end();
+}
+
+void close_call_keys(int d) {
+    namespace om = pineforge::order_machine;
+    const pine::orders::Settings settings{1, 1, 1};
+    const pine::orders::Moment now{40, 10'000, 1, true};
+    const auto verify = [&](const pine::orders::CloseCall& call, const char* generated, int steps) {
+        const auto event = pine::orders::close_event(call, now.bar_closing);
+        check("generated key", generated, event.key);
+        check("generated opening ID", generated, event.lot_id);
+
+        om::Machine machine({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+        machine.start();
+        machine.order({"H", "H"}, d > 0 ? om::Side::Buy : om::Side::Sell, 4);
+        if (!check("NOT COMPARED: opening fills", 1u, machine.point(40).size())) return;
+        machine.start();
+        pine::orders::close(machine, settings, now, call);
+        if (!check("NOT COMPARED: working closes", 1u, machine.orders().size())) return;
+        const auto& order = machine.orders().front();
+        const std::string numbered = "Close entry(s) order strategy.close_7";
+        check("direct key", numbered, order.call.key);
+        check("direct opening ID", numbered, order.call.lot_id);
+        check("scope", true, order.close && order.close->id == call.entry_id);
+        check("units", steps, order.steps);
+        machine.cancel(numbered);
+        check("withdraw by number", 0u, machine.orders().size());
+    };
+    verify({"", 7}, "Close position order", 4);
+    verify({"", 7, 1}, "Close entry(s) order strategy.close_7", 1);
+    verify({"", 7, none, 50}, "Close entry(s) order strategy.close_7", 2);
+    verify({"H", 7}, "Close entry(s) order strategy.close_7", 4);
 }
 
 void named_close(int d) {
@@ -1129,6 +1161,7 @@ int main() {
     for (int d : {1, -1}) {
         run("market and reuse", market_and_reuse, d);
         run("resting orders", resting_orders, d);
+        run("close call keys", close_call_keys, d);
         run("named close", named_close, d);
         run("exit of a younger lot", younger_exit, d);
         run("size kind of a call", sized_calls, d);

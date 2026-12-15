@@ -1,5 +1,7 @@
 #include "entry_amount_fixture.hpp"
 
+#include <orders/call.hpp>
+
 #include <iostream>
 #include <vector>
 
@@ -176,10 +178,29 @@ private:
     const Row& row_;
     int side_;
 };
+
+bool group_arguments() {
+    using pineforge::order_machine::Group;
+    const auto maps_to = [](const char* name, int type, Group::Kind kind, const char* expected) {
+        const auto group = pine::orders::oca_group(name, type);
+        if (group.kind == kind && group.name == expected) return true;
+        std::cerr << "FAIL group '" << name << "' type " << type << ": got "
+                  << group.kind << " '" << group.name << "', expected "
+                  << kind << " '" << expected << "'\n";
+        return false;
+    };
+    bool ok = maps_to("g", cancel, Group::Cancel, "g");
+    ok &= maps_to("g", reduce, Group::Reduce, "g");
+    ok &= maps_to("", cancel, Group::None, "");
+    ok &= maps_to("", reduce, Group::None, "");
+    ok &= maps_to("g", 0, Group::None, "");
+    ok &= maps_to("g", 3, Group::None, "");
+    return ok;
+}
 } // namespace
 
 int main() {
-    bool ok = true;
+    bool ok = group_arguments();
     for (int side : {1, -1})
         for (const auto& row : rows) ok &= Book(row, side).check();
     return ok ? 0 : 1;

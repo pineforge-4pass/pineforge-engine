@@ -164,8 +164,8 @@ void test_get_input_string() {
 // close. Market entries fill at the NEXT bar's open. pyramiding=N caps the
 // number of same-direction legs at N, so only the first N placements ever
 // open a leg. With default_qty_value=Q (FIXED), each leg adds qty Q; final
-// position holds N*Q contracts (no closed trades → net_profit==0, equity
-// stays at initial_capital).
+// position holds N*Q contracts. With no closes, closed-trade equity
+// stays at initial_capital.
 class PyramidEntryStrat : public pineforge::source::PineStrategyHost {
 public:
     void on_source_bar(const Bar&) override {

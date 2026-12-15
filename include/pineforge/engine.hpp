@@ -228,6 +228,8 @@ struct PyramidEntry {
     // partial close preserves the remaining lot's share of each sample.
     double sampled_max_runup = std::numeric_limits<double>::quiet_NaN();
     double sampled_max_drawdown = std::numeric_limits<double>::quiet_NaN();
+    // Number of rows already closed when this lot entered, even on a tie.
+    uint64_t closes_before_entry = 0;
 
     void scale_excursions(double share) noexcept {
         max_runup *= share;
@@ -280,6 +282,9 @@ struct Trade {
     // excursion slots. A partial close owns just its share of each fee.
     double entry_commission = 0.0;
     double exit_commission = 0.0;
+    // Report facts only. A mark adds its own profit to the closed balance.
+    double cumulative_pnl = 0.0;
+    uint64_t closes_before_entry = 0;
 };
 
 struct TradeC {
@@ -501,9 +506,10 @@ private:
     const BacktestEngine* owner_ = nullptr;
     bool present_ = false;
     bool was_long_ = false;
+    int interval_index_ = 0;
     double mark_price_ = 0.0;
     std::int64_t mark_time_ms_ = 0;
-    int interval_index_ = 0;
+    double entry_fees_ = 0.0;
     double account_fx_ = 1.0;
     std::size_t count_ = 0;
     double pnl_ = 0.0;
@@ -1281,6 +1287,14 @@ protected:
             : calc_commission(pe.price, pe.qty);
     }
 
+    // READ-running-1215 gives the amount, not an order of addition.
+    // We add the fees in book order.
+    double open_entry_fees(const std::vector<PyramidEntry>& lots) const {
+        double paid = 0.0;
+        for (const auto& lot : lots) paid += open_entry_commission(lot);
+        return paid;
+    }
+
     double allocated_entry_commission(const PyramidEntry& pe, double units) const {
         if (units <= 0.0) return 0.0;
         const double paid = open_entry_commission(pe);
@@ -1338,6 +1352,7 @@ protected:
         net_profit_sum_ = sums.net();
     }
     void add_closed_profit(double pnl);
+    auto trade_list_fold() const { return trades_.percent_fold(); }
     double net_profit() const { return net_profit_sum_; }
     double gross_profit() const { return gross_profit_sum_; }
     double gross_loss() const { return gross_loss_sum_; }
@@ -2940,6 +2955,7 @@ private:
     struct ReportSinkState {
         bool enabled = false;
         bool trade_history_streamable = false;
+        int trade_totals_fd = -1; // borrowed report companion, indexed by global row
         std::string path, run_id, scratch_dir;
         int fd = -1; // borrowed stream; -1 selects the owned path writer
         std::uint64_t fd_device = 0;
@@ -3013,6 +3029,13 @@ private:
     void compute_report_sink_trade_metrics(ReportC* out,
                                            const TradeC* open_rows, int count) const;
     void write_report_sink_trades(const TradeC* open_rows, int count) const;
+    // READ-running-1215: each open row starts with closed profits less
+    // the entry fees of all lots still open at the end. Add only this
+    // row's profit, which already includes its own entry fee.
+    double total_at_mark(double pnl) const {
+        return trade_list_fold().pnl_sum - range_end_trades_.entry_fees_ + pnl;
+    }
+    void write_trade_total(std::size_t index, const Trade& trade, double presented_pnl) const;
     void fill_report_sink_metrics_section(ReportC* out) const;
     template<class Write> void report_sink_record(Write write) const;
     bool stream_report_sink_trace(const std::string& name, const TraceEntryC& entry);
@@ -3084,6 +3107,7 @@ public:
     int report_sink_summary_v1(pf_report_sink_summary_v1* out) const noexcept;
     int report_sink_diagnostics_v1(pf_report_sink_diagnostics_v1* out) const noexcept;
     int set_report_replay_v1(const char* path, const char* run_id);
+    int set_trade_totals_fd_v1(int fd);
     double raw_net_profit_sum() const noexcept { return net_profit(); }
     double report_pointvalue() const noexcept;
     // Codegen opts in only for modules that do not read closedtrades.*.

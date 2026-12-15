@@ -75,6 +75,7 @@ void BacktestEngine::append_quoted_lot(PyramidEntry lot, double total_qty,
     position_qty_ = total_qty;
     ++position_entry_count_;
     trail_best_price_ = lot.price;
+    lot.closes_before_entry = trades_.size();
     pyramid_entries_.push_back(std::move(lot));
     if (stream_observe_actions_) stream_observe_entry(pyramid_entries_.back());
 }
@@ -141,6 +142,7 @@ Trade BacktestEngine::build_close_trade_with_costs(const PyramidEntry& pe, doubl
     trade.exit_bar_index = context.interval_index;
     trade.entry_id = pe.entry_id;
     trade.entry_incarnation = pe.entry_incarnation;
+    trade.closes_before_entry = pe.closes_before_entry;
     trade.entry_comment = pe.entry_comment;
     trade.commission = entry_commission + exit_commission;
     trade.entry_commission = entry_commission;
@@ -331,6 +333,7 @@ void BacktestEngine::open_quoted_position(PositionSide requested, PyramidEntry l
     position_open_bar_ = lot.entry_bar_index;
     trail_best_price_ = lot.price;
     pyramid_entries_.clear();
+    lot.closes_before_entry = trades_.size();
     pyramid_entries_.push_back(std::move(lot));
     if (stream_observe_actions_) stream_observe_entry(pyramid_entries_.back());
 }
@@ -359,6 +362,8 @@ struct TradeLedger::State {
         execution::CloseCause close_cause = execution::CloseCause::Unspecified;
         bool is_long = false, exit_from_bracket = false, open_at_end = false;
         double entry_commission = 0, exit_commission = 0;
+        double cumulative_pnl = 0.0;
+        std::uint64_t closes_before_entry = 0;
     };
     static_assert(std::is_trivially_copyable_v<Record>);
     static_assert(TradeLedger::kRecordBytes == sizeof(Record));
@@ -1141,6 +1146,8 @@ struct TradeLedger::State {
             record.max_runup = row.max_runup; record.max_drawdown = row.max_drawdown;
             record.entry_commission = row.entry_commission;
             record.exit_commission = row.exit_commission;
+            record.cumulative_pnl = row.cumulative_pnl;
+            record.closes_before_entry = row.closes_before_entry;
             record.commission = row.commission; record.entry_incarnation = row.entry_incarnation;
             record.close_cause = row.close_cause; record.is_long = row.is_long;
             record.exit_from_bracket = row.exit_from_bracket; record.open_at_end = row.open_at_end;
@@ -1301,6 +1308,8 @@ struct TradeLedger::State {
         row.max_runup = record.max_runup; row.max_drawdown = record.max_drawdown;
         row.entry_commission = record.entry_commission;
         row.exit_commission = record.exit_commission;
+        row.cumulative_pnl = record.cumulative_pnl;
+        row.closes_before_entry = record.closes_before_entry;
         row.commission = record.commission; row.entry_incarnation = record.entry_incarnation;
         row.close_cause = record.close_cause; row.is_long = record.is_long;
         row.exit_from_bracket = record.exit_from_bracket; row.open_at_end = record.open_at_end;
@@ -1784,11 +1793,10 @@ void TradeLedger::replace_deferred(size_type global, const Trade& row) {
     Trade legacy_value{};
     if (legacy != state_->materialized.end()) legacy_value = row;
     const auto record = state_->store(global, row, &previous);
-    // Metadata edits do not change the fold. Compare percentage bits so a
-    // change between signed zeros or NaN payloads is also repaired.
+    // Even a change between profits of the same sign affects the list sum.
+    // Metadata edits do not change either fold.
     if (std::memcmp(&previous.pnl_pct, &record.pnl_pct, sizeof(double)) != 0
-        || (previous.pnl > 0.0) != (record.pnl > 0.0)
-        || (previous.pnl < 0.0) != (record.pnl < 0.0))
+        || std::memcmp(&previous.pnl, &record.pnl, sizeof(double)) != 0)
         state_->first_percent_replacement = std::min(state_->first_percent_replacement, global);
     state_->invalidate(global);
     if (state_->retiring) {

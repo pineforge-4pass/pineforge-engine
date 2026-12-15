@@ -92,6 +92,7 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_net_profit_sum",
     "strategy_report_pointvalue",
     "strategy_set_report_replay_v1",
+    "strategy_set_trade_totals_fd_v1",
     "strategy_script_bars_processed",
     "pf_version_get",
     "pf_version_string",
@@ -163,7 +164,7 @@ RUNTIME_HEADERS = (
     "report_sink.h",
 )
 
-# Source inventory: pineforge.h 118 + observer 3 + window 3 + sink 5.
+# Source inventory: pineforge.h 122 + observer 3 + window 3 + sink 5.
 # strategy_set_account_currency_fx_scalar brought the counts to 126/106.
 # strategy_release_run_results_v1 brought the counts to 127/107.
 # expectation corrected: 127 -> 128 and 107 -> 108, because pineforge.h declares
@@ -176,9 +177,11 @@ RUNTIME_HEADERS = (
 # declares and c_abi.cpp implements strategy_closed_trade_entry_comment (#1207).
 # expectation corrected: 131 -> 132 and 111 -> 112, because pineforge.h
 # declares and c_abi.cpp implements strategy_set_aux_security_finer_feed (#1339).
-EXPECTED_PUBLIC_DECLARATIONS = 132
-# c_abi.cpp implements 112 of those declarations; twenty remain generated.
-EXPECTED_RUNTIME_IMPLEMENTATIONS = 112
+# The trade totals setter is declared in pineforge.h and implemented
+# in c_abi.cpp, so it belongs to both inventories.
+EXPECTED_PUBLIC_DECLARATIONS = 133
+# Twenty declarations remain generated.
+EXPECTED_RUNTIME_IMPLEMENTATIONS = 113
 
 # Per-module implementations, never static-runtime implementations. The
 # capability has its own declaration in native_module.hpp; the other eight

@@ -15963,6 +15963,7 @@ void NativeExecutionConsumer::write_streamed_trade(
         sink.writer->write_t(static_cast<std::int64_t>(global) + 1, wire,
             identity.entry_incarnation, engine.closed_trade_close_cause(static_cast<int>(global)),
             identity.entry_id, identity.exit_id, identity.exit_comment);
+        engine.write_trade_total(global, identity, row.pnl);
         if (engine.report_replay_state()) engine.write_report_replay_trade(global, false);
         ++sink.receipt.count_t;
     } catch (const report_sink::WriterError& error) {

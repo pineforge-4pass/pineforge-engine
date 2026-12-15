@@ -178,8 +178,8 @@ void test_get_input_string() {
 // close. Market entries fill at the NEXT bar's open. pyramiding=N caps the
 // number of same-direction legs at N, so only the first N placements ever
 // open a leg. With default_qty_value=Q (FIXED), each leg adds qty Q; final
-// position holds N*Q contracts (no closed trades → net_profit==0, equity
-// stays at initial_capital).
+// position holds N*Q contracts. With no closes, closed-trade equity
+// stays at initial_capital.
 class PyramidEntryStrat : public pineforge::source::PineStrategyHost {
 public:
     void on_source_bar(const Bar&) override {
@@ -267,16 +267,18 @@ void test_overrides_applied_to_config_and_equity() {
     ReportC rep{};
     s.fill_report(&rep);
     CHECK(rep.total_trades == 2);
-    double rows_pnl = 0.0, marks = 0.0;
+    double marks = 0.0;
     for (int i = 0; i < rep.trades_len; ++i) {
         CHECK(rep.trades[i].open_at_end == 1);
         CHECK(near(rep.trades[i].qty, 4.0));
-        if (rep.trades[i].open_at_end) marks += rep.trades[i].pnl;
-        else rows_pnl += rep.trades[i].pnl;
+        marks += rep.trades[i].pnl;
     }
-    // Derived from rule 25 (machine play); no TradingView reading
+    // Derived from the basis of the recorded reading of an open position at the end of the list; synthetic values.
+    // Both entries fill three ticks above the open. Only their 0.5% fees are booked.
+    const double rows_pnl = -(101.03 + 102.03) * 4.0 * 0.005;
     CHECK(near(rep.net_profit, rows_pnl));
-    CHECK(near(rep.metrics.all.net_profit, rows_pnl + marks));
+    // Derived from rule 25 (machine play); no TradingView reading
+    CHECK(near(rep.metrics.all.net_profit, marks));
     CHECK(near(s.equity(), 250000.0));
     BacktestEngine::free_report(&rep);
 }

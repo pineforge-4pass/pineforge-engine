@@ -32,6 +32,7 @@
  *     strategy_position_size, strategy_current_equity,
  *     strategy_initial_capital, strategy_net_profit_sum,
  *     strategy_report_pointvalue, strategy_set_report_replay_v1,
+ *     strategy_set_trade_totals_fd_v1,
  *     strategy_script_bars_processed), pf_output_series_limit_set_checked/pf_output_series_limit_failure,
  *     pf_map_pairs_limit_set_checked, pf_ta_lookback_limit_set_checked,
  *     strategy_set_account_currency_fx_scalar, pf_version_get/pf_version_string,
@@ -573,6 +574,15 @@ PF_API double strategy_net_profit_sum(pf_strategy_t s) {
 PF_API double strategy_report_pointvalue(pf_strategy_t s) {
     if (!s) return std::numeric_limits<double>::quiet_NaN();
     return static_cast<const pineforge::BacktestEngine*>(s)->report_pointvalue();
+}
+
+PF_API int strategy_set_trade_totals_fd_v1(pf_strategy_t s, int fd) {
+    if (!s) return -1;
+    try {
+        return static_cast<pineforge::BacktestEngine*>(s)->set_trade_totals_fd_v1(fd);
+    } catch (...) {
+        return -1;
+    }
 }
 
 PF_API int strategy_set_report_replay_v1(pf_strategy_t s, const char* path, const char* run_id) {

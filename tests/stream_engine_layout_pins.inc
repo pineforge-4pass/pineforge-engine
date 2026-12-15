@@ -14,7 +14,8 @@
 // stamp. The preflight stage abi-pin-guard refuses a change of these rows that
 // does not raise the stamp.
 // expectation corrected: 22u -> 23u, because the engine tick copy became layout padding.
-PF_STREAM_LAYOUT_STAMP(23u)
+// The layout stamp covers the entry clock, booked total and output descriptor.
+PF_STREAM_LAYOUT_STAMP(24u)
 PF_STREAM_LAYOUT_SIZE(BacktestEngine, 6480)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 1344, 4)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 3080, 1)

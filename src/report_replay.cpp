@@ -394,6 +394,7 @@ BacktestEngine::ReportSinkState::operator=(ReportSinkState&& other) noexcept {
     report::move_replay(&other, this);
     enabled = other.enabled;
     trade_history_streamable = other.trade_history_streamable;
+    trade_totals_fd = std::exchange(other.trade_totals_fd, -1);
     path = std::move(other.path);
     run_id = std::move(other.run_id);
     scratch_dir = std::move(other.scratch_dir);

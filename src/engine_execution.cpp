@@ -322,6 +322,21 @@ SettlementPathCounts settlement_path_counts() noexcept {
 // or returned as authority to apply an earlier inspection/projection.
 struct BacktestEngine::NativeSettlementRows {
     std::vector<Trade> closed_trades;
+
+    // Only the final cut can leave units behind. The survivor keeps
+    // its place among the lots not already taken, even when the fill
+    // chose a younger lot first.
+    std::pair<size_t, double> partial_survivor(
+            const BacktestEngine& engine, const NativeSettlementStage& stage) const {
+        if (closed_trades.size() + stage.survivors.size() == engine.pyramid_entries_.size())
+            return {stage.survivors.size(), 0.0};
+        const auto& indices = stage.closing_indices;
+        const auto index = indices.back();
+        const auto removed = std::count_if(indices.begin(), indices.end(),
+            [index](size_t other) { return other < index; });
+        const double paid = engine.open_entry_commission(engine.pyramid_entries_[index]);
+        return {index - removed, internal::remaining_entry_commission(paid, closed_trades.back())};
+    }
 };
 
 
@@ -703,7 +718,11 @@ execution::Result BacktestEngine::NativeSettlementStage::OneLot::settle(
     // commit_prepared_native_settlement_stage.
     const size_t first_trade = engine.trades_.size();
     const size_t first_action = engine.stream_order_actions_.size();
-    if (row) engine.record_close_trade(std::move(*row));
+    if (row) {
+        auto prefix = engine.trade_list_fold();
+        internal::set_close_total(*row, prefix, 0.0);
+        engine.record_close_trade(std::move(*row));
+    }
     if (closed > 0.0) engine.reset_position_state_to_flat();
     if (opening > 0.0) {
         PyramidEntry lot{fill.price, context.effective_time_ms, opening, fill.id,
@@ -787,8 +806,6 @@ execution::Status BacktestEngine::allocate_native_settlement_closes(
             const double scale = split.kept / lot.qty;
             survivor.qty = split.kept;
             survivor.scale_excursions(scale);
-            survivor.entry_commission_account = open_entry_commission(lot)
-                - allocated_entry_commission(lot, split.amount);
             stage.survivors.push_back(std::move(survivor));
         }
     }
@@ -1360,7 +1377,23 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
     // lifecycle exceptions still abort the owning engine run; this internal
     // synchronous kernel does not promise recovery/replay of a failed commit.
     // Lifecycle effects are already reflected by the native request core.
-    for (auto& trade : closed_trades) record_close_trade(std::move(trade));
+    if (!closed_trades.empty()) {
+        const auto [partial, retained] = rows.partial_survivor(*this, stage);
+        if (partial < stage.survivors.size())
+            stage.survivors[partial].entry_commission_account = retained;
+        auto prefix = trade_list_fold();
+        for (size_t i = 0; i < closed_trades.size(); ++i) {
+            // Until the last row, every cut took a whole lot. Spend it
+            // on the outgoing book so the remaining fees add in the same
+            // order as if the closes had arrived in separate fills.
+            const bool last = i + 1 == closed_trades.size();
+            if (!last) pyramid_entries_[stage.closing_indices[i]].entry_commission_account = 0.0;
+            const double outstanding = open_entry_fees(last ? stage.survivors : pyramid_entries_);
+            auto& trade = closed_trades[i];
+            internal::set_close_total(trade, prefix, outstanding);
+            record_close_trade(std::move(trade));
+        }
+    }
     if (stage.closed > 0.0) {
         if (stage.survivors.empty()) {
             reset_position_state_to_flat();
@@ -1591,10 +1624,12 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
         : stage.opening > 0.0 ? stage.incoming : PositionSide::FLAT;
     double remaining = 0.0;
     double open = 0.0;
-    for (const auto& lot : stage.survivors) {
+    const auto [partial, retained] = rows.partial_survivor(*this, stage);
+    for (size_t i = 0; i < stage.survivors.size(); ++i) {
+        const auto& lot = stage.survivors[i];
         if (!std::isfinite(lot.qty) || lot.qty <= 0.0 || !std::isfinite(lot.price))
             return invalid_projection(Status::InvalidAccounting);
-        const double paid = open_entry_commission(lot);
+        const double paid = i == partial ? retained : open_entry_commission(lot);
         remaining += paid;
         open += lot_profit(lot.price, fill.price, lot.qty, resulting_side == PositionSide::LONG, fx)
             - paid;

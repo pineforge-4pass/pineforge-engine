@@ -45,14 +45,14 @@ public:
     // The fixed descriptor width is part of the ledger I/O contract. The
     // implementation asserts it against State::Record after that private
     // storage type is complete.
-    static constexpr size_type kRecordBytes = 184;
+    static constexpr size_type kRecordBytes = 200;
     static constexpr size_type kResidentRows = 64;
     // ledger_cache_max_bytes bounds optional hot storage. Each entry contains a
-    // 184-byte numeric/extent record, a global key and generation/flags,
+    // 200-byte numeric/extent record, a global key and generation/flags,
     // and exactly 128 inline string bytes (all four strings combined).
     // String validity, short-ID length and replacement rank share the generation
     // word; no separate replacement directory exists. On 64-bit targets:
-    // 184 + 16 + 128 = 328 bytes, with no additional alignment padding.
+    // 200 + 16 + 128 = 344 bytes, with no additional alignment padding.
     // Byte allowances include both entries and the private page directory.
     // No per-entry heap allocation or growing offset/string directory.
     static constexpr size_type kCacheStringBytes = 128;
@@ -302,9 +302,13 @@ private:
     friend class BacktestEngine;
     friend struct detail::TradeLedgerStorageProbe;
     struct PercentFold {
+        // Keep the signed list sum with the ordered percentage sums so a
+        // seal or a rewind preserves the exact sequence of additions.
+        double pnl_sum = 0.0;
         double all_sum = 0.0, win_sum = 0.0, loss_sum = 0.0;
         size_type all_count = 0, win_count = 0, loss_count = 0;
         void add(double pnl, double pct) noexcept {
+            pnl_sum += pnl;
             all_sum += pct;
             ++all_count;
             if (pnl > 0.0) { win_sum += pct; ++win_count; }

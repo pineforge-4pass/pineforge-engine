@@ -3,16 +3,26 @@
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include "../src/source/order_link_run.hpp"
+
 #include <cstdint>
 #include <iostream>
 #include <limits>
 #include <string_view>
 
+namespace pineforge::source {
+struct OrderLinkTest {
+    static auto admit(const OrderLink& link, const pine::orders::CloseCall& call) {
+        return link.run_->admit_close(call);
+    }
+};
+} // namespace pineforge::source
+
 namespace {
 using namespace pineforge;
 constexpr double na = std::numeric_limits<double>::quiet_NaN();
 
-struct Script final : source::PineStrategyHost {
+struct Script : source::PineStrategyHost {
     Script() {
         attach_pine_execution_adapter();
         configure_pine_strategy({});
@@ -46,8 +56,30 @@ struct Script final : source::PineStrategyHost {
     int working = -1;
 };
 
+struct CloseAdmission final : Script {
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() != 0) return;
+        strategy_entry("Close position order", true, 100, na, 2);
+        const auto pending = pending_order_count();
+        if (pending != 1) {
+            std::cerr << "Close admission NOT COMPARED: pending " << pending << "/1\n";
+            return;
+        }
+        at = "shared key";
+        const auto event = source::OrderLinkTest::admit(link_, {"", 7});
+        if (event.key != "Close position order") {
+            std::cerr << "FAIL admitted key '" << event.key << "'/'Close position order'\n";
+            return;
+        }
+        at = "numbered key";
+        source::OrderLinkTest::admit(link_, {"", 7, 1});
+        at = {};
+    }
+};
+
+template<class Host = Script>
 int check(std::uint64_t slots, std::string_view refused = {}) {
-    Script script;
+    Host script;
     auto* host = static_cast<BacktestEngine*>(&script);
     pf_scratch_tables_v1 config{};
     config.struct_size = sizeof config;
@@ -104,7 +136,8 @@ int check(std::uint64_t slots, std::string_view refused = {}) {
 
 int main() {
     const int pending = check(1, "close_all");
+    const int shared = check<CloseAdmission>(1, "numbered key");
     const int held = check(2, "close");
     const int enough = check(3);
-    return pending || held || enough;
+    return pending || shared || held || enough;
 }

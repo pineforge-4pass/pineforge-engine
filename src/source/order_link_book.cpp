@@ -257,8 +257,6 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
             auto& kept = stage.survivors[i];
             const double remaining = step_units(left[i], market.step);
             kept.scale_excursions(remaining / kept.qty);
-            kept.entry_commission_account = host.open_entry_commission(kept)
-                - host.allocated_entry_commission(kept, quantity);
             kept.qty = remaining;
         }
         if (flat_fee) {
@@ -394,7 +392,7 @@ bool OrderLink::Run::book_children() {
     }
 
     const bool reordered = !std::is_sorted(order.begin(), order.end());
-    struct Slice { std::size_t lot, child; Steps steps; };
+    struct Slice { std::size_t lot, child; Steps steps, left; };
     std::vector<Slice> slices;
     slices.reserve(child_rows);
 
@@ -410,11 +408,11 @@ bool OrderLink::Run::book_children() {
             const Steps taken = std::abs(cut.steps);
             if (taken <= 0 || taken != std::min(original.left, wanted))
                 return false;
-            slices.push_back({lot, child, taken});
+            original.left -= taken;
+            slices.push_back({lot, child, taken, original.left});
             original.excursion.favorable += cut.run_up;
             original.excursion.adverse += std::abs(cut.drawdown);
             wanted -= taken;
-            original.left -= taken;
         }
     }
     if (slices.size() != child_rows) return false;
@@ -440,6 +438,8 @@ bool OrderLink::Run::book_children() {
     std::vector<Trade> amended;
     if (recut) {
         amended.reserve(slices.size());
+        auto remaining = lots;
+        auto prefix = host.trade_list_fold();
         auto sums = host.closed_profit_sums();
         for (const auto lot : order) {
             const auto& transaction = whole[lot];
@@ -453,7 +453,13 @@ bool OrderLink::Run::book_children() {
                 row.qty = step_units(slice.steps, market.step);
                 const double share = row.qty / original.qty;
                 const bool last = amended.size() == slices.size() || slices[amended.size()].child != lot;
-                row.entry_commission = original.entry_commission * share;
+                // Spend the fee on the units still held. Rebuild the quantity
+                // from steps so the last slice takes the entire remainder.
+                auto& open = remaining[slice.lot];
+                row.entry_commission = host.allocated_entry_commission(open, row.qty);
+                open.entry_commission_account = internal::remaining_entry_commission(
+                    host.open_entry_commission(open), row);
+                open.qty = step_units(slice.left, market.step);
                 row.exit_commission = host.commission_type_ == CommissionType::CASH_PER_ORDER
                     ? take_flat_fee(ticket, fee_left, slice.steps, child.steps, last)
                     : ticket * row.qty / transaction.qty;
@@ -464,7 +470,9 @@ bool OrderLink::Run::book_children() {
                 row.max_runup *= share;
                 row.max_drawdown *= share;
                 sums.add(row.pnl);
-                if (!internal::closed_row_all_finite(row) || !(row.qty > 0) || !sums.finite()) {
+                internal::set_close_total(row, prefix, host.open_entry_fees(remaining));
+                if (!internal::closed_row_all_finite(row) || !(row.qty > 0) || !sums.finite()
+                    || !std::isfinite(row.cumulative_pnl)) {
                     // The fills stand. Keep the unsplit closes in opening
                     // order and expose none of the failed amendment.
                     for (const auto& opening : originals)

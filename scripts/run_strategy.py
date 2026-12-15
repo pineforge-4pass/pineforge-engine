@@ -75,6 +75,7 @@ import json
 import math
 import os
 import re
+import shutil
 import struct
 import sys
 import tempfile
@@ -2348,6 +2349,40 @@ def _harness_sink_equity_count(lib, state) -> int:
     return int(receipt.count_e)
 
 
+_TRADE_TOTAL_V1 = struct.Struct("=dQ")
+
+
+def _attach_trade_total(file, index, trade):
+    size = _TRADE_TOTAL_V1.size
+    raw = os.pread(file.fileno(), size, index * size)
+    if len(raw) != size:
+        raise RuntimeError(f"trade {index + 1}: missing booking record")
+    total, before = _TRADE_TOTAL_V1.unpack(raw)
+    if not math.isfinite(total) or before > index:
+        raise RuntimeError(f"trade {index + 1}: invalid booking record")
+    trade["cumulative_pnl"] = total
+    trade["closes_before_entry"] = before
+
+
+def _write_trade_totals(report, path):
+    """Keep the complete booking clock beside the CSV, even for a trimmed list."""
+    companion = path.with_name(path.name + ".totals-v1")
+    # A new export with no records must not inherit the previous run's clock.
+    with companion.open("wb") as stream:
+        if isinstance(report, _SinkReport):
+            if report.totals is not None:
+                report.totals.seek(0)
+                shutil.copyfileobj(report.totals, stream)
+            return
+        trades = report["trades"]
+        if not all(t.get("closes_before_entry") is not None and t.get("cumulative_pnl") is not None
+                   for t in trades):
+            return
+        for trade in trades:
+            stream.write(_TRADE_TOTAL_V1.pack(
+                trade["cumulative_pnl"], trade["closes_before_entry"]))
+
+
 def _harness_sink_trade(record) -> dict:
     trade = record.as_dict()
     del trade["n"]
@@ -2358,16 +2393,19 @@ def _harness_sink_trade(record) -> dict:
 class _SinkRows:
     """Repeatable rows backed by the verified sink, with no retained history."""
 
-    def __init__(self, sink, tag, decode, window=None, end_exclusive=False):
+    def __init__(self, sink, tag, decode, window=None, end_exclusive=False, *, totals=None):
         self.sink, self.tag, self.decode = sink, tag, decode
+        self.totals = totals
         self.window, self.end_exclusive = window, end_exclusive
         self._length = sink.counts.get(tag, 0) if window is None else None
 
     def __iter__(self):
         time_key = "timestamp" if self.tag == "X" else "entry_time"
         count = 0
-        for record in self.sink.records(self.tag):
+        for index, record in enumerate(self.sink.records(self.tag)):
             row = self.decode(record)
+            if self.totals is not None:
+                _attach_trade_total(self.totals, index, row)
             # Only trade and trace rows carry a time; the broker-hash and
             # equity sinks decode to bare ints and are never windowed.
             if self.window is None:
@@ -2402,13 +2440,18 @@ class _SinkRows:
 class _SinkReport(dict):
     """A report whose row views remain valid until close(), or context exit."""
 
-    def __init__(self, values, sink, receipt_count_e: int):
+    def __init__(self, values, sink, receipt_count_e: int, totals=None):
         super().__init__(values)
         self.sink = sink
         self.receipt_count_e = receipt_count_e
+        self.totals = totals
 
     def close(self):
-        self.sink.close()
+        try:
+            self.sink.close()
+        finally:
+            if self.totals is not None:
+                self.totals.close()
 
     def __enter__(self):
         return self
@@ -2435,14 +2478,14 @@ class _SinkTraceNames:
                     yield name
 
 
-def _report_from_sink(report, sink, receipt_count_e: int) -> dict:
+def _report_from_sink(report, sink, receipt_count_e: int, totals=None) -> dict:
     if any((report.trades, report.trades_len,
             report.equity_curve, report.equity_curve_len,
             report.trace, report.trace_len,
             report.broker_state_hash, report.broker_state_hash_len)):
         raise RuntimeError("a report with a sink must contain summary scalars only")
     # This reads scalars and any remaining native trace-name table only.
-    result = _SinkReport(_report_to_dict(report), sink, receipt_count_e)
+    result = _SinkReport(_report_to_dict(report), sink, receipt_count_e, totals)
     count = 0
     for record in sink.records("T"):
         count += 1
@@ -2453,7 +2496,7 @@ def _report_from_sink(report, sink, receipt_count_e: int) -> dict:
                       "max_runup", "max_drawdown", "commission"):
             if trade[field] is None:
                 raise RuntimeError(f"non-finite report sink trade field: {field}")
-    result["trades"] = _SinkRows(sink, "T", _harness_sink_trade)
+    result["trades"] = _SinkRows(sink, "T", _harness_sink_trade, totals=totals)
     result["trace"] = _SinkRows(sink, "X", lambda record: record.as_dict())
     if not result["trace_names"] and sink.counts.get("X", 0):
         # X carries the name itself. Preserve first-use order when the native
@@ -2656,6 +2699,9 @@ class Strategy:
             L.strategy_set_cache_policy_v1.argtypes = [
                 ctypes.c_void_p, ctypes.POINTER(CachePolicyC)]
             L.strategy_set_cache_policy_v1.restype = ctypes.c_int
+        if hasattr(L, "strategy_set_trade_totals_fd_v1"):
+            L.strategy_set_trade_totals_fd_v1.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            L.strategy_set_trade_totals_fd_v1.restype = ctypes.c_int
         if hasattr(L, "strategy_closed_trade_entry_incarnation"):
             L.strategy_closed_trade_entry_incarnation.argtypes = [
                 ctypes.c_void_p, ctypes.c_int]
@@ -3270,11 +3316,17 @@ class Strategy:
         state = self.lib.strategy_create(params_json)
         report = ReportC()
         sink = None
+        totals = None
         result_ready = False
         try:
             inputs = self.corpus_inputs(params, state)
             if os.environ.get(REPORT_SINK_ENV) == "1":
                 sink = _new_harness_report_sink(self.lib, state)
+            bind_totals = getattr(self.lib, "strategy_set_trade_totals_fd_v1", None)
+            if bind_totals is not None:
+                totals = tempfile.TemporaryFile("w+b")
+                if bind_totals(state, totals.fileno()) != 0:
+                    raise RuntimeError("engine rejected the trade totals file")
             # Strategy-property overrides (commission/slippage/pyramiding/...)
             # via the per-strategy ``strategy_set_override`` export. Keys and
             # value grammar: codegen emit_top.py set_strategy_override —
@@ -3453,10 +3505,15 @@ class Strategy:
                 ), self.lib, state)
             if on_report is not None:
                 on_report(report)
+            if totals is not None:
+                actual = os.fstat(totals.fileno()).st_size
+                expected = report.total_trades * _TRADE_TOTAL_V1.size
+                if actual != expected:
+                    raise RuntimeError(f"trade totals: {actual} bytes, expected {expected}")
             if sink is not None:
                 sink.verify(self.lib, state, report)
                 result = _report_from_sink(
-                    report, sink, _harness_sink_equity_count(self.lib, state))
+                    report, sink, _harness_sink_equity_count(self.lib, state), totals)
             else:
                 result = _report_to_dict(report)
             incarnation_accessor = getattr(
@@ -3476,6 +3533,8 @@ class Strategy:
             # T already owns this metadata, including rows retired by the
             # ledger. Accessors are only meaningful for the array path.
             for i, trade in enumerate(result["trades"] if sink is None else ()):
+                if totals is not None:
+                    _attach_trade_total(totals, i, trade)
                 trade["entry_incarnation"] = (
                     int(incarnation_accessor(state, i))
                     if incarnation_accessor is not None else 0
@@ -3567,6 +3626,8 @@ class Strategy:
             finally:
                 # A successful result owns the file until its consumer
                 # finishes. On every failure, native cleanup precedes it.
+                if totals is not None and not (sink is not None and result_ready and cleanup_ok):
+                    totals.close()
                 if sink is not None and not (result_ready and cleanup_ok):
                     sink.close()
 
@@ -3915,7 +3976,8 @@ def _filter_trades_to_window(trades: list[dict] | _SinkRows,
     if window is None:
         return trades
     if isinstance(trades, _SinkRows):
-        return _SinkRows(trades.sink, trades.tag, trades.decode, window, end_exclusive)
+        return _SinkRows(trades.sink, trades.tag, trades.decode, window, end_exclusive,
+                         totals=trades.totals)
     start_ms, end_ms = window
     if end_exclusive:
         return [
@@ -4384,6 +4446,22 @@ def write_trade_reasons_csv(trades, path: Path) -> None:
             w.writerow([n] + [trade[field] for field in _TRADE_REASON_FIELDS])
 
 
+def _trade_csv_values(trades):
+    """Read booked totals, retaining the original forward sum for older reports."""
+    # A sink's companion was checked against the entire report before
+    # filtering. For a list, choose once before emitting either side.
+    booked = (trades.totals is not None if isinstance(trades, _SinkRows)
+              else all(t.get("cumulative_pnl") is not None for t in trades))
+    if booked:
+        for n, trade in enumerate(trades, 1):
+            yield n, trade, trade["cumulative_pnl"]
+    else:
+        total = 0.0
+        for n, trade in enumerate(trades, 1):
+            total += trade["pnl"]
+            yield n, trade, total
+
+
 def _engine_trade_csv_rows(n, trade, cumulative):
     direction = "long" if trade["is_long"] else "short"
     # TV convention: adverse excursion is negative (or zero).
@@ -4411,22 +4489,18 @@ def _engine_trade_csv_rows(n, trade, cumulative):
 
 
 def _write_sink_engine_trades_csv(trades, path):
-    """Fold forward, then emit formatted trade pairs backward in O(1) RAM.
+    """Stage forward, then emit formatted trade pairs backward in O(1) RAM.
 
-    Store the *formatted* cumulative PnL of each kept trade. Subtracting PnL
-    while walking backward would change floating-point rounding. The fixed
-    width offset/length index and CSV pairs live only in temporary files.
+    The fixed width offset/length index and CSV pairs live in temporary files.
     Exhausting the verified reader and staging every row precedes opening
     the destination, so a corrupt/truncated sink cannot publish a CSV.
     """
     index_record = struct.Struct("<QQ")
     with tempfile.TemporaryFile("w+b") as rows, tempfile.TemporaryFile("w+b") as offsets:
-        running = 0.0
         count = 0
-        for count, trade in enumerate(trades, 1):
-            running += trade["pnl"]
+        for count, trade, total in _trade_csv_values(trades):
             text = io.StringIO(newline="")
-            csv.writer(text).writerows(_engine_trade_csv_rows(count, trade, running))
+            csv.writer(text).writerows(_engine_trade_csv_rows(count, trade, total))
             pair = text.getvalue().encode("ascii")
             offsets.write(index_record.pack(rows.tell(), len(pair)))
             rows.write(pair)
@@ -4474,17 +4548,11 @@ def write_engine_trades_csv(trades: list[dict] | _SinkRows, path: Path) -> None:
     if isinstance(trades, _SinkRows):
         _write_sink_engine_trades_csv(trades, path)
         return
-    cum_pnls: dict[int, float] = {}
-    running = 0.0
-    for n, t in enumerate(trades, 1):
-        running += t["pnl"]
-        cum_pnls[n] = running
-
     with path.open("w", newline="") as f:
         w = csv.writer(f)
         w.writerow(_ENGINE_TRADES_HEADER)
-        for n, t in reversed(list(enumerate(trades, 1))):
-            w.writerows(_engine_trade_csv_rows(n, t, cum_pnls[n]))
+        for n, trade, total in reversed(list(_trade_csv_values(trades))):
+            w.writerows(_engine_trade_csv_rows(n, trade, total))
 
 
 
@@ -5969,6 +6037,7 @@ def _main_run(args, resources) -> int:
                 "error: --trade-reasons-csv requires report fields: "
                 + ", ".join(missing))
     write_engine_trades_csv(trades_to_write, out_path)
+    _write_trade_totals(report, out_path)
     if args.trade_reasons_csv is not None:
         args.trade_reasons_csv.parent.mkdir(parents=True, exist_ok=True)
         write_trade_reasons_csv(trades_to_write, args.trade_reasons_csv)

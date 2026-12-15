@@ -32,9 +32,9 @@ static_assert(population > 100000 && population > TradeLedger::kDefaultCacheRows
 static_assert(TradeLedger::kDefaultCacheRows == 65536);
 static_assert(TradeLedger::kSinkCacheRows == TradeLedger::kDefaultCacheRows);
 static_assert(TradeLedger::kMaxCacheRows == 1048576);
-// Layout arithmetic: 328 = 184 + 2 * sizeof(Size) + 128, with
-// 184 = 168 + 2 * sizeof(double).
-static_assert(TradeLedger::kLedgerEntryBytes == 328);
+// Each slot holds the full record including the total and the entry clock:
+// 200 bytes for the record, 16 for the key and flags, and 128 for text.
+static_assert(TradeLedger::kLedgerEntryBytes == 344);
 
 using File = std::unique_ptr<std::FILE, decltype(&std::fclose)>;
 struct AllocationBytes {
@@ -85,6 +85,8 @@ void emit(std::FILE* out, Size index, const Trade& value) {
     emit(out, value.max_drawdown);
     emit(out, value.commission);
     emit(out, value.entry_incarnation);
+    emit(out, value.cumulative_pnl);
+    emit(out, value.closes_before_entry);
     emit(out, static_cast<std::uint8_t>(value.close_cause));
     emit(out, static_cast<std::uint8_t>(value.is_long));
     emit(out, static_cast<std::uint8_t>(value.exit_from_bracket));
@@ -94,6 +96,8 @@ void emit(std::FILE* out, Size index, const Trade& value) {
 Trade original(Size index) {
     Trade value = row(static_cast<int>(index));
     value.open_at_end = index % 5 == 0;
+    value.cumulative_pnl = -0.25 * index;
+    value.closes_before_entry = index / 2;
     // Exercise strings wider than a cache entry as well as the exact boundary.
     if (index % 257 == 3) value.exit_comment.append(TradeLedger::kCacheStringBytes + 1, 'W');
     if (index % 257 == 4) {
@@ -406,7 +410,7 @@ void identical_files(std::FILE* expected_file, std::FILE* actual_file) {
         compared += actual_bytes;
         if (expected_bytes == 0) break;
     }
-    // Every row includes its key and all 184 descriptor bytes' logical fields
+    // Every row includes its key and the descriptor's logical fields
     // except scratch extents, plus length-prefixed strings; this coarse lower
     // bound additionally rejects an empty/truncated comparison fixture.
     CHECK(compared > 2 * population * TradeLedger::kRecordBytes);
