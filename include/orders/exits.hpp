@@ -16,9 +16,9 @@ inline double trail_offset_ticks(double offset) {
     return std::isnan(offset) || offset < 0 ? 0 : std::floor(offset);
 }
 
-inline void exit(om::Machine& machine, const Settings& settings, const ExitCall& call,
-                 std::vector<om::Leg> legs) {
-    om::Call event;
+inline void exit(Desk& machine, const Settings& settings, const ExitCall& call,
+                 std::vector<Leg> legs) {
+    Call event;
     event.key = call.id;
     event.lot_id = call.id;
     event.function = Function::Exit;

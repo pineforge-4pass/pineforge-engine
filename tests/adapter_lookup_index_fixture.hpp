@@ -177,10 +177,11 @@ public:
                         if (!leg.steps) continue;
                         // X_C can cover the lot twice (general and named).
                         // X_A and X_B each have just one named claim.
-                        if ((exit.call.key == "X_A" || exit.call.key == "X_B")
-                            && std::find(lot.done.begin(), lot.done.end(), exit.call.key) != lot.done.end())
+                        const auto& done = machine.done(lot);
+                        if ((exit.terms.key == "X_A" || exit.terms.key == "X_B")
+                            && std::find(done.begin(), done.end(), exit.terms.key) != done.end())
                             throw std::runtime_error("completed exit working again on its lot");
-                        auto h = fnv_str(1469598103934665603ull, exit.call.key);
+                        auto h = fnv_str(1469598103934665603ull, exit.terms.key);
                         h = fnv_u64(h, trace.size());
                         h = fnv_u64(h, lot.number);
                         h = fnv_u64(h, leg.place);

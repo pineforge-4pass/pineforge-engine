@@ -192,7 +192,7 @@ public:
             const auto& lots = run.machine.lots();
             require(lots.size() == 1 && lots.front().id == id
                     && lots.front().steps * run.market.step == 2.0
-                    && lots.front().done == std::vector<std::string>{exit_id}
+                    && run.machine.done(lots.front()) == std::vector<std::string>{exit_id}
                     && lots.front().exits.empty(), "partial exit spent twice or lost its residual lot");
             if (bar % 6 == 2) {
                 const auto ticket = lots.front().number;

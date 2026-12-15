@@ -1,4 +1,4 @@
-#include <pineforge/order_machine.hpp>
+#include <orders/call.hpp>
 
 #include <cstddef>
 #include <exception>
@@ -7,6 +7,8 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
+using pine::orders::Call;
 using pineforge::QuantityIntent;
 
 void require(bool ok, const char* message) {
@@ -51,7 +53,7 @@ Machine with_group_fill() {
     m.order({"add", "add", 0, 0, From::NextPoint, pair}, Side::Buy, 13,
             {Price::Stop, trigger});
     const auto fills = m.point(trigger);
-    require(fills.size() == 1 && fills[0].call.key == "add" && m.held() == 50,
+    require(fills.size() == 1 && fills[0].terms.key == "add" && m.held() == 50,
             "missing group fill");
     post_rival(m);
     return m;
@@ -65,9 +67,9 @@ struct Sale {
 void expect_sales(Machine& m, Sale first, Sale second, Steps left) {
     const auto fills = m.point(level);
     require(fills.size() == 2, "expected two fills at the shared limit");
-    require(fills[0].side == Side::Sell && fills[0].call.key == first.key
+    require(fills[0].side == Side::Sell && fills[0].terms.key == first.key
             && fills[0].steps == first.steps, "wrong first sale");
-    require(fills[1].side == Side::Sell && fills[1].call.key == second.key
+    require(fills[1].side == Side::Sell && fills[1].terms.key == second.key
             && fills[1].steps == second.steps, "wrong second sale");
     require(m.held() == left, "wrong units left");
 }

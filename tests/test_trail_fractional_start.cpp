@@ -13,7 +13,7 @@ using namespace pineforge::order_machine;
 bool check_start(Side side, double trail_points, double expected) {
     constexpr double scale = 100;
     constexpr Market market{1, 25 / scale, 0, 0, 0.01 / (scale * scale), 1 / scale};
-    Machine m(market, [](const auto&, auto, auto) { return std::size_t{0}; });
+    pine::orders::Desk m(market, [](const auto&, auto, auto) { return std::size_t{0}; });
     m.start();
     m.order({"H", "H", 2}, side, 1);
     m.jump(100);

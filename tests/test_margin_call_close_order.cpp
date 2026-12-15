@@ -102,7 +102,7 @@ public:
 private:
     om::Market market_;
     om::Account account_;
-    om::Machine machine_;
+    orders::Desk machine_;
     om::Run walk_;
     orders::Settings settings_{1, 1, 1};
     orders::Moment at_{};
@@ -160,7 +160,7 @@ private:
         if (fill.refused) {
             // A refusal has no booked units. Check the attempted buy against
             // the price limit and retain its requested size from the look.
-            if (!fill.margin || fill.steps || !fill.call.highest || fill.price <= *fill.call.highest)
+            if (!fill.margin || fill.steps || !fill.terms.highest || fill.price <= *fill.terms.highest)
                 unexpected_refusal = true;
             actual.push_back({Refused, bar_, destination_, 0, double(sign * requested_), 0, t});
         } else {

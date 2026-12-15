@@ -101,7 +101,7 @@ public:
             require(state.cover.size() == static_cast<std::size_t>(i + 1)
                     && state.seen_at.count(parent) == 1, "missing waiting exit or parent");
             const auto& cover = state.cover.back();
-            require(cover.waiting && cover.scope.id == parent && cover.call.key == "guard-" + suffix
+            require(cover.waiting && cover.scope.id == parent && cover.terms.key == "guard-" + suffix
                     && cover.legs.size() == 2 && cover.legs[0].kind == order_machine::Price::Limit
                     && cover.legs[0].level == 106 && cover.legs[1].kind == order_machine::Price::Stop
                     && cover.legs[1].level == 97, "waiting bracket lost a leg");

@@ -45,7 +45,7 @@ struct OrderLinkTest {
         const auto before = run.machine.projected();
         submit();
         for (const auto& order : run.machine.orders()) {
-            if (order.call.key != id || order.price.kind != order_machine::Price::Market) continue;
+            if (order.terms.key != id || order.price.kind != order_machine::Price::Market) continue;
             const auto along = order.side == order_machine::Side::Buy ? before : -before;
             return (order.steps + std::min<order_machine::Steps>(0, along)) * run.market.step;
         }
@@ -749,7 +749,8 @@ class AccountPlayer : public FillPlayer {
     // books at their booked prices. No new order, admission or entry fee.
     void restore_holdings(const Bar& bar) {
         auto& active = source::OrderLinkTest::active(link_);
-        auto orders = active.machine.state();
+        auto saved = active.machine.snapshot();
+        auto& orders = saved.broker;
         auto money = active.account.state();
         orders.seen = p_.seen;
         orders.margin_calls = p_.next_call;
@@ -766,13 +767,13 @@ class AccountPlayer : public FillPlayer {
                 result.opened_lot_incarnation != opening || result.closed_units != 0)
                 throw NotPlayed("expected carried lot " + lot.id + " " + value(units) +
                                 ", got " + value(result.opened_units) + " opened");
-            orders.lots.push_back({ticket, lot.id, 0, lot.steps, size, lot.price, {}, {}});
+            orders.lots.push_back({ticket, lot.id, lot.steps, size, lot.price, {}});
             money.lots.push_back({ticket, lot.steps, lot.price, 0});
             active.held[ticket] = {opening, size, active.entry_lots.size()};
             active.entry_lots.push_back(ticket);
             active.openings[ticket] = opening;
         }
-        active.machine.restore(std::move(orders));
+        active.machine.restore(std::move(saved));
         active.account.restore(std::move(money));
         active.machine.start();
         const auto actual = native_open_lots(bar.close);

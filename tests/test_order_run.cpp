@@ -1,3 +1,4 @@
+#include <orders/call.hpp>
 #include <pineforge/order_run.hpp>
 
 #include <cstddef>
@@ -12,6 +13,9 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
+using pine::orders::Call;
+using pine::orders::Leg;
 using pineforge::QuantityIntent;
 
 // Derived, not measured: synthetic prices and amounts. The recorded
@@ -109,7 +113,7 @@ struct Bar : Host {
     }
 
     void filled(const Fill& fill) override {
-        events.push_back({fill.refused ? "refused" : fill.margin ? "margin" : fill.call.key,
+        events.push_back({fill.refused ? "refused" : fill.margin ? "margin" : fill.terms.key,
                           offset(fill.price), fill.side == side ? fill.steps : -fill.steps});
         if (!fill.refused) ++trades;
         closed += fill.taken.size();
@@ -439,7 +443,7 @@ void trail_past_limit(Side side) {
         using Bar::Bar;
         void filled(const Fill& fill) override {
             Bar::filled(fill);
-            if (fill.call.key == "limit")
+            if (fill.terms.key == "limit")
                 require(machine.lots().at(0).exits.at(0).trail.best == price(5),
                         "the limit moved the trail");
         }
@@ -1089,7 +1093,7 @@ void resume(Side side, bool calculate) {
     first.open(3);
     const auto kept = first.run.kept();
     require(kept.traded == !calculate && kept.called == calculate, "opening state");
-    second.machine.restore(first.machine.state());
+    second.machine.restore(first.machine.snapshot());
     second.run.restore(kept);
     const auto saved = second.run.kept();
     require(saved.traded == kept.traded && saved.called == kept.called, "restored state");

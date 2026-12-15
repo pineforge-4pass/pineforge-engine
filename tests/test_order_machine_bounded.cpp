@@ -1,3 +1,4 @@
+#include <orders/call.hpp>
 #include <pineforge/order_run.hpp>
 
 #include <algorithm>
@@ -9,6 +10,7 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
 using pineforge::QuantityIntent;
 
 constexpr double tick = 0.01;
@@ -84,7 +86,7 @@ bool bounded(Scope scope) {
         for (const auto& call : state.cover) waiting += call.legs.size();
         for (const auto& lot : state.lots) {
             attached += lot.exits.size();
-            finished += lot.done.size();
+            finished += desk.machine.done(lot).size();
             for (const auto& exit : lot.exits) {
                 legs += exit.legs.size();
                 working += exit.work.size();

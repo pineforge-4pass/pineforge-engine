@@ -39,7 +39,12 @@ inline pine::orders::SizeKind size_kind(int type) {
 //   order_link_calls.cpp  turns the script's calls into calls of the library;
 //   order_link_book.cpp   writes each fill into the host's position and trades.
 struct OrderLink::Run final : order_machine::Host, order_machine::Money {
+    struct Pricing {
+        order_machine::Market market;
+        std::optional<order_machine::PriceSteps> declared;
+    };
     Run(PineStrategyHost& host, const PineStrategyConfig& config);
+    Run(PineStrategyHost& host, const PineStrategyConfig& config, Pricing pricing);
     Run(const Run&) = delete; // machine, account and walk point at each other
     Run& operator=(const Run&) = delete;
 
@@ -51,7 +56,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     pine::orders::Settings settings;
     order_machine::Terms terms;
     order_machine::Account account;
-    order_machine::Machine machine;
+    pine::orders::Desk machine;
     order_machine::Run walk;
     pine::orders::Risk risk;
 
@@ -64,16 +69,15 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     order_machine::Due booked(const order_machine::Booked& lot, order_machine::Steps waiting) override;
     order_machine::Due look(double price, order_machine::Steps waiting) override;
     void traded(const order_machine::Fill& fill) override;
-    std::optional<order_machine::Call> close_for(pine::orders::Risk::Reason reason);
+    std::optional<pine::orders::Call> close_for(pine::orders::Risk::Reason reason);
     void send_account_close(pine::orders::Risk::Reason reason);
 
     // Check the proposed working key before keeping any part of its call.
     void require_live_id(const std::string& id) const;
-    order_machine::Call admit_close(const pine::orders::CloseCall& call) const;
+    pine::orders::Call admit_close(const pine::orders::CloseCall& call) const;
 
-    // Who sent an order and how its fill is named. A call carries the
-    // note's number as `ref`, from the call to the fill. Equal notes share
-    // one number, so a call in every bar adds nothing.
+    // Ticket records index the notes. Equal notes share one number,
+    // so a call in every bar adds nothing.
     using RiskReason = pine::orders::Risk::Reason;
     struct Note {
         enum Kind { Entry, Order, Close, CloseAll, Exit, MarginCall, Limit } kind = Entry;
@@ -90,8 +94,8 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
                      pf_fill_qty_partition_t partition = PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT,
                      RiskReason reason = RiskReason::None);
     // The comments themselves. Two calls differ in their text exactly when
-    // these numbers differ. An exit's fill brings the number of the price
-    // that filled in Fill::call.text. Number 0 is the empty text.
+    // these numbers differ. A collected leg retains its winning text
+    // through settlement. Number 0 is the empty text.
     std::vector<std::string> texts{std::string{}};
     std::unordered_map<std::string, std::size_t> text_numbers;
     std::size_t text(const std::string& value);
@@ -137,6 +141,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     bool passed(double price) override;
     void calculate(double price, bool closing) override;
     void filled(const order_machine::Fill& fill) override;
+    void deliver(const order_machine::Fill& fill, pine::orders::Sender sender);
 
     // The trade list in opening order. Only a close by id spends the
     // same lots as the machine; FIFO spends these oldest first.
@@ -151,6 +156,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     std::size_t closed = 0; // rows written to the trade list so far
     // Writes one fill: first a row for each trade it closes, then the new lot.
     native_order::ExecutionAppliedEvent settle(const order_machine::Fill& fill,
+                                               pine::orders::Sender sender,
                                                bool whole_child = false);
     native_order::ExecutionAppliedEvent execution_event(
         const order_machine::Fill& fill, const execution::Fill& part, Note::Kind kind) const;
@@ -162,11 +168,14 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     std::deque<order_machine::Account::Closed> rows;
 
     // Consecutive children of one leg at one point, in execution order.
-    std::vector<order_machine::Fill> children;
+    struct Child : order_machine::Fill {
+        pine::orders::Sender label;
+    };
+    std::vector<Child> children;
     std::size_t child_rows = 0;
     void finish_children();
     bool book_children();
-    void book_fill(const order_machine::Fill& fill);
+    void book_fill(const order_machine::Fill& fill, pine::orders::Sender sender);
     void publish(native_order::ExecutionAppliedEvent event);
 
     // Ends the run: the machine can't decide this yet.

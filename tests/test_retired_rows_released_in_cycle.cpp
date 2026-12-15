@@ -80,8 +80,8 @@ public:
                 if (owner == run.held.end() || !owner->second.opening
                     || owner->second.opening != add.entry_incarnation || lot.id != c_.entry(i)) continue;
                 for (const auto& exit : lot.exits) {
-                    if (exit.asleep || exit.call.key != c_.exit(i)
-                        || exit.call.group.name != (c_.grouped ? "group" : "")) continue;
+                    if (exit.asleep || exit.terms.key != c_.exit(i)
+                        || exit.terms.group.name != (c_.grouped ? "group" : "")) continue;
                     for (const auto& leg : exit.work) {
                         if (!leg.steps) continue;
                         profit |= leg.kind == order_machine::Price::Limit && leg.level == 105;

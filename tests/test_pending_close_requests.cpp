@@ -63,7 +63,7 @@ bool pending_drawdown() {
 bool close_at_extreme(int count, bool turn, double next_open) {
     const Market market{1, 0.01};
     Account account(market, {200, 1, 0, 0});
-    Machine book(market, [](const auto&, auto, auto) { return std::size_t{0}; }, &account);
+    pine::orders::Desk book(market, [](const auto&, auto, auto) { return std::size_t{0}; }, &account);
     Risk risk(200);
     risk.limits.fills_per_day = count;
     if (turn) risk.limits.loss_per_day.amounts[0] = 5;
@@ -76,7 +76,7 @@ bool close_at_extreme(int count, bool turn, double next_open) {
     risk.mark_day(account.equity(100));
     const auto cuts = book.extreme(98);
     if (entry.size() != 1 || entry.front().opened != 4 || cuts.size() != 2 ||
-        cuts.front().call.key != "W" || cuts.back().call.key != (turn ? "T" : "V") ||
+        cuts.front().terms.key != "W" || cuts.back().terms.key != (turn ? "T" : "V") ||
         book.held() != (turn ? -2 : 1)) {
         std::cerr << "NOT COMPARED expected A 4, W then " << (turn ? "T" : "V")
                   << ", got " << entry.size() << " openings, " << cuts.size()

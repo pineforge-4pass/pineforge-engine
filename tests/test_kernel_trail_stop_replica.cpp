@@ -16,7 +16,7 @@
 // A positive distance that cannot move the stop past the best has no
 // kernel level to compare. Count these refusals separately.
 
-#include <pineforge/order_machine.hpp>
+#include <orders/call.hpp>
 
 #include "../src/native_matching.hpp"
 
@@ -77,7 +77,7 @@ std::size_t refused = 0;
 
 std::optional<double> machine_trail_level(double best, double distance, bool is_buy, double tick) {
     using namespace pineforge::order_machine;
-    Machine machine({1, tick}, [](const std::string&, std::size_t, std::size_t) { return 0u; });
+    pine::orders::Desk machine({1, tick}, [](const std::string&, std::size_t, std::size_t) { return 0u; });
     machine.start();
     machine.order({"open", "open"}, is_buy ? Side::Sell : Side::Buy, 1);
     machine.jump(is_buy ? best + 2 * tick : best - 2 * tick);

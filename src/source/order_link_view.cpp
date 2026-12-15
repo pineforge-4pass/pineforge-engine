@@ -57,7 +57,6 @@ PineCancellationReceipt* OrderLink::mutable_cancellation(std::uint64_t place) {
 }
 
 int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& visit) const {
-    using order_machine::Call;
     using order_machine::Order;
     using order_machine::Side;
     using order_machine::Steps;
@@ -71,7 +70,7 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
         ++count;
         return !visit || visit(row);
     };
-    const auto describe = [&](const Call& call) {
+    const auto describe = [&](const auto& item) {
         // Decode the source labels once for both readers. The machine's
         // private key for a close is not its public name.
         using Note = Run::Note;
@@ -88,19 +87,19 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
             names[Note::Limit] = {Family::Risk, ""};
             return names;
         }();
-        const auto& note = run.notes[call.ref];
+        const auto& note = run.notes[run.machine.sender(item).ref];
         Row row;
         row.family = labels[note.kind].family;
         row.prefix = labels[note.kind].prefix;
         row.id = note.id;
         row.comment = note.comment;
-        row.group = call.group.name;
-        row.group_kind = static_cast<int>(call.group.kind);
+        row.group = item.terms.group.name;
+        row.group_kind = static_cast<int>(item.terms.group.kind);
         return row;
     };
     const auto order_row = [&](const Order& order) {
         // A margin call has no script note and takes its side at its turn.
-        Row row = order.margin ? Row{} : describe(order.call);
+        Row row = order.margin ? Row{} : describe(order);
         if (order.margin) {
             row.family = PineOrderFamily::Margin;
             row.id = kMarginCallLabel;
@@ -110,7 +109,7 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
         row.units = order.steps * step;
         row.armed = order.armed;
         row.place = order.place;
-        row.cancellation = order.receipt<PineCancellationReceipt>();
+        row.cancellation = run.machine.receipt<PineCancellationReceipt>(order);
         if (order.close) row.from_entry = order.close->id;
         const auto price = order.working_price();
         Levels levels;
@@ -119,7 +118,7 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
         if (!order.close && !order.margin) {
             const auto opposite = std::max<Steps>(0, row.buy ? -held : held);
             row.opening = std::max<Steps>(0, order.steps - opposite) * step;
-            row.partition = run.notes[order.call.ref].partition;
+            row.partition = run.notes[run.machine.sender(order).ref].partition;
         }
         return emit(row);
     };
@@ -149,10 +148,10 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
     for (const auto& lot : state.lots) {
         for (const auto& exit : lot.exits) {
             // Only a declared order has a note, even while waiting for its lot below.
-            if (exit.asleep || !exit.call.ref) continue;
+            if (exit.asleep || !run.machine.sender(exit).ref) continue;
             const auto* cover = covering(state, exit.cover);
             const auto claim = [&](Steps units) {
-                auto row = describe(exit.call);
+                auto row = describe(exit);
                 row.from_entry = lot.id;
                 if (cover) request(row, *cover);
                 row.buy = lot.steps < 0;
@@ -169,7 +168,7 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
                 auto row = claim(work.steps);
                 row.place = work.place;
                 const auto& leg = exit.legs[work.leg];
-                row.comment = run.texts[work.text];
+                row.comment = run.texts[run.machine.sender(exit, work).text];
                 Levels levels;
                 if (leg.from_opening) levels.read(leg, tick);
                 levels.price[work.kind] = work.level;
@@ -188,8 +187,8 @@ int OrderLink::standing_orders(const std::function<bool(const StandingOrder&)>& 
         }
     }
     for (const auto& cover : state.cover) {
-        if (!cover.waiting || !cover.call.ref) continue;
-        auto row = describe(cover.call);
+        if (!cover.waiting || !run.machine.sender(cover).ref) continue;
+        auto row = describe(cover);
         request(row, cover);
         Levels levels;
         for (const auto& leg : cover.legs) {

@@ -1,3 +1,4 @@
+#include <orders/call.hpp>
 #include <pineforge/order_run.hpp>
 
 #include <cmath>
@@ -11,6 +12,7 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
 using pineforge::QuantityIntent;
 
 void require(bool ok, const char* message) {
@@ -200,7 +202,7 @@ void opening_claim() {
     };
     w.run.open(11);
     Walk resumed({true});
-    resumed.machine.restore(w.machine.state());
+    resumed.machine.restore(w.machine.snapshot());
     resumed.run.restore(w.run.kept());
     resumed.run.move(13);
     require(resumed.fills.size() == 1 && resumed.fills[0].owner && resumed.fills[0].price == 11,
@@ -482,12 +484,12 @@ void margin_numbers() {
     w.send_at = 1;
     w.machine.look(10);
     // The rule is recorded on TradingView: numbers start at 0, no padding.
-    require(w.machine.orders().at(0).call.lot_id == "Margin call 0", "first margin id");
+    require(w.machine.orders().at(0).terms.lot_id == "Margin call 0", "first margin id");
     w.machine.cancel_all();
     w.send_at = 2;
     w.machine.look(10);
     const auto fills = w.machine.margin_call(10);
-    require(fills.size() == 1 && fills[0].margin && fills[0].call.lot_id == "Margin call 1",
+    require(fills.size() == 1 && fills[0].margin && fills[0].terms.lot_id == "Margin call 1",
             "cancelled order did not take its number");
 }
 } // namespace

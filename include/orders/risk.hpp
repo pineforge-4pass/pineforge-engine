@@ -109,7 +109,7 @@ public:
 
     const std::optional<LossBreach>& breach() const { return breach_; }
 
-    static om::Call close(Reason reason, std::size_t ref) {
+    static Call close(Reason reason, std::size_t ref) {
         const auto key = keys_[static_cast<std::size_t>(reason) - 1];
         return {key, key, Function::Close, ref};
     }

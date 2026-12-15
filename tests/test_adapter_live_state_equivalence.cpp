@@ -702,7 +702,7 @@ private:
         for (const auto& lot : lots) {
             if (lot.id != from) continue;
             for (const auto& old : lot.exits) {
-                if (old.call.key != id || old.asleep) continue;
+                if (old.terms.key != id || old.asleep) continue;
                 const auto& now = machine.lots();
                 const auto owner = std::find_if(now.begin(), now.end(),
                     [&](const auto& l) { return l.number == lot.number; });
@@ -713,7 +713,7 @@ private:
                     [&](const auto& x) { return x.number == old.number; });
                 CHECK(next != exits.end());
                 if (next == exits.end()) continue;
-                CHECK(next->call.key == id && next->work.size() == 2);
+                CHECK(next->terms.key == id && next->work.size() == 2);
                 for (const auto& prev : old.work) {
                     for (const auto& leg : next->work) {
                         if (prev.kind != leg.kind || !prev.steps || !leg.steps) continue;

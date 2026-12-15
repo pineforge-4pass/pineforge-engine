@@ -5,7 +5,7 @@
 #include "trade_print.hpp"
 
 #include <pineforge/order_action.hpp>
-#include <pineforge/order_machine.hpp>
+#include <orders/call.hpp>
 #include <pineforge/order_run.hpp>
 
 #include <algorithm>
@@ -25,6 +25,9 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
+using pine::orders::Call;
+using pine::orders::Leg;
 using pineforge::QuantityIntent;
 using Words = std::vector<std::string>;
 
@@ -231,7 +234,7 @@ class Player {
     // A lot can open and close in one round. Remember its opener and
     // price even if the lot is gone by the time the round returns.
     void filled(const Fill& fill) {
-        const auto& name = calls_.at(fill.call.ref).name;
+        const auto& name = calls_.at(machine_.sender(fill).ref).name;
         Steps accounted = fill.opened;
         for (const auto& cut : fill.taken) {
             accounted += cut.steps;
@@ -276,7 +279,7 @@ class Player {
     std::string orders() const {
         Words result;
         for (const auto& order : machine_.orders()) {
-            const auto& call = calls_.at(order.call.ref);
+            const auto& call = calls_.at(machine_.sender(order).ref);
             result.push_back(call.name + (order.side == Side::Buy ? ":buy:" : ":sell:")
                              + amount(order.steps) + ":" + call.quote);
         }
@@ -287,7 +290,8 @@ class Player {
         Words result;
         for (const auto& lot : machine_.lots()) {
             for (const auto& exit : lot.exits) {
-                result.push_back(calls_.at(exit.call.ref).name + "@" + calls_.at(lot.ref).name
+                result.push_back(calls_.at(machine_.sender(exit).ref).name + "@"
+                                 + calls_.at(machine_.sender(lot).ref).name
                                  + ":" + amount(exit.work.at(0).steps)
                                  + (exit.asleep ? "~" : ""));
             }
@@ -298,7 +302,7 @@ class Player {
     std::string cover() const {
         Words result;
         for (const auto& call : machine_.cover())
-            result.push_back(calls_.at(call.call.ref).name
+            result.push_back(calls_.at(machine_.sender(call).ref).name
                              + (call.waiting ? ":waiting" : ":covering"));
         return join(result);
     }
@@ -440,7 +444,8 @@ public:
         result.book = join(books, " | ");
         if (any_) {
             for (const auto& lot : machine_.lots())
-                piece({calls_.at(lot.ref).name, lot.steps, lot.opened_at}, "Z", std::abs(lot.steps));
+                piece({calls_.at(machine_.sender(lot).ref).name, lot.steps, lot.opened_at},
+                      "Z", std::abs(lot.steps));
         } else {
             for (const auto& lot : fifo_)
                 if (lot.left) piece(lot, "Z", std::abs(lot.left));
@@ -483,7 +488,7 @@ void expect_fills(const std::vector<Fill>& fills, std::initializer_list<Trade> e
         invalid(std::to_string(expected.size()) + " fills", std::to_string(fills.size()));
     auto at = fills.begin();
     for (const auto& trade : expected) {
-        if (at->call.key != trade.key) invalid(trade.key, at->call.key);
+        if (at->terms.key != trade.key) invalid(trade.key, at->terms.key);
         expect(at->side == trade.side, "wrong side for " + trade.key);
         expect(at->margin == trade.margin, "wrong margin flag for " + trade.key);
         expect(at->refused == trade.refused, "wrong refusal for " + trade.key);
@@ -537,9 +542,26 @@ void first_scope(Side side) {
            "correction did not play the difference against the new scope");
     const auto fills = m.jump(100);
     expect_fills(fills, {{"C", opposite(side), 2, 100}});
-    expect(fills[0].call.ref == 2 && fills[0].taken.size() == 1
+    expect(m.sender(fills[0]).ref == 2 && fills[0].taken.size() == 1
            && fills[0].taken[0].lot == a && fills[0].taken[0].steps == 2,
            "correction lost the first scope or the last call");
+}
+
+// "What's left opens a lot with the id of the order that fills, also for an exit or a close."
+void projected_close_remainder() {
+    auto m = empty_machine();
+    add_lot(m, Side::Sell, "older", 2);
+    add_lot(m, Side::Sell, "target", 4);
+    const Call cut{"cut", "cut", 3};
+    m.close(cut, {"target"}, QuantityIntent::units(3));
+    m.close(cut, {"target"}, QuantityIntent::units(1));
+    // The correction sells two. A later close spends the last unit of
+    // its target and both older units before the projected opening.
+    m.close({"later", "later", 3}, {"target"}, QuantityIntent::units(3));
+    const auto& book = m.book();
+    expect(book.size() == 1 && book.front().id == "cut"
+           && book.front().steps == -2 && !book.front().lot,
+           "the close gave its projected opening the target's priority");
 }
 
 // Derived, not measured: closing one whole lot ends the named call.
@@ -599,7 +621,7 @@ void second_withdrawal(Side side) {
 
 void expect_cut(const Fill& fill, Ticket lot, Steps steps) {
     expect(fill.taken.size() == 1 && fill.taken[0].lot == lot
-           && fill.taken[0].steps == steps, "wrong lot or quantity for " + fill.call.key);
+           && fill.taken[0].steps == steps, "wrong lot or quantity for " + fill.terms.key);
 }
 
 // Recorded: 2 each time, or half of 4, 6 and 5.
@@ -1016,7 +1038,7 @@ void trail_between_points(Side side) {
 
     // Derived, not measured: resume on the way to the turn.
     auto restored = empty_machine();
-    restored.restore(m.state());
+    restored.restore(m.snapshot());
     for (auto* run : {&m, &restored}) {
         const auto& exit = run->lots().at(0).exits.at(0);
         expect(run->state().here == price(7) && exit.trail.best == price(5)
@@ -1164,7 +1186,7 @@ void paired_levels(Side side) {
             const auto fills = m.jump(price(d * 8));
             expect_fills(fills, {{"X", opposite(side), 2, price(d * 8)}});
             const std::size_t leg = distance < 5 ? 1 : 0;
-            expect(fills[0].leg == leg && fills[0].call.text == 11 + leg,
+            expect(fills[0].leg == leg && m.sender(fills[0]).text == 11 + leg,
                    "gap filled the farther leg");
         }
     }
@@ -1205,7 +1227,7 @@ void nearer_stop(Side side) {
         const auto fills = m.jump(100);
         expect_fills(fills, {{"X", opposite(side), 2, 100}});
         const std::size_t leg = best == 4 ? 0 : 1;
-        expect(fills[0].leg == leg && fills[0].call.text == 21 + leg,
+        expect(fills[0].leg == leg && m.sender(fills[0]).text == 21 + leg,
                "fixed stop and trail competed as separate orders");
     }
 }
@@ -1411,7 +1433,7 @@ void resume_machine(Side side) {
     m.close({"C", "C", 3, 6, From::ThisPoint}, {"J"}, QuantityIntent::units(1));
 
     auto restored = empty_machine();
-    restored.restore(m.state());
+    restored.restore(m.snapshot());
     const auto resume = [&](Machine& machine) {
         expect(machine.held() == direction * 8 && machine.projected() == direction * 7,
                "lost the pending close");
@@ -1530,7 +1552,7 @@ void waiting_across_a_turn(Side side) {
     m.exit({"Y", "Y", 4, 3}, {"P"}, QuantityIntent::all(),
            {{Price::Limit, price(7)}, {Price::Stop, price(2)}});
     const auto& exits = m.lots().at(0).exits;
-    expect(exits.size() == 1 && exits[0].call.key == "X" && exits[0].legs.size() == 2
+    expect(exits.size() == 1 && exits[0].terms.key == "X" && exits[0].legs.size() == 2
            && !exits[0].asleep && m.cover().at(1).waiting, "waiting call worked on H");
     m.entry({"T", "T", 1, 4}, other, 2, 3);
     expect(exits.at(0).asleep, "entry left H's exit working");
@@ -1547,7 +1569,7 @@ void waiting_across_a_turn(Side side) {
     expect_fills(fills, {{"P", side, 6, price(4)}});
     const auto& p = m.lots().at(0);
     expect(fills[0].opened == 4 && p.id == "P" && p.exits.size() == 1
-           && p.exits[0].call.key == "Y" && !p.exits[0].asleep && !m.cover().at(0).waiting
+           && p.exits[0].terms.key == "Y" && !p.exits[0].asleep && !m.cover().at(0).waiting
            && p.exits[0].work.at(0).steps == 4 && p.exits[0].work.at(1).steps == 4
            && m.next(price(4), price(7)) == price(7) && m.next(price(4), 100) == price(2),
            "P did not get just its own four-unit exit");
@@ -1833,7 +1855,7 @@ void entry_place(Side side) {
     expect_fills(m.point(100), {{"A", side, 1, 100}, {"B", side, 1, 100}});
     changed.entry({"A", "A", 1, 2}, side, 1, 2, {Price::Limit, 100 + direction * 1.3});
     const auto& orders = changed.orders();
-    expect(orders.at(1).call.key == "A" && orders[1].place > orders[0].place
+    expect(orders.at(1).terms.key == "A" && orders[1].place > orders[0].place
            && orders[1].price.level == 100 + direction, "new tick kept the old place");
     expect_fills(changed.point(100), {{"B", side, 1, 100}, {"A", side, 1, 100}});
 }
@@ -1922,7 +1944,7 @@ void text_at_one_level(Side side) {
             if (text >= 0) send(row.first, "A", 4, text);
             const auto fills = m.jump(100);
             expect_fills(fills, {{"A", other, 4, 100}, {"B", other, 3, 100}});
-            expect(fills[0].call.text == static_cast<std::size_t>(std::max(0, text)),
+            expect(m.sender(fills[0]).text == static_cast<std::size_t>(std::max(0, text)),
                    "fill lost the new text");
         }
     }
@@ -2111,13 +2133,13 @@ void outside_group(Side side) {
         m.order(member("B", group), side, 5, {Price::Limit, 100});
         // A saved call can carry its original request without a membership
         // ticket. The name still identifies a correction (rule 5b).
-        auto saved = m.state();
-        saved.orders.at(0).call.group = group;
+        auto saved = m.snapshot();
+        saved.broker.orders.at(0).terms.group = group;
         auto corrected = empty_machine();
         corrected.restore(saved);
         const auto result = corrected.order(member("A", reduce), side, 2);
         expect(result.size() == 1 && result.front().what == Outcome::What::Corrected
-                   && result.front().place == saved.orders.at(0).place,
+                   && result.front().place == saved.broker.orders.at(0).place,
                "a group request without membership changed the correction");
 
         // Replacing a nonmember cannot withdraw B (rule 14).
@@ -2268,7 +2290,7 @@ void replace_member(Side side) {
         expect(copy.orders().size() == 2, "price or size withdrew the group");
     }
     const auto alone = [](const Machine& copy) {
-        expect(copy.orders().size() == 1 && copy.orders()[0].call.key == "A",
+        expect(copy.orders().size() == 1 && copy.orders()[0].terms.key == "A",
                "replacement left the other member");
     };
     auto function = m;
@@ -2283,7 +2305,7 @@ void replace_member(Side side) {
     auto market = m;
     market.order(a, side, 4);
     alone(market);
-    expect(market.orders()[0].call.group == Group{}, "market kept a group");
+    expect(market.orders()[0].terms.group == Group{}, "market kept a group");
     m.entry(member("A", cancel, 1), side, 4, 1, stop);
     expect(m.orders().empty(), "refused replacement kept the cancel group");
 }
@@ -2443,8 +2465,8 @@ void finished_exit(Side side) {
         if (group == reduce) {
             expect_fills(m.jump(far), {});
             const auto& lot = m.lots().at(0);
-            expect(lot.done == Words{"X"} && std::abs(lot.steps) == 4
-                   && lot.exits.size() == 1 && lot.exits[0].call.key == "Y"
+            expect(m.done(lot) == Words{"X"} && std::abs(lot.steps) == 4
+                   && lot.exits.size() == 1 && lot.exits[0].terms.key == "Y"
                    && lot.exits[0].work.at(0).steps == 0, "reduction finished the other exit");
         } else expect_fills(m.jump(far), {{"Y", other, 4, far}});
     }
@@ -2466,7 +2488,7 @@ void zero_claim(Side side) {
         y(*run, 3, -4, reduce, 0);
         expect_fills(run->point(price(2)), {{"X", opposite(side), 3, price(2)}});
         const auto& lot = run->lots().at(0);
-        expect(lot.done == Words{"X"} && !lot.exits.empty() && lot.exits.back().plan == 3
+        expect(run->done(lot) == Words{"X"} && !lot.exits.empty() && lot.exits.back().plan == 3
                && lot.exits.back().work.at(0).steps == 0, "lost the claim at zero");
         run->start();
     }
@@ -2637,10 +2659,10 @@ void grouped_trail(Side side) {
     auto changed = m;
     const auto trail = m.point(price(9));
     expect_fills(trail, {{"Y", other, 7, price(9)}});
-    expect(trail[0].leg == 0 && trail[0].call.text == 32, "wrong trail leg or text");
+    expect(trail[0].leg == 0 && m.sender(trail[0]).text == 32, "wrong trail leg or text");
     const auto stop = gap.jump(price(3));
     expect_fills(stop, {{"Y", other, 7, price(3)}});
-    expect(stop[0].leg == 0 && stop[0].call.text == 32, "gap filled the farther stop");
+    expect(stop[0].leg == 0 && gap.sender(stop[0]).text == 32, "gap filled the farther stop");
 
     // Recorded on TradingView in December 2026 with other numbers:
     // a new start resets the trail, but the same stop now keeps its place.
@@ -2711,7 +2733,7 @@ void grouped_stop_limit(Side side) {
                 }
                 const auto fills = copy.point(price(3));
                 expect_fills(fills, {{"B", side, units, price(3)}});
-                expect(fills[0].call.text == next.text, "stop-limit lost its latest text");
+                expect(copy.sender(fills[0]).text == next.text, "stop-limit lost its latest text");
             }
         }
     }
@@ -2754,7 +2776,7 @@ void reduced_ceiling(Side side) {
     b.highest = price(7) - 1;
     m.order(b, side, 10, {Price::Stop, price(5)});
     expect_fills(m.point(price(2)), {{"A", side, 6, price(2)}});
-    expect(m.orders().at(0).steps == 4 && m.orders()[0].call.highest == b.highest,
+    expect(m.orders().at(0).steps == 4 && m.orders()[0].terms.highest == b.highest,
            "reduction lost the ceiling");
     expect_fills(m.jump(price(7)), {{"B", side, 0, price(7), true}});
     expect(std::abs(m.held()) == 6 && m.orders().empty(), "refusal left a trade or an order");
@@ -2796,22 +2818,22 @@ void resume_group(Side side) {
            {{Price::Market, 0, false, 0, 12}});
 
     auto restored = empty_machine();
-    restored.restore(m.state());
+    restored.restore(m.snapshot());
     const auto resume = [&](Machine& machine) {
         const auto& y = machine.lots().at(0).exits.at(0);
-        expect(y.call.group == reduce && y.trail.best == price(12)
+        expect(y.terms.group == reduce && y.trail.best == price(12)
                && y.made == 5 && y.work.at(0).steps == 2 && y.work.at(1).steps == 5
                && std::abs(machine.held()) == 8 && std::abs(machine.projected()) == 7,
                "lost the remade trail or the pending market leg");
         const auto now = machine.this_point();
         expect_fills(now, {{"C", other, 1, price(11)}});
         expect_cut(now[0], j, 1);
-        expect(now[0].call.text == 12 && machine.next(price(11), 100) == price(8),
+        expect(machine.sender(now[0]).text == 12 && machine.next(price(11), 100) == price(8),
                "lost the market text or the best price");
         const auto trail = machine.point(price(8));
         expect_fills(trail, {{"Y", other, 5, price(8)}});
         expect_cut(trail[0], h, 5);
-        expect(trail[0].call.text == 11, "lost the trail text");
+        expect(machine.sender(trail[0]).text == 11, "lost the trail text");
         expect_fills(machine.point(price(4)), {});
         expect(machine.lots().size() == 1 && machine.lots()[0].number == j
                && std::abs(machine.held()) == 2, "wrong lot after the reduced stop");
@@ -2936,12 +2958,25 @@ void booked_lots(Side side) {
     const auto first = m.jump(100);
     const double opening = 100 + direction;
     expect_fills(first, {{"A", side, 2, opening}, {"B", side, 3, opening}});
+    std::vector<std::size_t> notes;
+    for (const auto& posting : money.postings) notes.push_back(m.sender(posting).ref);
     m.start();
     m.order({"C", "C", 2, 13}, opposite(side), 9);
     const auto last = m.jump(104);
     const double price = 104 - direction;
     expect_fills(last, {{"C", opposite(side), 9, price}});
-    const std::vector<Booked> expected{
+    for (auto i = notes.size(); i < money.postings.size(); ++i)
+        notes.push_back(m.sender(money.postings[i]).ref);
+    struct Expected {
+        Ticket lot;
+        Steps steps;
+        double price;
+        bool opened;
+        std::size_t ref;
+        Steps whole;
+        std::vector<Taken> taken;
+    };
+    const std::vector<Expected> expected{
         {first[0].lot, 2 * direction, opening, true, 11, 2, {}},
         {first[1].lot, 3 * direction, opening, true, 12, 3, {}},
         {first[0].lot, 5 * direction, price, false, 13, 9, {{first[0].lot, 2}, {first[1].lot, 3}}},
@@ -2952,7 +2987,7 @@ void booked_lots(Side side) {
         const auto& a = money.postings[i];
         const auto& b = expected[i];
         expect(a.lot == b.lot && a.steps == b.steps && a.price == b.price
-               && a.opened == b.opened && a.ref == b.ref && a.whole == b.whole
+               && a.opened == b.opened && notes[i] == b.ref && a.whole == b.whole
                && a.taken.size() == b.taken.size(),
                "wrong booking at " + std::to_string(i));
         for (std::size_t j = 0; j < b.taken.size(); ++j)
@@ -2979,7 +3014,7 @@ void refused_replacement(Side side) {
                && m.orders()[0].price.level == 10, "refusal changed the same member");
         const auto gone = [&](const Machine& copy) {
             if (group == cancel) expect(copy.orders().empty(), "refusal left the cancel group");
-            else expect(copy.orders().size() == 1 && copy.orders()[0].call.key == "B",
+            else expect(copy.orders().size() == 1 && copy.orders()[0].terms.key == "B",
                         "refusal left the wrong reduce member");
         };
         auto kind = m;
@@ -3015,13 +3050,13 @@ void ask_again(Side side) {
                 expect(m.projected() == book, "refusal played into the book");
                 if (old.kind == Price::Market) {
                     const auto& kept = m.orders().at(0);
-                    expect(kept.place == before.place && kept.call.ref == 1 && kept.steps == 2
-                           && kept.call.highest == 500, "refusal changed the older order");
+                    expect(kept.place == before.place && m.sender(kept).ref == 1 && kept.steps == 2
+                           && kept.terms.highest == 500, "refusal changed the older order");
                 } else expect(m.orders().empty(), "refusal kept a different kind of price");
             } else {
                 const auto& placed = m.orders().at(0);
-                expect(placed.steps == own && placed.call.ref == 2
-                       && placed.call.highest == 1000.0 / own, "wrong accepted entry");
+                expect(placed.steps == own && m.sender(placed).ref == 2
+                       && placed.terms.highest == 1000.0 / own, "wrong accepted entry");
             }
         }
     }
@@ -3052,7 +3087,7 @@ void ask_again(Side side) {
     // The rule is recorded on TradingView.
     expect(!plain.entry && plain.own == 1 && plain.units == 1 && plain.held == m.held()
            && m.orders().size() == 1 && !m.orders().front().margin
-           && m.orders().back().call.ref == 5 && std::isinf(*m.orders().back().call.highest),
+           && m.sender(m.orders().back()).ref == 5 && std::isinf(*m.orders().back().terms.highest),
            "plain order left too much or lost the whole close");
     const auto count = money.questions.size();
     m.close({"C", "C", 3, 7}, {}, QuantityIntent::all());
@@ -3197,7 +3232,7 @@ Machine full_account(Account& money, Side side) {
     expect_fills(m.jump(100), {{"N", side, 100, 100}});
     expect(m.orders().empty(), "opening fee counted before booking");
     m.look(100);
-    expect(waiting_call(m).steps == 16 && waiting_call(m).call.highest == 114.2857143,
+    expect(waiting_call(m).steps == 16 && waiting_call(m).terms.highest == 114.2857143,
            "wrong call after the fee");
     return m;
 }
@@ -3209,13 +3244,13 @@ void issued_call_ceiling(Side side) {
     auto m = full_account(money, side);
     const auto issued = waiting_call(m);
     const auto count = m.state().margin_calls;
-    expect(!issued.call.lot_id.empty(), "issuing look did not number the call");
+    expect(!issued.terms.lot_id.empty(), "issuing look did not number the call");
     m.look(side == Side::Buy ? 110 : 90);
     const auto& kept = waiting_call(m);
-    expect(kept.place == issued.place && kept.call.lot_id == issued.call.lot_id
+    expect(kept.place == issued.place && kept.terms.lot_id == issued.terms.lot_id
            && m.state().margin_calls == count && kept.steps == 16,
            "solvent look replaced or resized the issued call");
-    expect(kept.call.highest == issued.call.highest, "solvent look repriced the issued call");
+    expect(kept.terms.highest == issued.terms.highest, "solvent look repriced the issued call");
 }
 
 // Recorded on TradingView: cancel all, close all, then the call opens a lot.
@@ -3264,12 +3299,12 @@ void waiting_between_points(Side side) {
     const auto old = waiting_call(m);
     const double better = side == Side::Buy ? 110 : 90;
     expect_fills(m.point(better), {});
-    expect(waiting_call(m).call.highest == old.call.highest, "move repriced the call");
+    expect(waiting_call(m).terms.highest == old.terms.highest, "move repriced the call");
     m.look(better);
     const auto& kept = waiting_call(m);
     // Under rule 21e, expectation corrected: 138.0952381 -> 114.2857143,
     // because the ceiling uses the equity that sent the call.
-    expect(kept.steps == 16 && kept.place == old.place && kept.call.highest == old.call.highest,
+    expect(kept.steps == 16 && kept.place == old.place && kept.terms.highest == old.terms.highest,
            "covered look changed the issued call");
     m.start();
     m.close({"C", "C", 3, 2, From::ThisPoint}, {}, QuantityIntent::all());
@@ -3287,7 +3322,7 @@ void resume_call(Side side) {
     auto m = full_account(money, side);
     auto saved = money;
     Machine restored(saved.market, lot_rank, &saved);
-    restored.restore(m.state());
+    restored.restore(m.snapshot());
     m.cancel_all();
     expect_fills(m.margin_call(100), {});
     // The rule is recorded on TradingView.
@@ -3295,7 +3330,7 @@ void resume_call(Side side) {
     restored.start();
     restored.cancel("");
     expect(waiting_call(restored).steps == 16
-           && waiting_call(restored).call.highest == 114.2857143,
+           && waiting_call(restored).terms.highest == 114.2857143,
            "lost the saved call or cancelled it by name");
     const auto other = opposite(side);
     restored.order({"T", "T", 2, 2}, other, 107);
@@ -3325,13 +3360,13 @@ void call_beside_stop(Side side) {
         expect_fills(m.jump(100), {{"N", side, 100, 100}});
         m.look(100);
         const auto old = waiting_call(m);
-        expect(old.steps == 8 && old.call.highest == 106.5217391, "wrong old price test");
+        expect(old.steps == 8 && old.terms.highest == 106.5217391, "wrong old price test");
         const auto fills = m.jump(row.open);
         const auto call = margin_trade(other, row.old, row.open);
         const Trade stop{"S", side, 12, row.open};
         if (side == Side::Buy) expect_fills(fills, {stop, call});
         else expect_fills(fills, {call, stop});
-        expect(fills[side == Side::Buy ? 1 : 0].call.highest == old.call.highest
+        expect(fills[side == Side::Buy ? 1 : 0].terms.highest == old.terms.highest
                && money.waiting_at_fill.at(1) == 0,
                "first fill saw or changed the call in the round");
         if (side == Side::Buy && row.old)
@@ -3361,7 +3396,7 @@ void call_beside_reduction(Side side) {
             const auto old = margin_trade(other, 16, 100);
             if (!close && size == 2) expect_fills(fills, {old});
             else expect_fills(fills, {{close ? "K" : "M", other, size, 100}, old});
-            expect(fills.back().call.highest == 114.2857143, "a reduction repriced the old call");
+            expect(fills.back().terms.highest == 114.2857143, "a reduction repriced the old call");
             m.look(100);
             if (close && size == 2) {
                 expect(money.waiting_at_fill.at(2) == 8, "lost the shortage after the close");
@@ -3378,6 +3413,34 @@ void call_beside_reduction(Side side) {
     expect_fills(m.jump(100), {margin_trade(other, 16, 100), {"X", other, 2, 100}});
     m.look(100);
     expect_fills(m.margin_call(100), {});
+}
+
+// "All exits fall asleep." "A look after a lot alone does none of this:
+// what fills later in the same round still meets the old book."
+void recovered_call_sleeps_exits(Side side) {
+    Account money({1, 1}, 500, 0.5);
+    Machine m(money.market, lot_rank, &money);
+    m.look(100);
+    m.start();
+    m.order({"A", "A"}, side, 6);
+    m.order({"B", "B"}, side, 5);
+    const auto limit = side == Side::Buy ? 140.0 : 60.0;
+    const auto protect = [&] {
+        m.exit({"X", "X"}, {}, QuantityIntent::all(), {{Price::Limit, limit}});
+    };
+    protect();
+    expect_fills(m.jump(100), {{"A", side, 6, 100}, {"B", side, 5, 100}});
+    const auto place = waiting_call(m).place;
+    const auto asleep = [&](std::size_t i) { return m.lots().at(i).exits.at(0).asleep; };
+    expect(!asleep(0) && !asleep(1) && !m.state().margin_calls, "booking issued the call");
+    const auto recovered = side == Side::Buy ? 120.0 : 80.0;
+    m.look(recovered);
+    expect(waiting_call(m).place == place && m.state().margin_calls == 1
+           && asleep(0) && asleep(1), "first issue left an exit awake after recovery");
+    protect();
+    m.look(recovered);
+    expect(!asleep(0) && !asleep(1) && m.state().margin_calls == 1,
+           "a carried order put the renewed exits to sleep again");
 }
 
 // Derived, not measured: a fill sends 20 while both stops are working.
@@ -3409,19 +3472,22 @@ void call_and_stops(Side side) {
             expect_cut(fills[1], opens[0].lot, 40);
             expect(m.lots().size() == 1 && m.lots()[0].number == opens[1].lot
                    && m.lots()[0].exits.at(0).asleep, "uncut lot woke up");
-            expect(money.postings.at(2).ref == fills[0].call.ref
-                   && money.postings.at(3).ref == 3 && money.postings[3].price == stop,
+            expect(m.sender(money.postings.at(2)).ref == m.sender(fills[0]).ref
+                   && m.sender(money.postings.at(3)).ref == 3 && money.postings[3].price == stop,
                    "missing margin or exit booking");
             expect_fills(m.point(stop), {});
         } else {
             expect_fills(m.margin_call(100), {margin_trade(other, 20, 100)});
-            expect_fills(m.point(stop), {{"Y", other, 45, stop}, {"X", other, 40, stop}});
+            // "The exits of other lots stay asleep until something looks at them (rule 10)."
+            expect_fills(m.point(stop), {{"X", other, 40, stop}});
+            expect(m.lots().at(0).exits.at(0).asleep, "the untouched stop woke up");
         }
     }
 }
 
-// Derived, not measured: a fill look leaves both stops awake.
-// The small claim still fits, so both stops wait for their own point.
+// "The exits of the lots it cuts are made anew, and one whose price is reached
+// trades in the same round at the same price. The exits of other lots stay
+// asleep until something looks at them (rule 10)."
 void renewed_claim(Side side) {
     const auto other = opposite(side);
     const double stop = side == Side::Buy ? 99 : 101;
@@ -3435,8 +3501,9 @@ void renewed_claim(Side side) {
     m.exit({"Y", "Y", 4, 4}, {"B"}, QuantityIntent::all(), {{Price::Stop, stop}});
     expect_fills(m.jump(100), {{"A", side, 60, 100}, {"B", side, 45, 100}});
     const auto fills = m.margin_call(stop);
-    expect_fills(fills, {margin_trade(other, 20, stop)});
-    expect_fills(m.point(stop), {{"X", other, 5, stop}, {"Y", other, 45, stop}});
+    expect_fills(fills, {margin_trade(other, 20, stop), {"X", other, 5, stop}});
+    expect_fills(m.point(stop), {});
+    expect(m.lots().at(1).exits.at(0).asleep, "the call woke the uncut lot");
 }
 
 // Derived, not measured: the call's slipped price exceeds its ceiling.
@@ -3451,7 +3518,7 @@ void refused_margin(Side side) {
     m.start();
     m.exit({"X", "X", 4, 3}, {}, QuantityIntent::all(), {{Price::Stop, 100}});
     m.look(100);
-    expect(waiting_call(m).call.highest == 117.6470588, "wrong ceiling for 85");
+    expect(waiting_call(m).terms.highest == 117.6470588, "wrong ceiling for 85");
     expect_fills(m.margin_call(side == Side::Buy ? 120 : 116),
                  {margin_trade(opposite(side), 0, 118)});
     expect(m.orders().empty() && m.held() == m.projected() && money.postings.size() == 2
@@ -3499,8 +3566,8 @@ void caller_values() {
         const auto& cover = s.cover.at(0);
         return std::make_tuple(s.here, s.tail, s.seen, s.seen_at, s.lots.size(), lot.number, lot.steps,
             lot.exits.size(), exit.asleep, exit.work.at(0).steps, exit.work.at(0).level,
-            s.orders.size(), order.call.key, order.place, order.steps, order.price.level,
-            s.book.size(), book.id, book.lot, book.steps, s.cover.size(), cover.call.key,
+            s.orders.size(), order.terms.key, order.place, order.steps, order.price.level,
+            s.book.size(), book.id, book.lot, book.steps, s.cover.size(), cover.terms.key,
             cover.waiting, cover.legs.size(), cover.legs.at(0).level);
     };
     const auto before = snapshot();
@@ -3694,6 +3761,25 @@ void kept_call(Side side) {
     expect_outcomes(m.order({"A", "A"}, side, 2, limit), {{What::Kept, "A", place, place}});
 }
 
+// "The same order as the one that stands there (function, group, prices, units):
+// it keeps its place and only takes the new comment, whichever bar it was called on."
+void equal_amend_keeps_priority(Side side) {
+    pineforge::order_machine::Machine broker({1, 1}, lot_rank);
+    const Price limit{Price::Limit, 12};
+    const auto first = broker.place(broker.quote({"A", "A"}, side, 2, limit)).at(0).place;
+    const auto second = broker.place(broker.quote({"B", "B"}, side, 1, limit)).at(0).place;
+    const auto tail = broker.state().tail;
+    const auto reply = broker.amend(first, broker.quote({"A", "A"}, side, 2, limit, {}, first));
+    expect_outcomes(reply, {{What::Kept, "A", first, first}});
+    const auto& front = broker.orders().at(0);
+    expect(first && first < second && front.place == first && broker.state().tail == tail
+           && front.price.kind == limit.kind && front.price.level == limit.level,
+           "equal amendment moved or repriced the first limit");
+    const auto fills = broker.jump(limit.level);
+    expect_fills(fills, {{"A", side, 2, 12}, {"B", side, 1, 12}});
+    expect(fills[0].place == first && fills[1].place == second, "lost priority at the tie");
+}
+
 // Derived from the rule; the old value had no TradingView reading.
 void cancelled_call(Side side) {
     auto m = holding(side, 3);
@@ -3839,6 +3925,7 @@ bool calls_and_points() {
         {"resume call", resume_call},
         {"call beside stop", call_beside_stop},
         {"call beside reduction", call_beside_reduction},
+        {"recovered call sleeps exits", recovered_call_sleeps_exits},
         {"call and stops", call_and_stops},
         {"renewed claim", renewed_claim},
         {"refused margin", refused_margin},
@@ -3937,6 +4024,12 @@ bool calls_and_points() {
     };
     bool good = true;
     try {
+        projected_close_remainder();
+    } catch (const std::exception& error) {
+        std::cout << "FAIL projected close remainder: " << error.what() << '\n';
+        good = false;
+    }
+    try {
         caller_values();
     } catch (const std::exception& error) {
         std::cout << "FAIL caller values: " << error.what() << '\n';
@@ -3969,6 +4062,7 @@ bool calls_and_points() {
     run_row("corrected in place", corrected_in_place);
     run_row("corrected units", corrected_units);
     run_row("kept call", kept_call);
+    run_row("equal amend keeps priority", equal_amend_keeps_priority);
     run_row("cancelled call", cancelled_call);
     run_row("cancelled all", cancelled_all);
     run_row("working exit", working_exit);

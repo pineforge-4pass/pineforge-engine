@@ -1,3 +1,4 @@
+#include <orders/call.hpp>
 #include <pineforge/order_run.hpp>
 
 #include <cmath>
@@ -9,6 +10,7 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
 constexpr double tick = 0.01;
 
 void require(bool ok, const char* message) {
@@ -49,7 +51,7 @@ struct Walk : Host {
     }
 
     void expect_exit(double price) const {
-        require(fills.size() == 1 && fills.front().call.key == "trail"
+        require(fills.size() == 1 && fills.front().terms.key == "trail"
                 && fills.front().price == price && machine.held() == 0,
                 "expected one trail fill at the exit price");
     }

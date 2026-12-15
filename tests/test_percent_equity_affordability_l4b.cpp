@@ -114,14 +114,14 @@ private:
         const auto& run = source::OrderLinkTest::active(link_);
         const auto at = run.moment();
         for (const auto& o : run.machine.orders()) {
-            if (o.call.key != id || o.price.kind != order_machine::Price::Market) continue;
+            if (o.terms.key != id || o.price.kind != order_machine::Price::Market) continue;
             ++default_entries_pending_after_call;
             // Count a leveraged snapshot when the saved ceiling funds
             // an order worth more than the equity at the call. A fully
             // funded entry also has a ceiling, but needs no leverage.
             const double value = o.steps * run.market.step * at.price * run.terms.point_value * at.rate;
-            if (value > at.equity && o.call.highest && std::isfinite(*o.call.highest)
-                && *o.call.highest >= at.price)
+            if (value > at.equity && o.terms.highest && std::isfinite(*o.terms.highest)
+                && *o.terms.highest >= at.price)
                 ++default_entries_with_snapshot;
         }
     }

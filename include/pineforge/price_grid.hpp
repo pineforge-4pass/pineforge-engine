@@ -29,14 +29,17 @@ struct PriceGrid {
 
     // Rule 12a: compare the difference in price steps before rounding.
     double directional(double price, bool above, double slack) const noexcept {
-        slack = level_slack(tick, slack);
+        if (!active()) return price;
+        return directional(price, above, minmove(), level_slack(tick, slack) / step());
+    }
+
+    double directional(double price, bool above, double move, double band) const noexcept {
         return project(price, [&](double points) {
             const double direction = above ? 1 : -1;
             const double y = direction * points;
-            const double move = minmove();
             const double k = std::floor(y / move);
             const double last = k * move;
-            const double ticks = y - last <= slack / step() ? k : k + 1;
+            const double ticks = y - last <= band ? k : k + 1;
             return direction * ticks * tick;
         });
     }

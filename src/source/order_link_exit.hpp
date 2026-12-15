@@ -8,7 +8,7 @@
 
 namespace pineforge::source {
 
-inline std::vector<order_machine::Leg> exit_legs(const pine::orders::ExitCall& call, double tick) {
+inline std::vector<pine::orders::Leg> exit_legs(const pine::orders::ExitCall& call, double tick) {
     namespace om = order_machine;
     using pine::orders::infinity;
     using pine::orders::trail_offset_ticks;
@@ -20,7 +20,7 @@ inline std::vector<order_machine::Leg> exit_legs(const pine::orders::ExitCall& c
         return {{om::Price::Market, 0, false, 0, call.limit_text}};
 
     // Rule 12a: send the price first. Each lot compares it with its own distance.
-    std::vector<om::Leg> legs;
+    std::vector<pine::orders::Leg> legs;
     if (std::isfinite(call.limit))
         legs.push_back({om::Price::Limit, call.limit, false, 0, call.limit_text});
     if (call.limit == infinity || call.profit == infinity)
@@ -47,7 +47,7 @@ inline std::vector<order_machine::Leg> exit_legs(const pine::orders::ExitCall& c
     return legs;
 }
 
-inline void submit_exit(order_machine::Machine& machine, const pine::orders::Settings& settings,
+inline void submit_exit(pine::orders::Desk& machine, const pine::orders::Settings& settings,
                         const pine::orders::ExitCall& call) {
     pine::orders::exit(machine, settings, call, exit_legs(call, settings.tick));
 }

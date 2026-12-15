@@ -1,4 +1,4 @@
-#include <pineforge/order_machine.hpp>
+#include <orders/call.hpp>
 
 #include <cstddef>
 #include <exception>
@@ -7,6 +7,7 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
 using pineforge::QuantityIntent;
 
 template<class T, class U>
@@ -31,7 +32,7 @@ void close_b_and_add(Machine& m, const char* id) {
     const auto y = m.lots().at(1).exits.at(0).number;
     const auto fills = m.point(110);
     expect("NOT COMPARED: fills at B's limit", fills.size(), 1u);
-    expect("NOT COMPARED: closing exit", fills[0].call.key, "X");
+    expect("NOT COMPARED: closing exit", fills[0].terms.key, "X");
     expect("NOT COMPARED: owner of X", fills[0].owner, b);
     expect("NOT COMPARED: lots closed", fills[0].taken.size(), 1u);
     expect("NOT COMPARED: lot closed by X", fills[0].taken[0].lot, b);

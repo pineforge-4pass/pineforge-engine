@@ -1075,7 +1075,7 @@ void live_books_do_issue_work() {
             }
             const auto& s = h.machine_state();
             if (h.fills && s.lots.size() == 1 && s.lots.front().exits.size() == 1)
-                attached |= s.lots.front().exits.front().call.key == "trail";
+                attached |= s.lots.front().exits.front().terms.key == "trail";
         });
     const auto trailed = observe(trail, false, false, true);
     CHECK(trailed.error.empty() && attached);

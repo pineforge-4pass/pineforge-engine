@@ -875,7 +875,7 @@ Result gap_keeps_lot(std::string_view row, Book::Orders orders, double expected_
 double working_units(const Book& b, const char* id) {
     const auto& run = b.order_run();
     for (const auto& order : run.machine.orders())
-        if (order.call.key == id) return order.steps * run.market.step;
+        if (order.terms.key == id) return order.steps * run.market.step;
     return 0.0;
 }
 

@@ -817,7 +817,7 @@
       "field": "over_pyramiding_cap_at_placement",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "order_machine::Machine::entry",
+      "source": "order_machine::Machine::quote",
       "constant_rule": "pyramiding cap at the entry call",
       "derivation": "always 0, derived from the cap rule (an entry without room under the cap is refused at its call and never placed), not measured",
       "no_write": true
@@ -1193,7 +1193,7 @@
       "field": "sbmt_kept_over_cap",
       "cpp_type": "bool",
       "kind": "derived",
-      "source": "order_machine::Machine::entry",
+      "source": "order_machine::Machine::quote",
       "constant_rule": "pyramiding cap at the entry call",
       "derivation": "always 0, derived from the cap rule (an entry without room under the cap is refused at its call and never placed), not measured",
       "no_write": true

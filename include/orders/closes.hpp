@@ -29,40 +29,40 @@ inline pineforge::QuantityIntent wish(double qty, double percent, double step) {
 
 namespace detail {
 
-inline om::Call close_event(const CloseCall& call, bool bar_closing, const std::string& id) {
-    om::Call event;
+inline Call close_event(const CloseCall& call, bool bar_closing, const std::string& id) {
+    Call event;
     event.key = id;
     event.lot_id = id;
     event.function = Function::Close;
     event.ref = call.ref;
     event.text = call.text;
-    event.from = om::close_start(call.immediately, bar_closing);
+    event.from = close_start(call.immediately, bar_closing);
     return event;
 }
 
 } // namespace detail
 
 // The generator spells close_all as an unsized close with no target.
-inline om::Call close_event(const CloseCall& call, bool bar_closing) {
+inline Call close_event(const CloseCall& call, bool bar_closing) {
     const auto& key = call.entry_id.empty() && std::isnan(call.qty) && std::isnan(call.percent)
         ? close_all_id : close_id(call.number);
     return detail::close_event(call, bar_closing, key);
 }
 
-inline void send_close(om::Machine& machine, const Settings& settings,
-                       const CloseCall& call, om::Call event) {
+inline void send_close(Desk& machine, const Settings& settings,
+                       const CloseCall& call, Call event) {
     // Rule 7: an empty scope covers every lot, including for a partial close.
     machine.close(std::move(event), {call.entry_id}, wish(call.qty, call.percent, settings.step),
                   settings.close_by_id);
 }
 
-inline void close(om::Machine& machine, const Settings& settings, const Moment& moment,
+inline void close(Desk& machine, const Settings& settings, const Moment& moment,
                   const CloseCall& call) {
     // Rule 5: a direct close always uses its own number.
     send_close(machine, settings, call, detail::close_event(call, moment.bar_closing, close_id(call.number)));
 }
 
-inline void close_all(om::Machine& machine, const Settings& settings, const Moment& moment,
+inline void close_all(Desk& machine, const Settings& settings, const Moment& moment,
                       const CloseCall& call) {
     const CloseCall whole{{}, 0, none, none, call.immediately, call.text, call.ref};
     send_close(machine, settings, whole, close_event(whole, moment.bar_closing));

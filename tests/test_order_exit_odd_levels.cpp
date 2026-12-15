@@ -119,7 +119,7 @@ void bracket_before_opening() {
         std::cerr << "NOT COMPARED: expected 6 exit legs, got " << legs.size() << '\n';
         return;
     }
-    const auto check = [&](std::size_t index, const char* name, order_machine::Leg expected) {
+    const auto check = [&](std::size_t index, const char* name, pine::orders::Leg expected) {
         const auto& leg = legs[index];
         if (leg.kind == expected.kind && leg.level == expected.level
             && leg.from_opening == expected.from_opening && leg.offset == expected.offset

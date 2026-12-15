@@ -188,7 +188,7 @@ public:
             return;
         }
         const auto& order = orders.front();
-        CHECK(order.call.key == "raw" && order.side == om::Side::Buy);
+        CHECK(order.terms.key == "raw" && order.side == om::Side::Buy);
         const auto price = order.working_price();
         CHECK(price.kind == (is_limit(door_) ? om::Price::Limit : om::Price::Stop));
         CHECK(same_bits(price.level, projected_level));
@@ -199,7 +199,7 @@ public:
         const auto matches = [&](double print) {
             matcher.restore(run.machine.state());
             const auto fills = matcher.jump(print);
-            return fills.size() == 1 && !fills.front().refused && fills.front().call.key == "raw";
+            return fills.size() == 1 && !fills.front().refused && fills.front().terms.key == "raw";
         };
         CHECK(matches(trigger));
         const double away = is_limit(door_) ? kInf : -kInf;

@@ -1,4 +1,4 @@
-#include <pineforge/order_machine.hpp>
+#include <orders/call.hpp>
 
 #include <cstddef>
 #include <exception>
@@ -7,6 +7,9 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
+using pine::orders::Call;
+using pine::orders::Leg;
 using pineforge::QuantityIntent;
 
 void require(bool ok, const char* message) {
@@ -33,7 +36,7 @@ void reduce_to_zero(Machine& m) {
     m.order({"add", "add", 0, 0, From::NextPoint, group}, Side::Buy, 13,
             {Price::Stop, 653});
     const auto fills = m.point(653);
-    require(fills.size() == 1 && fills[0].call.key == "add"
+    require(fills.size() == 1 && fills[0].terms.key == "add"
             && first(m).work.at(0).steps == 0, "group did not take the order to zero");
     m.start();
 }
@@ -49,12 +52,12 @@ void same_terms_at_zero() {
     reduce_to_zero(m);
     offer(41);
     const auto& x = first(m);
-    require(x.work[0].place == place && x.work[0].steps == 0 && x.legs[0].text == 41,
+    require(x.work[0].place == place && x.work[0].steps == 0 && m.leg_text(x, 0) == 41,
             "repeat changed the empty order");
     offer(53);
     offer(41);
     const auto fills = m.point(683);
-    require(fills.size() == 1 && fills[0].steps == 17 && fills[0].call.text == 53,
+    require(fills.size() == 1 && fills[0].steps == 17 && m.sender(fills[0]).text == 53,
             "the old comment replaced the working comment");
 }
 
@@ -93,7 +96,7 @@ void one_price_changes() {
     require(work[0].place == limit && work[0].level == 672
             && work[1].place == stop && work[1].steps == 0, "the legs shared a record");
     const auto fills = m.point(672);
-    require(fills.size() == 1 && fills[0].call.text == 73, "lost the new limit");
+    require(fills.size() == 1 && m.sender(fills[0]).text == 73, "lost the new limit");
 }
 
 // The rule is recorded on TradingView; the prices here are our own.
@@ -115,7 +118,7 @@ void back_to_old_terms() {
     require(m.lots()[0].exits[1].made == 18, "neighbour missed the repeated plan");
     const auto fills = m.point(617);
     require(fills.size() == 1 && fills[0].place == place && fills[0].steps == 11
-            && fills[0].price == 617 && fills[0].call.text == 97 && fills[0].call.ref == 83,
+            && fills[0].price == 617 && m.sender(fills[0]).text == 97 && m.sender(fills[0]).ref == 83,
             "returning to the record displaced the new stop");
 }
 
@@ -132,7 +135,7 @@ void neighbour_gets_units_back() {
     reserve(11);
     reserve(23);
     const auto fills = m.point(701);
-    require(fills.size() == 1 && fills[0].call.key == "rest" && fills[0].steps == 26,
+    require(fills.size() == 1 && fills[0].terms.key == "rest" && fills[0].steps == 26,
             "the older plan replaced the neighbour's working size");
 }
 
@@ -152,7 +155,7 @@ void cut_and_repeat() {
     stop(89);
     stop(79);
     const auto fills = m.point(593);
-    require(fills.size() == 1 && fills[0].steps == 14 && fills[0].call.text == 89,
+    require(fills.size() == 1 && fills[0].steps == 14 && m.sender(fills[0]).text == 89,
             "the record missed the cut of the lot");
 }
 
@@ -196,13 +199,14 @@ Machine after_group_cut() {
     m.exit({"cut", "cut", 0, 0, From::NextPoint, group}, {"add"},
            QuantityIntent::units(5), {{Price::Limit, 661}});
     const auto cut = m.point(661);
-    require(cut.size() == 1 && cut[0].call.key == "cut" && cut[0].steps == 5,
+    require(cut.size() == 1 && cut[0].terms.key == "cut" && cut[0].steps == 5,
             "missing grouped sale");
     m.start();
     m.exit({"M", "M"}, {"add"}, QuantityIntent::units(3), {{Price::Limit, shared_limit}});
     const auto& x = first(m);
     const auto& order = x.work.at(0);
-    require(x.made == 26 && order.steps == 21 && order.record && order.record->units == 14,
+    const auto& record = order.reservation;
+    require(x.made == 26 && order.steps == 21 && record && record->units == 14,
             "expected X cut to 21 from 26 with 14 on record");
     return m;
 }
@@ -210,9 +214,9 @@ Machine after_group_cut() {
 void expect_after_f(Machine& m, const char* second, Steps second_units,
                     const char* third, Steps third_units) {
     const auto fills = m.point(shared_limit);
-    require(fills.size() == 3 && fills[0].call.key == "F" && fills[0].steps == 1,
+    require(fills.size() == 3 && fills[0].terms.key == "F" && fills[0].steps == 1,
             "expected three fills with F selling one first");
-    require(fills[1].call.key == second && fills[2].call.key == third,
+    require(fills[1].terms.key == second && fills[2].terms.key == third,
             "X and M filled in the wrong order");
     require(fills[1].steps == second_units && fills[2].steps == third_units,
             "wrong units for X or M");
@@ -302,7 +306,7 @@ void comment_after_cut() {
     m.start();
     offer(53);
     const auto fills = m.point(701);
-    require(fills.size() == 1 && fills[0].steps * step == 5 && fills[0].call.text == 53,
+    require(fills.size() == 1 && fills[0].steps * step == 5 && m.sender(fills[0]).text == 53,
             "changed comment did not restore five under the new text");
 
     // Derived, not measured: isolate the quarter stop without a group cut.
@@ -311,7 +315,7 @@ void comment_after_cut() {
     uncut.exit(take, {"lot"}, quarter, {{Price::Stop, 619, false, 0, 41}});
     uncut.exit(take, {"lot"}, quarter, {{Price::Stop, 619, false, 0, 53}});
     const auto sale = uncut.point(619);
-    require(sale.size() == 1 && sale[0].steps * step == 1.75 && sale[0].call.text == 53,
+    require(sale.size() == 1 && sale[0].steps * step == 1.75 && uncut.sender(sale[0]).text == 53,
             "quarter stop kept the old comment");
 }
 
@@ -320,7 +324,7 @@ void comment_after_cut() {
 void larger_request_at_same_grant() {
     const auto expect_trade = [](Machine& m, double price, double units) {
         const auto fills = m.point(price);
-        require(fills.size() == 1 && fills[0].call.key == take.key
+        require(fills.size() == 1 && fills[0].terms.key == take.key
                 && fills[0].steps * step == units, "lost the larger request");
     };
 

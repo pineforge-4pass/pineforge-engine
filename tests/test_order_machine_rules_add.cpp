@@ -12,6 +12,8 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
+using pine::orders::Call;
 using pineforge::QuantityIntent;
 
 void require(bool condition, const char* message) {
@@ -66,7 +68,7 @@ void name_order() {
     };
     const auto trade = [](const Machine& saved, const std::string& expected) {
         Machine m({1, 1}, order_words::lot_rank);
-        m.restore(saved.state());
+        m.restore(saved.snapshot());
         std::map<Ticket, char> owners;
         for (const auto& lot : m.lots()) owners.emplace(lot.number, lot.id.at(0));
         if (owners.size() != expected.size())

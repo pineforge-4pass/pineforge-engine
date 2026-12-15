@@ -11,6 +11,8 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
+using pine::orders::Call;
 using pineforge::QuantityIntent;
 
 #define CHECK(test) \
@@ -46,10 +48,10 @@ void slipped_call(bool fifo) {
     const auto& fill = fills.front();
     CHECK(fill.margin && fill.side == Side::Buy && fill.price == 164);
     if (fifo) {
-        CHECK(fill.call.highest && *fill.call.highest > 162 && *fill.call.highest < 164);
+        CHECK(fill.terms.highest && *fill.terms.highest > 162 && *fill.terms.highest < 164);
         CHECK(fill.refused && !fill.steps && fill.taken.empty() && m.held() == -16);
     } else {
-        CHECK(!fill.call.highest && !fill.refused && fill.steps == 4);
+        CHECK(!fill.terms.highest && !fill.refused && fill.steps == 4);
         CHECK(fill.taken.size() == 1 && fill.taken.front().lot == fill.owner && m.held() == -12);
     }
 }
@@ -77,7 +79,7 @@ struct ClosingDesk : Desk, Host {
         CHECK(closing && fills.empty() && machine.held() == -16);
         CHECK(machine.orders().size() == 1 && machine.orders().front().margin);
         waiting = machine.orders().front().place;
-        const Call now{"close", "close", 0, 0, close_start(true, closing)};
+        const Call now{"close", "close", 0, 0, pine::orders::close_start(true, closing)};
         machine.close(now, {}, QuantityIntent::all(), !oldest_first);
     }
 };
@@ -92,7 +94,7 @@ void closing_queue(bool fifo) {
     const auto& call = d.fills[fifo ? 0 : 1];
     const auto& close = d.fills[fifo ? 1 : 0];
     CHECK(call.margin && call.steps == 4 && call.price == 131);
-    CHECK(!close.margin && close.call.key == "close" && close.steps == 16 && close.price == 131);
+    CHECK(!close.margin && close.terms.key == "close" && close.steps == 16 && close.price == 131);
     CHECK(fifo ? call.place == d.waiting : call.place > d.waiting);
     CHECK(d.machine.held() == 4);
     if (!fifo) {
@@ -109,12 +111,12 @@ void call_names() {
     m.look(131);
     const auto first = m.margin_call(131);
     CHECK(first.size() == 1 && first.front().margin && first.front().steps == 4);
-    CHECK(first.front().call.lot_id == "Margin call 0");
+    CHECK(first.front().terms.lot_id == "Margin call 0");
     // The twelve still short need 876 against equity of 796.
     m.look(146);
     const auto second = m.margin_call(146);
     CHECK(second.size() == 1 && second.front().margin && second.front().steps == 4);
-    CHECK(second.front().call.lot_id == "Margin call 1");
+    CHECK(second.front().terms.lot_id == "Margin call 1");
     CHECK(m.state().seen.size() == 1); // Neither fill opened a lot.
 }
 
@@ -139,19 +141,19 @@ void split_call_names() {
     CHECK(first[0].owner == opened[0].lot && first[1].owner == opened[1].lot);
     for (const auto& fill : first) {
         CHECK(fill.margin && fill.steps == 2);
-        CHECK(fill.call.lot_id == "Margin call 0");
+        CHECK(fill.terms.lot_id == "Margin call 0");
     }
 
     // At the next halt 742 is needed against 676. Three come from B,
     // one from C. Both parts already have their name before they trade.
     m.look(106);
     CHECK(m.orders().size() == 2);
-    for (const auto& order : m.orders()) CHECK(order.call.lot_id == "Margin call 1");
+    for (const auto& order : m.orders()) CHECK(order.terms.lot_id == "Margin call 1");
     const auto next = m.margin_call(106);
     CHECK(next.size() == 2 && m.held() == -10);
     CHECK(next[0].owner == opened[1].lot && next[0].steps == 3);
     CHECK(next[1].owner == opened[2].lot && next[1].steps == 1);
-    for (const auto& fill : next) CHECK(fill.margin && fill.call.lot_id == "Margin call 1");
+    for (const auto& fill : next) CHECK(fill.margin && fill.terms.lot_id == "Margin call 1");
 }
 
 // The rule is recorded on TradingView; the prices here are our own.
@@ -161,12 +163,12 @@ void refused_call_name() {
     m.look(132);
     const auto first = m.jump(161);
     CHECK(first.size() == 1 && first[0].margin && first[0].refused);
-    CHECK(first[0].call.highest && *first[0].call.highest < first[0].price);
-    CHECK(first[0].call.lot_id == "Margin call 0" && !first[0].steps && m.held() == -16);
+    CHECK(first[0].terms.highest && *first[0].terms.highest < first[0].price);
+    CHECK(first[0].terms.lot_id == "Margin call 0" && !first[0].steps && m.held() == -16);
     m.look(161);
     const auto next = m.margin_call(161);
     CHECK(next.size() == 1 && next[0].margin && next[0].steps == 16);
-    CHECK(next[0].call.lot_id == "Margin call 1");
+    CHECK(next[0].terms.lot_id == "Margin call 1");
 }
 
 // The rule is recorded on TradingView; the prices here are our own.
@@ -182,7 +184,7 @@ struct CancellingDesk : Desk, Host {
         if (close_place) return;
         CHECK(machine.orders().size() == 1);
         const auto old = machine.orders().front();
-        CHECK(old.margin && old.steps == 4 && old.call.lot_id == "Margin call 0");
+        CHECK(old.margin && old.steps == 4 && old.terms.lot_id == "Margin call 0");
         machine.cancel_all();
         CHECK(machine.orders().empty());
         machine.close({"cut", "cut"}, {}, QuantityIntent::units(2));
@@ -194,7 +196,7 @@ struct CancellingDesk : Desk, Host {
     Ticket replacement(Steps steps) const {
         const auto& call = machine.orders().back();
         CHECK(call.margin && call.steps == steps && call.place > close_place);
-        CHECK(call.call.lot_id == "Margin call 1");
+        CHECK(call.terms.lot_id == "Margin call 1");
         return call.place;
     }
 };
@@ -212,7 +214,7 @@ void cancel_inside_bar() {
     const auto next = d.replacement(8);
     run.move(121);
     CHECK(d.fills.size() == 2 && d.fills[1].place == next);
-    CHECK(d.fills[1].margin && d.fills[1].call.lot_id == "Margin call 1");
+    CHECK(d.fills[1].margin && d.fills[1].terms.lot_id == "Margin call 1");
     CHECK(d.fills[1].price == 141 && d.fills[1].steps == 8 && d.machine.held() == -6);
 }
 
@@ -228,7 +230,7 @@ void cancel_at_close() {
     run.open(130);
     CHECK(d.fills.size() == 2 && d.fills[0].place == d.close_place && d.fills[1].place == next);
     CHECK(d.fills[0].price == 130 && d.fills[0].steps == 2);
-    CHECK(d.fills[1].margin && d.fills[1].call.lot_id == "Margin call 1");
+    CHECK(d.fills[1].margin && d.fills[1].terms.lot_id == "Margin call 1");
     CHECK(d.fills[1].price == 130 && d.fills[1].steps == 4 && d.machine.held() == -10);
 }
 } // namespace

@@ -102,7 +102,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     }
     request.fill_priority = native_order::fill_point_priority(request.trigger, buy);
     if (fill.team) {
-        const auto effect = fill.call.group.kind == order_machine::Group::Cancel
+        const auto effect = fill.terms.group.kind == order_machine::Group::Cancel
             ? native_order::GroupEffect::Cancel : native_order::GroupEffect::Reduce;
         request.group = native_order::Member{fill.team, static_cast<std::int64_t>(fill.place), effect};
     }
@@ -138,7 +138,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     // A live print keeps its source time and has no modeled waypoint.
     if (point.provenance != NativePriceProvenance::ObservedPrint) {
         point.path_phase = phase;
-        if (closing && fill.call.from == order_machine::From::ThisPoint) {
+        if (closing && fill.terms.from == order_machine::From::ThisPoint) {
             point.path_phase = NativePathPhase::None;
             point.provenance = NativePriceProvenance::CurrentExecution;
         } else if (closing) {
@@ -170,11 +170,12 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
 }
 
 native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::Fill& fill,
+                                                           pine::orders::Sender sender,
                                                            bool whole_child) {
     if (fill.refused) return {};
 
     const Note margin{Note::MarginCall, {}, {}};
-    const auto& note = fill.margin ? margin : notes.at(fill.call.ref);
+    const auto& note = fill.margin ? margin : notes.at(sender.ref);
     execution::Fill part{fill.price, note.id, note.comment};
 
     // A fill uses the same name for the rows it closes and the lot it opens.
@@ -189,7 +190,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         part.id = "__close__";
         break;
     case Note::Exit:
-        part.comment = texts.at(fill.call.text);
+        part.comment = texts.at(sender.text);
         break;
     case Note::MarginCall:
         part.id = kMarginCallLabel;
@@ -481,7 +482,7 @@ bool OrderLink::Run::book_children() {
                     // The fills stand. Keep the unsplit closes in opening
                     // order and expose none of the failed amendment.
                     for (const auto& opening : originals)
-                        settle(children[opening.turn], true);
+                        settle(children[opening.turn], children[opening.turn].label, true);
                     throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                                   "non-finite amended trade row");
                 }
@@ -501,7 +502,7 @@ bool OrderLink::Run::book_children() {
         const auto sums = host.closed_profit_sums();
         const auto wins = host.win_trades_count_, losses = host.loss_trades_count_;
         const auto even = host.eventrades_count_;
-        auto event = settle(child, true);
+        auto event = settle(child, child.label, true);
         if (host.closed_trade_count() != start + 1)
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                           "Global exit expected one row per opening");

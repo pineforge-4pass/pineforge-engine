@@ -141,7 +141,7 @@ public:
             if (pattern_ == Pattern::Moving) CHECK(lot.exits.size() <= 1);
             for (const auto& exit : lot.exits) {
                 if (pattern_ == Pattern::Moving) {
-                    CHECK(exit.call.key == "X" && lot.id == "L");
+                    CHECK(exit.terms.key == "X" && lot.id == "L");
                     CHECK(exit.legs.size() == 2 && exit.work.size() == 2);
                 }
                 count += exit.work.size();

@@ -760,8 +760,8 @@ public:
         require(s.orders.size() == n && s.cover.size() == n && s.lots.empty()
                 && s.seen.size() == n && s.seen_at.size() == n,
                 "expected one waiting bracket and one order per distinct id");
-        require(s.orders.back().call.key == id && s.cover.back().waiting
-                && s.cover.back().call.key == exit_id && s.cover.back().scope.id == id
+        require(s.orders.back().terms.key == id && s.cover.back().waiting
+                && s.cover.back().terms.key == exit_id && s.cover.back().scope.id == id
                 && s.cover.back().legs.size() == 1, "wrong pending entry or bracket");
         // Exercise the adapter's resident heap estimate on these pending
         // ids directly. One pending origin pins a row without holding units.

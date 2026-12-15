@@ -12,6 +12,7 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
 using pineforge::QuantityIntent;
 
 #define CHECK(test) \
@@ -31,7 +32,7 @@ void fills(const std::vector<Fill>& actual, std::initializer_list<Trade> expecte
     CHECK(actual.size() == expected.size());
     auto it = actual.begin();
     for (const auto& want : expected) {
-        CHECK(it->call.key == want.key && it->margin == want.key.empty());
+        CHECK(it->terms.key == want.key && it->margin == want.key.empty());
         CHECK(it->side == want.side && it->steps == want.steps);
         CHECK(it->refused == (want.steps == 0) && it->price == want.price);
         ++it;
@@ -71,14 +72,14 @@ void equal_fits(Side side) {
     CHECK(m.orders().empty());
     m.start();
     m.entry({"full", "full"}, side, 3, 2);
-    CHECK(m.orders().at(0).call.highest == 300 / 3);
+    CHECK(m.orders().at(0).terms.highest == 300 / 3);
     fills(m.jump(100), {{"full", side, 3, 100}});
     m.start();
     m.entry({"more", "more"}, side, 1, 2); // (3 + 1) * 100 > 300
     m.order({"plain", "plain"}, other, 7); // (7 - 3) * 100 > 300
     CHECK(m.orders().empty());
     m.entry({"across", "across"}, other, 4, 2);
-    CHECK(std::isinf(*m.orders().at(0).call.highest));
+    CHECK(std::isinf(*m.orders().at(0).terms.highest));
     fills(m.jump(100), {{"across", other, 3, 100}}); // 7 - 4 closes all three
     CHECK(m.held() == 0);
 }
@@ -92,7 +93,7 @@ void reduction(Side side) {
     CHECK(cut.what == Outcome::What::Refused && cut.why == Outcome::Why::Money);
     CHECK(d.m.orders().empty()); // 3 * 100 * 1 > 200
     d.m.order({"half", "half"}, opposite(side), 2);
-    CHECK(d.m.orders().at(0).call.highest > 100); // the price test still uses 0.3
+    CHECK(d.m.orders().at(0).terms.highest > 100); // the price test still uses 0.3
     fills(d.m.jump(100), {{"half", opposite(side), 2, 100}});
     CHECK(d.m.held() == sign(side) * (4 - 2));
 }
@@ -117,7 +118,7 @@ void cheaper_turn(Side side) {
     d.hold(side, 2);
     d.m.order({"turn", "turn"}, opposite(side), 6);
     // Four on the new side need 200. The old side's rate would demand 400.
-    CHECK(d.m.orders().at(0).call.highest == 100);
+    CHECK(d.m.orders().at(0).terms.highest == 100);
     fills(d.m.jump(100), {{"turn", opposite(side), 6, 100}});
     CHECK(d.m.held() == sign(opposite(side)) * 4);
 }
@@ -138,8 +139,8 @@ void zero_cost_second_sell() {
     const auto sell = m.entry({"B", "B"}, Side::Sell, 100000, 7).at(0);
     CHECK(sell.what == Outcome::What::Placed);
     const auto& b = m.orders().at(1);
-    CHECK(b.call.key == "B" && b.side == Side::Sell && b.steps == 100000);
-    CHECK(b.call.highest && std::isinf(*b.call.highest));
+    CHECK(b.terms.key == "B" && b.side == Side::Sell && b.steps == 100000);
+    CHECK(b.terms.highest && std::isinf(*b.terms.highest));
     fills(m.jump(100), {{"A", Side::Sell, 200000 + 100000, 100}, {"B", Side::Sell, 100000, 100}});
 }
 
@@ -159,7 +160,7 @@ void second_market_entry() {
         m.entry({"A", "A"}, Side::Sell, 1, 2);
         m.entry({"B", "B"}, Side::Sell, 1, 2);
         CHECK(m.held() == held && m.projected() == -2 && m.orders().size() == 2);
-        CHECK(m.orders()[1].steps == 1 && m.orders()[1].call.highest == ceiling);
+        CHECK(m.orders()[1].steps == 1 && m.orders()[1].terms.highest == ceiling);
         const auto sold = m.jump(open);
         const Steps sold_b = open <= ceiling ? 1 : 0;
         fills(sold, {{"A", Side::Sell, held + 1, open}, {"B", Side::Sell, sold_b, open}});
@@ -244,7 +245,7 @@ void opening_price(Side side) {
     const Steps units = side == Side::Buy ? 1 : 6;
     const double limit = side == Side::Buy ? 102 : 100;
     gain.m.order({"later", "later"}, side, units, {Price::Limit, limit});
-    CHECK(gain.m.orders().at(1).call.highest == 100);
+    CHECK(gain.m.orders().at(1).terms.highest == 100);
     gain.run.open(101);
     fills(gain.trades, {{"close", Side::Sell, held, 101}, {"later", side, 0, 101}});
     CHECK(gain.account.equity(101) == 300 + held * (101 - 100));
@@ -312,15 +313,15 @@ void size_of_call(Side side) {
         const Steps cut = fee == 1 ? 2 : fee == 51 ? 4 : 6;
         const auto issued = waiting(d.m);
         CHECK(issued.steps == cut);
-        if (cut == 6) CHECK(std::isinf(issued.call.highest.value()));
-        else CHECK(issued.call.highest == (300 - fee) / ((6 - cut) * 0.5));
+        if (cut == 6) CHECK(std::isinf(issued.terms.highest.value()));
+        else CHECK(issued.terms.highest == (300 - fee) / ((6 - cut) * 0.5));
         d.account.rate(0.5);
         d.m.look(100); // need 150: even 300 - 101 covers it
         const auto& kept = waiting(d.m);
         CHECK(kept.place == issued.place && kept.steps == cut);
         // Under rule 21e, expectation corrected: 299 -> 149.5 and 498 -> 249,
         // because the issued call keeps its original rate after recovery.
-        CHECK(kept.call.highest == issued.call.highest);
+        CHECK(kept.terms.highest == issued.terms.highest);
         fills(d.m.margin_call(100), {{"", opposite(side), cut, 100}});
         CHECK(d.m.held() == sign(side) * (6 - cut));
     }
@@ -343,12 +344,14 @@ void between_lots(Side side) {
     // Posting 2 - 110/4 early would send four. Dropping the old 110 would send none.
     // Next: the first result and its fees count. The second cut still owes its own.
     CHECK(waiting(d.m).steps == 1);
-    CHECK(waiting(d.m).call.highest == (622 + 2 - 110 - 110.0 / 4 + 2 * 2 - 110) / (2 - 1));
+    CHECK(waiting(d.m).terms.highest == (622 + 2 - 110 - 110.0 / 4 + 2 * 2 - 110) / (2 - 1));
     // Derived from rule 21c (machine play); no TradingView reading
-    CHECK(d.m.projected() == sign(side) * 6);
     CHECK(d.m.held() == sign(side) * (6 - 4));
+    CHECK(d.m.projected() == sign(side) * 6); // the new call has no turn yet
     CHECK(d.account.equity(price) == 622 + 6 * 2 - 3 * 110);
     fills(d.m.margin_call(price), {{"", opposite(side), 1, price}});
+    // "Under FIFO the book is set to the open lots; under ANY the call is one exit without a price for every lot, like a close_all."
+    CHECK(d.m.projected() == sign(side) * (6 - 4)); // reset just before the next cut
     CHECK(d.m.held() == sign(side) * (6 - 4 - 1));
 }
 
@@ -359,7 +362,7 @@ void refused_call(Side side) {
     const Side other = opposite(side);
     d.m.exit({"stop", "stop"}, {}, QuantityIntent::all(), {{Price::Stop, 107 + sign(side) * 1.0}});
     d.m.look(100);
-    CHECK(waiting(d.m).call.highest == (500 - 75) / 4.0);
+    CHECK(waiting(d.m).terms.highest == (500 - 75) / 4.0);
     CHECK(d.m.lots().at(0).exits.at(0).asleep);
     d.run.open(107); // 107 > 106.25; the opening look sends another call
     fills(d.trades, {{"", other, 0, 107}});
@@ -380,7 +383,7 @@ void entry_before_stop(Side side, bool shortage) {
     Desk d({165, 1, buy ? 0.5 : 0.55, buy ? 0.55 : 0.5});
     d.hold(side, 3); // 3 * 100 / 2 = 150
     d.m.entry({"across", "across"}, other, 3, 1);
-    CHECK(d.m.orders().at(0).call.highest == 100); // r(165 / 0.55) / 3
+    CHECK(d.m.orders().at(0).terms.highest == 100); // r(165 / 0.55) / 3
     d.m.exit({"stop", "stop"}, {"held"}, QuantityIntent::all(),
              {{Price::Stop, 100.0 - sign(side) * 2}});
     d.run.open(101);
@@ -462,13 +465,13 @@ void call_between_trades(Side side) {
     CHECK(trades[2].taken.size() == 1 && trades[2].taken[0].lot == trades[1].lot);
     // Opening: 1000 - 760 sends eight. After two: 800 - 720 sends one.
     // After four: 600 fits in 700, including the first half of the fee.
-    CHECK(waiting(m).steps == 1 && waiting(m).call.highest == 700 / (6 - 1));
+    CHECK(waiting(m).steps == 1 && waiting(m).terms.highest == 700 / (6 - 1));
     // Derived from rule 21c (machine play); no TradingView reading
     CHECK(m.projected() == sign(side) * 10 && m.held() == sign(side) * 6);
     CHECK(d.account.state().lots.size() == 1 && d.account.state().lots[0].steps == m.held());
     m.look(100);
     CHECK(m.projected() == m.held());
-    CHECK(waiting(m).steps == 1 && waiting(m).call.highest == 680 / (6 - 1));
+    CHECK(waiting(m).steps == 1 && waiting(m).terms.highest == 680 / (6 - 1));
     fills(m.margin_call(100), {{"", opposite(side), 1, 100}});
 }
 
@@ -550,7 +553,7 @@ void currency(Side side) {
     Desk d({5000, 50, 1, 1, Terms::Percent, 1});
     d.account.rate(0.5);
     d.m.order({"two", "two"}, side, 2);
-    CHECK(d.m.orders().at(0).call.highest == 5000 / (50 * 0.5) / 2);
+    CHECK(d.m.orders().at(0).terms.highest == 5000 / (50 * 0.5) / 2);
     fills(d.m.jump(100), {{"two", side, 2, 100}});
     CHECK(d.account.equity(100) == 5000 - 50); // 1% of 2 * 100 * 50 * 0.5
     d.account.rate(0.25);
@@ -580,8 +583,8 @@ void zero_margin(Side side) {
     Desk d({1, 1, 0, 0});
     d.m.entry({"entry", "entry"}, side, 2, 1);
     d.m.order({"order", "order"}, side, 1);
-    CHECK(std::isinf(*d.m.orders().at(0).call.highest));
-    CHECK(std::isinf(*d.m.orders().at(1).call.highest));
+    CHECK(std::isinf(*d.m.orders().at(0).terms.highest));
+    CHECK(std::isinf(*d.m.orders().at(1).terms.highest));
     d.run.open(101);
     d.run.move(101 - sign(side) * 5);
     d.run.close(101 - sign(side) * 6);
@@ -828,7 +831,7 @@ void exact_cut_at_zero(Side side, double own) {
     d.m.cancel_all();
     const auto cut = d.m.order({"all", "all"}, side, 6).at(0);
     CHECK(cut.what == Outcome::What::Placed);
-    CHECK(std::isinf(d.m.orders().at(0).call.highest.value()));
+    CHECK(std::isinf(d.m.orders().at(0).terms.highest.value()));
     fills(d.m.jump(2388), {{"all", side, 6, 2388}});
     CHECK(d.m.held() == 0);
 }
@@ -858,7 +861,7 @@ void clipped_cover_at_zero() {
     const auto buy = d.m.entry({"cover", "cover"}, Side::Buy, 3, 1).at(0);
     CHECK(buy.what == Outcome::What::Placed);
     const auto& order = d.m.orders().at(0);
-    CHECK(order.steps == 6 && std::isinf(order.call.highest.value()));
+    CHECK(order.steps == 6 && std::isinf(order.terms.highest.value()));
     fills(d.m.jump(100), {{"cover", Side::Buy, 6, 100}});
     CHECK(d.m.held() == 0);
 }
@@ -910,7 +913,7 @@ void paid_sales_at_zero() {
                                         : m.entry({"sell", "sell"}, Side::Sell, 4, 1);
         CHECK(sent.at(0).what == Outcome::What::Placed);
         const auto& sale = m.orders().at(1);
-        CHECK(sale.steps == 4 && std::isinf(sale.call.highest.value()));
+        CHECK(sale.steps == 4 && std::isinf(sale.terms.highest.value()));
         const auto trades = m.jump(100);
         fills(trades, {{"", Side::Sell, 4, 100}, {"sell", Side::Sell, 4, 100}});
         CHECK(trades[1].opened == 4 && m.held() == -4);
@@ -938,7 +941,7 @@ void resume(Side side) {
         live.m.start();
     }
     live.m.close({"last", "last"}, {}, QuantityIntent::all());
-    saved.m.restore(live.m.state());
+    saved.m.restore(live.m.snapshot());
     saved.account.restore(live.account.state());
     for (auto* d : {&live, &saved}) {
         CHECK(d->account.equity(100) == 600 + (5 - 2) - (2 + 2) - 1);
@@ -1079,7 +1082,7 @@ void resume_prices(Side side) {
     live.m.jump(entry);
     live.m.start();
     live.m.close({"out", "out"}, {}, QuantityIntent::all());
-    saved.m.restore(live.m.state());
+    saved.m.restore(live.m.snapshot());
     saved.account.restore(live.account.state());
     for (auto* d : {&live, &saved}) {
         d->m.jump(entry);

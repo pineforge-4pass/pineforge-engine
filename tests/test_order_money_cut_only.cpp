@@ -6,6 +6,7 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
 
 // The rule is recorded on TradingView; the prices here are our own.
 struct Desk {
@@ -69,7 +70,7 @@ void inside_limit_cut() {
     Desk d(290, 1.25);
     auto& m = d.m;
     m.order({"cut", "cut"}, Side::Buy, 1, {Price::Limit, 60});
-    assert(m.orders().at(0).call.highest == 58); // quoted at 43
+    assert(m.orders().at(0).terms.highest == 58); // quoted at 43
     m.jump(62);
     const auto fills = m.point(60, true);
     assert(fills.size() == 1 && fills[0].steps == 1 && fills[0].price == 60);
@@ -80,7 +81,7 @@ void opening() {
     Desk d(312, 0);
     auto& m = d.m;
     m.order({"more", "more"}, Side::Sell, 1);
-    assert(m.orders().at(0).call.highest == 312 - 6 * 43);
+    assert(m.orders().at(0).terms.highest == 312 - 6 * 43);
     const auto fills = m.jump(43);
     assert(fills.size() == 1 && fills[0].opened == 1 && fills[0].price == 34);
     assert(m.held() == -7);

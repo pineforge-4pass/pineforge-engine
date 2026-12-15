@@ -10,6 +10,7 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
 
 struct Desk final : Host {
     Market market{1, 1};

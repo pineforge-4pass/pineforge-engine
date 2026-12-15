@@ -110,7 +110,7 @@ public:
             const auto& run = source::OrderLinkTest::run(link_);
             for (const auto& lot : run.machine.lots()) {
                 for (const auto& exit : lot.exits) {
-                    if (exit.call.key != "EXIT" || exit.asleep) continue;
+                    if (exit.terms.key != "EXIT" || exit.asleep) continue;
                     CHECK(exit.work.size() == 1 && exit.work.front().steps == lot.size,
                           "each covered lot has a full working limit");
                     if (lot.id == "BASE" || lot.number < exit_instruction_)
@@ -186,7 +186,7 @@ public:
 
         const auto& run = source::OrderLinkTest::run(link_);
         for (const auto& cover : run.machine.cover()) {
-            if (cover.call.key != "EXIT") continue;
+            if (cover.terms.key != "EXIT") continue;
             exit_instruction_ = cover.number;
             if (cover.wish.kind() == QuantityIntent::Kind::Fraction)
                 exit_qty_percent_ = cover.wish.numerator();
@@ -197,8 +197,8 @@ public:
                 // retains its plan but issues no price with zero units.
                 if (!exit.made) continue;
                 ++exit_order_count_;
-                if (exit.call.key == "EXIT2") second_exit_captured_ = true;
-                if (exit.call.key != "EXIT") continue;
+                if (exit.terms.key == "EXIT2") second_exit_captured_ = true;
+                if (exit.terms.key != "EXIT") continue;
                 CHECK(lot.id == "BASE" && exit.cover == exit_instruction_,
                       "initial reservation belongs to BASE");
                 captured_ = true;
@@ -227,7 +227,7 @@ private:
     bool full_cover() const {
         const auto& book = source::OrderLinkTest::run(link_).machine;
         for (const auto& cover : book.cover()) {
-            if (cover.call.key != "EXIT" || cover.number != exit_instruction_
+            if (cover.terms.key != "EXIT" || cover.number != exit_instruction_
                 || cover.waiting || !cover.scope.id.empty()
                 || cover.wish.kind() != QuantityIntent::Kind::Fraction
                 || cover.wish.numerator() != 100 || cover.wish.denominator() != 100) continue;

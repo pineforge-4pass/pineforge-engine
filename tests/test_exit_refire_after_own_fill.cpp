@@ -299,15 +299,17 @@ protected:
     bool spent(const char* id, native_order::RequestHandle origin, std::int64_t cycle) const {
         if (cycle <= 0 || position_cycle_seq_ != cycle) return false;
         for (const auto& lot : machine().lots())
-            if (lot.number == origin.incarnation)
-                return std::count(lot.done.begin(), lot.done.end(), id) == 1;
+            if (lot.number == origin.incarnation) {
+                const auto& done = machine().done(lot);
+                return std::count(done.begin(), done.end(), id) == 1;
+            }
         return false;
     }
 
     native_order::RequestHandle pending_entry(const char* id) const {
         native_order::RequestHandle result{};
         for (const auto& order : machine().orders()) {
-            if (order.call.key != id || order.call.function != pine::orders::Entry) continue;
+            if (order.terms.key != id || machine().sender(order).function != pine::orders::Entry) continue;
             if (result.incarnation) return {};
             result = {native_state().spec->identity, order.place};
         }
@@ -317,7 +319,7 @@ protected:
     const order_machine::Cover* instruction(const char* id) const {
         const order_machine::Cover* result = nullptr;
         for (const auto& cover : machine().cover()) {
-            if (cover.call.key != id) continue;
+            if (cover.terms.key != id) continue;
             if (result) throw std::runtime_error("duplicate exit instruction");
             result = &cover;
         }
@@ -328,7 +330,7 @@ protected:
         int count = 0;
         for (const auto& lot : machine().lots())
             for (const auto& exit : lot.exits)
-                if (exit.call.key == id && !exit.asleep)
+                if (exit.terms.key == id && !exit.asleep)
                     for (const auto& work : exit.work)
                         if (work.steps && work.level) ++count;
         return count;
@@ -339,7 +341,7 @@ protected:
         for (const auto& lot : machine().lots()) {
             if (lot.number != origin.incarnation) continue;
             for (const auto& exit : lot.exits) {
-                if (exit.call.key != id) continue;
+                if (exit.terms.key != id) continue;
                 if (result) throw std::runtime_error("duplicate exit on opening");
                 result = &exit;
             }
@@ -410,7 +412,7 @@ public:
                && exit->cover == cover->number && exit->work.size() == 1, true);
         if (!cover || !exit || exit->work.size() != 1) return 0;
         const auto& leg = exit->work.front();
-        expect(prefix + "placed before partial", machine().lots().front().done.empty(), initial);
+        expect(prefix + "placed before partial", machine().done(machine().lots().front()).empty(), initial);
         expect(prefix + "requested units", cover->wish.units(), requested);
         expect(prefix + "reserved units", leg.steps * run_state().market.step, reserved);
         const auto kind = family == source::PineOrderFamily::ExitStop
@@ -1532,7 +1534,7 @@ private:
             setup_expect("reissue reserves one unit", limit->steps * run_state().market.step, 1.0);
         }
         for (const auto& order : machine().orders())
-            if (order.call.key == kCoverExit && order.price.kind == order_machine::Price::Market)
+            if (order.terms.key == kCoverExit && order.price.kind == order_machine::Price::Market)
                 ++cover_requests;
     }
     void seed_exit() {
@@ -1972,7 +1974,7 @@ private:
             setup("explicit reservation", std::abs(limit->steps * run_state().market.step - 0.01) < 1e-12);
         }
         for (const auto& order : machine().orders())
-            if (order.call.key == "slice" && order.price.kind == order_machine::Price::Market)
+            if (order.terms.key == "slice" && order.price.kind == order_machine::Price::Market)
                 ++cover_requests;
     }
     void arm() {

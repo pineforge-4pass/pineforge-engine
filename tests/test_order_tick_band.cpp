@@ -1,4 +1,4 @@
-#include <pineforge/order_machine.hpp>
+#include <orders/call.hpp>
 
 #include <cmath>
 #include <cstddef>
@@ -11,6 +11,7 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
 using pineforge::QuantityIntent;
 
 void expect(bool ok, const std::string& reason) {

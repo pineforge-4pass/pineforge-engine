@@ -12,6 +12,7 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
 using pineforge::QuantityIntent;
 using Milliseconds = std::chrono::duration<double, std::milli>;
 

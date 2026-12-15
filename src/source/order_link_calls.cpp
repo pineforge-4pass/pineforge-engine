@@ -143,7 +143,7 @@ void OrderLink::Run::require_live_id(const std::string& id) const {
     std::unordered_set<std::string_view> live;
     const auto collect = [&](const auto& items, auto active) {
         for (const auto& item : items)
-            if (active(item)) live.insert(item.call.key);
+            if (active(item)) live.insert(item.terms.key);
     };
     // Use the standing orders, including covers still waiting for a lot.
     // A waiting margin call has no order ID.
@@ -186,7 +186,6 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
     require_order_id(id, "strategy.entry", "RE10131");
     auto& run = *run_;
     if (run.risk.refuses()) {
-        // A refused entry ends the waiting order of its name. A refused plain order leaves it.
         pine::orders::refuse_entry(run.machine, id);
         return;
     }
@@ -212,7 +211,10 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
                       const std::string& comment, const std::string& group, int group_kind) {
     require_order_id(id, "strategy.order", "RE10129");
     auto& run = *run_;
-    if (run.risk.refuses()) return;
+    if (run.risk.refuses()) {
+        run.machine.refuse_call(id, pine::orders::Order);
+        return;
+    }
     run.require_live_id(id);
     const auto side = order_side(is_long);
     admit_strategy_order_levels(run.settings, {}, {side, limit, stop});
@@ -223,7 +225,7 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
                     call, "strategy.order");
 }
 
-order_machine::Call OrderLink::Run::admit_close(const pine::orders::CloseCall& call) const {
+pine::orders::Call OrderLink::Run::admit_close(const pine::orders::CloseCall& call) const {
     auto event = pine::orders::close_event(call, closing);
     // Derived from the general path (no special case); no TradingView reading; internal: no visible output
     require_live_id(event.key);

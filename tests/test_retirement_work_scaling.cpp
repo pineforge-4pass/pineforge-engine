@@ -65,9 +65,10 @@ public:
     int quiet_end() const { return bars_ - 3; }
 
     Sample sample() const {
-        const auto& s = source::OrderLinkTest::active(link_).machine.state();
+        const auto& machine = source::OrderLinkTest::active(link_).machine;
+        const auto& s = machine.state();
         return {s.lots.empty() ? 0 : s.lots.front().number, s.tail,
-                s.cover.size(), s.lots.empty() ? 0 : s.lots.front().done.size(), s.seen.size(),
+                s.cover.size(), s.lots.empty() ? 0 : machine.done(s.lots.front()).size(), s.seen.size(),
                 live_position_size(), net_profit(), trade_count()};
     }
 
@@ -86,10 +87,10 @@ public:
         live_rows += s.lots.size() + s.book.size();
         if (shape_ == Shape::Churn) {
             require(s.cover.size() == 1 && s.cover.front().legs.size() == 2
-                    && lot.exits.size() == 1 && lot.done.empty() && pending_order_count() == 2,
+                    && lot.exits.size() == 1 && run.machine.done(lot).empty() && pending_order_count() == 2,
                     "churn accumulated or lost a bracket");
             const auto& exit = lot.exits.front();
-            require(exit.call.key == "moving" && exit.legs.size() == 2 && exit.work.size() == 2
+            require(exit.terms.key == "moving" && exit.legs.size() == 2 && exit.work.size() == 2
                     && exit.work[0].kind == order_machine::Price::Limit && exit.work[0].level == 120.0
                     && exit.work[1].kind == order_machine::Price::Stop
                     && exit.work[1].level == 80.0 + ((i - 1) % 2),
@@ -290,7 +291,7 @@ public:
         if (i == 8) {
             require(live_position_size() == 3.0 && net_profit() == 10.0
                     && s.lots.size() == 1 && s.lots.front().exits.empty()
-                    && s.lots.front().done == std::vector<std::string>{"target"}
+                    && run.machine.done(s.lots.front()) == std::vector<std::string>{"target"}
                     && s.cover.size() == 1 && pending_order_count() == 0,
                     "retention change fixture did not establish its retained bracket");
             lot_ = s.lots.front().number;
@@ -311,12 +312,12 @@ public:
         }
         if (i == 11) {
             require(s.lots.size() == 1 && s.lots.front().number == lot_
-                    && s.lots.front().done == std::vector<std::string>{"target"}
+                    && run.machine.done(s.lots.front()) == std::vector<std::string>{"target"}
                     && s.lots.front().exits.empty()
                     && s.cover.size() == (change_ == Change::Withdrawal ? 0u : 1u),
                     "change lost the spent target or left a withdrawn cover");
             if (change_ == Change::Pending) {
-                require(s.orders.size() == 1 && s.orders.front().call.key == "waiting"
+                require(s.orders.size() == 1 && s.orders.front().terms.key == "waiting"
                         && s.orders.front().steps * run.market.step == 1.0, "missing waiting unit");
                 before_ = s.orders.front().place;
             } else {
@@ -417,8 +418,8 @@ public:
         if (i == 9) strategy_exit("protected", "joining", 120.0, 80.0);
         const auto& s = source::OrderLinkTest::active(link_).machine.state();
         if (i == 11) {
-            require(s.orders.size() == 2 && s.orders[0].call.key == "joining"
-                    && s.orders[1].call.key == "waiting" && s.cover.size() == 2
+            require(s.orders.size() == 2 && s.orders[0].terms.key == "joining"
+                    && s.orders[1].terms.key == "waiting" && s.cover.size() == 2
                     && s.cover.back().waiting && s.cover.back().scope.id == "joining"
                     && s.cover.back().legs.size() == 2
                     && s.lots.size() == 1 && live_position_size() == 3.0,
@@ -436,7 +437,7 @@ public:
                     && !s.cover.back().waiting && pending_order_count() == 3,
                     "expected waiting sibling and two bound prices");
             const auto& exit = s.lots.back().exits.front();
-            require(exit.call.key == "protected" && exit.work.size() == 2
+            require(exit.terms.key == "protected" && exit.work.size() == 2
                     && exit.work[0].level == 120.0 && exit.work[1].level == 80.0,
                     "joining lot did not inherit the waiting bracket");
             saw_binding = true;

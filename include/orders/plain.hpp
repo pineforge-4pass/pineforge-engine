@@ -6,22 +6,22 @@
 
 namespace pine::orders {
 
-inline om::Outcome::Why order(om::Machine& machine, const Settings& settings, const Moment& moment,
+inline om::Outcome::Why order(Desk& machine, const Settings& settings, const Moment& moment,
                               const OrderCall& call) {
     const auto price = terms(call.limit, call.stop);
     // Even a quantity below one step replaces the older order with this id.
-    const auto units = own_units(settings, moment, call.side, price, call.qty);
+    const auto units = own_units(settings, moment, call.side, price, call.qty, &machine.price_steps());
     const auto result = machine.order({call.id, call.id, Function::Order, call.ref,
                                        om::From::NextPoint, call.group, call.text, {}},
                                       call.side, units, price);
     return result.front().why;
 }
 
-inline void cancel(om::Machine& machine, const std::string& id) {
+inline void cancel(Desk& machine, const std::string& id) {
     machine.cancel(id);
 }
 
-inline void cancel_all(om::Machine& machine) {
+inline void cancel_all(Desk& machine) {
     machine.cancel_all();
 }
 

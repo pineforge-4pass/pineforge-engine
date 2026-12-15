@@ -10,6 +10,7 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
 using pineforge::QuantityIntent;
 
 #define CHECK(test) \
@@ -54,7 +55,7 @@ struct Desk {
         CHECK(fill.lot == fill.place && !machine.lots().empty());
         const auto& lot = machine.lots().back();
         // derived from the rule; the old value had no TradingView reading
-        CHECK(!lot.id.empty() && lot.id == fill.call.lot_id && lot.number == fill.lot);
+        CHECK(!lot.id.empty() && lot.id == fill.terms.lot_id && lot.number == fill.lot);
         CHECK(lot.steps == (side == Side::Buy ? opened : -opened));
         const auto& booked = account.state().lots;
         CHECK(booked.size() == machine.lots().size());
@@ -85,7 +86,7 @@ void next_open() {
     CHECK(m.this_point().empty() && m.held() == -12);
     const auto fills = m.jump(54);
     // The rule is recorded on TradingView.
-    CHECK(fills.size() == 1 && fills.front().call.key == "close");
+    CHECK(fills.size() == 1 && fills.front().terms.key == "close");
     CHECK(fills.front().price == 54 && fills.front().steps == 12 && !fills.front().opened);
     CHECK(m.held() == 0);
 }
@@ -100,7 +101,7 @@ void on_close() {
     CHECK(m.orders().size() == 2 && m.orders().back().margin);
     CHECK(m.orders().front().place < m.orders().back().place);
     const auto close = m.point(52);
-    CHECK(close.size() == 1 && close.front().call.key == "close");
+    CHECK(close.size() == 1 && close.front().terms.key == "close");
     CHECK(close.front().price == 52 && close.front().steps == 12 && m.held() == 0);
     desk.check_call(m.margin_call(52), Side::Buy, 52, 4, 4);
 }

@@ -149,13 +149,13 @@ public:
                 const auto exit = "half-" + lot.id;
                 auto& consumed = adapter_.*member(PairCycles{});
                 if (phase == placed) {
-                    require(lot.exits.size() == 1 && lot.exits.front().call.key == exit,
+                    require(lot.exits.size() == 1 && lot.exits.front().terms.key == exit,
                             "missing initial half bracket");
                     consumed.preflight_joined_single(exit, '\x1f', lot.id);
                 }
                 if (phase <= placed) continue;
                 require(lot.steps * run.market.step == 2.0 && lot.exits.empty()
-                        && lot.done == std::vector<std::string>{exit},
+                        && run.machine.done(lot) == std::vector<std::string>{exit},
                         "half exit lost its balance or reissued on a spent lot");
                 if (phase != placed + 1) continue;
                 consumed.insert_or_assign(exit + '\x1f' + lot.id, cycle);

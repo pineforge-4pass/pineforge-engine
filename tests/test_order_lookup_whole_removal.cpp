@@ -1,6 +1,6 @@
 #include "order_words.hpp"
 
-#include <pineforge/order_machine.hpp>
+#include <orders/call.hpp>
 
 #include <cstdint>
 #include <iostream>
@@ -12,7 +12,7 @@ using namespace pineforge::order_machine;
 using pineforge::QuantityIntent;
 
 bool wick(int sell, const std::string& expected) {
-    Machine m({1, 1}, order_words::lot_rank);
+    pine::orders::Desk m({1, 1}, order_words::lot_rank);
     // Recorded on TradingView (ANYROW reading): the probe opens one id per bar in this order, G first.
     const std::string ids = "GFUETDSCRBQAP";
     for (char name : ids) {
@@ -49,8 +49,8 @@ bool wick(int sell, const std::string& expected) {
     // ANY lists the lots actually taken, in fill order.
     std::string actual;
     for (const auto& fill : m.point(95)) {
-        if (fill.call.key != "Wick") {
-            std::cerr << "NOT COMPARED: expected Wick, got " << fill.call.key << '\n';
+        if (fill.terms.key != "Wick") {
+            std::cerr << "NOT COMPARED: expected Wick, got " << fill.terms.key << '\n';
             return false;
         }
         for (const auto& cut : fill.taken) actual += owners.at(cut.lot);

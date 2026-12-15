@@ -67,7 +67,7 @@ using namespace pineforge;
 
 namespace pineforge::source {
 struct OrderLinkTest {
-    static const auto& lots(const OrderLink& link) { return link.run_->machine.lots(); }
+    static const auto& machine(const OrderLink& link) { return link.run_->machine; }
 };
 } // namespace pineforge::source
 
@@ -432,8 +432,10 @@ public:
     void on_source_bar(const Bar&) override {
         // Rule 9 marks the lot that spent its share. FIFO trade rows can
         // name a different opening, and a round can fill both shares.
-        for (const auto& lot : source::OrderLinkTest::lots(link_)) {
-            const auto uses = std::count(lot.done.begin(), lot.done.end(), "TP");
+        const auto& machine = source::OrderLinkTest::machine(link_);
+        for (const auto& lot : machine.lots()) {
+            const auto& done = machine.done(lot);
+            const auto uses = std::count(done.begin(), done.end(), "TP");
             if (!uses) continue;
             CHECK(uses == 1 && lot.id == "Long" && lot.steps * 2 == lot.size);
             if (std::none_of(spent.begin(), spent.end(), [&](const auto& seen) {

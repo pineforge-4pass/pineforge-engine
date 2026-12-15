@@ -5,7 +5,7 @@ namespace pineforge::source {
 struct OrderLinkTest {
     static order_machine::Ticket place(const OrderLink& link, const char* id) {
         for (const auto& order : link.run_->machine.orders())
-            if (order.call.key == id) return order.place;
+            if (order.terms.key == id) return order.place;
         return 0;
     }
 

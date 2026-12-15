@@ -7,11 +7,11 @@
 
 namespace pine::orders {
 
-inline void refuse_entry(om::Machine& machine, const std::string& id) {
-    machine.refuse(id);
+inline void refuse_entry(Desk& machine, const std::string& id) {
+    machine.refuse_call(id, Function::Entry);
 }
 
-inline om::Outcome::Why entry(om::Machine& machine, const Settings& settings, const Moment& moment,
+inline om::Outcome::Why entry(Desk& machine, const Settings& settings, const Moment& moment,
                               const OrderCall& call) {
     const auto price = terms(call.limit, call.stop);
     const bool buy = call.side == om::Side::Buy;
@@ -21,7 +21,7 @@ inline om::Outcome::Why entry(om::Machine& machine, const Settings& settings, co
     const double room = std::max(0.0, settings.most_units - same_side);
 
     // Zero own units can still close the other side or withdraw an older order.
-    const double units = own_units(settings, moment, call.side, price, call.qty);
+    const double units = own_units(settings, moment, call.side, price, call.qty, &machine.price_steps());
     const auto result = machine.entry({call.id, call.id, Function::Entry, call.ref,
                                        om::From::NextPoint, call.group, call.text, {}},
                                       call.side, allowed ? std::min(units, room) : 0.0,

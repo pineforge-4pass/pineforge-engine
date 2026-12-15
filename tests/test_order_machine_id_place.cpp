@@ -9,6 +9,7 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
 using pineforge::QuantityIntent;
 using order_words::words;
 
@@ -146,7 +147,7 @@ bool derived() {
         return false;
 
     Machine restored({1, 1}, order_words::lot_rank);
-    restored.restore(wide.state());
+    restored.restore(wide.snapshot());
     history(restored, "TT XX Z a b c d e f g h i j k l m");
     // derived from rule 9 :94; no TradingView reading
     // Looking up BB again splits the tree. Six stay at zero in their old

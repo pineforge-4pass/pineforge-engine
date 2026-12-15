@@ -22,11 +22,11 @@ struct Desk final : Host {
     }
     void calculate(double price, bool) override {
         if (++calculations == 1) {
-            machine.entry({"long", "long"}, Side::Buy, 2, 1);
+            machine.place(machine.quote({"long", "long"}, Side::Buy, 2, {}, 1));
             return;
         }
-        machine.close({"trim", "trim", 0, 0, From::ThisPoint}, {"long"},
-                      pineforge::QuantityIntent::units(1));
+        machine.place(machine.closing({"trim", "trim", From::ThisPoint}, {"long"},
+                                      pineforge::QuantityIntent::units(1)));
         during = machine.held();
         equity = account.equity(price);
     }

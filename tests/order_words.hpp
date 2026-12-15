@@ -4,7 +4,7 @@
 
 #include <pineforge/order_action.hpp>
 #include <pineforge/bar.hpp>
-#include <pineforge/order_machine.hpp>
+#include <orders/call.hpp>
 
 #include <algorithm>
 #include <cerrno>
@@ -24,7 +24,7 @@
 
 namespace order_words {
 using pineforge::QuantityIntent;
-using pineforge::order_machine::Machine;
+using Machine = pine::orders::Desk;
 using pineforge::order_machine::Price;
 using pineforge::order_machine::Side;
 using pineforge::order_machine::Steps;

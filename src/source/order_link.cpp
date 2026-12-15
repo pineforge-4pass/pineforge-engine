@@ -15,9 +15,20 @@
 namespace pineforge::source {
 namespace {
 
-// TradingView trades whole steps of every symbol. A feed that declares
-// none gets this one, the step in our recorded lists from such feeds.
 constexpr double undeclared_step = 0.0001;
+
+// A whole move can be quoted as a quotient or a count times a price
+// step. Cancelling common decimal zeros preserves the exact fraction
+// but can change the last bit of the product.
+bool whole_tick(double tick, double scale, double move) {
+    if (!std::isfinite(move) || move < 1 || move != std::trunc(move)) return false;
+    for (;;) {
+        if (tick == move / scale || tick == move * (1.0 / scale)) return true;
+        if (std::fmod(move, 10) != 0 || std::fmod(scale, 10) != 0) return false;
+        move /= 10;
+        scale /= 10;
+    }
+}
 
 // Rule 12a: tick = minmove / pricescale. A declared move determines
 // the denominator too, provided it reproduces the instrument's tick.
@@ -94,22 +105,29 @@ void OrderLink::begin() {
 }
 
 OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config)
+    : Run(owner, config, [&] {
+        const double tick = owner.syminfo_.mintick;
+        const double scale = owner.get_syminfo_metadata("pricescale");
+        const double move = owner.get_syminfo_metadata("minmove");
+        const bool fits = std::isfinite(scale) && scale >= 1 && scale == std::trunc(scale)
+                       && whole_tick(tick, scale, move);
+        const auto spacing = internal::LevelSpacing::for_tick(
+            tick, fits ? scale : declared_scale(tick, scale, move));
+        Pricing result{{owner.qty_step_ > 0 ? owner.qty_step_ : undeclared_step, tick,
+                        config.slippage * tick, config.backtest_fill_limits_assumption * tick}, {}};
+        if (spacing.unit > 0) {
+            result.market.slack = spacing.slack;
+            result.market.unit = spacing.unit;
+        }
+        if (fits)
+            result.declared = order_machine::PriceSteps{
+                spacing.unit, move, internal::LevelSpacing::band_points / scale};
+        return result;
+    }()) {}
+
+OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, Pricing pricing)
     : host(owner),
-      market([this, &config] {
-          const double tick = host.syminfo_.mintick;
-          const double declared = declared_scale(tick, host.get_syminfo_metadata("pricescale"),
-                                                  host.get_syminfo_metadata("minmove"));
-          const auto spacing = internal::LevelSpacing::for_tick(tick, declared);
-          order_machine::Market result{
-              host.qty_step_ > 0 ? host.qty_step_ : undeclared_step, tick,
-              config.slippage * tick,
-              config.backtest_fill_limits_assumption * tick};
-          if (spacing.unit > 0) {
-              result.slack = spacing.slack;
-              result.unit = spacing.unit;
-          }
-          return result;
-      }()),
+      market(pricing.market),
       settings(order_settings(config, market, host.syminfo_.pointvalue)),
       terms{config.initial_capital, settings.point_value,
             config.margin_long / 100, config.margin_short / 100,
@@ -118,7 +136,7 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config)
       account(market, terms),
       // Version 5 rule 22: a stopped call keeps its claim.
       // Ask again when a new lot or a moving trail makes an order.
-      machine(market, rank_id, this, [this] { return !risk.refuses(); }),
+      machine(market, rank_id, this, [this] { return !risk.refuses(); }, pricing.declared),
       walk(machine, {config.calc_on_order_fills, config.calc_on_every_history_tick,
                      config.process_orders_on_close}, *this),
       risk(terms.capital) {
@@ -326,7 +344,7 @@ void OrderLink::Run::calculate(double price, bool at_close) {
     at_point = at_close;
 }
 
-std::optional<order_machine::Call> OrderLink::Run::close_for(pine::orders::Risk::Reason reason) {
+std::optional<pine::orders::Call> OrderLink::Run::close_for(pine::orders::Risk::Reason reason) {
     using Risk = pine::orders::Risk;
     if (reason == Risk::Reason::None) return {};
     const auto ref = note(Note::Limit, {}, limit_comment(reason),
@@ -364,7 +382,8 @@ order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiti
     // The host receives the round later. Its trade count would miss cuts
     // just booked here. The account takes the balance at its turn.
     risk.drawdown(equity);
-    due.close = close_for(risk.passed(equity, closing, has_position, due));
+    if (auto call = close_for(risk.passed(equity, closing, has_position, due)))
+        due.close = machine.balance_close(*call);
     return due;
 }
 
@@ -384,11 +403,15 @@ bool OrderLink::Run::passed(double price) {
 }
 
 void OrderLink::Run::filled(const order_machine::Fill& fill) {
+    deliver(fill, machine.sender(fill));
+}
+
+void OrderLink::Run::deliver(const order_machine::Fill& fill, pine::orders::Sender sender) {
     // The account has already booked this visit. Even if the next visit
     // trades at the same price, it will bring its own batch of rows.
     for (const auto& row : account.closed()) rows.push_back(row);
     const bool child = !fill.refused && !fill.opened && fill.taken.size() == 1
-        && fill.general_cover && fill.call.function == pine::orders::Function::Exit;
+        && fill.general_cover && sender.function == pine::orders::Function::Exit;
     if (!children.empty()) {
         const auto& head = children.front();
         if (!child || fill.general_cover != head.general_cover || fill.leg != head.leg
@@ -396,28 +419,28 @@ void OrderLink::Run::filled(const order_machine::Fill& fill) {
             finish_children();
     }
     if (fill.refused) return;
-    if (!child || held.size() < 2) return book_fill(fill);
+    if (!child || held.size() < 2) return book_fill(fill, sender);
 
     auto left = fill.steps;
     while (left > 0 && child_rows < rows.size())
         left -= std::abs(rows[child_rows++].steps);
     if (left != 0) broken("Exit quantity disagrees with the account's closed rows");
-    children.push_back(fill);
+    children.push_back({fill, sender});
     if (child_rows == rows.size() || children.size() == held.size()) finish_children();
 }
 
 void OrderLink::Run::finish_children() {
     if (children.empty()) return;
     if (!book_children()) {
-        for (const auto& child : children) book_fill(child);
+        for (const auto& child : children) book_fill(child, child.label);
     }
     children.clear();
     child_rows = 0;
 }
 
-void OrderLink::Run::book_fill(const order_machine::Fill& fill) {
+void OrderLink::Run::book_fill(const order_machine::Fill& fill, pine::orders::Sender sender) {
     const auto before = closed;
-    auto event = settle(fill);
+    auto event = settle(fill, sender);
     if (fill.opened) openings[fill.lot] = last_opening;
 
     const auto end = host.closed_trade_count();
@@ -484,28 +507,32 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
         f.b(price.has_value());
         if (price) f.d(*price);
     };
-    const auto hash_call = [&](const order_machine::Call& call) {
-        f.s(call.key); f.s(call.lot_id); f.u(call.function); f.u(call.ref);
-        f.i(static_cast<int>(call.from)); f.i(call.group.kind); f.s(call.group.name);
-        f.u(call.text); optional_price(call.highest);
+    const auto hash_call = [&](const auto& item) {
+        const auto& terms = item.terms;
+        const auto sender = run.machine.sender(item);
+        f.s(terms.key); f.s(terms.lot_id); f.u(sender.function); f.u(sender.ref);
+        f.i(static_cast<int>(terms.from)); f.i(terms.group.kind); f.s(terms.group.name);
+        f.u(sender.text); optional_price(terms.highest);
     };
-    const auto hash_legs = [&](const std::vector<order_machine::Leg>& legs) {
-        f.u(legs.size());
-        for (const auto& leg : legs) {
-            f.i(leg.kind); f.d(leg.level); f.b(leg.from_opening); f.d(leg.offset); f.u(leg.text);
+    const auto hash_legs = [&](const auto& item) {
+        f.u(item.legs.size());
+        for (std::size_t i = 0; i < item.legs.size(); ++i) {
+            const auto& leg = item.legs[i];
+            f.i(leg.kind); f.d(leg.level); f.b(leg.from_opening); f.d(leg.offset);
+            f.u(run.machine.leg_text(item, i));
         }
     };
 
     f.u(state.orders.size());
     for (const auto& order : state.orders) {
-        hash_call(order.call);
+        hash_call(order);
         f.i(static_cast<int>(order.side)); f.i(order.steps);
         f.i(order.price.kind); f.d(order.price.level); f.d(order.price.limit);
         f.b(order.close.has_value());
         if (order.close) f.s(order.close->id);
         f.u(order.place); f.b(order.armed); f.b(order.margin);
         // Merely asking for a receipt, including an invalid edit, adds no bytes.
-        const auto* receipt = order.receipt<PineCancellationReceipt>();
+        const auto* receipt = run.machine.receipt<PineCancellationReceipt>(order);
         if (receipt && !receipt->empty()) {
             f.s("order-cancellation/v1");
             detail::hash_cancellation(f, *receipt);
@@ -516,7 +543,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
     // has its own place and remaining quantity.
     f.u(state.cover.size());
     for (const auto& cover : state.cover) {
-        hash_call(cover.call);
+        hash_call(cover);
         f.s(cover.scope.id);
         const auto& wish = cover.wish;
         f.i(static_cast<int>(wish.kind()));
@@ -524,20 +551,21 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
         if (wish.kind() == QuantityIntent::Kind::Fraction) {
             f.d(wish.numerator()); f.d(wish.denominator());
         }
-        hash_legs(cover.legs);
+        hash_legs(cover);
         f.b(cover.waiting);
     }
     f.u(state.lots.size());
     for (const auto& lot : state.lots) {
-        f.u(lot.number); f.s(lot.id); f.u(lot.ref);
+        f.u(lot.number); f.s(lot.id); f.u(run.machine.sender(lot).ref);
         f.i(lot.steps); f.i(lot.size); f.d(lot.opened_at);
-        f.u(lot.done.size());
-        for (const auto& id : lot.done) f.s(id);
+        const auto& done = run.machine.done(lot);
+        f.u(done.size());
+        for (const auto& id : done) f.s(id);
         f.u(lot.exits.size());
         for (const auto& exit : lot.exits) {
-            f.u(exit.number); hash_call(exit.call); f.i(exit.plan); f.i(exit.made);
+            f.u(exit.number); hash_call(exit); f.i(exit.plan); f.i(exit.made);
             f.s(exit.scope.id);
-            hash_legs(exit.legs);
+            hash_legs(exit);
             f.u(exit.work.size());
             for (const auto& work : exit.work) {
                 f.i(work.kind); optional_price(work.level);

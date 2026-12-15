@@ -11,6 +11,7 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace pineforge::source {
 
@@ -28,9 +29,16 @@ using namespace pineforge;
 using RunRef = decltype(source::OrderLinkTest::run(std::declval<source::OrderLink&>()));
 using Note = std::remove_reference_t<RunRef>::Note;
 using execution::CloseCause;
-using order_machine::Call;
-using order_machine::Fill;
+using Call = pine::orders::Sender;
 using order_machine::Side;
+
+struct Fill : std::remove_reference_t<RunRef>::Child {
+    Fill() = default;
+    Fill(Call sender, Side side, order_machine::Steps units, double price,
+         std::vector<order_machine::Taken> taken, order_machine::Steps opened = 0,
+         order_machine::Ticket lot = 0)
+        : Child{{{}, side, units, price, std::move(taken), opened, lot}, sender} {}
+};
 
 struct Host final : source::PineStrategyHost {
     Host(CommissionType type, double fee, double step) {
@@ -59,19 +67,23 @@ struct Host final : source::PineStrategyHost {
         lot.max_drawdown = 2;
         lot.sampled_max_runup = 6;
         lot.sampled_max_drawdown = 1;
-        assert(std::isnan(open_trade_profit_percent(0)));
+        // Recorded on TradingView (2026-12-15): a gain on negative cost gives a negative return.
+        assert(open_trade_profit_percent(0) == -25.0);
         assert(BacktestEngine::open_trade_max_runup_percent(0) == 0.0);
         assert(BacktestEngine::open_trade_max_drawdown_percent(0) == 0.0);
-        assert(open_trade_max_runup_percent(0) == 0.0);
-        assert(open_trade_max_drawdown_percent(0) == 0.0);
+        // Recorded on TradingView (2026-12-15): on negative cost the loss gives the run-up and the gain gives the drawdown.
+        assert(open_trade_max_runup_percent(0) == 6.25);
+        assert(open_trade_max_drawdown_percent(0) == 37.5);
     }
 
     void check_closed_ratios() const {
-        assert(closed_trade(0).pnl_pct == 0.0);
+        // Recorded on TradingView (2026-12-15): the trade list uses signed entry cost.
+        assert(closed_trade(0).pnl_pct == -25.0);
         assert(BacktestEngine::closed_trade_max_runup_percent(0) == 0.0);
         assert(BacktestEngine::closed_trade_max_drawdown_percent(0) == 0.0);
-        assert(closed_trade_max_runup_percent(0) == 0.0);
-        assert(closed_trade_max_drawdown_percent(0) == 0.0);
+        // Recorded on TradingView (2026-12-15): the cash extremes swap sides at negative cost after closing too.
+        assert(closed_trade_max_runup_percent(0) == 12.5);
+        assert(closed_trade_max_drawdown_percent(0) == 25.0);
     }
 };
 
@@ -79,6 +91,8 @@ struct Book {
     Host host;
     source::OrderLink link;
     RunRef run;
+
+    void settle(const Fill& fill) { run.settle(fill, fill.label); }
 
     Book(CommissionType type, double fee, bool close_by_id, double step = 1)
         : host(type, fee, step), link(host), run(source::OrderLinkTest::run(link)) {
@@ -134,13 +148,13 @@ struct Book {
 // Derived from the book's rule, not measured.
 void exit_names_younger_lot(bool close_by_id) {
     Book b(CommissionType::CASH_PER_CONTRACT, 1, close_by_id);
-    b.run.settle({b.call(Note::Entry, "older", "first"), Side::Buy, 2, 10, {}, 2, 17});
-    b.run.settle({b.call(Note::Entry, "younger", "next"), Side::Buy, 2, 14, {}, 2, 23});
+    b.settle({b.call(Note::Entry, "older", "first"), Side::Buy, 2, 10, {}, 2, 17});
+    b.settle({b.call(Note::Entry, "younger", "next"), Side::Buy, 2, 14, {}, 2, 23});
     b.position(4, 12, 2, 0, 2);
     assert(b.host.position_entry_name() == "younger");
     Fill exit{b.call(Note::Exit, "out", "take"), Side::Sell, 2, 18, {{23, 2}}};
     exit.owner = 23;
-    b.run.settle(exit);
+    b.settle(exit);
     if (close_by_id) {
         b.position(2, 10, 1, 1, 3);
         b.row(0, "younger", "next", 14, "out", "take", 18, 2, 4, CloseCause::Unspecified, true);
@@ -154,12 +168,12 @@ void exit_names_younger_lot(bool close_by_id) {
 
 void one_taken_lot_closes_two_trades() {
     Book b(CommissionType::CASH_PER_ORDER, 6, false);
-    b.run.settle({b.call(Note::Entry, "older", ""), Side::Buy, 1, 8, {}, 1, 13});
-    b.run.settle({b.call(Note::Entry, "younger", ""), Side::Buy, 3, 12, {}, 3, 29});
+    b.settle({b.call(Note::Entry, "older", ""), Side::Buy, 1, 8, {}, 1, 13});
+    b.settle({b.call(Note::Entry, "younger", ""), Side::Buy, 3, 12, {}, 3, 29});
     b.position(4, 11, 2, 0, 2);
     Fill exit{b.call(Note::Exit, "out", "take"), Side::Sell, 3, 16, {{29, 3}}};
     exit.owner = 29;
-    b.run.settle(exit);
+    b.settle(exit);
     b.position(1, 12, 1, 2, 3);
     b.row(0, "older", "", 8, "out", "take", 16, 1, 8, CloseCause::Unspecified, true);
     b.row(1, "younger", "", 12, "out", "take", 16, 2, 8, CloseCause::Unspecified, true);
@@ -168,8 +182,8 @@ void one_taken_lot_closes_two_trades() {
 
 void weighted_price_after_partial_close() {
     Book b(CommissionType::PERCENT, 0, false, 0.1);
-    b.run.settle({b.call(Note::Entry, "first", ""), Side::Buy, 2, 3, {}, 2, 17});
-    b.run.settle({b.call(Note::Close, "first", ""), Side::Sell, 1, 4, {{17, 1}}});
+    b.settle({b.call(Note::Entry, "first", ""), Side::Buy, 2, 3, {}, 2, 17});
+    b.settle({b.call(Note::Close, "first", ""), Side::Sell, 1, 4, {{17, 1}}});
     const auto& lot = b.host.lots().at(0);
     const double weighted = lot.price * lot.qty / lot.qty;
     assert(weighted != lot.price);
@@ -183,7 +197,7 @@ void excursion_percent_at_a_constant_rate() {
     account.rate(b.run.rate);
     const auto entry = b.call(Note::Entry, "lot", "");
     account.booked({17, 3, 4, true, entry.ref, 3, {}}, 0);
-    b.run.filled({entry, Side::Buy, 3, 4, {}, 3, 17});
+    b.run.deliver({{}, Side::Buy, 3, 4, {}, 3, 17}, entry);
     account.look(7, 0);
     account.look(1, 0);
     b.run.update_open_excursions();
@@ -197,16 +211,16 @@ void excursion_percent_at_a_constant_rate() {
     assert(b.host.open_trade_max_drawdown_percent(0) == open_pct);
     const auto close = b.call(Note::Close, "lot", "");
     account.booked({17, 3, 4, false, close.ref, 3, {{17, 3}}}, 0);
-    b.run.filled({close, Side::Sell, 3, 4, {{17, 3}}});
+    b.run.deliver({{}, Side::Sell, 3, 4, {{17, 3}}}, close);
     assert(b.host.closed_trade_max_runup_percent(0) == closed_pct);
     assert(b.host.closed_trade_max_drawdown_percent(0) == closed_pct);
 }
 
 void negative_entry_cost_percentages() {
     Book b(CommissionType::PERCENT, 0, false);
-    b.run.settle({b.call(Note::Entry, "short", ""), Side::Sell, 2, -8, {}, 2, 17});
+    b.settle({b.call(Note::Entry, "short", ""), Side::Sell, 2, -8, {}, 2, 17});
     b.host.check_open_ratios();
-    b.run.settle({b.call(Note::Close, "short", ""), Side::Buy, 2, -10, {{17, 2}}});
+    b.settle({b.call(Note::Close, "short", ""), Side::Buy, 2, -10, {{17, 2}}});
     b.host.check_closed_ratios();
 }
 
@@ -215,14 +229,14 @@ void fifo_slices_keep_ticket_and_profit_precision() {
     constexpr double rate = 1.0 + 0x1p-36;
     Book b(CommissionType::CASH_PER_ORDER, fee, false);
     b.run.rate = rate;
-    b.run.settle({b.call(Note::Entry, "older", ""), Side::Buy, 4, -8, {}, 4, 17});
-    b.run.settle({b.call(Note::Entry, "younger", ""), Side::Buy, 2, -8, {}, 2, 23});
+    b.settle({b.call(Note::Entry, "older", ""), Side::Buy, 4, -8, {}, 4, 17});
+    b.settle({b.call(Note::Entry, "younger", ""), Side::Buy, 2, -8, {}, 2, 23});
 
     // The younger child's ticket closes half the older lot. The next
     // ticket closes the other half and the entire younger lot.
     const auto exit = b.call(Note::Exit, "all", "");
-    b.run.children = {{exit, Side::Sell, 2, -7, {{23, 2}}},
-                      {exit, Side::Sell, 4, -7, {{17, 4}}}};
+    b.run.children = {Fill{exit, Side::Sell, 2, -7, {{23, 2}}},
+                      Fill{exit, Side::Sell, 4, -7, {{17, 4}}}};
     b.run.children[0].owner = 23;
     b.run.children[1].owner = 17;
     for (const auto ticket : {17, 17, 23}) {
@@ -244,27 +258,30 @@ void fifo_slices_keep_ticket_and_profit_precision() {
     assert(first.pnl == 2 * rate - first.commission);
     assert(second.pnl == 2 * rate - second.commission);
     assert(last.pnl == 2 * rate - last.commission);
-    assert(first.pnl_pct == 0.0);
+    // Recorded on TradingView (2026-12-15): a closed slice uses its own signed entry cost.
+    // "A commission in percent counts from the booked price, one per contract from the units,
+    // one per order is shared out among what the order closes and opens, by units."
+    assert(first.pnl_pct == (2 * rate - fee * 1.5) / (-8 * 2 * rate) * 100);
 }
 
 void selected_lots_and_turn() {
     Book b(CommissionType::CASH_PER_CONTRACT, 2, true);
-    b.run.settle({b.call(Note::Entry, "first", "start"), Side::Buy, 4, 10, {}, 4, 31});
+    b.settle({b.call(Note::Entry, "first", "start"), Side::Buy, 4, 10, {}, 4, 31});
     b.position(4, 10, 1, 0, 1);
     b.lot(0, 31, 1, "first", "start", 10, 4, 8);
 
-    b.run.settle({b.call(Note::Order, "second", "add"), Side::Buy, 2, 16, {}, 2, 45});
+    b.settle({b.call(Note::Order, "second", "add"), Side::Buy, 2, 16, {}, 2, 45});
     b.position(6, 12, 2, 0, 2);
     b.lot(1, 45, 2, "second", "add", 16, 2, 4);
 
     Fill refused{};
     refused.refused = true;
-    b.run.settle(refused);
+    b.settle(refused);
     b.position(6, 12, 2, 0, 2);
 
     b.run.bar.time_ms = 9000;
     b.run.bar.index = 9;
-    b.run.settle({b.call(Note::Close, "second", "take"), Side::Sell, 2, 17, {{45, 2}}});
+    b.settle({b.call(Note::Close, "second", "take"), Side::Sell, 2, 17, {{45, 2}}});
     b.position(4, 10, 1, 1, 3);
     b.row(0, "second", "add", 16, "__close__second", "take", 17, 2, 8);
     const auto second = b.host.closed_trade(0);
@@ -272,20 +289,20 @@ void selected_lots_and_turn() {
     assert(second.entry_time == 7000 && second.exit_time == 9000);
     assert(second.entry_bar_index == 7 && second.exit_bar_index == 9);
 
-    b.run.settle({b.call(Note::Order, "less", "trim"), Side::Sell, 1, 14, {{31, 1}}});
+    b.settle({b.call(Note::Order, "less", "trim"), Side::Sell, 1, 14, {{31, 1}}});
     b.position(3, 10, 1, 2, 4);
     b.row(1, "first", "start", 10, "less", "trim", 14, 1, 4);
     b.lot(0, 31, 1, "first", "start", 10, 3, 6);
     assert(b.run.held.at(31).steps == 3);
 
-    b.run.settle({b.call(Note::Entry, "short", "turn"), Side::Sell, 5, 9, {{31, 3}}, 2, 71});
+    b.settle({b.call(Note::Entry, "short", "turn"), Side::Sell, 5, 9, {{31, 3}}, 2, 71});
     b.position(-2, 9, 1, 3, 5);
     b.row(2, "first", "start", 10, "short", "turn", 9, 3, 12);
     b.lot(0, 71, 5, "short", "turn", 9, 2, 4);
 
     Fill margin{{}, Side::Buy, 2, 8, {{71, 2}}};
     margin.margin = true;
-    b.run.settle(margin);
+    b.settle(margin);
     b.position(0, 0, 0, 4, 6);
     b.row(3, "short", "turn", 9, "__margin_call__", "Margin call", 8, -2, 8,
           CloseCause::Liquidation);
@@ -294,9 +311,9 @@ void selected_lots_and_turn() {
 void one_exit_over_three_lots() {
     Book b(CommissionType::PERCENT, 12.5, false);
     b.run.rate = 2;
-    b.run.settle({b.call(Note::Entry, "a", "low"), Side::Buy, 1, 8, {}, 1, 19});
-    b.run.settle({b.call(Note::Entry, "b", "middle"), Side::Buy, 2, 12, {}, 2, 14});
-    b.run.settle({b.call(Note::Entry, "c", "high"), Side::Buy, 1, 16, {}, 1, 23});
+    b.settle({b.call(Note::Entry, "a", "low"), Side::Buy, 1, 8, {}, 1, 19});
+    b.settle({b.call(Note::Entry, "b", "middle"), Side::Buy, 2, 12, {}, 2, 14});
+    b.settle({b.call(Note::Entry, "c", "high"), Side::Buy, 1, 16, {}, 1, 23});
     b.position(4, 12, 3, 0, 3);
     b.lot(0, 19, 1, "a", "low", 8, 1, 2);
     b.lot(1, 14, 2, "b", "middle", 12, 2, 6);
@@ -305,7 +322,7 @@ void one_exit_over_three_lots() {
     b.run.rate = 1;
     auto exit = b.call(Note::Exit, "out", "common");
     exit.text = b.run.text("upper leg");
-    b.run.settle({exit, Side::Sell, 4, 20, {{19, 1}, {14, 2}, {23, 1}}});
+    b.settle({exit, Side::Sell, 4, 20, {{19, 1}, {14, 2}, {23, 1}}});
     b.position(0, 0, 0, 3, 4);
     b.row(0, "a", "low", 8, "out", "upper leg", 20, 1, 4.5, CloseCause::Unspecified, true);
     b.row(1, "b", "middle", 12, "out", "upper leg", 20, 2, 11, CloseCause::Unspecified, true);
@@ -314,13 +331,13 @@ void one_exit_over_three_lots() {
 
 void one_fee_across_a_turn(bool close_by_id) {
     Book b(CommissionType::CASH_PER_ORDER, 16, close_by_id);
-    b.run.settle({b.call(Note::Entry, "one", "start"), Side::Sell, 1, 24, {}, 1, 5});
-    b.run.settle({b.call(Note::Entry, "two", "add"), Side::Sell, 3, 20, {}, 3, 7});
+    b.settle({b.call(Note::Entry, "one", "start"), Side::Sell, 1, 24, {}, 1, 5});
+    b.settle({b.call(Note::Entry, "two", "add"), Side::Sell, 3, 20, {}, 3, 7});
     b.position(-4, 21, 2, 0, 2);
     b.lot(0, 5, 1, "one", "start", 24, 1, 16);
     b.lot(1, 7, 2, "two", "add", 20, 3, 16);
 
-    b.run.settle({b.call(Note::Exit, "leave", "common"), Side::Buy, 8, 22,
+    b.settle({b.call(Note::Exit, "leave", "common"), Side::Buy, 8, 22,
                   {{5, 1}, {7, 3}}, 4, 9});
     b.position(4, 22, 1, 2, 3);
     b.row(0, "one", "start", 24, "leave", "common", 22, -1, 18, CloseCause::Unspecified, true);
@@ -334,21 +351,21 @@ void one_fee_across_a_turn(bool close_by_id) {
 void last_step(bool close_by_id) {
     constexpr double step = 0.001;
     Book b(CommissionType::PERCENT, 0, close_by_id, step);
-    b.run.settle({b.call(Note::Entry, "small", ""), Side::Buy, 10, 8, {}, 10, 37});
+    b.settle({b.call(Note::Entry, "small", ""), Side::Buy, 10, 8, {}, 10, 37});
     b.position(0.010, 8, 1, 0, 1);
     const auto cut = b.call(Note::Close, "small", "part");
-    b.run.settle({cut, Side::Sell, 1, 9, {{37, 1}}});
+    b.settle({cut, Side::Sell, 1, 9, {{37, 1}}});
     // Derived from the rule, not measured.
     // expectation corrected: 0.010 - 0.001 -> 9 * step, because one of ten steps closed.
     b.position(9 * step, 8, 1, 1, 2);
     b.row(0, "small", "", 8, "__close__small", "part", 9, 0.001, 0);
-    b.run.settle({cut, Side::Sell, 8, 10, {{37, 8}}});
+    b.settle({cut, Side::Sell, 8, 10, {{37, 8}}});
     // expectation corrected: 0.010 - 0.001 - 0.008 -> step, because nine minus eight leaves one.
     assert(b.host.lots().at(0).qty == step);
     assert(b.run.held.at(37).steps == 1);
     b.position(step, 8, 1, 2, 3);
     b.row(1, "small", "", 8, "__close__small", "part", 10, 0.008, 0);
-    b.run.settle({b.call(Note::CloseAll, "", ""), Side::Sell, 1, 11, {{37, 1}}});
+    b.settle({b.call(Note::CloseAll, "", ""), Side::Sell, 1, 11, {{37, 1}}});
     b.position(0, 0, 0, 3, 4);
     assert(b.run.held.empty());
     b.row(2, "small", "", 8, "__close__", "", 11, step, 0);
@@ -357,12 +374,12 @@ void last_step(bool close_by_id) {
 
 void bracket_and_close_names() {
     Book b(CommissionType::PERCENT, 0, false);
-    b.run.settle({b.call(Note::Entry, "A", ""), Side::Buy, 3, 10, {}, 3, 17});
+    b.settle({b.call(Note::Entry, "A", ""), Side::Buy, 3, 10, {}, 3, 17});
     const std::string id = "__close__A";
     const std::string wide = id + std::string(256, 'x');
-    b.run.settle({b.call(Note::Exit, id, ""), Side::Sell, 1, 12, {{17, 1}}});
-    b.run.settle({b.call(Note::Exit, wide, ""), Side::Sell, 1, 14, {{17, 1}}});
-    b.run.settle({b.call(Note::Close, "A", ""), Side::Sell, 1, 16, {{17, 1}}});
+    b.settle({b.call(Note::Exit, id, ""), Side::Sell, 1, 12, {{17, 1}}});
+    b.settle({b.call(Note::Exit, wide, ""), Side::Sell, 1, 14, {{17, 1}}});
+    b.settle({b.call(Note::Close, "A", ""), Side::Sell, 1, 16, {{17, 1}}});
     assert(b.host.closed_trade_exit_id(0) == "Close entry(s) order A");
     assert(b.host.closed_trade_exit_id(0) == b.host.closed_trade_exit_id(2));
     assert(b.host.closed_trade_exit_id(1) == "Close entry(s) order A" + std::string(256, 'x'));
@@ -374,8 +391,8 @@ void close_surplus_and_limits() {
     using Reason = pine::orders::Risk::Reason;
     Book b(CommissionType::PERCENT, 0, false);
     assert(!b.run.close_for(pine::orders::Risk::Reason::None));
-    b.run.settle({b.call(Note::Entry, "seed", ""), Side::Buy, 1, 6, {}, 1, 6});
-    b.run.settle({b.call(Note::Close, "seed", "return"), Side::Sell, 3, 7, {{6, 1}}, 2, 8});
+    b.settle({b.call(Note::Entry, "seed", ""), Side::Buy, 1, 6, {}, 1, 6});
+    b.settle({b.call(Note::Close, "seed", "return"), Side::Sell, 3, 7, {{6, 1}}, 2, 8});
     b.position(-2, 7, 1, 1, 2);
     b.row(0, "seed", "", 6, "__close__seed", "return", 7, 1, 0);
     b.lot(0, 8, 2, "__close__seed", "return", 7, 2, 0);
@@ -383,21 +400,21 @@ void close_surplus_and_limits() {
     const char* loss = "Close Position (Max intraday Loss)";
     const auto loss_close = b.run.close_for(Reason::LossPerDay).value();
     b.run.notes.at(loss_close.ref).id = "loss";
-    b.run.settle({loss_close, Side::Buy, 2, 8, {{8, 2}}});
+    b.settle({loss_close.sender(), Side::Buy, 2, 8, {{8, 2}}});
     b.position(0, 0, 0, 2, 3);
     b.row(1, "__close__seed", "return", 7, "", loss, 8, -2, 0, CloseCause::RiskLimit);
 
     const char* cap = "Close Position (Max number of filled orders in one day)";
-    b.run.settle({b.call(Note::Order, "next", ""), Side::Buy, 1, 9, {}, 1, 12});
+    b.settle({b.call(Note::Order, "next", ""), Side::Buy, 1, 9, {}, 1, 12});
     const auto cap_close = b.run.close_for(Reason::FillsPerDay).value();
     b.run.notes.at(cap_close.ref).id = "cap";
-    b.run.settle({cap_close, Side::Sell, 1, 10, {{12, 1}}});
+    b.settle({cap_close.sender(), Side::Sell, 1, 10, {{12, 1}}});
     b.position(0, 0, 0, 3, 5);
     b.row(2, "next", "", 9, "", cap, 10, 1, 0, CloseCause::FillCap);
 
     const char* streak = "Close Position (Max consecutive loss days)";
-    b.run.settle({b.call(Note::Entry, "last", ""), Side::Buy, 1, 10, {}, 1, 15});
-    b.run.settle({b.run.close_for(Reason::LosingDays).value(), Side::Sell, 1, 9, {{15, 1}}});
+    b.settle({b.call(Note::Entry, "last", ""), Side::Buy, 1, 10, {}, 1, 15});
+    b.settle({b.run.close_for(Reason::LosingDays).value().sender(), Side::Sell, 1, 9, {{15, 1}}});
     b.row(3, "last", "", 10, "", streak, 9, 1, 0, CloseCause::Unspecified);
 }
 
@@ -405,14 +422,14 @@ void drawdown_cause_follows_the_order() {
     Book b(CommissionType::PERCENT, 0, false);
     const auto entry = b.call(Note::Entry, "held", "");
     const auto close = b.run.close_for(pine::orders::Risk::Reason::Drawdown).value();
-    b.run.settle({entry, Side::Buy, 1, 10, {}, 1, 17});
-    b.run.settle({close, Side::Sell, 1, 8, {{17, 1}}});
+    b.settle({entry, Side::Buy, 1, 10, {}, 1, 17});
+    b.settle({close.sender(), Side::Sell, 1, 8, {{17, 1}}});
     b.row(0, "held", "", 10, "", "Close Position (Max Drawdown)", 8, 1, 0, CloseCause::RiskLimit);
 
     // Change only the displayed text of the same risk close.
     b.run.notes.at(close.ref).comment = "Account limit";
-    b.run.settle({entry, Side::Buy, 1, 10, {}, 1, 23});
-    b.run.settle({close, Side::Sell, 1, 8, {{23, 1}}});
+    b.settle({entry, Side::Buy, 1, 10, {}, 1, 23});
+    b.settle({close.sender(), Side::Sell, 1, 8, {{23, 1}}});
     b.row(1, "held", "", 10, "", "Account limit", 8, 1, 0, CloseCause::RiskLimit);
 }
 
@@ -420,21 +437,21 @@ void drawdown_cause_follows_the_order() {
 // starts at the new fill, and there is no average when the account is flat.
 void weighted_survivor_and_reversal() {
     Book b(CommissionType::PERCENT, 0, true, 0.1);
-    b.run.settle({b.call(Note::Entry, "A", ""), Side::Buy, 40, 2947, {}, 40, 1});
-    b.run.settle({b.call(Note::Close, "A", ""), Side::Sell, 3, 2948, {{1, 3}}});
+    b.settle({b.call(Note::Entry, "A", ""), Side::Buy, 40, 2947, {}, 40, 1});
+    b.settle({b.call(Note::Close, "A", ""), Side::Sell, 3, 2948, {{1, 3}}});
     const double residual = (b.host.position_avg_price() - 2947) * 1e12;
     assert(std::abs(residual + 0.454747350886464) < 1e-12);
     const double price = 295395 * 0.01;
-    b.run.settle({b.call(Note::Entry, "B", ""), Side::Sell, 47, price, {{1, 37}}, 10, 2});
+    b.settle({b.call(Note::Entry, "B", ""), Side::Sell, 47, price, {{1, 37}}, 10, 2});
     assert(b.host.position_avg_price() == price);
-    b.run.settle({b.call(Note::Close, "B", ""), Side::Buy, 10, price, {{2, 10}}});
+    b.settle({b.call(Note::Close, "B", ""), Side::Buy, 10, price, {{2, 10}}});
     assert(is_na(b.host.position_avg_price()));
 }
 
 void split_exit(Book& b, double entry, double exit,
                 order_machine::Steps small, order_machine::Steps large) {
-    b.run.settle({b.call(Note::Entry, "B", ""), Side::Buy, small, entry, {}, small, 1});
-    b.run.settle({b.call(Note::Entry, "A", ""), Side::Buy, large, entry, {}, large, 2});
+    b.settle({b.call(Note::Entry, "B", ""), Side::Buy, small, entry, {}, small, 1});
+    b.settle({b.call(Note::Entry, "A", ""), Side::Buy, large, entry, {}, large, 2});
     const auto call = b.call(Note::Exit, "X", "");
     Fill first{call, Side::Sell, large, exit, {{2, large}}};
     Fill second{call, Side::Sell, small, exit, {{1, small}}};
@@ -471,11 +488,11 @@ void split_exit_spends_the_remaining_entry_fee() {
     split_exit(grouped, 1, 2, 2, 3);
 
     Book ordinary(CommissionType::CASH_PER_CONTRACT, fee, false);
-    ordinary.run.settle({ordinary.call(Note::Entry, "B", ""), Side::Buy, 2, 1, {}, 2, 1});
-    ordinary.run.settle({ordinary.call(Note::Entry, "A", ""), Side::Buy, 3, 1, {}, 3, 2});
-    ordinary.run.settle({ordinary.call(Note::Close, "B", ""), Side::Sell, 2, 2, {{1, 2}}});
-    ordinary.run.settle({ordinary.call(Note::Close, "A", ""), Side::Sell, 1, 2, {{2, 1}}});
-    ordinary.run.settle({ordinary.call(Note::Close, "A", ""), Side::Sell, 2, 2, {{2, 2}}});
+    ordinary.settle({ordinary.call(Note::Entry, "B", ""), Side::Buy, 2, 1, {}, 2, 1});
+    ordinary.settle({ordinary.call(Note::Entry, "A", ""), Side::Buy, 3, 1, {}, 3, 2});
+    ordinary.settle({ordinary.call(Note::Close, "B", ""), Side::Sell, 2, 2, {{1, 2}}});
+    ordinary.settle({ordinary.call(Note::Close, "A", ""), Side::Sell, 1, 2, {{2, 1}}});
+    ordinary.settle({ordinary.call(Note::Close, "A", ""), Side::Sell, 2, 2, {{2, 2}}});
     if (ordinary.host.trade_count() != 3) {
         std::cerr << "NOT COMPARED: expected three ordinary closes, got "
                   << ordinary.host.trade_count() << '\n';
@@ -518,10 +535,10 @@ void split_returns() {
 
 void failed_part_ends_the_fill() {
     Book b(CommissionType::CASH_PER_ORDER, 1, true);
-    b.run.settle({b.call(Note::Entry, "start", ""), Side::Buy, 2, 12, {}, 2, 33});
+    b.settle({b.call(Note::Entry, "start", ""), Side::Buy, 2, 12, {}, 2, 33});
     const auto turn = b.call(Note::Order, "turn", "");
     try {
-        b.run.settle({turn, Side::Sell, 3, std::numeric_limits<double>::quiet_NaN(),
+        b.settle({turn, Side::Sell, 3, std::numeric_limits<double>::quiet_NaN(),
                       {{33, 2}}, 1, 44});
         assert(false);
     } catch (const std::logic_error& error) {

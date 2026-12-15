@@ -22,6 +22,8 @@
 namespace {
 using namespace order_words;
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
+using pine::orders::Call;
 
 struct Program {
     std::string cap, on_close, before, bars, calls, fills, calculations, positions;
@@ -261,7 +263,7 @@ class Player : public Host {
             const auto trades = setup_.account->closed();
             closed_.insert(closed_.end(), trades.begin(), trades.end());
         } else trades_.record(fill);
-        const auto* call = fill.margin ? nullptr : &sent_.at(fill.call.ref);
+        const auto* call = fill.margin ? nullptr : &sent_.at(machine_.sender(fill).ref);
         const auto sign = fill.side == Side::Buy ? "+" : "-";
         const auto ticks = fixed(std::round(fill.price / setup_.market.tick), "tick");
         // An armed stop-limit has a working limit, but retains its call kind.
@@ -271,7 +273,8 @@ class Player : public Host {
     }
 
     void restore(const Program& p, double close) {
-        State state;
+        Machine::Snapshot saved;
+        auto& state = saved.broker;
         Account::State money;
         state.here = close;
         const auto see = [&](const std::string& id) {
@@ -297,11 +300,11 @@ class Player : public Host {
                 const auto opened = number<Steps>(trade[1]) * setup_.market.tick;
                 const auto ticket = ++state.tail;
                 see(id);
-                state.lots.push_back({ticket, id, 0, steps, size, opened, {}, {}});
+                state.lots.push_back({ticket, id, steps, size, opened, {}});
                 money.lots.push_back({ticket, steps, opened, 0});
             }
         }
-        machine_.restore(std::move(state));
+        machine_.restore(std::move(saved));
         setup_.account->restore(std::move(money));
     }
 

@@ -11,6 +11,7 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
 
 constexpr Market market{1, 0.01};
 constexpr double tick = market.tick;
@@ -171,7 +172,7 @@ bool check(int n, const Book& book, Steps request, int stop,
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto& fill = replay.fills[i];
         const auto& want = expected[i];
-        const auto id = fill.margin ? "MC" : fill.call.key;
+        const auto id = fill.margin ? "MC" : fill.terms.key;
         const Steps units = fill.side == Side::Buy ? fill.steps : -fill.steps;
         if (id != want.id || units != want.units || fill.price != want.price * tick) {
             std::cerr << "osr" << n << " FAIL: fill " << i << ' ' << id << ' ' << units

@@ -3,7 +3,6 @@
 #include <pineforge/price_grid.hpp>
 #include <pineforge/quantity_intent.hpp>
 
-#include <any>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -11,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -35,16 +35,37 @@ struct Price {
 
 using internal::level_slack;
 
-inline Price on_tick(Price price, Side side, double tick, double slack, double unit = 0) {
+// One grid for stops, limits and trails. Move and band count price steps.
+struct PriceSteps {
+    double unit;
+    double move; // one tick
+    double band; // distance past a tick that still lies on it
+
+    static PriceSteps from_price(double tick, double slack, double unit) {
+        const internal::PriceGrid grid{tick, unit};
+        return {grid.step(), grid.minmove(), level_slack(tick, slack) / grid.step()};
+    }
+};
+
+// Compare the distance past the last tick with the band in price steps.
+// Subtracting the band before rounding can lose the last bit of a level
+// just outside it. Without a separate price step, use the tick.
+inline Price on_tick(Price price, Side side, double tick, PriceSteps steps) {
     if (price.kind == Price::Market) return price;
-    const internal::PriceGrid grid{tick, unit};
+    const internal::PriceGrid grid{tick, steps.unit};
     const bool above = price.reached_above(side);
-    price.level = grid.directional(price.level, above, slack);
-    if (price.kind == Price::StopLimit) price.limit = grid.directional(price.limit, !above, slack);
+    price.level = grid.directional(price.level, above, steps.move, steps.band);
+    if (price.kind == Price::StopLimit)
+        price.limit = grid.directional(price.limit, !above, steps.move, steps.band);
     return price;
 }
 
-// A market call keeps its name for corrections but belongs to no group.
+inline Price on_tick(Price price, Side side, double tick, double slack, double unit = 0) {
+    if (price.kind == Price::Market || !internal::PriceGrid{tick}.active()) return price;
+    return on_tick(price, side, tick, PriceSteps::from_price(tick, slack, unit));
+}
+
+// Market orders keep their name but belong to no group.
 struct Group {
     enum Kind { None, Cancel, Reduce } kind = None;
     std::string name;
@@ -54,27 +75,14 @@ struct Group {
     }
 };
 
-// ThisPoint lets an order trade at the point of its call.
+// ThisPoint permits execution at the current point.
 enum class From { NextPoint, ThisPoint };
 
-// Rule 3a: only the closing calculation has an immediate round.
-// Resolve this at the call: a partial close can cover later openings.
-inline From close_start(bool immediately, bool closing) {
-    return immediately && closing ? From::ThisPoint : From::NextPoint;
-}
-
-// Key owns the working place. lot_id names any lot opened by the fill.
-// ref is the caller's handle for the call, carried through to the fill.
-struct Call {
+// The order key and the id of any lot opened by the fill can differ.
+struct Instruction {
     std::string key, lot_id;
-    // Recorded: an entry of 3 then a plain order of 4 under the same key
-    // make an opposite entry of 2 trade 9, not 6 as a correction would.
-    // We compare these numbers for equality without interpreting them.
-    std::uint8_t function = 0;
-    std::size_t ref = 0;
     From from = From::NextPoint;
     Group group = {};
-    std::size_t text = 0; // caller's number for the order's text; exits use Leg::text
     std::optional<double> highest = {}; // maximum fill price on either side
 };
 
@@ -92,11 +100,11 @@ struct Leg {
     double level = 0; // Trail: activation on the winning side
     bool from_opening = false; // level is a distance from the lot's opening price
     double offset = 0; // Trail: distance behind the best price; NaN leaves the stop unpriced
-    std::size_t text = 0; // like Call::text, for this leg alone
+    Ticket client = 0; // client order id within the reservation
 };
 
 struct Cover {
-    Call call;
+    Instruction terms;
     Scope scope;
     QuantityIntent wish;
     std::vector<Leg> legs; // keep distances for lots that have yet to open
@@ -107,27 +115,28 @@ struct Cover {
 };
 
 struct TrailState {
-    std::optional<double> price, distance; // both numbers as called
+    std::optional<double> price, distance; // absolute and relative activation
     double start = 0, offset = 0;
     std::optional<double> best;
     Ticket place = 0; // no place without a claim
-    // This mark belongs to a place among like starts of the same call.
+    // This mark belongs to a place among like starts of the same cover.
     enum class Halt { Pending, Visited };
     Halt halt = Halt::Pending;
 
     bool pending() const { return place && halt == Halt::Pending; }
 };
 
-// What a single price was made with, before the group took any units.
-// The trail's terms count only through the stop they produce.
-struct ExitRecord {
-    double level;
+// The executable size and level of an order before group reductions.
+// A stop-limit also has a second price. Equality is exact on the grid.
+struct Grant {
+    std::optional<double> level;
     Steps units;
-    std::size_t text, call_text;
+    Ticket client = 0;
+    double limit = 0;
 
-    bool matches(double price, Steps granted, std::size_t comment,
-                 const Call& call) const {
-        return level == price && units == granted && text == comment && call_text == call.text;
+    bool operator==(const Grant& other) const {
+        return level == other.level && units == other.units
+            && client == other.client && limit == other.limit;
     }
 };
 
@@ -138,20 +147,18 @@ struct Working {
     std::size_t leg;
     Ticket place = 0;
     Steps steps = 0;
-    std::size_t ref = 0, text = 0; // the order that will fill
-    std::optional<ExitRecord> record = {};
-    double called_level = 0; // last resolved terms, even if the order was kept
-    std::size_t called_text = 0;
+    // A reduced price can stand beside the reservation that funded it.
+    std::optional<Grant> reservation = {}, valuation = {};
+    Ticket client = 0;
 };
 
 struct Exit {
-    // Recorded: a lot that opens under a call for its id and one for all
-    // lots gets two exits of one id, and both trade. So the id can't name one.
+    // A lot may have two reservations of the same key under different scopes.
     Ticket number = 0;
-    Call call;
+    Instruction terms;
     Steps plan = 0; // younger exits get what the older plans leave
     Steps made = 0; // before the group acted
-    std::vector<Leg> legs; // prices and distances as called
+    std::vector<Leg> legs; // absolute prices and distances from the opening
     std::vector<Working> work; // limit then stop, or just a market order
     TrailState trail;
     // Asleep preserves the plan without spending a projected close twice.
@@ -165,11 +172,9 @@ struct Exit {
 struct Lot {
     Ticket number = 0;
     std::string id;
-    std::size_t ref = 0;
     Steps steps = 0; // signed balance
     Steps size = 0;  // original magnitude, the basis for a share
     double opened_at = 0; // the price a distance counts from
-    std::vector<std::string> done; // exits finished with this lot, even after a cancel
     std::vector<Exit> exits;
 };
 
@@ -180,13 +185,11 @@ struct BookLot {
 };
 
 struct Order {
-    Call call;
+    Instruction terms;
     Side side = Side::Buy;
     Steps steps = 0; // units still working
     Price price;
-    // Recorded: a close takes its own id's lots first. Taking the oldest
-    // first would miss 57 programs, even though the displayed trade list
-    // shows the oldest lot closed first.
+    // A close spends matching lots first, then the oldest remaining lots.
     std::optional<Scope> close;
     Ticket place = 0; // zero until queued
     // StopLimit: the stop has been reached. Recorded: the limit works on
@@ -196,14 +199,6 @@ struct Order {
     bool margin = false;  // a waiting call keeps its terms; close takes the whole balance
     Ticket team = 0; // collected orders keep the group they joined
     Ticket owner = 0; // a queued exit keeps its lot until its turn
-    // A host's receipt belongs to this placement. Copying State copies
-    // its value; moving the order in the queue carries the receipt along.
-    std::any placement{};
-
-    template<class Receipt>
-    const Receipt* receipt() const noexcept {
-        return std::any_cast<Receipt>(&placement);
-    }
 
     Price working_price() const {
         return armed ? Price{Price::Limit, price.limit} : price;
@@ -236,7 +231,7 @@ struct Taken {
 };
 
 struct Fill {
-    Call call; // of an exit: with the text of the leg that filled
+    Instruction terms;
     Side side = Side::Buy;
     Steps steps = 0;
     double price = 0; // on the tick; market orders and stops with slippage, a limit without
@@ -259,10 +254,10 @@ struct Outcome {
     enum class Why { None, NoUnits, EntryLimit, Money, NothingToCover, Withdrawn, DirectionChange };
     What what = What::Nothing;
     std::string key;     // the id of the order (or exit) the outcome is about
-    Ticket place = 0;    // the order's place after the call; 0 if none stands (exit: 0)
-    Ticket before = 0;   // the place of the order this call replaced, corrected or kept; 0 if none
+    Ticket place = 0;    // the standing order's place, zero for a reservation
+    Ticket before = 0;   // the previous place, zero for a new order
     Why why = Why::None; // set for Refused and Cancelled
-    double here = 0;     // the chart price the call came at (State::here)
+    double here = 0;     // the chart price at submission (State::here)
 };
 
 struct Market {
@@ -270,8 +265,7 @@ struct Market {
     double tick = 0; // caller supplies minmove / pricescale
     double slippage = 0; // price against the order, for market orders and stops
     double through = 0;  // distance past a limit required at the open and on a move
-    // A level this far past a tick still lies on it. TradingView's is
-    // 0.01 / pricescale^2. This one covers no more than a last bit.
+    // A level this far past a tick still lies on it.
     double slack = 1e-9;
     double unit = 0; // the price step, 1 / pricescale; 0 = the tick is the price step
 };
@@ -284,7 +278,7 @@ struct Market {
 using Rank = std::function<std::size_t(const std::string& id, std::size_t count,
                                        std::size_t younger)>;
 
-// A call and its claim can survive while no new order can be made.
+// A reservation can survive while no new order can be made.
 using CanMakeOrder = std::function<bool()>;
 
 // booked comes once for what a fill closes: steps is the total with
@@ -295,7 +289,7 @@ struct Booked {
     Steps steps;
     double price;
     bool opened;
-    std::size_t ref; // the call that filled
+    Ticket place; // same ticket for both postings of a reversal
     Steps whole = 0; // units of the whole fill, over all its lots
     std::vector<Taken> taken; // lots cut, in the machine's order
 };
@@ -322,7 +316,7 @@ struct Due {
     // An absent value requests market exits on individual lots.
     std::optional<double> highest = std::numeric_limits<double>::infinity();
     bool sent = false; // a new call, even if its size is the same
-    std::optional<Call> close = {}; // take the balance in place of any margin call
+    std::optional<Instruction> close = {}; // take the balance in place of any margin call
 };
 
 // The caller owns the account. Each look gets the steps still waiting
@@ -342,28 +336,45 @@ public:
 // Lots: one balance cannot tell how much of a particular id is left.
 // Working orders: a price may be reached several calculations later.
 // Book: a second close must see what the first one already spent.
-// Cover: a call before an opening can close the new lot at the same price.
-// Exits on each lot: one call can still work on one lot and sleep on another.
+// Cover: a reservation for a future lot can trade at its opening price.
+// Exits on each lot: a reservation can work on one lot and sleep on another.
 class Machine {
 public:
     Machine(Market market, Rank rank, Money* money = nullptr,
-            CanMakeOrder can_make_order = [] { return true; });
+            CanMakeOrder can_make_order = [] { return true; },
+            std::optional<PriceSteps> declared = {});
+    virtual ~Machine() = default;
 
-    void start();
-    std::vector<Outcome> entry(Call call, Side side, double units, std::size_t cap, Price price = {});
-    std::vector<Outcome> order(Call call, Side side, double units, Price price = {});
-    std::vector<Outcome> close(Call call, Scope scope, QuantityIntent wish);
-    // Rule 7: one order for the book, or one market exit per open lot.
-    std::vector<Outcome> close(Call call, Scope scope, QuantityIntent wish, bool close_by_id);
-    // V9: callers can check the scope before converting any exit arguments.
-    bool has_exit_target(const Scope& scope) const;
-    // Two legs of one kind give one thing twice, as a price and as a
-    // distance: the one reached first counts. Without legs the exit
-    // still claims units in its place but replaces all its orders with none.
-    std::vector<Outcome> exit(Call call, Scope scope, QuantityIntent wish, std::vector<Leg> legs);
-    std::vector<Outcome> refuse(const std::string& key);
-    std::vector<Outcome> cancel(const std::string& id);
+    virtual void start();
+    // Admission prices and sizes the order without touching the queue.
+    // The returned order is valid until the next change to the book.
+    struct Quote {
+        Order order;
+        Outcome::Why why = Outcome::Why::None;
+    };
+    // A client may address the slot already occupied by a different
+    // member. Only the owner can correct an existing market projection.
+    struct Address {
+        Ticket place, owner;
+        Address(Ticket ticket = 0) : place(ticket), owner(ticket) {}
+        Address(Ticket slot, Ticket member) : place(slot), owner(member) {}
+    };
+    Quote quote(Instruction terms, Side side, double units, Price price,
+                std::optional<std::size_t> cap = {}, Address target = {});
+    Quote closing(Instruction terms, Scope scope, QuantityIntent wish);
+    std::vector<Outcome> place(Quote next, Ticket replace = 0);
+    std::vector<Outcome> replace(Ticket ticket, Quote next);
+    std::vector<Outcome> amend(Address target, Quote next);
+    std::vector<Outcome> refuse(Ticket ticket, const std::string& key);
+    std::vector<Outcome> cancel(const std::set<Ticket>& tickets);
     std::vector<Outcome> cancel_all();
+    bool has_exit_target(const Scope& scope) const;
+    // Each target maps an opening to its reservation. A filled ticket
+    // remains addressed but cannot be spent twice on the same opening.
+    using Targets = std::map<Ticket, Ticket>;
+    Outcome protect(Cover next, const Targets& targets);
+    Outcome amend(Ticket ticket, Cover next, const Targets& targets);
+    Outcome close_lots(Ticket ticket, Cover next, const Targets& targets);
     double mark(double price) const; // the nearest tick
     std::optional<double> next(double from, double to) const; // exclude from, include to
     std::vector<Fill> jump(double price);  // first price after a gap
@@ -374,28 +385,33 @@ public:
     // A point look can put exits to sleep. Take a waiting call either
     // by itself here or with the market orders at the next jump.
     void look(double price);
-    void account_close(Call call); // like a margin call, for all units held at its turn
+    void account_close(Instruction terms); // take the balance at its turn
     std::vector<Fill> margin_call(double price);
 
     const State& state() const { return state_; }
+    const PriceSteps& price_steps() const { return grid_; }
     void restore(State state);
     const std::vector<Lot>& lots() const { return state_.lots; }
     const std::vector<Order>& orders() const { return state_.orders; }
-    // Only a standing order can acquire a receipt. The place is borrowed
-    // from the current view and is not an identity across changes.
-    template<class Receipt>
-    Receipt* mutable_receipt(Ticket place) {
-        for (auto& order : state_.orders) {
-            if (order.place != place) continue;
-            if (!order.placement.has_value()) return &order.placement.emplace<Receipt>();
-            return std::any_cast<Receipt>(&order.placement);
-        }
-        return nullptr;
-    }
     const std::vector<BookLot>& book() const { return state_.book; }
     const std::vector<Cover>& cover() const { return state_.cover; }
     Steps held() const;
     Steps projected() const;
+
+protected:
+    // Notifications carry tickets only. The broker resolves all prices,
+    // quantities and queue positions before announcing a working leg.
+    virtual void attached(Ticket, Ticket) {}
+    virtual void priced(Ticket, const Working&) {}
+    virtual void reserved(Ticket, Ticket) {}
+    virtual void requeued(Ticket, Ticket) {}
+    virtual void collected(const Exit&, const Working&) {}
+    virtual void reduced(const Lot&, const Order&) {}
+    virtual void executed(const Fill&) {}
+    virtual void closing_order(Ticket) {}
+    virtual void withdrawn(const Cover&, std::vector<Outcome>&);
+    virtual void withdrawn(const Exit&, std::vector<Outcome>&);
+    bool queued(const Cover& cover) const;
 
 private:
     friend class Run;
@@ -435,6 +451,7 @@ private:
     };
 
     Market market_;
+    PriceSteps grid_;
     Rank rank_;
     Money* money_;
     CanMakeOrder can_make_order_;
@@ -453,22 +470,25 @@ private:
     void booked(const Booked& lot);
     void take_call(std::vector<Turn>& turns);
     void keep_cover(Cover next, std::vector<Cover>::iterator old);
-    bool queued(const Cover& cover) const;
     void end_cover(Ticket place);
     void play(const Order& order, Steps change, Ticket owner = 0, const Round* round = nullptr);
     void sleep_exits(Lot& lot, const Round* round = nullptr);
     Ticket join(const Group& group, Ticket place);
     void leave(const Group& group, Ticket team, const Round* round = nullptr);
-    std::vector<Order>::iterator previous(const std::string& key);
-    std::vector<Outcome> place(Order next, std::optional<std::size_t> cap = {});
+    std::vector<Order>::iterator previous(Ticket ticket);
+    void displace(std::vector<Order>::iterator old, Ticket continuing,
+                  std::vector<Outcome>& result);
+    static bool member(Address target, const Order& old, const Order& next);
+    std::vector<Outcome> submit(Quote next, Ticket replace, Ticket amend);
+    Outcome reserve_cover(Cover next, Ticket ticket, const Targets& targets);
     bool act(const Group& group, const Turn* filled, Round* round,
              Withdrawals* withdrawals = nullptr);
     std::vector<Lot*> ranked(const Scope& scope);
-    Outcome::What attach(Lot& lot, const Cover& call, Round& round, bool birth);
-    Outcome::What review(Lot& lot, Round& round, double at, Exit* called = nullptr,
+    Outcome::What attach(Lot& lot, const Cover& cover, Round& round, bool birth, Ticket replace = 0);
+    Outcome::What review(Lot& lot, Round& round, double at, Exit* target = nullptr,
                          const Cover* terms = nullptr, bool birth = false);
     Outcome::What make(Lot& lot, Exit& exit, Round& round, double at, Steps wanted, Steps units,
-                       bool repeated, const Cover* terms);
+                       Ticket target, const Cover* terms);
     void release_start(Ticket cover, const TrailState& old, Ticket kept = 0);
     bool advance(Lot& lot, Exit& exit, Round& round, double print, bool again);
     bool trails(Round& round, std::optional<double> start = {});

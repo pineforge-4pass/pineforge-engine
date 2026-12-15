@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <orders/call.hpp>
 #include <pineforge/order_run.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -34,7 +35,7 @@ struct Host final : om::Host {
 
 void machine(const Walk& w) {
     const om::Market market{1, w.tick, 0, 0, 0.01 / (w.scale * w.scale), 1 / w.scale};
-    om::Machine book(market, [](const std::string&, std::size_t, std::size_t) { return 0; });
+    pine::orders::Desk book(market, [](const std::string&, std::size_t, std::size_t) { return 0; });
     Host host;
     om::Run run(book, {}, host);
     book.start();
@@ -51,7 +52,7 @@ void machine(const Walk& w) {
     if (book.state().here != w.end || book.held() != 0)
         throw std::runtime_error("expected to finish the move flat");
     const auto& exit = host.fills.back();
-    if (exit.call.key != "out" || exit.price_order.kind != om::Price::Stop ||
+    if (exit.terms.key != "out" || exit.price_order.kind != om::Price::Stop ||
         exit.price != w.stop_ticks * w.tick || exit.price_order.level != exit.price)
         throw std::runtime_error("stop and fill must have the same tick price");
 }

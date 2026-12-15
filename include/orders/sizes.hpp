@@ -13,11 +13,13 @@
 namespace pine::orders {
 
 inline double size_price(const Settings& settings, const Moment& moment, om::Side side,
-                         const om::Price& price) {
+                         const om::Price& price, const om::PriceSteps* grid = nullptr) {
     // Without a separate price step the tick itself is 1 / pricescale.
     const double slack = settings.unit == 0
         ? 0.01 * settings.tick * settings.tick : settings.slack;
-    const auto levels = om::on_tick(price, side, settings.tick, slack, settings.unit);
+    const auto levels = grid && settings.unit != 0
+        ? om::on_tick(price, side, settings.tick, *grid)
+        : om::on_tick(price, side, settings.tick, slack, settings.unit);
     const bool buy = side == om::Side::Buy;
     double mark = moment.price;
     if (levels.kind == om::Price::Stop || levels.kind == om::Price::StopLimit)
@@ -85,12 +87,12 @@ inline double whole_step_units(double units, double step) {
 } // namespace detail
 
 inline double own_units(const Settings& settings, const Moment& moment, om::Side side,
-                        const om::Price& price, double qty) {
+                        const om::Price& price, double qty, const om::PriceSteps* grid = nullptr) {
     if (std::isfinite(qty)) return qty;
     if (settings.size_kind == SizeKind::Units) return settings.size;
 
     using pineforge::order_action::money_round;
-    double unit = size_price(settings, moment, side, price) * settings.point_value * moment.rate;
+    double unit = size_price(settings, moment, side, price, grid) * settings.point_value * moment.rate;
     double money = settings.size;
     if (settings.size_kind == SizeKind::PercentOfEquity) {
         const double share = settings.margins_off ? std::min(100.0, settings.size) : settings.size;

@@ -78,10 +78,10 @@ public:
         for (std::size_t i = 0; i < limit_; ++i) {
             const auto& order = orders[i];
             const auto price = order.working_price();
-            if (order.call.key != entry_id(i) || price.kind != pineforge::order_machine::Price::Limit
+            if (order.terms.key != entry_id(i) || price.kind != pineforge::order_machine::Price::Limit
                 || price.level != entry_price(i))
                 return "expected " + entry_id(i) + " limit " + std::to_string(entry_price(i))
-                    + ", got " + order.call.key + " kind " + std::to_string(price.kind)
+                    + ", got " + order.terms.key + " kind " + std::to_string(price.kind)
                     + " price " + std::to_string(price.level);
         }
         return {};

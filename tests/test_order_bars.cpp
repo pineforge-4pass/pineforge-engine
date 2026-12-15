@@ -15,6 +15,9 @@
 namespace {
 using namespace order_words;
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
+using pine::orders::Call;
+using pine::orders::Leg;
 
 struct Program {
     std::string cap, rule, before, calls, bars, fills;
@@ -162,7 +165,7 @@ class Player : public Host {
 
     void filled(const Fill& fill) override {
         if (fill.refused) return;
-        const auto& call = sent_.at(fill.call.ref);
+        const auto& call = sent_.at(machine_.sender(fill).ref);
         const auto sign = fill.side == Side::Buy ? "+" : "-";
         const double ticks = std::round(fill.price / tick);
         if (std::abs(fill.price / tick - ticks) > 1e-6) invalid("price on a tick", std::to_string(fill.price));

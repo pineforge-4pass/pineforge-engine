@@ -69,7 +69,7 @@ public:
     bool due() const { return pending_close() != nullptr; }
     bool cause() const {
         const auto* order = pending_close();
-        return order && active().notes.at(order->call.ref).comment == cap_comment;
+        return order && active().notes.at(active().machine.sender(*order).ref).comment == cap_comment;
     }
     uint64_t action() const {
         // The copy fixture observes the queue before any close trades.
@@ -87,7 +87,7 @@ public:
         auto& copy = source::OrderLinkTest::active(link_);
         copy.risk = other.active().risk;
         copy.notes = other.active().notes;
-        copy.machine.restore(other.active().machine.state());
+        copy.machine.restore(other.active().machine.snapshot());
     }
 };
 

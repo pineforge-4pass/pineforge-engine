@@ -194,7 +194,7 @@ public:
                 "unfilled limits created lot state");
         for (std::size_t i = 0; i < s.orders.size(); ++i) {
             const auto& order = s.orders[i];
-            require(order.call.key == "standing-" + std::to_string(i)
+            require(order.terms.key == "standing-" + std::to_string(i)
                     && order.side == order_machine::Side::Buy && order.steps * run.market.step == 1.0
                     && order.price.kind == order_machine::Price::Limit && order.price.level == 1.0
                     && (i == 0 || order.place > s.orders[i - 1].place),

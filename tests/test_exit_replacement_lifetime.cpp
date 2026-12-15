@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "order_reading.hpp"
 #include <pineforge/exit_leg_lifecycle.hpp>
-#include <pineforge/order_machine.hpp>
+#include <orders/call.hpp>
 #include <cmath>
 #include <string>
 #include <utility>
@@ -26,7 +26,7 @@ auto available(const Lifecycle& state) {
 int peer_order(bool replace) {
     using namespace pineforge::order_machine;
     using pineforge::QuantityIntent;
-    Machine book({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+    pine::orders::Desk book({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
     book.start();
     book.order({"first", "L"}, Side::Buy, 4);
     const auto first = book.jump(100);
@@ -56,7 +56,7 @@ int peer_order(bool replace) {
     for (const auto& fill : fills) {
         const auto owner = fill.owner == first.front().lot ? "1" :
                            fill.owner == second.front().lot ? "2" : "?";
-        actual += fill.call.key + owner + ":" + std::to_string(fill.steps) + " ";
+        actual += fill.terms.key + owner + ":" + std::to_string(fill.steps) + " ";
     }
     if (old.empty() && actual == expected && book.held() == 0) return 0;
     std::cerr << "FAIL expected no fill at 95 then " << expected << "at 90; got "

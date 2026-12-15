@@ -13,6 +13,7 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
 
 #define CHECK(test) \
     do { if (!(test)) throw std::runtime_error(std::to_string(__LINE__) + ": " #test); } while (false)
@@ -47,7 +48,7 @@ struct Desk final : Host {
     void refused_at_open() {
         CHECK(machine.orders().size() == 1);
         const auto old = machine.orders().front();
-        CHECK(old.margin && old.steps == 4 && old.call.highest && *old.call.highest < 251);
+        CHECK(old.margin && old.steps == 4 && old.terms.highest && *old.terms.highest < 251);
         run.open(251);
         CHECK(fills.size() == 1 && fills[0].place == old.place);
         CHECK(fills[0].margin && fills[0].refused && fills[0].steps == 0);
@@ -88,7 +89,7 @@ void short_gap_any() {
     CHECK(d.fills.size() == 2);
     CHECK(d.fills[0].owner == d.second && d.fills[1].owner == d.first);
     for (const auto& fill : d.fills) {
-        CHECK(fill.margin && !fill.refused && !fill.call.highest);
+        CHECK(fill.margin && !fill.refused && !fill.terms.highest);
         CHECK(fill.side == Side::Buy && fill.steps == 2 && fill.price == 251);
         CHECK(fill.taken.size() == 1 && fill.taken[0].lot == fill.owner);
     }

@@ -7,7 +7,7 @@ struct OrderLinkTest {
         const auto& orders = link.run_->machine.orders();
         if (orders.size() != (close_first ? 2U : 1U)) return 0;
         const auto& order = orders.back();
-        return order.call.key == "next" && order.side == order_machine::Side::Sell
+        return order.terms.key == "next" && order.side == order_machine::Side::Sell
             && order.price.kind == order_machine::Price::Market ? order.place : 0;
     }
 };

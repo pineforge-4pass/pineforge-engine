@@ -214,7 +214,7 @@ void close_call_keys(int d) {
         check("generated key", generated, event.key);
         check("generated opening ID", generated, event.lot_id);
 
-        om::Machine machine({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+        pine::orders::Desk machine({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
         machine.start();
         machine.order({"H", "H"}, d > 0 ? om::Side::Buy : om::Side::Sell, 4);
         if (!check("NOT COMPARED: opening fills", 1u, machine.point(40).size())) return;
@@ -223,8 +223,8 @@ void close_call_keys(int d) {
         if (!check("NOT COMPARED: working closes", 1u, machine.orders().size())) return;
         const auto& order = machine.orders().front();
         const std::string numbered = "Close entry(s) order strategy.close_7";
-        check("direct key", numbered, order.call.key);
-        check("direct opening ID", numbered, order.call.lot_id);
+        check("direct key", numbered, order.terms.key);
+        check("direct opening ID", numbered, order.terms.lot_id);
         check("scope", true, order.close && order.close->id == call.entry_id);
         check("units", steps, order.steps);
         machine.cancel(numbered);
@@ -586,6 +586,57 @@ void calculations(int d) {
     s.link.end();
 }
 
+// "Count the price in units of 1 / pricescale, y = price / (1 / pricescale)."
+// "If y - k <= 0.01 / pricescale (for a level below the market, going down:
+// k - y), it stands on k, otherwise on the next tick."
+void declared_band_edge(int) {
+    constexpr double scale = 15;
+    constexpr double tick = 1.0 / scale;
+    constexpr double outside = 0.01 / (scale * scale);
+    const double edge = std::nextafter(outside, 0.0);
+    Strategy s;
+    s.set_syminfo_mintick(tick);
+    s.set_syminfo_metadata("pricescale", scale);
+    s.set_syminfo_metadata("minmove", 1);
+    s.begin();
+    s.play(flat(0, 1), [&](const Piece&, bool) {
+        s.link.order("edge", true, none, edge, 1, {}, {}, 0);
+        s.link.order("outside", true, none, outside, 1, {}, {}, 0);
+    });
+    const auto& orders = source::OrderLinkTest::orders(s.link);
+    if (check("NOT COMPARED: pending stops", 2u, orders.size())) {
+        check("equality stays on zero", 0, orders[0].price.level);
+        check("next double goes outward", tick, orders[1].price.level);
+    }
+    s.link.end();
+}
+
+// "A refused call still takes the older waiting order of its name away,
+// unless both are plain orders (rule 4; strategy.order sends one): only
+// an older plain order stays when a plain order is refused"
+void refused_plain_recall(int) {
+    Strategy s;
+    s.declaration().pyramiding = 3;
+    s.begin();
+    s.play(flat(0, 50), [&](const Piece&, bool) {
+        s.link.most_fills_per_day(1);
+        s.enter("entry", 1, 1, 40);
+        s.link.order("plain", true, 40, none, 1, {}, {}, 0);
+        s.enter("trigger", 1, 1);
+    });
+    s.play(flat(1, 50), [&](const Piece&, bool) {
+        const auto& pending = source::OrderLinkTest::orders(s.link);
+        if (!check("NOT COMPARED: two earlier orders", 2u, pending.size())) return;
+        for (const auto* id : {"entry", "plain"})
+            s.link.order(id, true, 45, none, 1, {}, {}, 0);
+        if (check("only the plain order stays", 1u, pending.size())) {
+            check("surviving order", "plain", pending.front().terms.key);
+            check("earlier price", 40, pending.front().price.level);
+        }
+    });
+    s.link.end();
+}
+
 void daily_fills(int d) {
     Strategy s;
     s.begin();
@@ -769,9 +820,7 @@ void opening_fee(int d, bool on_close) {
     s.play(d > 0 ? bar(1, open, 80, 74, 75) : bar(1, open, 76, 70, 75));
     if (check("one loss close", 1u, s.closed_trade_count())) {
         const auto trade = s.closed_trade(0);
-        // expectation corrected: 74/76 -> 76/74 after a closing fill,
-        // because a recovery does not undo a posted breach.
-        // derived from recorded rules 21, 22 (machine play)
+        // A recovery does not undo a posted breach after a closing fill.
         check("first different halt", on_close ? open : 75 - d, trade.exit_price);
         check("daily loss comment", "Close Position (Max intraday Loss)", trade.exit_comment);
     }
@@ -851,7 +900,7 @@ void tick_table() {
     Strategy s;
     const auto start = [&] { s.begin(); };
     s.symbol().tick_table = {{40}, {0.25, 0.5}};
-    // expectation corrected: refusal -> no error, because orders use the declared tick.
+    // Orders use the declared tick.
     check("tick table", "no error", error(start));
 }
 
@@ -873,7 +922,7 @@ void sizing_uses_working_tick(int direction) {
     const om::Price stop{om::Price::Stop, (16 + direction * 0.25) * tick};
     const pine::orders::Settings settings{1, tick, 1};
     const pine::orders::Moment now{16 * tick, 1, 1, true};
-    om::Machine machine({1, tick}, [](const auto&, auto, auto) { return std::size_t{0}; });
+    pine::orders::Desk machine({1, tick}, [](const auto&, auto, auto) { return std::size_t{0}; });
     machine.start();
     machine.order({"stop", "stop"}, side, 1, stop);
     if (!check("NOT COMPARED: working stop count", 1u, machine.orders().size())) return;
@@ -1060,7 +1109,8 @@ void loss_at_overflow(bool percent) {
     const auto closes = machine.margin_call(101);
     if (!check("NOT COMPARED: daily close count", 1u, closes.size())) return;
     const auto& close = closes.front();
-    check("daily close", source::kIntradayLossComment, Access::note(s.link, close.call.ref).comment);
+    check("daily close", source::kIntradayLossComment,
+          Access::note(s.link, Access::machine(s.link).sender(close).ref).comment);
     check("whole lot", units, close.steps);
     check("daily close price", 101, close.price);
     check("daily close flat", 0, machine.held());
@@ -1221,6 +1271,8 @@ int main() {
     run("declared tick with price bands", [](int) { tick_table(); }, 1);
     run("hash before a general exit", hash_before_general_exit, 1);
     run("exit leg text admission", [](int) { exit_leg_text_admission(); }, 1);
+    run("declared band edge", declared_band_edge, 1);
+    run("refused plain recall", refused_plain_recall, 1);
     for (int d : {1, -1}) {
         run("market and reuse", market_and_reuse, d);
         run("resting orders", resting_orders, d);

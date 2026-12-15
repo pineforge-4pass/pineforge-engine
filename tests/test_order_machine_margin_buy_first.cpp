@@ -11,6 +11,7 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
 
 #define CHECK(test) \
     do { if (!(test)) throw std::runtime_error(std::to_string(__LINE__) + ": " #test); } while (false)
@@ -33,18 +34,18 @@ struct Desk final : Host {
         CHECK(machine.held() == 20);
         const auto& call = machine.orders().back();
         CHECK(call.margin && call.side == Side::Sell && call.steps == 4);
-        if (fifo) CHECK(call.call.highest == ceiling);
-        else CHECK(!call.call.highest && call.owner == fills.front().lot);
+        if (fifo) CHECK(call.terms.highest == ceiling);
+        else CHECK(!call.terms.highest && call.owner == fills.front().lot);
         return call;
     }
 
     void check_round(const Order& waiting, Price::Kind kind, double price, bool fifo, bool refused) {
         const auto& buy = fills.at(0);
-        CHECK(!buy.refused && !buy.margin && buy.side == Side::Buy && buy.call.key == "add");
+        CHECK(!buy.refused && !buy.margin && buy.side == Side::Buy && buy.terms.key == "add");
         CHECK(buy.price_order.kind == kind && buy.price == price && buy.opened == 3);
         const auto& sale = fills.at(1);
         CHECK(sale.margin && sale.side == Side::Sell && sale.price == price);
-        CHECK(sale.place == waiting.place && sale.call.highest == waiting.call.highest);
+        CHECK(sale.place == waiting.place && sale.terms.highest == waiting.terms.highest);
         CHECK(sale.refused == refused && !sale.opened);
         if (refused) {
             CHECK(!sale.steps && sale.taken.empty());
@@ -132,7 +133,7 @@ void split_projection(bool fifo) {
         CHECK(fills[1].margin && fills[1].owner == opened[1].lot && fills[1].steps == 1);
     }
     const auto& sale = fills.back();
-    CHECK(sale.call.key == "sell" && sale.side == Side::Sell && sale.price == 44);
+    CHECK(sale.terms.key == "sell" && sale.side == Side::Sell && sale.price == 44);
     CHECK(sale.steps == (fifo ? 21 : 17));
     CHECK(sale.opened == (fifo ? 9 : 5) && m.held() == -sale.opened);
 }

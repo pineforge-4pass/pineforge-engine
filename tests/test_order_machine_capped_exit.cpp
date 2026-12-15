@@ -1,4 +1,4 @@
-#include <pineforge/order_machine.hpp>
+#include <orders/call.hpp>
 
 #include <cstddef>
 #include <initializer_list>
@@ -6,6 +6,7 @@
 
 namespace {
 using namespace pineforge::order_machine;
+using Machine = pine::orders::Desk;
 
 const Group shared{Group::Reduce, "pair"};
 
@@ -52,19 +53,19 @@ bool check(const Case& row, double open) {
     }
     const auto sale = [&](std::size_t i, const char* key, Steps steps) {
         const auto& fill = sells[i];
-        return fill.call.key == key && fill.side == Side::Sell
+        return fill.terms.key == key && fill.side == Side::Sell
             && fill.steps == steps && fill.price == open + 1;
     };
-    if (flat != 0 || buys[0].call.key != "lot" || buys[0].side != Side::Buy
+    if (flat != 0 || buys[0].terms.key != "lot" || buys[0].side != Side::Buy
         || buys[0].steps != 10 || buys[0].price != open || held != 10
         || (row.market_sell && !sale(0, "sell", row.market_sell))
         || !sale(stop, row.stop_key, 1) || !sale(stop + 1, "exit", row.exit_sell)
         || m.held() != row.held) {
         std::cerr << "expected buy 10, market sale " << row.market_sell << ", stop 1, exit "
                   << row.exit_sell << " and positions 0,10," << row.held << "; got";
-        std::cerr << ' ' << buys[0].call.key << ':' << buys[0].steps << '@' << buys[0].price;
+        std::cerr << ' ' << buys[0].terms.key << ':' << buys[0].steps << '@' << buys[0].price;
         for (const auto& fill : sells)
-            std::cerr << ' ' << fill.call.key << ':' << fill.steps << '@' << fill.price;
+            std::cerr << ' ' << fill.terms.key << ':' << fill.steps << '@' << fill.price;
         std::cerr << " and positions " << flat << ',' << held << ',' << m.held() << '\n';
         return false;
     }
